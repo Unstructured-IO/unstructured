@@ -65,7 +65,12 @@ class VertexAIEmbeddingEncoder(BaseEmbeddingEncoder):
 
     def embed_documents(self, elements: List[Element]) -> List[Element]:
         client = self.config.get_client()
-        embeddings = client.embed_documents([str(e) for e in elements])
+        texts = [str(e) for e in elements]
+        if self.config.model_name == "gemini-embedding-001":
+            # Vertex AI accepts a single input text per request for this model.
+            embeddings = [vector for text in texts for vector in client.embed_documents([text])]
+        else:
+            embeddings = client.embed_documents(texts)
         elements_with_embeddings = self._add_embeddings_to_elements(elements, embeddings)
         return elements_with_embeddings
 
