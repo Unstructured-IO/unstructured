@@ -722,3 +722,19 @@ def test_partition_text_detects_more_than_3_languages():
     )
     langs = [e.metadata.languages[0] for e in elements if e.metadata.languages]
     assert len(langs) > 10
+
+
+@pytest.mark.parametrize(
+    ("text", "languages"),
+    [
+        ("Dette er et eksempel på en kort sætning.", ["dan"]),
+        ("ٻئي گروپ ۾ شامل مريضن جي حالت ۾ ڪا خاص بهتري نظر نه آئي.", ["snd"]),
+    ],
+)
+def test_partition_text_classifies_non_english_sentence_as_narrative_text(
+    text: str, languages: list[str]
+):
+    """Non-English narrative text is NarrativeText when `languages` is specified."""
+    elements = partition_text(text=text, languages=languages)
+
+    assert isinstance(elements[0], NarrativeText)
