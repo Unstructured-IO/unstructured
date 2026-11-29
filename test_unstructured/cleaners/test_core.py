@@ -154,6 +154,8 @@ def test_remove_punctuation(text, expected):
         ("Item\xa01A", "Item 1A"),
         ("  Risk factors ", "Risk factors"),
         ("Risk   factors ", "Risk factors"),
+        ("RISK\r\nFACTORS", "RISK FACTORS"),
+        ("RISK\rFACTORS", "RISK FACTORS"),
     ],
 )
 def test_clean_extra_whitespace(text, expected):
@@ -578,6 +580,16 @@ def test_clean(text, extra_whitespace, dashes, bullets, lowercase, trailing_punc
         )
         == expected
     )
+
+
+def test_clean_extra_whitespace_with_index_run_treats_carriage_return_as_whitespace():
+    text = "BOLD\rLINK  https://example.com"
+    cleaned, moved_indices = core.clean_extra_whitespace_with_index_run(text)
+
+    assert cleaned == "BOLD LINK https://example.com"
+    assert core.index_adjustment_after_clean_extra_whitespace(
+        text.index("https://example.com"), moved_indices
+    ) == cleaned.index("https://example.com")
 
 
 def test_bytes_string_to_string():
