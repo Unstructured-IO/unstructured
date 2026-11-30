@@ -1013,6 +1013,17 @@ def test_partition_csv_looks_up_a_URL_filename_locally_and_never_fetches_it(
     get_handle_.assert_not_called()
 
 
+def test_partition_csv_preserves_permission_errors_for_URL_shaped_paths(mocker: MockFixture):
+    filename = "https://host/table.csv"
+    error = PermissionError("access denied")
+    mocker.patch.object(csv_module, "open", side_effect=error, create=True)
+
+    with pytest.raises(PermissionError) as exc:
+        partition_csv(filename)
+
+    assert exc.value is error
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="':' is not allowed in a Windows file name")
 def test_partition_csv_reads_a_local_file_whose_name_looks_like_a_URL(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mocker: MockFixture

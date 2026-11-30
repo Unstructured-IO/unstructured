@@ -41,10 +41,10 @@ def partition_tsv(
     Parameters
     ----------
     filename
-        The path of a local TSV file. It is always read from the local filesystem, never fetched:
-        a value such as "https://host/x.tsv" is looked up as a file of that name. A file named
-        for its compression, e.g. "x.tsv.gz", is read decompressed. To partition a remote
-        document, pass its address as `url` to `partition()`.
+        The OS opens this path through its filesystem API. Pandas receives only the open file
+        handle. For example, "https://host/x.tsv" is treated as a filesystem path. Compression
+        is inferred from the filename, such as "x.tsv.gz". To fetch an HTTP(S) document, pass
+        its address as `url` to `partition()`.
     file
         A file-like object using "rb" mode --> open(filename, "rb"). Exactly one of `filename`
         and `file` must be provided.

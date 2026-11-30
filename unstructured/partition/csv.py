@@ -47,10 +47,10 @@ def partition_csv(
     Parameters
     ----------
     filename
-        The path of a local CSV file. It is always read from the local filesystem, never fetched:
-        a value such as "https://host/x.csv" is looked up as a file of that name. A file named
-        for its compression, e.g. "x.csv.gz", is read decompressed. To partition a remote
-        document, pass its address as `url` to `partition()`.
+        The OS opens this path through its filesystem API. Pandas receives only the open file
+        handle. For example, "https://host/x.csv" is treated as a filesystem path. Compression
+        is inferred from the filename, such as "x.csv.gz". To fetch an HTTP(S) document, pass
+        its address as `url` to `partition()`.
     file
         A file-like object using "rb" mode --> open(filename, "rb"). Exactly one of `filename`
         and `file` must be provided.
@@ -101,9 +101,9 @@ def partition_csv(
 
 @contextlib.contextmanager
 def open_file_path(file_path: str) -> Iterator[IO[bytes]]:
-    """Open the local file at `file_path` for reading bytes, decompressed as its name implies.
+    """Open the file at `file_path` for reading bytes, decompressed as its name implies.
 
-    `file_path` is always a path on the local filesystem. Pandas would fetch a string such as
+    `file_path` is opened through the OS filesystem API. Pandas would fetch a string such as
     "https://host/x.csv" or "s3://bucket/x.csv" itself, once for each read and without the checks
     `partition(url=...)` applies to a fetch, so Pandas only gets the file this opens. A file that
     does not exist raises `FileNotFoundError`, whatever its name looks like. Like
@@ -111,15 +111,19 @@ def open_file_path(file_path: str) -> Iterator[IO[bytes]]:
     decompressed.
     """
     path = os.path.expanduser(os.fspath(file_path))
-    if _URL_PREFIX.match(path) and not os.path.exists(path):
+    try:
+        file = open(path, "rb")  # noqa: SIM115 - managed below to isolate errors from open()
+    except FileNotFoundError as exc:
+        if not _URL_PREFIX.match(path):
+            raise
         raise FileNotFoundError(
             errno.ENOENT,
             "No such local file; `filename` is a local file path. To partition a remote"
             " document, pass its HTTP(S) address as `url` to `partition()`, or download it first",
             path,
-        )
+        ) from exc
     with (
-        open(path, "rb") as file,
+        file,
         get_handle(
             file, "rb", compression=infer_compression(path, "infer"), is_text=False
         ) as handles,
