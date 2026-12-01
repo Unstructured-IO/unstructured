@@ -301,33 +301,28 @@ class _PptxPartitioner:
 
         An empty table does not produce an element.
         """
-        if not (rows := list(graphfrm.table.rows)):
+        table = graphfrm.table
+        # Covered grid cells can retain their own text, even when the merge origin is empty.
+        # Read every cell in row order for plain text. Only visible cells belong in the HTML.
+        text = " ".join(" ".join(cell.text for cell in table.iter_cells()).split())
+        if not text:
             return
 
-        html_text = htmlify_matrix_of_spanned_cell_texts(
-            [
+        text_as_html = None
+        if self._opts.infer_table_structure:
+            rows = [
                 [
-                    (
-                        cell.text,
-                        cell.span_width if cell.is_merge_origin else 1,
-                        cell.span_height if cell.is_merge_origin else 1,
-                    )
+                    (cell.text, cell.span_width, cell.span_height)
                     for cell in row.cells
                     if not cell.is_spanned
                 ]
-                for row in rows
+                for row in table.rows
             ]
-        )
-        html_table = HtmlTable.from_html_text(html_text)
+            html_text = htmlify_matrix_of_spanned_cell_texts(rows)
+            text_as_html = HtmlTable.from_html_text(html_text).html
 
-        if not html_table.text:
-            return
-
-        metadata = self._opts.table_metadata(
-            html_table.html if self._opts.infer_table_structure else None
-        )
-
-        yield Table(text=html_table.text, metadata=metadata, detection_origin=DETECTION_ORIGIN)
+        metadata = self._opts.table_metadata(text_as_html)
+        yield Table(text=text, metadata=metadata, detection_origin=DETECTION_ORIGIN)
 
     def _iter_title_shape_element(self, shape: Shape) -> Iterator[Element]:
         """Generate Title element for each paragraph in title `shape`.
