@@ -630,21 +630,26 @@ def _normalize_line_endings(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
-# -- the separators a ".csv" file is written with: those the context sniffs the file for, and a
-# -- tab, since a tab-separated export is often saved as ".csv" --
-_SNIFFED_DELIMITERS = ",;|\t"
+_CSV_DELIMITERS = ",;|"
+_SNIFFED_DELIMITERS = _CSV_DELIMITERS + "\t"
+
+# A quote opens a field at the start of a record or after a possible delimiter. Doubled quotes
+# stay inside the field. A sample can end partway through a quoted field that spans lines.
+_QUOTED_SAMPLE_FIELD = re.compile(
+    rf'(?<![^{re.escape(_SNIFFED_DELIMITERS)}\r\n])"[^"]*(?:""[^"]*)*(?:"|\Z)'
+)
+
+
+def _delimiter_sample(text: str) -> str:
+    """Hide quoted cell contents from Sniffer's character-frequency heuristic."""
+    text = text.lstrip("\ufeff")
+    return _QUOTED_SAMPLE_FIELD.sub('"x"', text) if '"' in text else text
 
 
 def _sniff_delimiter(first_line: str) -> str:
-    """The delimiter `csv.Sniffer` finds in `first_line`, or `_ONE_COLUMN_DELIMITER`.
-
-    The sniffer only considers `_SNIFFED_DELIMITERS`. Unrestricted, it takes any character the
-    line repeats, so the first line of a single-column file named a letter or a space as the
-    delimiter: "Note" was split on its "t", and the next line holding more of them was a Pandas
-    `ParserError`.
-    """
+    """Sniff common field separators on the first line, treating other text as one column."""
     try:
-        return csv.Sniffer().sniff(first_line, delimiters=_SNIFFED_DELIMITERS).delimiter
+        return csv.Sniffer().sniff(_delimiter_sample(first_line), _SNIFFED_DELIMITERS).delimiter
     except csv.Error:
         return _ONE_COLUMN_DELIMITER
 
@@ -871,7 +876,8 @@ class _CsvPartitioningContext:
             )
 
         try:
-            return sniffer.sniff(data, delimiters=",;|").delimiter
+            sample = _delimiter_sample(_normalize_line_endings(data))
+            return sniffer.sniff(sample, delimiters=_CSV_DELIMITERS).delimiter
         except csv.Error:
             # -- sniffing will fail on single-column csv as no default can be assumed --
             return None

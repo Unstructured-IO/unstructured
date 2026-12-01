@@ -267,7 +267,7 @@ def test_partition_csv_rejects_a_wide_first_line_before_pandas_reads_it(
     ("content", "n_measured_cells"),
     [
         # -- the context's restricted sniffer gives up on this one, so the delimiter is sniffed
-        # -- from the first line without restricting the candidates --
+        # -- from the first line --
         ("h" + "," * 99 + "\n" + "a\n" * 99, 100 * 100),
         # -- every line ending counts as a row, so the blank line makes this 4 rows (Pandas
         # -- reads 3): the measure is an upper bound --
@@ -402,6 +402,46 @@ def test_partition_csv_reads_a_single_column_file_as_one_column(content: bytes):
     assert elements[0].text == " ".join(lines)
     assert elements[0].metadata.text_as_html == (
         "<table>" + "".join(f"<tr><td>{line}</td></tr>" for line in lines) + "</table>"
+    )
+
+
+@pytest.mark.parametrize("include_header", [False, True])
+@pytest.mark.parametrize("ending", [b"\n", b"\r\n", b"\r"])
+@pytest.mark.parametrize(
+    ("first", "expected"),
+    [(b'"A|B"', "A|B"), (b'"A""|""B"', 'A"|"B')],
+)
+def test_partition_csv_counts_and_reads_quoted_punctuation_as_one_cell(
+    first: bytes,
+    expected: str,
+    ending: bytes,
+    include_header: bool,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    data = ending.join([first, b"C|D|E", b""])
+    monkeypatch.setenv("CSV_MAX_CELLS", "2")
+
+    (table,) = partition_csv(file=io.BytesIO(data), include_header=include_header)
+
+    assert table.text == f"{expected} C|D|E"
+    assert table.metadata.text_as_html == (
+        f"<table><tr><td>{expected}</td></tr><tr><td>C|D|E</td></tr></table>"
+    )
+    monkeypatch.setenv("CSV_MAX_CELLS", "1")
+    with pytest.raises(UnprocessableEntityError, match="CSV_MAX_CELLS"):
+        partition_csv(file=io.BytesIO(data), include_header=include_header)
+
+
+@pytest.mark.parametrize("sep", [",", ";", "|", "\t"])
+@pytest.mark.parametrize("include_header", [False, True])
+def test_partition_csv_finds_the_delimiter_outside_quoted_cells(sep: str, include_header: bool):
+    data = f'\ufeff"A,;|""B"{sep}count\n"C,;|D"{sep}2\n'.encode()
+
+    (table,) = partition_csv(file=io.BytesIO(data), include_header=include_header)
+
+    assert table.text == 'A,;|"B count C,;|D 2'
+    assert table.metadata.text_as_html == (
+        '<table><tr><td>A,;|"B</td><td>count</td></tr><tr><td>C,;|D</td><td>2</td></tr></table>'
     )
 
 
