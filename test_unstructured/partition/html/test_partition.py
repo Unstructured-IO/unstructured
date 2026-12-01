@@ -511,6 +511,29 @@ def test_it_emits_a_Table_element_for_a_table_whose_cells_are_only_images():
     assert element.text == "Accepted"
 
 
+def test_it_leaves_form_control_content_out_of_table_cell_text():
+    html_text = (
+        "<table>\n"
+        "  <tr><th>Plan</th><th>Seats</th></tr>\n"
+        "  <tr><td>Team <button>Upgrade</button></td>"
+        "<td><select><option>5</option><option>10</option></select> seats</td></tr>\n"
+        "  <tr><td>Notes</td><td><textarea>Type here</textarea>None</td></tr>\n"
+        "</table>"
+    )
+
+    (element,) = partition_html(text=html_text)
+
+    assert isinstance(element, Table)
+    assert element.text == "Plan Seats Team seats Notes None"
+    assert element.metadata.text_as_html == (
+        "<table>"
+        "<tr><th>Plan</th><th>Seats</th></tr>"
+        "<tr><td>Team</td><td>seats</td></tr>"
+        "<tr><td>Notes</td><td>None</td></tr>"
+        "</table>"
+    )
+
+
 def test_it_does_not_emit_a_Table_element_for_a_table_with_only_a_caption():
     html_text = "<table><caption>Empty results</caption><tr><td> </td></tr></table>"
 
