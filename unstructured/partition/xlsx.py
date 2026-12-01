@@ -55,7 +55,7 @@ _ZIP_SIGNATURE = b"PK\x03\x04"
 _OLE_SIGNATURE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 
 # -- the shape of the label Pandas gives a repeated header label, e.g. "name.1" --
-_PANDAS_RENAMED_LABEL = re.compile(r".+\.\d+$")
+_PANDAS_RENAMED_LABEL = re.compile(r".+\.\d+", re.DOTALL)
 
 
 @partition_runtime_telemetry("xlsx")
@@ -236,7 +236,8 @@ class ExcelWorkbookReader:
         rename, or when the sheet's header row holds no repeated label.
         """
         if not any(
-            isinstance(label, str) and _PANDAS_RENAMED_LABEL.match(label) for label in frame.columns
+            isinstance(label, str) and _PANDAS_RENAMED_LABEL.fullmatch(label)
+            for label in frame.columns
         ):
             return frame
         raw = self._reader.parse(

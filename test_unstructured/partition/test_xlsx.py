@@ -726,6 +726,16 @@ def test_partition_xlsx_with_header_keeps_a_repeated_header_label_as_written(fin
             ["Ann", "Bob", "Cara"],
             "name Unnamed: 1 name Ann Bob Cara",
         ),
+        (
+            ["a\nb", "a\nb", "c"],
+            ["Ann", "Bob", "Cara"],
+            "a b a b c Ann Bob Cara",
+        ),
+        (
+            ["v1.2", "b"],
+            ["x", "y"],
+            "v1.2 b x y",
+        ),
     ],
 )
 def test_partition_xlsx_with_header_restores_only_the_repeated_header_labels(
