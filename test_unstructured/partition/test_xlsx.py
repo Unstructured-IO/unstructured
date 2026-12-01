@@ -690,6 +690,59 @@ def test_partition_xlsx_keeps_cell_text_that_pandas_reads_as_missing_by_default(
     assert "<td>N/A</td>" in table.metadata.text_as_html
 
 
+@pytest.mark.parametrize("find_subtable", [True, False])
+def test_partition_xlsx_with_header_keeps_a_repeated_header_label_as_written(find_subtable: bool):
+    workbook = openpyxl.Workbook()
+    worksheet = workbook.active
+    worksheet.append(["name", "name", "age"])
+    worksheet.append(["Ann", "Bob", 30])
+    file = io.BytesIO()
+    workbook.save(file)
+
+    (table,) = partition_xlsx(
+        file=file,
+        include_header=True,
+        infer_table_structure=True,
+        find_subtable=find_subtable,
+    )
+
+    assert table.text == "name name age Ann Bob 30"
+    assert table.metadata.text_as_html == (
+        "<table><tr><td>name</td><td>name</td><td>age</td></tr>"
+        "<tr><td>Ann</td><td>Bob</td><td>30</td></tr></table>"
+    )
+
+
+@pytest.mark.parametrize(
+    ("header_row", "data_row", "expected_text"),
+    [
+        (
+            ["name", "name", "name.1"],
+            ["Ann", "Bob", "Cara"],
+            "name name name.1 Ann Bob Cara",
+        ),
+        (
+            ["name", None, "name"],
+            ["Ann", "Bob", "Cara"],
+            "name Unnamed: 1 name Ann Bob Cara",
+        ),
+    ],
+)
+def test_partition_xlsx_with_header_restores_only_the_repeated_header_labels(
+    header_row: list[str | None], data_row: list[str], expected_text: str
+):
+    workbook = openpyxl.Workbook()
+    worksheet = workbook.active
+    worksheet.append(header_row)
+    worksheet.append(data_row)
+    file = io.BytesIO()
+    workbook.save(file)
+
+    (table,) = partition_xlsx(file=file, include_header=True)
+
+    assert table.text == expected_text
+
+
 # ================================================================================================
 # OTHER ARGS
 # ================================================================================================
