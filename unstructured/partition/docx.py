@@ -767,7 +767,7 @@ class _DocxPartitioner:
         if is_bulleted_text(paragraph.text):
             return True
 
-        if "<w:numPr>" in paragraph._p.xml:
+        if paragraph._p.xpath("./w:pPr/w:numPr/*"):
             return not self._is_numbered_heading(paragraph)
 
         if not self._list_labels.has_style_numbering(paragraph):

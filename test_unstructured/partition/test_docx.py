@@ -393,7 +393,7 @@ def test_partition_docx_keeps_the_number_of_a_caption_field_however_it_is_wrappe
     assert element.text == "Table 2: Puppy Naps"
 
 
-def test_partition_docx_does_not_include_text_from_a_text_box_in_the_paragraph_text(tmp_path):
+def test_partition_docx_separates_text_box_text_from_its_anchor_runs(tmp_path):
     path = str(tmp_path / "text_box.docx")
     document = docx.Document()
     paragraph = document.add_paragraph("Fetch ")
@@ -2410,7 +2410,7 @@ def test_partition_docx_makes_a_list_item_of_each_bulleted_paragraph_in_a_text_b
 def test_partition_docx_numbers_a_text_box_apart_from_the_body(tmp_path: pathlib.Path):
     path = _numbered_docx(tmp_path, [("alpha", 1, 0)])
     document = docx.Document(path)
-    anchor = document.add_paragraph()
+    anchor = document.add_paragraph("This paragraph introduces the items.")
     # -- "gamma" starts page two, so a text box on page one doesn't move it on its page --
     gamma = document.add_paragraph()
     gamma._p.append(parse_xml(f"<w:r {_W_NS}><w:lastRenderedPageBreak/><w:t>gamma</w:t></w:r>"))
@@ -2425,6 +2425,7 @@ def test_partition_docx_numbers_a_text_box_apart_from_the_body(tmp_path: pathlib
     # -- Word numbers the paragraphs of a text box apart from those of the body --
     assert [(type(e), e.text) for e in elements] == [
         (ListItem, "1. alpha"),
+        (NarrativeText, "This paragraph introduces the items."),
         (ListItem, "1. beta"),
         (PageBreak, ""),
         (ListItem, "2. gamma"),
@@ -2432,6 +2433,36 @@ def test_partition_docx_numbers_a_text_box_apart_from_the_body(tmp_path: pathlib
     # -- so each body element keeps the label and the id it has without the text box --
     assert [(e.text, e.id) for e in elements if e.text != "1. beta"] == [
         (e.text, e.id) for e in elements_without_text_box
+    ]
+
+
+def test_partition_docx_includes_a_box_heading_in_the_hierarchy_and_title_chunks(tmp_path):
+    document = docx.Document()
+    document.add_heading("Introduction", level=1)
+    anchor = document.add_paragraph("This paragraph introduces the results.")
+    document.add_paragraph("Revenue increased this quarter.")
+    path = str(tmp_path / "headings.docx")
+    document.save(path)
+    before = partition_docx(path)
+
+    _add_shape_run(
+        anchor,
+        _text_box_xml(
+            '<w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Results</w:t></w:r></w:p>'
+        ),
+    )
+    document.save(path)
+    elements = partition_docx(path)
+
+    assert [e.id for e in elements[:2]] == [e.id for e in before[:2]]
+    assert elements[-1].id != before[-1].id
+    assert before[-1].metadata.parent_id == before[0].id
+    assert isinstance(elements[2], Title)
+    assert elements[2].metadata.parent_id == elements[0].id
+    assert elements[-1].metadata.parent_id == elements[2].id
+    assert [c.text for c in chunk_by_title(elements, combine_text_under_n_chars=0)] == [
+        "Introduction\n\nThis paragraph introduces the results.",
+        "Results\n\nRevenue increased this quarter.",
     ]
 
 
@@ -2642,8 +2673,10 @@ def test_partition_docx_partitions_nested_inline_shape_text_once(
     assert [e.text for e in elements] == [*expected_texts, "After."]
 
 
+@pytest.mark.parametrize("nested_choice", [False, True], ids=["direct", "nested-choice"])
 def test_partition_docx_keeps_the_text_of_an_inline_shape_in_a_fallback_only_text_box(
     tmp_path: pathlib.Path,
+    nested_choice: bool,
 ):
     document = docx.Document()
     # -- the DrawingML shape in `mc:Choice` holds no text box, so the only text box is the VML one
@@ -2651,6 +2684,11 @@ def test_partition_docx_keeps_the_text_of_an_inline_shape_in_a_fallback_only_tex
     fallback_text_box_xml = _vml_text_box_xml(
         _box_paragraph_xml("Para.", shape_xml=_INLINE_TEXT_BOX_XML)
     )
+    if nested_choice:
+        fallback_text_box_xml = (
+            '<mc:AlternateContent><mc:Choice Requires="v">'
+            f"{fallback_text_box_xml}</mc:Choice></mc:AlternateContent>"
+        )
     _add_shape_run(
         document.add_paragraph("Anchor."),
         '<mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wp:anchor><a:graphic>'
