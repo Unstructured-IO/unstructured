@@ -374,7 +374,7 @@ def test_read_delimited_text_streams_the_file_in_chunks(monkeypatch: pytest.Monk
 
 
 def test_partition_csv_reads_a_file_with_no_usable_delimiter_as_one_column():
-    # -- the sniffer picks the quote as the delimiter, which cannot delimit fields --
+    # -- each quoted record holds one value and has no field separator --
     elements = partition_csv(file=io.BytesIO(b'"a"\n"b"\n'))
 
     assert (
@@ -382,6 +382,7 @@ def test_partition_csv_reads_a_file_with_no_usable_delimiter_as_one_column():
     )
 
 
+@pytest.mark.parametrize("include_header", [False, True])
 @pytest.mark.parametrize(
     "content",
     [
@@ -392,12 +393,18 @@ def test_partition_csv_reads_a_file_with_no_usable_delimiter_as_one_column():
         b"Header\nValue1\nValue2\n",
         # -- a space, when the first line is two words --
         b"Customer name\nAnn Lee\nBo\n",
+        b"a b c\n1 2 3\n",
+        b"a:b\n1:2\n",
     ],
 )
-def test_partition_csv_reads_a_single_column_file_as_one_column(content: bytes):
+def test_partition_csv_reads_a_single_column_file_as_one_column(
+    content: bytes, include_header: bool, tmp_path: Path
+):
     lines = content.decode().splitlines()
+    path = tmp_path / "column.csv"
+    path.write_bytes(content)
 
-    elements = partition_csv(file=io.BytesIO(content))
+    elements = partition_csv(filename=str(path), include_header=include_header)
 
     assert elements[0].text == " ".join(lines)
     assert elements[0].metadata.text_as_html == (
