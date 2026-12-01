@@ -626,6 +626,8 @@ class PptxPartitionerOptions:
         """ElementMetadata instance suitable for use with Table element."""
         element_metadata = ElementMetadata(
             filename=self.metadata_file_path,
+            # Chunking can run before the outer metadata decorator assigns the MIME type.
+            filetype=FileType.PPTX.mime_type,
             last_modified=self.last_modified,
             page_number=self.page_number,
             text_as_html=text_as_html,
