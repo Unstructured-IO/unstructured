@@ -1432,7 +1432,7 @@ def _text_boxes(p: CT_P) -> list[etree._Element]:
 
 
 def _has_numbering_outside_text_boxes(p: CT_P) -> bool:
-    """Preserve the paragraph's existing list classification outside separately emitted boxes."""
+    """Ignore numbering owned by a separately emitted box or its alternate representation."""
     if "<w:numPr>" not in p.xml:
         return False
     boxes = set(_text_boxes(p))
@@ -1481,6 +1481,9 @@ _TEXT_BOX_NAMESPACES = {
     "mc": "http://schemas.openxmlformats.org/markup-compatibility/2006",
 }
 _MC = "{" + _TEXT_BOX_NAMESPACES["mc"] + "}"
+_CHOICE_HAS_TEXT_BOX = etree.XPath(
+    "boolean(.//w:txbxContent[not(ancestor::mc:Fallback)])", namespaces=_TEXT_BOX_NAMESPACES
+)
 
 
 def _in_selected_box_branch(context: Any) -> bool:
@@ -1493,7 +1496,7 @@ def _in_selected_box_branch(context: Any) -> bool:
                 (
                     choice
                     for choice in alternate.iterchildren(_MC + "Choice")
-                    if next(choice.iterdescendants(_W + "txbxContent"), None) is not None
+                    if _CHOICE_HAS_TEXT_BOX(choice)
                 ),
                 None,
             )
@@ -1507,9 +1510,17 @@ _BOX_XPATH_EXTENSIONS = {(None, "in-selected-box-branch"): _in_selected_box_bran
 _NUMBERING_XPATH = etree.XPath(
     ".//w:numPr[*][in-selected-box-branch()]", namespaces=nsmap, extensions=_BOX_XPATH_EXTENSIONS
 )
+_BOXES_IN_RUN = (
+    ".//w:txbxContent[count(ancestor::w:txbxContent) = $depth]"
+    "[not(ancestor::wp:inline | ancestor::mc:Fallback)][in-selected-box-branch()]"
+)
+_INLINE_SHAPES = "descendant::wp:inline[ancestor::w:drawing]"
+# A run without a separately emitted box keeps the original first-inline rule. Only a run
+# sharing text with a recovered box needs to exclude alternate copies and box-owned inline text.
 _PARAGRAPH_TEXT_XPATH = etree.XPath(
-    "w:r | w:hyperlink | w:r/descendant::wp:inline[ancestor::w:drawing]"
-    "[in-selected-box-branch()]"
+    "w:r | w:hyperlink"
+    f" | w:r[not({_BOXES_IN_RUN})]/{_INLINE_SHAPES}[1]//w:r"
+    f" | w:r[{_BOXES_IN_RUN}]/{_INLINE_SHAPES}[in-selected-box-branch()]"
     "[not(ancestor::w:r/parent::w:p/parent::w:txbxContent"
     "[count(ancestor::w:txbxContent) = $depth]"
     "[not(ancestor::mc:Fallback)])]"
@@ -1517,11 +1528,7 @@ _PARAGRAPH_TEXT_XPATH = etree.XPath(
     namespaces=_TEXT_BOX_NAMESPACES,
     extensions=_BOX_XPATH_EXTENSIONS,
 )
-_TEXT_BOXES = (
-    "w:r//w:txbxContent[count(ancestor::w:txbxContent) = $depth]"
-    "[not(ancestor::wp:inline | ancestor::mc:Fallback)]"
-    "[in-selected-box-branch()]"
-)
+_TEXT_BOXES = f"w:r/{_BOXES_IN_RUN}"
 _TEXT_BOXES_XPATH = etree.XPath(
     _TEXT_BOXES, namespaces=_TEXT_BOX_NAMESPACES, extensions=_BOX_XPATH_EXTENSIONS
 )

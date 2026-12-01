@@ -2741,6 +2741,43 @@ def test_partition_docx_keeps_the_text_of_an_inline_shape_in_a_fallback_only_tex
     assert [e.text for e in elements] == ["Anchor.Inner.", "After."]
 
 
+@pytest.mark.parametrize(
+    ("choices", "fallback", "expected_anchor"),
+    [
+        pytest.param(
+            '<mc:Choice Requires="wps"><mc:AlternateContent>'
+            '<mc:Choice Requires="wps"><w:drawing/></mc:Choice>'
+            f"<mc:Fallback>{_vml_text_box_xml(_box_paragraph_xml('Hidden.'))}</mc:Fallback>"
+            "</mc:AlternateContent></mc:Choice>",
+            _vml_text_box_xml(_box_paragraph_xml("Ignored.", shape_xml=_INLINE_TEXT_BOX_XML)),
+            "Anchor.Inner.",
+            id="only-box-in-first-choice-is-inside-a-fallback",
+        ),
+        pytest.param(
+            '<mc:Choice Requires="a"><w:drawing><wp:inline/></w:drawing></mc:Choice>'
+            f'<mc:Choice Requires="wps">{_INLINE_TEXT_BOX_XML}</mc:Choice>',
+            "<w:pict/>",
+            "Anchor.",
+            id="inline-only-run-keeps-first-inline",
+        ),
+    ],
+)
+def test_partition_docx_preserves_inline_text_of_a_run_without_a_separate_box(
+    tmp_path, choices, fallback, expected_anchor
+):
+    document = docx.Document()
+    anchor = document.add_paragraph("Anchor.")
+    _add_shape_run(
+        anchor,
+        f"<mc:AlternateContent>{choices}<mc:Fallback>{fallback}</mc:Fallback></mc:AlternateContent>",
+    )
+    _add_shape_run(anchor, _text_box_xml(_box_paragraph_xml("Separate box.")))
+    path = str(tmp_path / "alternate-inline.docx")
+    document.save(path)
+
+    assert [e.text for e in partition_docx(path)] == [expected_anchor, "Separate box."]
+
+
 def test_partition_docx_does_not_start_a_page_at_a_rendered_page_break_in_a_text_box(
     tmp_path: pathlib.Path,
 ):
