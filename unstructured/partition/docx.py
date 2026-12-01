@@ -1413,7 +1413,7 @@ def _paragraph_text(paragraph: Paragraph) -> str:
 
     The runs of an inline shape in a text box that `paragraph` anchors belong instead to the
     paragraph of the text box that holds the shape in one of its runs. An inline shape no such
-    paragraph holds, in a table or a content control in the text box for example, stays part of
+    paragraph holds, in a table in the text box for example, stays part of
     the text of `paragraph`, and so does one in a text box that is only in `mc:Fallback`, which is
     not read.
     """
@@ -1463,26 +1463,32 @@ def _text_box_depth(p: CT_P) -> int:
 # and again as a VML shape in `mc:Fallback`, for readers that can't read DrawingML.
 #
 # `_PARAGRAPH_TEXT_XPATH` leaves out an inline shape in a run of a child paragraph of a text box at
-# that depth. Such a paragraph is partitioned on its own, with the shape, or is the VML copy of one
-# that is, or is in an inline shape, whose runs the paragraph text takes. Any other inline shape in
-# a text box stays in the text of the anchor paragraph, as before text boxes were read, so its text
-# is kept once: one in a table, a content control or a hyperlink in a text box, and one in a text
-# box in `mc:Fallback` whose `mc:Choice` holds no text box, since that text box is not read.
+# that depth. The box paragraph emits the shape's runs. Inline shapes in tables and hyperlinks
+# that the box traversal skips still contribute to the anchor text. So do inline shapes in a
+# fallback-only box whose paragraphs are not emitted.
 _TEXT_BOX_NAMESPACES = {
     **nsmap,
     "mc": "http://schemas.openxmlformats.org/markup-compatibility/2006",
 }
+# Use the first choice containing Word text-box content. Later choices and the fallback can
+# represent the same text with different nesting. Apply the same choice to both text paths.
+_SELECTED_BOX_BRANCH = (
+    "[not(ancestor::*[self::mc:Choice or self::mc:Fallback]"
+    "[preceding-sibling::mc:Choice[.//w:txbxContent]])]"
+)
 _PARAGRAPH_TEXT_XPATH = etree.XPath(
     "w:r | w:hyperlink | w:r/descendant::wp:inline[ancestor::w:drawing]"
+    f"{_SELECTED_BOX_BRANCH}"
     "[not(ancestor::w:r/parent::w:p/parent::w:txbxContent"
     "[count(ancestor::w:txbxContent) = $depth]"
-    "[not(ancestor::mc:Fallback) or ancestor::mc:AlternateContent[1]/mc:Choice//w:txbxContent])]"
+    "[not(ancestor::mc:Fallback)])]"
     "[1]//w:r",
     namespaces=_TEXT_BOX_NAMESPACES,
 )
 _TEXT_BOXES = (
     "w:r//w:txbxContent[count(ancestor::w:txbxContent) = $depth]"
     "[not(ancestor::wp:inline | ancestor::mc:Fallback)]"
+    f"{_SELECTED_BOX_BRANCH}"
 )
 _TEXT_BOXES_XPATH = etree.XPath(_TEXT_BOXES, namespaces=_TEXT_BOX_NAMESPACES)
 _TEXT_BOXES_AND_PAGE_BREAKS_XPATH = etree.XPath(

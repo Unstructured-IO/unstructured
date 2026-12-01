@@ -2570,6 +2570,25 @@ def test_partition_docx_partitions_each_paragraph_of_nested_text_boxes_once(
 _INLINE_TEXT_BOX_XML = _drawingml_text_box_xml(_box_paragraph_xml("Inner."), placement="inline")
 
 
+def test_partition_docx_reads_one_representation_of_a_floating_text_box(tmp_path: pathlib.Path):
+    paragraph = _box_paragraph_xml("Box.", shape_xml=_INLINE_TEXT_BOX_XML)
+    # The fallback stores the same inline text in a cell. It must not leak into the anchor
+    # when the chosen representation emits it as part of the box paragraph.
+    fallback = _vml_text_box_xml(_table_xml(paragraph))
+    document = docx.Document()
+    _add_shape_run(
+        document.add_paragraph("Anchor."),
+        '<mc:AlternateContent><mc:Choice Requires="wps">'
+        f'{_drawingml_text_box_xml(paragraph)}</mc:Choice><mc:Choice Requires="v">'
+        f"{_vml_text_box_xml(_box_paragraph_xml('Other representation.'))}</mc:Choice>"
+        f"<mc:Fallback>{fallback}</mc:Fallback></mc:AlternateContent>",
+    )
+    path = str(tmp_path / "alternate-text-box.docx")
+    document.save(path)
+
+    assert [e.text for e in partition_docx(path)] == ["Anchor.", "Box.Inner."]
+
+
 @pytest.mark.parametrize(
     ("box_content_xml", "expected_texts"),
     [
