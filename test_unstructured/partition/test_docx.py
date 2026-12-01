@@ -2466,6 +2466,32 @@ def test_partition_docx_includes_a_box_heading_in_the_hierarchy_and_title_chunks
     ]
 
 
+def test_partition_docx_preserves_existing_list_types_outside_floating_boxes(tmp_path):
+    path = _numbered_docx(tmp_path, [])
+    document = docx.Document(path)
+    inline = document.add_paragraph("First ")
+    _add_shape_run(inline, _text_box_xml(_box_paragraph_xml("item", num_id=1), placement="inline"))
+    tracked = document.add_paragraph("Second item")
+    tracked._p.get_or_add_pPr().append(
+        parse_xml(
+            f'<w:pPrChange {_W_NS} w:id="1" w:author="Editor"><w:pPr><w:numPr>'
+            '<w:numId w:val="1"/></w:numPr></w:pPr></w:pPrChange>'
+        )
+    )
+    document.save(path)
+    expected = [(ListItem, "First item"), (ListItem, "Second item")]
+    assert [(type(e), e.text) for e in partition_docx(path)] == expected
+
+    # A separate box must not hide numbering that still belongs to the inline holder.
+    _add_shape_run(inline, _text_box_xml(_box_paragraph_xml("Box.", num_id=1)))
+    document.save(path)
+    assert [(type(e), e.text) for e in partition_docx(path)] == [
+        expected[0],
+        (ListItem, "1. Box."),
+        expected[1],
+    ]
+
+
 def test_partition_docx_numbers_the_paragraphs_of_each_text_box_on_their_own(
     tmp_path: pathlib.Path,
 ):
@@ -2601,23 +2627,31 @@ def test_partition_docx_partitions_each_paragraph_of_nested_text_boxes_once(
 _INLINE_TEXT_BOX_XML = _drawingml_text_box_xml(_box_paragraph_xml("Inner."), placement="inline")
 
 
-def test_partition_docx_reads_one_representation_of_a_floating_text_box(tmp_path: pathlib.Path):
+@pytest.mark.parametrize("nested", [False, True], ids=["body", "nested-box"])
+def test_partition_docx_reads_one_representation_of_a_floating_text_box(
+    tmp_path: pathlib.Path,
+    nested: bool,
+):
     paragraph = _box_paragraph_xml("Box.", shape_xml=_INLINE_TEXT_BOX_XML)
     # The fallback stores the same inline text in a cell. It must not leak into the anchor
     # when the chosen representation emits it as part of the box paragraph.
     fallback = _vml_text_box_xml(_table_xml(paragraph))
     document = docx.Document()
-    _add_shape_run(
-        document.add_paragraph("Anchor."),
-        '<mc:AlternateContent><mc:Choice Requires="wps">'
+    alternate = (
+        '<mc:AlternateContent><mc:Choice Requires="a"><w:drawing/></mc:Choice>'
+        '<mc:Choice Requires="wps">'
         f'{_drawingml_text_box_xml(paragraph)}</mc:Choice><mc:Choice Requires="v">'
         f"{_vml_text_box_xml(_box_paragraph_xml('Other representation.'))}</mc:Choice>"
-        f"<mc:Fallback>{fallback}</mc:Fallback></mc:AlternateContent>",
+        f"<mc:Fallback>{fallback}</mc:Fallback></mc:AlternateContent>"
     )
+    if nested:
+        alternate = _text_box_xml(_box_paragraph_xml("Outer.", shape_xml=alternate))
+    _add_shape_run(document.add_paragraph("Anchor."), alternate)
     path = str(tmp_path / "alternate-text-box.docx")
     document.save(path)
 
-    assert [e.text for e in partition_docx(path)] == ["Anchor.", "Box.Inner."]
+    expected = ["Anchor.", "Outer.", "Box.Inner."] if nested else ["Anchor.", "Box.Inner."]
+    assert [e.text for e in partition_docx(path)] == expected
 
 
 @pytest.mark.parametrize(

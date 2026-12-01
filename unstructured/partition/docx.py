@@ -767,7 +767,7 @@ class _DocxPartitioner:
         if is_bulleted_text(paragraph.text):
             return True
 
-        if paragraph._p.xpath("./w:pPr/w:numPr/*"):
+        if _has_numbering_outside_text_boxes(paragraph._p):
             return not self._is_numbered_heading(paragraph)
 
         if not self._list_labels.has_style_numbering(paragraph):
@@ -1425,10 +1425,20 @@ def _text_boxes(p: CT_P) -> list[etree._Element]:
     """The `w:txbxContent` element of each text box anchored in `p`, in document order.
 
     A text box in an inline DrawingML shape (`wp:inline`) is left out because its runs are part of
-    the text of `p`, and so is the VML copy of a text box in `mc:Fallback`. A text box nested in
-    another text box is left out too, since it is read with that one.
+    the text of `p`. Later choices and the VML fallback copy are skipped. A text box nested in
+    another text box is read with that one.
     """
     return _TEXT_BOXES_XPATH(p, depth=_text_box_depth(p))
+
+
+def _has_numbering_outside_text_boxes(p: CT_P) -> bool:
+    """Preserve the paragraph's existing list classification outside separately emitted boxes."""
+    if "<w:numPr>" not in p.xml:
+        return False
+    boxes = set(_text_boxes(p))
+    if not boxes:
+        return True
+    return any(boxes.isdisjoint(num_pr.iterancestors()) for num_pr in _NUMBERING_XPATH(p))
 
 
 def _text_boxes_by_page(p: CT_P) -> list[list[etree._Element]]:
@@ -1470,32 +1480,57 @@ _TEXT_BOX_NAMESPACES = {
     **nsmap,
     "mc": "http://schemas.openxmlformats.org/markup-compatibility/2006",
 }
-# Use the first choice containing Word text-box content. Later choices and the fallback can
-# represent the same text with different nesting. Apply the same choice to both text paths.
-_SELECTED_BOX_BRANCH = (
-    "[not(ancestor::*[self::mc:Choice or self::mc:Fallback]"
-    "[preceding-sibling::mc:Choice[.//w:txbxContent]])]"
+_MC = "{" + _TEXT_BOX_NAMESPACES["mc"] + "}"
+
+
+def _in_selected_box_branch(context: Any) -> bool:
+    """Select the first box-bearing choice once per AlternateContent in this XPath evaluation."""
+    for branch in context.context_node.iterancestors(_MC + "Choice", _MC + "Fallback"):
+        alternate = branch.getparent()
+        cache = context.eval_context
+        if alternate not in cache:
+            cache[alternate] = next(
+                (
+                    choice
+                    for choice in alternate.iterchildren(_MC + "Choice")
+                    if next(choice.iterdescendants(_W + "txbxContent"), None) is not None
+                ),
+                None,
+            )
+        selected = cache[alternate]
+        if selected is not None and branch is not selected:
+            return False
+    return True
+
+
+_BOX_XPATH_EXTENSIONS = {(None, "in-selected-box-branch"): _in_selected_box_branch}
+_NUMBERING_XPATH = etree.XPath(
+    ".//w:numPr[*][in-selected-box-branch()]", namespaces=nsmap, extensions=_BOX_XPATH_EXTENSIONS
 )
 _PARAGRAPH_TEXT_XPATH = etree.XPath(
     "w:r | w:hyperlink | w:r/descendant::wp:inline[ancestor::w:drawing]"
-    f"{_SELECTED_BOX_BRANCH}"
+    "[in-selected-box-branch()]"
     "[not(ancestor::w:r/parent::w:p/parent::w:txbxContent"
     "[count(ancestor::w:txbxContent) = $depth]"
     "[not(ancestor::mc:Fallback)])]"
     "[1]//w:r",
     namespaces=_TEXT_BOX_NAMESPACES,
+    extensions=_BOX_XPATH_EXTENSIONS,
 )
 _TEXT_BOXES = (
     "w:r//w:txbxContent[count(ancestor::w:txbxContent) = $depth]"
     "[not(ancestor::wp:inline | ancestor::mc:Fallback)]"
-    f"{_SELECTED_BOX_BRANCH}"
+    "[in-selected-box-branch()]"
 )
-_TEXT_BOXES_XPATH = etree.XPath(_TEXT_BOXES, namespaces=_TEXT_BOX_NAMESPACES)
+_TEXT_BOXES_XPATH = etree.XPath(
+    _TEXT_BOXES, namespaces=_TEXT_BOX_NAMESPACES, extensions=_BOX_XPATH_EXTENSIONS
+)
 _TEXT_BOXES_AND_PAGE_BREAKS_XPATH = etree.XPath(
     f"{_TEXT_BOXES} | w:r/w:lastRenderedPageBreak | w:hyperlink/w:r/w:lastRenderedPageBreak"
     "[not(preceding-sibling::w:lastRenderedPageBreak)]"
     "[not(../preceding-sibling::w:r/w:lastRenderedPageBreak)]",
     namespaces=_TEXT_BOX_NAMESPACES,
+    extensions=_BOX_XPATH_EXTENSIONS,
 )
 _TEXT_BOX_DEPTH_XPATH = etree.XPath("count(ancestor::w:txbxContent)", namespaces=nsmap)
 
