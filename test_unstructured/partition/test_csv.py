@@ -9,8 +9,12 @@ import io
 import itertools
 import lzma
 import random
+import socket
 import sys
+import tarfile
+import zipfile
 from pathlib import Path
+from typing import NoReturn
 
 import pandas as pd
 import pytest
@@ -47,6 +51,7 @@ from unstructured.partition.csv import (
     partition_csv,
     read_delimited_text,
 )
+from unstructured.partition.tsv import partition_tsv
 from unstructured.partition.utils.constants import UNSTRUCTURED_INCLUDE_DEBUG_METADATA
 
 EXPECTED_FILETYPE = "text/csv"
@@ -264,13 +269,13 @@ def test_partition_csv_rejects_a_wide_first_line_before_pandas_reads_it(
     ("content", "n_measured_cells"),
     [
         # -- the context's restricted sniffer gives up on this one, so the delimiter is sniffed
-        # -- from the first line without restricting the candidates --
+        # -- from the first line --
         ("h" + "," * 99 + "\n" + "a\n" * 99, 100 * 100),
         # -- every line ending counts as a row, so the blank line makes this 4 rows (Pandas
         # -- reads 3): the measure is an upper bound --
         ("a;b;c\n1;2\n\n4\n", 3 * 4),
-        # -- single-column file; the sniffer finds "a" as the delimiter, giving 2 columns --
-        ("a\nb\nc\nd\n", 4 * 2),
+        # -- single-column file, read as one column --
+        ("a\nb\nc\nd\n", 4 * 1),
         ('"x,\ny",z\n1\n', 2 * 2),  # -- quoted delimiter and newline start no field or row --
         ("a,b\r\nc,d\re,f", 3 * 2),  # -- "\r\n", "\r" and an unterminated last line --
     ],
@@ -371,11 +376,90 @@ def test_read_delimited_text_streams_the_file_in_chunks(monkeypatch: pytest.Monk
 
 
 def test_partition_csv_reads_a_file_with_no_usable_delimiter_as_one_column():
-    # -- the sniffer picks the quote as the delimiter, which cannot delimit fields --
+    # -- each quoted record holds one value and has no field separator --
     elements = partition_csv(file=io.BytesIO(b'"a"\n"b"\n'))
 
     assert (
         elements[0].metadata.text_as_html == "<table><tr><td>a</td></tr><tr><td>b</td></tr></table>"
+    )
+
+
+@pytest.mark.parametrize("include_header", [False, True])
+@pytest.mark.parametrize(
+    "content",
+    [
+        # -- the sniffer took the "t" of "Note" for the delimiter, and the second line, with two of
+        # -- them, raised a Pandas `ParserError` --
+        b"Note\nfirst entry\nwatch the date\nok\n",
+        # -- the "e" of "Header", so each value was split around its "e" --
+        b"Header\nValue1\nValue2\n",
+        # -- a space, when the first line is two words --
+        b"Customer name\nAnn Lee\nBo\n",
+        b"a b c\n1 2 3\n",
+        b"a:b\n1:2\n",
+    ],
+)
+def test_partition_csv_reads_a_single_column_file_as_one_column(
+    content: bytes, include_header: bool, tmp_path: Path
+):
+    lines = content.decode().splitlines()
+    path = tmp_path / "column.csv"
+    path.write_bytes(content)
+
+    elements = partition_csv(filename=str(path), include_header=include_header)
+
+    assert elements[0].text == " ".join(lines)
+    assert elements[0].metadata.text_as_html == (
+        "<table>" + "".join(f"<tr><td>{line}</td></tr>" for line in lines) + "</table>"
+    )
+
+
+@pytest.mark.parametrize("include_header", [False, True])
+@pytest.mark.parametrize("ending", [b"\n", b"\r\n", b"\r"])
+@pytest.mark.parametrize(
+    ("first", "expected"),
+    [(b'"A|B"', "A|B"), (b'"A""|""B"', 'A"|"B')],
+)
+def test_partition_csv_counts_and_reads_quoted_punctuation_as_one_cell(
+    first: bytes,
+    expected: str,
+    ending: bytes,
+    include_header: bool,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    data = ending.join([first, b"C|D|E", b""])
+    monkeypatch.setenv("CSV_MAX_CELLS", "2")
+
+    (table,) = partition_csv(file=io.BytesIO(data), include_header=include_header)
+
+    assert table.text == f"{expected} C|D|E"
+    assert table.metadata.text_as_html == (
+        f"<table><tr><td>{expected}</td></tr><tr><td>C|D|E</td></tr></table>"
+    )
+    monkeypatch.setenv("CSV_MAX_CELLS", "1")
+    with pytest.raises(UnprocessableEntityError, match="CSV_MAX_CELLS"):
+        partition_csv(file=io.BytesIO(data), include_header=include_header)
+
+
+@pytest.mark.parametrize("sep", [",", ";", "|", "\t"])
+@pytest.mark.parametrize("include_header", [False, True])
+def test_partition_csv_finds_the_delimiter_outside_quoted_cells(sep: str, include_header: bool):
+    data = f'\ufeff"A,;|""B"{sep}count\n"C,;|D"{sep}2\n'.encode()
+
+    (table,) = partition_csv(file=io.BytesIO(data), include_header=include_header)
+
+    assert table.text == 'A,;|"B count C,;|D 2'
+    assert table.metadata.text_as_html == (
+        '<table><tr><td>A,;|"B</td><td>count</td></tr><tr><td>C,;|D</td><td>2</td></tr></table>'
+    )
+
+
+def test_partition_csv_preserves_a_literal_quote_after_punctuation_in_an_unquoted_cell():
+    (table,) = partition_csv(file=io.BytesIO(b'first,second\nsay;"hi,2\n'))
+
+    assert table.text == 'first second say;"hi 2'
+    assert table.metadata.text_as_html == (
+        '<table><tr><td>first</td><td>second</td></tr><tr><td>say;"hi</td><td>2</td></tr></table>'
     )
 
 
@@ -490,19 +574,6 @@ class Describe_CsvPartitioningContext:
         with pytest.raises(ValueError, match="either file-path or file-like object must be prov"):
             _CsvPartitioningContext()._validate()
 
-    @pytest.mark.parametrize(
-        "url",
-        [
-            "https://example.com/documents/stanley-cups.csv",
-            "s3://unstructured-test/csv/stanley-cups.csv",
-        ],
-    )
-    def and_it_raises_when_the_file_path_is_a_URL(self, url: str):
-        # -- pandas `get_handle()` would fetch a URL on each read, bypassing the scheme,
-        # -- redirect, and private-address checks applied to `partition(url=...)` --
-        with pytest.raises(ValueError, match="filename must be a local file path"):
-            _CsvPartitioningContext(file_path=url)._validate()
-
     # -- fixtures --------------------------------------------------------------------------------
 
     @pytest.fixture()
@@ -543,13 +614,41 @@ def test_lone_carriage_return_reader_copies_each_character_a_bounded_number_of_t
     assert reader._chars_copied <= 3 * len(data)
 
 
-def test_peek_first_non_blank_line_replays_the_original_chunks():
-    chunks = ["\n" * 10, " \t\n", "a,", "b\n", "c,d\n"]
+@pytest.mark.parametrize("include_header", [False, True])
+@pytest.mark.parametrize("ending", ["\n", "\r\n"])
+@pytest.mark.parametrize(
+    ("first", "expected"), [("x\ty", "x y more"), ("Customer", "Customer more")]
+)
+def test_partition_csv_sniffs_the_separator_after_a_multiline_first_cell(
+    include_header: bool, ending: str, first: str, expected: str, monkeypatch: pytest.MonkeyPatch
+):
+    data = ending.join([f'"{first}', 'more"\tAmount', "Ann\t5", ""]).encode()
+    monkeypatch.setattr(csv_module, "_CSV_CHUNK_CHARS", 3)
+    monkeypatch.setenv("CSV_MAX_CELLS", "4")
 
-    line, replay = csv_module._peek_first_non_blank_line(iter(chunks))
+    (table,) = partition_csv(file=io.BytesIO(data), include_header=include_header)
 
-    assert line == "a,b\n"
-    assert all(a is b for a, b in zip(replay, chunks, strict=True))
+    assert table.text == f"{expected} Amount Ann 5"
+    assert table.metadata.text_as_html == (
+        f"<table><tr><td>{expected}</td><td>Amount</td></tr><tr><td>Ann</td><td>5</td></tr></table>"
+    )
+    monkeypatch.setenv("CSV_MAX_CELLS", "3")
+    with pytest.raises(UnprocessableEntityError, match="CSV_MAX_CELLS"):
+        partition_csv(file=io.BytesIO(data), include_header=include_header)
+
+
+def test_multiline_sniff_bounds_lookahead_and_replays_the_chunks(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(csv_module, "_CSV_CHUNK_CHARS", 1024)
+    data = b'\n"first\n' + b"x" * 200_000 + b'"\tend\n'
+    file = io.BytesIO(data)
+    reader = csv_module._LoneCarriageReturnReader(file, None)
+
+    assert reader.sniff_delimiter() == csv_module._ONE_COLUMN_DELIMITER
+    assert file.tell() <= 65_536 + 1024
+    buffered = list(reader._chunks)
+    replay = reader.iter_chunks()
+    assert all(next(replay) is chunk for chunk in buffered)
+    assert "".join(itertools.chain(buffered, replay)) == data.decode()
 
 
 def test_partition_csv_counts_the_implicit_index_column_of_a_header(
@@ -732,6 +831,29 @@ def test_partition_csv_produces_no_elements_for_an_empty_zstandard_file(tmp_path
         pass
 
     assert partition_csv(str(file_path)) == []
+
+
+@pytest.mark.parametrize("suffix", [".zip", ".tar", ".tar.gz", ".tar.xz"])
+def test_partition_csv_reads_a_single_file_archive_or_compressed_file_by_its_name(
+    tmp_path: Path, suffix: str
+):
+    # -- the file is opened before Pandas sees it, so its name alone says how to decompress it --
+    data = b"a,b\n1,2\n"
+    file_path = tmp_path / f"table.csv{suffix}"
+    if suffix == ".zip":
+        with zipfile.ZipFile(file_path, "w") as archive:
+            archive.writestr("table.csv", data)
+    elif suffix.startswith(".tar"):
+        with tarfile.open(file_path, "w" + suffix[4:].replace(".", ":")) as archive:
+            member = tarfile.TarInfo("table.csv")
+            member.size = len(data)
+            archive.addfile(member, io.BytesIO(data))
+    else:
+        file_path.write_bytes({".bz2": bz2.compress, ".xz": lzma.compress}[suffix](data))
+
+    (table,) = partition_csv(str(file_path))
+
+    assert table.text == "a b 1 2"
 
 
 class _UnsupportedLineReads:
@@ -974,12 +1096,67 @@ def test_partition_csv_headerless_sniffed_read_does_not_hold_the_first_record(
     assert element.text == "x" * 4096 + " y z a b c"
 
 
-def test_partition_csv_rejects_a_URL_filename_without_fetching_it() -> None:
-    # -- port 1 has no listener, so an unguarded call would surface a network error from the
-    # -- fetch attempt rather than this ValueError; a remote document goes through
-    # -- `partition(url=...)`, whose fetch applies the safe-HTTP checks --
-    with pytest.raises(ValueError, match="use partition"):
-        partition_csv("http://127.0.0.1:1/documents/stanley-cups.csv")
+@pytest.mark.parametrize(
+    "filename",
+    [
+        "http://127.0.0.1:1/documents/stanley-cups.csv",
+        "https://example.com/documents/stanley-cups.csv.gz",
+        "s3://unstructured-test/csv/stanley-cups.csv",
+        "file:///nonexistent/stanley-cups.csv",
+    ],
+)
+def test_partition_csv_looks_up_a_URL_filename_locally_and_never_fetches_it(
+    monkeypatch: pytest.MonkeyPatch, mocker: MockFixture, filename: str
+) -> None:
+    # -- Pandas fetches a URL it is given as a string; it is never given one --
+    get_handle_ = mocker.spy(csv_module, "get_handle")
+
+    # -- and an HTTP or S3 fetch would resolve its host first --
+    def no_network(*args: object, **kwargs: object) -> NoReturn:
+        raise AssertionError("partition_csv() reached for the network")
+
+    monkeypatch.setattr(socket, "getaddrinfo", no_network)
+
+    with pytest.raises(FileNotFoundError, match=r"HTTP\(S\) address as `url` to `partition\(\)`"):
+        partition_csv(filename)
+    get_handle_.assert_not_called()
+
+
+def test_partition_csv_preserves_permission_errors_for_URL_shaped_paths(mocker: MockFixture):
+    filename = "https://host/table.csv"
+    error = PermissionError("access denied")
+    mocker.patch.object(csv_module, "open", side_effect=error, create=True)
+
+    with pytest.raises(PermissionError) as exc:
+        partition_csv(filename)
+
+    assert exc.value is error
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="':' is not allowed in a Windows file name")
+def test_partition_csv_reads_a_local_file_whose_name_looks_like_a_URL(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mocker: MockFixture
+) -> None:
+    file_path = tmp_path / "https:" / "example.com" / "table.csv.gz"
+    file_path.parent.mkdir(parents=True)
+    with gzip.open(file_path, "wb") as f:
+        f.write(b"a,b\n1,2\n")
+    monkeypatch.chdir(tmp_path)
+    get_handle_ = mocker.spy(csv_module, "get_handle")
+
+    (table,) = partition_csv("https://example.com/table.csv.gz")
+
+    assert table.text == "a b 1 2"
+    assert table.metadata.filename == "table.csv.gz"
+    # -- Pandas gets the opened file, never the name --
+    assert get_handle_.call_count >= 2
+    assert all(isinstance(c.args[0], io.BufferedReader) for c in get_handle_.call_args_list)
+
+
+def test_partition_csv_rejects_both_a_filename_and_a_file() -> None:
+    with open(example_doc_path("stanley-cups.csv"), "rb") as f:
+        with pytest.raises(ValueError, match="Exactly one of filename and file must be specified"):
+            partition_csv(example_doc_path("stanley-cups.csv"), file=f)
 
 
 # -- records wider than the first ----------------------------------------------------------------
@@ -1132,7 +1309,7 @@ def test_check_cell_count_measures_the_widest_record_pandas_reads(
         io.BytesIO(data), sep=",", header=None, encoding=None, n_columns=n_columns
     )
 
-    assert n_columns == widest
+    assert n_columns == (widest if widest > len(records[0]) else None)
     assert frame.values.tolist() == [
         [cell.replace("\r\n", "\n") for cell in record] + [""] * (widest - len(record))
         for record in records
@@ -1158,7 +1335,7 @@ def test_read_delimited_text_labels_a_header_as_the_read_without_a_width_does(
     data: bytes, sep: str | None
 ):
     expected = read_delimited_text(io.BytesIO(data), sep=sep, header=0, encoding=None)
-    n_columns = check_cell_count(io.BytesIO(data), sep, None)
+    n_columns = len(expected.columns)
 
     frame = read_delimited_text(
         io.BytesIO(data), sep=sep, header=0, encoding=None, n_columns=n_columns
@@ -1166,3 +1343,31 @@ def test_read_delimited_text_labels_a_header_as_the_read_without_a_width_does(
 
     assert list(frame.columns) == list(expected.columns)
     assert frame.values.tolist() == expected.values.tolist()
+
+
+@pytest.mark.parametrize("include_header", [False, True])
+@pytest.mark.parametrize(
+    ("partitioner", "sep"), [(partition_csv, ","), (partition_csv, "\t"), (partition_tsv, "\t")]
+)
+def test_wider_logical_records_match_explicit_padding_at_the_cell_limit(
+    partitioner, sep: str, include_header: bool, monkeypatch: pytest.MonkeyPatch
+):
+    # The final field spans chunks and physical lines. Only separators outside quotes add cells.
+    rows = ["id|label", "01|first", "02|second", '03|"one||""two""\r\nthree"|last']
+    data = ("\r\n".join(rows)).replace("|", sep).encode()
+    padded = ("\r\n".join([row + "|" for row in rows[:3]] + rows[3:])).replace("|", sep).encode()
+    monkeypatch.setattr(csv_module, "_CSV_CHUNK_CHARS", 3)
+    monkeypatch.setenv("CSV_MAX_CELLS", "12")
+
+    (control,) = partitioner(file=io.BytesIO(padded), include_header=include_header)
+    (table,) = partitioner(file=io.BytesIO(data), include_header=include_header)
+
+    assert table.text == control.text
+    assert table.metadata.text_as_html == control.metadata.text_as_html
+    assert table.metadata.text_as_html.count("<td") == 12
+    assert "01 first" in table.text
+    assert table.text.endswith("three last")
+
+    monkeypatch.setenv("CSV_MAX_CELLS", "11")
+    with pytest.raises(UnprocessableEntityError, match="4 rows x 3 columns"):
+        partitioner(file=io.BytesIO(data), include_header=include_header)

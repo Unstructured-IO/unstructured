@@ -27,6 +27,7 @@ from unstructured.documents.elements import (
     TableChunk,
     Title,
 )
+from unstructured.file_utils.model import FileType
 from unstructured.logger import logger
 
 # ================================================================================================
@@ -645,6 +646,7 @@ class PreChunkBuilder:
         self._opts = opts
         self._separator_len = len(opts.text_separator)
         self._elements: list[Element] = []
+        self._contains_table = False
 
         # -- overlap is only between pre-chunks so starts empty --
         self._overlap_prefix: str = ""
@@ -655,6 +657,7 @@ class PreChunkBuilder:
 
     def add_element(self, element: Element) -> None:
         """Add `element` to this section."""
+        self._contains_table = self._contains_table or _element_is_table_family(element)
         # -- do not prefix a table-only pre-chunk with narrative overlap from the prior chunk --
         if (
             self._opts.isolate_table
@@ -727,7 +730,7 @@ class PreChunkBuilder:
                 return len(self._elements) == 0
 
             # -- no non-table element may share a pre-chunk with a `Table` --
-            if _elements_contain_table_family(self._elements):
+            if self._contains_table:
                 return False
 
         # -- an empty pre-chunk will accept any element (including an oversized-element) --
@@ -757,6 +760,7 @@ class PreChunkBuilder:
         """Set working-state values back to "empty", ready to accumulate next pre-chunk."""
         self._overlap_prefix = overlap_prefix
         self._elements.clear()
+        self._contains_table = False
         self._text_segments = [overlap_prefix] if overlap_prefix else []
         self._text_len = len(overlap_prefix)
 
@@ -1183,6 +1187,16 @@ class _TableChunker:
         # -- 33 characters of HTML overhead for each chunk would produce many very small chunks.
         min_html_threshold = 15 if self._opts.use_token_counting else 50
         if not self._html or self._opts.hard_max < min_html_threshold:
+            yield from self._iter_text_only_table_chunks()
+            return
+
+        # A merged PowerPoint cell can cover text that has no visible HTML cell.
+        # Splitting that table by HTML rows would discard part of its extracted text.
+        if (
+            self._table.metadata.filetype in (FileType.PPT.mime_type, FileType.PPTX.mime_type)
+            and self._html_table is not None
+            and self._html_table.text != self._table_text
+        ):
             yield from self._iter_text_only_table_chunks()
             return
 
