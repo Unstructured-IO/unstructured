@@ -4,9 +4,11 @@
 
 from __future__ import annotations
 
+import base64
 import io
 import sys
 import tempfile
+import zlib
 from pathlib import Path
 from typing import Any
 
@@ -57,26 +59,74 @@ EXCEPTED_PAGE_NAME = "Stanley Cups"
 # ------------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("find_subtable", [True, False])
-def test_partition_xlsx_reads_each_cell_as_written(find_subtable: bool, tmp_path: Path):
-    # -- one empty cell made Pandas read a column of whole numbers as floats ("12.0") and one of
-    # -- booleans as 1.0 and 0.0 --
+@pytest.fixture(params=["xlsx", "xls"])
+def mixed_cell_workbook(request: FixtureRequest) -> bytes:
+    if request.param == "xls":
+        # The same rows as below, serialized with xlwt to avoid a test dependency on the writer.
+        return zlib.decompress(
+            base64.b64decode(
+                "eNrtWEtIVGEUPv99zCsfM6aBBmJCVuZCa1EbvamUtdDMFlYENTqXGMbuyDBFuSjL3BUErbI2gps2WpueBraLCJRaCIGgtWz"
+                "VkyD1ds65/7WxZuFASck9w3/uOec/5/vP/75zpyYjs8P3yubgF2oAFRbtIPgybAJL0FXCgPW2TaL7DGCxPfqvKBjAifTp8C"
+                "T/pZ/mkOZ7DhS4qz1DDvAWy3HohbakZVasIjVxDlFBOdQjF3AbLQVQylkVMe9mvp75GHuOM9/DlmvM69F3VhyDSaOterdcx"
+                "UeUSq4rAMJ9wDFv2FIHJfCcVvHF68Lx1aExFY/2/JsV5VoejADOW4tpmalozywU4wSOwBe7AuCzu1MnKjz76toFoP3bcrs/"
+                "i/2GogH0g32SF/gg5MN3lWp0OJxOdifmoRPWoUoFHQ+kzdM6QHPyjJXGbdrYnY6fNXHyO8xoLG6dwqrW+Dkzhgi9poU8biV"
+                "IjpKltnYXIqSjvSYrdSE6ynnrh5dt/XzeEnnIY1DIcoQ3RhgP9/k7H161drUbJ9jSz8e9cylspn6ADZcoAoMLwMWjvgBUc8"
+                "R25pcZdSPLZcyL0QefVe0lUtg3wD5XuLYK29nJ9NrYkiFvRXnw/aGH5YPvjG0oj7bM9RWPThvDUImXVAzj6TcANaJGDN0ke"
+                "mS4TyEPkBnmpb8dJgElLHO35c1XCAsQYjHC3NFodMSSpsixcjQVNXVJ01DTJLLIgiwYmcbqghLizCOwg/yUAMoKt6PiuArG"
+                "3T82PvRxuq/B8SVsn8RWsmArjO2TaAqjAaMpjNZ4q+jgJks8dmo1bouw1CxYKmP5ZbzKeToXidH8FEdVZUSnRYX7TUhaFiS"
+                "NfQKyx9rSSqMstIwea4w4c/Rq04uJT4ZTq3EPCFnPgqwzclAi64z8FTOkWF323vEjHJqdBqUI7lPjeHX8pBB45JFHHnnkkU"
+                "cerUES/OIK/GKnydd1elX0y+86C1gWvc8ka5Y6IIm/NP4x3QsWPlNwPqf1swF04WKJFca43wuJOrH1FCSgi/NI5Lx+8Y+cy"
+                "OzPigPDf24L5dr+Yi55/uX2fwA2ufZP"
+            )
+        )
+
     workbook = openpyxl.Workbook()
-    worksheet = workbook.active
-    for row in ([12, "pen", True], [None, "ink", False], [7, "pad", None], [3, "007", 1.5]):
-        worksheet.append(row)
-    file_path = tmp_path / "cells.xlsx"
-    workbook.save(file_path)
+    for row in (
+        ["Item", "Count", "Active", "Reading", "Mixed"],
+        ["pen", 12, True, 1e-7, 1],
+        ["ink", None, False, -2.75e-29, True],
+        ["pad", 9007199254740991, None, 0, 0],
+        ["007", 0, True, 1.23456789012345, False],
+        ["tape", -3, False, None, "001"],
+    ):
+        workbook.active.append(row)
+    stream = io.BytesIO()
+    workbook.save(stream)
+    return stream.getvalue()
 
-    (table,) = partition_xlsx(str(file_path), find_subtable=find_subtable)
 
-    assert table.text == "12 pen True ink False 7 pad 3 007 1.5"
-    assert table.metadata.text_as_html == (
-        "<table><tr><td>12</td><td>pen</td><td>True</td></tr>"
-        "<tr><td/><td>ink</td><td>False</td></tr>"
-        "<tr><td>7</td><td>pad</td><td/></tr>"
-        "<tr><td>3</td><td>007</td><td>1.5</td></tr></table>"
+@pytest.mark.parametrize("find_subtable", [True, False])
+@pytest.mark.parametrize("include_header", [True, False])
+@pytest.mark.parametrize("infer_table_structure", [True, False])
+def test_partition_xlsx_reads_each_cell_as_written(
+    mixed_cell_workbook: bytes,
+    find_subtable: bool,
+    include_header: bool,
+    infer_table_structure: bool,
+):
+    (table,) = partition_xlsx(
+        file=io.BytesIO(mixed_cell_workbook),
+        find_subtable=find_subtable,
+        include_header=include_header,
+        infer_table_structure=infer_table_structure,
     )
+
+    assert isinstance(table, Table)
+    assert table.text == (
+        "Item Count Active Reading Mixed pen 12 True 1e-07 1 ink False -2.75e-29 True "
+        "pad 9007199254740991 0 0 007 0 True 1.23456789012345 False tape -3 False 001"
+    )
+    if infer_table_structure:
+        assert table.metadata.text_as_html == (
+            "<table><tr><td>Item</td><td>Count</td><td>Active</td><td>Reading</td><td>Mixed</td></tr>"
+            "<tr><td>pen</td><td>12</td><td>True</td><td>1e-07</td><td>1</td></tr>"
+            "<tr><td>ink</td><td/><td>False</td><td>-2.75e-29</td><td>True</td></tr>"
+            "<tr><td>pad</td><td>9007199254740991</td><td/><td>0</td><td>0</td></tr>"
+            "<tr><td>007</td><td>0</td><td>True</td><td>1.23456789012345</td><td>False</td></tr>"
+            "<tr><td>tape</td><td>-3</td><td>False</td><td/><td>001</td></tr></table>"
+        )
+    else:
+        assert table.metadata.text_as_html is None
 
 
 def test_partition_xlsx_from_filename():
@@ -508,6 +558,26 @@ def test_partition_xlsx_applies_the_cell_limit_to_xls_files(
             partition_xlsx(example_doc_path("tests-example.xls"))
     else:
         assert partition_xlsx(example_doc_path("tests-example.xls"))
+
+
+def test_partition_xlsx_keeps_cell_text_that_pandas_reads_as_missing_by_default():
+    workbook = openpyxl.Workbook()
+    worksheet = workbook.active
+    for row in (
+        ["Item", "Status"],
+        ["Pear", "N/A"],
+        ["Fig", "NA"],
+        ["Plum", "null"],
+        ["Kiwi", "None"],
+    ):
+        worksheet.append(row)
+    file = io.BytesIO()
+    workbook.save(file)
+
+    (table,) = partition_xlsx(file=file)
+
+    assert table.text == "Item Status Pear N/A Fig NA Plum null Kiwi None"
+    assert "<td>N/A</td>" in table.metadata.text_as_html
 
 
 # ================================================================================================

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import io
+import math
 import struct
+from collections import defaultdict
 from contextlib import contextmanager
 from functools import cached_property
 from typing import IO, Any, Iterator, Optional
@@ -84,6 +86,13 @@ def partition_xlsx(
         and is the text content of the table (no structure).
     include_header
         Determines whether or not header info is included in text and medatada.text_as_html
+
+    Notes
+    -----
+    The shared XLSX/XLS reader preserves literal text such as "NA", "N/A", "None", and "null".
+    Empty cells and empty strings remain missing. Excel error cells and formula caches retain
+    the engine's existing behavior. Numeric and boolean cells retain their values when a column
+    also contains blanks or text. Excel display formats such as currencies are not applied.
     """
     opts = _XlsxPartitionerOptions(
         file_path=filename,
@@ -176,6 +185,17 @@ def _render_table(frame: pd.DataFrame, opts: _XlsxPartitionerOptions) -> tuple[s
     ).table_text_and_html()
 
 
+def _cell_for_display(value: Any) -> Any:
+    """Protect booleans and fractional numbers before Pandas can coerce the column."""
+    if isinstance(value, bool):
+        return str(value)
+    if isinstance(value, float):
+        # -- the engines return whole numbers as ints and Excel errors as NaN. Treat errors
+        # like empty cells so they cannot promote an otherwise integer column to floats. --
+        return "" if math.isnan(value) else str(value)
+    return value
+
+
 class ExcelWorkbookReader:
     """A validated workbook supporting worksheet-at-a-time reads."""
 
@@ -187,14 +207,17 @@ class ExcelWorkbookReader:
         """Worksheet titles in workbook order."""
         return self._reader.sheet_names
 
-    def parse(self, sheet_name: str, *, header: int | None = None) -> pd.DataFrame:
-        """Read one worksheet with the validated engine and row-compaction policy.
-
-        Each cell is read as the value the workbook holds. Pandas otherwise infers a dtype per
-        column, so one empty cell turns a column of whole numbers into floats ("12" is written
-        "12.0") and a column of booleans into 1.0 and 0.0.
-        """
-        return self._reader.parse(sheet_name=sheet_name, header=header, dtype=object)
+    def parse(
+        self, sheet_name: str, *, header: int | None = None, for_display: bool = False
+    ) -> pd.DataFrame:
+        """Read one worksheet, optionally preserving individual cell values for table output."""
+        return self._reader.parse(
+            sheet_name=sheet_name,
+            header=header,
+            keep_default_na=False,
+            na_values=[""],
+            converters=defaultdict(lambda: _cell_for_display) if for_display else None,
+        )
 
 
 @contextmanager
@@ -304,7 +327,8 @@ class _XlsxPartitionerOptions:
         """The spreadsheet worksheets, each as a data-frame mapped by sheet-name."""
         with open_excel_workbook(self._file_bytes, compact_empty_rows=self.find_subtable) as reader:
             return {
-                name: reader.parse(name, header=self.header_row_idx) for name in reader.sheet_names
+                name: reader.parse(name, header=self.header_row_idx, for_display=True)
+                for name in reader.sheet_names
             }
 
     @cached_property
