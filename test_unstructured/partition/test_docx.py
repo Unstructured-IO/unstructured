@@ -406,9 +406,7 @@ def test_partition_docx_does_not_include_text_from_a_text_box_in_the_paragraph_t
     paragraph.add_run("stick")
     document.save(path)
 
-    (element,) = partition_docx(path)
-
-    assert element.text == "Fetch stick"
+    assert [element.text for element in partition_docx(path)] == ["Fetch stick", "squirrel"]
 
 
 def _docx_with_body_xml(tmp_path, *body_xml: str) -> str:
@@ -2581,9 +2579,11 @@ _INLINE_TEXT_BOX_XML = _drawingml_text_box_xml(_box_paragraph_xml("Inner."), pla
             id="in-a-table",
         ),
         pytest.param(
-            _content_control_xml(_box_paragraph_xml("Control.", shape_xml=_INLINE_TEXT_BOX_XML)),
-            ["Anchor.Inner.", "In the box."],
-            id="in-a-content-control",
+            _content_control_xml(
+                _content_control_xml(_box_paragraph_xml("Control.", shape_xml=_INLINE_TEXT_BOX_XML))
+            ),
+            ["Anchor.", "Control.Inner.", "In the box."],
+            id="in-nested-content-controls",
         ),
         pytest.param(
             '<w:p><w:hyperlink w:anchor="top">'
@@ -2604,7 +2604,7 @@ _INLINE_TEXT_BOX_XML = _drawingml_text_box_xml(_box_paragraph_xml("Inner."), pla
         ),
     ],
 )
-def test_partition_docx_keeps_the_text_of_an_inline_shape_text_box_paragraphs_do_not_reach(
+def test_partition_docx_partitions_nested_inline_shape_text_once(
     box_content_xml: str, expected_texts: list[str], tmp_path: pathlib.Path
 ):
     document = docx.Document()
@@ -2618,9 +2618,8 @@ def test_partition_docx_keeps_the_text_of_an_inline_shape_text_box_paragraphs_do
 
     elements = partition_docx(path)
 
-    # -- the paragraphs of a table or a content control in a text box give no elements, and the
-    # -- runs of a hyperlink are not searched for shapes, so the text of an inline shape there
-    # -- stays in the text of the paragraph the text box is anchored in, once --
+    # -- unwrapping content controls exposes their paragraph as a box paragraph. Inline shapes
+    # -- in table cells or hyperlinks still contribute to the nearest enclosing anchor read here. --
     assert [e.text for e in elements] == [*expected_texts, "After."]
 
 
