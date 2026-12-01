@@ -9,8 +9,10 @@ import io
 import sys
 import tempfile
 import zlib
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+from zipfile import ZipFile
 
 import networkx as nx
 import numpy as np
@@ -59,36 +61,55 @@ EXCEPTED_PAGE_NAME = "Stanley Cups"
 # ------------------------------------------------------------------------------------------------
 
 
+_MIXED_CELL_ROWS = (
+    ("Item", "Count", "Active", "Reading", "Mixed", "Number", "Mixed reading", "Date", "Error"),
+    ("pen", 12, True, 1e-7, 1, 1e23, "text", datetime(2024, 2, 3, 12, 34, 56), 9007199254740991),
+    ("ink", None, False, -2.75e-29, True, -1e23, None, None, "#N/A"),
+    ("pad", 9007199254740991, None, 0, 0, 6.02214076e23, 1e23),
+    ("007", 0, True, 1.23456789012345, False, 2**53, -1e23),
+    ("tape", -3, False, None, "001", 2**53 + 2, 6.02214076e23),
+    ("card", None, None, None, None, 1e300, 2**53),
+    ("clip", None, None, None, None, 1, 2**53 + 2),
+    ("box", None, None, None, None, -1, 1e300),
+    (-1e23,),
+)
+
+
 @pytest.fixture(params=["xlsx", "xls"])
 def mixed_cell_workbook(request: FixtureRequest) -> bytes:
     if request.param == "xls":
-        # The same rows as below, serialized with xlwt to avoid a test dependency on the writer.
+        # Generate with xlwt, which is only needed when updating this BIFF fixture:
+        # book = xlwt.Workbook()
+        # sheet = book.add_sheet("Stock")
+        # for r, row in enumerate(_MIXED_CELL_ROWS):
+        #     for c, v in enumerate(row):
+        #         if v == "#N/A": sheet.row(r).set_cell_error(c, 0x2A)
+        #         elif isinstance(v, datetime):
+        #             sheet.write(r, c, v, xlwt.easyxf(num_format_str="YYYY-MM-DD hh:mm:ss"))
+        #         elif v is not None: sheet.write(r, c, v)
+        # book.save(stream); encode stream.getvalue() with zlib and base64.
         return zlib.decompress(
             base64.b64decode(
-                "eNrtWEtIVGEUPv99zCsfM6aBBmJCVuZCa1EbvamUtdDMFlYENTqXGMbuyDBFuSjL3BUErbI2gps2WpueBraLCJRaCIGgtWz"
-                "VkyD1ds65/7WxZuFASck9w3/uOec/5/vP/75zpyYjs8P3yubgF2oAFRbtIPgybAJL0FXCgPW2TaL7DGCxPfqvKBjAifTp8C"
-                "T/pZ/mkOZ7DhS4qz1DDvAWy3HohbakZVasIjVxDlFBOdQjF3AbLQVQylkVMe9mvp75GHuOM9/DlmvM69F3VhyDSaOterdcx"
-                "UeUSq4rAMJ9wDFv2FIHJfCcVvHF68Lx1aExFY/2/JsV5VoejADOW4tpmalozywU4wSOwBe7AuCzu1MnKjz76toFoP3bcrs/"
-                "i/2GogH0g32SF/gg5MN3lWp0OJxOdifmoRPWoUoFHQ+kzdM6QHPyjJXGbdrYnY6fNXHyO8xoLG6dwqrW+Dkzhgi9poU8biV"
-                "IjpKltnYXIqSjvSYrdSE6ynnrh5dt/XzeEnnIY1DIcoQ3RhgP9/k7H161drUbJ9jSz8e9cylspn6ADZcoAoMLwMWjvgBUc8"
-                "R25pcZdSPLZcyL0QefVe0lUtg3wD5XuLYK29nJ9NrYkiFvRXnw/aGH5YPvjG0oj7bM9RWPThvDUImXVAzj6TcANaJGDN0ke"
-                "mS4TyEPkBnmpb8dJgElLHO35c1XCAsQYjHC3NFodMSSpsixcjQVNXVJ01DTJLLIgiwYmcbqghLizCOwg/yUAMoKt6PiuArG"
-                "3T82PvRxuq/B8SVsn8RWsmArjO2TaAqjAaMpjNZ4q+jgJks8dmo1bouw1CxYKmP5ZbzKeToXidH8FEdVZUSnRYX7TUhaFiS"
-                "NfQKyx9rSSqMstIwea4w4c/Rq04uJT4ZTq3EPCFnPgqwzclAi64z8FTOkWF323vEjHJqdBqUI7lPjeHX8pBB45JFHHnnkkU"
-                "cerUES/OIK/GKnydd1elX0y+86C1gWvc8ka5Y6IIm/NP4x3QsWPlNwPqf1swF04WKJFca43wuJOrH1FCSgi/NI5Lx+8Y+cy"
-                "OzPigPDf24L5dr+Yi55/uX2fwA2ufZP"
+                "eJztWF1oFFcUPvfO767ZZDeNbbUgq6CtqQFtHyyi2cSsf4Wkah+sItRNdqhLzG4YNyX6YK02UGgLhT419UXQB1/8ebC2VUHB/i"
+                "AFS/sgCGK2lr70qX/SB832nHPvjBO7ggttijBnmTP3nHPv+b45d+7c2fnuWmbq6Jn5NXhAusGA6XoC7IhP4JEIjDRgvF6nZnB2"
+                "8ajH8lhJwsWJtC04n/rWoTmk+a6BhNPmZdQAP+KxE0ZhoFL2srMoa5lDQRCHNagFHEFPK8xjVu2sh1g/wfoU97zAuoc9H7Beg3"
+                "2nxA64lhvofEnfxa/JRRxrBcp7jsfcYM8KmAvf0F381odC9bWg1y8V9jxmgQVmCxwDnNANXtnzyX4ajmOlYDtKV39/Vz6f3b17"
+                "1cjIqr17p6ADZ/0Y/FnPAvwRLO9L2dg/u34B6P9rpt95iN/F2XzQ/5E0AQ5CfRevlglIwXsmRSx4tVoZGr4Lk3QD8IH+TVVvxA"
+                "Loq4yVq7jme4eqpTc9vGG2eoViqfwGhvpL414RQwNjI4Oen9KOrK86YIp8oephv3W+X/ENgFGvjM6qN15Fo1QeJlehiHr58pUU"
+                "KIx6bKxAY6jgF+m0pzSKvsHKeBJZqUdResajKMVLtAV1Edq4neGFmsYS3D3x6/f9g5tzr7PnIG8/apNaTKWAOrxNI3BwK0eSrG"
+                "kD6+QRz7M+xFmf4fZ81h1YMjwv2TxXN9Yf5j7vcHQJ4rzI8kPu2Uj7OWxP/LLlswUTt3NLsX1yQ21/x8nruaOwCDGLOJ5+h2GZ"
+                "WCYmPyb5PBechX6g3WQ97x8PN1emNfe6mm3RBvf09WRYK4uqI0JL6lopy0DLCC0TLTO0LLSs0LLRskPLQcsJLRctVzMSDRgJZk"
+                "Q1PiCTfMUZeIEQpIttyfwMnA/BfDaeujD52/X93aqvqXFVnDjdebn2tew6m1eZiVcyjDtYs+M7zn91euHPPcpD3NSmlusjfrIB"
+                "P8n85mhGkhmpjJIZ9X7S/srCsvhCRc2Qr4zyuaKihNcpCMngOs1EMhipRWc3uBIBu4vI3WA8xUfyjKh+hPPUl9uuTtRu5ZXHjl"
+                "SC0MwGaCbnSem6m+E6IaZmpO4mo97c/v7aq5d+z6moGdbAZHQlPX3KE0G/QuhWA3SL0Vs1usXod/BKKb+la6z6EVabRrMYTUTQ"
+                "LEYLrp7Q7AZoNqOldRabsxwZg3dX/7TygPLYkaugLE6DLA5nyWjODmcJ7j6HM4hIBrdBBpcztOsMLmegV2HK4HKGgBVlSPD6vJ"
+                "+BeiU4Q1DdbtkOn0rGhPuShFhiiSWWWGL514U2Odpz6HWFXiJoK1ebrvqucw+P6f/n00QssyBboYK/Kv6XXAdlPPuwr6n750mw"
+                "RJBLPOKY4HshyTZE92EYBpnHcFPYJPjHSUSv55EHppuGepg0jT/dDM//GP9vgFtgpA=="
             )
         )
 
     workbook = openpyxl.Workbook()
-    for row in (
-        ["Item", "Count", "Active", "Reading", "Mixed"],
-        ["pen", 12, True, 1e-7, 1],
-        ["ink", None, False, -2.75e-29, True],
-        ["pad", 9007199254740991, None, 0, 0],
-        ["007", 0, True, 1.23456789012345, False],
-        ["tape", -3, False, None, "001"],
-    ):
+    for row in _MIXED_CELL_ROWS:
         workbook.active.append(row)
     stream = io.BytesIO()
     workbook.save(stream)
@@ -104,7 +125,7 @@ def test_partition_xlsx_reads_each_cell_as_written(
     include_header: bool,
     infer_table_structure: bool,
 ):
-    (table,) = partition_xlsx(
+    table, *trailing = partition_xlsx(
         file=io.BytesIO(mixed_cell_workbook),
         find_subtable=find_subtable,
         include_header=include_header,
@@ -112,21 +133,69 @@ def test_partition_xlsx_reads_each_cell_as_written(
     )
 
     assert isinstance(table, Table)
-    assert table.text == (
-        "Item Count Active Reading Mixed pen 12 True 1e-07 1 ink False -2.75e-29 True "
-        "pad 9007199254740991 0 0 007 0 True 1.23456789012345 False tape -3 False 001"
-    )
+    rows = [
+        ("Item", "Count", "Active", "Reading", "Mixed", "Number", "Mixed reading", "Date", "Error"),
+        (
+            "pen",
+            "12",
+            "True",
+            "1e-07",
+            "1",
+            "1e+23",
+            "text",
+            "2024-02-03 12:34:56",
+            "9007199254740991",
+        ),
+        ("ink", "", "False", "-2.75e-29", "True", "-1e+23", "", "", ""),
+        ("pad", "9007199254740991", "", "0", "0", "6.02214076e+23", "1e+23", "", ""),
+        ("007", "0", "True", "1.23456789012345", "False", "9007199254740992", "-1e+23", "", ""),
+        ("tape", "-3", "False", "", "001", "9007199254740994", "6.02214076e+23", "", ""),
+        ("card", "", "", "", "", "1e+300", "9007199254740992", "", ""),
+        ("clip", "", "", "", "", "1", "9007199254740994", "", ""),
+        ("box", "", "", "", "", "-1", "1e+300", "", ""),
+    ]
+    if find_subtable:
+        assert [element.text for element in trailing] == ["-1e+23"]
+    else:
+        assert not trailing
+        rows.append(("-1e+23", "", "", "", "", "", "", "", ""))
+
+    # A date column inferred by Pandas renders missing dates as NaT, as on main.
+    if include_header:
+        rows = [(*row[:7], "NaT", row[8]) if i > 1 else row for i, row in enumerate(rows)]
+
+    assert table.text == " ".join(cell for row in rows for cell in row if cell)
     if infer_table_structure:
-        assert table.metadata.text_as_html == (
-            "<table><tr><td>Item</td><td>Count</td><td>Active</td><td>Reading</td><td>Mixed</td></tr>"
-            "<tr><td>pen</td><td>12</td><td>True</td><td>1e-07</td><td>1</td></tr>"
-            "<tr><td>ink</td><td/><td>False</td><td>-2.75e-29</td><td>True</td></tr>"
-            "<tr><td>pad</td><td>9007199254740991</td><td/><td>0</td><td>0</td></tr>"
-            "<tr><td>007</td><td>0</td><td>True</td><td>1.23456789012345</td><td>False</td></tr>"
-            "<tr><td>tape</td><td>-3</td><td>False</td><td/><td>001</td></tr></table>"
-        )
+        html_rows = [
+            "<tr>" + "".join(f"<td>{cell}</td>" if cell else "<td/>" for cell in row) + "</tr>"
+            for row in rows
+        ]
+        assert table.metadata.text_as_html == "<table>" + "".join(html_rows) + "</table>"
     else:
         assert table.metadata.text_as_html is None
+
+
+@pytest.mark.parametrize("find_subtable", [False, True])
+def test_xlsx_keeps_exact_integer_tokens_distinct_from_scientific_numbers(find_subtable: bool):
+    # Both cells have the same nearest double. Only the first stores the full integer in XML.
+    book = openpyxl.Workbook()
+    book.active.append(["Integer", "Reading"])
+    book.active.append([12345, 1e23])
+    original, modified = io.BytesIO(), io.BytesIO()
+    book.save(original)
+    with ZipFile(original) as source, ZipFile(modified, "w") as target:
+        for entry in source.infolist():
+            data = source.read(entry)
+            if entry.filename == "xl/worksheets/sheet1.xml":
+                assert data.count(b"<v>12345</v>") == 1
+                data = data.replace(b"<v>12345</v>", b"<v>99999999999999991611392</v>")
+            target.writestr(entry, data)
+    (table,) = partition_xlsx(file=modified, find_subtable=find_subtable, include_header=True)
+    assert table.text == "Integer Reading 99999999999999991611392 1e+23"
+    assert table.metadata.text_as_html == (
+        "<table><tr><td>Integer</td><td>Reading</td></tr>"
+        "<tr><td>99999999999999991611392</td><td>1e+23</td></tr></table>"
+    )
 
 
 def test_partition_xlsx_from_filename():
@@ -937,10 +1006,9 @@ class Describe_RowCompactingOpenpyxlReader:
 
         actual = partition()
 
-        class StockReader(OpenpyxlReader):
-            pass
-
-        mocker.patch("unstructured.partition.xlsx._RowCompactingOpenpyxlReader", StockReader)
+        mocker.patch.object(
+            _RowCompactingOpenpyxlReader, "get_sheet_data", OpenpyxlReader.get_sheet_data
+        )
         assert actual == partition()
 
 
