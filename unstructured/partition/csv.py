@@ -161,9 +161,8 @@ def read_delimited_text(
     converted to "\n". "\r\n" is left alone, so text inside quoted fields of a "\r\n" file is
     unchanged.
 
-    When `sep` is `None` the delimiter is sniffed by `_sniff_delimiter()` from the first non-blank
-    line, the same way `check_cell_count()` measures it, rather than leaving Pandas to sniff its
-    own.
+    When `sep` is `None`, the reader and `check_cell_count()` sniff the same sample. If the first
+    nonblank line starts a quoted cell that spans lines, both peek past it for a separator.
     """
     reader = _LoneCarriageReturnReader(file, encoding)
     # -- each cell is read as the text the file holds: by default Pandas empties a cell that says
@@ -177,7 +176,7 @@ def read_delimited_text(
     first_line = ""
     try:
         if sep is None:
-            sep = _sniff_delimiter(_normalize_line_endings(reader.peek_first_non_blank_line()))
+            sep = reader.sniff_delimiter()
             if header == 0:
                 # -- a line the sniff skipped can hold the header record: re-peek with the
                 # -- sniffed delimiter, now that it is known --
@@ -373,7 +372,6 @@ def check_cell_count(
     space in proportion to the input.
     """
     max_cells = env_config.CSV_MAX_CELLS
-    chunks = (_normalize_line_endings(c) for c in _iter_decoded_chunks(file, encoding))
 
     def raise_limit_exceeded(n_rows: int, n_cols: int) -> NoReturn:
         raise UnprocessableEntityError(
@@ -385,8 +383,12 @@ def check_cell_count(
     # -- engine, which skips more kinds of blank line --
     python_engine = delimiter is None
     if delimiter is None:
-        first_line, chunks = _peek_first_non_blank_line(chunks)
-        delimiter = _sniff_delimiter(first_line)
+        reader = _LoneCarriageReturnReader(file, encoding, errors="replace")
+        delimiter = reader.sniff_delimiter()
+        decoded = reader.iter_chunks()
+    else:
+        decoded = _iter_decoded_chunks(file, encoding)
+    chunks = (_normalize_line_endings(chunk) for chunk in decoded)
 
     n_cols, chunks = _first_record_width(
         chunks, delimiter, python_engine, max_cells, raise_limit_exceeded
@@ -440,9 +442,9 @@ class _LoneCarriageReturnReader(io.TextIOBase):
     linear in the size of the file; `._chars_copied` counts the copies.
     """
 
-    def __init__(self, file: IO[bytes], encoding: str | None):
+    def __init__(self, file: IO[bytes], encoding: str | None, *, errors: str = "strict"):
         self._file = file
-        self._decoder = codecs.getincrementaldecoder(_python_encoding(encoding))()
+        self._decoder = codecs.getincrementaldecoder(_python_encoding(encoding))(errors=errors)
         self._chunks: collections.deque[str] = collections.deque()
         self._offset = 0  # -- read position in the first queued chunk --
         self._held_cr = False
@@ -450,11 +452,16 @@ class _LoneCarriageReturnReader(io.TextIOBase):
         self._eof = False
         self._chars_copied = 0
 
+    def sniff_delimiter(self) -> str:
+        sample = self.peek_first_non_blank_line(for_sniffing=True)
+        return _sniff_delimiter(_normalize_line_endings(sample))
+
     def peek_first_non_blank_line(
         self,
         *,
         line_is_blank: Callable[[str], bool] | None = None,
         max_peek_chunks: int | None = None,
+        for_sniffing: bool = False,
     ) -> str:
         """The first line that is not blank, or "" if there is none, without consuming it.
 
@@ -512,7 +519,14 @@ class _LoneCarriageReturnReader(io.TextIOBase):
                         chunk = self._chunks[idx]
                         end = chunk.find("\n") + 1 or len(chunk)
                         append_segment(line_parts, chunk, 0, end)
-                    return self._join(line_parts)
+                    line = self._join(line_parts)
+                    if (
+                        for_sniffing
+                        and line.startswith('"')
+                        and not _record_is_complete(line, _ONE_COLUMN_DELIMITER)
+                    ):
+                        return self._multiline_sniff_sample(line, idx, end)
+                    return line
                 if line_parts[-1].endswith("\n"):
                     line_parts = []
                 if end == len(chunk):
@@ -521,6 +535,34 @@ class _LoneCarriageReturnReader(io.TextIOBase):
                     start = end
         except _TooFarToPeek:
             return ""
+
+    def _multiline_sniff_sample(self, line: str, idx: int, start: int) -> str:
+        """Look past an open first cell for a separator on its closing line.
+
+        Keep at most another 65,536 characters after the first physical line. All chunks
+        stay queued for the real read. Masking folds a multiline quoted cell onto one line.
+        """
+        parts = [line]
+        remaining = 64 * 1024
+        while remaining:
+            if idx == len(self._chunks):
+                if not self._fill():
+                    break
+                continue
+            chunk = self._chunks[idx]
+            part = chunk[start : start + remaining]
+            parts.append(part)
+            remaining -= len(part)
+            idx, start = idx + 1, 0
+        return _delimiter_sample("".join(parts)).partition("\n")[0]
+
+    def iter_chunks(self) -> Iterator[str]:
+        """Consume queued and subsequent decoded chunks with CRLF pairs kept together."""
+        while self._chunks or self._fill():
+            if self._chunks:
+                chunk = self._chunks.popleft()
+                start, self._offset = self._offset, 0
+                yield self._slice(chunk, start, len(chunk))
 
     def read(self, size: int | None = -1) -> str:
         parts: list[str] = []
@@ -630,14 +672,28 @@ def _normalize_line_endings(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
+_CSV_DELIMITERS = ",;|"
+_SNIFFED_DELIMITERS = _CSV_DELIMITERS + "\t"
+
+# A quote opens a field at the start of a record or after a possible delimiter. Doubled quotes
+# stay inside the field. A sample can end partway through a quoted field that spans lines.
+_QUOTED_SAMPLE_FIELD = re.compile(
+    rf'(?<![^{re.escape(_SNIFFED_DELIMITERS)}\r\n])"[^"]*(?:""[^"]*)*("|\Z)'
+)
+
+
+def _delimiter_sample(text: str) -> str:
+    """Hide quoted cell contents from Sniffer's character-frequency heuristic."""
+    text = text.lstrip("\ufeff")
+    return _QUOTED_SAMPLE_FIELD.sub(r'"x\1', text) if '"' in text else text
+
+
 def _sniff_delimiter(first_line: str) -> str:
-    """The delimiter `csv.Sniffer` finds in `first_line`, or `_ONE_COLUMN_DELIMITER`."""
+    """Sniff common field separators on the first line, treating other text as one column."""
     try:
-        delimiter = csv.Sniffer().sniff(first_line).delimiter
+        return csv.Sniffer().sniff(_delimiter_sample(first_line), _SNIFFED_DELIMITERS).delimiter
     except csv.Error:
         return _ONE_COLUMN_DELIMITER
-    # -- a quote or line ending cannot delimit fields --
-    return _ONE_COLUMN_DELIMITER if delimiter in ('"', "\n", "\r") else delimiter
 
 
 def _iter_decoded_chunks(file: IO[bytes], encoding: str | None) -> Iterator[str]:
@@ -653,38 +709,6 @@ def _iter_decoded_chunks(file: IO[bytes], encoding: str | None) -> Iterator[str]
             yield text
     if text := decoder.decode(b"", final=True):
         yield text.lstrip("\ufeff") if at_start else text
-
-
-def _peek_first_non_blank_line(chunks: Iterator[str]) -> tuple[str, Iterator[str]]:
-    """The first line of `chunks` that is not blank, and all of `chunks`, that line included.
-
-    The line ends with its "\n"; it is "" when every line is blank. Each chunk read is queued
-    unchanged for the returned chunks, and only the non-blank line itself is copied.
-    """
-    read: list[str] = []
-    line_parts: list[str] = []  # -- the current line, kept only until it proves blank --
-    for chunk in chunks:
-        read.append(chunk)
-        start = 0
-        while start < len(chunk):
-            end = chunk.find("\n", start) + 1 or len(chunk)
-            segment = chunk[start:end]
-            line_parts.append(segment)
-            if segment and not segment.isspace():
-                if not segment.endswith("\n"):
-                    # -- complete the line from the chunks that follow --
-                    for more in chunks:
-                        read.append(more)
-                        end = more.find("\n") + 1 or len(more)
-                        line_parts.append(more[:end])
-                        if line_parts[-1].endswith("\n"):
-                            break
-                return "".join(line_parts), itertools.chain(read, chunks)
-            if segment.endswith("\n"):
-                line_parts = []
-            start = end
-    line = "".join(line_parts)
-    return (line if line.strip() else ""), iter(read)
 
 
 def _first_record_width(
@@ -862,7 +886,8 @@ class _CsvPartitioningContext:
             )
 
         try:
-            return sniffer.sniff(data, delimiters=",;|").delimiter
+            sample = _delimiter_sample(_normalize_line_endings(data))
+            return sniffer.sniff(sample, delimiters=_CSV_DELIMITERS).delimiter
         except csv.Error:
             # -- sniffing will fail on single-column csv as no default can be assumed --
             return None

@@ -267,13 +267,13 @@ def test_partition_csv_rejects_a_wide_first_line_before_pandas_reads_it(
     ("content", "n_measured_cells"),
     [
         # -- the context's restricted sniffer gives up on this one, so the delimiter is sniffed
-        # -- from the first line without restricting the candidates --
+        # -- from the first line --
         ("h" + "," * 99 + "\n" + "a\n" * 99, 100 * 100),
         # -- every line ending counts as a row, so the blank line makes this 4 rows (Pandas
         # -- reads 3): the measure is an upper bound --
         ("a;b;c\n1;2\n\n4\n", 3 * 4),
-        # -- single-column file; the sniffer finds "a" as the delimiter, giving 2 columns --
-        ("a\nb\nc\nd\n", 4 * 2),
+        # -- single-column file, read as one column --
+        ("a\nb\nc\nd\n", 4 * 1),
         ('"x,\ny",z\n1\n', 2 * 2),  # -- quoted delimiter and newline start no field or row --
         ("a,b\r\nc,d\re,f", 3 * 2),  # -- "\r\n", "\r" and an unterminated last line --
     ],
@@ -374,11 +374,90 @@ def test_read_delimited_text_streams_the_file_in_chunks(monkeypatch: pytest.Monk
 
 
 def test_partition_csv_reads_a_file_with_no_usable_delimiter_as_one_column():
-    # -- the sniffer picks the quote as the delimiter, which cannot delimit fields --
+    # -- each quoted record holds one value and has no field separator --
     elements = partition_csv(file=io.BytesIO(b'"a"\n"b"\n'))
 
     assert (
         elements[0].metadata.text_as_html == "<table><tr><td>a</td></tr><tr><td>b</td></tr></table>"
+    )
+
+
+@pytest.mark.parametrize("include_header", [False, True])
+@pytest.mark.parametrize(
+    "content",
+    [
+        # -- the sniffer took the "t" of "Note" for the delimiter, and the second line, with two of
+        # -- them, raised a Pandas `ParserError` --
+        b"Note\nfirst entry\nwatch the date\nok\n",
+        # -- the "e" of "Header", so each value was split around its "e" --
+        b"Header\nValue1\nValue2\n",
+        # -- a space, when the first line is two words --
+        b"Customer name\nAnn Lee\nBo\n",
+        b"a b c\n1 2 3\n",
+        b"a:b\n1:2\n",
+    ],
+)
+def test_partition_csv_reads_a_single_column_file_as_one_column(
+    content: bytes, include_header: bool, tmp_path: Path
+):
+    lines = content.decode().splitlines()
+    path = tmp_path / "column.csv"
+    path.write_bytes(content)
+
+    elements = partition_csv(filename=str(path), include_header=include_header)
+
+    assert elements[0].text == " ".join(lines)
+    assert elements[0].metadata.text_as_html == (
+        "<table>" + "".join(f"<tr><td>{line}</td></tr>" for line in lines) + "</table>"
+    )
+
+
+@pytest.mark.parametrize("include_header", [False, True])
+@pytest.mark.parametrize("ending", [b"\n", b"\r\n", b"\r"])
+@pytest.mark.parametrize(
+    ("first", "expected"),
+    [(b'"A|B"', "A|B"), (b'"A""|""B"', 'A"|"B')],
+)
+def test_partition_csv_counts_and_reads_quoted_punctuation_as_one_cell(
+    first: bytes,
+    expected: str,
+    ending: bytes,
+    include_header: bool,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    data = ending.join([first, b"C|D|E", b""])
+    monkeypatch.setenv("CSV_MAX_CELLS", "2")
+
+    (table,) = partition_csv(file=io.BytesIO(data), include_header=include_header)
+
+    assert table.text == f"{expected} C|D|E"
+    assert table.metadata.text_as_html == (
+        f"<table><tr><td>{expected}</td></tr><tr><td>C|D|E</td></tr></table>"
+    )
+    monkeypatch.setenv("CSV_MAX_CELLS", "1")
+    with pytest.raises(UnprocessableEntityError, match="CSV_MAX_CELLS"):
+        partition_csv(file=io.BytesIO(data), include_header=include_header)
+
+
+@pytest.mark.parametrize("sep", [",", ";", "|", "\t"])
+@pytest.mark.parametrize("include_header", [False, True])
+def test_partition_csv_finds_the_delimiter_outside_quoted_cells(sep: str, include_header: bool):
+    data = f'\ufeff"A,;|""B"{sep}count\n"C,;|D"{sep}2\n'.encode()
+
+    (table,) = partition_csv(file=io.BytesIO(data), include_header=include_header)
+
+    assert table.text == 'A,;|"B count C,;|D 2'
+    assert table.metadata.text_as_html == (
+        '<table><tr><td>A,;|"B</td><td>count</td></tr><tr><td>C,;|D</td><td>2</td></tr></table>'
+    )
+
+
+def test_partition_csv_preserves_a_literal_quote_after_punctuation_in_an_unquoted_cell():
+    (table,) = partition_csv(file=io.BytesIO(b'first,second\nsay;"hi,2\n'))
+
+    assert table.text == 'first second say;"hi 2'
+    assert table.metadata.text_as_html == (
+        '<table><tr><td>first</td><td>second</td></tr><tr><td>say;"hi</td><td>2</td></tr></table>'
     )
 
 
@@ -533,13 +612,41 @@ def test_lone_carriage_return_reader_copies_each_character_a_bounded_number_of_t
     assert reader._chars_copied <= 3 * len(data)
 
 
-def test_peek_first_non_blank_line_replays_the_original_chunks():
-    chunks = ["\n" * 10, " \t\n", "a,", "b\n", "c,d\n"]
+@pytest.mark.parametrize("include_header", [False, True])
+@pytest.mark.parametrize("ending", ["\n", "\r\n"])
+@pytest.mark.parametrize(
+    ("first", "expected"), [("x\ty", "x y more"), ("Customer", "Customer more")]
+)
+def test_partition_csv_sniffs_the_separator_after_a_multiline_first_cell(
+    include_header: bool, ending: str, first: str, expected: str, monkeypatch: pytest.MonkeyPatch
+):
+    data = ending.join([f'"{first}', 'more"\tAmount', "Ann\t5", ""]).encode()
+    monkeypatch.setattr(csv_module, "_CSV_CHUNK_CHARS", 3)
+    monkeypatch.setenv("CSV_MAX_CELLS", "4")
 
-    line, replay = csv_module._peek_first_non_blank_line(iter(chunks))
+    (table,) = partition_csv(file=io.BytesIO(data), include_header=include_header)
 
-    assert line == "a,b\n"
-    assert all(a is b for a, b in zip(replay, chunks, strict=True))
+    assert table.text == f"{expected} Amount Ann 5"
+    assert table.metadata.text_as_html == (
+        f"<table><tr><td>{expected}</td><td>Amount</td></tr><tr><td>Ann</td><td>5</td></tr></table>"
+    )
+    monkeypatch.setenv("CSV_MAX_CELLS", "3")
+    with pytest.raises(UnprocessableEntityError, match="CSV_MAX_CELLS"):
+        partition_csv(file=io.BytesIO(data), include_header=include_header)
+
+
+def test_multiline_sniff_bounds_lookahead_and_replays_the_chunks(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(csv_module, "_CSV_CHUNK_CHARS", 1024)
+    data = b'\n"first\n' + b"x" * 200_000 + b'"\tend\n'
+    file = io.BytesIO(data)
+    reader = csv_module._LoneCarriageReturnReader(file, None)
+
+    assert reader.sniff_delimiter() == csv_module._ONE_COLUMN_DELIMITER
+    assert file.tell() <= 65_536 + 1024
+    buffered = list(reader._chunks)
+    replay = reader.iter_chunks()
+    assert all(next(replay) is chunk for chunk in buffered)
+    assert "".join(itertools.chain(buffered, replay)) == data.decode()
 
 
 def test_partition_csv_counts_the_implicit_index_column_of_a_header(
