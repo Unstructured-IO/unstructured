@@ -412,13 +412,16 @@ def convert_to_bytes(file: bytes | IO[bytes]) -> bytes:
     ):
         # -- a stream's path can be replaced, removed, or relative to an old cwd;
         # -- read the open handle and preserve the caller's position instead --
-        position = file.tell()
+        # -- iteration can disable tell() on a text wrapper; leave its read-ahead
+        # -- decoder untouched when the stream cannot have pending writes --
+        cursor = file.buffer if isinstance(file, TextIOWrapper) and not file.writable() else file
+        position = cursor.tell()
         try:
-            file.seek(0)
+            cursor.seek(0)
             source = file.buffer if isinstance(file, TextIOWrapper) else file
             return source.read()
         finally:
-            file.seek(position)
+            cursor.seek(position)
 
     if callable(getattr(file, "read", None)) and callable(getattr(file, "seek", None)):
         # -- a pipe or socket cannot be rewound, so its remaining content is read once --

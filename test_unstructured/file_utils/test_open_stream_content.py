@@ -92,6 +92,52 @@ def test_stream_position_is_restored_when_reading_fails(tmp_path: Path):
         assert not stream.closed
 
 
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16"])
+def test_iterated_text_stream_preserves_bytes_and_decoder_after_a_failed_read(
+    encoding: str, tmp_path: Path
+):
+    class FailingReader(io.BufferedReader):
+        fail = False
+
+        def read(self, *args):
+            if self.fail:
+                raise OSError("read failed")
+            return super().read(*args)
+
+    text = "first café line\r\n" + "next café line\r\n" * 2000
+    payload = text.encode(encoding)
+    path = tmp_path / "document.txt"
+    path.write_bytes(payload)
+    with io.TextIOWrapper(FailingReader(path.open("rb", buffering=0)), encoding=encoding) as stream:
+        first_line = next(stream)
+        position = stream.buffer.tell()
+        stream.buffer.fail = True
+
+        with pytest.raises(OSError, match="read failed"):
+            convert_to_bytes(stream)
+
+        assert stream.buffer.tell() == position
+        stream.buffer.fail = False
+        assert convert_to_bytes(stream) == payload
+        assert first_line + stream.read() == text.replace("\r\n", "\n")
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16"])
+def test_writable_text_stream_flushes_pending_text_and_restores_its_cursor(
+    encoding: str, tmp_path: Path
+):
+    text = "café\r\nsecond line"
+    path = tmp_path / "document.txt"
+    with path.open("w+", encoding=encoding, newline="") as stream:
+        stream.write(text)
+
+        assert convert_to_bytes(stream) == text.encode(encoding)
+
+        stream.write(" appended")
+        stream.seek(0)
+        assert stream.read() == text + " appended"
+
+
 @pytest.mark.parametrize("text_mode", [False, True])
 def test_nonseekable_stream_keeps_its_existing_read_once_behavior(text_mode: bool):
     payload = "café from a pipe".encode("utf-8")
