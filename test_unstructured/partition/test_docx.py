@@ -2338,6 +2338,45 @@ def test_partition_docx_emits_box_tables_at_the_anchor_page_in_block_order(tmp_p
     ]
 
 
+@pytest.mark.parametrize("with_fallback", [False, True])
+def test_partition_docx_keeps_sibling_captions_in_an_inline_table_group(tmp_path, with_fallback):
+    document = docx.Document()
+    group_namespace = "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"
+    boxes = "".join(
+        f"<wps:wsp><wps:txbx><w:txbxContent>{content}</w:txbxContent></wps:txbx></wps:wsp>"
+        for content in (
+            _box_paragraph_xml("First caption."),
+            _table_xml(_box_paragraph_xml("Table cell.")),
+            _box_paragraph_xml("Last caption."),
+        )
+    )
+    shape = (
+        f'<w:drawing><wp:inline><a:graphic><a:graphicData uri="{group_namespace}">'
+        f'<wpg:wgp xmlns:wpg="{group_namespace}">{boxes}</wpg:wgp>'
+        "</a:graphicData></a:graphic></wp:inline></w:drawing>"
+    )
+    if with_fallback:
+        copy = _vml_text_box_xml(_table_xml(_box_paragraph_xml("Fallback cell.")))
+        shape = (
+            f'<mc:AlternateContent xmlns:wpg="{group_namespace}"><mc:Choice Requires="wpg">'
+            f"{shape}</mc:Choice><mc:Fallback>{copy}</mc:Fallback></mc:AlternateContent>"
+        )
+    _add_shape_run(document.add_paragraph("Anchor."), shape)
+    path = str(tmp_path / "inline-group.docx")
+    document.save(path)
+
+    elements = partition_docx(path)
+
+    assert [e.text for e in elements] == [
+        "Anchor.",
+        "First caption.",
+        "Table cell.",
+        "Last caption.",
+    ]
+    assert isinstance(elements[2], Table)
+    assert elements[2].metadata.text_as_html == "<table><tr><td>Table cell.</td></tr></table>"
+
+
 def test_partition_docx_recovers_a_table_anchored_inside_an_inline_box(tmp_path):
     document = docx.Document()
     anchor = document.add_paragraph("Start")

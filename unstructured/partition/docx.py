@@ -1510,7 +1510,8 @@ def _prepare_text_box_tables(body: BaseOxmlElement) -> None:
     Word and Pages can store the same box in multiple branches. Unwrap one representation so
     paragraph text, numbering and tables all read the same XML. This includes the paragraphs
     in a selected Fallback. Alternatives without a table in any descendant box keep the
-    paragraph walker's original Choice and Fallback rules.
+    paragraph walker's original Choice and Fallback rules. Downstream picture partitioners see
+    the same selected representation.
     """
     # Inline shapes contribute descendant runs to their anchor. Remove revision-hidden box
     # tables here so those cell runs are invisible to both the anchor and the block walker.
@@ -1573,14 +1574,17 @@ _BOX_XPATH_EXTENSIONS = {(None, "in-selected-box-branch"): _in_selected_box_bran
 _NUMBERING_XPATH = etree.XPath(
     ".//w:numPr[*][in-selected-box-branch()]", namespaces=nsmap, extensions=_BOX_XPATH_EXTENSIONS
 )
-# An outer inline box must also be walked when a paragraph in it anchors a table-bearing box.
-_BOX_TABLES = "descendant-or-self::w:txbxContent/w:tbl"
-_BOXES_IN_RUN = (
-    ".//w:txbxContent[count(ancestor::w:txbxContent) = $depth]"
-    "[not(ancestor::mc:Fallback)]"
-    f"[{_BOX_TABLES} or not(ancestor::wp:inline[count(ancestor::w:txbxContent) = $depth])]"
-    "[in-selected-box-branch()]"
+# The anchor owns text from a paragraph-only inline drawing. If the drawing holds a box
+# table, walk all its boxes in order, including sibling captions in a group or canvas.
+_BOXES_AT_DEPTH = "descendant::w:txbxContent[count(ancestor::w:txbxContent) = $depth]"
+_INLINE_AT_DEPTH = "wp:inline[count(ancestor::w:txbxContent) = $depth]"
+_HAS_BOX_TABLE = ".//w:txbxContent/w:tbl"
+_ACTIVE_BOX = "[not(ancestor::mc:Fallback)][in-selected-box-branch()]"
+_FLOATING_BOXES = f"{_BOXES_AT_DEPTH}[not(ancestor::{_INLINE_AT_DEPTH})]{_ACTIVE_BOX}"
+_INLINE_TABLE_BOXES = (
+    f"descendant::{_INLINE_AT_DEPTH}[{_HAS_BOX_TABLE}]/{_BOXES_AT_DEPTH}{_ACTIVE_BOX}"
 )
+_BOXES_IN_RUN = f"{_FLOATING_BOXES} | {_INLINE_TABLE_BOXES}"
 _INLINE_SHAPES = "descendant::wp:inline[ancestor::w:drawing]"
 # A run without a separately emitted box keeps the original first-inline rule. Only a run
 # sharing text with a recovered box needs to exclude alternate copies and box-owned inline text.
@@ -1588,7 +1592,7 @@ _PARAGRAPH_TEXT_XPATH = etree.XPath(
     "w:r | w:hyperlink"
     f" | w:r[not({_BOXES_IN_RUN})]/{_INLINE_SHAPES}[1]//w:r"
     f" | w:r[{_BOXES_IN_RUN}]/{_INLINE_SHAPES}[in-selected-box-branch()]"
-    f"[not(.//w:txbxContent[count(ancestor::w:txbxContent) = $depth][{_BOX_TABLES}])]"
+    f"[not(count(ancestor::w:txbxContent) = $depth and {_HAS_BOX_TABLE})]"
     "[not(ancestor::w:r/parent::w:p/parent::w:txbxContent"
     "[count(ancestor::w:txbxContent) = $depth]"
     "[not(ancestor::mc:Fallback)])]"
@@ -1596,7 +1600,7 @@ _PARAGRAPH_TEXT_XPATH = etree.XPath(
     namespaces=_TEXT_BOX_NAMESPACES,
     extensions=_BOX_XPATH_EXTENSIONS,
 )
-_TEXT_BOXES = f"w:r/{_BOXES_IN_RUN}"
+_TEXT_BOXES = f"w:r/{_FLOATING_BOXES} | w:r/{_INLINE_TABLE_BOXES}"
 _TEXT_BOXES_XPATH = etree.XPath(
     _TEXT_BOXES, namespaces=_TEXT_BOX_NAMESPACES, extensions=_BOX_XPATH_EXTENSIONS
 )
