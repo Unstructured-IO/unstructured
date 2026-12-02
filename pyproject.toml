@@ -1,7 +1,7 @@
 [project]
 name = "unstructured"
 description = "A library that prepares raw documents for downstream ML tasks."
-requires-python = ">=3.11, <3.14"
+requires-python = ">=3.11, <3.15"
 authors = [{name = "Unstructured Technologies", email = "devops@unstructuredai.io"}]
 classifiers = [
     "Development Status :: 4 - Beta",
@@ -14,6 +14,7 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 readme = "README.md"
@@ -22,6 +23,8 @@ keywords = ["NLP", "PDF", "HTML", "CV", "XML", "parsing", "preprocessing"]
 dynamic = ["version"]
 dependencies = [
     "beautifulsoup4>=4.14.3, <5.0.0",
+    # certifi >=2026.10.19 removes emSign ECC Root CA - G3 (eMudhra intermediate CA key compromise)
+    "certifi>=2026.10.19",
     "charset-normalizer>=3.4.4, <4.0.0",
     "emoji>=2.15.0, <3.0.0",
     "filetype>=1.2.0, <2.0.0",
@@ -44,7 +47,7 @@ dependencies = [
     "typing-extensions>=4.15.0, <5.0.0",
     "unstructured-client>=0.25.9, <1.0.0",
     "wrapt>=2.1.1, <3.0.0",
-    "filelock>=3.12.0,<4.0.0",
+    "filelock>=4.2.1, <5.0.0",
 ]
 
 [project.optional-dependencies]
@@ -68,8 +71,9 @@ image = [
     "pdfminer.six>=20251230, <20270000",
     "pi-heif>=1.2.0, <2.0.0",
     "pikepdf>=10.3.0, <11.0.0",
-    "pypdf>=6.6.2, <7.0.0",
-    "unstructured-inference>=1.6.12, <2.0.0; platform_system != 'Windows'",
+    "pypdf>=6.9.1, <7.0.0",
+    "unstructured-inference>=1.6.12, <2.0.0; platform_system != 'Windows' and python_version < '3.14'",
+    "unstructured-inference>=1.6.19, <2.0.0; platform_system != 'Windows' and python_version >= '3.14'",
     "unstructured-inference>=1.6.12, <2.0.0; platform_system == 'Windows' and python_version >= '3.12' and python_version < '3.13'",
     "unstructured-pytesseract>=0.3.15, <1.0.0",
 ]
@@ -107,7 +111,6 @@ tsv = [
 ]
 xlsx = [
     "msoffcrypto-tool>=6.0.0, <7.0.0",
-    "networkx>=3.2.0, <4.0.0",
     "openpyxl>=3.1.5, <4.0.0",
     "pandas>=2.0.0, <3.0.0",
     "xlrd>=2.0.1, <3.0.0",
@@ -133,9 +136,9 @@ local-inference = [
     "unstructured[all-docs]",
 ]
 paddleocr = [
-    "paddlepaddle>=3.3.0, <4.0.0; platform_machine != 'aarch64' and platform_system != 'Windows'",
+    "paddlepaddle>=3.3.0, <4.0.0; platform_machine != 'aarch64' and platform_system != 'Windows' and python_version < '3.14'",
     "paddlepaddle>=3.3.0, <4.0.0; platform_system == 'Windows' and python_version < '3.13'",
-    "unstructured-paddleocr==2.10.0",
+    "unstructured-paddleocr==2.10.0; python_version < '3.14'",
 ]
 ingest = [
     "unstructured-ingest[airtable,astradb,azure,azure-ai-search,bedrock,biomed,box,chroma,confluence,couchbase,databricks-volumes,delta-table,discord,dropbox,elasticsearch,gcs,github,gitlab,google-drive,hubspot,huggingface,jira,kafka,kdbai,milvus,mongodb,notion,octoai,onedrive,openai,opensearch,outlook,pinecone,postgres,qdrant,reddit,remote,s3,salesforce,sftp,sharepoint,singlestore,slack,vectara,vertexai,voyageai,weaviate,wikipedia]>=1.4.0, <2.0.0; platform_system != 'Windows'",
@@ -163,9 +166,11 @@ packages = ["/unstructured"]
 
 [dependency-groups]
 test = [
+    "networkx>=3.2.0, <4.0.0",
     "coverage>=7.13.3, <8.0.0",
     "freezegun>=1.5.5, <2.0.0",
     "grpcio>=1.78.0, <2.0.0",
+    "langdetect-rs==0.1.0",
     "pip-licenses>=5.0.0, <6.0.0",
     "mypy>=1.19.1, <2.0.0",
     "pydantic>=2.12.5, <3.0.0",
@@ -188,7 +193,7 @@ lint = [
     "ruff>=0.15.0, <1.0.0",
 ]
 release = [
-    "twine>=6.0.0, <7.0.0",
+    "twine>=7.0.0, <8.0.0",
 ]
 
 [tool.uv]
@@ -255,6 +260,10 @@ select = [
 [tool.pytest.ini_options]
 filterwarnings = [
     "ignore::DeprecationWarning",
+    # -- EncodingDetectionWarning, matched by message on its builtin base class. The xdist
+    # -- controller in `make docker-test` cannot import `unstructured`, so it cannot unserialize a
+    # -- warning of that class reported by a worker. Tests that check it use `pytest.warns()`. --
+    "ignore:The file encoding was inferred:UserWarning",
 ]
 python_classes = ["Test", "Describe"]
 python_functions = ["test_", "it_", "they_", "but_", "and_"]
@@ -271,11 +280,3 @@ omit = [
 
 [tool.coverage.report]
 fail_under = 90
-
-[tool.codeflash]
-module-root = "unstructured"
-tests-root = "test_unstructured"
-test-framework = "pytest"
-ignore-paths = []
-formatter-cmds = ["ruff check --exit-zero --fix-only $file", "ruff format $file"]
-benchmarks-root = "test_unstructured/benchmarks"

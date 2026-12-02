@@ -28,10 +28,10 @@ MIME-types. Additional differentiators are planned, one for `application/x-ole-s
 
 from __future__ import annotations
 
+import codecs
 import contextlib
 import functools
 import importlib.util
-import io
 import json
 import os
 import re
@@ -100,19 +100,19 @@ def detect_filetype(
           filesystem.
         - Neither `file_path` nor `file` were specified.
     """
-    file_buffer = file
-    if isinstance(file, tempfile.SpooledTemporaryFile):
-        file_buffer = io.BytesIO(file.read())
-        file.seek(0)
-
     ctx = _FileTypeDetectionContext.new(
         file_path=file_path,
-        file=file_buffer,
+        file=file,
         encoding=encoding,
         content_type=content_type,
         metadata_file_path=metadata_file_path,
     )
-    return _FileTypeDetector.file_type(ctx)
+    try:
+        return _FileTypeDetector.file_type(ctx)
+    finally:
+        # -- a spooled upload is inspected in place and is returned at read position 0 --
+        if isinstance(file, tempfile.SpooledTemporaryFile):
+            file.seek(0)
 
 
 def is_json_processable(
@@ -276,7 +276,11 @@ class _FileTypeDetector:
             return None
 
         # -- otherwise we trust the passed `content_type` as long as `FileType` recognizes it --
-        return FileType.from_mime_type(self._ctx.content_type)
+        file_type = FileType.from_mime_type(self._ctx.content_type)
+
+        # -- except "application/octet-stream", which maps to `FileType.UNK`. Servers commonly send
+        # -- it for any binary download, so it says nothing about the file-type --
+        return None if file_type is FileType.UNK else file_type
 
     @property
     def _disambiguate_json_file_type(self) -> FileType:
@@ -510,8 +514,15 @@ class _FileTypeDetectionContext:
         """Best filename-extension we can muster, "" when there is no available source."""
         # -- get from file_path, or file when it has a name (path) --
         with self.open() as file:
-            if hasattr(file, "name") and file.name:
-                return os.path.splitext(file.name)[1].lower()
+            # -- a temporary file can have an integer file-descriptor as its name, which carries
+            # -- no extension, and a spool is named by its temporary file, never by the document.
+            if (
+                not isinstance(file, tempfile.SpooledTemporaryFile)
+                and isinstance(name := getattr(file, "name", None), (str, os.PathLike))
+                and name
+                and (extension := os.path.splitext(name)[1].lower())
+            ):
+                return extension
 
         # -- otherwise use metadata file-path when provided --
         if file_path := self._metadata_file_path:
@@ -671,21 +682,51 @@ class _FileTypeDetectionContext:
     def text_head(self) -> str:
         """The initial characters of the text file for use with text-format differentiation.
 
-        Raises:
-            UnicodeDecodeError if file cannot be read as text.
-        """
-        # TODO: only attempts fallback character-set detection for file-path case, not for
-        # file-like object case. Seems like we should do both.
+        Uses fallback character-set detection when the declared encoding cannot
+        decode the content, for both file paths and file-like objects.
 
+        Raises:
+            UnprocessableEntityError when the file cannot be decoded with the declared
+            encoding or any of the common fallback encodings.
+        """
+        # -- a leading UTF-8 BOM survives a plain "utf-8" decode as a literal U+FEFF character,
+        # -- which defeats content-shape checks (e.g. JSON's leading "[" or "{" test) that assume
+        # -- the text starts with actual content. Only one BOM can ever be produced by decoding,
+        # -- so remove at most one; `.lstrip()` would also strip a legitimate U+FEFF appearing in
+        # -- the actual content immediately after it. --
+        return self._read_text_head().removeprefix("\ufeff")
+
+    def _read_text_head(self) -> str:
+        """Decoded initial characters of the file, as read; see `.text_head`."""
         if file := self._file_arg:
             file.seek(0)
             content = file.read(4096)
+            if not isinstance(content, str):
+                eof_reached = len(file.read(1)) == 0
             file.seek(0)
-            return (
-                content
-                if isinstance(content, str)
-                else content.decode(encoding=self.encoding, errors="ignore")
-            )
+            if isinstance(content, str):
+                return content
+            try:
+                return content.decode(encoding=self.encoding)
+            except (UnicodeDecodeError, UnicodeError):
+                # A multi-byte character split at the 4096-byte read boundary
+                # raises UnicodeDecodeError even though the content is validly
+                # encoded. Decode incrementally with final=eof_reached so an
+                # incomplete trailing sequence is buffered when more content
+                # follows, while a genuinely truncated stream still falls
+                # through to character-set detection.
+                decoder = codecs.getincrementaldecoder(self.encoding)()
+                try:
+                    return decoder.decode(content, final=eof_reached)
+                except (UnicodeDecodeError, UnicodeError):
+                    # Use the same fallback character-set detection as the
+                    # file-path branch. Decoding with errors="ignore" silently
+                    # stripped undecodable characters and corrupted the text
+                    # head for non-UTF-8 streams (S3/GCS objects, API uploads)
+                    # — issue #4434. `final=eof_reached` for the same reason as above,
+                    # e.g. a UTF-16 surrogate pair split at the boundary.
+                    _, file_text = detect_file_encoding(file=content, final=eof_reached)
+                    return file_text[:4096]
 
         file_path = self.file_path
         assert file_path is not None  # -- guaranteed by `._validate` --
