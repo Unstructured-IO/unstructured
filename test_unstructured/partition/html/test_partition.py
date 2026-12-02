@@ -105,6 +105,41 @@ def test_partition_html_accepts_a_file_like_object():
     assert all(e.metadata.filename is None for e in elements)
 
 
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16"])
+@pytest.mark.parametrize("newline", [None, ""])
+@pytest.mark.parametrize("mode", ["r", "r+"])
+@pytest.mark.parametrize(
+    "padding", ["", "<!--" + "café ☕ " * 2000 + "-->\r\n"], ids=["short", "beyond-buffer"]
+)
+def test_partition_html_preserves_a_partially_iterated_text_handle(
+    encoding: str, newline: str | None, mode: str, padding: str, tmp_path: pathlib.Path
+):
+    html = (
+        "<!DOCTYPE html>\r\n"
+        "<html><body>\r\n"
+        f"{padding}"
+        "<h1>Original café document</h1>\r\n"
+        "<p>The original document remains readable after partitioning.</p>\r\n"
+        "</body></html>\r\n"
+    )
+    path = tmp_path / "document.html"
+    path.write_bytes(html.encode(encoding))
+    with path.open(mode, encoding=encoding, newline=newline) as stream:
+        first_line = next(stream)
+        with pytest.raises(OSError, match="telling position disabled"):
+            stream.tell()
+
+        elements = partition_html(file=stream, languages=["eng"])
+
+        assert [element.text for element in elements] == [
+            "Original café document",
+            "The original document remains readable after partitioning.",
+        ]
+        assert not stream.closed
+        remaining = html.replace("\r\n", "\n") if newline is None else html
+        assert first_line + next(stream) + stream.read() == remaining
+
+
 def test_partition_html_accepts_an_html_str():
     elements = partition_html(text=example_doc_text("example-10k-1p.html"))
     assert len(elements) > 0
