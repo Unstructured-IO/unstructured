@@ -166,6 +166,14 @@ def test_get_ocr_layout_from_image_paddle(monkeypatch):
     np.testing.assert_array_equal(ocr_layout.sources, expected_layout.sources)
 
 
+def test_paddle_maps_recognized_regions_to_uncategorized_text(monkeypatch):
+    monkeypatch.setattr(OCRAgentPaddle, "load_agent", monkeypatch_load_agent)
+
+    layout = OCRAgentPaddle().get_layout_elements_from_image(Image.new("RGB", (100, 100)))
+
+    assert [region.type for region in layout.as_list()] == [ElementType.UNCATEGORIZED_TEXT] * 3
+
+
 def test_partition_image_ocr_only_with_paddle(tmp_path, monkeypatch, request):
     filename = tmp_path / "page.png"
     Image.new("RGB", (32, 20)).save(filename)
