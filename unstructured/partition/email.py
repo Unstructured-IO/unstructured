@@ -102,7 +102,9 @@ def partition_email(
         content_source: The preferred message body. Many emails contain both a plain-text and an
             HTML version of the message body. By default, the HTML version will be used when
             available. Specifying "text/plain" will cause the plain-text version to be preferred.
-            When the preferred version is not available, the other version will be used.
+            When the preferred version is not available or produces no elements after partitioning,
+            the other version will be tried. A nonempty preferred version is returned without
+            combining the MIME alternatives.
         metadata_filename: The file-path to use for metadata purposes. Useful when the target file
             is specified as a file-like object or when `filename` is a temporary file and the
             original file-path is known or a more meaningful file-path is desired.
@@ -118,6 +120,10 @@ def partition_email(
     `chunking_strategy` can be used and will be passed along to the decorators that implement
     those functions. Further, any keyword arguments applicable to HTML will be passed along to the
     HTML partitioner when processing an HTML message body.
+
+    HTML-only options, including `skip_headers_and_footers`, do not filter the plain-text rendition.
+    If HTML filtering leaves no elements, a plain-text fallback can return text that was present in
+    the removed HTML header or footer.
     """
     ctx = EmailPartitioningContext.load(
         file_path=filename,

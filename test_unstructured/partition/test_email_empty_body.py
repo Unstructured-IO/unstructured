@@ -112,3 +112,46 @@ def test_body_selection_does_not_consume_the_remaining_elements_before_yielding(
     assert next(elements).text == "First"
     assert produced == ["First"]
     assert [element.text for element in elements] == ["Second"]
+
+
+@pytest.mark.parametrize("tag", ["header", "footer"])
+def test_filtered_empty_html_still_falls_back_to_plain_body(tag):
+    """An HTML-only filter does not suppress the plain rendition after empty-body fallback."""
+    shared = "This text occurs in the HTML banner and the plain rendition."
+    plain = shared + " The plain rendition also contains this sentence."
+    message = EmailMessage()
+    message.set_content(plain)
+    message.add_alternative(
+        f"<html><body><{tag}><p>{shared}</p></{tag}></body></html>",
+        subtype="html",
+    )
+
+    elements = partition_email(
+        file=io.BytesIO(message.as_bytes()),
+        process_attachments=False,
+        languages=["eng"],
+        skip_headers_and_footers=True,
+    )
+
+    assert [element.text for element in elements] == [plain]
+
+
+@pytest.mark.parametrize("tag", ["header", "footer"])
+def test_filtered_nonempty_html_keeps_the_preferred_rendition(tag):
+    """Remaining HTML content prevents fallback and does not restore the filtered banner."""
+    message = EmailMessage()
+    message.set_content("The plain alternative must remain unselected.")
+    message.add_alternative(
+        f"<html><body><{tag}><p>Filtered banner text.</p></{tag}>"
+        "<p>The visible HTML body remains usable.</p></body></html>",
+        subtype="html",
+    )
+
+    elements = partition_email(
+        file=io.BytesIO(message.as_bytes()),
+        process_attachments=False,
+        languages=["eng"],
+        skip_headers_and_footers=True,
+    )
+
+    assert [element.text for element in elements] == ["The visible HTML body remains usable."]
