@@ -257,7 +257,8 @@ class DocxPartitionerOptions:
         for part in document.part.package.iter_parts():
             if isinstance(part, (DocumentPart, HeaderPart, FooterPart)):
                 _unwrap_nested_content(part.element)
-        _select_text_box_table_branches(document.element.body)
+            if isinstance(part, DocumentPart):
+                _select_text_box_table_branches(part.element.body)
         return document
 
     @cached_property
