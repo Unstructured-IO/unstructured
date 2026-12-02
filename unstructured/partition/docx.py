@@ -258,7 +258,7 @@ class DocxPartitionerOptions:
             if isinstance(part, (DocumentPart, HeaderPart, FooterPart)):
                 _unwrap_nested_content(part.element)
             if isinstance(part, DocumentPart):
-                _select_text_box_table_branches(part.element.body)
+                _prepare_text_box_tables(part.element.body)
         return document
 
     @cached_property
@@ -1414,9 +1414,8 @@ def _paragraph_text(paragraph: Paragraph) -> str:
 
     The runs of an inline shape in a text box that `paragraph` anchors belong instead to the
     paragraph of the text box that holds the shape in one of its runs. An inline shape no such
-    paragraph holds, in a table in the text box for example, stays part of
-    the text of `paragraph`, and so does one in a text box that is only in `mc:Fallback`, which is
-    not read.
+    paragraph holds, for example in a table cell, stays part of the anchor text. Table text and
+    HTML use the ordinary cell serializer. It does not extract drawings anchored in cells.
     """
     p = paragraph._p
     return "".join(e.text for e in _PARAGRAPH_TEXT_XPATH(p, depth=_text_box_depth(p)))
@@ -1473,7 +1472,8 @@ def _text_box_depth(p: CT_P) -> int:
 # `_PARAGRAPH_TEXT_XPATH` leaves out an inline shape in a run of a child paragraph of a text box at
 # that depth. The box paragraph emits the shape's runs. Inline shapes in tables and hyperlinks
 # that the box traversal skips still contribute to the anchor text. So do inline shapes in a
-# fallback-only box whose paragraphs are not emitted.
+# fallback-only paragraph box. Word normally duplicates the selected DrawingML box in its
+# VML Fallback, so the paragraph-only walker skips that copy.
 _TEXT_BOX_NAMESPACES = {
     **nsmap,
     "mc": "http://schemas.openxmlformats.org/markup-compatibility/2006",
@@ -1483,32 +1483,55 @@ _TABLE_CHOICE_NAMESPACES = frozenset(
     (nsmap["w"], "http://schemas.microsoft.com/office/word/2010/wordprocessingShape")
 )
 
+_HIDDEN_BOX_TABLES = etree.XPath(
+    ".//w:tbl[ancestor::w:txbxContent][ancestor::w:del | ancestor::w:moveFrom]",
+    namespaces=_TEXT_BOX_NAMESPACES,
+)
 _TABLE_BOX_ALTERNATES = etree.XPath(
-    ".//w:txbxContent[w:tbl][not(ancestor::w:del | ancestor::w:moveFrom)]"
-    "/ancestor::mc:AlternateContent[ancestor::w:r]",
+    ".//w:txbxContent[w:tbl]/ancestor::mc:AlternateContent[ancestor::w:r]",
+    namespaces=_TEXT_BOX_NAMESPACES,
+)
+
+_BRANCH_HAS_VISIBLE_BOX = etree.XPath(
+    "boolean(.//w:txbxContent[not(ancestor::w:del | ancestor::w:moveFrom)])",
     namespaces=_TEXT_BOX_NAMESPACES,
 )
 
 
-def _select_text_box_table_branches(body: BaseOxmlElement) -> None:
+def _prepare_text_box_tables(body: BaseOxmlElement) -> None:
     """Resolve alternate representations of a box table before reading its paragraphs or cells.
 
     Word and Pages can store the same box in multiple branches. Unwrap one representation so
     paragraph text, numbering and tables all read the same XML. Paragraph-only alternatives
     keep their existing selection rules.
     """
-    for alternate in _TABLE_BOX_ALTERNATES(body):
-        selected = alternate.find(_MC + "Fallback")
-        for choice in alternate.iterchildren(_MC + "Choice"):
-            requires = choice.get("Requires", "").split()
+    # Inline shapes contribute descendant runs to their anchor. Remove revision-hidden box
+    # tables here so those cell runs are invisible to both the anchor and the block walker.
+    for table in _HIDDEN_BOX_TABLES(body):
+        table.getparent().remove(table)
+
+    # Resolve inner alternatives first so an outer branch sees the nested content we retained.
+    for alternate in reversed(_TABLE_BOX_ALTERNATES(body)):
+        selected = None
+        for branch in alternate.iterchildren(_MC + "Choice", _MC + "Fallback"):
+            if not _BRANCH_HAS_VISIBLE_BOX(branch):
+                continue
+            if branch.tag == _MC + "Fallback":
+                selected = branch
+                continue
+            requires = branch.get("Requires", "").split()
             if requires and all(
-                choice.nsmap.get(name) in _TABLE_CHOICE_NAMESPACES for name in requires
+                branch.nsmap.get(name) in _TABLE_CHOICE_NAMESPACES for name in requires
             ):
-                selected = choice
+                selected = branch
                 break
-        parent = alternate.getparent()
-        index = parent.index(alternate)
-        parent[index : index + 1] = [] if selected is None else list(selected)
+            # Keep the first readable Choice if the producer has no box in its Fallback.
+            if selected is None:
+                selected = branch
+        if selected is not None:
+            parent = alternate.getparent()
+            index = parent.index(alternate)
+            parent[index : index + 1] = list(selected)
 
 
 _CHOICE_HAS_TEXT_BOX = etree.XPath(
@@ -1541,28 +1564,25 @@ _NUMBERING_XPATH = etree.XPath(
     ".//w:numPr[*][in-selected-box-branch()]", namespaces=nsmap, extensions=_BOX_XPATH_EXTENSIONS
 )
 # An outer inline box must also be walked when a paragraph in it anchors a table-bearing box.
-_BOX_TABLES = "descendant-or-self::w:txbxContent/w:tbl[not(ancestor::w:del | ancestor::w:moveFrom)]"
+_BOX_TABLES = "descendant-or-self::w:txbxContent/w:tbl"
 _BOXES_IN_RUN = (
     ".//w:txbxContent[count(ancestor::w:txbxContent) = $depth]"
-    "[not(ancestor::mc:Fallback | ancestor::w:del | ancestor::w:moveFrom)]"
+    "[not(ancestor::mc:Fallback)]"
     f"[{_BOX_TABLES} or not(ancestor::wp:inline[count(ancestor::w:txbxContent) = $depth])]"
     "[in-selected-box-branch()]"
 )
-_INLINE_SHAPES = (
-    "descendant::wp:inline[ancestor::w:drawing][not(ancestor::w:del | ancestor::w:moveFrom)]"
-)
-_VISIBLE_INLINE_RUNS = "descendant::w:r[not(ancestor::w:del | ancestor::w:moveFrom)]"
+_INLINE_SHAPES = "descendant::wp:inline[ancestor::w:drawing]"
 # A run without a separately emitted box keeps the original first-inline rule. Only a run
 # sharing text with a recovered box needs to exclude alternate copies and box-owned inline text.
 _PARAGRAPH_TEXT_XPATH = etree.XPath(
     "w:r | w:hyperlink"
-    f" | w:r[not({_BOXES_IN_RUN})]/{_INLINE_SHAPES}[1]/{_VISIBLE_INLINE_RUNS}"
+    f" | w:r[not({_BOXES_IN_RUN})]/{_INLINE_SHAPES}[1]//w:r"
     f" | w:r[{_BOXES_IN_RUN}]/{_INLINE_SHAPES}[in-selected-box-branch()]"
     f"[not(.//w:txbxContent[count(ancestor::w:txbxContent) = $depth][{_BOX_TABLES}])]"
     "[not(ancestor::w:r/parent::w:p/parent::w:txbxContent"
     "[count(ancestor::w:txbxContent) = $depth]"
     "[not(ancestor::mc:Fallback)])]"
-    f"[1]/{_VISIBLE_INLINE_RUNS}",
+    "[1]//w:r",
     namespaces=_TEXT_BOX_NAMESPACES,
     extensions=_BOX_XPATH_EXTENSIONS,
 )

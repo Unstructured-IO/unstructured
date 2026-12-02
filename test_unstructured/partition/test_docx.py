@@ -2363,10 +2363,17 @@ def test_partition_docx_excludes_deleted_and_moved_away_box_tables(tmp_path):
     hidden = _table_xml(_box_paragraph_xml("Hidden."))
     visible = _table_xml(_box_paragraph_xml("Visible."))
     for revision in ("del", "moveFrom"):
-        _add_shape_run(anchor, f"<w:{revision}>{_drawingml_text_box_xml(hidden)}</w:{revision}>")
+        shape = _drawingml_text_box_xml(hidden)
+        anchor._p.append(parse_xml(f"<w:{revision} {_SHAPE_NS}><w:r>{shape}</w:r></w:{revision}>"))
+        _add_shape_run(anchor, f"<w:{revision}>{shape}</w:{revision}>")
+        inline = _drawingml_text_box_xml(hidden, "inline")
+        _add_shape_run(anchor, f"<w:{revision}>{inline}</w:{revision}>")
     _add_shape_run(
         anchor,
-        _text_box_xml(f"<w:del>{hidden}</w:del>{visible}<w:moveFrom>{hidden}</w:moveFrom>"),
+        _text_box_xml(
+            f"<w:del>{hidden}</w:del><w:ins>{_content_control_xml(visible)}</w:ins>"
+            f"<w:moveFrom>{hidden}</w:moveFrom>"
+        ),
     )
     path = str(tmp_path / "tracked-tables.docx")
     document.save(path)
@@ -2379,37 +2386,47 @@ def test_partition_docx_excludes_deleted_and_moved_away_box_tables(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("requires", "selected"),
+    ("requires", "choice_has_box", "fallback_kind", "selected"),
     [
-        (' Requires="wps"', "Choice"),
-        (' Requires="v"', "Fallback"),
-        ("", "Fallback"),
-        (' Requires=" "', "Fallback"),
+        (' Requires="wps"', True, "box", "Choice"),
+        (' Requires="v"', True, "box", "Fallback"),
+        ("", True, "box", "Fallback"),
+        (' Requires=" "', True, "box", "Fallback"),
+        (' Requires="wpg"', True, "missing", "Choice"),
+        (' Requires="wpg"', True, "picture", "Choice"),
+        ("", True, "missing", "Choice"),
+        (' Requires="wps"', False, "box", "Fallback"),
     ],
 )
 def test_partition_docx_reads_box_paragraphs_and_tables_from_one_branch(
-    tmp_path, requires, selected
+    tmp_path, requires, choice_has_box, fallback_kind, selected
 ):
     document = docx.Document()
 
     def box_content(label):
-        return _box_paragraph_xml(label) + _table_xml(_box_paragraph_xml(f"{label} cell"))
+        cell = _box_paragraph_xml(f"{label} cell", shape_xml=_INLINE_TEXT_BOX_XML)
+        return _box_paragraph_xml(label) + _table_xml(cell)
 
+    choice = _drawingml_text_box_xml(box_content("Choice")) if choice_has_box else "<w:drawing/>"
+    fallback = {
+        "box": f"<mc:Fallback>{_vml_text_box_xml(box_content('Fallback'))}</mc:Fallback>",
+        "picture": "<mc:Fallback><w:pict/></mc:Fallback>",
+        "missing": "",
+    }[fallback_kind]
     _add_shape_run(
-        document.add_paragraph(),
-        f"<mc:AlternateContent><mc:Choice{requires}>"
-        f"{_drawingml_text_box_xml(box_content('Choice'))}</mc:Choice>"
-        f"<mc:Fallback>{_vml_text_box_xml(box_content('Fallback'))}</mc:Fallback>"
-        "</mc:AlternateContent>",
+        document.add_paragraph("Anchor."),
+        "<mc:AlternateContent xmlns:wpg="
+        '"http://schemas.microsoft.com/office/word/2010/wordprocessingGroup">'
+        f"<mc:Choice{requires}>{choice}</mc:Choice>{fallback}</mc:AlternateContent>",
     )
     path = str(tmp_path / "alternate-box-table.docx")
     document.save(path)
 
     elements = partition_docx(path)
 
-    assert [e.text for e in elements] == [selected, f"{selected} cell"]
-    assert isinstance(elements[1], Table)
-    assert elements[1].metadata.text_as_html == f"<table><tr><td>{selected} cell</td></tr></table>"
+    assert [e.text for e in elements] == ["Anchor.Inner.", selected, f"{selected} cell"]
+    assert isinstance(elements[2], Table)
+    assert elements[2].metadata.text_as_html == f"<table><tr><td>{selected} cell</td></tr></table>"
 
 
 def _content_control_xml(content_xml: str) -> str:
