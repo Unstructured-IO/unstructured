@@ -7,9 +7,11 @@ from docx.opc.packuri import PackURI
 from docx.opc.part import Part
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
+from lxml.html import fragment_fromstring
 
 from unstructured.documents.elements import Table, Title
 from unstructured.partition.docx import partition_docx
+from unstructured.partition.html import partition_html
 from unstructured.staging.base import elements_from_dicts, elements_to_dicts
 
 HTML = """<html><body><h1>Imported section</h1>
@@ -238,6 +240,67 @@ def test_imported_tables_keep_spans_and_rows_fully_covered_by_a_span():
         '<tbody><tr><th rowspan="2">West</th><td>7</td></tr><tr><td>8</td></tr>'
         '<tr><td rowspan="2" colspan="2">Shared</td></tr><tr></tr></tbody></table>'
     )
+
+
+@pytest.mark.parametrize("entry_point", ["html", "docx"])
+@pytest.mark.parametrize("chunking_strategy", ["basic", "by_title"])
+@pytest.mark.parametrize("max_characters", [150, 1000])
+def test_table_chunks_bound_zero_rowspans_to_their_original_row_groups(
+    entry_point, chunking_strategy, max_characters
+):
+    html = (
+        '<table><thead><tr><th rowspan="0">Heading</th><th>Value</th></tr></thead>'
+        '<tbody><tr><td rowspan="0">First</td><td><img alt="Yes"/></td></tr>'
+        "<tr><td>12</td></tr></tbody>"
+        '<tbody><tr><td rowspan="0">Second</td><td>21</td></tr>'
+        "<tr><td>22</td></tr></tbody></table>"
+    )
+    kwargs = {"languages": ["eng"]}
+    if entry_point == "html":
+        partition = partition_html
+        kwargs["text"] = html
+    else:
+        partition = partition_docx
+        kwargs["file"] = BytesIO(document_with_chunk(html=html.encode()))
+
+    elements = partition(**kwargs)
+    original = next(element for element in elements if isinstance(element, Table))
+    assert 'rowspan="0"' in original.metadata.text_as_html
+    assert "Yes" in original.text
+    if entry_point == "docx":
+        kwargs["file"].seek(0)
+    chunks = partition(
+        **kwargs,
+        chunking_strategy=chunking_strategy,
+        max_characters=max_characters,
+        repeat_table_headers=False,
+    )
+    tables = [chunk for chunk in chunks if chunk.metadata.text_as_html]
+
+    if max_characters == 1000:
+        assert len(tables) == 1
+    else:
+        assert len(tables) > 1
+    assert " ".join(table.text for table in tables).split() == [
+        "Heading",
+        "Value",
+        "First",
+        "Yes",
+        "12",
+        "Second",
+        "21",
+        "22",
+    ]
+    spans = {}
+    for table in tables:
+        tree = fragment_fromstring(table.metadata.text_as_html)
+        assert not tree.xpath('.//*[@rowspan="0"]')
+        for cell in tree.xpath("./tr/td"):
+            if cell.text_content() in ("Heading", "First", "Second"):
+                spans[cell.text_content()] = int(cell.get("rowspan", "1"))
+        source_table = next(e for e in table.metadata.orig_elements if isinstance(e, Table))
+        assert source_table.metadata.text_as_html == original.metadata.text_as_html
+    assert spans == {"Heading": 1, "First": 2, "Second": 2}
 
 
 def test_invalid_import_encoding_keeps_surrounding_document_content(caplog):
