@@ -33,6 +33,14 @@ def test_clean_non_ascii_chars(text, expected):
         ("– An EN DASH bullet point!", "An EN DASH bullet point!"),
         ("\u2013 Another EN DASH bullet!", "Another EN DASH bullet!"),
         ("Text with – inside", "Text with – inside"),
+        ("- A HYPHEN bullet point!", "A HYPHEN bullet point!"),
+        ("Text with a my-service hyphen inside", "Text with a my-service hyphen inside"),
+        # -- a sign is not a bullet: it is not separated from what follows it --
+        ("-123.45", "-123.45"),
+        ("–10 °C", "–10 °C"),
+        ("-5", "-5"),
+        ("-item", "-item"),
+        ("-", ""),  # a lone dash is an empty bullet: the end-of-text branch
     ],
 )
 def test_clean_bullets(text, expected):
@@ -97,6 +105,12 @@ def test_clean_ligatures(text, expected):
         ("\x93A lovely quote!\x94", "“A lovely quote!”"),
         ("\x91A lovely quote!\x92", "‘A lovely quote!’"),
         ("Our dog&apos;s bowl.", "Our dog's bowl."),
+        # UTF-8 en dash (E2 80 93) and em dash (E2 80 94) decoded with the wrong codec
+        ("pages 10â\x80“12", "pages 10–12"),
+        ("wait â\x80” no", "wait — no"),
+        # The same dashes as they arrive: UTF-8 bytes decoded as Latin-1
+        ("pages 10–12".encode().decode("latin-1"), "pages 10–12"),
+        ("wait — no".encode().decode("latin-1"), "wait — no"),
     ],
 )
 def test_replace_unicode_quotes(text, expected):
@@ -250,6 +264,172 @@ the fox met a friendly bear."""
     ]
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # -- short items, which used to lose their bullets to the short-lines split --
+        ("Shopping list:\n• milk\n• bread", "Shopping list:\n\n• milk \n\n• bread"),
+        (
+            "Tasks:\n\u25cf write the tests\n\u25cf ship it",
+            "Tasks:\n\n\u25cf write the tests \n\n\u25cf ship it",
+        ),
+        ("Items:\n\u25cbitem one\n\u25cbitem two", "Items:\n\n\u25cbitem one \n\n\u25cbitem two"),
+        # -- long items, which used to be joined into the lead-in line --
+        (
+            "Shopping list:\n• fresh milk and cheese from the farm market\n• bread",
+            "Shopping list:\n\n• fresh milk and cheese from the farm market \n\n• bread",
+        ),
+        # -- a spaced sign after the bullet stays part of the item --
+        (
+            "Allowed temperature offsets for this process:\n• - 5 \u00b0C\n• 0 \u00b0C",
+            "Allowed temperature offsets for this process:\n\n• - 5 \u00b0C \n\n• 0 \u00b0C",
+        ),
+        # -- the next lead-in starts a part of its own, also with indented bullets --
+        (
+            "Fruits:\n• apple\nVegetables:\n• carrot",
+            "Fruits:\n\n• apple\n\nVegetables:\n\n• carrot",
+        ),
+        (
+            "Fruits:\n  • Buy fresh apples from the local orchard\nVegetables:\n  • carrot",
+            "Fruits:\n\n• Buy fresh apples from the local orchard\n\nVegetables:\n\n• carrot",
+        ),
+    ],
+)
+def test_group_broken_paragraphs_keeps_a_bulleted_list_after_its_lead_in_line(
+    text: str, expected: str
+):
+    assert core.group_broken_paragraphs(text) == expected
+
+
+@pytest.mark.parametrize(
+    "paragraph",
+    [
+        # -- "-", "*" and "·" can also start a line as a sign, emphasis or an operator --
+        "Steps:\n- first\n- second\n",
+        "Steps:\n* first\n* second\n",
+        "Shopping list:\n\u00b7 milk\n\u00b7 bread\n",
+        "Shopping list:\n• milk\n- bread\n",
+        "These rules must be followed\n*without exception* in all deployments.\n",
+        # -- a bullet inside a line can be an inline item --
+        "Shopping list:\n• milk • eggs • bread\n",
+        "Shopping list: • fresh milk and eggs\n• bread\n",
+        # -- a line that starts with "e " can be an OCR bullet --
+        "Steps:\n• first\ne second\n",
+        # -- a bullet line without a lead-in line --
+        "The results of the experiment were clear\n• nobody in the lab had expected them.\n",
+        # -- a line after an item that is not the next lead-in can continue the item or prose --
+        "Observations:\n• Ice formed on the lake\nThe temperature dropped overnight.\n",
+        "Requirements:\n• install the latest Python release and then\n  configure it\n• pip\n",
+    ],
+)
+def test_split_off_bullet_lists_keeps_an_ambiguous_paragraph_whole(paragraph: str):
+    assert core._split_off_bullet_lists(paragraph) == [paragraph]
+
+
+@pytest.mark.parametrize("sep", ["\n", "\r\n"])
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # -- the bullet splitters downstream would cut at a glyph inside an item or a lead-in --
+        (
+            "Requirements:\n• Tighten the bolt to 10 N\u00b7m of torque\n",
+            "Requirements: • Tighten the bolt to 10 N\u00b7m of torque ",
+        ),
+        (
+            "Requirements:\n• This installation must always be *really* safe\n",
+            "Requirements: • This installation must always be *really* safe ",
+        ),
+        (
+            "Required *production* settings:\n• Install the latest Python version first and"
+            " keep it updated\n",
+            "Required *production* settings: • Install the latest Python version first and keep"
+            " it updated ",
+        ),
+        (
+            "Calculations:\n• Multiply the two numbers 3 \u00b7 4 to get twelve\n",
+            "Calculations: • Multiply the two numbers 3 \u00b7 4 to get twelve ",
+        ),
+        (
+            "Calculations:\n• Multiply the two numbers 3 \u2219 4 to get twelve\n",
+            "Calculations: • Multiply the two numbers 3 \u2219 4 to get twelve ",
+        ),
+        # -- also when an earlier list in the paragraph would have been split off --
+        (
+            "Fruits:\n• apple\nVegetables:\n• carrots, about 2 \u00b7 3 kg of them from the"
+            " farm market\n",
+            "Fruits: • apple Vegetables: • carrots, about 2 \u00b7 3 kg of them from the farm"
+            " market ",
+        ),
+    ],
+)
+def test_group_broken_paragraphs_keeps_a_lead_in_list_with_an_inline_bullet_glyph_as_before(
+    text: str, expected: str, sep: str
+):
+    text = text.replace("\n", sep)
+
+    assert core._split_off_bullet_lists(text) == [text]
+    assert core.group_broken_paragraphs(text) == expected
+
+
+@pytest.mark.parametrize("sep", ["\n", "\r\n"])
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # -- the bullet matcher downstream reads no bullet when another glyph follows it --
+        (
+            "Allowed temperature offsets for this process:\n•- 5 \u00b0C\n• 0 \u00b0C\n",
+            "Allowed temperature offsets for this process: •- 5 \u00b0C • 0 \u00b0C ",
+        ),
+        (
+            "Allowed temperature offsets for this process:\n•\u2013 5 \u00b0C\n• 0 \u00b0C\n",
+            "Allowed temperature offsets for this process: •\u2013 5 \u00b0C • 0 \u00b0C ",
+        ),
+        # -- also when an earlier list in the paragraph would have been split off --
+        (
+            "Fruits:\n• apple\nAllowed temperature offsets for this process:\n•- 5 \u00b0C\n",
+            "Fruits: • apple Allowed temperature offsets for this process: •- 5 \u00b0C ",
+        ),
+    ],
+)
+def test_group_broken_paragraphs_keeps_a_lead_in_list_with_a_glyph_after_its_bullet_as_before(
+    text: str, expected: str, sep: str
+):
+    text = text.replace("\n", sep)
+
+    assert core._split_off_bullet_lists(text) == [text]
+    assert core.group_broken_paragraphs(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "Document title\fDocument subtitle\n• check\n",
+            "Document title\n\nDocument subtitle\n\n• check",
+        ),
+        ("Document title\fDocument subtitle\n", "Document title\n\nDocument subtitle"),
+        # -- a custom line_split keeps its own split, inside a list too --
+        ("Items:\n• first\f• second\n", "Items:\n\n• first\n\n• second"),
+        (
+            "Items:\n• first\fNotes after the list\n",
+            "Items:\n\n• first\n\nNotes after the list",
+        ),
+    ],
+)
+def test_group_broken_paragraphs_splits_the_lines_around_a_list_with_a_custom_line_split(
+    text: str, expected: str
+):
+    line_split = re.compile(r"\s*[\n\f]\s*")
+    assert core.group_broken_paragraphs(text, line_split=line_split) == expected
+
+
+def test_split_off_bullet_lists_keeps_a_long_wrapped_list_item_whole():
+    continuation = "\n".join(f"and then wrapped line {i} of the item" for i in range(20000))
+    text = f"Steps:\n• the first item starts here\n{continuation}\n• second"
+
+    assert core._split_off_bullet_lists(text) == [text]
+
+
 def test_group_bullet_paragraph_with_e_bullets():
     text = """e The big red fox
 is walking down the lane.
@@ -260,6 +440,106 @@ the fox met a friendly bear."""
         "· The big red fox is walking down the lane. ",
         "· At the end of the lane the fox met a friendly bear.",
     ]
+
+
+def test_group_bullet_paragraph_splits_dash_bullets_at_line_start():
+    text = """- The big red fox
+is walking down the lane.
+- At the end of the lane
+the fox met a friendly bear."""
+    assert core.group_bullet_paragraph(text) == [
+        "- The big red fox is walking down the lane. ",
+        "- At the end of the lane the fox met a friendly bear.",
+    ]
+
+
+def test_group_bullet_paragraph_keeps_hyphens_inside_dash_bullet_items():
+    """A hyphen inside a bullet item is punctuation, not a second bullet."""
+    text = """- deploy my-service now
+- check the state-of-the-art model
+- call 555-123-4567"""
+    assert core.group_bullet_paragraph(text) == [
+        "- deploy my-service now ",
+        "- check the state-of-the-art model ",
+        "- call 555-123-4567",
+    ]
+
+
+@pytest.mark.parametrize(
+    "separator",
+    ["\x0c", "\x0b", "\x85", "\u2028", "\u2029", "\x1c"],
+    ids=["form-feed", "vertical-tab", "nel", "line-sep", "para-sep", "file-sep"],
+)
+def test_group_bullet_paragraph_splits_bullets_behind_a_line_separator(separator: str):
+    """A separator between the newline and the dash must not prevent the split.
+
+    These characters sit where indentation would, so the indentation class has to consume
+    them; refusing them leaves the `(?<=\\n)` lookbehind unable to reach the dash and both
+    items collapse into one. They are whitespace, and the rejoin normalises whitespace
+    away regardless, so consuming them loses nothing.
+    """
+    assert core.group_bullet_paragraph(f"- a here\n{separator}- b here") == [
+        "- a here ",
+        "- b here",
+    ]
+
+
+def test_group_bullet_paragraph_splits_indented_dash_bullets():
+    text = """- top level item
+  - nested my-service item"""
+    assert core.group_bullet_paragraph(text) == [
+        "- top level item ",
+        "- nested my-service item",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # -- hyphenated values are single paragraphs, not one paragraph per fragment --
+        ("Phone: 555-123-4567\n\nEnd", "Phone: 555-123-4567\n\nEnd"),
+        ("SSN: 123-45-6789\n\nEnd", "SSN: 123-45-6789\n\nEnd"),
+        ("Date: 2026-08-19\n\nEnd", "Date: 2026-08-19\n\nEnd"),
+        ("Card: 4111-1111-1111-1111\n\nEnd", "Card: 4111-1111-1111-1111\n\nEnd"),
+        ("IBAN: GB29-NWBK-6016-1331-9268-19\n\nEnd", "IBAN: GB29-NWBK-6016-1331-9268-19\n\nEnd"),
+        (
+            "trace_id: 550e8400-e29b-41d4-a716-446655440000\n\nEnd",
+            "trace_id: 550e8400-e29b-41d4-a716-446655440000\n\nEnd",
+        ),
+        ("Contact: Jean-Luc Picard\n\nEnd", "Contact: Jean-Luc Picard\n\nEnd"),
+        ("name: my-service\n\nEnd", "name: my-service\n\nEnd"),
+        (
+            "2026-08-19 ERROR conn-pool-3 failed\n\nEnd",
+            "2026-08-19 ERROR conn-pool-3 failed\n\nEnd",
+        ),
+        # -- CJK never satisfies the space-separated `all_lines_short` guard --
+        ("連絡先：090-1234-5678\n\n住所：東京", "連絡先：090-1234-5678\n\n住所：東京"),
+        # -- en-dash is ambiguous in the same way --
+        ("Range: 10–20\n\nEnd", "Range: 10–20\n\nEnd"),
+        # -- unambiguous bullet glyphs still split inline (trailing space is pre-existing) --
+        ("• milk • eggs • bread\n\nEnd", "• milk \n\n• eggs \n\n• bread\n\nEnd"),
+        # -- dash bullets at line start still become separate paragraphs --
+        (
+            "- first item here\n- second item here\n\nEnd",
+            "- first item here \n\n- second item here\n\nEnd",
+        ),
+        # -- NOTE: declared behavior change. Inline dash bullets on one line no longer
+        # -- split; keeping hyphenated identifiers intact is worth this trade.
+        ("- one - two - three\n\nEnd", "- one - two - three\n\nEnd"),
+    ],
+)
+def test_group_broken_paragraphs_does_not_split_on_hyphens(text: str, expected: str):
+    assert core.group_broken_paragraphs(text) == expected
+
+
+def test_group_broken_paragraphs_still_splits_short_unrelated_lines():
+    """The Apache-License case the comment in `group_broken_paragraphs` cites."""
+    text = """Apache License
+Version 2.0, January 2004
+http://www.apache.org/licenses/"""
+    assert core.group_broken_paragraphs(text) == (
+        "Apache License\n\nVersion 2.0, January 2004\n\nhttp://www.apache.org/licenses/"
+    )
 
 
 @pytest.mark.parametrize(

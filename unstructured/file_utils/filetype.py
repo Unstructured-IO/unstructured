@@ -28,17 +28,18 @@ MIME-types. Additional differentiators are planned, one for `application/x-ole-s
 
 from __future__ import annotations
 
+import codecs
 import contextlib
 import functools
 import importlib.util
-import io
 import json
 import os
 import re
 import tempfile
+import warnings
 import zipfile
 from functools import cached_property
-from typing import IO, Callable, Iterator, Optional
+from typing import IO, Callable, Iterator, Optional, cast
 
 import filetype as ft
 from olefile import OleFileIO
@@ -52,7 +53,10 @@ from unstructured.logger import logger
 from unstructured.nlp.patterns import EMAIL_HEAD_RE, LIST_OF_DICTS_PATTERN
 from unstructured.partition.common.common import add_element_metadata, exactly_one
 from unstructured.partition.common.metadata import set_element_hierarchy
-from unstructured.utils import get_call_args_applying_defaults
+from unstructured.utils import get_call_args_applying_defaults, loads_strict_json
+
+_JSON_DISAMBIGUATION_CHUNK_SIZE = 8192
+_JSON_DISAMBIGUATION_MAX_CHARS = 1024 * 1024
 
 try:
     importlib.import_module("magic")
@@ -71,7 +75,8 @@ def detect_filetype(
     """Determine file-type of specified file using libmagic and/or fallback methods.
 
     One of `file_path` or `file` must be specified. A `file_path` that does not
-    correspond to a file on the filesystem raises `ValueError`.
+    correspond to a file on the filesystem raises `ValueError`. JSON/NDJSON
+    disambiguation examines at most the first 1 MiB of the file.
 
     Args:
         content_type: MIME-type of document-source, when already known. Providing
@@ -95,19 +100,19 @@ def detect_filetype(
           filesystem.
         - Neither `file_path` nor `file` were specified.
     """
-    file_buffer = file
-    if isinstance(file, tempfile.SpooledTemporaryFile):
-        file_buffer = io.BytesIO(file.read())
-        file.seek(0)
-
     ctx = _FileTypeDetectionContext.new(
         file_path=file_path,
-        file=file_buffer,
+        file=file,
         encoding=encoding,
         content_type=content_type,
         metadata_file_path=metadata_file_path,
     )
-    return _FileTypeDetector.file_type(ctx)
+    try:
+        return _FileTypeDetector.file_type(ctx)
+    finally:
+        # -- a spooled upload is inspected in place and is returned at read position 0 --
+        if isinstance(file, tempfile.SpooledTemporaryFile):
+            file.seek(0)
 
 
 def is_json_processable(
@@ -116,11 +121,22 @@ def is_json_processable(
     file_text: Optional[str] = None,
     encoding: Optional[str] = "utf-8",
 ) -> bool:
-    """True when file looks like a JSON array of objects.
+    """Deprecated: True when a file prefix regex-matches a JSON array of objects.
 
-    Uses regex on a file prefix, so not entirely reliable but good enough if you already know the
-    file is JSON.
+    This helper formerly gated whether `partition_json()` would accept a payload, back when only
+    an array of serialized element-dicts was partitionable. `partition_json()` now accepts
+    arbitrary valid JSON and file-type detection parses the whole value, so this check no longer
+    participates in partitioning or detection routing. It is frozen as-is and will be removed in
+    a future release.
     """
+    warnings.warn(
+        "is_json_processable() is deprecated and no longer used for partitioning or file-type"
+        " detection routing; it will be removed in a future release. Pre-checking is no longer"
+        " needed: partition_json()/partition_ndjson() accept any valid payload and raise"
+        " ValueError for malformed input.",
+        DeprecationWarning,
+        stacklevel=2,
+    )
     exactly_one(filename=filename, file=file, file_text=file_text)
 
     if file_text is None:
@@ -136,19 +152,59 @@ def is_ndjson_processable(
     file: Optional[IO[bytes]] = None,
     file_text: Optional[str] = None,
     encoding: Optional[str] = "utf-8",
+    allow_truncated_single_line: bool = False,
 ) -> bool:
-    """True when file looks like a JSON array of objects.
+    """Deprecated: True when a file prefix looks like newline-delimited JSON objects.
 
-    Uses regex on a file prefix, so not entirely reliable but good enough if you already know the
-    file is JSON.
+    This helper formerly gated whether `partition_ndjson()` would accept a payload, back when
+    only lines of serialized element-dicts were partitionable. `partition_ndjson()` now accepts
+    arbitrary valid NDJSON and JSON/NDJSON detection parses the whole value in
+    `detect_filetype()`, so this check no longer participates in partitioning or detection
+    routing. It is frozen as-is and will be removed in a future release.
     """
+    warnings.warn(
+        "is_ndjson_processable() is deprecated and no longer used for partitioning or file-type"
+        " detection routing; it will be removed in a future release. Pre-checking is no longer"
+        " needed: partition_json()/partition_ndjson() accept any valid payload and raise"
+        " ValueError for malformed input.",
+        DeprecationWarning,
+        stacklevel=2,
+    )
     exactly_one(filename=filename, file=file, file_text=file_text)
 
+    allow_truncated = allow_truncated_single_line
     if file_text is None:
-        file_text = _FileTypeDetectionContext.new(
+        file_text, allow_truncated = _FileTypeDetectionContext.new(
             file_path=filename, file=file, encoding=encoding
-        ).text_head
-    return file_text.lstrip().startswith("{")
+        ).json_disambiguation_text
+
+    text = file_text.lstrip()
+    if not text or not text.startswith("{"):
+        return False
+
+    newline_idx = text.find("\n")
+
+    if newline_idx == -1:
+        # Single-line input. A complete `{...}` parses as a dict and is treated as 1-record
+        # NDJSON (existing tests and `partition_ndjson` rely on this). When the caller knows this
+        # is a truncated first line from a JSON-like payload, a parse failure is still compatible
+        # with a long 1-record NDJSON payload.
+        try:
+            return isinstance(json.loads(text), dict)
+        except json.JSONDecodeError:
+            return allow_truncated
+
+    # Multi-line input. NDJSON requires each record to be on its own line, so the first line
+    # must independently parse as a JSON object. A pretty-printed single JSON object has its
+    # first line be just `{` (or similar fragment) which won't parse alone -- that's how we
+    # distinguish it from real NDJSON.
+    first_line = text[:newline_idx].rstrip()
+    if not first_line:
+        return False
+    try:
+        return isinstance(json.loads(first_line), dict)
+    except json.JSONDecodeError:
+        return False
 
 
 class _FileTypeDetector:
@@ -220,16 +276,109 @@ class _FileTypeDetector:
             return None
 
         # -- otherwise we trust the passed `content_type` as long as `FileType` recognizes it --
-        return FileType.from_mime_type(self._ctx.content_type)
+        file_type = FileType.from_mime_type(self._ctx.content_type)
+
+        # -- except "application/octet-stream", which maps to `FileType.UNK`. Servers commonly send
+        # -- it for any binary download, so it says nothing about the file-type --
+        return None if file_type is FileType.UNK else file_type
 
     @property
     def _disambiguate_json_file_type(self) -> FileType:
-        """Disambiguate JSON/NDJSON file-type based on file contents."""
-        if is_json_processable(file_text=self._ctx.text_head):
-            return FileType.JSON
-        if is_ndjson_processable(file_text=self._ctx.text_head):
+        """Disambiguate JSON/NDJSON file-type based on file contents.
+
+        Reads at most `_JSON_DISAMBIGUATION_MAX_CHARS` (+1, plus one probe past that to
+        distinguish an exact-size payload from a truncated one) and restores a caller-owned
+        file-like object to read position 0. A ".ndjson" source extension wins over a
+        whole-payload JSON parse: a one-record ".ndjson" is also valid one-value JSON, but the
+        extension says it is NDJSON, so it classifies as `FileType.NDJSON` whenever the content is
+        NDJSON-shaped (each non-blank line a valid JSON value). (An asserted "application/x-ndjson"
+        content-type is already resolved to `FileType.NDJSON` upstream and never reaches here.)
+        Absent that signal, a payload that
+        parses in full as a single JSON value is `FileType.JSON`, even when it occupies a single
+        line (a one-line object is also valid one-record NDJSON, but JSON is the more useful
+        classification; note a one-line serialized-element object previously rehydrated via the
+        NDJSON route and now partitions as arbitrary JSON, since rehydration applies only to
+        arrays). Otherwise, two or more newline-delimited JSON values indicate `FileType.NDJSON`.
+        When the payload exceeds the read bound, one or more complete lines within the bound that
+        each parse as a JSON value indicate `FileType.NDJSON`; the residual degradation is an
+        NDJSON file whose first record has no newline inside the bound, which classifies as JSON
+        (and `partition_json()` will then raise "Not a valid json"). Anything else that libmagic
+        flagged as JSON falls back to `FileType.JSON`. Parsing uses `loads_strict_json()`, the
+        same strict parser the partitioners use, so a payload the partitioner would reject (e.g.
+        `NaN`) is never classified as parseable JSON/NDJSON.
+        """
+        with self._ctx.open() as file:
+            head = file.read(_JSON_DISAMBIGUATION_MAX_CHARS + 1)
+            # -- an exact-MAX+1 payload is fully in hand; only a further successful read means
+            # -- the payload was actually truncated --
+            truncated = len(head) > _JSON_DISAMBIGUATION_MAX_CHARS and bool(file.read(1))
+            # -- leave a caller-owned file-like object positioned for a follow-up read, e.g.
+            # -- detect-then-partition --
+            file.seek(0)
+
+        file_text = (
+            head
+            if isinstance(head, str)
+            else head.decode(encoding=self._ctx.encoding, errors="ignore")
+        )
+
+        # -- an explicit NDJSON signal wins over a whole-payload JSON parse, but only when the
+        # -- content is actually NDJSON-shaped. A truncated read has a partial trailing line that
+        # -- will not parse, so this check fails and the truncated branch below handles it --
+        if self._signals_ndjson and self._is_ndjson_shaped(file_text):
             return FileType.NDJSON
-        raise ValueError("Unable to process JSON file")
+
+        if truncated:
+            # -- a whole-payload parse is impossible on a truncated read; drop the trailing
+            # -- partial line and classify on the complete lines within the bound. One or more
+            # -- complete lines that all parse as JSON values indicate NDJSON (a truncated
+            # -- pretty-printed JSON still classifies JSON -- its first line `{` or `[` does not
+            # -- parse) --
+            file_text = file_text.rpartition("\n")[0]
+            lines = [line for line in file_text.splitlines() if line.strip()]
+            if lines and self._all_lines_are_json_values(lines):
+                return FileType.NDJSON
+            return FileType.JSON
+
+        # -- a payload that parses whole as one JSON value is JSON, not NDJSON --
+        try:
+            loads_strict_json(file_text)
+            return FileType.JSON
+        except (json.JSONDecodeError, RecursionError):
+            pass
+
+        # -- two or more newline-delimited JSON values indicate NDJSON --
+        lines = [line for line in file_text.splitlines() if line.strip()]
+        if len(lines) >= 2 and self._all_lines_are_json_values(lines):
+            return FileType.NDJSON
+
+        return FileType.JSON
+
+    @property
+    def _signals_ndjson(self) -> bool:
+        """True when a ".ndjson" source extension deliberately signals NDJSON.
+
+        This extension tie-break outranks a whole-payload JSON parse in disambiguation. An
+        asserted "application/x-ndjson" content-type needs no handling here: it is mapped to
+        `FileType.NDJSON` by the content-type strategy before disambiguation (which runs only
+        for a `FileType.JSON` result) is ever reached.
+        """
+        return self._ctx.extension == ".ndjson"
+
+    def _is_ndjson_shaped(self, file_text: str) -> bool:
+        """True when `file_text` is at least one non-blank line, each a valid JSON value."""
+        lines = [line for line in file_text.splitlines() if line.strip()]
+        return bool(lines) and self._all_lines_are_json_values(lines)
+
+    @staticmethod
+    def _all_lines_are_json_values(lines: list[str]) -> bool:
+        """True when every line strictly parses as a JSON value."""
+        try:
+            for line in lines:
+                loads_strict_json(line)
+            return True
+        except (json.JSONDecodeError, RecursionError):
+            return False
 
     @property
     def _file_type_from_guessed_mime_type(self) -> FileType | None:
@@ -365,8 +514,15 @@ class _FileTypeDetectionContext:
         """Best filename-extension we can muster, "" when there is no available source."""
         # -- get from file_path, or file when it has a name (path) --
         with self.open() as file:
-            if hasattr(file, "name") and file.name:
-                return os.path.splitext(file.name)[1].lower()
+            # -- a temporary file can have an integer file-descriptor as its name, which carries
+            # -- no extension, and a spool is named by its temporary file, never by the document.
+            if (
+                not isinstance(file, tempfile.SpooledTemporaryFile)
+                and isinstance(name := getattr(file, "name", None), (str, os.PathLike))
+                and name
+                and (extension := os.path.splitext(name)[1].lower())
+            ):
+                return extension
 
         # -- otherwise use metadata file-path when provided --
         if file_path := self._metadata_file_path:
@@ -526,21 +682,51 @@ class _FileTypeDetectionContext:
     def text_head(self) -> str:
         """The initial characters of the text file for use with text-format differentiation.
 
-        Raises:
-            UnicodeDecodeError if file cannot be read as text.
-        """
-        # TODO: only attempts fallback character-set detection for file-path case, not for
-        # file-like object case. Seems like we should do both.
+        Uses fallback character-set detection when the declared encoding cannot
+        decode the content, for both file paths and file-like objects.
 
+        Raises:
+            UnprocessableEntityError when the file cannot be decoded with the declared
+            encoding or any of the common fallback encodings.
+        """
+        # -- a leading UTF-8 BOM survives a plain "utf-8" decode as a literal U+FEFF character,
+        # -- which defeats content-shape checks (e.g. JSON's leading "[" or "{" test) that assume
+        # -- the text starts with actual content. Only one BOM can ever be produced by decoding,
+        # -- so remove at most one; `.lstrip()` would also strip a legitimate U+FEFF appearing in
+        # -- the actual content immediately after it. --
+        return self._read_text_head().removeprefix("\ufeff")
+
+    def _read_text_head(self) -> str:
+        """Decoded initial characters of the file, as read; see `.text_head`."""
         if file := self._file_arg:
             file.seek(0)
             content = file.read(4096)
+            if not isinstance(content, str):
+                eof_reached = len(file.read(1)) == 0
             file.seek(0)
-            return (
-                content
-                if isinstance(content, str)
-                else content.decode(encoding=self.encoding, errors="ignore")
-            )
+            if isinstance(content, str):
+                return content
+            try:
+                return content.decode(encoding=self.encoding)
+            except (UnicodeDecodeError, UnicodeError):
+                # A multi-byte character split at the 4096-byte read boundary
+                # raises UnicodeDecodeError even though the content is validly
+                # encoded. Decode incrementally with final=eof_reached so an
+                # incomplete trailing sequence is buffered when more content
+                # follows, while a genuinely truncated stream still falls
+                # through to character-set detection.
+                decoder = codecs.getincrementaldecoder(self.encoding)()
+                try:
+                    return decoder.decode(content, final=eof_reached)
+                except (UnicodeDecodeError, UnicodeError):
+                    # Use the same fallback character-set detection as the
+                    # file-path branch. Decoding with errors="ignore" silently
+                    # stripped undecodable characters and corrupted the text
+                    # head for non-UTF-8 streams (S3/GCS objects, API uploads)
+                    # — issue #4434. `final=eof_reached` for the same reason as above,
+                    # e.g. a UTF-16 surrogate pair split at the boundary.
+                    _, file_text = detect_file_encoding(file=content, final=eof_reached)
+                    return file_text[:4096]
 
         file_path = self.file_path
         assert file_path is not None  # -- guaranteed by `._validate` --
@@ -553,12 +739,87 @@ class _FileTypeDetectionContext:
             with open(file_path, encoding=encoding) as f:
                 return f.read(4096)
 
+    @cached_property
+    def json_disambiguation_text(self) -> tuple[str, bool]:
+        """Supports only the deprecated `is_ndjson_processable()`; remove together with it.
+
+        Live JSON/NDJSON disambiguation reads via `_disambiguate_json_file_type`.
+
+        Text prefix for JSON/NDJSON disambiguation and whether the first line was truncated.
+        """
+
+        if file := self._file_arg:
+            file.seek(0)
+            content, first_line_truncated = self._read_until_newline_or_limit(file)
+            file.seek(0)
+            if isinstance(content, str):
+                return content, first_line_truncated
+            return content.decode(encoding=self.encoding, errors="ignore"), first_line_truncated
+
+        file_path = self.file_path
+        assert file_path is not None  # -- guaranteed by `._validate` --
+
+        try:
+            with open(file_path, encoding=self.encoding) as f:
+                content, first_line_truncated = self._read_until_newline_or_limit(f)
+                assert isinstance(content, str)
+                return content, first_line_truncated
+        except UnicodeDecodeError:
+            encoding, _ = detect_file_encoding(filename=file_path)
+            with open(file_path, encoding=encoding) as f:
+                content, first_line_truncated = self._read_until_newline_or_limit(f)
+                assert isinstance(content, str)
+                return content, first_line_truncated
+
     def _validate(self) -> None:
         """Raise if the context is invalid."""
         if self.file_path and not os.path.isfile(self.file_path):
             raise FileNotFoundError(f"no such file {self._file_path_arg}")
         if not self.file_path and not self._file_arg:
             raise ValueError("either `file_path` or `file` argument must be provided")
+
+    @staticmethod
+    def _read_until_newline_or_limit(file: IO) -> tuple[str | bytes, bool]:
+        """Supports only the deprecated `is_ndjson_processable()`; remove together with it.
+
+        Live JSON/NDJSON disambiguation reads via `_disambiguate_json_file_type`.
+
+        Read through the first newline, stopping at a bounded prefix if none is found.
+        """
+        chunks: list[str | bytes] = []
+        chars_read = 0
+
+        while chars_read < _JSON_DISAMBIGUATION_MAX_CHARS:
+            chars_to_read = min(
+                _JSON_DISAMBIGUATION_CHUNK_SIZE,
+                _JSON_DISAMBIGUATION_MAX_CHARS - chars_read,
+            )
+            chunk = file.read(chars_to_read)
+            if not chunk:
+                return _FileTypeDetectionContext._join_text_chunks(chunks), False
+
+            newline = b"\n" if isinstance(chunk, bytes) else "\n"
+            newline_idx = chunk.find(newline)
+            if newline_idx != -1:
+                chunks.append(chunk[: newline_idx + 1])
+                return _FileTypeDetectionContext._join_text_chunks(chunks), False
+
+            chunks.append(chunk)
+            chars_read += len(chunk)
+
+        return _FileTypeDetectionContext._join_text_chunks(chunks), True
+
+    @staticmethod
+    def _join_text_chunks(chunks: list[str | bytes]) -> str | bytes:
+        """Supports only the deprecated `is_ndjson_processable()`; remove together with it.
+
+        Live JSON/NDJSON disambiguation reads via `_disambiguate_json_file_type`.
+
+        Join chunks without mixing text and bytes types.
+        """
+        if chunks and isinstance(chunks[0], bytes):
+            return b"".join(cast(list[bytes], chunks))
+        return "".join(cast(list[str], chunks))
 
 
 class _OleFileDetector:
@@ -654,6 +915,7 @@ class _TextFileDifferentiator:
             ".json",
             ".markdown",
             ".md",
+            ".ndjson",
             ".org",
             ".p7s",
             ".rst",
@@ -661,6 +923,10 @@ class _TextFileDifferentiator:
             ".tab",
             ".tsv",
         ]:
+            # -- a ".json"/".ndjson" source is trusted by extension here (as the other textual
+            # -- formats are), so a valid scalar or scalar-per-line payload -- which the
+            # -- content-shape checks below would reject -- still routes to the JSON/NDJSON
+            # -- partitioner rather than being misclassified as TXT --
             return FileType.from_extension(extension) or FileType.TXT
 
         # NOTE(crag): for older versions of the OS libmagic package, such as is currently

@@ -170,6 +170,12 @@ def test_contains_us_phone_number(text, expected):
         ("  This is a fine point!", True),
         ("* This is a fine point!", True),
         ("- This is a fine point!", True),
+        ("– This is a fine point!", True),  # EN DASH followed by a space
+        ("-", True),  # a lone dash is an empty bullet
+        ("-123.45", False),  # a minus sign, not a bullet
+        ("–10 °C", False),  # ditto, EN DASH
+        ("-item", False),  # a bullet is separated from the item it introduces
+        ("•item", True),  # unambiguous glyphs need no separator
         ("This is NOT a fine point!", False),  # No bullet point
         ("I love morse code! ● ● ● --- ● ● ●", False),  # Not at the beginning
         ("----------------------------", False),  # Too long
@@ -295,7 +301,13 @@ def test_item_titles():
         ("DOYLESTOWN, PENNSYLVANIA 18901", True),
         ("Doylestown, Pennsylvania 18901", True),
         ("     Doylestown, Pennsylvania 18901", True),
+        ("Birmingham, AL 35203", True),
+        ("Montgomery, Alabama 36104", True),
+        ("Cheyenne, WY 82001", True),
+        ("Cheyenne, Wyoming 82001", True),
         ("The Business Report is expected within 6 hours of closing", False),
+        ("Doylestown, PA 18901 is where the team met last spring.", False),
+        ("Birmingham, AL 35203 and then keep going", False),
         ("", False),
     ],
 )
@@ -313,6 +325,8 @@ def test_is_us_city_state_zip(text, expected):
         ("     fake@gmail.com", True),
         ("fak!/$e@gmail.com", False),
         ("", False),
+        ("fake@gmail.com is where the invoices go", False),
+        ("fake@gmail.com, fake@yahoo.com", False),
     ],
 )
 def test_is_email_address(text, expected):

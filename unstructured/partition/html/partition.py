@@ -4,25 +4,29 @@
 
 from __future__ import annotations
 
+import os
 from functools import cached_property
 from typing import IO, Any, Callable, Iterator, List, Literal, Optional, cast
 
-import requests
 from lxml import etree
 
 from unstructured.chunking import add_chunking_strategy
 from unstructured.documents.elements import Element, ElementType
 from unstructured.file_utils.encoding import read_txt_file
 from unstructured.file_utils.model import FileType
+from unstructured.logger import logger
 from unstructured.partition.common.metadata import apply_metadata, get_last_modified_date
-from unstructured.partition.html.parser import Flow, html_parser
+from unstructured.partition.html.parser import Flow, Math, create_html_parser
 from unstructured.partition.html.transformations import (
     ontology_to_unstructured_elements,
     parse_html_to_ontology,
 )
+from unstructured.safe_http import safe_get
+from unstructured.telemetry import partition_runtime_telemetry
 from unstructured.utils import is_temp_file_path
 
 
+@partition_runtime_telemetry("html")
 @apply_metadata(FileType.HTML)
 @add_chunking_strategy
 def partition_html(
@@ -72,6 +76,8 @@ def partition_html(
     html_parser_version (Literal['v1', 'v2']):
         The version of the HTML parser to use. The default is 'v1'. For 'v2' the parser will
         use the ontology schema to parse the HTML document.
+        For trusted documents only, set `UNSTRUCTURED_HTML_HUGE_TREE=1` to relax the v1
+        parser's depth and size limits for all documents processed in that environment.
 
     image_alt_mode (Literal['to_text']):
         When set 'to_text', the v2 parser will include the alternative text of images in the output.
@@ -82,6 +88,7 @@ def partition_html(
         Detect language per element instead of at the document level.
     language_fallback
         Optional callable for short text; called with the text, return ISO 639-3 codes or None.
+        Called only when ``languages`` contains "auto"; explicit languages are kept for short text.
     """
     # -- parser rejects an empty str, nip that edge-case in the bud here --
     if text is not None and text.strip() == "" and not file and not filename and not url:
@@ -158,7 +165,7 @@ class HtmlPartitionerOptions:
             return str(self._text)
 
         if self._url:
-            response = requests.get(self._url, headers=self._headers, verify=self._ssl_verify)
+            response = safe_get(self._url, headers=self._headers, verify=self._ssl_verify)
             if not response.ok:
                 raise ValueError(
                     f"Error status code on GET of provided URL: {response.status_code}"
@@ -249,15 +256,32 @@ class _HtmlPartitioner:
         # recoverable parsing error.
         html_text = self._opts.html_text
 
+        huge_tree = os.environ.get("UNSTRUCTURED_HTML_HUGE_TREE", "").lower() in (
+            "1",
+            "true",
+            "yes",
+        )
+        parser = create_html_parser(huge_tree=huge_tree)
+
         # NOTE(scanny) - `lxml` will not parse a `str` that includes an XML encoding declaration
         # and will raise the following error:
         #     ValueError: Unicode strings with encoding declaration are not supported. ...
         # This is not valid HTML (would be in XHTML), but Chrome accepts it so we work around it
         # by UTF-8 encoding the str bytes and parsing those.
         try:
-            root = etree.fromstring(html_text, html_parser)
+            root = etree.fromstring(html_text, parser)
         except ValueError:
-            root = etree.fromstring(html_text.encode("utf-8"), html_parser)
+            root = etree.fromstring(html_text.encode("utf-8"), parser)
+
+        if not huge_tree and any(
+            entry.message.startswith("Excessive depth in document") for entry in parser.error_log
+        ):
+            logger.warning(
+                "HTML exceeded the parser's depth limit. Extracted content may be incomplete. "
+                "For trusted inputs only, set UNSTRUCTURED_HTML_HUGE_TREE=1 to relax parser limits."
+            )
+
+        Math._normalize_katex(root)
 
         # -- remove a variety of HTML element types like <script> and <style> that we prefer not
         # -- to encounter while parsing.

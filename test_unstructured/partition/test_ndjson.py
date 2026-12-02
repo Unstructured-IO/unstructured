@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import io
+import json
 import os
 import pathlib
+import sys
 import tempfile
 
 import pytest
 from pytest_mock import MockFixture
 
 from test_unstructured.unit_utils import example_doc_path
-from unstructured.documents.elements import CompositeElement
+from unstructured.documents.elements import CompositeElement, TableChunk, Text, Title
 from unstructured.file_utils.model import FileType
 from unstructured.partition.email import partition_email
 from unstructured.partition.html import partition_html
@@ -180,7 +183,7 @@ def test_partition_ndjson_from_text(filename: str):
         assert elements[i].metadata.filename == filename.split("/")[-1]
 
 
-def test_partition_json_raises_with_none_specified():
+def test_partition_ndjson_raises_with_none_specified():
     with pytest.raises(ValueError):
         partition_ndjson()
 
@@ -189,14 +192,18 @@ def test_partition_ndjson_works_with_empty_string():
     assert partition_ndjson(text="") == []
 
 
-def test_partition_ndjson_fails_with_empty_item():
-    with pytest.raises(ValueError):
-        partition_ndjson(text="{}")
+def test_partition_ndjson_works_with_a_blank_lines_only_file():
+    # -- the file= route reaches the no-parsed-values guard (text="" is caught earlier) --
+    assert partition_ndjson(file=io.BytesIO(b"\n  \n")) == []
 
 
-def test_partition_ndjson_fails_with_empty_list():
-    with pytest.raises(ValueError):
-        partition_ndjson(text="[]")
+def test_partition_ndjson_emits_Text_element_for_an_empty_object_line():
+    # -- arbitrary NDJSON yields one `Text` element per line, even when the line is `{}` --
+    assert partition_ndjson(text="{}") == [Text(text="{}")]
+
+
+def test_partition_ndjson_emits_Text_element_for_an_empty_array_line():
+    assert partition_ndjson(text="[]") == [Text(text="[]")]
 
 
 def test_partition_ndjson_raises_with_too_many_specified():
@@ -299,13 +306,262 @@ def test_partition_ndjson_from_text_prefers_metadata_last_modified():
 # ------------------------------------------------------------------------------------------------
 
 
-def test_partition_json_raises_with_unprocessable_json():
-    text = '{"invalid": "schema"}'
-    with pytest.raises(ValueError):
-        partition_ndjson(text=text)
-
-
-def test_partition_json_raises_with_invalid_json():
+def test_partition_ndjson_raises_with_invalid_json():
     text = '[{"hi": "there"}]]'
     with pytest.raises(ValueError):
         partition_ndjson(text=text)
+
+
+# -- arbitrary (non-element-schema) NDJSON -------------------------------------------------------
+
+
+def it_partitions_arbitrary_ndjson_into_one_Text_element_per_line_in_line_order():
+    text = '{"sku": "A-100", "qty": 3}\n{"sku": "B-200", "qty": 1}\n{"sku": "C-300", "qty": 7}\n'
+
+    elements = partition_ndjson(text=text)
+
+    assert elements == [
+        Text(text='{\n  "qty": 3,\n  "sku": "A-100"\n}'),
+        Text(text='{\n  "qty": 1,\n  "sku": "B-200"\n}'),
+        Text(text='{\n  "qty": 7,\n  "sku": "C-300"\n}'),
+    ]
+
+
+def and_it_keeps_an_array_valued_line_as_a_single_Text_element():
+    # -- one `Text` per line even when the line is an array; NDJSON mode never explodes a line
+    # -- into one element per array item the way JSON mode does for an all-object array --
+    elements = partition_ndjson(text='[{"a": 1}, {"b": 2}]\n')
+
+    assert elements == [Text(text='[\n  {\n    "a": 1\n  },\n  {\n    "b": 2\n  }\n]')]
+
+
+def and_it_skips_blank_lines():
+    text = '{"sku": "A-100"}\n\n   \n{"sku": "B-200"}\n'
+
+    elements = partition_ndjson(text=text)
+
+    assert len(elements) == 2
+    assert all(isinstance(e, Text) for e in elements)
+    assert '"sku": "A-100"' in elements[0].text
+    assert '"sku": "B-200"' in elements[1].text
+
+
+def and_it_partitions_an_arbitrary_ndjson_file_from_disk():
+    elements = partition_ndjson(example_doc_path("arbitrary-records.ndjson"))
+
+    assert len(elements) == 3
+    assert all(isinstance(e, Text) for e in elements)
+    assert "Watering Can" in elements[1].text
+
+
+def it_still_raises_when_the_file_contains_a_malformed_line():
+    text = '{"sku": "A-100"}\nnot-json\n{"sku": "B-200"}\n'
+
+    with pytest.raises(ValueError):
+        partition_ndjson(text=text)
+
+
+def it_still_rehydrates_serialized_element_ndjson_rather_than_partitioning_it():
+    elements = partition_ndjson(example_doc_path("simple.ndjson"))
+
+    assert elements[0] == Title(text="These are a few of my favorite things:")
+
+
+def and_it_rehydrates_element_shaped_lines_including_a_TableChunk_line():
+    # -- TableChunk is special-cased (like CheckBox) in both the shape predicate and
+    # -- `elements_from_dicts()`, so serialized chunker output rehydrates with classes
+    # -- preserved rather than the TableChunk line being silently dropped --
+    text = (
+        '{"type": "Title", "text": "Regional Sales"}\n'
+        '{"type": "TableChunk", "text": "Region Total",'
+        ' "metadata": {"table_id": "t-1", "chunk_index": 0}}\n'
+    )
+
+    elements = partition_ndjson(text=text)
+
+    assert [type(e) for e in elements] == [Title, TableChunk]
+    assert elements[1].text == "Region Total"
+    assert elements[1].metadata.table_id == "t-1"
+
+
+def it_chunks_arbitrary_ndjson_when_a_chunking_strategy_is_specified():
+    chunks = partition_ndjson(text='{"hi": "there"}\n', chunking_strategy="basic")
+
+    assert len(chunks) == 1
+    assert all(isinstance(chunk, CompositeElement) for chunk in chunks)
+
+
+# -- element-shaped line discrimination ----------------------------------------------------------
+
+
+def it_raises_ValueError_when_an_element_shaped_line_has_corrupt_metadata():
+    # -- an element-shaped line that cannot rehydrate raises loudly, never leaking low-level
+    # -- exceptions like `zlib.error` --
+    line = json.dumps({"type": "Title", "text": "x", "metadata": {"orig_elements": "aGVsbG8="}})
+
+    with pytest.raises(ValueError, match="could not be reconstructed"):
+        partition_ndjson(text=line + "\n")
+
+
+def it_partitions_mixed_element_and_arbitrary_lines_all_as_Text_one_per_line():
+    # -- a file mixing element-shaped and arbitrary lines partitions whole as arbitrary NDJSON;
+    # -- no partial rehydration that silently drops the arbitrary lines --
+    text = '{"type": "Title", "text": "x"}\n{"foo": "bar"}\n'
+
+    elements = partition_ndjson(text=text)
+
+    assert len(elements) == 2
+    assert all(isinstance(e, Text) for e in elements)
+    assert '"type": "Title"' in elements[0].text
+    assert '"foo": "bar"' in elements[1].text
+
+
+def it_partitions_a_line_with_an_unhashable_type_value_as_arbitrary_ndjson():
+    # -- `type` holding a non-str (here unhashable) value must not crash the shape predicate --
+    elements = partition_ndjson(text='{"type": ["Title"], "text": "x"}\n')
+
+    assert len(elements) == 1
+    assert isinstance(elements[0], Text)
+    assert '"Title"' in elements[0].text
+
+
+def it_raises_ValueError_on_a_deeply_nested_line_rather_than_RecursionError():
+    with pytest.raises(ValueError, match="Not a valid ndjson"):
+        partition_ndjson(text="[" * 200000)
+
+
+@pytest.mark.parametrize("payload", ["NaN", "Infinity", "-Infinity", '{"x": NaN}'])
+def it_rejects_non_standard_json_constants_on_a_line(payload: str):
+    # -- a line with NaN/Infinity is not valid JSON, even though json.loads accepts it --
+    with pytest.raises(ValueError, match="Not a valid ndjson"):
+        partition_ndjson(text=payload + "\n")
+
+
+@pytest.mark.skipif(
+    sys.version_info >= (3, 14),
+    reason="Python 3.14+ json encoder no longer hits a RecursionError at this depth",
+)
+def and_it_raises_ValueError_when_a_valid_line_is_too_deep_to_pretty_print():
+    # -- json.loads() (C scanner) parses deeper than json.dumps() (pure Python) can serialize,
+    # -- so a valid line can still fail pretty-printing; that surfaces as ValueError too --
+    text = "[" * 5000 + "1" + "]" * 5000
+
+    with pytest.raises(ValueError, match="nested too deeply"):
+        partition_ndjson(text=text)
+
+
+# -- file= routing --------------------------------------------------------------------------------
+
+
+def it_partitions_arbitrary_lines_from_a_file_like_object():
+    file = io.BytesIO(b'{"sku": "A-100"}\n{"sku": "B-200"}\n')
+
+    elements = partition_ndjson(file=file)
+
+    assert len(elements) == 2
+    assert all(isinstance(e, Text) for e in elements)
+    assert '"sku": "A-100"' in elements[0].text
+    assert '"sku": "B-200"' in elements[1].text
+
+
+# -- encoding -------------------------------------------------------------------------------------
+
+
+def it_honors_an_explicit_encoding_for_a_non_utf8_file():
+    # -- a UTF-16 payload is unreadable as UTF-8, so an ignored `encoding=` argument surfaces as
+    # -- UnicodeDecodeError rather than as a wrong result --
+    payload = '{"sku": "A-100"}\n{"sku": "B-200"}\n'
+    with tempfile.TemporaryDirectory() as tmpdir:
+        path = os.path.join(tmpdir, "utf16.ndjson")
+        with open(path, "w", encoding="utf-16") as f:
+            f.write(payload)
+
+        elements = partition_ndjson(filename=path, encoding="utf-16")
+
+    assert len(elements) == 2
+    assert '"sku": "A-100"' in elements[0].text
+
+
+def it_honors_an_explicit_encoding_for_a_non_utf8_file_like_object():
+    payload = '{"sku": "A-100"}\n{"sku": "B-200"}\n'.encode("utf-16")
+
+    elements = partition_ndjson(file=io.BytesIO(payload), encoding="utf-16")
+
+    assert len(elements) == 2
+    assert '"sku": "A-100"' in elements[0].text
+
+
+# -- valid UTF-8 must survive detection ------------------------------------------------------------
+
+# A run of zero-width spaces is valid UTF-8 that `charset_normalizer.detect()` reports as CP932
+# with high confidence. Decoding it that way still yields parseable NDJSON, so a detection-first
+# reader would silently replace the text instead of failing -- assert the exact string, because an
+# ASCII-only assertion passes straight through the corruption.
+_ZWS_TEXT = "A\u200bB\u200bC\u200bD\u200bE\u200bF\u200bG\u200bH"
+_ZWS_ELEMENT = {
+    "type": "NarrativeText",
+    "element_id": "eb2b8e2b7f8f4f0f9e0e1a2b3c4d5e6f",
+    "text": _ZWS_TEXT,
+    "metadata": {},
+}
+
+
+def it_preserves_valid_utf8_that_detection_would_read_as_another_codec():
+    payload = json.dumps(_ZWS_ELEMENT, ensure_ascii=False).encode("utf-8")
+
+    elements = partition_ndjson(file=io.BytesIO(payload))
+
+    assert elements[0].text == _ZWS_TEXT
+
+
+def and_it_preserves_that_text_when_reading_from_a_filename_too():
+    payload = json.dumps(_ZWS_ELEMENT, ensure_ascii=False).encode("utf-8")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        path = os.path.join(tmpdir, "zws.ndjson")
+        with open(path, "wb") as f:
+            f.write(payload)
+
+        elements = partition_ndjson(filename=path)
+
+    assert elements[0].text == _ZWS_TEXT
+
+
+# -- the file-like contract ------------------------------------------------------------------------
+
+
+def it_accepts_a_text_stream_and_passes_the_decoded_string_through():
+    elements = partition_ndjson(file=io.StringIO(json.dumps(_ZWS_ELEMENT, ensure_ascii=False)))
+
+    assert elements[0].text == _ZWS_TEXT
+
+
+def it_reads_a_binary_stream_from_its_current_position():
+    payload = json.dumps(_ZWS_ELEMENT, ensure_ascii=False).encode("utf-8")
+    stream = io.BytesIO(b"leading-bytes" + payload)
+    stream.seek(len(b"leading-bytes"))
+
+    elements = partition_ndjson(file=stream)
+
+    assert elements[0].text == _ZWS_TEXT
+
+
+def it_accepts_a_temporary_file_wrapper():
+    payload = json.dumps(_ZWS_ELEMENT, ensure_ascii=False).encode("utf-8")
+    with tempfile.TemporaryFile() as f:
+        f.write(payload)
+        f.seek(0)
+
+        elements = partition_ndjson(file=f)
+
+    assert elements[0].text == _ZWS_TEXT
+
+
+# -- positional-argument compatibility ---------------------------------------------------------
+
+
+def it_keeps_metadata_last_modified_as_the_fourth_positional_argument():
+    # -- inserting a parameter ahead of `metadata_last_modified` would silently rebind existing
+    # -- four-positional-argument calls --
+    elements = partition_ndjson(None, None, json.dumps(_ZWS_ELEMENT), "2020-01-02T03:04:05")
+
+    assert elements[0].metadata.last_modified == "2020-01-02T03:04:05"

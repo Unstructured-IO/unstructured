@@ -35,8 +35,10 @@ from unstructured.partition.text_type import (
     is_possible_title,
     is_us_city_state_zip,
 )
+from unstructured.telemetry import partition_runtime_telemetry
 
 
+@partition_runtime_telemetry("txt")
 @apply_metadata(FileType.TXT)
 @add_chunking_strategy
 def partition_text(
@@ -81,6 +83,15 @@ def partition_text(
         encoding, file_text = read_txt_file(file=file, encoding=encoding)
     elif text is not None:
         file_text = str(text)
+
+    # The splitters recognize LF only. A CR-only file (classic Mac text, and
+    # some exporters) stayed one element and kept the CR characters. Convert
+    # those CRs once, before grouping. LF and CRLF are left alone: CRLF already
+    # breaks once, and a CR in text that also contains LF stays in the element.
+    # A caller-supplied paragraph_grouper, including a custom line_split, still
+    # sees the original characters.
+    if (paragraph_grouper is None or paragraph_grouper is False) and "\n" not in file_text:
+        file_text = file_text.replace("\r", "\n")
 
     if paragraph_grouper is False:
         pass
@@ -133,7 +144,11 @@ def element_from_text(
             coordinate_system=coordinate_system,
         )
     elif is_email_address(text):
-        return EmailAddress(text=text)
+        return EmailAddress(
+            text=text,
+            coordinates=coordinates,
+            coordinate_system=coordinate_system,
+        )
     elif is_us_city_state_zip(text):
         return Address(
             text=text,
