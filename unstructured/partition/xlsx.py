@@ -324,7 +324,9 @@ class _XlsxPartitionerOptions:
     @cached_property
     def _file_bytes(self) -> bytes:
         if file := self._file:
-            file.seek(0)
+            # -- a pipe cannot be rewound; read it once from the current position --
+            if not hasattr(file, "seekable") or file.seekable():
+                file.seek(0)
             return file.read()
         elif self._file_path:
             with open(self._file_path, "rb") as file:
