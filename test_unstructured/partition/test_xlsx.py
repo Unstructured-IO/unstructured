@@ -140,6 +140,47 @@ def test_partition_xlsx_from_file():
     assert elements[1].metadata.filename is None
 
 
+def test_partition_xlsx_reads_a_stream_that_cannot_seek():
+    # -- a pipe reports seekable() as false and raises UnsupportedOperation on seek --
+    class Pipe(io.RawIOBase):
+        def __init__(self, data: bytes):
+            self._data = io.BytesIO(data)
+
+        def readable(self) -> bool:
+            return True
+
+        def seekable(self) -> bool:
+            return False
+
+        def readinto(self, buffer: Any) -> int:
+            chunk = self._data.read(len(buffer))
+            buffer[: len(chunk)] = chunk
+            return len(chunk)
+
+    with open("example-docs/stanley-cups.xlsx", "rb") as f:
+        payload = f.read()
+
+    elements = partition_xlsx(file=io.BufferedReader(Pipe(payload)), include_header=False)
+
+    assert sum(isinstance(element, Table) for element in elements) == 2
+    assert len(elements) == 4
+    assert clean_extra_whitespace(elements[0].text) == EXPECTED_TITLE
+    assert clean_extra_whitespace(elements[1].text) == EXPECTED_TEXT_XLSX
+    assert elements[1].metadata.text_as_html == EXPECTED_TABLE_XLSX
+
+
+def test_partition_xlsx_rewinds_a_seekable_file_before_reading():
+    with open("example-docs/stanley-cups.xlsx", "rb") as f:
+        stream = io.BytesIO(f.read())
+    stream.seek(8)
+
+    elements = partition_xlsx(file=stream, include_header=False)
+
+    assert len(elements) == 4
+    assert clean_extra_whitespace(elements[0].text) == EXPECTED_TITLE
+    assert elements[1].metadata.text_as_html == EXPECTED_TABLE_XLSX
+
+
 def test_partition_xlsx_from_file_like_object_with_name():
     with open("example-docs/stanley-cups.xlsx", "rb") as f:
         file = io.BytesIO(f.read())

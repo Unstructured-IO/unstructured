@@ -27,6 +27,7 @@ from unstructured.documents.elements import (
     TableChunk,
     Title,
 )
+from unstructured.file_utils.model import FileType
 from unstructured.logger import logger
 
 # ================================================================================================
@@ -645,6 +646,7 @@ class PreChunkBuilder:
         self._opts = opts
         self._separator_len = len(opts.text_separator)
         self._elements: list[Element] = []
+        self._contains_table = False
 
         # -- overlap is only between pre-chunks so starts empty --
         self._overlap_prefix: str = ""
@@ -655,6 +657,7 @@ class PreChunkBuilder:
 
     def add_element(self, element: Element) -> None:
         """Add `element` to this section."""
+        self._contains_table = self._contains_table or _element_is_table_family(element)
         # -- do not prefix a table-only pre-chunk with narrative overlap from the prior chunk --
         if (
             self._opts.isolate_table
@@ -727,7 +730,7 @@ class PreChunkBuilder:
                 return len(self._elements) == 0
 
             # -- no non-table element may share a pre-chunk with a `Table` --
-            if _elements_contain_table_family(self._elements):
+            if self._contains_table:
                 return False
 
         # -- an empty pre-chunk will accept any element (including an oversized-element) --
@@ -757,6 +760,7 @@ class PreChunkBuilder:
         """Set working-state values back to "empty", ready to accumulate next pre-chunk."""
         self._overlap_prefix = overlap_prefix
         self._elements.clear()
+        self._contains_table = False
         self._text_segments = [overlap_prefix] if overlap_prefix else []
         self._text_len = len(overlap_prefix)
 
@@ -1186,6 +1190,16 @@ class _TableChunker:
             yield from self._iter_text_only_table_chunks()
             return
 
+        # A merged PowerPoint cell can cover text that has no visible HTML cell.
+        # Splitting that table by HTML rows would discard part of its extracted text.
+        if (
+            self._table.metadata.filetype in (FileType.PPT.mime_type, FileType.PPTX.mime_type)
+            and self._html_table is not None
+            and self._html_table.text != self._table_text
+        ):
+            yield from self._iter_text_only_table_chunks()
+            return
+
         # -- otherwise, form splits with "synchronized" text and html --
         yield from self._iter_text_and_html_table_chunks()
 
@@ -1368,10 +1382,24 @@ class _TableChunker:
         return [orig_table]
 
     @cached_property
+    def _use_filtered_table_text(self) -> bool:
+        """Whether ignored row content requires text to follow the filtered working HTML."""
+        # -- PowerPoint can legitimately contain merged-cell text absent from its HTML. Keep
+        # -- that original text and the existing text-only fallback for oversized tables.
+        return (
+            self._table.metadata.filetype not in (FileType.PPT.mime_type, FileType.PPTX.mime_type)
+            and self._html_table is not None
+            and self._html_table.has_ignored_row_content
+        )
+
+    @cached_property
     def _table_text(self) -> str:
         """The text in this table, not including any overlap-prefix or extra whitespace."""
         if not self._table.text:
             return ""
+        if self._use_filtered_table_text:
+            assert self._html_table is not None
+            return self._html_table.text
         return " ".join(self._table.text.split())
 
     @cached_property
@@ -1379,6 +1407,8 @@ class _TableChunker:
         """The text for this chunk, including the overlap-prefix when present."""
         overlap_prefix = self._overlap_prefix
         table_text = "" if not self._table.text else self._table.text.strip()
+        if self._use_filtered_table_text:
+            table_text = self._table_text
         # -- use row-separator between overlap and table-text --
         return overlap_prefix + "\n" + table_text if overlap_prefix else table_text
 

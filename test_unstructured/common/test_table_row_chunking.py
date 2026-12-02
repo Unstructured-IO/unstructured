@@ -11,6 +11,7 @@ from unstructured.chunking.basic import chunk_elements
 from unstructured.chunking.title import chunk_by_title
 from unstructured.common.html_table import HtmlTable
 from unstructured.documents.elements import ElementMetadata, Table
+from unstructured.file_utils.model import FileType
 
 
 @pytest.mark.parametrize("chunker", [chunk_elements, chunk_by_title])
@@ -71,6 +72,57 @@ def test_ignored_row_payload_does_not_leak_into_chunk_html(chunker, non_cell: st
     assert chunks[0].metadata.text_as_html == "<table><tr><td>A</td></tr></table>"
     assert table.to_dict() == source
     assert chunks[0].metadata.orig_elements[0].to_dict() == source
+
+
+@pytest.mark.parametrize("chunker", [chunk_elements, chunk_by_title])
+@pytest.mark.parametrize("route", ["fits", "fits_after_filtering", "splits"])
+def test_filtered_table_text_matches_html_for_every_chunking_route(chunker, route):
+    hidden = "hidden"
+    padding = ' data-padding="' + "x" * 1000 + '"' if route == "fits_after_filtering" else ""
+    values = [f"value{i}xxxxxxxxxx" for i in range(8 if route == "splits" else 1)]
+    html = (
+        "<table>"
+        + "".join(
+            f"<tr><td>{value}</td><template{padding}>{hidden}</template></tr>" for value in values
+        )
+        + "</table>"
+    )
+    table = Table(
+        " ".join(f"{value} {hidden}" for value in values),
+        metadata=ElementMetadata(text_as_html=html),
+    )
+    source = copy.deepcopy(table.to_dict())
+
+    chunks = chunker([table], max_characters=80, repeat_table_headers=False)
+
+    assert " ".join(chunk.text for chunk in chunks).split() == values
+    assert (len(chunks) > 1) is (route == "splits")
+    assert all("hidden" not in chunk.metadata.text_as_html for chunk in chunks)
+    assert table.to_dict() == source
+    assert all(chunk.metadata.orig_elements[0].to_dict() == source for chunk in chunks)
+
+
+@pytest.mark.parametrize("chunker", [chunk_elements, chunk_by_title])
+@pytest.mark.parametrize("filetype", [FileType.PPT.mime_type, FileType.PPTX.mime_type])
+@pytest.mark.parametrize("max_characters", [80, 500])
+def test_filtering_keeps_powerpoint_text_that_was_already_absent_from_html(
+    chunker, filetype, max_characters
+):
+    text = "Visible " + "covered " * 30
+    table = Table(
+        text,
+        metadata=ElementMetadata(
+            text_as_html="<table><tr><td>Visible</td><template>ignored</template></tr></table>",
+            filetype=filetype,
+        ),
+    )
+
+    chunks = chunker([table], max_characters=max_characters)
+
+    assert " ".join(chunk.text for chunk in chunks).split() == text.split()
+    if max_characters == 80:
+        assert len(chunks) > 1
+        assert all(chunk.metadata.text_as_html is None for chunk in chunks)
 
 
 def test_working_rows_keep_cell_markup_and_original_non_cell_source():

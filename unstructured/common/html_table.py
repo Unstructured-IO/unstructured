@@ -164,11 +164,13 @@ class HtmlTable:
         header_row_idxs: set[int] | None = None,
         source_row_htmls: Sequence[str] | None = None,
         row_group_keys: Sequence[object] | None = None,
+        has_ignored_row_content: bool = False,
     ):
         self._table = table
         self._header_row_idxs = header_row_idxs or set()
         self._source_row_htmls = tuple(source_row_htmls or ())
         self._row_group_keys = tuple(row_group_keys or ())
+        self.has_ignored_row_content = has_ignored_row_content
 
     @classmethod
     def from_html_text(cls, html_text: str) -> HtmlTable:
@@ -185,9 +187,14 @@ class HtmlTable:
         source_row_htmls = tuple(etree.tostring(tr, encoding=str) for tr in rows)
         # -- exclude ignored row children from working HTML as well as cell-text sizing; the
         # -- original row markup remains available in `source_row_htmls` --
+        has_ignored_row_content = False
         for tr in rows:
             for child in list(tr):
                 if child.tag not in ("td", "th"):
+                    if (isinstance(child.tag, str) and "".join(child.itertext()).strip()) or (
+                        child.tail and child.tail.strip()
+                    ):
+                        has_ignored_row_content = True
                     tr.remove(child)
         header_row_idxs = set()
         for idx, tr in enumerate(rows):
@@ -251,6 +258,7 @@ class HtmlTable:
             header_row_idxs=header_row_idxs,
             source_row_htmls=source_row_htmls,
             row_group_keys=row_group_keys,
+            has_ignored_row_content=has_ignored_row_content,
         )
 
     @cached_property
