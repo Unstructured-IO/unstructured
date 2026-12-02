@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import re
 import tempfile
+from functools import cached_property
 from typing import IO, Any, Iterator, Optional
 
 from oxmsg import Message
@@ -11,13 +12,18 @@ from oxmsg.attachment import Attachment
 from unstructured.documents.elements import Element, ElementMetadata
 from unstructured.file_utils.model import FileType
 from unstructured.logger import logger
-from unstructured.partition.common import UnsupportedFileFormatError
-from unstructured.partition.common.metadata import get_last_modified_date
+from unstructured.partition.common import EXPECTED_ATTACHMENT_ERRORS
+from unstructured.partition.common.metadata import (
+    get_last_modified_date,
+    mark_as_attachment_element,
+)
 from unstructured.partition.html import partition_html
 from unstructured.partition.text import partition_text
-from unstructured.utils import is_temp_file_path, lazyproperty
+from unstructured.telemetry import partition_runtime_telemetry
+from unstructured.utils import is_temp_file_path
 
 
+@partition_runtime_telemetry("msg")
 def partition_msg(
     filename: Optional[str] = None,
     *,
@@ -55,6 +61,44 @@ def partition_msg(
     return list(_MsgPartitioner.iter_message_elements(opts))
 
 
+def _split_addresses(addresses: str) -> list[str]:
+    """Split a comma-separated address-list header value into its addresses.
+
+    A comma inside a quoted display name, like the one in `"Doe, John" <john@example.com>`, or
+    inside a parenthesized comment, like the one in `john@example.com (Doe, John)`, is part of that
+    address and does not separate two addresses. A backslash escapes the next character inside a
+    quoted name or a comment, so `\\"` does not end the name and `\\)` does not end the comment.
+    A quote inside a comment is plain text and a parenthesis inside a quoted name is plain text.
+    Comments can nest. An unterminated quote or comment runs to the end of the value and leaves
+    the addresses before it unchanged. This is one forward pass over the value.
+    """
+    parts: list[str] = []
+    start = 0
+    in_quotes = False
+    comment_depth = 0
+    escaped = False
+    for i, ch in enumerate(addresses):
+        if escaped:
+            escaped = False
+        elif ch == "\\" and (in_quotes or comment_depth):
+            escaped = True
+        elif in_quotes:
+            in_quotes = ch != '"'
+        elif ch == "(":
+            comment_depth += 1
+        elif ch == ")" and comment_depth:
+            comment_depth -= 1
+        elif comment_depth:
+            continue
+        elif ch == '"':
+            in_quotes = True
+        elif ch == ",":
+            parts.append(addresses[start:i].strip())
+            start = i + 1
+    parts.append(addresses[start:].strip())
+    return parts
+
+
 class MsgPartitionerOptions:
     """Encapsulates partitioning option validation, computation, and application of defaults."""
 
@@ -75,7 +119,7 @@ class MsgPartitionerOptions:
         self._partition_attachments = partition_attachments
         self._kwargs = kwargs
 
-    @lazyproperty
+    @cached_property
     def extra_msg_metadata(self) -> ElementMetadata:
         """ElementMetadata suitable for use on an element formed from message content.
 
@@ -85,16 +129,14 @@ class MsgPartitionerOptions:
         None of these metadata fields change based on the element, so we just compute it once.
         """
         msg = self.msg
+        # -- header names are case-insensitive; Outlook writes `CC:`, `BCC:` and `Message-ID:` --
+        headers = {name.lower(): value for name, value in msg.message_headers.items()}
 
-        sent_from = [s.strip() for s in sender.split(",")] if (sender := msg.sender) else None
+        sent_from = _split_addresses(sender) if (sender := msg.sender) else None
         sent_to = [r.email_address for r in msg.recipients] or None
-        bcc_recipient = (
-            [c.strip() for c in bcc.split(",")] if (bcc := msg.message_headers.get("Bcc")) else None
-        )
-        cc_recipient = (
-            [c.strip() for c in cc.split(",")] if (cc := msg.message_headers.get("Cc")) else None
-        )
-        if email_message_id := msg.message_headers.get("Message-Id"):
+        bcc_recipient = _split_addresses(bcc) if (bcc := headers.get("bcc")) else None
+        cc_recipient = _split_addresses(cc) if (cc := headers.get("cc")) else None
+        if email_message_id := headers.get("message-id"):
             email_message_id = re.sub(r"^<|>$", "", email_message_id)  # Strip angle brackets
 
         element_metadata = ElementMetadata(
@@ -109,7 +151,7 @@ class MsgPartitionerOptions:
 
         return element_metadata
 
-    @lazyproperty
+    @cached_property
     def is_encrypted(self) -> bool:
         """True when message is encrypted."""
         # NOTE(robinson) - Per RFC 2015, the content type for emails with PGP encrypted content
@@ -121,7 +163,7 @@ class MsgPartitionerOptions:
         #     encryption.
         return "encrypted" in self.msg.message_headers.get("Content-Type", "")
 
-    @lazyproperty
+    @cached_property
     def metadata_file_path(self) -> str | None:
         """Best available path for MSG file.
 
@@ -130,23 +172,23 @@ class MsgPartitionerOptions:
         """
         return self._metadata_file_path or self._file_path
 
-    @lazyproperty
+    @cached_property
     def metadata_last_modified(self) -> str | None:
         """Caller override for `.metadata.last_modified` to be applied to all elements."""
         email_date = sent_date.isoformat() if (sent_date := self.msg.sent_date) else None
         return self._metadata_last_modified or email_date or self._last_modified
 
-    @lazyproperty
+    @cached_property
     def msg(self) -> Message:
         """The `oxmsg.Message` object loaded from file or filename."""
         return Message.load(self._msg_file)
 
-    @lazyproperty
+    @cached_property
     def partition_attachments(self) -> bool:
         """True when message attachments should also be partitioned."""
         return self._partition_attachments
 
-    @lazyproperty
+    @cached_property
     def partitioning_kwargs(self) -> dict[str, Any]:
         """The "extra" keyword arguments received by `partition_msg()`.
 
@@ -155,7 +197,7 @@ class MsgPartitionerOptions:
         """
         return self._kwargs
 
-    @lazyproperty
+    @cached_property
     def _last_modified(self) -> str | None:
         """The best last-modified date available from source-file, None if not available."""
         if not self._file_path or is_temp_file_path(self._file_path):
@@ -163,7 +205,7 @@ class MsgPartitionerOptions:
 
         return get_last_modified_date(self._file_path)
 
-    @lazyproperty
+    @cached_property
     def _msg_file(self) -> str | IO[bytes]:
         """The source for the bytes of the message, either a file-path or a file-like object."""
         if file_path := self._file_path:
@@ -200,7 +242,7 @@ class _MsgPartitioner:
         for attachment in self._attachments:
             yield from _AttachmentPartitioner.iter_elements(attachment, self._opts)
 
-    @lazyproperty
+    @cached_property
     def _attachments(self) -> tuple[Attachment, ...]:
         """The `oxmsg.attachment.Attachment` objects for this message."""
         return tuple(self._opts.msg.attachments)
@@ -267,14 +309,22 @@ class _AttachmentPartitioner:
                     metadata_last_modified=self._attachment_last_modified,
                     **self._opts.partitioning_kwargs,
                 )
-            except UnsupportedFileFormatError:
+            except BaseException as e:
+                if not isinstance(e, EXPECTED_ATTACHMENT_ERRORS):
+                    raise
+                logger.warning(
+                    "Skipping attachment %s: %s",
+                    self._attachment_file_name,
+                    f"{type(e).__name__}: {e}",
+                )
                 return
 
             for e in elements:
                 e.metadata.attached_to_filename = self._opts.metadata_file_path
+                mark_as_attachment_element(e)
                 yield e
 
-    @lazyproperty
+    @cached_property
     def _attachment_file_name(self) -> str:
         """The original name of the attached file, no path.
 
@@ -297,7 +347,7 @@ class _AttachmentPartitioner:
 
         return safe_filename
 
-    @lazyproperty
+    @cached_property
     def _attachment_last_modified(self) -> str | None:
         """ISO8601 string timestamp of attachment last-modified date.
 
@@ -309,7 +359,7 @@ class _AttachmentPartitioner:
             return last_modified.isoformat()
         return self._opts.metadata_last_modified
 
-    @lazyproperty
+    @cached_property
     def _file_bytes(self) -> bytes:
         """The bytes of the attached file."""
         return self._attachment.file_bytes or b""

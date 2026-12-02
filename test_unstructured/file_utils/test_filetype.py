@@ -4,9 +4,13 @@
 
 from __future__ import annotations
 
+import codecs
 import io
 import json
 import os
+import shutil
+import tempfile
+from pathlib import Path
 
 import pytest
 
@@ -19,6 +23,7 @@ from test_unstructured.unit_utils import (
     patch,
     property_mock,
 )
+from unstructured.errors import UnprocessableEntityError
 from unstructured.file_utils.filetype import (
     _FileTypeDetectionContext,
     _OleFileDetector,
@@ -26,6 +31,7 @@ from unstructured.file_utils.filetype import (
     _ZipFileDetector,
     detect_filetype,
     is_json_processable,
+    is_ndjson_processable,
 )
 from unstructured.file_utils.model import FileType, create_file_type
 
@@ -90,6 +96,7 @@ def test_it_detects_correct_file_type_for_CFB_and_ZIP_subtypes_detected_by_direc
         (FileType.TSV, "stanley-cups.tsv", "text/tsv"),
         (FileType.TXT, "norwich-city.txt", "text/plain"),
         (FileType.WAV, "CantinaBand3.wav", "audio/wav"),
+        (FileType.WEBP, "img/DA-1p.webp", "image/webp"),
         (FileType.XML, "factbook.xml", "application/xml"),
         (FileType.ZIP, "simple.zip", "application/zip"),
         (FileType.NDJSON, "spring-weather.html.ndjson", "application/x-ndjson"),
@@ -128,6 +135,7 @@ def test_it_detects_correct_file_type_from_file_path_with_correct_asserted_conte
         (FileType.TSV, "stanley-cups.tsv", "text/tsv"),
         (FileType.TXT, "norwich-city.txt", "text/plain"),
         (FileType.WAV, "CantinaBand3.wav", "audio/wav"),
+        (FileType.WEBP, "img/DA-1p.webp", "image/webp"),
         (FileType.XML, "factbook.xml", "application/xml"),
         (FileType.ZIP, "simple.zip", "application/zip"),
     ],
@@ -160,6 +168,36 @@ def test_it_identifies_NDJSON_for_file_with_ndjson_extension_but_JSON_content_ty
     assert detect_filetype(file_path, content_type=FileType.JSON.mime_type) == FileType.NDJSON
 
 
+@pytest.mark.parametrize(
+    ("expected_value", "file_name", "mime_type", "metadata_file_path"),
+    [
+        # -- detected by MIME-type guessing --
+        (FileType.PDF, "pdf/layout-parser-paper-fast.pdf", "application/pdf", None),
+        (FileType.HTML, "example-10k-1p.html", "text/html", None),
+        # -- detected by filename extension --
+        (FileType.MD, "README.md", None, "README.md"),
+    ],
+)
+def test_it_ignores_asserted_octet_stream_content_type(
+    file_name: str,
+    mime_type: str | None,
+    metadata_file_path: str | None,
+    expected_value: FileType,
+    ctx_mime_type_: Mock,
+):
+    # -- the generic "application/octet-stream" maps to `FileType.UNK` and must not end detection
+    # -- before MIME-type guessing and the filename extension get a chance --
+    ctx_mime_type_.return_value = mime_type
+    with open(example_doc_path(file_name), "rb") as f:
+        file = io.BytesIO(f.read())
+
+    file_type = detect_filetype(
+        file=file, content_type="application/octet-stream", metadata_file_path=metadata_file_path
+    )
+
+    assert file_type is expected_value
+
+
 # ================================================================================================
 # STRATEGY #3 - GUESS MIME-TYPE WITH LIBMAGIC/FILETYPE LIBRARY
 # ================================================================================================
@@ -169,11 +207,14 @@ def test_it_identifies_NDJSON_for_file_with_ndjson_extension_but_JSON_content_ty
     ("expected_value", "file_name", "mime_type"),
     [
         (FileType.BMP, "img/bmp_24.bmp", "image/bmp"),
+        (FileType.BMP, "img/bmp_24.bmp", "image/x-bmp"),
+        (FileType.BMP, "img/bmp_24.bmp", "image/x-ms-bmp"),
         (FileType.CSV, "stanley-cups.csv", "text/csv"),
         (FileType.CSV, "stanley-cups.csv", "application/csv"),
         (FileType.CSV, "stanley-cups.csv", "application/x-csv"),
         (FileType.EML, "eml/fake-email.eml", "message/rfc822"),
         (FileType.HEIC, "img/DA-1p.heic", "image/heic"),
+        (FileType.HEIC, "img/DA-1p.heic", "image/x-heic"),
         (FileType.HTML, "example-10k-1p.html", "text/html"),
         (FileType.JPG, "img/example.jpg", "image/jpeg"),
         (FileType.JSON, "spring-weather.html.json", "application/json"),
@@ -190,6 +231,7 @@ def test_it_identifies_NDJSON_for_file_with_ndjson_extension_but_JSON_content_ty
         (FileType.TXT, "norwich-city.txt", "text/plain"),
         (FileType.TXT, "simple.yaml", "text/yaml"),
         (FileType.WAV, "CantinaBand3.wav", "audio/wav"),
+        (FileType.WEBP, "img/DA-1p.webp", "image/webp"),
         (FileType.XML, "factbook.xml", "application/xml"),
         (FileType.XML, "factbook.xml", "text/xml"),
     ],
@@ -227,6 +269,7 @@ def test_it_detects_correct_file_type_by_guessed_MIME_when_libmagic_guesses_reco
         (FileType.TIFF, "img/layout-parser-paper-fast.tiff"),
         (FileType.TXT, "norwich-city.txt"),
         (FileType.WAV, "CantinaBand3.wav"),
+        (FileType.WEBP, "img/DA-1p.webp"),
         (FileType.XML, "factbook.xml"),
         (FileType.ZIP, "simple.zip"),
     ],
@@ -252,6 +295,38 @@ def test_it_detects_most_file_types_using_mime_guessing_when_libmagic_guesses_mi
     assert detect_filetype(file=file) is expected_value
 
 
+def test_it_detects_WEBP_from_its_content_when_its_extension_is_png(tmp_path):
+    # -- the `.png` extension decides only when MIME-type guessing fails --
+    file_path = str(tmp_path / "renamed.png")
+    shutil.copyfile(example_doc_path("img/DA-1p.webp"), file_path)
+
+    assert detect_filetype(file_path=file_path) is FileType.WEBP
+
+
+@pytest.mark.parametrize(
+    ("file_name", "fallback_mime_type", "expected_value"),
+    [
+        ("img/bmp_24.bmp", "image/bmp", FileType.BMP),
+        ("img/DA-1p.heic", "image/heic", FileType.HEIC),
+        ("CantinaBand3.wav", "audio/wav", FileType.WAV),
+        ("img/DA-1p.webp", "image/webp", FileType.WEBP),
+    ],
+)
+def test_it_falls_back_to_filetype_mime_guessing_when_libmagic_returns_unrecognized_mime_type(
+    file_name: str, fallback_mime_type: str, expected_value: FileType, ctx_mime_type_: Mock
+):
+    # -- simulate libmagic returning an unhelpful MIME-type --
+    ctx_mime_type_.return_value = "application/octet-stream"
+    with patch("unstructured.file_utils.filetype.LIBMAGIC_AVAILABLE", True):
+        with patch(
+            "unstructured.file_utils.filetype.ft.guess_mime", return_value=fallback_mime_type
+        ):
+            with open(example_doc_path(file_name), "rb") as f:
+                file = io.BytesIO(f.read())
+
+            assert detect_filetype(file=file) is expected_value
+
+
 @pytest.mark.parametrize(
     ("expected_value", "file_name"),
     [
@@ -264,6 +339,7 @@ def test_it_detects_most_file_types_using_mime_guessing_when_libmagic_guesses_mi
         (FileType.RTF, "fake-doc.rtf"),
         (FileType.TIFF, "img/layout-parser-paper-fast.tiff"),
         (FileType.WAV, "CantinaBand3.wav"),
+        (FileType.WEBP, "img/DA-1p.webp"),
         (FileType.ZIP, "simple.zip"),
         # -- but it doesn't recognize textual file-types at all --
         (FileType.UNK, "stanley-cups.csv"),
@@ -332,6 +408,7 @@ def test_detect_filetype_from_file_warns_when_libmagic_is_not_installed(
         (FileType.TSV, "stanley-cups.tsv"),
         (FileType.TXT, "norwich-city.txt"),
         (FileType.WAV, "CantinaBand3.wav"),
+        (FileType.WEBP, "img/DA-1p.webp"),
         (FileType.XML, "factbook.xml"),
         (FileType.NDJSON, "simple.ndjson"),
     ],
@@ -356,6 +433,7 @@ def test_it_detects_correct_file_type_from_extension_when_that_maps_to_a_file_ty
     [
         (FileType.BMP, "img/bmp_24.bmp", "application/octet-stream"),
         (FileType.HEIC, "img/DA-1p.heic", "application/octet-stream"),
+        (FileType.WEBP, "img/DA-1p.webp", "application/octet-stream"),
     ],
 )
 def test_it_falls_back_to_extension_strategy_when_prior_strategies_fail(
@@ -462,6 +540,66 @@ def test_it_detects_EMPTY_from_empty_file_like_object():
         assert detect_filetype(file=f) == FileType.EMPTY
 
 
+@pytest.mark.parametrize("max_size", [0, 1])
+def test_it_detects_a_SpooledTemporaryFile_in_place_and_rewinds_it(max_size: int):
+    with open(example_doc_path("simple.docx"), "rb") as f:
+        content = f.read()
+
+    with tempfile.SpooledTemporaryFile(max_size=max_size) as spooled_file:
+        spooled_file.write(content)
+        spooled_file.seek(0)
+
+        with patch.object(
+            _FileTypeDetectionContext, "new", wraps=_FileTypeDetectionContext.new
+        ) as new_:
+            file_type = detect_filetype(file=spooled_file)
+
+        assert file_type == FileType.DOCX
+        assert new_.call_args.kwargs["file"] is spooled_file
+        assert spooled_file.tell() == 0
+
+
+def test_it_uses_metadata_file_path_extension_for_a_rolled_over_SpooledTemporaryFile():
+    with tempfile.SpooledTemporaryFile(max_size=1) as spooled_file:
+        spooled_file.write(b"# Heading\n\nSome *markdown* text.\n")
+        assert spooled_file._rolled
+
+        assert detect_filetype(file=spooled_file, metadata_file_path="notes.md") == FileType.MD
+
+
+def test_it_ignores_the_temporary_file_name_of_a_rolled_over_SpooledTemporaryFile():
+    # -- on Windows a rolled-over spool is named by its temporary file, never the upload --
+    with tempfile.SpooledTemporaryFile(max_size=1) as spooled_file:
+        spooled_file.write(b"# Heading\n\nSome *markdown* text.\n")
+        spooled_file.seek(0)
+        named = tempfile.NamedTemporaryFile(suffix=".tmp")  # noqa: SIM115 - closed by the spool
+        named.write(spooled_file.read())
+        spooled_file._file.close()  # pyright: ignore[reportPrivateUsage]
+        spooled_file._file = named  # pyright: ignore[reportPrivateUsage]
+        assert spooled_file.name.endswith(".tmp")
+
+        assert detect_filetype(file=spooled_file, metadata_file_path="notes.md") == FileType.MD
+
+
+def test_it_preserves_a_path_like_stream_name_extension():
+    file = io.BytesIO(b"# Heading\n\nSome *markdown* text.\n")
+    file.name = Path("notes.md")
+
+    assert detect_filetype(file=file) == FileType.MD
+
+
+@pytest.mark.parametrize("mime_type", ["text/plain", None])
+def test_it_detects_MD_from_a_dot_markdown_extension(
+    mime_type: str | None, tmp_path: Path, ctx_mime_type_: Mock
+):
+    # -- libmagic usually guesses "text/plain" for Markdown, `None` is the no-libmagic case --
+    ctx_mime_type_.return_value = mime_type
+    file_path = tmp_path / "notes.markdown"
+    file_path.write_text("# Release notes\n\nThis release fixes several bugs.\n")
+
+    assert detect_filetype(file_path=str(file_path)) is FileType.MD
+
+
 def test_it_detect_CSV_from_path_and_file_when_content_contains_escaped_commas():
     file_path = example_doc_path("csv-with-escaped-commas.csv")
 
@@ -480,6 +618,11 @@ def test_it_detects_correct_file_type_for_custom_types(tmp_path):
 # ================================================================================================
 # Describe `is_json_processable()`
 # ================================================================================================
+
+
+def it_warns_that_is_json_processable_is_deprecated():
+    with pytest.warns(DeprecationWarning, match="is_json_processable\\(\\) is deprecated"):
+        is_json_processable(file_text='[{"a": 1}]')
 
 
 def it_affirms_JSON_is_array_of_objects_from_a_file_path():
@@ -510,6 +653,325 @@ def and_it_affirms_JSON_is_NOT_an_array_of_objects_from_text():
     with open(example_doc_path("not-unstructured-payload.json")) as f:
         text = f.read()
     assert is_json_processable(file_text=text) is False
+
+
+# ================================================================================================
+# Describe `is_ndjson_processable()`
+# ================================================================================================
+
+
+def it_warns_that_is_ndjson_processable_is_deprecated():
+    with pytest.warns(DeprecationWarning, match="is_ndjson_processable\\(\\) is deprecated"):
+        is_ndjson_processable(file_text='{"a": 1}\n{"b": 2}\n')
+
+
+def it_still_reports_a_long_single_line_object_as_ndjson_processable_for_legacy_callers():
+    # -- `is_ndjson_processable()` is deprecated and frozen: it still affirms a single-line
+    # -- object as 1-record NDJSON even though `detect_filetype()` classifies the same payload
+    # -- as `FileType.JSON` (see
+    # -- `it_classifies_json_and_ndjson_correctly_when_first_record_exceeds_text_head_prefix`).
+    # -- Kept only for backward compatibility; do not "fix" this divergence. --
+    big_value = "x" * 5000
+    payload_one_record = json.dumps({"text": big_value, "type": "NarrativeText"}).encode()
+
+    assert is_ndjson_processable(file=io.BytesIO(payload_one_record)) is True
+
+
+def it_recognizes_real_ndjson_with_multiple_object_lines():
+    assert is_ndjson_processable(file_text='{"a": 1}\n{"b": 2}\n') is True
+
+
+def it_recognizes_single_line_ndjson_with_trailing_newline():
+    assert is_ndjson_processable(file_text='{"a": 1}\n{"b": 2}') is True
+
+
+def it_rejects_a_multiline_single_json_object():
+    # The bug: was True; now must be False so partition_ndjson does not get this payload.
+    text = '{\n  "id": "Sample-1",\n  "name": "Sample 1"\n}'
+    assert is_ndjson_processable(file_text=text) is False
+
+
+def it_accepts_a_single_line_json_object_as_one_record_ndjson():
+    """A single-line JSON object is a valid 1-record NDJSON payload.
+
+    `partition_ndjson` parses it via `splitlines()` and yields one record. Existing callers
+    rely on this; only multi-line single objects are pathological.
+    """
+    assert is_ndjson_processable(file_text='{"a": 1}') is True
+
+
+def it_rejects_a_json_array_of_objects():
+    assert is_ndjson_processable(file_text='[{"a": 1}, {"b": 2}]') is False
+
+
+def it_rejects_whitespace_only():
+    assert is_ndjson_processable(file_text="   \n  ") is False
+
+
+def it_rejects_garbage_text():
+    assert is_ndjson_processable(file_text="not json at all") is False
+
+
+def it_rejects_a_jupyter_notebook_payload():
+    """Jupyter notebooks are a single multi-line JSON object -- must not route to NDJSON."""
+    notebook_text = (
+        "{\n"
+        ' "cells": [],\n'
+        ' "metadata": {"kernelspec": {"name": "python3"}},\n'
+        ' "nbformat": 4,\n'
+        ' "nbformat_minor": 5\n'
+        "}\n"
+    )
+    assert is_ndjson_processable(file_text=notebook_text) is False
+
+
+def it_rejects_ndjson_first_line_is_a_bare_value_not_an_object():
+    # NDJSON of bare values is uncommon and partition_ndjson expects dicts. Be strict.
+    assert is_ndjson_processable(file_text="1\n2\n3\n") is False
+
+
+# ================================================================================================
+# Describe JSON/NDJSON disambiguation in `detect_filetype()`
+# ================================================================================================
+
+
+def it_classifies_a_compact_single_line_object_as_JSON():
+    # -- a single JSON value is JSON, not NDJSON, even though it is also valid 1-line NDJSON --
+    assert detect_filetype(example_doc_path("single-line-object.json")) == FileType.JSON
+
+
+def and_it_classifies_a_compact_single_line_object_as_JSON_without_an_extension():
+    payload = b'{"sku": "GRD-8842", "name": "Garden Trowel", "price": 12.5}'
+    assert detect_filetype(file=io.BytesIO(payload)) == FileType.JSON
+
+
+def and_it_classifies_a_pretty_printed_multi_line_object_as_JSON():
+    payload = b'{\n  "sku": "GRD-8842",\n  "name": "Garden Trowel"\n}'
+    assert detect_filetype(file=io.BytesIO(payload)) == FileType.JSON
+
+
+def and_it_classifies_a_single_line_array_as_JSON():
+    payload = b'[{"sku": "GRD-8842"}, {"sku": "GRD-1290"}]'
+    assert detect_filetype(file=io.BytesIO(payload)) == FileType.JSON
+
+
+def and_it_falls_back_to_JSON_when_multiple_lines_are_not_all_JSON_values():
+    # -- an asserted-JSON payload that neither whole-parses nor line-parses exercises the
+    # -- per-line except fallback: not valid JSON, not valid NDJSON -> FileType.JSON --
+    payload = b'not json at all\n{"sku": "GRD-8842"}\n'
+    filetype = detect_filetype(file=io.BytesIO(payload), content_type="application/json")
+    assert filetype == FileType.JSON
+
+
+def it_classifies_multiple_json_object_lines_as_NDJSON():
+    payload = b'{"sku": "GRD-8842"}\n{"sku": "GRD-1290"}\n{"sku": "GRD-3317"}\n'
+    assert detect_filetype(file=io.BytesIO(payload)) == FileType.NDJSON
+
+
+def and_it_classifies_an_arbitrary_ndjson_file_as_NDJSON():
+    assert detect_filetype(example_doc_path("arbitrary-records.ndjson")) == FileType.NDJSON
+
+
+def it_routes_not_unstructured_payload_json_away_from_ndjson_via_detect_filetype():
+    file_type = detect_filetype(example_doc_path("not-unstructured-payload.json"))
+    # A multi-line single-object JSON file used to get classified as NDJSON. It should now end up
+    # as JSON (and partition_json now partitions it as arbitrary JSON).
+    assert file_type == FileType.JSON
+
+
+def it_classifies_json_and_ndjson_correctly_when_first_record_exceeds_text_head_prefix():
+    """JSON/NDJSON whose first record is longer than the 4096-char text_head prefix.
+
+    `_disambiguate_json_file_type` reads past `text_head` to find the first newline, so the
+    heuristic must not rely on the first record fitting in the prefix. A single-record payload
+    is one JSON value and classifies as `FileType.JSON`; only the multi-record payload is
+    `FileType.NDJSON`.
+    """
+    big_value = "x" * 5000
+    payload_one_record = json.dumps({"text": big_value, "type": "NarrativeText"}).encode()
+    payload_many_records = (
+        payload_one_record + b"\n" + json.dumps({"text": "tiny", "type": "Title"}).encode()
+    )
+
+    assert detect_filetype(file=io.BytesIO(payload_one_record)) == FileType.JSON
+    assert detect_filetype(file=io.BytesIO(payload_many_records)) == FileType.NDJSON
+
+
+def it_classifies_multiline_json_as_json_when_first_newline_exceeds_text_head_prefix():
+    big_value = "x" * 5000
+    payload = ('{"text": "' + big_value + '",\n "type": "NarrativeText"\n}').encode()
+
+    assert detect_filetype(file=io.BytesIO(payload)) == FileType.JSON
+
+
+def it_leaves_a_caller_owned_file_at_position_zero_after_json_disambiguation():
+    # -- regression: disambiguation used to leave the file at EOF, so a detect-then-partition
+    # -- sequence on the same handle read an empty payload --
+    with open(example_doc_path("simple.json"), "rb") as f:
+        file = io.BytesIO(f.read())
+
+    file_type = detect_filetype(file=file)
+
+    assert file_type == FileType.JSON
+    assert file.tell() == 0
+
+
+def it_detects_a_file_type_for_a_deeply_nested_payload_without_RecursionError():
+    # -- the whole-payload parse raises RecursionError (not JSONDecodeError) on deep nesting;
+    # -- classification must swallow it and fall back to JSON rather than letting it escape --
+    file_type = detect_filetype(file=io.BytesIO(b"[" * 200000), content_type="application/json")
+
+    assert file_type == FileType.JSON
+
+
+def it_reads_only_a_bounded_prefix_and_classifies_oversized_ndjson_as_NDJSON(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr("unstructured.file_utils.filetype._JSON_DISAMBIGUATION_MAX_CHARS", 128)
+    payload = b'{"sku": "GRD-8842", "qty": 3}\n' * 100
+
+    file_type = detect_filetype(file=io.BytesIO(payload), content_type="application/json")
+
+    assert file_type == FileType.NDJSON
+
+
+def and_it_classifies_ndjson_whose_second_record_spans_the_bound_as_NDJSON(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # -- a single complete line within the bound is enough to classify NDJSON, even when the
+    # -- next record runs past the read bound --
+    monkeypatch.setattr("unstructured.file_utils.filetype._JSON_DISAMBIGUATION_MAX_CHARS", 128)
+    payload = b'{"sku": "GRD-8842", "qty": 3}\n' + json.dumps({"description": "x" * 500}).encode()
+
+    file_type = detect_filetype(file=io.BytesIO(payload), content_type="application/json")
+
+    assert file_type == FileType.NDJSON
+
+
+@pytest.mark.parametrize("trailing_newline", [True, False])
+def and_it_classifies_two_record_ndjson_of_exactly_the_bound_plus_one_as_NDJSON(
+    monkeypatch: pytest.MonkeyPatch, trailing_newline: bool
+):
+    # -- a payload of exactly MAX+1 chars is fully in hand, not truncated, so it classifies on
+    # -- its whole content rather than dropping the (complete) final line as a partial tail --
+    monkeypatch.setattr("unstructured.file_utils.filetype._JSON_DISAMBIGUATION_MAX_CHARS", 128)
+    second_record = b'{"sku": "B-200"}' + (b"\n" if trailing_newline else b"")
+    pad_len = 129 - len(second_record) - len(b'{"sku": ""}\n')
+    payload = b'{"sku": "' + b"A" * pad_len + b'"}\n' + second_record
+    assert len(payload) == 129
+
+    file_type = detect_filetype(file=io.BytesIO(payload), content_type="application/json")
+
+    assert file_type == FileType.NDJSON
+
+
+def and_it_classifies_a_single_record_of_exactly_the_bound_plus_one_ending_in_newline_as_JSON(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # -- pins the two-step truncation probe: a lone MAX+1-char record ending in a newline is
+    # -- fully in hand, so the whole-payload parse wins and classifies JSON. A length-only probe
+    # -- (`truncated = len(head) > MAX`) would falsely flag truncation, classify on the complete
+    # -- first line, and flip this payload to NDJSON --
+    monkeypatch.setattr("unstructured.file_utils.filetype._JSON_DISAMBIGUATION_MAX_CHARS", 128)
+    pad_len = 129 - len(b'{"note": ""}\n')
+    payload = b'{"note": "' + b"A" * pad_len + b'"}\n'
+    assert len(payload) == 129
+    assert payload.endswith(b"\n")
+
+    file_type = detect_filetype(file=io.BytesIO(payload), content_type="application/json")
+
+    assert file_type == FileType.JSON
+
+
+def and_it_classifies_oversized_compact_single_line_json_as_JSON_from_its_bounded_prefix(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # -- no complete line fits within the bound, so classification falls back to JSON --
+    monkeypatch.setattr("unstructured.file_utils.filetype._JSON_DISAMBIGUATION_MAX_CHARS", 128)
+    payload = json.dumps({"description": "x" * 500}).encode()
+
+    file_type = detect_filetype(file=io.BytesIO(payload), content_type="application/json")
+
+    assert file_type == FileType.JSON
+
+
+def and_it_classifies_oversized_pretty_printed_json_as_JSON_from_its_bounded_prefix(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # -- complete lines fit within the bound but do not individually parse, so JSON --
+    monkeypatch.setattr("unstructured.file_utils.filetype._JSON_DISAMBIGUATION_MAX_CHARS", 128)
+    payload = json.dumps({f"key-{i}": i for i in range(100)}, indent=2).encode()
+
+    file_type = detect_filetype(file=io.BytesIO(payload), content_type="application/json")
+
+    assert file_type == FileType.JSON
+
+
+def it_ties_a_one_record_ndjson_source_to_NDJSON_over_a_whole_json_parse():
+    # -- a one-record ".ndjson" is also valid one-value JSON, but the explicit ".ndjson" signal
+    # -- (here paired with an asserted "application/json" content-type) wins the tie-break --
+    payload = b'{"type": "Title", "text": "hello"}\n'
+
+    file_type = detect_filetype(
+        file=io.BytesIO(payload),
+        metadata_file_path="one-record.ndjson",
+        content_type="application/json",
+    )
+
+    assert file_type == FileType.NDJSON
+
+
+def and_a_multi_record_ndjson_source_stays_NDJSON():
+    payload = b'{"type": "Title", "text": "a"}\n{"type": "Title", "text": "b"}\n'
+
+    file_type = detect_filetype(
+        file=io.BytesIO(payload),
+        metadata_file_path="records.ndjson",
+        content_type="application/json",
+    )
+
+    assert file_type == FileType.NDJSON
+
+
+def but_a_compact_single_line_json_object_still_classifies_as_JSON():
+    # -- the NDJSON tie-break must not touch ".json" or extension-less sources: the SAP
+    # -- compact-object path stays JSON --
+    payload = b'{"type": "Title", "text": "hello"}'
+
+    assert (
+        detect_filetype(file=io.BytesIO(payload), metadata_file_path="one-record.json")
+        == FileType.JSON
+    )
+
+
+def it_classifies_a_scalar_json_source_as_JSON():
+    # -- a bare scalar is valid JSON; a ".json" source must reach JSON, not fall through to TXT --
+    file_type = detect_filetype(file=io.BytesIO(b"123"), metadata_file_path="scalar.json")
+
+    assert file_type == FileType.JSON
+
+
+def it_classifies_a_scalar_per_line_ndjson_source_as_NDJSON():
+    file_type = detect_filetype(file=io.BytesIO(b'1\n2\n"x"\n'), metadata_file_path="scalar.ndjson")
+
+    assert file_type == FileType.NDJSON
+
+
+def but_a_genuinely_textual_txt_source_stays_TXT():
+    # -- the scalar allowance is scoped to JSON/NDJSON sources; plain prose in a ".txt" is TXT --
+    payload = b"just some prose\nwith another line\n"
+
+    assert detect_filetype(file=io.BytesIO(payload), metadata_file_path="notes.txt") == FileType.TXT
+
+
+def it_does_not_classify_a_json_source_containing_NaN_as_parseable_ndjson():
+    # -- the detector uses the partitioners' strict parser, so `NaN` lines (which json.loads
+    # -- accepts by default) are not treated as valid JSON values and do not flip to NDJSON --
+    payload = b"NaN\nNaN\n"
+
+    assert (
+        detect_filetype(file=io.BytesIO(payload), content_type="application/json") == FileType.JSON
+    )
 
 
 # ================================================================================================
@@ -630,6 +1092,14 @@ class Describe_FileTypeDetectionContext:
                 file.name = file_name
 
         assert _FileTypeDetectionContext(file=file).extension == ""
+
+    def and_it_ignores_a_file_name_that_is_not_a_string(self):
+        with tempfile.SpooledTemporaryFile(max_size=1) as spooled_file:
+            spooled_file.write(b"<html></html>")
+
+            ctx = _FileTypeDetectionContext(file=spooled_file, metadata_file_path="a/b/c.html")
+
+            assert ctx.extension == ".html"
 
     # -- .file_head ---------------------------------------------
 
@@ -754,15 +1224,32 @@ class Describe_FileTypeDetectionContext:
         assert len(text_head) == 4096
         assert text_head.startswith("Iwan Roberts\nRoberts celebrating after")
 
-    def but_not_to_correct_a_wrong_encoding_arg_for_a_file_like_object_open_in_binary_mode(self):
-        """Fails silently in this case, returning empty string."""
+    def and_it_uses_character_detection_to_correct_a_wrong_encoding_arg_for_a_file_like_object(
+        self,
+    ):
+        """Fallback character detection corrects a wrong encoding arg, like the file-path case."""
         with open(example_doc_path("norwich-city.txt"), "rb") as f:
             file = io.BytesIO(f.read())
         ctx = _FileTypeDetectionContext(file=file, encoding="utf_32_be")
 
         text_head = ctx.text_head
 
-        assert text_head == ""
+        assert isinstance(text_head, str)
+        assert text_head.startswith("Iwan Roberts\nRoberts celebrating after")
+
+    def and_it_detects_a_non_utf8_file_like_object_instead_of_stripping_its_characters(self):
+        """A non-UTF-8 file-like object is decoded via fallback detection, not errors="ignore".
+
+        Regression for #4434: decoding with errors="ignore" silently stripped the
+        undecodable characters, corrupting the text head for cloud-storage streams.
+        """
+        content = "café à la résumé".encode("iso_8859_1")
+        ctx = _FileTypeDetectionContext(file=io.BytesIO(content))
+
+        text_head = ctx.text_head
+
+        assert "café" in text_head
+        assert "résumé" in text_head
 
     def and_it_grabs_the_first_4k_chars_from_binary_file_for_textual_type_differentiation(self):
         with open(example_doc_path("norwich-city.txt"), "rb") as f:
@@ -774,6 +1261,53 @@ class Describe_FileTypeDetectionContext:
             # -- some characters consume multiple bytes, so shorter than 4096 --
             assert len(text_head) == 4063
             assert text_head.startswith("Iwan Roberts\nRoberts celebrating after")
+
+    def and_it_runs_character_detection_for_a_truncated_utf8_tail(self):
+        """A truncated stream must fall through to detection, not silently drop the tail."""
+        content = b"caf\xc3"
+        ctx = _FileTypeDetectionContext(file=io.BytesIO(content))
+
+        # -- a silently-truncated decode would return exactly "caf" --
+        assert ctx.text_head != "caf"
+
+    def and_it_does_not_mistake_a_boundary_split_character_for_a_wrong_encoding(self):
+        """A multi-byte character split by the 4096-byte read is not a decode error."""
+        content = b"a" * 4095 + "é".encode()
+        ctx = _FileTypeDetectionContext(file=io.BytesIO(content))
+
+        text_head = ctx.text_head
+
+        assert text_head == "a" * 4095
+
+    @pytest.mark.parametrize(
+        ("bom", "encoding"),
+        [(codecs.BOM_UTF16_LE, "utf-16-le"), (codecs.BOM_UTF16_BE, "utf-16-be")],
+    )
+    def and_it_does_not_mistake_a_boundary_split_surrogate_pair_for_a_decode_error(
+        self, bom: bytes, encoding: str
+    ):
+        """After a UTF-16 BOM, a surrogate pair split by the 4096-byte read is not an error."""
+        # -- BOM + 2046 two-byte chars leaves the emoji's high surrogate as the last 2 bytes --
+        file = io.BytesIO(bom + ("a" * 2046 + "\U0001f600\n").encode(encoding))
+        ctx = _FileTypeDetectionContext(file=file)
+
+        text_head = ctx.text_head
+
+        assert text_head == "a" * 2046
+        assert file.tell() == 0
+
+    @pytest.mark.parametrize(
+        ("bom", "encoding"),
+        [(codecs.BOM_UTF16_LE, "utf-16-le"), (codecs.BOM_UTF16_BE, "utf-16-be")],
+    )
+    def but_it_rejects_a_utf16_stream_that_ends_inside_a_surrogate_pair(
+        self, bom: bytes, encoding: str
+    ):
+        file = io.BytesIO(bom + ("a" * 10 + "\U0001f600").encode(encoding)[:-2])
+        ctx = _FileTypeDetectionContext(file=file)
+
+        with pytest.raises(UnprocessableEntityError, match="decode failed"):
+            ctx.text_head
 
     def and_it_grabs_the_first_4k_chars_from_text_file_for_textual_type_differentiation(self):
         """Not a documented behavior to accept IO[str], but support is implemented."""
@@ -796,9 +1330,15 @@ class Describe_FileTypeDetectionContext:
         assert len(text_head) == 188
         assert text_head.startswith("This is a test document to use for unit tests.\n\n    Doyle")
 
-    # TODO: this fails because `.text_head` ignores decoding errors on a file open for binary
-    # reading. Probably better if it used chardet in that case as it does for a file-path.
-    @pytest.mark.xfail(reason="WIP", raises=AssertionError, strict=True)
+    def it_strips_only_the_leading_utf8_bom_and_not_a_later_literal_ufeff_char(self):
+        """Only one BOM can ever be produced by decoding; a 2nd U+FEFF is real content."""
+        file = io.BytesIO(b"\xef\xbb\xbf\xef\xbb\xbf{}")
+        ctx = _FileTypeDetectionContext(file=file)
+
+        text_head = ctx.text_head
+
+        assert text_head == "﻿{}"
+
     def and_it_accommodates_a_utf_32_encoded_file_like_object(self):
         with open(example_doc_path("fake-text-utf-32.txt"), "rb") as f:
             file = io.BytesIO(f.read())
@@ -991,8 +1531,27 @@ def test_json_content_type_is_disambiguated_for_ndjson():
     assert predicted_type == FileType.NDJSON
 
 
+def test_it_identifies_json_with_a_leading_utf8_bom_and_no_extension():
+    json_bytes = b"\xef\xbb\xbf" + json.dumps([{"example": "data"}]).encode("utf-8")
+
+    file_buffer = io.BytesIO(json_bytes)
+    predicted_type = detect_filetype(file=file_buffer, metadata_file_path="filename.pdf")
+    assert predicted_type == FileType.JSON
+
+    file_buffer.name = "filename.pdf"
+    predicted_type = detect_filetype(file=file_buffer)
+    assert predicted_type == FileType.JSON
+
+
 def test_office_files_when_document_archive_has_non_standard_prefix():
     predicted_type = detect_filetype(
         file_path=input_path("file_type/test_document_from_office365.docx")
     )
     assert predicted_type == FileType.DOCX
+
+
+@pytest.mark.parametrize("name", ["temporary-upload", Path("temporary-upload"), 42, None])
+def test_extensionless_stream_names_fall_back_to_metadata_file_path(name):
+    file = io.BytesIO(b"# Heading\n\nSome *markdown* text.\n")
+    file.name = name
+    assert detect_filetype(file=file, metadata_file_path="notes.md") == FileType.MD

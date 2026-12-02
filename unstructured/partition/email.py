@@ -5,28 +5,85 @@ Suitable for use with `.eml` files, which can be exported from many email client
 
 from __future__ import annotations
 
+import copy
 import datetime as dt
 import email
+import email.encoders
 import email.policy
 import email.utils
 import io
 import os
-from email.message import EmailMessage, MIMEPart
+import re
+from email.message import EmailMessage, Message, MIMEPart
+from functools import cached_property
 from typing import IO, Any, Final, Iterator, cast
 
 from dateutil import parser
 
 from unstructured.documents.elements import Element, ElementMetadata
+from unstructured.file_utils.encoding import detect_file_encoding
 from unstructured.file_utils.model import FileType
-from unstructured.partition.common import UnsupportedFileFormatError
-from unstructured.partition.common.metadata import get_last_modified_date
+from unstructured.logger import logger
+from unstructured.partition.common import EXPECTED_ATTACHMENT_ERRORS
+from unstructured.partition.common.metadata import (
+    get_last_modified_date,
+    mark_as_attachment_element,
+)
 from unstructured.partition.html import partition_html
 from unstructured.partition.text import partition_text
-from unstructured.utils import lazyproperty
+from unstructured.telemetry import partition_runtime_telemetry
 
 VALID_CONTENT_SOURCES: Final[tuple[str, ...]] = ("text/html", "text/plain")
 
+# -- the characters for which `email.utils.formataddr()` quotes a display name, and those it then
+# -- escapes with a backslash --
+_SPECIALS_RE: Final[re.Pattern[str]] = re.compile(r'[][\\()<>@,:;".]')
+_ESCAPES_RE: Final[re.Pattern[str]] = re.compile(r'[\\"]')
 
+
+def _part_content(part: MIMEPart) -> str | bytes | Message:
+    """Read MIME content, detecting text encoding if its charset name is unknown."""
+    try:
+        return part.get_content()
+    except LookupError:
+        # A charset label is only meaningful for text. Keep errors from unsupported
+        # non-text content handlers visible rather than treating binary data as text.
+        if part.get_content_maintype() != "text":
+            raise
+        payload = part.get_payload(decode=True)
+        if not isinstance(payload, bytes):
+            raise
+        _, content = detect_file_encoding(file=payload)
+        return content
+
+
+def _format_address(name: str, address: str) -> str:
+    """Format `name` and `address` like `email.utils.formataddr()`, leaving non-ASCII text as is.
+
+    `formataddr()` writes a non-ASCII display name as an RFC 2047 encoded-word, e.g.
+    "=?utf-8?b?5byg5Lyf?=" for "张伟", and raises `UnicodeEncodeError` on a non-ASCII address,
+    which RFC 6532 allows. ASCII names and addresses get the same result as `formataddr()`.
+    """
+    if not name:
+        return address
+    quotes = '"' if _SPECIALS_RE.search(name) else ""
+    name = _ESCAPES_RE.sub(r"\\\g<0>", name)
+    return f"{quotes}{name}{quotes} <{address}>"
+
+
+def _format_addresses(headers: list[str]) -> list[str] | None:
+    """The addresses in `headers`, formatted, or None when there are none.
+
+    An empty group such as "undisclosed-recipients:;" holds no address, and `getaddresses()`
+    reports it as `("", "")`, so entries without an address are dropped.
+    """
+    addrs = [
+        _format_address(name, addr) for name, addr in email.utils.getaddresses(headers) if addr
+    ]
+    return addrs or None
+
+
+@partition_runtime_telemetry("eml")
 def partition_email(
     filename: str | None = None,
     *,
@@ -118,16 +175,15 @@ class EmailPartitioningContext:
             kwargs=kwargs,
         )._validate()
 
-    @lazyproperty
+    @cached_property
     def bcc_addresses(self) -> list[str] | None:
         """The "blind carbon-copy" Bcc: addresses of the message."""
         bccs = self.msg.get_all("Bcc")
         if not bccs:
             return None
-        addrs = email.utils.getaddresses(bccs)
-        return [email.utils.formataddr(addr) for addr in addrs]
+        return _format_addresses(bccs)
 
-    @lazyproperty
+    @cached_property
     def body_part(self) -> MIMEPart | None:
         """The message part containing the actual textual email message.
 
@@ -136,16 +192,15 @@ class EmailPartitioningContext:
         """
         return self.msg.get_body(preferencelist=self.content_type_preference)
 
-    @lazyproperty
+    @cached_property
     def cc_addresses(self) -> list[str] | None:
         """The "carbon-copy" Cc: addresses of the message."""
         ccs = self.msg.get_all("Cc")
         if not ccs:
             return None
-        addrs = email.utils.getaddresses(ccs)
-        return [email.utils.formataddr(addr) for addr in addrs]
+        return _format_addresses(ccs)
 
-    @lazyproperty
+    @cached_property
     def content_type_preference(self) -> tuple[str, ...]:
         """Whether to prefer HTML or plain-text body when message-body has both.
 
@@ -154,7 +209,7 @@ class EmailPartitioningContext:
         """
         return ("plain", "html") if self._content_source == "text/plain" else ("html", "plain")
 
-    @lazyproperty
+    @cached_property
     def email_metadata(self) -> ElementMetadata:
         """The email-specific metadata fields for this message.
 
@@ -170,18 +225,17 @@ class EmailPartitioningContext:
             subject=self.subject,
         )
 
-    @lazyproperty
+    @cached_property
     def from_address(self) -> str | None:
         """The address of the message sender."""
         froms = self.msg.get_all("From")
         if not froms:
             # -- this should never occur because the From: header is mandatory per RFC 5322 --
             return None
-        addrs = email.utils.getaddresses(froms)
-        formatted_addrs = [email.utils.formataddr(addr) for addr in addrs]
-        return formatted_addrs[0]
+        formatted_addrs = _format_addresses(froms)
+        return formatted_addrs[0] if formatted_addrs else None
 
-    @lazyproperty
+    @cached_property
     def message_id(self) -> str | None:
         """The value of the Message-ID: header, when present."""
         raw_id = self.msg.get("Message-ID")
@@ -189,7 +243,7 @@ class EmailPartitioningContext:
             return None
         return raw_id.strip().strip("<>")
 
-    @lazyproperty
+    @cached_property
     def metadata_file_path(self) -> str | None:
         """The best available file-path information for this email message.
 
@@ -204,7 +258,7 @@ class EmailPartitioningContext:
         """
         return self._metadata_file_path or self._file_path or None
 
-    @lazyproperty
+    @cached_property
     def metadata_last_modified(self) -> str | None:
         """The best available last-modified date for this message, as an ISO8601 string.
 
@@ -220,7 +274,7 @@ class EmailPartitioningContext:
         """
         return self._metadata_last_modified or self._sent_date or self._filesystem_last_modified
 
-    @lazyproperty
+    @cached_property
     def msg(self) -> EmailMessage:
         """The Python stdlib `email.message.EmailMessage` object parsed from the EML file."""
         if self._file_path is not None:
@@ -235,7 +289,7 @@ class EmailPartitioningContext:
 
         return cast(EmailMessage, email.message_from_bytes(file_bytes, policy=email.policy.default))
 
-    @lazyproperty
+    @cached_property
     def partitioning_kwargs(self) -> dict[str, Any]:
         """The "extra" keyword arguments received by `partition_email()`.
 
@@ -244,7 +298,7 @@ class EmailPartitioningContext:
         """
         return self._kwargs
 
-    @lazyproperty
+    @cached_property
     def process_attachments(self) -> bool:
         """When True, partition attachments in addition to the email message body.
 
@@ -253,7 +307,7 @@ class EmailPartitioningContext:
         """
         return self._process_attachments
 
-    @lazyproperty
+    @cached_property
     def subject(self) -> str | None:
         """The value of the Subject: header, when present."""
         subject = self.msg.get("Subject")
@@ -261,21 +315,20 @@ class EmailPartitioningContext:
             return None
         return subject
 
-    @lazyproperty
+    @cached_property
     def to_addresses(self) -> list[str] | None:
         """The To: addresses of the message."""
         tos = self.msg.get_all("To")
         if not tos:
             return None
-        addrs = email.utils.getaddresses(tos)
-        return [email.utils.formataddr(addr) for addr in addrs]
+        return _format_addresses(tos)
 
-    @lazyproperty
+    @cached_property
     def _filesystem_last_modified(self) -> str | None:
         """Last-modified retrieved from filesystem when a file-path was provided, None otherwise."""
         return get_last_modified_date(self._file_path) if self._file_path else None
 
-    @lazyproperty
+    @cached_property
     def _sent_date(self) -> str | None:
         """ISO-8601 str representation of message sent-date, if available."""
         date_str = self.msg.get("Date")
@@ -347,7 +400,7 @@ class _EmailPartitioner:
             return
 
         content_type = body_part.get_content_type()
-        content = body_part.get_content()
+        content = _part_content(body_part)
         assert isinstance(content, str)
 
         if content_type == "text/html":
@@ -393,24 +446,36 @@ class _AttachmentPartitioner:
 
         file = io.BytesIO(self._file_bytes)
 
+        partitioning_kwargs = self._ctx.partitioning_kwargs
+        # -- a `message/rfc822` part is an email whatever its first header is; libmagic reports
+        # -- e.g. a message starting with "MIME-Version:" as "text/plain" --
+        if self._attachment.get_content_type() == "message/rfc822":
+            partitioning_kwargs = {**partitioning_kwargs, "content_type": "message/rfc822"}
+
         # -- partition the attachment --
         try:
             elements = partition(
                 file=file,
                 metadata_filename=self._attachment_file_name,
                 metadata_last_modified=self._ctx.metadata_last_modified,
-                **self._ctx.partitioning_kwargs,
+                **partitioning_kwargs,
             )
-        except UnsupportedFileFormatError:
-            # -- indicates `auto.partition()` has no partitioner for this file-format;
-            # -- silently skip the attachment
+        except BaseException as e:
+            if not isinstance(e, EXPECTED_ATTACHMENT_ERRORS):
+                raise
+            logger.warning(
+                "Skipping attachment %s: %s",
+                self._attachment_file_name,
+                f"{type(e).__name__}: {e}",
+            )
             return
 
         for e in elements:
             e.metadata.attached_to_filename = self._attached_to_filename
+            mark_as_attachment_element(e)
             yield e
 
-    @lazyproperty
+    @cached_property
     def _attached_to_filename(self) -> str | None:
         """The file-name (no path) of the message. `None` if not available."""
         file_path = self._ctx.metadata_file_path
@@ -418,18 +483,76 @@ class _AttachmentPartitioner:
             return None
         return os.path.basename(file_path)
 
-    @lazyproperty
+    @cached_property
     def _attachment_file_name(self) -> str | None:
         """The original name of the attached file, `None` if not present in the MIME part."""
         return self._attachment.get_filename()
 
-    @lazyproperty
+    @cached_property
     def _file_bytes(self) -> bytes:
         """The bytes of the attached file."""
-        content = self._attachment.get_content()
+        # -- `email.contentmanager` has no `get_content()` handler registered for any
+        # -- `multipart/*` content-type (handlers exist for text/*, application/*, image/*,
+        # -- message/rfc822, etc., but multipart sub-parts are normally consumed via
+        # -- `.iter_parts()`, not `.get_content()`). A multipart sub-part can still appear as an
+        # -- "attachment" though, e.g. a PGP/MIME-signed forwarded message (`multipart/signed`)
+        # -- nested inside a `multipart/mixed` envelope. Fall back to the part's raw serialized
+        # -- bytes in that case rather than letting `get_content()` raise `KeyError`.
+        if self._attachment.get_content_type().startswith("multipart/"):
+            return self._serialized_multipart_bytes
+
+        content = _part_content(self._attachment)
 
         if isinstance(content, str):
             return content.encode("utf-8")
 
+        # -- a `message/rfc822` part (a message forwarded as an attachment, a returned message in a
+        # -- bounce, each part of a `multipart/digest`) gets the enclosed message, not bytes --
+        if isinstance(content, Message):
+            return self._serialize_message(content)
+
         assert isinstance(content, bytes)
         return content
+
+    @staticmethod
+    def _serialize_message(message: Message) -> bytes:
+        """Serialized bytes of `message`, the email enclosed in a `message/rfc822` attachment.
+
+        `as_bytes()` writes the body of each part as is, except that it rewrites each CR in it,
+        alone or in a CRLF, as LF. Unless the part is in Base64, which ignores line breaks, that
+        corrupts binary data such as a PNG image, whatever the Content-Transfer-Encoding says
+        ("binary", "8bit", or none, i.e. "7bit"). So re-encode each part whose decoded bytes hold a
+        CR in Base64, from those bytes, on a *copy* first; `message` belongs to the parsed email
+        and is left as is. Each part then reaches its partitioner with the same bytes as when the
+        enclosed email is partitioned on its own.
+        """
+        enclosed = copy.deepcopy(message)
+        for part in enclosed.walk():
+            if part.is_multipart():
+                continue
+            # -- the same test for Base64 that `get_payload(decode=True)` makes --
+            if str(part.get("Content-Transfer-Encoding", "")).lower() == "base64":
+                continue
+            data = part.get_payload(decode=True)
+            if not data or b"\r" not in data:
+                continue
+            del part["Content-Transfer-Encoding"]
+            part.set_payload(data)
+            email.encoders.encode_base64(part)
+        return enclosed.as_bytes()
+
+    @cached_property
+    def _serialized_multipart_bytes(self) -> bytes:
+        """Raw serialized bytes of a `multipart/*` attachment, re-parseable as a document.
+
+        `EmailMessage.get_body()` skips any candidate part -- including a `multipart/*` root
+        message -- whose own `Content-Disposition` is "attachment". This MIME part carries
+        exactly that header (that's how it surfaced as an attachment via `iter_attachments()`
+        in the first place), so serializing it verbatim and re-parsing it as the root of a new
+        message would make `partition_email()` find no body at all. Strip that header on a
+        *copy* before serializing -- `self._attachment` itself is left untouched since
+        `_attachment_file_name` still needs its original `Content-Disposition` filename param.
+        """
+        part = copy.deepcopy(self._attachment)
+        del part["Content-Disposition"]
+        return part.as_bytes()

@@ -7,26 +7,25 @@ import importlib
 import io
 from typing import IO, Any, Callable, Optional
 
-import requests
 from typing_extensions import TypeAlias
 
 from unstructured.documents.elements import DataSourceMetadata, Element
-from unstructured.file_utils.filetype import (
-    detect_filetype,
-    is_json_processable,
-    is_ndjson_processable,
-)
+from unstructured.file_utils.filetype import detect_filetype
 from unstructured.file_utils.model import FileType
 from unstructured.logger import logger
 from unstructured.partition.common import UnsupportedFileFormatError
 from unstructured.partition.common.common import exactly_one
 from unstructured.partition.common.lang import check_language_args
+from unstructured.partition.common.metadata import is_attachment_element
 from unstructured.partition.utils.constants import PartitionStrategy
+from unstructured.safe_http import safe_get
+from unstructured.telemetry import partition_runtime_telemetry, set_partition_document_type
 from unstructured.utils import dependency_exists
 
 Partitioner: TypeAlias = Callable[..., list[Element]]
 
 
+@partition_runtime_telemetry()
 def partition(
     filename: Optional[str] = None,
     *,
@@ -38,10 +37,11 @@ def partition(
     ssl_verify: bool = True,
     request_timeout: Optional[int] = None,
     strategy: str = PartitionStrategy.AUTO,
-    skip_infer_table_types: list[str] = ["pdf", "jpg", "png", "heic"],
+    skip_infer_table_types: Optional[list[str]] = None,
     ocr_languages: Optional[str] = None,  # changing to optional for deprecation
     languages: Optional[list[str]] = None,
     detect_language_per_element: bool = False,
+    language_fallback: Optional[Callable[[str], Optional[list[str]]]] = None,
     pdf_infer_table_structure: bool = False,
     extract_images_in_pdf: bool = False,
     extract_image_block_types: Optional[list[str]] = None,
@@ -63,15 +63,19 @@ def partition(
     Parameters
     ----------
     filename
-        A string defining the target filename path.
+        The path of a local file. It must name an existing file on the local filesystem, so a
+        value such as "https://host/x.csv" raises `FileNotFoundError` unless a local file has
+        that name. Use `url` for a remote document.
     file
         A file-like object using "rb" mode --> open(filename, "rb").
     encoding
         The character-encoding used to decode the input bytes when drawn from `filename` or `file`.
         Defaults to "utf-8".
     url
-        The url for a remote document. Pass in content_type if you want partition to treat
-        the document as a specific content_type.
+        The url for a remote document. It is fetched once, with the checks of
+        `unstructured.safe_http.safe_get()`, and the response is partitioned like `file`. Pass in
+        content_type if you want partition to treat the document as a specific content_type.
+        Exactly one of `filename`, `file`, and `url` must be provided.
     headers
         The headers to be used in conjunction with the HTTP request if URL is set.
     ssl_verify
@@ -89,15 +93,20 @@ def partition(
         to 'hi_res', otherwise partition simply extracts the text from the document
         and processes it.
     skip_infer_table_types
-        The document types that you want to skip table extraction with.
+        The document types that you want to skip table extraction with. When omitted, defaults to
+        `["pdf", "jpg", "png", "heic", "webp"]`.
     languages
         The languages present in the document, for use in partitioning and/or OCR. For partitioning
         image or pdf documents with Tesseract, you'll first need to install the appropriate
         Tesseract language pack. For other partitions, language is detected using naive Bayesian
         filter via `langdetect`. Multiple languages indicates text could be in either language.
-        Additional Parameters:
-            detect_language_per_element
-                Detect language per element instead of at the document level.
+    detect_language_per_element
+        Detect language per element instead of at the document level.
+    language_fallback
+        Optional callable for short text (e.g. when detection defaults to English).
+        Called with the text; return a list of ISO 639-3 codes or None to leave
+        language unspecified. Called only when ``languages`` contains "auto";
+        explicit languages are kept for short text too.
     pdf_infer_table_structure
         Deprecated! Use `skip_infer_table_types` to opt out of table extraction for any document
         type.
@@ -171,6 +180,13 @@ def partition(
             metadata_file_path=metadata_filename,
         )
 
+    set_partition_document_type(file_type)
+
+    # `None` is the documented default; resolve it here rather than in the signature so that a
+    # mutable list is not shared between calls (issue #3063).
+    if skip_infer_table_types is None:
+        skip_infer_table_types = ["pdf", "jpg", "png", "heic", "webp"]
+
     if file is not None:
         file.seek(0)
 
@@ -197,6 +213,13 @@ def partition(
         for element in elements:
             element.metadata.url = url
             element.metadata.data_source = data_source_metadata
+            # -- an attachment's elements were assigned their own (correct) filetype by the
+            # -- nested `partition()` call that produced them; don't re-stamp them with the
+            # -- containing document's type (e.g. an attached PDF is not `message/rfc822`).
+            # -- Note this cannot key on `.metadata.attached_to_filename`, which is `None`
+            # -- whenever the containing document's file-name is unknown. --
+            if is_attachment_element(element):
+                continue
             if content_type is not None:
                 out_filetype = FileType.from_mime_type(content_type)
                 element.metadata.filetype = out_filetype.mime_type if out_filetype else None
@@ -217,6 +240,7 @@ def partition(
             strategy=strategy,
             languages=languages,
             detect_language_per_element=detect_language_per_element,
+            language_fallback=language_fallback,
             hi_res_model_name=hi_res_model_name or model_name,
             extract_images_in_pdf=extract_images_in_pdf,
             extract_image_block_types=extract_image_block_types,
@@ -237,6 +261,7 @@ def partition(
             strategy=strategy,
             languages=languages,
             detect_language_per_element=detect_language_per_element,
+            language_fallback=language_fallback,
             hi_res_model_name=hi_res_model_name or model_name,
             extract_images_in_pdf=extract_images_in_pdf,
             extract_image_block_types=extract_image_block_types,
@@ -247,26 +272,14 @@ def partition(
         )
         return augment_metadata(elements)
 
-    # -- JSON is a special case because it's not a document format per se and is insensitive to
-    # -- most of the parameters that apply to other file types.
-    if file_type == FileType.JSON:
-        if not is_json_processable(filename=filename, file=file):
-            raise ValueError(
-                "Detected a JSON file that does not conform to the Unstructured schema. "
-                "partition_json currently only processes serialized Unstructured output.",
-            )
-        partition_json = partitioner_loader.get(file_type)
-        elements = partition_json(filename=filename, file=file, **kwargs)
-        return augment_metadata(elements)
-
-    if file_type == FileType.NDJSON:
-        if not is_ndjson_processable(filename=filename, file=file):
-            raise ValueError(
-                "Detected an NDJSON file that does not conform to the Unstructured schema. "
-                "partition_json currently only processes serialized Unstructured output.",
-            )
-        partition_ndjson = partitioner_loader.get(file_type)
-        elements = partition_ndjson(filename=filename, file=file, **kwargs)
+    # -- JSON/NDJSON are special cases: not document formats per se and insensitive to most
+    # -- parameters that apply to other file types.
+    if file_type in (FileType.JSON, FileType.NDJSON):
+        partitioner = partitioner_loader.get(file_type)
+        # -- `encoding` is bound as a named parameter of `partition()`, so it is not in `kwargs`
+        # -- and has to be forwarded explicitly; otherwise the caller's codec is dropped here and
+        # -- this path behaves differently from calling the partitioner directly.
+        elements = partitioner(filename=filename, file=file, encoding=encoding, **kwargs)
         return augment_metadata(elements)
 
     # -- EMPTY is also a special case because while we can't determine the file type, we can be
@@ -280,6 +293,7 @@ def partition(
 
     partitioning_kwargs = copy.deepcopy(kwargs)
     partitioning_kwargs["detect_language_per_element"] = detect_language_per_element
+    partitioning_kwargs["language_fallback"] = language_fallback
     partitioning_kwargs["encoding"] = encoding
     partitioning_kwargs["infer_table_structure"] = infer_table_structure
     partitioning_kwargs["languages"] = languages
@@ -300,7 +314,7 @@ def file_and_type_from_url(
     ssl_verify: bool = True,
     request_timeout: Optional[int] = None,
 ) -> tuple[io.BytesIO, FileType]:
-    response = requests.get(url, headers=headers, verify=ssl_verify, timeout=request_timeout)
+    response = safe_get(url, headers=headers, verify=ssl_verify, timeout=request_timeout)
     file = io.BytesIO(response.content)
 
     if content_type := content_type or response.headers.get("Content-Type", None):

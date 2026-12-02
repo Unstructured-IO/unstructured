@@ -292,7 +292,8 @@ class TableStructureMetricsCalculator(BaseMetricsCalculator):
 
         if self.include_false_positives:
             # we give false positive tables a 1 table worth of weight in computing table level acc
-            df["_table_weights"][df.total_tables.eq(0) & df.total_predicted_tables.gt(0)] = 1
+            _fp_mask = df.total_tables.eq(0) & df.total_predicted_tables.gt(0)
+            df.loc[_fp_mask, "_table_weights"] = 1
 
         # filter down to only those with actual and/or predicted tables
         has_tables_df = df[df["_table_weights"] > 0]
@@ -843,7 +844,7 @@ class ObjectDetectionPerClassMetricsCalculator(ObjectDetectionMetricsCalculatorB
         classes = set()
         for gt_file in self._ground_truth_paths:
             gt_file_path = self.ground_truths_dir / gt_file
-            with open(gt_file_path) as f:
+            with open(gt_file_path, encoding="utf-8") as f:
                 gt = json.load(f)
                 gt_classes = gt["object_detection_classes"]
                 classes.update(gt_classes)
