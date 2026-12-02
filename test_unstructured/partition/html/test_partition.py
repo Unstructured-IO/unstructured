@@ -129,11 +129,11 @@ def test_partition_html_selects_parser_limits(monkeypatch, setting, enabled):
     assert elements == [Title("Report")]
 
 
-def test_partition_html_parses_deeply_nested_html_when_huge_tree_enabled(monkeypatch):
-    """The contributor's fixed document from #4340 retains its paragraph."""
-    monkeypatch.setenv("UNSTRUCTURED_HTML_HUGE_TREE", "1")
+@pytest.fixture
+def deeply_nested_html():
+    """The contributor's fixed document from #4340."""
     depth = 260
-    html = (
+    return (
         "<html><body>"
         + "<div>" * depth
         + "<p>deeply nested paragraph</p>"
@@ -141,23 +141,46 @@ def test_partition_html_parses_deeply_nested_html_when_huge_tree_enabled(monkeyp
         + "</body></html>"
     )
 
-    assert [e.text for e in partition_html(text=html)] == ["deeply nested paragraph"]
+
+def test_partition_html_parses_deeply_nested_html_when_huge_tree_enabled(
+    monkeypatch, deeply_nested_html
+):
+    monkeypatch.setenv("UNSTRUCTURED_HTML_HUGE_TREE", "1")
+    assert [e.text for e in partition_html(text=deeply_nested_html)] == ["deeply nested paragraph"]
 
 
-def test_partition_html_warns_when_parser_reports_depth_truncation(monkeypatch, caplog):
+def test_partition_html_preserves_paragraph_or_warns(monkeypatch, caplog, deeply_nested_html):
+    monkeypatch.delenv("UNSTRUCTURED_HTML_HUGE_TREE", raising=False)
+    texts = [e.text for e in partition_html(text=deeply_nested_html)]
+    if not texts:
+        assert "Extracted content may be incomplete" in caplog.text
+    else:
+        assert texts == ["deeply nested paragraph"]
+
+
+@pytest.mark.parametrize("setting", ["0", "1"])
+def test_partition_html_warns_when_parser_reports_depth_truncation(monkeypatch, caplog, setting):
     class ParserWithDepthDiagnostic(etree.HTMLParser):
         @property
         def error_log(self):
             return [Mock(message="Excessive depth in document: 256, use XML_PARSE_HUGE option")]
 
-    monkeypatch.delenv("UNSTRUCTURED_HTML_HUGE_TREE", raising=False)
+    monkeypatch.setenv("UNSTRUCTURED_HTML_HUGE_TREE", setting)
     monkeypatch.setattr(parser_module.etree, "HTMLParser", ParserWithDepthDiagnostic)
 
     elements = partition_html(text="<h1>Surviving title</h1>")
 
     assert elements == [Title("Surviving title")]
     assert "Extracted content may be incomplete" in caplog.text
-    assert "trusted inputs only" in caplog.text
+    assert ("UNSTRUCTURED_HTML_HUGE_TREE=1" in caplog.text) == (setting == "0")
+
+
+def test_partition_html_explains_traversal_recursion_errors(monkeypatch):
+    monkeypatch.setenv("UNSTRUCTURED_HTML_HUGE_TREE", "1")
+    monkeypatch.setattr(parser_module.Flow, "iter_elements", Mock(side_effect=RecursionError))
+    with pytest.raises(RecursionError) as exc:
+        partition_html(text="<p>Report</p>")
+    assert "Check nesting depth" in exc.value.__notes__[0]
 
 
 @pytest.mark.parametrize("html", ["<body></body>", "<body><!-- comment --></body>", "<p></div>"])

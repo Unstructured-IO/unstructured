@@ -78,6 +78,7 @@ def partition_html(
         use the ontology schema to parse the HTML document.
         For trusted documents only, set `UNSTRUCTURED_HTML_HUGE_TREE=1` to relax the v1
         parser's depth and size limits for all documents processed in that environment.
+        Element extraction is still subject to Python's recursion limit.
 
     image_alt_mode (Literal['to_text']):
         When set 'to_text', the v2 parser will include the alternative text of images in the output.
@@ -234,7 +235,7 @@ class _HtmlPartitioner:
             return
 
         elements_iter = (
-            self._main.iter_elements()
+            self._iter_v1_elements()
             if self._opts.html_parser_version == "v1"
             else self._from_ontology
         )
@@ -248,6 +249,16 @@ class _HtmlPartitioner:
                 e.metadata.image_base64 = None
                 e.metadata.image_mime_type = None
             yield e
+
+    def _iter_v1_elements(self) -> Iterator[Element]:
+        root = self._main
+        try:
+            yield from root.iter_elements()
+        except RecursionError as exc:
+            exc.add_note(
+                "HTML element traversal reached Python's recursion limit. Check nesting depth."
+            )
+            raise
 
     @cached_property
     def _main(self) -> Flow:
@@ -273,13 +284,13 @@ class _HtmlPartitioner:
         except ValueError:
             root = etree.fromstring(html_text.encode("utf-8"), parser)
 
-        if not huge_tree and any(
+        if any(
             entry.message.startswith("Excessive depth in document") for entry in parser.error_log
         ):
-            logger.warning(
-                "HTML exceeded the parser's depth limit. Extracted content may be incomplete. "
-                "For trusted inputs only, set UNSTRUCTURED_HTML_HUGE_TREE=1 to relax parser limits."
-            )
+            message = "HTML exceeded the parser's depth limit. Extracted content may be incomplete."
+            if not huge_tree:
+                message += " For trusted inputs only, you can set UNSTRUCTURED_HTML_HUGE_TREE=1."
+            logger.warning(message)
 
         Math._normalize_katex(root)
 
