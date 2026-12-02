@@ -238,11 +238,13 @@ def _alternative_body(text: str) -> MIMEMultipart:
     return alternative
 
 
-def _related_body(text: str) -> MIMEMultipart:
+def _related_body(text: str, image_filename: str | None = None) -> MIMEMultipart:
     related = MIMEMultipart("related")
     related.attach(_html(text))
     image = MIMEImage(b"GIF89a\x01\x00\x01\x00\x00\x00\x00;", "gif")
     image.add_header("Content-ID", "<logo>")
+    if image_filename:
+        image.add_header("Content-Disposition", "inline", filename=image_filename)
     related.attach(image)
     return related
 
@@ -466,18 +468,29 @@ def test_partition_email_keeps_a_named_primary_body_when_no_anonymous_body_exist
 
 
 @pytest.mark.parametrize("container", ["mixed", "alternative"])
+@pytest.mark.parametrize("image_filename", [None, "logo.gif"])
 def test_partition_email_preserves_nested_related_text_without_dispatching_cid_images(
-    container: str, caplog: LogCaptureFixture
+    container: str, image_filename: str | None, caplog: LogCaptureFixture, request: FixtureRequest
 ):
     message = MIMEMultipart(container)
-    message.attach(_related_body("The HTML body."))
+    message.attach(_related_body("The HTML body.", image_filename))
     message.attach(MIMEText("A plain fragment."))
+    delegate = function_mock(request, "unstructured.partition.auto.partition", wraps=partition)
+    if container == "mixed":
+        note = MIMEText("Read the note.")
+        note.add_header("Content-Disposition", "attachment", filename="note.txt")
+        message.attach(note)
     elements = partition_email(file=io.BytesIO(message.as_bytes()), process_attachments=True)
     expected = (
-        ["The HTML body.", "A plain fragment."] if container == "mixed" else ["The HTML body."]
+        ["The HTML body.", "A plain fragment.", "Read the note."]
+        if container == "mixed"
+        else ["The HTML body."]
     )
     assert [e.text for e in elements] == expected
     assert "Skipping attachment" not in caplog.text
+    assert [c.kwargs["metadata_filename"] for c in delegate.call_args_list] == (
+        ["note.txt"] if container == "mixed" else []
+    )
 
 
 @pytest.mark.parametrize("chunking_strategy", [None, "basic"])
@@ -778,6 +791,7 @@ def test_partition_email_can_process_attachments():
     attachment_element = elements[-1]
     assert attachment_element.text == "Hey this is a fake attachment!"
     assert attachment_element.metadata.filename == "fake-attachment.txt"
+    assert attachment_element.id == "5c87a02d321430d72d6a3ce538e9dd45"
     assert attachment_element.metadata.attached_to_filename == "fake-email-attachment.eml"
 
 
