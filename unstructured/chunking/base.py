@@ -1131,11 +1131,9 @@ class _Chunker:
                 if e.metadata.orig_elements is None:
                     yield e
                     continue
-                # -- make copy of any element we're going to mutate because these elements don't
-                # -- belong to us (the user may have downstream purposes for them).
-                orig_element = copy.deepcopy(e)
-                # -- prevent recursive .orig_elements when element is a chunk (has orig-elements of
-                # -- its own)
+                # Detach the metadata so dropping nested ancestry preserves the caller's chunk.
+                orig_element = copy.copy(e)
+                orig_element.metadata = copy.copy(e.metadata)
                 orig_element.metadata.orig_elements = None
                 yield orig_element
 
