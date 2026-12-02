@@ -18,6 +18,7 @@ from unstructured_inference.inference.layoutelement import (
 
 from test_unstructured.unit_utils import example_doc_path
 from unstructured.documents.elements import ElementType
+from unstructured.partition.image import partition_image
 from unstructured.partition.pdf_image import ocr
 from unstructured.partition.pdf_image.pdf_image_utils import (
     convert_pdf_to_images,
@@ -163,6 +164,26 @@ def test_get_ocr_layout_from_image_paddle(monkeypatch):
     assert ocr_layout.texts.tolist() == expected_layout.texts.tolist()
     np.testing.assert_array_equal(ocr_layout.element_coords, expected_layout.element_coords)
     np.testing.assert_array_equal(ocr_layout.sources, expected_layout.sources)
+
+
+def test_partition_image_ocr_only_with_paddle(tmp_path, monkeypatch, request):
+    filename = tmp_path / "page.png"
+    Image.new("RGB", (32, 20)).save(filename)
+    recognizer = MagicMock()
+    line = ([(2, 3), (24, 3), (24, 13), (2, 13)], ("ocr@example.org", 0.99))
+    recognizer.ocr.side_effect = [[[line]], [None]]
+    monkeypatch.setenv("OCR_AGENT", OCR_AGENT_PADDLE)
+    monkeypatch.setattr(OCRAgentPaddle, "load_agent", lambda self, language: recognizer)
+    OCRAgent.get_instance.cache_clear()
+    request.addfinalizer(OCRAgent.get_instance.cache_clear)
+
+    (element,) = partition_image(filename=str(filename), strategy="ocr_only", languages=["eng"])
+
+    assert element.text == "ocr@example.org"
+    assert element.category == ElementType.EMAIL_ADDRESS
+    assert element.metadata.coordinates.points == ((2, 3), (2, 13), (24, 13), (24, 3))
+    assert partition_image(filename=str(filename), strategy="ocr_only", languages=["eng"]) == []
+    assert recognizer.ocr.call_count == 2
 
 
 def test_get_ocr_text_from_image_tesseract(monkeypatch):
