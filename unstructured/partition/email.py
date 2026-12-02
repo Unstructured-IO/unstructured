@@ -14,19 +14,21 @@ import email.utils
 import io
 import os
 import re
+from dataclasses import dataclass, field
 from email.message import EmailMessage, Message, MIMEPart
 from functools import cached_property
 from typing import IO, Any, Final, Iterator, cast
 
 from dateutil import parser
 
-from unstructured.documents.elements import Element, ElementMetadata
+from unstructured.documents.elements import Element, ElementMetadata, assign_and_map_hash_ids
 from unstructured.file_utils.encoding import detect_file_encoding
 from unstructured.file_utils.model import FileType
 from unstructured.logger import logger
 from unstructured.partition.common import EXPECTED_ATTACHMENT_ERRORS
 from unstructured.partition.common.metadata import (
     get_last_modified_date,
+    is_attachment_element,
     mark_as_attachment_element,
 )
 from unstructured.partition.html import partition_html
@@ -126,10 +128,12 @@ def partition_email(
         metadata_file_path=metadata_filename,
         metadata_last_modified=metadata_last_modified,
         process_attachments=process_attachments,
-        kwargs=kwargs,
+        # Keep delegate parent links unambiguous until all parts have been assembled.
+        kwargs={**kwargs, "unique_element_ids": True},
     )
 
-    return list(_EmailPartitioner.iter_elements(ctx=ctx))
+    elements = list(_EmailPartitioner.iter_elements(ctx=ctx))
+    return elements if kwargs.get("unique_element_ids") else assign_and_map_hash_ids(elements)
 
 
 class EmailPartitioningContext:
@@ -193,34 +197,12 @@ class EmailPartitioningContext:
         return self.msg.get_body(preferencelist=self.content_type_preference)
 
     @cached_property
+    def parts(self) -> _MessageParts:
+        return _MessageParts.from_message(self.msg, self.content_type_preference)
+
+    @property
     def body_parts(self) -> list[MIMEPart]:
-        """The message parts that together carry the textual email message, in order.
-
-        Usually this is `.body_part` alone. A mail client shows a `multipart/mixed` part as its
-        inline parts one after the other, though, and some messages spread their text over
-        several of them: Apple Mail sends a message with a file placed inside its text as an HTML
-        part, the file, and another HTML part, and a mailing list appends its footer as a part of
-        its own. `.body_part` is only the first of these. When it is shown by a `multipart/mixed`
-        part, each inline text, alternative or related part of that `multipart/mixed` contributes
-        its own body part here.
-        """
-        body_part = self.body_part
-        if body_part is None:
-            return []
-
-        container = _mixed_part_showing(self.msg, body_part)
-        if container is None:
-            return [body_part]
-
-        body_parts: list[MIMEPart] = []
-        for part in container.iter_parts():
-            if not _is_body_like(part):
-                continue
-            # -- `get_body()` returns `None` for an attached file --
-            part_body = part.get_body(preferencelist=self.content_type_preference)
-            if part_body is not None:
-                body_parts.append(part_body)
-        return body_parts
+        return self.parts.body
 
     @cached_property
     def cc_addresses(self) -> list[str] | None:
@@ -418,11 +400,7 @@ class _EmailPartitioner:
         if not self._ctx.process_attachments:
             return
 
-        for attachment in self._ctx.msg.iter_attachments():
-            # -- `iter_attachments()` passes over only the first body-like part of each kind, so a
-            # -- later one can be, or hold, a part the body above was read from --
-            if any(_holds(attachment, part) for part in self._ctx.body_parts):
-                continue
+        for attachment in self._ctx.parts.attachments:
             yield from _AttachmentPartitioner.iter_elements(attachment, self._ctx)
 
     def _iter_email_body_elements(self) -> Iterator[Element]:
@@ -458,13 +436,13 @@ class _EmailPartitioner:
 class _AttachmentPartitioner:
     """Partitions an attachment to a MSG file."""
 
-    def __init__(self, attachment: EmailMessage, ctx: EmailPartitioningContext):
+    def __init__(self, attachment: MIMEPart, ctx: EmailPartitioningContext):
         self._attachment = attachment
         self._ctx = ctx
 
     @classmethod
     def iter_elements(
-        cls, attachment: EmailMessage, ctx: EmailPartitioningContext
+        cls, attachment: MIMEPart, ctx: EmailPartitioningContext
     ) -> Iterator[Element]:
         """Partition an attachment MIME-part from a MIME email message (.eml file)."""
         return cls(attachment, ctx)._iter_elements()
@@ -505,8 +483,9 @@ class _AttachmentPartitioner:
             return
 
         for e in elements:
-            e.metadata.attached_to_filename = self._attached_to_filename
-            mark_as_attachment_element(e)
+            if not is_attachment_element(e):
+                e.metadata.attached_to_filename = self._attached_to_filename
+                mark_as_attachment_element(e)
             yield e
 
     @cached_property
@@ -592,39 +571,69 @@ class _AttachmentPartitioner:
         return part.as_bytes()
 
 
-def _holds(part: MIMEPart, target: MIMEPart) -> bool:
-    """True when `part` is `target` or has it among its nested parts."""
-    return part is target or any(_holds(child, target) for child in part.iter_parts())
+@dataclass
+class _MessageParts:
+    """Body fragments and attachments of one message, each in MIME order."""
 
+    body: list[MIMEPart] = field(default_factory=list)
+    attachments: list[MIMEPart] = field(default_factory=list)
 
-def _is_body_like(part: MIMEPart) -> bool:
-    """True when `part` is of a kind `iter_attachments()` takes for message text, not a file."""
-    return part.get_content_type() in (
-        "text/plain",
-        "text/html",
-        "multipart/alternative",
-        "multipart/related",
-    )
+    @classmethod
+    def from_message(cls, part: MIMEPart, preference: tuple[str, ...]) -> _MessageParts:
+        content_type = part.get_content_type()
+        if part.is_attachment():
+            return cls(attachments=list(part.iter_attachments()))
+        if content_type == "multipart/mixed":
+            parts = cls()
+            for child in part.iter_parts():
+                # A named primary inline body is legal. A later named part is a file,
+                # even if its type matches the preferred body format.
+                if (
+                    child.is_attachment()
+                    or (child.get_filename() and parts.body)
+                    or (
+                        child.get_content_type() not in VALID_CONTENT_SOURCES
+                        and child.get_content_maintype() != "multipart"
+                    )
+                ):
+                    parts.attachments.append(child)
+                    continue
+                child_parts = cls.from_message(child, preference)
+                parts.body.extend(child_parts.body)
+                parts.attachments.extend(child_parts.attachments)
+            return parts
 
+        if content_type == "multipart/alternative":
+            # Choose one representation. A mixed representation can provide several
+            # body fragments and files of its own.
+            choices = (
+                cls.from_message(child, preference)
+                for child in part.iter_parts()
+                if not child.is_attachment()
+            )
+            return min(
+                (choice for choice in choices if choice.body),
+                key=lambda choice: min(
+                    preference.index(p.get_content_subtype()) for p in choice.body
+                ),
+                default=cls(),
+            )
 
-def _mixed_part_showing(part: MIMEPart, target: MIMEPart) -> MIMEPart | None:
-    """The `multipart/mixed` part in `part` that shows `target` as one of its inline parts.
+        if content_type == "multipart/related":
+            # iter_attachments() honors the start Content-ID, including its first-part fallback.
+            resources = set(part.iter_attachments())
+            parts = cls()
+            for child in part.iter_parts():
+                if child in resources or child.is_attachment():
+                    parts.attachments.append(child)
+                else:
+                    root = cls.from_message(child, preference)
+                    parts.body.extend(root.body)
+                    parts.attachments.extend(root.attachments)
+            return parts
 
-    `target` is shown by a `multipart/mixed` part when it is one of its parts or sits inside one
-    through alternative and related parts only. `None` when no `multipart/mixed` part shows it.
-    """
-    for child in part.iter_parts():
-        if part.get_content_type() == "multipart/mixed" and _shows(child, target):
-            return part
-        if (found := _mixed_part_showing(child, target)) is not None:
-            return found
-    return None
-
-
-def _shows(part: MIMEPart, target: MIMEPart) -> bool:
-    """True when `part` is `target`, or holds it through alternative and related parts only."""
-    if part is target:
-        return True
-    if part.get_content_type() not in ("multipart/alternative", "multipart/related"):
-        return False
-    return any(_shows(child, target) for child in part.iter_parts())
+        # Keep the standard body/attachment rules for simple messages, signed mail and digests.
+        primary = part.get_body(preferencelist=preference)
+        return cls(
+            body=[primary] if primary is not None else [], attachments=list(part.iter_attachments())
+        )

@@ -195,7 +195,13 @@ def test_partition_email_reads_an_html_body_split_by_an_inline_attachment():
     part, the file, and another HTML part."""
     elements = partition_email(example_doc_path("eml/mime-html-split-by-inline-attachment.eml"))
 
-    assert [e.text for e in elements] == ["Here is the report.", "Let me know what you think."]
+    assert [e.text for e in elements] == [
+        "Here is the report.",
+        "Let me know what you think.",
+        "Quarterly report.",
+    ]
+    assert elements[-1].metadata.filename == "report.txt"
+    assert elements[-1].metadata.attached_to_filename == "mime-html-split-by-inline-attachment.eml"
 
 
 def _html(text: str) -> MIMEText:
@@ -293,6 +299,124 @@ def test_partition_email_does_not_partition_a_body_part_again_as_an_attachment(
     assert [c.kwargs["metadata_filename"] for c in partition_.call_args_list] == (
         expected_attachments
     )
+
+
+@pytest.mark.parametrize("process_attachments", [False, True])
+def test_partition_email_preserves_nested_mime_ownership(process_attachments: bool):
+    outer = EmailMessage()
+    outer["Subject"] = "Outer"
+    outer.make_mixed()
+    inner = EmailMessage()
+    inner.set_content("The first body fragment.", subtype="html")
+    inner.add_attachment("Read the report.", filename="report.txt")
+    outer.attach(inner)
+    related = EmailMessage()
+    related.set_content("<p>The second body fragment.</p>", subtype="html")
+    related.add_related("Read the appendix.", filename="appendix.txt")
+    outer.attach(related)
+    forwarded = EmailMessage()
+    forwarded["Subject"] = "Forwarded"
+    forwarded.set_content("The forwarded message.")
+    forwarded.add_attachment("Read the enclosure.", filename="enclosure.txt")
+    outer.add_attachment(forwarded, filename="forwarded.eml")
+
+    elements = partition_email(
+        file=io.BytesIO(outer.as_bytes()),
+        metadata_filename="outer.eml",
+        process_attachments=process_attachments,
+    )
+
+    expected = [
+        ("The first body fragment.", "outer.eml", None, "Outer", "message/rfc822"),
+        ("The second body fragment.", "outer.eml", None, "Outer", "message/rfc822"),
+    ]
+    if process_attachments:
+        expected += [
+            ("Read the report.", "report.txt", "outer.eml", None, "text/plain"),
+            ("Read the appendix.", "appendix.txt", "outer.eml", None, "text/plain"),
+            ("The forwarded message.", "forwarded.eml", "outer.eml", "Forwarded", "message/rfc822"),
+            ("Read the enclosure.", "enclosure.txt", "forwarded.eml", None, "text/plain"),
+        ]
+    assert [
+        (
+            e.text,
+            e.metadata.filename,
+            e.metadata.attached_to_filename,
+            e.metadata.subject,
+            e.metadata.filetype,
+        )
+        for e in elements
+    ] == expected
+
+
+@pytest.mark.parametrize("content_source", ["text/plain", "text/html"])
+@pytest.mark.parametrize("process_attachments", [False, True])
+def test_partition_email_separates_named_inline_files(
+    content_source: str, process_attachments: bool
+):
+    body = MIMEText("Read this body.")
+    txt = MIMEText("Read the text file.")
+    txt.add_header("Content-Disposition", "inline", filename="notes.txt")
+    html = _html("Read the HTML file.")
+    html.set_param("name", "notes.html")
+
+    elements = partition_email(
+        file=io.BytesIO(_mixed(body, html, txt, MIMEText("The footer.")).as_bytes()),
+        content_source=content_source,
+        metadata_filename="outer.eml",
+        process_attachments=process_attachments,
+    )
+
+    expected = [
+        ("Read this body.", "outer.eml", None, "message/rfc822"),
+        ("The footer.", "outer.eml", None, "message/rfc822"),
+    ]
+    if process_attachments:
+        expected += [
+            ("Read the HTML file.", "notes.html", "outer.eml", "text/html"),
+            ("Read the text file.", "notes.txt", "outer.eml", "text/plain"),
+        ]
+    assert [
+        (e.text, e.metadata.filename, e.metadata.attached_to_filename, e.metadata.filetype)
+        for e in elements
+    ] == expected
+
+
+@pytest.mark.parametrize("chunking_strategy", [None, "basic"])
+@pytest.mark.parametrize("unique_element_ids", [False, True])
+def test_partition_email_assigns_ids_across_parts(
+    chunking_strategy: str | None, unique_element_ids: bool
+):
+    html = "<html><body><h1>Status</h1><p>This is the current status.</p></body></html>"
+    message = _mixed(MIMEText(html, "html"), MIMEText(html, "html"))
+    for _ in range(2):
+        attachment = MIMEText(html, "html")
+        attachment.add_header("Content-Disposition", "attachment", filename="same.html")
+        message.attach(attachment)
+    data = message.as_bytes()
+
+    def read() -> list[Element]:
+        return partition_email(
+            file=io.BytesIO(data),
+            metadata_filename="outer.eml",
+            languages=["eng"],
+            chunking_strategy=chunking_strategy,
+            unique_element_ids=unique_element_ids,
+        )
+
+    elements = read()
+    if chunking_strategy:
+        assert [e.text for e in elements] == ["Status\n\nThis is the current status."] * 4
+    else:
+        assert [e.text for e in elements] == ["Status", "This is the current status."] * 4
+        assert [e.metadata.parent_id for e in elements[1::2]] == [e.id for e in elements[::2]]
+    ids = [e.id for e in elements]
+    assert len(set(ids)) == len(ids)
+    second_ids = [e.id for e in read()]
+    if unique_element_ids:
+        assert set(ids).isdisjoint(second_ids)
+    else:
+        assert ids == second_ids
 
 
 def test_partition_email_from_filename_malformed_encoding():

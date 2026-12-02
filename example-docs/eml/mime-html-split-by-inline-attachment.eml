@@ -11,7 +11,7 @@ Content-Transfer-Encoding: 7bit
 
 Here is the report.
 
-<report.pdf>
+<report.txt>
 
 Let me know what you think.
 --alternative-boundary
@@ -23,11 +23,11 @@ Content-Transfer-Encoding: 7bit
 
 <html><head></head><body><div>Here is the report.</div><div><br></div></body></html>
 --mixed-boundary
-Content-Type: application/pdf; name="report.pdf"
-Content-Disposition: inline; filename="report.pdf"
+Content-Type: text/plain; name="report.txt"
+Content-Disposition: inline; filename="report.txt"
 Content-Transfer-Encoding: base64
 
-JVBERi0xLjQK
+UXVhcnRlcmx5IHJlcG9ydC4K
 --mixed-boundary
 Content-Type: text/html; charset=us-ascii
 Content-Transfer-Encoding: 7bit
