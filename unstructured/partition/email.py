@@ -105,6 +105,8 @@ def partition_email(
             HTML version of the message body. By default, the HTML version will be used when
             available. Specifying "text/plain" will cause the plain-text version to be preferred.
             When the preferred version is not available, the other version will be used.
+            Within a multipart/mixed body, anonymous plain-text and HTML fragments are read in
+            MIME order. Within multipart/alternative, only the preferred representation is read.
         metadata_filename: The file-path to use for metadata purposes. Useful when the target file
             is specified as a file-like object or when `filename` is a temporary file and the
             original file-path is known or a more meaningful file-path is desired.
@@ -114,7 +116,9 @@ def partition_email(
         process_attachments: When True, also partition any attachments in the message after
             partitioning the message body. All document elements appear in the single returned
             element list. The filename of the attachment, when available, is used as the
-            `filename` metadata value for elements arising from the attachment.
+            `filename` metadata value for elements arising from the attachment. For a file
+            inside a forwarded message, `attached_to_filename` identifies the nearest enclosing
+            message with a known filename. It is None when no enclosing filename is known.
 
     Note that all global keyword arguments such as `unique_element_ids`, `language` and
     `chunking_strategy` can be used and will be passed along to the decorators that implement
@@ -196,8 +200,18 @@ class EmailPartitioningContext:
 
     @cached_property
     def parts(self) -> _MessageParts:
-        return _MessageParts.from_message(
+        parts = _MessageParts.from_message(
             self.msg, self.content_type_preference, is_message_root=True
+        )
+        if parts.body or self.body_part is None:
+            return parts
+        # A named inline part can be the primary body when the entire message lacks an
+        # anonymous body. Let get_body() select exactly one, even across mixed containers.
+        return _MessageParts.from_message(
+            self.msg,
+            self.content_type_preference,
+            is_message_root=True,
+            named_primary=self.body_part,
         )
 
     @property
@@ -608,22 +622,29 @@ class _MessageParts:
 
     @classmethod
     def from_message(
-        cls, part: MIMEPart, preference: tuple[str, ...], *, is_message_root: bool = False
+        cls,
+        part: MIMEPart,
+        preference: tuple[str, ...],
+        *,
+        is_message_root: bool = False,
+        named_primary: MIMEPart | None = None,
     ) -> _MessageParts:
         content_type = part.get_content_type()
         if part.is_attachment():
             return cls(attachments=list(part.iter_attachments()))
         if content_type == "multipart/mixed":
-            has_unnamed_body = any(
-                not child.get_filename() and child.get_body(preferencelist=preference) is not None
-                for child in part.iter_parts()
-            )
             parts = cls()
             for child in part.iter_parts():
                 # Keep a named primary body when it is the only body available.
                 if (
                     child.is_attachment()
-                    or (child.get_filename() and (has_unnamed_body or parts.body))
+                    or (
+                        child.get_filename()
+                        and (
+                            named_primary is None
+                            or child.get_body(preferencelist=preference) is not named_primary
+                        )
+                    )
                     or (
                         child.get_content_type() not in VALID_CONTENT_SOURCES
                         and child.get_content_maintype() != "multipart"
@@ -631,7 +652,7 @@ class _MessageParts:
                 ):
                     parts.attachments.append(child)
                     continue
-                child_parts = cls.from_message(child, preference)
+                child_parts = cls.from_message(child, preference, named_primary=named_primary)
                 parts.body.extend(child_parts.body)
                 parts.attachments.extend(child_parts.attachments)
             return parts
@@ -642,7 +663,7 @@ class _MessageParts:
             choices = [
                 cls(attachments=[child])
                 if child.is_attachment()
-                else cls.from_message(child, preference)
+                else cls.from_message(child, preference, named_primary=named_primary)
                 for child in part.iter_parts()
             ]
             preferred = min(
@@ -672,7 +693,7 @@ class _MessageParts:
                     primary is not None and child.get_body(preferencelist=preference) is primary
                 )
             if is_body_branch:
-                selected = cls.from_message(child, preference)
+                selected = cls.from_message(child, preference, named_primary=named_primary)
                 parts.body.extend(selected.body)
                 parts.attachments.extend(selected.attachments)
             elif child.is_attachment() or (

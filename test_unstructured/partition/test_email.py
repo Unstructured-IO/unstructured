@@ -419,8 +419,9 @@ def test_partition_email_reads_mixed_content_of_a_signed_message_once(process_at
 @pytest.mark.parametrize("content_source", ["text/plain", "text/html"])
 @pytest.mark.parametrize("process_attachments", [False, True])
 @pytest.mark.parametrize("file_first", [False, True])
+@pytest.mark.parametrize("nested", [False, True])
 def test_partition_email_separates_named_inline_files(
-    content_source: str, process_attachments: bool, file_first: bool
+    content_source: str, process_attachments: bool, file_first: bool, nested: bool
 ):
     body = MIMEText("Read this body.")
     txt = MIMEText("Read the text file.")
@@ -428,12 +429,10 @@ def test_partition_email_separates_named_inline_files(
     html = _html("Read the HTML file.")
     html.set_param("name", "notes.html")
 
+    files = [_mixed(html, txt)] if nested else [html, txt]
+    children = [*files, body] if file_first else [body, *files]
     elements = partition_email(
-        file=io.BytesIO(
-            _mixed(
-                *([html, body] if file_first else [body, html]), txt, MIMEText("The footer.")
-            ).as_bytes()
-        ),
+        file=io.BytesIO(_mixed(*children, MIMEText("The footer.")).as_bytes()),
         content_source=content_source,
         metadata_filename="outer.eml",
         process_attachments=process_attachments,
