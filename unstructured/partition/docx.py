@@ -870,9 +870,9 @@ class _DocxPartitioner:
             if fragment is None:
                 continue
             if has_box_table:
-                if picture_fragment is not None and (
-                    self._opts.picture_partitioner is not _NullPicturePartitioner
-                ):
+                # The block reader can unwrap alternatives only in its own XML. A missing
+                # picture fragment already gave us a private copy of this side of the break.
+                if picture_fragment is not None:
                     fragment = Paragraph(copy.deepcopy(fragment._p), fragment._parent)
                 _prepare_text_box_tables(fragment._p, paragraph._p.nsmap)
             if has_box_table or picture_fragment is not None:
@@ -1490,7 +1490,7 @@ _BRANCH_HAS_VISIBLE_BOX = etree.XPath(
 )
 
 
-def _prepare_text_box_tables(p: CT_P, anchor_namespaces: dict) -> None:
+def _prepare_text_box_tables(p: CT_P, anchor_namespaces: dict[str | None, str]) -> None:
     """Resolve alternate representations of a box table before reading its paragraphs or cells.
 
     Word and Pages can store the same box in multiple branches. Unwrap one representation so
@@ -1515,6 +1515,8 @@ def _prepare_text_box_tables(p: CT_P, anchor_namespaces: dict) -> None:
             if is_fallback:
                 selected = branch
                 continue
+            # A detached fragment can lose inherited prefixes used only in Requires.
+            # A local binding on the Choice still takes precedence.
             requires = branch.get("Requires", "").split()
             if requires and all(
                 branch.nsmap.get(name, anchor_namespaces.get(name)) in _TABLE_CHOICE_NAMESPACES
@@ -1526,9 +1528,9 @@ def _prepare_text_box_tables(p: CT_P, anchor_namespaces: dict) -> None:
             if selected is None:
                 selected = branch
         if selected is not None:
-            parent = alternate.getparent()
-            index = parent.index(alternate)
-            parent[index : index + 1] = list(selected)
+            for child in list(selected):
+                alternate.addprevious(child)
+            alternate.getparent().remove(alternate)
 
 
 _CHOICE_HAS_TEXT_BOX = etree.XPath(

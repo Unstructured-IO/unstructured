@@ -2430,6 +2430,8 @@ def test_partition_docx_excludes_deleted_and_moved_away_box_tables(tmp_path):
         (' Requires="wps"', True, "box", "Choice"),
         (' Requires="wpg"', True, "box", "Choice"),
         (' Requires="wpg wps"', True, "box", "Choice"),
+        (' Requires="wps v"', True, "box", "Fallback"),
+        (' xmlns:wpg="urn:unsupported" Requires="wpg"', True, "box", "Fallback"),
         (' Requires="wpc"', True, "box", "Choice"),
         (' Requires="v"', True, "box", "Fallback"),
         ("", True, "box", "Fallback"),
@@ -2458,9 +2460,8 @@ def test_partition_docx_reads_box_paragraphs_and_tables_from_one_branch(
     }[fallback_kind]
     _add_shape_run(
         anchor,
-        "<mc:AlternateContent xmlns:wpg="
-        '"http://schemas.microsoft.com/office/word/2010/wordprocessingGroup" '
-        'xmlns:wpc="http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas">'
+        # wpg and wpc are declared only on Word's document root.
+        "<mc:AlternateContent>"
         f"<mc:Choice{requires}>{choice}</mc:Choice>{fallback}</mc:AlternateContent>",
     )
     path = str(tmp_path / "alternate-box-table.docx")
@@ -3210,15 +3211,21 @@ def test_partition_docx_keeps_table_text_on_a_page_omitted_by_the_picture_reader
     document = docx.Document()
     # python-docx 1.2.0 treats AlternateContent alone as an empty side of the break.
     # Resolving its Choice exposes both a drawing and ordinary run text on that side.
+    anchor = document.add_paragraph()
+    run = anchor.add_run()
+    run.add_picture(example_doc_path("img/example.jpg"))
+    drawing = run._r.xpath("./w:drawing")[0].xml
+    anchor._p.remove(run._r)
     box = _drawingml_text_box_xml(_table_xml(_box_paragraph_xml("Cell.")))
     alt = (
-        f'<mc:AlternateContent><mc:Choice Requires="wps"><w:t>Label.</w:t>{box}</mc:Choice>'
+        '<mc:AlternateContent><mc:Choice Requires="wps"><w:t>Label.</w:t>'
+        f"{drawing}{box}</mc:Choice>"
         f"<mc:Fallback>{_vml_text_box_xml(_box_paragraph_xml('Other.'))}</mc:Fallback>"
         "</mc:AlternateContent>"
     )
     other = "<w:t>Other page.</w:t>"
     left, right = (alt, other) if box_before_break else (other, alt)
-    _add_shape_run(document.add_paragraph(), left + "<w:lastRenderedPageBreak/>" + right)
+    _add_shape_run(anchor, left + "<w:lastRenderedPageBreak/>" + right)
     path = str(tmp_path / "break-in-anchor-run.docx")
     document.save(path)
     calls = []
