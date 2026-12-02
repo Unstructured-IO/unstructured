@@ -1379,15 +1379,19 @@ class _Pipe(io.RawIOBase):
     """A readable stream that cannot seek, like the read end of a pipe."""
 
     def __init__(self, data: bytes) -> None:
+        """Hold `data` as the bytes the stream yields."""
         self._data = io.BytesIO(data)
 
     def readable(self) -> bool:
+        """Report the stream as readable, as a pipe's read end is."""
         return True
 
     def seekable(self) -> bool:
+        """Report the stream as not seekable, as a pipe's read end is."""
         return False
 
     def readinto(self, buffer: Any) -> int:
+        """Fill `buffer` from the held bytes; 0 once they are exhausted."""
         chunk = self._data.read(len(buffer))
         buffer[: len(chunk)] = chunk
         return len(chunk)
@@ -1397,22 +1401,44 @@ class _ReaderWithoutSeekable:
     """A readable, rewinding adapter that does not provide the optional `seekable()` query."""
 
     def __init__(self, stream: io.BytesIO) -> None:
+        """Wrap `stream`, exposing its reads and seeks and nothing else."""
         self._stream = stream
 
     def read(self, size: int = -1) -> bytes:
+        """Read up to `size` bytes of the wrapped stream."""
         return self._stream.read(size)
 
     def readline(self, size: int = -1) -> bytes:
+        """Read one line of up to `size` bytes of the wrapped stream."""
         return self._stream.readline(size)
 
     def readlines(self, hint: int = -1) -> list[bytes]:
+        """Read the lines of the wrapped stream, at least until `hint` bytes."""
         return self._stream.readlines(hint)
 
     def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
+        """Move the wrapped stream's position; the new position."""
         return self._stream.seek(offset, whence)
 
     def tell(self) -> int:
+        """The wrapped stream's position."""
         return self._stream.tell()
+
+
+class _ReaderRaisingWouldBlock(io.RawIOBase):
+    """A readable stream that cannot seek and whose every read raises `BlockingIOError`."""
+
+    def readable(self) -> bool:
+        """Report the stream as readable."""
+        return True
+
+    def seekable(self) -> bool:
+        """Report the stream as not seekable."""
+        return False
+
+    def readinto(self, buffer: Any) -> int:
+        """Raise, as a non-blocking stream set to raise on a would-block read does."""
+        raise BlockingIOError
 
 
 @pytest.fixture
@@ -1422,6 +1448,7 @@ def spooled_copies(monkeypatch: pytest.MonkeyPatch) -> list[IO[bytes]]:
     spooled_temporary_file = tempfile.SpooledTemporaryFile
 
     def recording_spooled_temporary_file(*args: Any, **kwargs: Any) -> IO[bytes]:
+        """Make the spooled temporary file as `tempfile` would, and record it in `copies`."""
         copy = spooled_temporary_file(*args, **kwargs)
         copies.append(copy)
         return copy
@@ -1433,6 +1460,7 @@ def spooled_copies(monkeypatch: pytest.MonkeyPatch) -> list[IO[bytes]]:
 @pytest.mark.parametrize("include_header", [False, True])
 @pytest.mark.parametrize("text", ["a,b\n1,2\n", "a;b\n1;2\n"])
 def test_partition_csv_reads_a_stream_that_cannot_seek(text: str, include_header: bool):
+    """A stream that cannot seek partitions into the table the same bytes give from a `BytesIO`."""
     (expected,) = partition_csv(file=io.BytesIO(text.encode()), include_header=include_header)
     (actual,) = partition_csv(
         file=io.BufferedReader(_Pipe(text.encode())), include_header=include_header
@@ -1442,7 +1470,21 @@ def test_partition_csv_reads_a_stream_that_cannot_seek(text: str, include_header
     assert actual.metadata.text_as_html == expected.metadata.text_as_html
 
 
+@pytest.mark.parametrize("include_header", [False, True])
+def test_partition_csv_keeps_a_wider_row_from_a_stream_that_cannot_seek(include_header: bool):
+    """The width the size check measures on the copy is the width the read gets from it (#4683)."""
+    data = b"a,b\n1,2,3\n"
+
+    (expected,) = partition_csv(file=io.BytesIO(data), include_header=include_header)
+    (actual,) = partition_csv(file=io.BufferedReader(_Pipe(data)), include_header=include_header)
+
+    assert actual.text == expected.text
+    assert actual.text == ("a b Unnamed: 2 1 2 3" if include_header else "a b 1 2 3")
+    assert actual.metadata.text_as_html == expected.metadata.text_as_html
+
+
 def test_partition_csv_from_a_real_pipe(spooled_copies: list[IO[bytes]]):
+    """A real pipe's read end is consumed once, left open, and its copy is closed."""
     reader_fd, writer_fd = os.pipe()
     with os.fdopen(writer_fd, "wb") as writer:
         writer.write(b"a,b\n1,2\n")
@@ -1459,10 +1501,66 @@ def test_partition_csv_from_a_real_pipe(spooled_copies: list[IO[bytes]]):
     assert spooled_copies[0].closed
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="a non-blocking pipe read is a POSIX behaviour")
+@pytest.mark.parametrize("prefix", [b"", b"a,b\n1,2\n"], ids=["before-any-bytes", "after-a-prefix"])
+def test_partition_csv_rejects_a_stream_whose_read_would_block(
+    prefix: bytes, spooled_copies: list[IO[bytes]]
+):
+    """A non-blocking stream whose read would block is refused, not read as a prefix of itself."""
+    reader_fd, writer_fd = os.pipe()
+    os.set_blocking(reader_fd, False)
+    with (
+        os.fdopen(writer_fd, "wb", buffering=0) as writer,
+        os.fdopen(reader_fd, "rb", buffering=0) as reader,
+    ):
+        assert not reader.seekable()
+        writer.write(prefix)
+
+        # -- a read with nothing to return gives `None` here, which must not pass for end-of-file --
+        with pytest.raises(ValueError, match="blocking"):
+            partition_csv(file=reader)
+
+        # -- the stream is left open, and a later write is still there for its caller to read --
+        writer.write(b"3,4\n")
+        assert reader.read() == b"3,4\n"
+        assert not reader.closed
+    assert len(spooled_copies) == 1
+    assert spooled_copies[0].closed
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a non-blocking pipe read is a POSIX behaviour")
+def test_partition_csv_reads_a_nonblocking_pipe_whose_writer_has_closed():
+    """A non-blocking stream with all its data readable through EOF partitions like any other."""
+    reader_fd, writer_fd = os.pipe()
+    os.set_blocking(reader_fd, False)
+    with os.fdopen(writer_fd, "wb") as writer:
+        writer.write(b"a,b\n1,2\n")
+    with os.fdopen(reader_fd, "rb", buffering=0) as reader:
+        assert not reader.seekable()
+
+        (table,) = partition_csv(file=reader)
+
+        assert table.text == "a b 1 2"
+        assert reader.read() == b""
+        assert not reader.closed
+
+
+def test_partition_csv_propagates_a_read_that_raises_would_block(spooled_copies: list[IO[bytes]]):
+    """A read that raises `BlockingIOError` rather than returning `None` propagates as it is."""
+    stream = _ReaderRaisingWouldBlock()
+
+    with pytest.raises(BlockingIOError):
+        partition_csv(file=cast(IO[bytes], stream))
+
+    assert not stream.closed
+    assert len(spooled_copies) == 1
+    assert spooled_copies[0].closed
+
+
 def test_partition_csv_closes_the_copy_it_made_when_the_size_check_rejects_the_stream(
     monkeypatch: pytest.MonkeyPatch, spooled_copies: list[IO[bytes]]
 ):
-    # -- the size check reads the copy before Pandas does, and the copy is closed when it raises --
+    """The size check reads the copy before Pandas does, and the copy is closed when it raises."""
     monkeypatch.setenv("CSV_MAX_CELLS", "3")
 
     with pytest.raises(UnprocessableEntityError, match="CSV_MAX_CELLS"):
@@ -1475,7 +1573,9 @@ def test_partition_csv_closes_the_copy_it_made_when_the_size_check_rejects_the_s
 def test_partition_csv_rewinds_a_file_that_can_seek_and_copies_none_of_it(
     spooled_copies: list[IO[bytes]],
 ):
+    """A seekable `file` is read from its start wherever it was left, then rewound; no copy."""
     stream = io.BytesIO(b"a,b\n1,2\n")
+    stream.seek(3)  # -- left partway through the first record by an earlier reader --
 
     (table,) = partition_csv(file=stream)
 
@@ -1488,9 +1588,12 @@ def test_partition_csv_rewinds_a_file_that_can_seek_and_copies_none_of_it(
 def test_partition_csv_rewinds_a_reader_without_a_seekable_query(
     spooled_copies: list[IO[bytes]],
 ):
+    """A reader with no `seekable()` query is rewound exactly as a seekable one is."""
     stream = io.BytesIO(b"a,b\n1,2\n")
+    reader = _ReaderWithoutSeekable(stream)
+    reader.seek(3)  # -- left partway through the first record by an earlier reader --
 
-    (table,) = partition_csv(file=cast(IO[bytes], _ReaderWithoutSeekable(stream)))
+    (table,) = partition_csv(file=cast(IO[bytes], reader))
 
     assert table.text == "a b 1 2"
     assert stream.tell() == 0

@@ -9,7 +9,6 @@ import io
 import itertools
 import os
 import re
-import shutil
 import tempfile
 from functools import cached_property, partial
 from typing import IO, Any, Callable, Iterator, NoReturn, cast
@@ -55,8 +54,10 @@ def partition_csv(
         its address as `url` to `partition()`.
     file
         A file-like object using "rb" mode --> open(filename, "rb"). Exactly one of `filename`
-        and `file` must be provided. A stream that cannot seek back, such as the read end of a
-        pipe, is read once into a temporary file.
+        and `file` must be provided. A stream whose `seekable()` query returns `False`, such as the
+        read end of a pipe, is read once into a temporary file. A read of it that returns `None`
+        because it would block raises `ValueError`, and a read that raises `BlockingIOError`
+        propagates it.
     encoding
         The encoding method used to decode the text input. If None, utf-8 will be used.
     include_header
@@ -979,13 +980,33 @@ class _RecordWidths:
 # -- the most a copy of a stream that cannot seek holds in memory before it spills to a temporary
 # -- file, the same bound `partition_tsv()` gives the copy it makes of such a stream --
 _SPOOL_MAX_MEMORY_BYTES = 64 * 1024 * 1024
+# -- how much of `file` one read of the copy asks for --
+_SPOOL_COPY_CHUNK_BYTES = 1024 * 1024
 
 
 @contextlib.contextmanager
 def _spooled_copy(file: IO[bytes]) -> Iterator[IO[bytes]]:
-    """The rest of `file`, from where it stands, copied once to a temporary file."""
+    """The rest of `file`, from where it stands, copied once to a temporary file.
+
+    `file` is read to its end, one chunk at a time. A non-blocking raw stream whose read would
+    block returns `None` rather than bytes, which `shutil.copyfileobj()` takes for end-of-file, so
+    the partitioners would be handed a prefix of the stream as if it were the whole file. Such a
+    read raises `ValueError` instead, and the copy is closed with nothing partitioned; a read that
+    raises `BlockingIOError` propagates it, closing the copy the same way. A non-blocking stream
+    whose data is all readable and whose writer has closed is read like any other.
+    """
     with tempfile.SpooledTemporaryFile(max_size=_SPOOL_MAX_MEMORY_BYTES) as copy:
-        shutil.copyfileobj(file, copy)
+        while True:
+            # -- a non-blocking raw stream gives `None` where a blocking one would wait --
+            chunk = cast("bytes | None", file.read(_SPOOL_COPY_CHUNK_BYTES))
+            if chunk is None:
+                raise ValueError(
+                    "file cannot be read to its end: a read would block (the stream is non-blocking"
+                    " and has nothing to give right now)"
+                )
+            if not chunk:
+                break
+            copy.write(chunk)
         yield cast(IO[bytes], copy)
 
 
@@ -1100,8 +1121,10 @@ class _CsvPartitioningContext:
         The delimiter sniff, the size check and the read each read `self._file` from its start.
         A stream that cannot seek back, such as the read end of a pipe, can be read only once, so
         the rest of it is copied once to a temporary file, which spills to disk when large, and
-        every read then takes the copy; `close()` removes it. A reader without the optional
-        `seekable()` query is rewound as it always has been.
+        every read then takes the copy; `close()` removes it. A read that returns `None` because
+        it would block raises `ValueError` rather than end the copy early, and one that raises
+        `BlockingIOError` propagates it. A reader without the optional `seekable()` query is
+        rewound as it always has been.
         """
         if self._copy_of_file is not None:
             return self._copy_of_file
