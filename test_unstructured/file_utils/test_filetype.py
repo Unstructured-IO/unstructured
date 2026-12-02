@@ -964,6 +964,33 @@ def but_a_genuinely_textual_txt_source_stays_TXT():
     assert detect_filetype(file=io.BytesIO(payload), metadata_file_path="notes.txt") == FileType.TXT
 
 
+@pytest.mark.parametrize(
+    "payload",
+    [
+        # -- a letter whose every line ends in a comma, and "Last, First" lines: both pass the
+        # -- CSV content sniff with equal comma counts --
+        b"Dear Ann,\nThank you for the gift,\nSee you soon,\n",
+        b"Smith, John\nDoe, Jane\nRoe, Richard\n",
+        b'{"note": "keep the braces"}\n',
+    ],
+)
+def and_a_txt_source_is_not_reclassified_by_its_content(payload: bytes):
+    assert detect_filetype(file=io.BytesIO(payload), metadata_file_path="notes.txt") == FileType.TXT
+    assert (
+        detect_filetype(file=io.BytesIO(payload), metadata_file_path="notes.text") == FileType.TXT
+    )
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [(b"id,name\n1,Ann\n2,Bob\n", FileType.CSV), (b'{"a": 1}\n', FileType.JSON)],
+)
+def but_a_source_without_an_extension_is_still_sniffed_by_its_content(
+    payload: bytes, expected: FileType
+):
+    assert detect_filetype(file=io.BytesIO(payload)) == expected
+
+
 def it_does_not_classify_a_json_source_containing_NaN_as_parseable_ndjson():
     # -- the detector uses the partitioners' strict parser, so `NaN` lines (which json.loads
     # -- accepts by default) are not treated as valid JSON values and do not flip to NDJSON --
