@@ -2450,10 +2450,6 @@ def test_partition_docx_reads_box_paragraphs_and_tables_from_one_branch(
         return _box_paragraph_xml(label) + _table_xml(cell)
 
     anchor = document.add_paragraph("Anchor.")
-    picture_run = anchor.add_run()
-    picture_run.add_picture(example_doc_path("img/example.jpg"))
-    picture = picture_run._r.xpath("./w:drawing")[0].xml
-    anchor._p.remove(picture_run._r)
     choice = _drawingml_text_box_xml(box_content("Choice")) if choice_has_box else "<w:drawing/>"
     fallback = {
         "box": f"<mc:Fallback>{_vml_text_box_xml(box_content('Fallback'))}</mc:Fallback>",
@@ -2465,15 +2461,10 @@ def test_partition_docx_reads_box_paragraphs_and_tables_from_one_branch(
         "<mc:AlternateContent xmlns:wpg="
         '"http://schemas.microsoft.com/office/word/2010/wordprocessingGroup" '
         'xmlns:wpc="http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas">'
-        f"<mc:Choice{requires}>{choice}{picture}</mc:Choice>{fallback}</mc:AlternateContent>",
+        f"<mc:Choice{requires}>{choice}</mc:Choice>{fallback}</mc:AlternateContent>",
     )
     path = str(tmp_path / "alternate-box-table.docx")
     document.save(path)
-
-    loaded = DocxPartitionerOptions.load(
-        file=None, file_path=path, include_page_breaks=True, infer_table_structure=True
-    ).document
-    assert bool(loaded.element.xpath(".//a:blip[@r:embed]")) == (selected == "Choice")
 
     elements = partition_docx(path)
 
@@ -3130,6 +3121,128 @@ def test_partition_docx_uses_registered_picture_partitioner():
         "Image with hash a41b819c7b4a9750ec0f9198c59c2057d39c653c, strategy: hi_res",
         "Image with hash ba0dc2a1205af8f6d9e06c8d415df096b0a9c428, strategy: hi_res",
     ]
+
+
+@pytest.mark.parametrize("shape", ["fallback", "nested-fallback", "both-boxes"])
+def test_partition_docx_preserves_picture_context_when_reading_a_box_table(tmp_path, shape):
+    document = docx.Document()
+    anchor = document.add_paragraph("Anchor.", style="Heading 2")
+    run = anchor.add_run()
+    image_path = example_doc_path("img/example.jpg")
+    run.add_picture(image_path)
+    drawing = run._r.xpath("./w:drawing")[0].xml
+    rid = run._r.xpath(".//a:blip/@r:embed")[0]
+    anchor._p.remove(run._r)
+    box = _vml_text_box_xml(
+        _box_paragraph_xml("Caption.") + _table_xml(_box_paragraph_xml("Cell."))
+    )
+    choice = drawing
+    if shape == "both-boxes":
+        choice += _drawingml_text_box_xml(
+            _box_paragraph_xml("Choice caption.") + _table_xml(_box_paragraph_xml("Choice cell."))
+        )
+    alternate = (
+        f'<mc:AlternateContent><mc:Choice Requires="wps">{choice}</mc:Choice>'
+        f"<mc:Fallback>{box}</mc:Fallback></mc:AlternateContent>"
+    )
+    if shape == "nested-fallback":
+        alternate = (
+            f'<mc:AlternateContent><mc:Choice Requires="wps">{alternate}</mc:Choice>'
+            f"<mc:Fallback>{_vml_text_box_xml(_table_xml(_box_paragraph_xml('Other cell.')))}"
+            "</mc:Fallback></mc:AlternateContent>"
+        )
+    _add_shape_run(anchor, alternate)
+    second = document.add_paragraph()
+    _add_shape_run(second, "<w:lastRenderedPageBreak/><w:t>Again.</w:t>" + drawing)
+    path = str(tmp_path / "repeated-picture.docx")
+    document.save(path)
+    calls = []
+    image_bytes = pathlib.Path(image_path).read_bytes()
+
+    class Reader:
+        @classmethod
+        def iter_elements(cls, paragraph, opts):
+            assert paragraph.part is opts.document.part
+            calls.append(
+                (
+                    paragraph.text,
+                    paragraph.style.name,
+                    opts.page_number,
+                    paragraph._p.getparent() is opts.document.element.body,
+                    len(paragraph._p.xpath('.//*[local-name()="AlternateContent"]')),
+                )
+            )
+            for embedded in paragraph._p.xpath(".//a:blip/@r:embed"):
+                assert embedded == rid
+                assert paragraph.part.related_parts[embedded].blob == image_bytes
+                yield Image(f"Image on page {opts.page_number}")
+
+    previous = DocxPartitionerOptions._PicturePartitionerCls
+    register_picture_partitioner(Reader)
+    try:
+        elements = partition_docx(path)
+    finally:
+        DocxPartitionerOptions._PicturePartitionerCls = previous
+
+    assert calls == [
+        ("Anchor.", "Heading 2", 1, True, 2 if shape == "nested-fallback" else 1),
+        ("Again.", "Normal", 2, False, 0),
+    ]
+    assert [e.text for e in elements] == [
+        "Anchor.",
+        "Image on page 1",
+        "Choice caption." if shape == "both-boxes" else "Caption.",
+        "Choice cell." if shape == "both-boxes" else "Cell.",
+        "",
+        "Again.",
+        "Image on page 2",
+    ]
+    cell = "Choice cell." if shape == "both-boxes" else "Cell."
+    assert [e.metadata.text_as_html for e in elements if isinstance(e, Table)] == [
+        f"<table><tr><td>{cell}</td></tr></table>"
+    ]
+
+
+@pytest.mark.parametrize("box_before_break", [True, False])
+def test_partition_docx_keeps_table_text_on_a_page_omitted_by_the_picture_reader(
+    tmp_path, box_before_break
+):
+    document = docx.Document()
+    # python-docx 1.2.0 treats AlternateContent alone as an empty side of the break.
+    # Resolving its Choice exposes both a drawing and ordinary run text on that side.
+    box = _drawingml_text_box_xml(_table_xml(_box_paragraph_xml("Cell.")))
+    alt = (
+        f'<mc:AlternateContent><mc:Choice Requires="wps"><w:t>Label.</w:t>{box}</mc:Choice>'
+        f"<mc:Fallback>{_vml_text_box_xml(_box_paragraph_xml('Other.'))}</mc:Fallback>"
+        "</mc:AlternateContent>"
+    )
+    other = "<w:t>Other page.</w:t>"
+    left, right = (alt, other) if box_before_break else (other, alt)
+    _add_shape_run(document.add_paragraph(), left + "<w:lastRenderedPageBreak/>" + right)
+    path = str(tmp_path / "break-in-anchor-run.docx")
+    document.save(path)
+    calls = []
+
+    class Reader:
+        @classmethod
+        def iter_elements(cls, paragraph, opts):
+            calls.append((paragraph.text, opts.page_number))
+            return iter(())
+
+    expected = (
+        [("Label.", 1), ("Cell.", 1), ("", None), ("Other page.", 2)]
+        if box_before_break
+        else [("Other page.", 1), ("", None), ("Label.", 2), ("Cell.", 2)]
+    )
+    assert [(e.text, e.metadata.page_number) for e in partition_docx(path)] == expected
+    previous = DocxPartitionerOptions._PicturePartitionerCls
+    register_picture_partitioner(Reader)
+    try:
+        elements = partition_docx(path)
+    finally:
+        DocxPartitionerOptions._PicturePartitionerCls = previous
+    assert [(e.text, e.metadata.page_number) for e in elements] == expected
+    assert calls == [("Other page.", 2 if box_before_break else 1)]
 
 
 def test_partition_docx_does_not_send_text_box_paragraphs_to_the_picture_partitioner(

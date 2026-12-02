@@ -24,7 +24,6 @@ from docx.section import Section, _Footer, _Header
 from docx.table import Table as DocxTable
 from docx.table import _Cell, _Row
 from docx.text.hyperlink import Hyperlink
-from docx.text.pagebreak import RenderedPageBreak
 from docx.text.paragraph import Paragraph
 from docx.text.run import Run
 from lxml import etree
@@ -257,8 +256,6 @@ class DocxPartitionerOptions:
         for part in document.part.package.iter_parts():
             if isinstance(part, (DocumentPart, HeaderPart, FooterPart)):
                 _unwrap_nested_content(part.element)
-            if isinstance(part, DocumentPart):
-                _prepare_text_box_tables(part.element.body)
         return document
 
     @cached_property
@@ -865,55 +862,34 @@ class _DocxPartitioner:
         anchors the text box, see `._iter_text_box_elements()`.
         """
 
-        def iter_paragraph_items(paragraph: Paragraph) -> Iterator[Paragraph | RenderedPageBreak]:
-            """Generate Paragraph and RenderedPageBreak items from `paragraph`.
-
-            Each generated paragraph is the portion of the paragraph on the same page. When the
-            paragraph contains no page-breaks, it is iterated unchanged and iteration stops. When
-            there is a page-break, in general there one paragraph "fragment" before the page break,
-            the page break, and then the fragment after the page break. However many combinations
-            are possible. The first item can be either a page-break or a paragraph, but the type
-            always alternates throughout the sequence.
-            """
-            if not paragraph.contains_page_break:
-                yield paragraph
-                return
-
-            page_break = paragraph.rendered_page_breaks[0]
-
-            # -- preceding-fragment is None when first paragraph content is a page-break --
-            preceding_paragraph_fragment = page_break.preceding_paragraph_fragment
-            if preceding_paragraph_fragment:
-                yield preceding_paragraph_fragment
-
-            yield page_break
-
-            # -- following-fragment is None when page-break is last paragraph content. This is
-            # -- probably quite rare (Word moves these to the start of the next paragraph) but
-            # -- easier to check for it than prove it can't happen.
-            following_paragraph_fragment = page_break.following_paragraph_fragment
-            # -- the paragraph fragment following a page-break can itself contain another
-            # -- page-break; this would also be quite rare, but it can happen so we just recurse
-            # -- into the second fragment the same way we handled the original paragraph
-            if following_paragraph_fragment:
-                yield from iter_paragraph_items(following_paragraph_fragment)
-
+        has_box_table = paragraph._p in self._box_table_anchors
         label = self._list_labels.label(paragraph)
-        # -- the text boxes anchored before the first rendered page-break, then those anchored
-        # -- between it and the next one, and so on --
-        text_boxes_by_page = iter(_text_boxes_by_page(paragraph._p))
-        for item in iter_paragraph_items(paragraph):
-            if isinstance(item, Paragraph):
-                yield from self._classify_paragraph_to_element(item, label)
-                yield from self._iter_paragraph_images(item)
-                if _paragraph_text(item).strip():
-                    label = ""
-            else:
-                yield from self._iter_text_box_elements(paragraph, next(text_boxes_by_page, ()))
+        for page, (fragment, picture_fragment) in enumerate(_paragraph_pages(paragraph)):
+            if page:
                 yield from self._opts.increment_page_number()
+            if fragment is None:
+                continue
+            if has_box_table:
+                if picture_fragment is not None and (
+                    self._opts.picture_partitioner is not _NullPicturePartitioner
+                ):
+                    fragment = Paragraph(copy.deepcopy(fragment._p), fragment._parent)
+                _prepare_text_box_tables(fragment._p, paragraph._p.nsmap)
+            if has_box_table or picture_fragment is not None:
+                yield from self._classify_paragraph_to_element(fragment, label)
+                if _paragraph_text(fragment).strip():
+                    label = ""
+            if picture_fragment is not None:
+                yield from self._iter_paragraph_images(picture_fragment)
+            yield from self._iter_text_box_elements(fragment, _text_boxes(fragment._p))
 
-        yield from self._iter_text_box_elements(
-            paragraph, itertools.chain.from_iterable(text_boxes_by_page)
+    @cached_property
+    def _box_table_anchors(self) -> set[CT_P]:
+        """Body paragraphs whose shapes contain tables, including tables in nested boxes."""
+        return set(
+            self._document.element.body.xpath(
+                ".//w:txbxContent[.//w:tbl]/ancestor::w:p[parent::w:body]"
+            )
         )
 
     def _iter_text_box_elements(
@@ -1409,6 +1385,34 @@ def _content_control_children(sdt: BaseOxmlElement) -> list[BaseOxmlElement] | N
 # ================================================================================================
 
 
+def _paragraph_pages(paragraph: Paragraph) -> Iterator[tuple[Paragraph | None, Paragraph | None]]:
+    """Yield the text and picture fragments for each page of the original paragraph.
+
+    python-docx can omit a fragment containing only AlternateContent or VML. Its public
+    fragments are the picture reader's contract. Preserve boxes on the omitted side
+    for the block reader, using the same cut and hyperlink boundaries.
+    """
+    while paragraph.contains_page_break:
+        page_break = paragraph.rendered_page_breaks[0]
+        preceding = page_break.preceding_paragraph_fragment
+        text = preceding
+        if preceding is None and next(paragraph._p.iter(_W + "txbxContent"), None) is not None:
+            text = Paragraph(page_break._element.preceding_fragment_p, paragraph._parent)
+        yield text, preceding
+
+        following = page_break.following_paragraph_fragment
+        if following is None:
+            text = (
+                Paragraph(page_break._element.following_fragment_p, paragraph._parent)
+                if next(paragraph._p.iter(_W + "txbxContent"), None) is not None
+                else None
+            )
+            yield text, None
+            return
+        paragraph = following
+    yield paragraph, paragraph
+
+
 def _paragraph_text(paragraph: Paragraph) -> str:
     """The text of `paragraph` that becomes element text: its runs, hyperlinks and inline runs.
 
@@ -1438,24 +1442,6 @@ def _has_numbering_outside_text_boxes(p: CT_P) -> bool:
     if not boxes:
         return True
     return any(boxes.isdisjoint(num_pr.iterancestors()) for num_pr in _NUMBERING_XPATH(p))
-
-
-def _text_boxes_by_page(p: CT_P) -> list[list[etree._Element]]:
-    """The text boxes of `_text_boxes(p)`, grouped by the rendered page-breaks in `p` before them.
-
-    The first group holds the text boxes anchored before the first page-break python-docx splits
-    `p` at, the second those anchored between it and the next one, and so on, so there is one more
-    group than there are such page-breaks. python-docx splits `p` at each rendered page-break in
-    its runs, but only at the first one in a hyperlink, because the part of `p` before that break
-    holds the whole hyperlink.
-    """
-    text_boxes_by_page: list[list[etree._Element]] = [[]]
-    for e in _TEXT_BOXES_AND_PAGE_BREAKS_XPATH(p, depth=_text_box_depth(p)):
-        if e.tag == qn("w:lastRenderedPageBreak"):
-            text_boxes_by_page.append([])
-        else:
-            text_boxes_by_page[-1].append(e)
-    return text_boxes_by_page
 
 
 def _text_box_depth(p: CT_P) -> int:
@@ -1504,22 +1490,21 @@ _BRANCH_HAS_VISIBLE_BOX = etree.XPath(
 )
 
 
-def _prepare_text_box_tables(body: BaseOxmlElement) -> None:
+def _prepare_text_box_tables(p: CT_P, anchor_namespaces: dict) -> None:
     """Resolve alternate representations of a box table before reading its paragraphs or cells.
 
     Word and Pages can store the same box in multiple branches. Unwrap one representation so
     paragraph text, numbering and tables all read the same XML. This includes the paragraphs
     in a selected Fallback. Alternatives without a table in any descendant box keep the
-    paragraph walker's original Choice and Fallback rules. Downstream picture partitioners see
-    the same selected representation.
+    paragraph walker's original Choice and Fallback rules.
     """
     # Inline shapes contribute descendant runs to their anchor. Remove revision-hidden box
     # tables here so those cell runs are invisible to both the anchor and the block walker.
-    for table in _HIDDEN_BOX_TABLES(body):
+    for table in _HIDDEN_BOX_TABLES(p):
         table.getparent().remove(table)
 
     # Resolve inner alternatives first so an outer branch sees the nested content we retained.
-    for alternate in reversed(_TABLE_BOX_ALTERNATES(body)):
+    for alternate in reversed(_TABLE_BOX_ALTERNATES(p)):
         selected = None
         enclosing_fallbacks = sum(1 for _ in alternate.iterancestors(_MC + "Fallback"))
         for branch in alternate.iterchildren(_MC + "Choice", _MC + "Fallback"):
@@ -1532,7 +1517,8 @@ def _prepare_text_box_tables(body: BaseOxmlElement) -> None:
                 continue
             requires = branch.get("Requires", "").split()
             if requires and all(
-                branch.nsmap.get(name) in _TABLE_CHOICE_NAMESPACES for name in requires
+                branch.nsmap.get(name, anchor_namespaces.get(name)) in _TABLE_CHOICE_NAMESPACES
+                for name in requires
             ):
                 selected = branch
                 break
@@ -1603,13 +1589,6 @@ _PARAGRAPH_TEXT_XPATH = etree.XPath(
 _TEXT_BOXES = f"w:r/{_FLOATING_BOXES} | w:r/{_INLINE_TABLE_BOXES}"
 _TEXT_BOXES_XPATH = etree.XPath(
     _TEXT_BOXES, namespaces=_TEXT_BOX_NAMESPACES, extensions=_BOX_XPATH_EXTENSIONS
-)
-_TEXT_BOXES_AND_PAGE_BREAKS_XPATH = etree.XPath(
-    f"{_TEXT_BOXES} | w:r/w:lastRenderedPageBreak | w:hyperlink/w:r/w:lastRenderedPageBreak"
-    "[not(preceding-sibling::w:lastRenderedPageBreak)]"
-    "[not(../preceding-sibling::w:r/w:lastRenderedPageBreak)]",
-    namespaces=_TEXT_BOX_NAMESPACES,
-    extensions=_BOX_XPATH_EXTENSIONS,
 )
 _TEXT_BOX_DEPTH_XPATH = etree.XPath("count(ancestor::w:txbxContent)", namespaces=nsmap)
 
