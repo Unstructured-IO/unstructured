@@ -3153,8 +3153,8 @@ def test_partition_docx_preserves_picture_context_when_reading_a_box_table(tmp_p
             "</mc:Fallback></mc:AlternateContent>"
         )
     _add_shape_run(anchor, alternate)
-    second = document.add_paragraph()
-    _add_shape_run(second, "<w:lastRenderedPageBreak/><w:t>Again.</w:t>" + drawing)
+    _add_shape_run(anchor, "<w:lastRenderedPageBreak/><w:t>Again.</w:t>" + drawing)
+    _add_shape_run(document.add_paragraph("After."), alternate)
     path = str(tmp_path / "repeated-picture.docx")
     document.save(path)
     calls = []
@@ -3186,22 +3186,29 @@ def test_partition_docx_preserves_picture_context_when_reading_a_box_table(tmp_p
         DocxPartitionerOptions._PicturePartitionerCls = previous
 
     assert calls == [
-        ("Anchor.", "Heading 2", 1, True, 2 if shape == "nested-fallback" else 1),
-        ("Again.", "Normal", 2, False, 0),
+        ("Anchor.", "Heading 2", 1, False, 2 if shape == "nested-fallback" else 1),
+        ("Again.", "Heading 2", 2, False, 0),
+        ("After.", "Normal", 2, True, 2 if shape == "nested-fallback" else 1),
     ]
+    caption, cell = (
+        ("Choice caption.", "Choice cell.") if shape == "both-boxes" else ("Caption.", "Cell.")
+    )
     assert [e.text for e in elements] == [
         "Anchor.",
         "Image on page 1",
-        "Choice caption." if shape == "both-boxes" else "Caption.",
-        "Choice cell." if shape == "both-boxes" else "Cell.",
+        caption,
+        cell,
         "",
         "Again.",
         "Image on page 2",
+        "After.",
+        "Image on page 2",
+        caption,
+        cell,
     ]
-    cell = "Choice cell." if shape == "both-boxes" else "Cell."
-    assert [e.metadata.text_as_html for e in elements if isinstance(e, Table)] == [
-        f"<table><tr><td>{cell}</td></tr></table>"
-    ]
+    assert [
+        (e.metadata.page_number, e.metadata.text_as_html) for e in elements if isinstance(e, Table)
+    ] == [(page, f"<table><tr><td>{cell}</td></tr></table>") for page in (1, 2)]
 
 
 @pytest.mark.parametrize("box_before_break", [True, False])

@@ -1390,7 +1390,8 @@ def _paragraph_pages(paragraph: Paragraph) -> Iterator[tuple[Paragraph | None, P
 
     python-docx can omit a fragment containing only AlternateContent or VML. Its public
     fragments are the picture reader's contract. Preserve boxes on the omitted side
-    for the block reader, using the same cut and hyperlink boundaries.
+    for the block reader, using the same cut and hyperlink boundaries. Only table anchors
+    contribute text from an omitted side. Pictures follow python-docx's public fragments.
     """
     while paragraph.contains_page_break:
         page_break = paragraph.rendered_page_breaks[0]
