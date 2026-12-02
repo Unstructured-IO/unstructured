@@ -190,16 +190,25 @@ def test_partition_email_finds_content_when_it_is_marked_with_content_dispositio
     assert e.text == "This is a test of inline"
 
 
-def test_partition_email_reads_an_html_body_split_by_an_inline_attachment():
+@pytest.mark.parametrize("content_source", ["text/html", "text/plain"])
+def test_partition_email_reads_an_html_body_split_by_an_inline_attachment(content_source: str):
     """Apple Mail sends a file placed inside the text as a `multipart/mixed` alternative: an HTML
     part, the file, and another HTML part."""
-    elements = partition_email(example_doc_path("eml/mime-html-split-by-inline-attachment.eml"))
-
-    assert [e.text for e in elements] == [
-        "Here is the report.",
-        "Let me know what you think.",
-        "Quarterly report.",
-    ]
+    elements = partition_email(
+        example_doc_path("eml/mime-html-split-by-inline-attachment.eml"),
+        content_source=content_source,
+    )
+    if content_source == "text/html":
+        assert [e.text for e in elements[:-1]] == [
+            "Here is the report.",
+            "Let me know what you think.",
+        ]
+    else:
+        assert (
+            " ".join(e.text for e in elements[:-1])
+            == "Here is the report. <report.txt> Let me know what you think."
+        )
+    assert elements[-1].text == "Quarterly report."
     assert elements[-1].metadata.filename == "report.txt"
     assert elements[-1].metadata.attached_to_filename == "mime-html-split-by-inline-attachment.eml"
 
@@ -302,7 +311,10 @@ def test_partition_email_does_not_partition_a_body_part_again_as_an_attachment(
 
 
 @pytest.mark.parametrize("process_attachments", [False, True])
-def test_partition_email_preserves_nested_mime_ownership(process_attachments: bool):
+@pytest.mark.parametrize("forward_name", [None, "forwarded.eml"])
+def test_partition_email_preserves_nested_mime_ownership(
+    process_attachments: bool, forward_name: str | None
+):
     outer = EmailMessage()
     outer["Subject"] = "Outer"
     outer.make_mixed()
@@ -318,7 +330,7 @@ def test_partition_email_preserves_nested_mime_ownership(process_attachments: bo
     forwarded["Subject"] = "Forwarded"
     forwarded.set_content("The forwarded message.")
     forwarded.add_attachment("Read the enclosure.", filename="enclosure.txt")
-    outer.add_attachment(forwarded, filename="forwarded.eml")
+    outer.add_attachment(forwarded, filename=forward_name)
 
     elements = partition_email(
         file=io.BytesIO(outer.as_bytes()),
@@ -334,8 +346,14 @@ def test_partition_email_preserves_nested_mime_ownership(process_attachments: bo
         expected += [
             ("Read the report.", "report.txt", "outer.eml", None, "text/plain"),
             ("Read the appendix.", "appendix.txt", "outer.eml", None, "text/plain"),
-            ("The forwarded message.", "forwarded.eml", "outer.eml", "Forwarded", "message/rfc822"),
-            ("Read the enclosure.", "enclosure.txt", "forwarded.eml", None, "text/plain"),
+            ("The forwarded message.", forward_name, "outer.eml", "Forwarded", "message/rfc822"),
+            (
+                "Read the enclosure.",
+                "enclosure.txt",
+                forward_name or "outer.eml",
+                None,
+                "text/plain",
+            ),
         ]
     assert [
         (
@@ -349,10 +367,58 @@ def test_partition_email_preserves_nested_mime_ownership(process_attachments: bo
     ] == expected
 
 
+def test_partition_email_keeps_nearest_named_ancestor_across_unnamed_forwards():
+    inner = EmailMessage()
+    inner.set_content("Inner body.")
+    inner.add_attachment("Enclosure.", filename="note.txt")
+    middle = EmailMessage()
+    middle.set_content("Middle body.")
+    middle.add_attachment(inner)
+    outer = EmailMessage()
+    outer.set_content("Outer body.")
+    outer.add_attachment(middle)
+
+    elements = partition_email(file=io.BytesIO(outer.as_bytes()), metadata_filename="outer.eml")
+    assert [(e.text, e.metadata.attached_to_filename) for e in elements] == [
+        ("Outer body.", None),
+        ("Middle body.", "outer.eml"),
+        ("Inner body.", "outer.eml"),
+        ("Enclosure.", "outer.eml"),
+    ]
+    assert elements[-1].metadata.filename == "note.txt"
+
+
+@pytest.mark.parametrize("process_attachments", [False, True])
+def test_partition_email_reads_mixed_content_of_a_signed_message_once(process_attachments: bool):
+    signed = MIMEMultipart("signed")
+    note = MIMEText("Read the attached note.")
+    note.add_header("Content-Disposition", "attachment", filename="signed.txt")
+    signed.attach(_mixed(_html("Read the signed body."), note, _html("This is the footer.")))
+    # Empty signature produces no text elements.
+    signed.attach(MIMEText("", "plain"))
+
+    elements = partition_email(
+        file=io.BytesIO(signed.as_bytes()),
+        metadata_filename="signed.eml",
+        process_attachments=process_attachments,
+    )
+
+    expected = [
+        ("Read the signed body.", "signed.eml", None),
+        ("This is the footer.", "signed.eml", None),
+    ]
+    if process_attachments:
+        expected.append(("Read the attached note.", "signed.txt", "signed.eml"))
+    assert [
+        (e.text, e.metadata.filename, e.metadata.attached_to_filename) for e in elements
+    ] == expected
+
+
 @pytest.mark.parametrize("content_source", ["text/plain", "text/html"])
 @pytest.mark.parametrize("process_attachments", [False, True])
+@pytest.mark.parametrize("file_first", [False, True])
 def test_partition_email_separates_named_inline_files(
-    content_source: str, process_attachments: bool
+    content_source: str, process_attachments: bool, file_first: bool
 ):
     body = MIMEText("Read this body.")
     txt = MIMEText("Read the text file.")
@@ -361,7 +427,11 @@ def test_partition_email_separates_named_inline_files(
     html.set_param("name", "notes.html")
 
     elements = partition_email(
-        file=io.BytesIO(_mixed(body, html, txt, MIMEText("The footer.")).as_bytes()),
+        file=io.BytesIO(
+            _mixed(
+                *([html, body] if file_first else [body, html]), txt, MIMEText("The footer.")
+            ).as_bytes()
+        ),
         content_source=content_source,
         metadata_filename="outer.eml",
         process_attachments=process_attachments,
@@ -380,6 +450,34 @@ def test_partition_email_separates_named_inline_files(
         (e.text, e.metadata.filename, e.metadata.attached_to_filename, e.metadata.filetype)
         for e in elements
     ] == expected
+
+
+def test_partition_email_keeps_a_named_primary_body_when_no_anonymous_body_exists():
+    body = MIMEText("This is the named primary body.")
+    body.add_header("Content-Disposition", "inline", filename="body.txt")
+    elements = partition_email(
+        file=io.BytesIO(_mixed(body).as_bytes()),
+        metadata_filename="outer.eml",
+        process_attachments=False,
+    )
+    assert [(e.text, e.metadata.filename) for e in elements] == [
+        ("This is the named primary body.", "outer.eml")
+    ]
+
+
+@pytest.mark.parametrize("container", ["mixed", "alternative"])
+def test_partition_email_preserves_nested_related_text_without_dispatching_cid_images(
+    container: str, caplog: LogCaptureFixture
+):
+    message = MIMEMultipart(container)
+    message.attach(_related_body("The HTML body."))
+    message.attach(MIMEText("A plain fragment."))
+    elements = partition_email(file=io.BytesIO(message.as_bytes()), process_attachments=True)
+    expected = (
+        ["The HTML body.", "A plain fragment."] if container == "mixed" else ["The HTML body."]
+    )
+    assert [e.text for e in elements] == expected
+    assert "Skipping attachment" not in caplog.text
 
 
 @pytest.mark.parametrize("chunking_strategy", [None, "basic"])

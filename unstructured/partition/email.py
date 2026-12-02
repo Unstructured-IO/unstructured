@@ -198,7 +198,9 @@ class EmailPartitioningContext:
 
     @cached_property
     def parts(self) -> _MessageParts:
-        return _MessageParts.from_message(self.msg, self.content_type_preference)
+        return _MessageParts.from_message(
+            self.msg, self.content_type_preference, is_message_root=True
+        )
 
     @property
     def body_parts(self) -> list[MIMEPart]:
@@ -483,9 +485,9 @@ class _AttachmentPartitioner:
             return
 
         for e in elements:
-            if not is_attachment_element(e):
+            if not is_attachment_element(e) or e.metadata.attached_to_filename is None:
                 e.metadata.attached_to_filename = self._attached_to_filename
-                mark_as_attachment_element(e)
+            mark_as_attachment_element(e)
             yield e
 
     @cached_property
@@ -579,18 +581,23 @@ class _MessageParts:
     attachments: list[MIMEPart] = field(default_factory=list)
 
     @classmethod
-    def from_message(cls, part: MIMEPart, preference: tuple[str, ...]) -> _MessageParts:
+    def from_message(
+        cls, part: MIMEPart, preference: tuple[str, ...], *, is_message_root: bool = False
+    ) -> _MessageParts:
         content_type = part.get_content_type()
         if part.is_attachment():
             return cls(attachments=list(part.iter_attachments()))
         if content_type == "multipart/mixed":
+            has_unnamed_body = any(
+                not child.get_filename() and child.get_body(preferencelist=preference) is not None
+                for child in part.iter_parts()
+            )
             parts = cls()
             for child in part.iter_parts():
-                # A named primary inline body is legal. A later named part is a file,
-                # even if its type matches the preferred body format.
+                # Keep a named primary body when it is the only body available.
                 if (
                     child.is_attachment()
-                    or (child.get_filename() and parts.body)
+                    or (child.get_filename() and (has_unnamed_body or parts.body))
                     or (
                         child.get_content_type() not in VALID_CONTENT_SOURCES
                         and child.get_content_maintype() != "multipart"
@@ -606,34 +613,46 @@ class _MessageParts:
         if content_type == "multipart/alternative":
             # Choose one representation. A mixed representation can provide several
             # body fragments and files of its own.
-            choices = (
-                cls.from_message(child, preference)
+            choices = [
+                cls(attachments=[child])
+                if child.is_attachment()
+                else cls.from_message(child, preference)
                 for child in part.iter_parts()
-                if not child.is_attachment()
-            )
-            return min(
+            ]
+            preferred = min(
                 (choice for choice in choices if choice.body),
                 key=lambda choice: min(
                     preference.index(p.get_content_subtype()) for p in choice.body
                 ),
                 default=cls(),
             )
+            # A file may appear in only one representation. The caller's body preference
+            # must not hide it.
+            return cls(preferred.body, [a for choice in choices for a in choice.attachments])
 
-        if content_type == "multipart/related":
-            # iter_attachments() honors the start Content-ID, including its first-part fallback.
-            resources = set(part.iter_attachments())
-            parts = cls()
-            for child in part.iter_parts():
-                if child in resources or child.is_attachment():
-                    parts.attachments.append(child)
-                else:
-                    root = cls.from_message(child, preference)
-                    parts.body.extend(root.body)
-                    parts.attachments.extend(root.attachments)
-            return parts
-
-        # Keep the standard body/attachment rules for simple messages, signed mail and digests.
+        # For related, signed and other multiparts, follow the selected body branch.
+        # iter_attachments() can also return that branch when it contains a mixed message.
         primary = part.get_body(preferencelist=preference)
-        return cls(
-            body=[primary] if primary is not None else [], attachments=list(part.iter_attachments())
-        )
+        if part.get_content_maintype() != "multipart":
+            return cls(body=[part] if part is primary else [])
+        attachments = set(part.iter_attachments())
+        parts = cls()
+        for child in part.iter_parts():
+            if content_type == "multipart/related":
+                # The root can itself contain files even when it has no text body.
+                is_body_branch = child not in attachments and not child.is_attachment()
+            else:
+                is_body_branch = (
+                    primary is not None and child.get_body(preferencelist=preference) is primary
+                )
+            if is_body_branch:
+                selected = cls.from_message(child, preference)
+                parts.body.extend(selected.body)
+                parts.attachments.extend(selected.attachments)
+            elif child.is_attachment() or (
+                child in attachments
+                and (content_type != "multipart/related" or is_message_root or child.get_filename())
+            ):
+                # Nested related parts often hold anonymous CID images used only to render HTML.
+                parts.attachments.append(child)
+        return parts
