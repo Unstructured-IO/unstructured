@@ -5,8 +5,6 @@ import shutil
 import tempfile
 from typing import IO, Any, Iterator, Optional, cast
 
-from pandas.io.common import get_handle
-
 from unstructured.chunking import add_chunking_strategy
 from unstructured.common.html_table import HtmlTable
 from unstructured.documents.elements import Element, ElementMetadata, Table
@@ -16,7 +14,12 @@ from unstructured.partition.common.common import (
     rewind_if_spooled,
 )
 from unstructured.partition.common.metadata import apply_metadata, get_last_modified_date
-from unstructured.partition.csv import check_cell_count, read_delimited_text
+from unstructured.partition.csv import (
+    check_cell_count,
+    dataframe_to_html,
+    open_file_path,
+    read_delimited_text,
+)
 from unstructured.telemetry import partition_runtime_telemetry
 
 DETECTION_ORIGIN: str = "tsv"
@@ -30,6 +33,7 @@ def partition_tsv(
     *,
     file: Optional[IO[bytes]] = None,
     include_header: bool = False,
+    infer_table_structure: bool = True,
     **kwargs: Any,
 ) -> list[Element]:
     """Partitions TSV files into document elements.
@@ -37,23 +41,34 @@ def partition_tsv(
     Parameters
     ----------
     filename
-        A string defining the target filename path.
+        The OS opens this path through its filesystem API. Pandas receives only the open file
+        handle. For example, "https://host/x.tsv" is treated as a filesystem path. Compression
+        is inferred from the filename, such as "x.tsv.gz". To fetch an HTTP(S) document, pass
+        its address as `url` to `partition()`.
     file
-        A file-like object using "rb" mode --> open(filename, "rb").
+        A file-like object using "rb" mode --> open(filename, "rb"). Exactly one of `filename`
+        and `file` must be provided.
     include_header
         Determines whether or not header info info is included in text and medatada.text_as_html.
+    infer_table_structure
+        If True, any Table elements that are extracted will also have a metadata field
+        named "text_as_html" where the table's text content is rendered into an html string.
+        I.e., rows and cells are preserved.
+        Whether True or False, the "text" field is always present in any Table element
+        and is the text content of the table (no structure).
     """
     exactly_one(filename=filename, file=file)
 
     header = 0 if include_header else None
 
     if filename:
-        # -- like `pd.read_csv(filename)`, decompress a file named e.g. "x.tsv.gz"; the size check
-        # -- and the read each get their own decompressing handle on the same content --
-        with _open_decompressed(filename) as f:
-            check_cell_count(f, "\t", None, header=include_header)
-        with _open_decompressed(filename) as f:
-            dataframe = read_delimited_text(f, sep="\t", header=header, encoding=None)
+        # -- the size check and the read each open the local file afresh --
+        with open_file_path(filename) as f:
+            n_columns = check_cell_count(f, "\t", None, header=include_header)
+        with open_file_path(filename) as f:
+            dataframe = read_delimited_text(
+                f, sep="\t", header=header, encoding=None, n_columns=n_columns
+            )
     else:
         assert file is not None
         # -- Note(scanny): `SpooledTemporaryFile` on Python<3.11 does not implement `.readable()`
@@ -61,29 +76,26 @@ def partition_tsv(
         f = rewind_if_spooled(file)
         with _rereadable(f) as f:
             start = f.tell()
-            check_cell_count(f, "\t", None, header=include_header)
+            n_columns = check_cell_count(f, "\t", None, header=include_header)
             f.seek(start)
-            dataframe = read_delimited_text(f, sep="\t", header=header, encoding=None)
+            dataframe = read_delimited_text(
+                f, sep="\t", header=header, encoding=None, n_columns=n_columns
+            )
 
-    html_table = HtmlTable.from_html_text(
-        dataframe.to_html(index=False, header=include_header, na_rep="")
-    )
+    if not len(dataframe.columns):
+        # -- an empty file holds no table --
+        return []
+
+    html_table = HtmlTable.from_html_text(dataframe_to_html(dataframe, header=include_header))
 
     metadata = ElementMetadata(
         filename=filename,
         last_modified=get_last_modified_date(filename) if filename else None,
-        text_as_html=html_table.html,
+        text_as_html=html_table.html if infer_table_structure else None,
     )
     metadata.detection_origin = DETECTION_ORIGIN
 
     return [Table(text=html_table.text, metadata=metadata)]
-
-
-@contextlib.contextmanager
-def _open_decompressed(filename: str) -> Iterator[IO[bytes]]:
-    """Open `filename` for reading bytes, decompressed as its extension (e.g. ".gz") implies."""
-    with get_handle(filename, "rb", compression="infer", is_text=False) as handles:
-        yield cast(IO[bytes], handles.handle)
 
 
 @contextlib.contextmanager

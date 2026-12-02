@@ -8,18 +8,20 @@ from __future__ import annotations
 import copy
 import datetime as dt
 import email
+import email.encoders
 import email.policy
 import email.utils
 import io
 import os
 import re
-from email.message import EmailMessage, MIMEPart
+from email.message import EmailMessage, Message, MIMEPart
 from functools import cached_property
 from typing import IO, Any, Final, Iterator, cast
 
 from dateutil import parser
 
 from unstructured.documents.elements import Element, ElementMetadata
+from unstructured.file_utils.encoding import detect_file_encoding
 from unstructured.file_utils.model import FileType
 from unstructured.logger import logger
 from unstructured.partition.common import EXPECTED_ATTACHMENT_ERRORS
@@ -37,6 +39,22 @@ VALID_CONTENT_SOURCES: Final[tuple[str, ...]] = ("text/html", "text/plain")
 # -- escapes with a backslash --
 _SPECIALS_RE: Final[re.Pattern[str]] = re.compile(r'[][\\()<>@,:;".]')
 _ESCAPES_RE: Final[re.Pattern[str]] = re.compile(r'[\\"]')
+
+
+def _part_content(part: MIMEPart) -> str | bytes | Message:
+    """Read MIME content, detecting text encoding if its charset name is unknown."""
+    try:
+        return part.get_content()
+    except LookupError:
+        # A charset label is only meaningful for text. Keep errors from unsupported
+        # non-text content handlers visible rather than treating binary data as text.
+        if part.get_content_maintype() != "text":
+            raise
+        payload = part.get_payload(decode=True)
+        if not isinstance(payload, bytes):
+            raise
+        _, content = detect_file_encoding(file=payload)
+        return content
 
 
 def _format_address(name: str, address: str) -> str:
@@ -416,7 +434,7 @@ class _EmailPartitioner:
     def _iter_body_part_elements(self, body_part: MIMEPart) -> Iterator[Element]:
         """Generate document elements from one part of the email body."""
         content_type = body_part.get_content_type()
-        content = body_part.get_content()
+        content = _part_content(body_part)
         assert isinstance(content, str)
 
         if content_type == "text/html":
@@ -462,13 +480,19 @@ class _AttachmentPartitioner:
 
         file = io.BytesIO(self._file_bytes)
 
+        partitioning_kwargs = self._ctx.partitioning_kwargs
+        # -- a `message/rfc822` part is an email whatever its first header is; libmagic reports
+        # -- e.g. a message starting with "MIME-Version:" as "text/plain" --
+        if self._attachment.get_content_type() == "message/rfc822":
+            partitioning_kwargs = {**partitioning_kwargs, "content_type": "message/rfc822"}
+
         # -- partition the attachment --
         try:
             elements = partition(
                 file=file,
                 metadata_filename=self._attachment_file_name,
                 metadata_last_modified=self._ctx.metadata_last_modified,
-                **self._ctx.partitioning_kwargs,
+                **partitioning_kwargs,
             )
         except BaseException as e:
             if not isinstance(e, EXPECTED_ATTACHMENT_ERRORS):
@@ -511,13 +535,45 @@ class _AttachmentPartitioner:
         if self._attachment.get_content_type().startswith("multipart/"):
             return self._serialized_multipart_bytes
 
-        content = self._attachment.get_content()
+        content = _part_content(self._attachment)
 
         if isinstance(content, str):
             return content.encode("utf-8")
 
+        # -- a `message/rfc822` part (a message forwarded as an attachment, a returned message in a
+        # -- bounce, each part of a `multipart/digest`) gets the enclosed message, not bytes --
+        if isinstance(content, Message):
+            return self._serialize_message(content)
+
         assert isinstance(content, bytes)
         return content
+
+    @staticmethod
+    def _serialize_message(message: Message) -> bytes:
+        """Serialized bytes of `message`, the email enclosed in a `message/rfc822` attachment.
+
+        `as_bytes()` writes the body of each part as is, except that it rewrites each CR in it,
+        alone or in a CRLF, as LF. Unless the part is in Base64, which ignores line breaks, that
+        corrupts binary data such as a PNG image, whatever the Content-Transfer-Encoding says
+        ("binary", "8bit", or none, i.e. "7bit"). So re-encode each part whose decoded bytes hold a
+        CR in Base64, from those bytes, on a *copy* first; `message` belongs to the parsed email
+        and is left as is. Each part then reaches its partitioner with the same bytes as when the
+        enclosed email is partitioned on its own.
+        """
+        enclosed = copy.deepcopy(message)
+        for part in enclosed.walk():
+            if part.is_multipart():
+                continue
+            # -- the same test for Base64 that `get_payload(decode=True)` makes --
+            if str(part.get("Content-Transfer-Encoding", "")).lower() == "base64":
+                continue
+            data = part.get_payload(decode=True)
+            if not data or b"\r" not in data:
+                continue
+            del part["Content-Transfer-Encoding"]
+            part.set_payload(data)
+            email.encoders.encode_base64(part)
+        return enclosed.as_bytes()
 
     @cached_property
     def _serialized_multipart_bytes(self) -> bytes:
