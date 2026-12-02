@@ -511,27 +511,56 @@ def test_it_emits_a_Table_element_for_a_table_whose_cells_are_only_images():
     assert element.text == "Accepted"
 
 
-def test_it_leaves_form_control_content_out_of_table_cell_text():
+def test_it_keeps_only_the_selected_option_of_a_dropdown_in_a_table_cell():
     html_text = (
         "<table>\n"
         "  <tr><th>Plan</th><th>Seats</th></tr>\n"
         "  <tr><td>Team <button>Upgrade</button></td>"
-        "<td><select><option>5</option><option>10</option></select> seats</td></tr>\n"
-        "  <tr><td>Notes</td><td><textarea>Type here</textarea>None</td></tr>\n"
+        "<td><select><option>5</option><option selected>10</option></select> seats</td></tr>\n"
         "</table>"
     )
 
     (element,) = partition_html(text=html_text)
 
     assert isinstance(element, Table)
-    assert element.text == "Plan Seats Team seats Notes None"
+    assert element.text == "Plan Seats Team Upgrade 10 seats"
     assert element.metadata.text_as_html == (
         "<table>"
         "<tr><th>Plan</th><th>Seats</th></tr>"
-        "<tr><td>Team</td><td>seats</td></tr>"
-        "<tr><td>Notes</td><td>None</td></tr>"
+        "<tr><td>Team Upgrade</td><td>10 seats</td></tr>"
         "</table>"
     )
+
+
+def test_it_keeps_every_option_of_a_dropdown_with_no_selection_in_a_table_cell():
+    html_text = (
+        "<table>\n"
+        "  <tr><th>Plan</th><th>Seats</th></tr>\n"
+        "  <tr><td>Team <button>Upgrade</button></td>"
+        "<td><select><option>5</option><option>10</option></select> seats</td></tr>\n"
+        "</table>"
+    )
+
+    (element,) = partition_html(text=html_text)
+
+    assert isinstance(element, Table)
+    assert element.text == "Plan Seats Team Upgrade 5 10 seats"
+    assert element.metadata.text_as_html == (
+        "<table>"
+        "<tr><th>Plan</th><th>Seats</th></tr>"
+        "<tr><td>Team Upgrade</td><td>5 10 seats</td></tr>"
+        "</table>"
+    )
+
+
+def test_it_emits_a_Table_element_for_a_table_whose_only_cell_is_a_textarea():
+    html_text = "<table><tr><td><textarea>Bring a laptop</textarea></td></tr></table>"
+
+    (element,) = partition_html(text=html_text)
+
+    assert isinstance(element, Table)
+    assert element.text == "Bring a laptop"
+    assert element.metadata.text_as_html == "<table><tr><td>Bring a laptop</td></tr></table>"
 
 
 def test_it_does_not_emit_a_Table_element_for_a_table_with_only_a_caption():

@@ -580,8 +580,8 @@ class TableBlock(Flow):
             """Text of `node` in document order, like `.itertext()`, plus each image's `alt`.
 
             An image in a cell, such as a check mark with `alt="Yes"`, is often all the cell
-            holds, so its alt text is the cell's text. Content of a removed-phrasing element, like
-            the options of a `<select>`, is skipped as it is outside a table.
+            holds, so its alt text is the cell's text. A `<select>` with options marked `selected`
+            contributes only those options, so a seat picker set to 10 reads "10 seats".
             """
             if node.text:
                 yield node.text
@@ -589,8 +589,11 @@ class TableBlock(Flow):
                 if child.tag == "img":
                     if alt := child.get("alt"):
                         yield alt
-                elif isinstance(child, RemovedPhrasing):
-                    pass
+                elif child.tag == "select" and (
+                    selected := [o for o in child.iter("option") if o.get("selected") is not None]
+                ):
+                    for option in selected:
+                        yield from text_nodes(option)
                 elif isinstance(child.tag, str):
                     # -- comments and processing instructions contribute no text, as with
                     # -- `.itertext()`, but their tail still does
