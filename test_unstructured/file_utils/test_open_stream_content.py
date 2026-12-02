@@ -93,31 +93,27 @@ def test_stream_position_is_restored_when_reading_fails(tmp_path: Path):
 
 
 @pytest.mark.parametrize("encoding", ["utf-8", "utf-16"])
+@pytest.mark.parametrize("mode", ["r", "r+"])
 def test_iterated_text_stream_preserves_bytes_and_decoder_after_a_failed_read(
-    encoding: str, tmp_path: Path
+    encoding: str, mode: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    class FailingReader(io.BufferedReader):
-        fail = False
-
-        def read(self, *args):
-            if self.fail:
-                raise OSError("read failed")
-            return super().read(*args)
+    def fail_read(*args):
+        raise OSError("read failed")
 
     text = "first café line\r\n" + "next café line\r\n" * 2000
     payload = text.encode(encoding)
     path = tmp_path / "document.txt"
     path.write_bytes(payload)
-    with io.TextIOWrapper(FailingReader(path.open("rb", buffering=0)), encoding=encoding) as stream:
+    with path.open(mode, encoding=encoding) as stream:
         first_line = next(stream)
         position = stream.buffer.tell()
-        stream.buffer.fail = True
 
-        with pytest.raises(OSError, match="read failed"):
-            convert_to_bytes(stream)
+        with monkeypatch.context() as patch:
+            patch.setattr(stream.buffer, "read", fail_read)
+            with pytest.raises(OSError, match="read failed"):
+                convert_to_bytes(stream)
 
         assert stream.buffer.tell() == position
-        stream.buffer.fail = False
         assert convert_to_bytes(stream) == payload
         assert first_line + stream.read() == text.replace("\r\n", "\n")
 

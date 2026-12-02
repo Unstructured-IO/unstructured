@@ -107,11 +107,12 @@ def test_partition_html_accepts_a_file_like_object():
 
 @pytest.mark.parametrize("encoding", ["utf-8", "utf-16"])
 @pytest.mark.parametrize("newline", [None, ""])
+@pytest.mark.parametrize("mode", ["r", "r+"])
 @pytest.mark.parametrize(
     "padding", ["", "<!--" + "café ☕ " * 2000 + "-->\r\n"], ids=["short", "beyond-buffer"]
 )
 def test_partition_html_preserves_a_partially_iterated_text_handle(
-    encoding: str, newline: str | None, padding: str, tmp_path: pathlib.Path
+    encoding: str, newline: str | None, mode: str, padding: str, tmp_path: pathlib.Path
 ):
     html = (
         "<!DOCTYPE html>\r\n"
@@ -123,7 +124,7 @@ def test_partition_html_preserves_a_partially_iterated_text_handle(
     )
     path = tmp_path / "document.html"
     path.write_bytes(html.encode(encoding))
-    with path.open(encoding=encoding, newline=newline) as stream:
+    with path.open(mode, encoding=encoding, newline=newline) as stream:
         first_line = next(stream)
         with pytest.raises(OSError, match="telling position disabled"):
             stream.tell()
