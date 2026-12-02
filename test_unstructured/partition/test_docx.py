@@ -2389,11 +2389,14 @@ def test_partition_docx_excludes_deleted_and_moved_away_box_tables(tmp_path):
     ("requires", "choice_has_box", "fallback_kind", "selected"),
     [
         (' Requires="wps"', True, "box", "Choice"),
+        (' Requires="wpg"', True, "box", "Choice"),
+        (' Requires="wpg wps"', True, "box", "Choice"),
+        (' Requires="wpc"', True, "box", "Choice"),
         (' Requires="v"', True, "box", "Fallback"),
         ("", True, "box", "Fallback"),
         (' Requires=" "', True, "box", "Fallback"),
-        (' Requires="wpg"', True, "missing", "Choice"),
-        (' Requires="wpg"', True, "picture", "Choice"),
+        (' Requires="unknown"', True, "missing", "Choice"),
+        (' Requires="unknown"', True, "picture", "Choice"),
         ("", True, "missing", "Choice"),
         (' Requires="wps"', False, "box", "Fallback"),
     ],
@@ -2407,6 +2410,11 @@ def test_partition_docx_reads_box_paragraphs_and_tables_from_one_branch(
         cell = _box_paragraph_xml(f"{label} cell", shape_xml=_INLINE_TEXT_BOX_XML)
         return _box_paragraph_xml(label) + _table_xml(cell)
 
+    anchor = document.add_paragraph("Anchor.")
+    picture_run = anchor.add_run()
+    picture_run.add_picture(example_doc_path("img/example.jpg"))
+    picture = picture_run._r.xpath("./w:drawing")[0].xml
+    anchor._p.remove(picture_run._r)
     choice = _drawingml_text_box_xml(box_content("Choice")) if choice_has_box else "<w:drawing/>"
     fallback = {
         "box": f"<mc:Fallback>{_vml_text_box_xml(box_content('Fallback'))}</mc:Fallback>",
@@ -2414,19 +2422,46 @@ def test_partition_docx_reads_box_paragraphs_and_tables_from_one_branch(
         "missing": "",
     }[fallback_kind]
     _add_shape_run(
-        document.add_paragraph("Anchor."),
+        anchor,
         "<mc:AlternateContent xmlns:wpg="
-        '"http://schemas.microsoft.com/office/word/2010/wordprocessingGroup">'
-        f"<mc:Choice{requires}>{choice}</mc:Choice>{fallback}</mc:AlternateContent>",
+        '"http://schemas.microsoft.com/office/word/2010/wordprocessingGroup" '
+        'xmlns:wpc="http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas">'
+        f"<mc:Choice{requires}>{choice}{picture}</mc:Choice>{fallback}</mc:AlternateContent>",
     )
     path = str(tmp_path / "alternate-box-table.docx")
     document.save(path)
+
+    loaded = DocxPartitionerOptions.load(
+        file=None, file_path=path, include_page_breaks=True, infer_table_structure=True
+    ).document
+    assert bool(loaded.element.xpath(".//a:blip[@r:embed]")) == (selected == "Choice")
 
     elements = partition_docx(path)
 
     assert [e.text for e in elements] == ["Anchor.Inner.", selected, f"{selected} cell"]
     assert isinstance(elements[2], Table)
     assert elements[2].metadata.text_as_html == f"<table><tr><td>{selected} cell</td></tr></table>"
+
+
+def test_partition_docx_skips_a_box_inside_an_unread_nested_fallback(tmp_path):
+    document = docx.Document()
+    hidden = _vml_text_box_xml(_box_paragraph_xml("Hidden."))
+    table = _table_xml(_box_paragraph_xml("Visible."))
+    _add_shape_run(
+        document.add_paragraph(),
+        '<mc:AlternateContent><mc:Choice Requires="wps"><mc:AlternateContent>'
+        f'<mc:Choice Requires="wps"><w:drawing/></mc:Choice><mc:Fallback>{hidden}</mc:Fallback>'
+        f"</mc:AlternateContent></mc:Choice><mc:Fallback>{_vml_text_box_xml(table)}</mc:Fallback>"
+        "</mc:AlternateContent>",
+    )
+    path = str(tmp_path / "nested-fallback.docx")
+    document.save(path)
+
+    elements = partition_docx(path, infer_table_structure=False)
+
+    assert [(type(e), e.text, e.metadata.text_as_html) for e in elements] == [
+        (Table, "Visible.", None)
+    ]
 
 
 def _content_control_xml(content_xml: str) -> str:

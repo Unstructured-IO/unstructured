@@ -1480,7 +1480,12 @@ _TEXT_BOX_NAMESPACES = {
 }
 _MC = "{" + _TEXT_BOX_NAMESPACES["mc"] + "}"
 _TABLE_CHOICE_NAMESPACES = frozenset(
-    (nsmap["w"], "http://schemas.microsoft.com/office/word/2010/wordprocessingShape")
+    {
+        nsmap["w"],
+        "http://schemas.microsoft.com/office/word/2010/wordprocessingShape",
+        "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup",
+        "http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas",
+    }
 )
 
 _HIDDEN_BOX_TABLES = etree.XPath(
@@ -1493,7 +1498,8 @@ _TABLE_BOX_ALTERNATES = etree.XPath(
 )
 
 _BRANCH_HAS_VISIBLE_BOX = etree.XPath(
-    "boolean(.//w:txbxContent[not(ancestor::w:del | ancestor::w:moveFrom)])",
+    "boolean(.//w:txbxContent[not(ancestor::w:del | ancestor::w:moveFrom)]"
+    "[count(ancestor::mc:Fallback) = $depth])",
     namespaces=_TEXT_BOX_NAMESPACES,
 )
 
@@ -1502,8 +1508,9 @@ def _prepare_text_box_tables(body: BaseOxmlElement) -> None:
     """Resolve alternate representations of a box table before reading its paragraphs or cells.
 
     Word and Pages can store the same box in multiple branches. Unwrap one representation so
-    paragraph text, numbering and tables all read the same XML. Paragraph-only alternatives
-    keep their existing selection rules.
+    paragraph text, numbering and tables all read the same XML. This includes the paragraphs
+    in a selected Fallback. Alternatives without a table in any descendant box keep the
+    paragraph walker's original Choice and Fallback rules.
     """
     # Inline shapes contribute descendant runs to their anchor. Remove revision-hidden box
     # tables here so those cell runs are invisible to both the anchor and the block walker.
@@ -1513,10 +1520,13 @@ def _prepare_text_box_tables(body: BaseOxmlElement) -> None:
     # Resolve inner alternatives first so an outer branch sees the nested content we retained.
     for alternate in reversed(_TABLE_BOX_ALTERNATES(body)):
         selected = None
+        enclosing_fallbacks = sum(1 for _ in alternate.iterancestors(_MC + "Fallback"))
         for branch in alternate.iterchildren(_MC + "Choice", _MC + "Fallback"):
-            if not _BRANCH_HAS_VISIBLE_BOX(branch):
+            is_fallback = branch.tag == _MC + "Fallback"
+            # A box inside a nested paragraph-only Fallback is skipped by the paragraph walker.
+            if not _BRANCH_HAS_VISIBLE_BOX(branch, depth=enclosing_fallbacks + is_fallback):
                 continue
-            if branch.tag == _MC + "Fallback":
+            if is_fallback:
                 selected = branch
                 continue
             requires = branch.get("Requires", "").split()
