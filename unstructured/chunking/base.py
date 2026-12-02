@@ -27,6 +27,7 @@ from unstructured.documents.elements import (
     TableChunk,
     Title,
 )
+from unstructured.file_utils.model import FileType
 from unstructured.logger import logger
 
 # ================================================================================================
@@ -1186,6 +1187,16 @@ class _TableChunker:
         # -- 33 characters of HTML overhead for each chunk would produce many very small chunks.
         min_html_threshold = 15 if self._opts.use_token_counting else 50
         if not self._html or self._opts.hard_max < min_html_threshold:
+            yield from self._iter_text_only_table_chunks()
+            return
+
+        # A merged PowerPoint cell can cover text that has no visible HTML cell.
+        # Splitting that table by HTML rows would discard part of its extracted text.
+        if (
+            self._table.metadata.filetype in (FileType.PPT.mime_type, FileType.PPTX.mime_type)
+            and self._html_table is not None
+            and self._html_table.text != self._table_text
+        ):
             yield from self._iter_text_only_table_chunks()
             return
 
