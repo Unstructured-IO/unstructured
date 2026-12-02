@@ -6,6 +6,7 @@ import io
 import json
 import os
 import pathlib
+import sys
 import tempfile
 
 import pytest
@@ -436,6 +437,10 @@ def it_rejects_non_standard_json_constants_on_a_line(payload: str):
         partition_ndjson(text=payload + "\n")
 
 
+@pytest.mark.skipif(
+    sys.version_info >= (3, 14),
+    reason="Python 3.14+ json encoder no longer hits a RecursionError at this depth",
+)
 def and_it_raises_ValueError_when_a_valid_line_is_too_deep_to_pretty_print():
     # -- json.loads() (C scanner) parses deeper than json.dumps() (pure Python) can serialize,
     # -- so a valid line can still fail pretty-printing; that surfaces as ValueError too --
@@ -457,3 +462,106 @@ def it_partitions_arbitrary_lines_from_a_file_like_object():
     assert all(isinstance(e, Text) for e in elements)
     assert '"sku": "A-100"' in elements[0].text
     assert '"sku": "B-200"' in elements[1].text
+
+
+# -- encoding -------------------------------------------------------------------------------------
+
+
+def it_honors_an_explicit_encoding_for_a_non_utf8_file():
+    # -- a UTF-16 payload is unreadable as UTF-8, so an ignored `encoding=` argument surfaces as
+    # -- UnicodeDecodeError rather than as a wrong result --
+    payload = '{"sku": "A-100"}\n{"sku": "B-200"}\n'
+    with tempfile.TemporaryDirectory() as tmpdir:
+        path = os.path.join(tmpdir, "utf16.ndjson")
+        with open(path, "w", encoding="utf-16") as f:
+            f.write(payload)
+
+        elements = partition_ndjson(filename=path, encoding="utf-16")
+
+    assert len(elements) == 2
+    assert '"sku": "A-100"' in elements[0].text
+
+
+def it_honors_an_explicit_encoding_for_a_non_utf8_file_like_object():
+    payload = '{"sku": "A-100"}\n{"sku": "B-200"}\n'.encode("utf-16")
+
+    elements = partition_ndjson(file=io.BytesIO(payload), encoding="utf-16")
+
+    assert len(elements) == 2
+    assert '"sku": "A-100"' in elements[0].text
+
+
+# -- valid UTF-8 must survive detection ------------------------------------------------------------
+
+# A run of zero-width spaces is valid UTF-8 that `charset_normalizer.detect()` reports as CP932
+# with high confidence. Decoding it that way still yields parseable NDJSON, so a detection-first
+# reader would silently replace the text instead of failing -- assert the exact string, because an
+# ASCII-only assertion passes straight through the corruption.
+_ZWS_TEXT = "A\u200bB\u200bC\u200bD\u200bE\u200bF\u200bG\u200bH"
+_ZWS_ELEMENT = {
+    "type": "NarrativeText",
+    "element_id": "eb2b8e2b7f8f4f0f9e0e1a2b3c4d5e6f",
+    "text": _ZWS_TEXT,
+    "metadata": {},
+}
+
+
+def it_preserves_valid_utf8_that_detection_would_read_as_another_codec():
+    payload = json.dumps(_ZWS_ELEMENT, ensure_ascii=False).encode("utf-8")
+
+    elements = partition_ndjson(file=io.BytesIO(payload))
+
+    assert elements[0].text == _ZWS_TEXT
+
+
+def and_it_preserves_that_text_when_reading_from_a_filename_too():
+    payload = json.dumps(_ZWS_ELEMENT, ensure_ascii=False).encode("utf-8")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        path = os.path.join(tmpdir, "zws.ndjson")
+        with open(path, "wb") as f:
+            f.write(payload)
+
+        elements = partition_ndjson(filename=path)
+
+    assert elements[0].text == _ZWS_TEXT
+
+
+# -- the file-like contract ------------------------------------------------------------------------
+
+
+def it_accepts_a_text_stream_and_passes_the_decoded_string_through():
+    elements = partition_ndjson(file=io.StringIO(json.dumps(_ZWS_ELEMENT, ensure_ascii=False)))
+
+    assert elements[0].text == _ZWS_TEXT
+
+
+def it_reads_a_binary_stream_from_its_current_position():
+    payload = json.dumps(_ZWS_ELEMENT, ensure_ascii=False).encode("utf-8")
+    stream = io.BytesIO(b"leading-bytes" + payload)
+    stream.seek(len(b"leading-bytes"))
+
+    elements = partition_ndjson(file=stream)
+
+    assert elements[0].text == _ZWS_TEXT
+
+
+def it_accepts_a_temporary_file_wrapper():
+    payload = json.dumps(_ZWS_ELEMENT, ensure_ascii=False).encode("utf-8")
+    with tempfile.TemporaryFile() as f:
+        f.write(payload)
+        f.seek(0)
+
+        elements = partition_ndjson(file=f)
+
+    assert elements[0].text == _ZWS_TEXT
+
+
+# -- positional-argument compatibility ---------------------------------------------------------
+
+
+def it_keeps_metadata_last_modified_as_the_fourth_positional_argument():
+    # -- inserting a parameter ahead of `metadata_last_modified` would silently rebind existing
+    # -- four-positional-argument calls --
+    elements = partition_ndjson(None, None, json.dumps(_ZWS_ELEMENT), "2020-01-02T03:04:05")
+
+    assert elements[0].metadata.last_modified == "2020-01-02T03:04:05"
