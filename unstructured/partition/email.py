@@ -206,8 +206,8 @@ class EmailPartitioningContext:
 
     @cached_property
     def parts(self) -> _MessageParts:
-        return _MessageParts.from_body_root(
-            self.msg, self.content_type_preference, is_message_root=True
+        return _MessagePlanner(self.content_type_preference).from_body_root(
+            self.msg, is_message_root=True
         )
 
     @property
@@ -641,15 +641,6 @@ class _AttachmentPartitioner:
         return part.as_bytes()
 
 
-def _is_named_file(
-    part: MIMEPart, preference: tuple[str, ...], named_primary: MIMEPart | None
-) -> bool:
-    """A named part is a file unless it carries the message's sole selected body."""
-    return bool(part.get_filename()) and (
-        named_primary is None or part.get_body(preferencelist=preference) is not named_primary
-    )
-
-
 @dataclass
 class _BodyAlternatives:
     """Renditions of the same content, in preference order."""
@@ -657,7 +648,7 @@ class _BodyAlternatives:
     choices: list[_MessageParts]
 
 
-@dataclass
+@dataclass(eq=False)
 class _FileRendition:
     part: MIMEPart
     # Named compound documents have a body plan separate from their enclosures.
@@ -697,54 +688,75 @@ class _MessageParts:
             else:
                 yield from fragment.choices[0].preferred_body_parts()
 
-    @classmethod
-    def _from_named_file(cls, part: MIMEPart, preference: tuple[str, ...]) -> _MessageParts:
-        """Keep a named compound rendition's enclosures independent of body selection."""
-        if (
-            part.get_content_maintype() != "multipart"
-            or part.get_body(preferencelist=preference) is None
-        ):
-            file = (_FileRendition(part),)
-            return cls(attachments=[file], rendition_file=file)
 
-        document = cls.from_body_root(part, preference)
+class _MessagePlanner:
+    """Classify each MIME subtree once per body role within a single message."""
+
+    def __init__(self, preference: tuple[str, ...]):
+        self._preference = preference
+        self._primaries: dict[MIMEPart, MIMEPart | None] = {}
+        self._plans: dict[tuple[MIMEPart, bool, MIMEPart | None], _MessageParts] = {}
+
+    def _primary(self, part: MIMEPart) -> MIMEPart | None:
+        if part not in self._primaries:
+            self._primaries[part] = part.get_body(preferencelist=self._preference)
+        return self._primaries[part]
+
+    def _is_named_file(self, part: MIMEPart, named_primary: MIMEPart | None) -> bool:
+        return bool(part.get_filename()) and (
+            named_primary is None or self._primary(part) is not named_primary
+        )
+
+    def _from_named_file(self, part: MIMEPart) -> _MessageParts:
+        """Keep a named compound rendition's enclosures independent of body selection."""
+        if part.get_content_maintype() != "multipart" or self._primary(part) is None:
+            file = (_FileRendition(part),)
+            return _MessageParts(attachments=[file], rendition_file=file)
+
+        document = self.from_body_root(part)
         file = (_FileRendition(part, body=document),)
         owner = os.path.basename(part.get_filename() or "")
         enclosures = [
             tuple(replace(item, owner_filename=item.owner_filename or owner) for item in group)
             for group in document.attachments
         ]
-        return cls(attachments=[file, *enclosures], rendition_file=file)
+        return _MessageParts(attachments=[file, *enclosures], rendition_file=file)
 
-    @classmethod
-    def from_body_root(
-        cls, part: MIMEPart, preference: tuple[str, ...], *, is_message_root: bool = False
-    ) -> _MessageParts:
+    def from_body_root(self, part: MIMEPart, *, is_message_root: bool = False) -> _MessageParts:
         """Select body content within an email or an explicitly designated related root."""
-        parts = cls.from_message(part, preference, is_message_root=is_message_root)
+        parts = self.from_message(part, is_message_root=is_message_root)
         if parts.body:
             return parts
-        primary = part.get_body(preferencelist=preference)
+        primary = self._primary(part)
         if primary is None:
             return parts
-        return cls.from_message(
-            part, preference, is_message_root=is_message_root, named_primary=primary
-        )
+        return self.from_message(part, is_message_root=is_message_root, named_primary=primary)
 
-    @classmethod
     def from_message(
-        cls,
+        self,
         part: MIMEPart,
-        preference: tuple[str, ...],
         *,
         is_message_root: bool = False,
         named_primary: MIMEPart | None = None,
     ) -> _MessageParts:
+        # The only named body that this subtree can inherit is its preferred body.
+        if named_primary is not None and self._primary(part) is not named_primary:
+            named_primary = None
+        key = (part, is_message_root, named_primary)
+        if key not in self._plans:
+            self._plans[key] = self._classify(part, is_message_root, named_primary)
+        return self._plans[key]
+
+    def _classify(
+        self, part: MIMEPart, is_message_root: bool, named_primary: MIMEPart | None
+    ) -> _MessageParts:
         content_type = part.get_content_type()
         if part.is_attachment():
-            return cls(attachments=[(_FileRendition(child),) for child in part.iter_attachments()])
+            return _MessageParts(
+                attachments=[(_FileRendition(child),) for child in part.iter_attachments()]
+            )
         if content_type == "multipart/mixed":
-            parts = cls()
+            parts = _MessageParts()
             for child in part.iter_parts():
                 # Keep a named primary body when it is the only body available.
                 if child.is_attachment() or (
@@ -753,23 +765,22 @@ class _MessageParts:
                 ):
                     parts.attachments.append((_FileRendition(child),))
                     continue
-                if _is_named_file(child, preference, named_primary):
-                    parts.attachments.extend(cls._from_named_file(child, preference).attachments)
+                if self._is_named_file(child, named_primary):
+                    parts.attachments.extend(self._from_named_file(child).attachments)
                     continue
-                child_parts = cls.from_message(child, preference, named_primary=named_primary)
+                child_parts = self.from_message(child, named_primary=named_primary)
                 parts.body.extend(child_parts.body)
                 parts.attachments.extend(child_parts.attachments)
             if not parts.body:
                 # A mixed rendition can contain its named document plus independent files.
-                primary = part.get_body(preferencelist=preference)
+                primary = self._primary(part)
                 if primary is not None:
                     parts.rendition_file = next(
                         (
                             files
                             for files in parts.attachments
                             if any(
-                                file.part.get_filename()
-                                and file.part.get_body(preferencelist=preference) is primary
+                                file.part.get_filename() and self._primary(file.part) is primary
                                 for file in files
                             )
                         ),
@@ -778,34 +789,32 @@ class _MessageParts:
             return parts
 
         if content_type == "multipart/alternative":
-            return cls._from_alternative(part, preference, named_primary)
+            return self._from_alternative(part, named_primary)
 
         # For related, signed and other multiparts, follow the selected body branch.
         # iter_attachments() can also return that branch when it contains a mixed message.
-        primary = part.get_body(preferencelist=preference)
+        primary = self._primary(part)
         if part.get_content_maintype() != "multipart":
-            return cls(body=[part] if part is primary else [])
+            return _MessageParts(body=[part] if part is primary else [])
         attachments = set(part.iter_attachments())
-        parts = cls()
+        parts = _MessageParts()
         for child in part.iter_parts():
             if content_type == "multipart/related":
                 # The root can itself contain files even when it has no text body.
                 is_body_branch = child not in attachments and not child.is_attachment()
             else:
-                is_body_branch = (
-                    primary is not None and child.get_body(preferencelist=preference) is primary
-                )
+                is_body_branch = primary is not None and self._primary(child) is primary
             if is_body_branch:
                 # A signature wrapper does not turn an enclosed named file into body text.
                 # A related root, however, explicitly identifies its rendering content.
-                if content_type != "multipart/related" and _is_named_file(
-                    child, preference, named_primary
+                if content_type != "multipart/related" and self._is_named_file(
+                    child, named_primary
                 ):
-                    selected = cls._from_named_file(child, preference)
+                    selected = self._from_named_file(child)
                 elif content_type == "multipart/related":
-                    selected = cls.from_body_root(child, preference)
+                    selected = self.from_body_root(child)
                 else:
-                    selected = cls.from_message(child, preference, named_primary=named_primary)
+                    selected = self.from_message(child, named_primary=named_primary)
                 parts.rendition_file = selected.rendition_file
                 parts.body.extend(selected.body)
                 parts.attachments.extend(selected.attachments)
@@ -821,25 +830,24 @@ class _MessageParts:
                 parts.attachments.append((_FileRendition(child),))
         return parts
 
-    @classmethod
-    def _from_alternative(
-        cls, part: MIMEPart, preference: tuple[str, ...], named_primary: MIMEPart | None
-    ) -> _MessageParts:
+    def _from_alternative(self, part: MIMEPart, named_primary: MIMEPart | None) -> _MessageParts:
         choices: list[_MessageParts] = []
         named: list[_NamedRendition] = []
         for child in part.iter_parts():
             if child.is_attachment():
-                choice = cls(attachments=[(_FileRendition(child),)])
-            elif child.get_filename() and child.get_body(preferencelist=preference) is not None:
-                choice = cls._from_named_file(child, preference)
+                choice = _MessageParts(attachments=[(_FileRendition(child),)])
+            elif child.get_filename() and self._primary(child) is not None:
+                choice = self._from_named_file(child)
             else:
-                choice = cls.from_message(child, preference, named_primary=named_primary)
-            choices.append(choice)
-            if choice.rendition_file is not None:
-                file = choice.rendition_file
-                primary = file[0].part.get_body(preferencelist=preference)
+                choice = self.from_message(child, named_primary=named_primary)
+            file = choice.rendition_file
+            if file is not None:
+                # Promotion and grouping belong to this alternative, not to the cached subtree.
+                choice = replace(choice, attachments=choice.attachments.copy())
+                primary = self._primary(file[0].part)
                 if primary is not None:
                     named.append(_NamedRendition(child, choice, file, primary))
+            choices.append(choice)
 
         rendition_file = None
         if named:
@@ -849,15 +857,16 @@ class _MessageParts:
                 rendition.primary is named_primary for rendition in named
             ):
                 for rendition in named:
-                    selected = cls.from_message(
-                        rendition.part, preference, named_primary=rendition.primary
-                    )
+                    selected = self.from_message(rendition.part, named_primary=rendition.primary)
                     rendition.choice.body = selected.body
                     rendition.choice.attachments = selected.attachments
+                    rendition.choice.rendition_file = None
             else:
                 ranked_files = sorted(
                     named,
-                    key=lambda rendition: preference.index(rendition.primary.get_content_subtype()),
+                    key=lambda rendition: self._preference.index(
+                        rendition.primary.get_content_subtype()
+                    ),
                 )
                 rendition_file = tuple(
                     file for rendition in ranked_files for file in rendition.file
@@ -871,11 +880,12 @@ class _MessageParts:
         ranked = sorted(
             (choice for choice in choices if choice.body),
             key=lambda choice: min(
-                preference.index(p.get_content_subtype()) for p in choice.preferred_body_parts()
+                self._preference.index(p.get_content_subtype())
+                for p in choice.preferred_body_parts()
             ),
         )
         # Keep independent files from every rendition, even an unselected one.
-        return cls(
+        return _MessageParts(
             body=[_BodyAlternatives(ranked)] if ranked else [],
             attachments=[file for choice in choices for file in choice.attachments],
             rendition_file=rendition_file,

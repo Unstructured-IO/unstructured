@@ -38,7 +38,7 @@ from unstructured.documents.elements import (
 )
 from unstructured.file_utils.model import FileType
 from unstructured.partition.auto import _PartitionerLoader, partition
-from unstructured.partition.email import EmailPartitioningContext, partition_email
+from unstructured.partition.email import EmailPartitioningContext, _MessagePlanner, partition_email
 
 EXPECTED_OUTPUT = [
     NarrativeText(text="This is a test email to use for unit tests."),
@@ -646,6 +646,50 @@ def test_named_multipart_rendition_keeps_its_enclosure_when_selecting_document(
         (e.text, e.metadata.filename, e.metadata.filetype, e.metadata.attached_to_filename)
         for e in elements
     ] == expected
+
+
+@pytest.mark.parametrize("content_source", ["text/plain", "text/html"])
+@pytest.mark.parametrize("process_attachments", [True, False])
+def test_promoted_multipart_body_has_one_role(content_source, process_attachments, monkeypatch):
+    note = MIMEText("Separate note.")
+    note.add_header("Content-Disposition", "attachment", filename="note.txt")
+    rich = _mixed(_html("Rich body."), note)
+    rich.add_header("Content-Disposition", "inline", filename="rich.eml")
+    message = MIMEMultipart("alternative")
+    message.attach(MIMEText("Plain body."))
+    message.attach(rich)
+    data = message.as_bytes()
+    ctx = EmailPartitioningContext(
+        file=io.BytesIO(data),
+        content_source=content_source,
+        process_attachments=process_attachments,
+    )
+
+    seen = set()
+    classify = _MessagePlanner._classify
+
+    def classify_once(planner, part, is_message_root, named_primary):
+        key = (part, is_message_root, named_primary)
+        assert key not in seen
+        seen.add(key)
+        return classify(planner, part, is_message_root, named_primary)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(_MessagePlanner, "_classify", classify_once)
+        (group,) = ctx.parts.body
+    assert seen
+    assert all(choice.rendition_file is None for choice in group.choices)
+    elements = partition_email(
+        file=io.BytesIO(data),
+        content_source=content_source,
+        process_attachments=process_attachments,
+        metadata_filename="outer.eml",
+        languages=["eng"],
+    )
+    expected = [("Plain body." if content_source == "text/plain" else "Rich body.", None)]
+    if process_attachments:
+        expected.append(("Separate note.", "outer.eml"))
+    assert [(e.text, e.metadata.attached_to_filename) for e in elements] == expected
 
 
 @pytest.mark.parametrize("wrapper", ["signed", "related"])
