@@ -1013,6 +1013,100 @@ def test_parallel_branch_requires_its_fallback_to_be_body_content(
         ] == expected
 
 
+@pytest.mark.parametrize("content_source", ["text/html", "text/plain"])
+@pytest.mark.parametrize("process_attachments", [False, True])
+@pytest.mark.parametrize("primary_usable", [True, False])
+@pytest.mark.parametrize("inside_attachment", [False, True])
+def test_promoted_compound_keeps_each_descendant_in_one_role(
+    content_source, process_attachments, primary_usable, inside_attachment
+):
+    prefer_html = content_source == "text/html"
+    preferred, other = ("html", "plain") if prefer_html else ("plain", "html")
+    primary = MIMEText(
+        "Preferred body."
+        if primary_usable
+        else ("<header>Filtered.</header>" if prefer_html else ""),
+        preferred,
+    )
+    primary.set_param("name", "primary.html" if prefer_html else "primary.txt")
+    fallback = MIMEText("<p>Named fallback.</p>" if other == "html" else "Named fallback.", other)
+    fallback.set_param("name", "fallback.html" if other == "html" else "fallback.txt")
+    note = MIMEText("Independent note.")
+    note.add_header("Content-Disposition", "attachment", filename="note.txt")
+    compound = _mixed(MIMEText("Compound body.", preferred), fallback, note)
+    compound.add_header("Content-Disposition", "inline", filename="fallback.eml")
+    message = _mixed(primary, compound)
+    if inside_attachment:
+        message.add_header("Content-Disposition", "inline", filename="inner.eml")
+        message = _mixed(MIMEText("Outer message."), message)
+    options = {
+        "metadata_filename": "outer.eml",
+        "content_source": content_source,
+        "process_attachments": process_attachments,
+        "skip_headers_and_footers": True,
+        "languages": ["eng"],
+    }
+    direct = partition_email(file=io.BytesIO(message.as_bytes()), **options)
+    automatic = partition(
+        file=io.BytesIO(message.as_bytes()), content_type="message/rfc822", **options
+    )
+    name, owner = ("inner.eml", "outer.eml") if inside_attachment else ("outer.eml", None)
+    expected = (
+        [("Outer message.", "outer.eml", "message/rfc822", None)] if inside_attachment else []
+    )
+    if not inside_attachment or process_attachments:
+        if primary_usable:
+            expected.append(("Preferred body.", name, "message/rfc822", owner))
+            if process_attachments:
+                expected.extend(
+                    [
+                        ("Compound body.", "fallback.eml", "message/rfc822", name),
+                        (
+                            "Named fallback.",
+                            fallback.get_filename(),
+                            f"text/{other}",
+                            "fallback.eml",
+                        ),
+                        ("Independent note.", "note.txt", "text/plain", "fallback.eml"),
+                    ]
+                )
+        else:
+            expected.extend(
+                [
+                    ("Compound body.", name, "message/rfc822", owner),
+                    ("Named fallback.", name, "message/rfc822", owner),
+                ]
+            )
+            if process_attachments:
+                expected.append(("Independent note.", "note.txt", "text/plain", name))
+    for elements in (direct, automatic):
+        assert [
+            (e.text, e.metadata.filename, e.metadata.filetype, e.metadata.attached_to_filename)
+            for e in elements
+        ] == expected
+
+
+@pytest.mark.parametrize("process_attachments", [False, True])
+def test_signed_mixed_content_keeps_its_anonymous_body_and_gates_named_html(process_attachments):
+    named = _html("Named file.")
+    named.set_param("name", "note.html")
+    wrapper = MIMEMultipart("signed")
+    wrapper.attach(_mixed(MIMEText("Anonymous signed body."), named))
+    wrapper.attach(MIMEApplication(b"", _subtype="pgp-signature"))
+    elements = partition_email(
+        file=io.BytesIO(wrapper.as_bytes()),
+        metadata_filename="wrapper.eml",
+        process_attachments=process_attachments,
+        languages=["eng"],
+    )
+    expected = [("Anonymous signed body.", "wrapper.eml", None)]
+    if process_attachments:
+        expected.append(("Named file.", "note.html", "wrapper.eml"))
+    assert [
+        (e.text, e.metadata.filename, e.metadata.attached_to_filename) for e in elements
+    ] == expected
+
+
 @pytest.mark.parametrize("wrapper", ["signed", "related"])
 def test_named_primary_remains_the_body_of_a_wrapper(wrapper):
     body = MIMEText("Named primary.")

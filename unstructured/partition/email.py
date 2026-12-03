@@ -409,9 +409,9 @@ class _EmailPartitioner:
         yield from self._iter_email_body_elements()
         if self._ctx.process_attachments:
             for renditions in self._ctx.parts.attachments:
-                if any(rendition.part in self._consumed_files for rendition in renditions):
-                    continue
                 for attachment in renditions:
+                    if attachment.part in self._consumed_files:
+                        continue
                     elements = list(
                         _AttachmentPartitioner.iter_elements(
                             attachment, self._ctx, self._consumed_files
@@ -524,11 +524,18 @@ class _AttachmentPartitioner:
                 f"{type(error).__name__}: {error}",
             )
             return
+        # A compound promoted into the body no longer owns its independent enclosures.
+        owner_filename = next(
+            (
+                os.path.basename(name)
+                for owner in rendition.owners
+                if owner not in consumed_files and (name := owner.get_filename())
+            ),
+            partitioner._attached_to_filename,
+        )
         for element in elements:
             if not is_attachment_element(element) or element.metadata.attached_to_filename is None:
-                element.metadata.attached_to_filename = (
-                    rendition.owner_filename or partitioner._attached_to_filename
-                )
+                element.metadata.attached_to_filename = owner_filename
             mark_as_attachment_element(element)
             yield element
 
@@ -653,7 +660,7 @@ class _BodyAlternatives:
 
     choices: list[_MessageParts]
     # A named mixed sibling remains a file unless it supplies the fallback body.
-    fallback_files: tuple[MIMEPart, ...] = ()
+    fallback_files: frozenset[MIMEPart] = frozenset()
 
 
 @dataclass(eq=False)
@@ -661,7 +668,7 @@ class _FileRendition:
     part: MIMEPart
     # Named compound documents have a body plan separate from their enclosures.
     body: _MessageParts | None = None
-    owner_filename: str | None = None
+    owners: tuple[MIMEPart, ...] = ()
 
 
 # Each attachment can have several MIME renditions of the same file.
@@ -746,9 +753,8 @@ class _MessagePlanner:
 
         document = self.from_body_root(part)
         file = (_FileRendition(part, body=document),)
-        owner = os.path.basename(part.get_filename() or "")
         enclosures = [
-            tuple(replace(item, owner_filename=item.owner_filename or owner) for item in group)
+            tuple(replace(item, owners=(*item.owners, part)) for item in group)
             for group in document.attachments
         ]
         return _MessageParts(attachments=[file, *enclosures], rendition_file=file)
@@ -771,27 +777,22 @@ class _MessagePlanner:
         fallback = reverse._primary(part)
         if fallback is None or fallback is primary:
             return promoted
-        files = next(
-            (
-                group
-                for group in promoted.attachments
-                if any(
-                    item.part.get_filename() and reverse._primary(item.part) is fallback
-                    for item in group
-                )
-            ),
-            None,
-        )
-        if files is None:
+        original_files = {item.part for group in promoted.attachments for item in group}
+        if not any(
+            file.get_filename() and reverse._primary(file) is fallback for file in original_files
+        ):
             return promoted
         alternate = reverse.from_message(
             part, is_message_root=is_message_root, named_primary=fallback
         )
         if not alternate.body:
             return promoted
+        # Compare the complete classifications: promoting a compound can also promote
+        # named descendants previously queued as its files. Other enclosures remain files.
+        remaining_files = {item.part for group in alternate.attachments for item in group}
+        consumed = original_files - remaining_files
         return replace(
-            promoted,
-            body=[_BodyAlternatives([promoted, alternate], tuple(item.part for item in files))],
+            promoted, body=[_BodyAlternatives([promoted, alternate], frozenset(consumed))]
         )
 
     def from_message(
@@ -913,7 +914,10 @@ class _MessagePlanner:
                 selected = planner._from_named_file(child)
             else:
                 selected = planner.from_message(child, named_primary=branch_primary)
-            if selected.body and not selected.includes_body(candidate):
+            # Signed content has a single designated payload. Its classified anonymous
+            # body stays eligible even if get_body() initially picked a named file inside it.
+            signed_payload = rank == 0 and part.get_content_type() == "multipart/signed"
+            if selected.body and not signed_payload and not selected.includes_body(candidate):
                 # A filename can exclude the leaf that led us into this branch. Keep
                 # an independent multipart document intact for attachment dispatch.
                 if child in attachments:
