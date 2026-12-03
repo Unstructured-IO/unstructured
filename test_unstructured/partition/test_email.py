@@ -453,6 +453,41 @@ def test_partition_email_separates_named_inline_files(
     ] == expected
 
 
+@pytest.mark.parametrize("process_attachments", [False, True])
+@pytest.mark.parametrize("has_html_continuation", [False, True])
+def test_alternative_fallback_respects_mixed_body_and_attachment_boundaries(
+    process_attachments: bool, has_html_continuation: bool
+):
+    note = MIMEText("Attached note.")
+    note.add_header("Content-Disposition", "inline", filename="note.txt")
+    html = _mixed(MIMEText("<header>Removed banner.</header>", "html"), note)
+    if has_html_continuation:
+        html.attach(_html("Later HTML fragment."))
+    alternative = MIMEMultipart("alternative")
+    alternative.attach(MIMEText("Plain fallback."))
+    alternative.attach(html)
+    message = _mixed(_html("Introduction."), alternative, _html("Outer continuation."))
+
+    elements = partition_email(
+        file=io.BytesIO(message.as_bytes()),
+        metadata_filename="outer.eml",
+        process_attachments=process_attachments,
+        skip_headers_and_footers=True,
+        languages=["eng"],
+    )
+
+    expected = [
+        ("Introduction.", "outer.eml", None),
+        ("Later HTML fragment." if has_html_continuation else "Plain fallback.", "outer.eml", None),
+        ("Outer continuation.", "outer.eml", None),
+    ]
+    if process_attachments:
+        expected.append(("Attached note.", "note.txt", "outer.eml"))
+    assert [
+        (e.text, e.metadata.filename, e.metadata.attached_to_filename) for e in elements
+    ] == expected
+
+
 def test_partition_email_keeps_a_named_primary_body_when_no_anonymous_body_exists():
     body = MIMEText("This is the named primary body.")
     body.add_header("Content-Disposition", "inline", filename="body.txt")
