@@ -689,18 +689,25 @@ class _MessageParts:
                 yield from fragment.choices[0].preferred_body_parts()
 
 
+_Preference = tuple[str, ...]
+_PrimaryCache = dict[tuple[MIMEPart, _Preference], MIMEPart | None]
+_PlanCache = dict[tuple[MIMEPart, _Preference, bool, MIMEPart | None], _MessageParts]
+
+
+@dataclass(frozen=True)
 class _MessagePlanner:
-    """Classify each MIME subtree once per body role within a single message."""
+    """Classify each MIME subtree once per preference and body role within one message."""
 
-    def __init__(self, preference: tuple[str, ...]):
-        self._preference = preference
-        self._primaries: dict[MIMEPart, MIMEPart | None] = {}
-        self._plans: dict[tuple[MIMEPart, bool, MIMEPart | None], _MessageParts] = {}
+    _preference: _Preference
+    _primaries: _PrimaryCache = field(default_factory=_PrimaryCache)
+    _plans: _PlanCache = field(default_factory=_PlanCache)
 
-    def _primary(self, part: MIMEPart) -> MIMEPart | None:
-        if part not in self._primaries:
-            self._primaries[part] = part.get_body(preferencelist=self._preference)
-        return self._primaries[part]
+    def _primary(self, part: MIMEPart, preference: _Preference | None = None) -> MIMEPart | None:
+        preference = preference or self._preference
+        key = (part, preference)
+        if key not in self._primaries:
+            self._primaries[key] = part.get_body(preferencelist=preference)
+        return self._primaries[key]
 
     def _is_named_file(self, part: MIMEPart, named_primary: MIMEPart | None) -> bool:
         return bool(part.get_filename()) and (
@@ -742,7 +749,7 @@ class _MessagePlanner:
         # The only named body that this subtree can inherit is its preferred body.
         if named_primary is not None and self._primary(part) is not named_primary:
             named_primary = None
-        key = (part, is_message_root, named_primary)
+        key = (part, self._preference, is_message_root, named_primary)
         if key not in self._plans:
             self._plans[key] = self._classify(part, is_message_root, named_primary)
         return self._plans[key]
@@ -791,43 +798,72 @@ class _MessagePlanner:
         if content_type == "multipart/alternative":
             return self._from_alternative(part, named_primary)
 
-        # For related, signed and other multiparts, follow the selected body branch.
-        # iter_attachments() can also return that branch when it contains a mixed message.
-        primary = self._primary(part)
         if part.get_content_maintype() != "multipart":
-            return _MessageParts(body=[part] if part is primary else [])
+            return _MessageParts(body=[part] if part is self._primary(part) else [])
+        if content_type == "multipart/related":
+            return self._from_related(part, is_message_root)
+        return self._from_other_multipart(part, named_primary)
+
+    def _from_related(self, part: MIMEPart, is_message_root: bool) -> _MessageParts:
         attachments = set(part.iter_attachments())
         parts = _MessageParts()
         for child in part.iter_parts():
-            if content_type == "multipart/related":
-                # The root can itself contain files even when it has no text body.
-                is_body_branch = child not in attachments and not child.is_attachment()
-            else:
-                is_body_branch = primary is not None and self._primary(child) is primary
-            if is_body_branch:
-                # A signature wrapper does not turn an enclosed named file into body text.
-                # A related root, however, explicitly identifies its rendering content.
-                if content_type != "multipart/related" and self._is_named_file(
-                    child, named_primary
-                ):
-                    selected = self._from_named_file(child)
-                elif content_type == "multipart/related":
-                    selected = self.from_body_root(child)
-                else:
-                    selected = self.from_message(child, named_primary=named_primary)
+            if child not in attachments and not child.is_attachment():
+                # The designated rendering root can itself contain files.
+                selected = self.from_body_root(child)
                 parts.rendition_file = selected.rendition_file
                 parts.body.extend(selected.body)
                 parts.attachments.extend(selected.attachments)
             elif child.is_attachment() or (
                 child in attachments
-                and (
-                    content_type != "multipart/related"
-                    or is_message_root
-                    or (child.get_filename() and not child["Content-ID"])
-                )
+                and (is_message_root or (child.get_filename() and not child["Content-ID"]))
             ):
-                # Nested CID resources render the HTML body, even when the sender names them.
                 parts.attachments.append((_FileRendition(child),))
+        return parts
+
+    def _from_other_multipart(
+        self, part: MIMEPart, named_primary: MIMEPart | None
+    ) -> _MessageParts:
+        """Retain the wrapper's preferred and fallback body branches until extraction."""
+        primary = self._primary(part)
+        other_type = (
+            ("plain",)
+            if primary is not None and primary.get_content_subtype() == "html"
+            else ("html",)
+        )
+        fallback = self._primary(part, other_type) if primary is not None else None
+        attachments = set(part.iter_attachments())
+        parts = _MessageParts()
+        choices: list[tuple[int, _MessageParts]] = []
+        named_files: list[tuple[int, _AttachmentRenditions]] = []
+        for child in part.iter_parts():
+            if primary is not None and self._primary(child) is primary:
+                rank, planner = 0, self
+            elif fallback is not None and self._primary(child, other_type) is fallback:
+                # The fallback can itself contain alternatives. Plan it with the subtype
+                # selected by this wrapper, sharing the message's preference-keyed caches.
+                rank, planner = 1, replace(self, _preference=self._preference[::-1])
+            else:
+                if child.is_attachment() or child in attachments:
+                    parts.attachments.append((_FileRendition(child),))
+                continue
+            if planner._is_named_file(child, named_primary):
+                selected = planner._from_named_file(child)
+            else:
+                selected = planner.from_message(child, named_primary=named_primary)
+            parts.attachments.extend(selected.attachments)
+            if selected.body:
+                choices.append((rank, selected))
+            if selected.rendition_file is not None:
+                named_files.append((rank, selected.rendition_file))
+
+        ranked = [choice for _, choice in sorted(choices, key=lambda item: item[0])]
+        if len(ranked) == 1:
+            parts.body = ranked[0].body
+        elif ranked:
+            parts.body = [_BodyAlternatives(ranked)]
+        elif named_files:
+            parts.rendition_file = min(named_files, key=lambda item: item[0])[1]
         return parts
 
     def _from_alternative(self, part: MIMEPart, named_primary: MIMEPart | None) -> _MessageParts:
