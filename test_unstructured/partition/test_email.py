@@ -9,6 +9,7 @@ import email.policy
 import io
 import tempfile
 from email.message import EmailMessage
+from email.mime.application import MIMEApplication
 from email.mime.image import MIMEImage
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
@@ -414,6 +415,53 @@ def test_partition_email_reads_mixed_content_of_a_signed_message_once(process_at
     assert [
         (e.text, e.metadata.filename, e.metadata.attached_to_filename) for e in elements
     ] == expected
+
+
+@pytest.mark.parametrize("content_source", ["text/plain", "text/html"])
+@pytest.mark.parametrize("process_attachments", [False, True])
+@pytest.mark.parametrize("subtype", ["plain", "html"])
+def test_signed_inline_file_respects_attachment_flag(subtype, process_attachments, content_source):
+    filename = "note.txt" if subtype == "plain" else "note.html"
+    note = MIMEText("Signed note.") if subtype == "plain" else _html("Signed note.")
+    if subtype == "plain":
+        note.add_header("Content-Disposition", "inline", filename=filename)
+    else:
+        note.set_param("name", filename)
+    signed = MIMEMultipart("signed")
+    signed.attach(note)
+    signed.attach(MIMEApplication(b"", _subtype="pgp-signature"))
+    message = _mixed(MIMEText("Outer body.", subtype), signed)
+
+    elements = partition_email(
+        file=io.BytesIO(message.as_bytes()),
+        metadata_filename="outer.eml",
+        content_source=content_source,
+        process_attachments=process_attachments,
+        languages=["eng"],
+    )
+
+    expected = [("Outer body.", "outer.eml", "message/rfc822", None)]
+    if process_attachments:
+        expected.append(("Signed note.", filename, f"text/{subtype}", "outer.eml"))
+    assert [
+        (e.text, e.metadata.filename, e.metadata.filetype, e.metadata.attached_to_filename)
+        for e in elements
+    ] == expected
+
+
+@pytest.mark.parametrize("wrapper", ["signed", "related"])
+def test_named_primary_remains_the_body_of_a_wrapper(wrapper):
+    body = MIMEText("Named primary.")
+    body.add_header("Content-Disposition", "inline", filename="named.txt")
+    container = MIMEMultipart(wrapper)
+    container.attach(body)
+    if wrapper == "signed":
+        container.attach(MIMEApplication(b"", _subtype="pgp-signature"))
+    message = _mixed(container, _html("Outer continuation.")) if wrapper == "related" else container
+    elements = partition_email(file=io.BytesIO(message.as_bytes()), process_attachments=False)
+    assert [e.text for e in elements] == (
+        ["Named primary.", "Outer continuation."] if wrapper == "related" else ["Named primary."]
+    )
 
 
 @pytest.mark.parametrize("content_source", ["text/plain", "text/html"])

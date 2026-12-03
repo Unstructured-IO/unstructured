@@ -631,6 +631,15 @@ class _AttachmentPartitioner:
         return part.as_bytes()
 
 
+def _is_named_file(
+    part: MIMEPart, preference: tuple[str, ...], named_primary: MIMEPart | None
+) -> bool:
+    """A named part is a file unless it carries the message's sole selected body."""
+    return bool(part.get_filename()) and (
+        named_primary is None or part.get_body(preferencelist=preference) is not named_primary
+    )
+
+
 @dataclass
 class _BodyAlternatives:
     """Renditions of the same content, in preference order."""
@@ -670,13 +679,7 @@ class _MessageParts:
                 # Keep a named primary body when it is the only body available.
                 if (
                     child.is_attachment()
-                    or (
-                        child.get_filename()
-                        and (
-                            named_primary is None
-                            or child.get_body(preferencelist=preference) is not named_primary
-                        )
-                    )
+                    or _is_named_file(child, preference, named_primary)
                     or (
                         child.get_content_type() not in VALID_CONTENT_SOURCES
                         and child.get_content_maintype() != "multipart"
@@ -727,6 +730,13 @@ class _MessageParts:
                     primary is not None and child.get_body(preferencelist=preference) is primary
                 )
             if is_body_branch:
+                # A signature wrapper does not turn an enclosed named file into body text.
+                # A related root, however, explicitly identifies its rendering content.
+                if content_type != "multipart/related" and _is_named_file(
+                    child, preference, named_primary
+                ):
+                    parts.attachments.append(child)
+                    continue
                 selected = cls.from_message(child, preference, named_primary=named_primary)
                 parts.body.extend(selected.body)
                 parts.attachments.extend(selected.attachments)
