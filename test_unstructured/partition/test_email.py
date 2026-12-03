@@ -515,6 +515,102 @@ def test_sole_named_alternative_retries_empty_html_and_retains_independent_file(
     ]
 
 
+@pytest.mark.parametrize("signed", [False, True])
+@pytest.mark.parametrize("process_attachments", [False, True])
+@pytest.mark.parametrize("content_source", ["text/plain", "text/html"])
+@pytest.mark.parametrize("related_root", [False, True])
+def test_wrapped_named_renditions_keep_rendering_role_and_usable_fallback(
+    signed, process_attachments, content_source, related_root
+):
+    prefer_html = content_source == "text/html"
+    plain = MIMEText("Plain fallback." if prefer_html else "")
+    plain.add_header("Content-Disposition", "inline", filename="body.txt")
+    html = MIMEText(
+        "<header>Filtered.</header>" if prefer_html else "<p>HTML fallback.</p>", "html"
+    )
+    html.set_param("name", "body.html")
+    renditions = MIMEMultipart("alternative")
+    renditions.attach(plain)
+    renditions.attach(html)
+    note = MIMEText("Separate file.")
+    note.add_header("Content-Disposition", "attachment", filename="note.txt")
+    renditions.attach(note)
+    document = renditions
+    if signed:
+        document = MIMEMultipart("signed")
+        document.attach(renditions)
+        document.attach(MIMEApplication(b"", _subtype="pgp-signature"))
+    if related_root:
+        document["Content-ID"] = "<root>"
+        related = MIMEMultipart("related", start="<root>")
+        image = MIMEImage(b"GIF89a", "gif")
+        image["Content-ID"] = "<resource>"
+        related.attach(image)
+        related.attach(document)
+        document = related
+    message = _mixed(document, _html("Continuation."))
+    elements = partition_email(
+        file=io.BytesIO(message.as_bytes()),
+        metadata_filename="outer.eml",
+        content_source=content_source,
+        process_attachments=process_attachments,
+        skip_headers_and_footers=True,
+        languages=["eng"],
+    )
+    fallback = "Plain fallback." if prefer_html else "HTML fallback."
+    expected = []
+    if related_root:
+        expected.append((fallback, "outer.eml", "message/rfc822", None))
+    expected.append(("Continuation.", "outer.eml", "message/rfc822", None))
+    if process_attachments:
+        if not related_root:
+            expected.append(
+                (
+                    fallback,
+                    "body.txt" if prefer_html else "body.html",
+                    "text/plain" if prefer_html else "text/html",
+                    "outer.eml",
+                )
+            )
+        expected.append(("Separate file.", "note.txt", "text/plain", "outer.eml"))
+    assert [
+        (e.text, e.metadata.filename, e.metadata.filetype, e.metadata.attached_to_filename)
+        for e in elements
+    ] == expected
+
+
+@pytest.mark.parametrize("content_source", ["text/html", "text/plain"])
+@pytest.mark.parametrize("has_outer_body", [False, True])
+def test_named_rendition_in_mixed_group_retains_its_separate_file(content_source, has_outer_body):
+    plain = MIMEText("Plain note.")
+    plain.set_param("name", "doc.txt")
+    html = _html("HTML note.")
+    html.set_param("name", "doc.html")
+    note = MIMEText("Independent file.")
+    note.add_header("Content-Disposition", "attachment", filename="note.txt")
+    document = MIMEMultipart("alternative")
+    document.attach(plain)
+    document.attach(_mixed(html, note))
+    message = _mixed(_html("Outer body."), document) if has_outer_body else document
+    elements = partition_email(
+        file=io.BytesIO(message.as_bytes()),
+        metadata_filename="outer.eml",
+        content_source=content_source,
+        languages=["eng"],
+    )
+    text, filename = (
+        ("Plain note.", "doc.txt") if content_source == "text/plain" else ("HTML note.", "doc.html")
+    )
+    expected = [("Outer body.", "outer.eml", None)] if has_outer_body else []
+    expected.append(
+        (text, filename if has_outer_body else "outer.eml", "outer.eml" if has_outer_body else None)
+    )
+    expected.append(("Independent file.", "note.txt", "outer.eml"))
+    assert [
+        (e.text, e.metadata.filename, e.metadata.attached_to_filename) for e in elements
+    ] == expected
+
+
 @pytest.mark.parametrize("wrapper", ["signed", "related"])
 def test_named_primary_remains_the_body_of_a_wrapper(wrapper):
     body = MIMEText("Named primary.")
