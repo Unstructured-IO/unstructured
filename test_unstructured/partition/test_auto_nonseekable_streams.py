@@ -1,8 +1,13 @@
 """`partition()` accepts readable pipes without seeking or closing them."""
 
 import io
+import json
 import os
+import tempfile
 
+import pytest
+
+from unstructured.documents.elements import Title
 from unstructured.partition import auto
 from unstructured.partition.auto import partition
 
@@ -54,3 +59,131 @@ def test_seekable_input_is_passed_through_unchanged(monkeypatch):
     assert len(seen) == 1
     assert seen[0] is stream
     assert " ".join(e.text for e in elements) == TEXT
+
+
+def test_partition_rejects_a_nonblocking_pipe_that_would_block():
+    """A non-blocking pipe with no more data raises instead of partitioning a partial read."""
+    reader_fd, writer_fd = os.pipe()
+    writer = os.fdopen(writer_fd, "wb")
+    try:
+        writer.write(b"Title.\n\nFirst paragraph.\n")
+        writer.flush()
+        os.set_blocking(reader_fd, False)
+        with os.fdopen(reader_fd, "rb") as reader:
+            with pytest.raises(BlockingIOError):
+                partition(file=reader, content_type="text/plain")
+            assert not reader.closed
+    finally:
+        writer.close()
+
+
+class _FailingRaw(io.RawIOBase):
+    """A non-seekable raw stream that yields a short prefix, then fails."""
+
+    def __init__(self):
+        """Start with the prefix still unread."""
+        self._sent = False
+
+    def readable(self):
+        """Report the stream as readable."""
+        return True
+
+    def readinto(self, buffer):
+        """Deliver the prefix once, then raise a connection error."""
+        if self._sent:
+            raise OSError("connection reset")
+        self._sent = True
+        data = b"Hello "
+        buffer[: len(data)] = data
+        return len(data)
+
+
+def test_partition_propagates_a_read_error_after_partial_input(monkeypatch):
+    """A read error after partial input propagates and the spool is closed."""
+    spools = []
+
+    class RecordingSpool(tempfile.SpooledTemporaryFile):
+        """Spool that records every instance created."""
+
+        def __init__(self, *args, **kwargs):
+            """Create the spool and remember it."""
+            super().__init__(*args, **kwargs)
+            spools.append(self)
+
+    monkeypatch.setattr(auto.tempfile, "SpooledTemporaryFile", RecordingSpool)
+    stream = io.BufferedReader(_FailingRaw())
+    with pytest.raises(OSError, match="connection reset"):
+        partition(file=stream, content_type="text/plain")
+    assert len(spools) == 1
+    assert spools[0].closed
+    assert not stream.closed
+
+
+def test_partition_spools_a_large_pipe_to_disk_and_closes_it(monkeypatch):
+    """Input larger than the memory threshold rolls over to disk intact and is closed after."""
+    monkeypatch.setattr(auto, "_SPOOL_MAX_MEMORY_BYTES", 16)
+    seen = []
+    real_detect = auto.detect_filetype
+
+    def spy(*args, **kwargs):
+        """Record the spool's rollover state and content, then call the real function."""
+        spool = kwargs["file"]
+        spool.seek(0)
+        seen.append((spool, spool._rolled, spool.read()))
+        spool.seek(0)
+        return real_detect(*args, **kwargs)
+
+    monkeypatch.setattr(auto, "detect_filetype", spy)
+    with _pipe_with_text() as reader:
+        elements = partition(file=reader, content_type="text/plain")
+        assert not reader.closed
+    assert len(seen) == 1
+    spool, rolled, content = seen[0]
+    assert isinstance(spool, tempfile.SpooledTemporaryFile)
+    assert rolled
+    assert content == TEXT.encode() + b"\n"
+    assert spool.closed
+    assert " ".join(e.text for e in elements) == TEXT
+
+
+def test_partition_closes_the_spool_when_partitioning_fails(monkeypatch):
+    """The spool is closed and the caller's stream stays open when partitioning raises."""
+    seen = []
+
+    def failing_detect(*args, **kwargs):
+        """Record the file handed over, then fail."""
+        seen.append(kwargs["file"])
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(auto, "detect_filetype", failing_detect)
+    with _pipe_with_text() as reader:
+        with pytest.raises(RuntimeError, match="boom"):
+            partition(file=reader, content_type="text/plain")
+        assert not reader.closed
+    assert len(seen) == 1
+    assert seen[0].closed
+
+
+class _NonSeekableBytesIO(io.BytesIO):
+    """A BytesIO that reports itself as non-seekable."""
+
+    def seekable(self):
+        """Report the stream as non-seekable."""
+        return False
+
+
+@pytest.mark.parametrize("content_type", [None, "application/json"])
+def test_named_nonseekable_stream_partitions_like_named_seekable(content_type):
+    """A named non-seekable stream keeps its extension hint and matches the seekable output."""
+    payload = json.dumps(Title("A title").to_dict()).encode() + b"\n"
+    seekable = io.BytesIO(payload)
+    seekable.name = "record.ndjson"
+    nonseekable = _NonSeekableBytesIO(payload)
+    nonseekable.name = "record.ndjson"
+
+    expected = partition(file=seekable, content_type=content_type)
+    actual = partition(file=nonseekable, content_type=content_type)
+
+    assert [e.to_dict() for e in actual] == [e.to_dict() for e in expected]
+    assert actual[0].category == "Title"
+    assert actual[0].metadata.filename is None
