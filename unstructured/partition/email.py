@@ -106,6 +106,9 @@ def partition_email(
             available. Specifying "text/plain" will cause the plain-text version to be preferred.
             Within multipart/alternative, try renditions in preference order until one produces
             elements. Within multipart/mixed, read anonymous body fragments in MIME order.
+            When the message has an anonymous body, a separate group of named text renditions
+            represents one attached document. Its preferred rendition supplies the filename.
+            A named primary can supply the body when the message has no anonymous body part.
         metadata_filename: The file-path to use for metadata purposes. Useful when the target file
             is specified as a file-like object or when `filename` is a temporary file and the
             original file-path is known or a more meaningful file-path is desired.
@@ -648,11 +651,23 @@ class _BodyAlternatives:
 
 
 @dataclass
+class _NamedRendition:
+    part: MIMEPart
+    choice: _MessageParts
+    file: MIMEPart
+    primary: MIMEPart
+
+
+@dataclass
 class _MessageParts:
     """Body fragments and attachments of one message, each in MIME order."""
 
     body: list[MIMEPart | _BodyAlternatives] = field(default_factory=list)
     attachments: list[MIMEPart] = field(default_factory=list)
+
+    # The file representing this entity, when it has a name but no anonymous body.
+    # A parent alternative can select it once among other renditions of the same file.
+    rendition_file: MIMEPart | None = None
 
     def preferred_body_parts(self) -> Iterator[MIMEPart]:
         for fragment in self.body:
@@ -693,26 +708,7 @@ class _MessageParts:
             return parts
 
         if content_type == "multipart/alternative":
-            # Choose one representation. A mixed representation can provide several
-            # body fragments and files of its own.
-            choices = [
-                cls(attachments=[child])
-                if child.is_attachment()
-                else cls.from_message(child, preference, named_primary=named_primary)
-                for child in part.iter_parts()
-            ]
-            ranked = sorted(
-                (choice for choice in choices if choice.body),
-                key=lambda choice: min(
-                    preference.index(p.get_content_subtype()) for p in choice.preferred_body_parts()
-                ),
-            )
-            # A file may appear in only one representation. The caller's body preference
-            # must not hide it.
-            return cls(
-                body=[_BodyAlternatives(ranked)] if ranked else [],
-                attachments=[a for choice in choices for a in choice.attachments],
-            )
+            return cls._from_alternative(part, preference, named_primary)
 
         # For related, signed and other multiparts, follow the selected body branch.
         # iter_attachments() can also return that branch when it contains a mixed message.
@@ -736,8 +732,10 @@ class _MessageParts:
                     child, preference, named_primary
                 ):
                     parts.attachments.append(child)
+                    parts.rendition_file = child
                     continue
                 selected = cls.from_message(child, preference, named_primary=named_primary)
+                parts.rendition_file = selected.rendition_file
                 parts.body.extend(selected.body)
                 parts.attachments.extend(selected.attachments)
             elif child.is_attachment() or (
@@ -751,3 +749,59 @@ class _MessageParts:
                 # Nested CID resources render the HTML body, even when the sender names them.
                 parts.attachments.append(child)
         return parts
+
+    @classmethod
+    def _from_alternative(
+        cls, part: MIMEPart, preference: tuple[str, ...], named_primary: MIMEPart | None
+    ) -> _MessageParts:
+        choices = []
+        named = []
+        for child in part.iter_parts():
+            if child.is_attachment():
+                choice = cls(attachments=[child])
+            elif child.get_filename() and child.get_body(preferencelist=preference) is not None:
+                choice = cls(attachments=[child], rendition_file=child)
+            else:
+                choice = cls.from_message(child, preference, named_primary=named_primary)
+            choices.append(choice)
+            if choice.rendition_file is not None:
+                file = choice.rendition_file
+                primary = file.get_body(preferencelist=preference)
+                if primary is not None:
+                    named.append(_NamedRendition(child, choice, file, primary))
+
+        rendition_file = None
+        if named:
+            # A body alternative represents one document. If every rendition is named,
+            # it is a file unless this group supplies the whole message's primary body.
+            if any(choice.body for choice in choices) or any(
+                rendition.primary is named_primary for rendition in named
+            ):
+                for rendition in named:
+                    selected = cls.from_message(
+                        rendition.part, preference, named_primary=rendition.primary
+                    )
+                    rendition.choice.body = selected.body
+                    rendition.choice.attachments = selected.attachments
+            else:
+                preferred = min(
+                    named,
+                    key=lambda rendition: preference.index(rendition.primary.get_content_subtype()),
+                )
+                rendition_file = preferred.file
+                for rendition in named:
+                    if rendition is not preferred:
+                        rendition.choice.attachments.remove(rendition.file)
+
+        ranked = sorted(
+            (choice for choice in choices if choice.body),
+            key=lambda choice: min(
+                preference.index(p.get_content_subtype()) for p in choice.preferred_body_parts()
+            ),
+        )
+        # Keep independent files from every rendition, even an unselected one.
+        return cls(
+            body=[_BodyAlternatives(ranked)] if ranked else [],
+            attachments=[file for choice in choices for file in choice.attachments],
+            rendition_file=rendition_file,
+        )
