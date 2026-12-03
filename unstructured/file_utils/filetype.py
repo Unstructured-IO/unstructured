@@ -77,6 +77,9 @@ def detect_filetype(
     One of `file_path` or `file` must be specified. A `file_path` that does not
     correspond to a file on the filesystem raises `ValueError`. JSON/NDJSON
     disambiguation examines at most the first 1 MiB of the file.
+    Plain-text filenames (`.txt` or `.text`) keep CSV- or JSON-shaped text in
+    the text partitioner. A positively identified email, a recognized binary
+    signature, or an explicit recognized caller MIME type still takes precedence.
 
     Args:
         content_type: MIME-type of document-source, when already known. Providing
@@ -915,6 +918,13 @@ class _TextFileDifferentiator:
         """
         extension = self._ctx.extension
 
+        if extension in (".txt", ".text"):
+            # Email fixtures and existing callers use these suffixes for RFC 822 messages.
+            # Unlike CSV shape, email recognition requires a MIME signal or mail headers.
+            if self._ctx.mime_type == "message/rfc822" or self._is_eml:
+                return FileType.EML
+            return FileType.TXT
+
         if extension in [
             ".csv",
             ".eml",
@@ -928,9 +938,7 @@ class _TextFileDifferentiator:
             ".rst",
             ".rtf",
             ".tab",
-            ".text",
             ".tsv",
-            ".txt",
         ]:
             # -- a ".json"/".ndjson" source is trusted by extension here (as the other textual
             # -- formats are), so a valid scalar or scalar-per-line payload -- which the
