@@ -576,12 +576,31 @@ class TableBlock(Flow):
         caption_texts: list[str] = []
         row_texts: list[str] = []
 
+        def text_nodes(node: etree._Element) -> Iterator[str]:
+            """Text of `node` in document order, like `.itertext()`, plus each image's `alt`.
+
+            An image in a cell, such as a check mark with `alt="Yes"`, is often all the cell
+            holds, so its alt text is the cell's text.
+            """
+            if node.text:
+                yield node.text
+            for child in node:
+                if child.tag == "img":
+                    if alt := child.get("alt"):
+                        yield alt
+                elif isinstance(child.tag, str):
+                    # -- comments and processing instructions contribute no text, as with
+                    # -- `.itertext()`, but their tail still does
+                    yield from text_nodes(child)
+                if child.tail:
+                    yield child.tail
+
         def sanitized_text_and_html(node: etree._Element) -> tuple[str, str]:
             """Text of a cell or caption, and the bare tag wrapping that escaped text."""
             # -- a cell can contain other elements like spans etc. so we can't count on the
-            # -- text being directly below the cell. `.itertext()` gets all of it recursively.
+            # -- text being directly below the cell. `text_nodes()` gets all of it recursively.
             # -- Filter out whitespace text nodes resulting from HTML formatting.
-            stripped_text_nodes = (t.strip() for t in node.itertext())
+            stripped_text_nodes = (t.strip() for t in text_nodes(node))
             text = " ".join(t for t in stripped_text_nodes if t)
 
             # -- Reconstruct only the recognized tag and escaped text. Source attributes and
@@ -1119,17 +1138,21 @@ def derive_element_type_from_text(text: str) -> type[Text] | None:
 # ------------------------------------------------------------------------------------------------
 
 
-# NOTE(VSathveek): `remove_pis=True` drops processing-instruction nodes (e.g. a
-# stray `<?xml ...?>` declaration) at parse time, just as `remove_comments` drops
-# comments. Without it such a node reaches the element traversal as a bare `lxml`
-# `_ProcessingInstruction`, which has no `is_phrasing` and raises AttributeError
-# (issue #4358).
-html_parser = etree.HTMLParser(remove_comments=True, remove_pis=True)
 # -- elements that don't have a registered class get DefaultElement --
 fallback = etree.ElementDefaultClassLookup(element=DefaultElement)
 # -- elements that do have a registered class are assigned that class via lookup --
 element_class_lookup = etree.ElementNamespaceClassLookup(fallback)
-html_parser.set_element_class_lookup(element_class_lookup)
+
+
+def create_html_parser(*, huge_tree: bool = False) -> etree.HTMLParser:
+    """Create a parser with a document-local error log and the partitioner's tag classes."""
+    # Bare comments and processing instructions have no is_phrasing attribute (#4358).
+    parser = etree.HTMLParser(remove_comments=True, remove_pis=True, huge_tree=huge_tree)
+    parser.set_element_class_lookup(element_class_lookup)
+    return parser
+
+
+html_parser = create_html_parser()
 
 # -- register classes --
 element_class_lookup.get_namespace(None).update(
