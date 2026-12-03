@@ -419,16 +419,16 @@ class _EmailPartitioner:
         yield from elements
 
     def _iter_email_body_elements(self) -> Iterator[Element]:
-        yield from self._iter_body(self._ctx.parts)
+        yield from self.iter_body(self._ctx.parts)
 
-    def _iter_body(self, parts: _MessageParts) -> Iterator[Element]:
+    def iter_body(self, parts: _MessageParts) -> Iterator[Element]:
         for fragment in parts.body:
             if isinstance(fragment, MIMEPart):
                 yield from self._iter_body_part_elements(fragment)
                 continue
             # A mixed rendition can begin with an empty fragment and still contain text.
             for choice in fragment.choices:
-                elements = self._iter_body(choice)
+                elements = self.iter_body(choice)
                 first = next(elements, None)
                 if first is not None:
                     yield first
@@ -512,7 +512,7 @@ class _AttachmentPartitioner:
                 kwargs=ctx.partitioning_kwargs,
             )
             enclosed.msg = cast(EmailMessage, rendition.part)
-            elements = _EmailPartitioner(enclosed)._iter_body(rendition.body)
+            elements = _EmailPartitioner(enclosed).iter_body(rendition.body)
         for element in elements:
             if not is_attachment_element(element) or element.metadata.attached_to_filename is None:
                 element.metadata.attached_to_filename = (
@@ -532,7 +532,7 @@ class _AttachmentPartitioner:
 
         file = io.BytesIO(self._file_bytes)
 
-        partitioning_kwargs = self._ctx.partitioning_kwargs
+        partitioning_kwargs: dict[str, Any] = self._ctx.partitioning_kwargs
         # -- a `message/rfc822` part is an email whatever its first header is; libmagic reports
         # -- e.g. a message starting with "MIME-Version:" as "text/plain" --
         if self._attachment.get_content_type() == "message/rfc822":
@@ -681,8 +681,10 @@ class _NamedRendition:
 class _MessageParts:
     """Body fragments and attachments of one message, each in MIME order."""
 
-    body: list[MIMEPart | _BodyAlternatives] = field(default_factory=list)
-    attachments: list[_AttachmentRenditions] = field(default_factory=list)
+    body: list[MIMEPart | _BodyAlternatives] = field(
+        default_factory=list[MIMEPart | _BodyAlternatives]
+    )
+    attachments: list[_AttachmentRenditions] = field(default_factory=list[_AttachmentRenditions])
 
     # The file representing this entity, when it has a name but no anonymous body.
     # A parent alternative can select it once among other renditions of the same file.
@@ -823,8 +825,8 @@ class _MessageParts:
     def _from_alternative(
         cls, part: MIMEPart, preference: tuple[str, ...], named_primary: MIMEPart | None
     ) -> _MessageParts:
-        choices = []
-        named = []
+        choices: list[_MessageParts] = []
+        named: list[_NamedRendition] = []
         for child in part.iter_parts():
             if child.is_attachment():
                 choice = cls(attachments=[(_FileRendition(child),)])
