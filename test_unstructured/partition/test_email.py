@@ -611,6 +611,43 @@ def test_named_rendition_in_mixed_group_retains_its_separate_file(content_source
     ] == expected
 
 
+@pytest.mark.parametrize("content_source", ["text/html", "text/plain"])
+@pytest.mark.parametrize("process_attachments", [True, False])
+@pytest.mark.parametrize("html_text", ["<p>HTML document.</p>", "", "<header>Filtered.</header>"])
+def test_named_multipart_rendition_keeps_its_enclosure_when_selecting_document(
+    content_source, process_attachments, html_text
+):
+    plain = MIMEText("Plain document.")
+    plain.add_header("Content-Disposition", "inline", filename="doc.txt")
+    note = MIMEText("Independent enclosure.")
+    note.add_header("Content-Disposition", "attachment", filename="note.txt")
+    compound = _mixed(MIMEText(html_text, "html"), note)
+    compound.add_header("Content-Disposition", "inline", filename="doc.eml")
+    renditions = MIMEMultipart("alternative")
+    renditions.attach(plain)
+    renditions.attach(compound)
+    message = _mixed(_alternative_body("Outer body."), renditions)
+    elements = partition_email(
+        file=io.BytesIO(message.as_bytes()),
+        metadata_filename="outer.eml",
+        content_source=content_source,
+        process_attachments=process_attachments,
+        skip_headers_and_footers=True,
+        languages=["eng"],
+    )
+    expected = [("Outer body.", "outer.eml", "message/rfc822", None)]
+    if process_attachments:
+        if content_source == "text/html" and html_text.startswith("<p>"):
+            expected.append(("HTML document.", "doc.eml", "message/rfc822", "outer.eml"))
+        else:
+            expected.append(("Plain document.", "doc.txt", "text/plain", "outer.eml"))
+        expected.append(("Independent enclosure.", "note.txt", "text/plain", "doc.eml"))
+    assert [
+        (e.text, e.metadata.filename, e.metadata.filetype, e.metadata.attached_to_filename)
+        for e in elements
+    ] == expected
+
+
 @pytest.mark.parametrize("wrapper", ["signed", "related"])
 def test_named_primary_remains_the_body_of_a_wrapper(wrapper):
     body = MIMEText("Named primary.")

@@ -14,7 +14,7 @@ import email.utils
 import io
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from email.message import EmailMessage, Message, MIMEPart
 from functools import cached_property
 from typing import IO, Any, Final, Iterator, cast
@@ -490,7 +490,7 @@ def _resolve_part_id_collisions(elements: list[Element], seen_ids: set[str]) -> 
 
 
 class _AttachmentPartitioner:
-    """Partitions an attachment to a MSG file."""
+    """Partition a MIME attachment and record which message owns its elements."""
 
     def __init__(self, attachment: MIMEPart, ctx: EmailPartitioningContext):
         self._attachment = attachment
@@ -498,12 +498,30 @@ class _AttachmentPartitioner:
 
     @classmethod
     def iter_elements(
-        cls, attachment: MIMEPart, ctx: EmailPartitioningContext
+        cls, rendition: _FileRendition, ctx: EmailPartitioningContext
     ) -> Iterator[Element]:
-        """Partition an attachment MIME-part from a MIME email message (.eml file)."""
-        return cls(attachment, ctx)._iter_elements()
+        partitioner = cls(rendition.part, ctx)
+        if rendition.body is None:
+            elements = partitioner._iter_file_elements()
+        else:
+            # Partition only this document's body. Its enclosures are separate files,
+            # including when another rendition supplies the usable document content.
+            enclosed = EmailPartitioningContext(
+                metadata_file_path=rendition.part.get_filename(),
+                metadata_last_modified=ctx.metadata_last_modified,
+                kwargs=ctx.partitioning_kwargs,
+            )
+            enclosed.msg = cast(EmailMessage, rendition.part)
+            elements = _EmailPartitioner(enclosed)._iter_body(rendition.body)
+        for element in elements:
+            if not is_attachment_element(element) or element.metadata.attached_to_filename is None:
+                element.metadata.attached_to_filename = (
+                    rendition.owner_filename or partitioner._attached_to_filename
+                )
+            mark_as_attachment_element(element)
+            yield element
 
-    def _iter_elements(self) -> Iterator[Element]:
+    def _iter_file_elements(self) -> Iterator[Element]:
         """Partition the byte-stream in the attachment MIME-part into elements.
 
         Generates zero elements if the attachment is not partitionable.
@@ -538,11 +556,7 @@ class _AttachmentPartitioner:
             )
             return
 
-        for e in elements:
-            if not is_attachment_element(e) or e.metadata.attached_to_filename is None:
-                e.metadata.attached_to_filename = self._attached_to_filename
-            mark_as_attachment_element(e)
-            yield e
+        yield from elements
 
     @cached_property
     def _attached_to_filename(self) -> str | None:
@@ -643,8 +657,16 @@ class _BodyAlternatives:
     choices: list[_MessageParts]
 
 
+@dataclass
+class _FileRendition:
+    part: MIMEPart
+    # Named compound documents have a body plan separate from their enclosures.
+    body: _MessageParts | None = None
+    owner_filename: str | None = None
+
+
 # Each attachment can have several MIME renditions of the same file.
-_AttachmentRenditions = tuple[MIMEPart, ...]
+_AttachmentRenditions = tuple[_FileRendition, ...]
 
 
 @dataclass
@@ -674,6 +696,25 @@ class _MessageParts:
                 yield from fragment.choices[0].preferred_body_parts()
 
     @classmethod
+    def _from_named_file(cls, part: MIMEPart, preference: tuple[str, ...]) -> _MessageParts:
+        """Keep a named compound rendition's enclosures independent of body selection."""
+        if (
+            part.get_content_maintype() != "multipart"
+            or part.get_body(preferencelist=preference) is None
+        ):
+            file = (_FileRendition(part),)
+            return cls(attachments=[file], rendition_file=file)
+
+        document = cls.from_body_root(part, preference)
+        file = (_FileRendition(part, body=document),)
+        owner = os.path.basename(part.get_filename() or "")
+        enclosures = [
+            tuple(replace(item, owner_filename=item.owner_filename or owner) for item in group)
+            for group in document.attachments
+        ]
+        return cls(attachments=[file, *enclosures], rendition_file=file)
+
+    @classmethod
     def from_body_root(
         cls, part: MIMEPart, preference: tuple[str, ...], *, is_message_root: bool = False
     ) -> _MessageParts:
@@ -699,20 +740,19 @@ class _MessageParts:
     ) -> _MessageParts:
         content_type = part.get_content_type()
         if part.is_attachment():
-            return cls(attachments=[(child,) for child in part.iter_attachments()])
+            return cls(attachments=[(_FileRendition(child),) for child in part.iter_attachments()])
         if content_type == "multipart/mixed":
             parts = cls()
             for child in part.iter_parts():
                 # Keep a named primary body when it is the only body available.
-                if (
-                    child.is_attachment()
-                    or _is_named_file(child, preference, named_primary)
-                    or (
-                        child.get_content_type() not in VALID_CONTENT_SOURCES
-                        and child.get_content_maintype() != "multipart"
-                    )
+                if child.is_attachment() or (
+                    child.get_content_type() not in VALID_CONTENT_SOURCES
+                    and child.get_content_maintype() != "multipart"
                 ):
-                    parts.attachments.append((child,))
+                    parts.attachments.append((_FileRendition(child),))
+                    continue
+                if _is_named_file(child, preference, named_primary):
+                    parts.attachments.extend(cls._from_named_file(child, preference).attachments)
                     continue
                 child_parts = cls.from_message(child, preference, named_primary=named_primary)
                 parts.body.extend(child_parts.body)
@@ -726,8 +766,8 @@ class _MessageParts:
                             files
                             for files in parts.attachments
                             if any(
-                                file.get_filename()
-                                and file.get_body(preferencelist=preference) is primary
+                                file.part.get_filename()
+                                and file.part.get_body(preferencelist=preference) is primary
                                 for file in files
                             )
                         ),
@@ -759,10 +799,8 @@ class _MessageParts:
                 if content_type != "multipart/related" and _is_named_file(
                     child, preference, named_primary
                 ):
-                    parts.attachments.append((child,))
-                    parts.rendition_file = (child,)
-                    continue
-                if content_type == "multipart/related":
+                    selected = cls._from_named_file(child, preference)
+                elif content_type == "multipart/related":
                     selected = cls.from_body_root(child, preference)
                 else:
                     selected = cls.from_message(child, preference, named_primary=named_primary)
@@ -778,7 +816,7 @@ class _MessageParts:
                 )
             ):
                 # Nested CID resources render the HTML body, even when the sender names them.
-                parts.attachments.append((child,))
+                parts.attachments.append((_FileRendition(child),))
         return parts
 
     @classmethod
@@ -789,15 +827,15 @@ class _MessageParts:
         named = []
         for child in part.iter_parts():
             if child.is_attachment():
-                choice = cls(attachments=[(child,)])
+                choice = cls(attachments=[(_FileRendition(child),)])
             elif child.get_filename() and child.get_body(preferencelist=preference) is not None:
-                choice = cls(attachments=[(child,)], rendition_file=(child,))
+                choice = cls._from_named_file(child, preference)
             else:
                 choice = cls.from_message(child, preference, named_primary=named_primary)
             choices.append(choice)
             if choice.rendition_file is not None:
                 file = choice.rendition_file
-                primary = file[0].get_body(preferencelist=preference)
+                primary = file[0].part.get_body(preferencelist=preference)
                 if primary is not None:
                     named.append(_NamedRendition(child, choice, file, primary))
 
