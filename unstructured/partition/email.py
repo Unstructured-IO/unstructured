@@ -109,6 +109,7 @@ def partition_email(
             When the message has an anonymous body, a separate group of named text renditions
             represents one attached document. Its first usable rendition supplies the filename.
             A named primary can supply the body when the message has no anonymous body part.
+            A named mixed sibling used as its fallback appears once as body content.
         metadata_filename: The file-path to use for metadata purposes. Useful when the target file
             is specified as a file-like object or when `filename` is a temporary file and the
             original file-path is known or a more meaningful file-path is desired.
@@ -389,8 +390,9 @@ class EmailPartitioningContext:
 class _EmailPartitioner:
     """Encapsulates the partitioning logic for email documents."""
 
-    def __init__(self, ctx: EmailPartitioningContext):
+    def __init__(self, ctx: EmailPartitioningContext, consumed_files: set[MIMEPart] | None = None):
         self._ctx = ctx
+        self._consumed_files = consumed_files if consumed_files is not None else set[MIMEPart]()
         self._seen_ids: set[str] = set()
 
     @classmethod
@@ -407,8 +409,14 @@ class _EmailPartitioner:
         yield from self._iter_email_body_elements()
         if self._ctx.process_attachments:
             for renditions in self._ctx.parts.attachments:
+                if any(rendition.part in self._consumed_files for rendition in renditions):
+                    continue
                 for attachment in renditions:
-                    elements = list(_AttachmentPartitioner.iter_elements(attachment, self._ctx))
+                    elements = list(
+                        _AttachmentPartitioner.iter_elements(
+                            attachment, self._ctx, self._consumed_files
+                        )
+                    )
                     if elements:
                         yield from self._elements_with_unique_ids(elements)
                         break
@@ -431,6 +439,8 @@ class _EmailPartitioner:
                 elements = self.iter_body(choice)
                 first = next(elements, None)
                 if first is not None:
+                    if choice is fragment.choices[-1]:
+                        self._consumed_files.update(fragment.fallback_files)
                     yield first
                     yield from elements
                     break
@@ -498,11 +508,15 @@ class _AttachmentPartitioner:
 
     @classmethod
     def iter_elements(
-        cls, rendition: _FileRendition, ctx: EmailPartitioningContext
+        cls, rendition: _FileRendition, ctx: EmailPartitioningContext, consumed_files: set[MIMEPart]
     ) -> Iterator[Element]:
         partitioner = cls(rendition.part, ctx)
         try:
-            elements = partitioner._partition_rendition(rendition.body)
+            # A failed rendition must not consume any of its files.
+            used_in_body: set[MIMEPart] = set()
+            elements = partitioner._partition_rendition(rendition.body, used_in_body)
+            if elements:
+                consumed_files.update(used_in_body)
         except EXPECTED_ATTACHMENT_ERRORS as error:
             logger.warning(
                 "Skipping attachment %s: %s",
@@ -518,7 +532,9 @@ class _AttachmentPartitioner:
             mark_as_attachment_element(element)
             yield element
 
-    def _partition_rendition(self, body: _MessageParts | None) -> list[Element]:
+    def _partition_rendition(
+        self, body: _MessageParts | None, consumed_files: set[MIMEPart]
+    ) -> list[Element]:
         if body is not None:
             # Its enclosures are separate files, regardless of which body rendition succeeds.
             enclosed = EmailPartitioningContext(
@@ -527,7 +543,7 @@ class _AttachmentPartitioner:
                 kwargs=self._ctx.partitioning_kwargs,
             )
             enclosed.msg = cast(EmailMessage, self._attachment)
-            return list(_EmailPartitioner(enclosed).iter_body(body))
+            return list(_EmailPartitioner(enclosed, consumed_files).iter_body(body))
 
         # -- `auto.partition()` imports this module, so we need to defer the import to here to
         # -- avoid a circular import.
@@ -636,6 +652,8 @@ class _BodyAlternatives:
     """Renditions of the same content, in preference order."""
 
     choices: list[_MessageParts]
+    # A named mixed sibling remains a file unless it supplies the fallback body.
+    fallback_files: tuple[MIMEPart, ...] = ()
 
 
 @dataclass(eq=False)
@@ -727,7 +745,38 @@ class _MessagePlanner:
         primary = self._primary(part)
         if primary is None:
             return parts
-        return self.from_message(part, is_message_root=is_message_root, named_primary=primary)
+        promoted = self.from_message(part, is_message_root=is_message_root, named_primary=primary)
+        if not promoted.attachments:
+            return promoted
+
+        # With no anonymous body, main can retry the other text subtype. A mixed
+        # sibling is still an independent file when the preferred body succeeds.
+        reverse = replace(self, _preference=self._preference[::-1])
+        fallback = reverse._primary(part)
+        if fallback is None or fallback is primary:
+            return promoted
+        files = next(
+            (
+                group
+                for group in promoted.attachments
+                if any(
+                    item.part.get_filename() and reverse._primary(item.part) is fallback
+                    for item in group
+                )
+            ),
+            None,
+        )
+        if files is None:
+            return promoted
+        alternate = reverse.from_message(
+            part, is_message_root=is_message_root, named_primary=fallback
+        )
+        if not alternate.body:
+            return promoted
+        return replace(
+            promoted,
+            body=[_BodyAlternatives([promoted, alternate], tuple(item.part for item in files))],
+        )
 
     def from_message(
         self,
