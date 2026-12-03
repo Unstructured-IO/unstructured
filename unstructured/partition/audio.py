@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import shutil
+import os
 import tempfile
 from pathlib import Path
 from typing import IO, Any
@@ -23,6 +23,12 @@ from unstructured.telemetry import (
 from unstructured.utils import is_temp_file_path
 
 _AUDIO_MIME_TYPE_FALLBACK = FileType.WAV.mime_type
+_COPY_CHUNK_SIZE = 1024 * 1024
+
+_NON_BLOCKING_STREAM_ERROR = (
+    "audio `file` is a non-blocking stream with no data available yet; pass a blocking stream so"
+    " the whole recording can be read"
+)
 
 
 @partition_runtime_telemetry()
@@ -75,30 +81,27 @@ def partition_audio(
     # Metadata from original input only (not the temp path); compute before any temp file lifecycle.
     last_modified = get_last_modified_date(filename) if filename else None
 
-    # -- a pipe or streamed HTTP body cannot be rewound, but both file-type detection and the
-    # -- temp-file copy below need to read from the start; buffer it once up front --
-    buffered: IO[bytes] | None = None
-    if file is not None and hasattr(file, "seekable") and not file.seekable():
-        buffered = tempfile.SpooledTemporaryFile()  # noqa: SIM115 - closed below
-        shutil.copyfileobj(file, buffered)
-        buffered.seek(0)
-        file = buffered
-
-    mime_type = _audio_mime_type(filename, file, metadata_filename)
-    set_partition_document_type_from_mime(mime_type)
-
     audio_path: str
     if filename is not None:
+        mime_type = _audio_mime_type(filename, None, metadata_filename)
         audio_path = filename
     else:
         assert file is not None  # guaranteed by exactly_one()
-        file.seek(0)
-        suffix = _audio_suffix(file, metadata_filename)
-        with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
-            shutil.copyfileobj(file, tmp)
-            audio_path = tmp.name
-        if buffered is not None:
-            buffered.close()
+        # -- a pipe or streamed HTTP body cannot be rewound, so it is read exactly once, straight
+        # -- to disk, and its file-type is detected from that copy rather than from the stream --
+        seekable = not hasattr(file, "seekable") or file.seekable()
+        if seekable:
+            mime_type = _audio_mime_type(None, file, metadata_filename)
+            file.seek(0)
+        audio_path = _copy_to_temp_file(file, _audio_suffix(file, metadata_filename))
+        if not seekable:
+            try:
+                mime_type = _audio_mime_type(audio_path, None, metadata_filename)
+            except BaseException:
+                Path(audio_path).unlink(missing_ok=True)
+                raise
+
+    set_partition_document_type_from_mime(mime_type)
 
     try:
         agent = SpeechToTextAgent.get_agent(stt_agent)
@@ -157,8 +160,35 @@ def _audio_suffix(file: IO[bytes], metadata_filename: str | None) -> str:
     """
     for name in (metadata_filename, getattr(file, "name", None)):
         # -- `file.name` is an int file descriptor for `os.fdopen()` streams --
-        if isinstance(name, str) and name:
+        if isinstance(name, (str, os.PathLike)) and name:
             suffix = Path(name).suffix
             if suffix:
                 return suffix
     return ".wav"
+
+
+def _copy_to_temp_file(file: IO[bytes], suffix: str) -> str:
+    """Copy `file` from its current position to a new temporary file and return its path.
+
+    The copy is streamed in chunks, so a large recording is never held in memory. A read that
+    returns `None` or raises `BlockingIOError` means a non-blocking stream has no data available
+    *yet*, not that it ended, so it is rejected rather than transcribing a partial recording. The
+    temporary file is removed when the copy fails; `file` itself is left open for the caller.
+    """
+    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+        try:
+            while True:
+                try:
+                    chunk = file.read(_COPY_CHUNK_SIZE)
+                except BlockingIOError as e:
+                    raise ValueError(_NON_BLOCKING_STREAM_ERROR) from e
+                if chunk is None:
+                    raise ValueError(_NON_BLOCKING_STREAM_ERROR)
+                if not chunk:
+                    break
+                tmp.write(chunk)
+        except BaseException:
+            tmp.close()
+            Path(tmp.name).unlink(missing_ok=True)
+            raise
+    return tmp.name

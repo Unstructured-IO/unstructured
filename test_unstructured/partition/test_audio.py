@@ -219,6 +219,131 @@ def test_partition_audio_from_non_seekable_file(mock_get_agent):
     assert elements[0].metadata.filetype == "audio/wav"
 
 
+class _NonSeekableStream:
+    """Minimal non-seekable binary stream that replays scripted `read()` results.
+
+    Each item is returned by one `read()` call: `bytes` as-is, `None` for a would-block read, or an
+    exception instance to raise. After the script is exhausted, reads return `b""` (EOF).
+    """
+
+    def __init__(self, script: list, name: object = None):
+        self._script = list(script)
+        self.read_sizes: list[int] = []
+        self.closed = False
+        if name is not None:
+            self.name = name
+
+    def seekable(self) -> bool:
+        return False
+
+    def read(self, size: int = -1):
+        self.read_sizes.append(size)
+        if not self._script:
+            return b""
+        item = self._script.pop(0)
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+
+@pytest.fixture
+def isolated_tempdir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Route `tempfile` to an empty directory so a test can assert nothing is left behind."""
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    return tmp_path
+
+
+@patch("unstructured.partition.audio._COPY_CHUNK_SIZE", 64)
+@patch("unstructured.partition.audio.SpeechToTextAgent.get_agent")
+def test_partition_audio_streams_large_non_seekable_file_in_bounded_chunks(mock_get_agent):
+    """A recording larger than one chunk is copied to disk chunk by chunk, byte for byte."""
+    header = b"RIFF" + (36).to_bytes(4, "little") + b"WAVEfmt " + b"\x00" * 28
+    payload = header + bytes(range(256)) * 3
+    chunks = [payload[i : i + 64] for i in range(0, len(payload), 64)]
+    stream = _NonSeekableStream(chunks)
+    transcribed: list[bytes] = []
+
+    def transcribe(audio_path, language=None):
+        transcribed.append(Path(audio_path).read_bytes())
+        return _ONE_SEGMENT
+
+    mock_get_agent.return_value.transcribe_segments.side_effect = transcribe
+
+    elements = partition_audio(file=stream)
+
+    assert len(chunks) > 1
+    assert transcribed == [payload]
+    assert max(stream.read_sizes) == 64
+    assert elements[0].metadata.filetype == "audio/wav"
+
+
+@pytest.mark.parametrize("would_block", [None, BlockingIOError(11, "would block")])
+@patch("unstructured.partition.audio.SpeechToTextAgent.get_agent")
+def test_partition_audio_rejects_non_blocking_stream_with_no_data_yet(
+    mock_get_agent, would_block, isolated_tempdir: Path
+):
+    """A would-block read is not EOF: a partial recording must never reach transcription."""
+    stream = _NonSeekableStream([b"RIFF", would_block, b"more audio"])
+
+    with pytest.raises(ValueError, match="non-blocking stream"):
+        partition_audio(file=stream)
+
+    mock_get_agent.return_value.transcribe_segments.assert_not_called()
+    assert list(isolated_tempdir.iterdir()) == []
+    assert not stream.closed
+
+
+@patch("unstructured.partition.audio.SpeechToTextAgent.get_agent")
+def test_partition_audio_cleans_up_when_non_seekable_read_fails(
+    mock_get_agent, isolated_tempdir: Path
+):
+    stream = _NonSeekableStream([b"RIFF", OSError("connection reset")])
+
+    with pytest.raises(OSError, match="connection reset"):
+        partition_audio(file=stream)
+
+    mock_get_agent.return_value.transcribe_segments.assert_not_called()
+    assert list(isolated_tempdir.iterdir()) == []
+    assert not stream.closed
+
+
+@patch("unstructured.partition.audio.SpeechToTextAgent.get_agent")
+def test_partition_audio_cleans_up_when_non_seekable_detection_fails(
+    mock_get_agent, isolated_tempdir: Path
+):
+    stream = _NonSeekableStream([b"\x00" * 16])
+    detect_failure = RuntimeError("detect failed")
+
+    with (
+        patch("unstructured.partition.audio.detect_filetype", side_effect=detect_failure),
+        pytest.raises(RuntimeError, match="detect failed"),
+    ):
+        partition_audio(file=stream)
+
+    mock_get_agent.return_value.transcribe_segments.assert_not_called()
+    assert list(isolated_tempdir.iterdir()) == []
+    assert not stream.closed
+
+
+@pytest.mark.parametrize("name", ["clip.mp3", Path("clip.mp3")])
+@patch("unstructured.partition.audio.SpeechToTextAgent.get_agent")
+def test_partition_audio_keeps_name_of_non_seekable_file(mock_get_agent, name):
+    """The stream's own name still drives the temp-file suffix and the extension fallback."""
+    stream = _NonSeekableStream([b"\x00" * 64], name=name)
+    stt_paths: list[str] = []
+
+    def transcribe(audio_path, language=None):
+        stt_paths.append(audio_path)
+        return _ONE_SEGMENT
+
+    mock_get_agent.return_value.transcribe_segments.side_effect = transcribe
+
+    elements = partition_audio(file=stream)
+
+    assert Path(stt_paths[0]).suffix == ".mp3"
+    assert elements[0].metadata.filetype == "audio/mpeg"
+
+
 @patch("unstructured.partition.audio.SpeechToTextAgent.get_agent")
 def test_partition_audio_cleans_up_temp_file_when_transcription_raises(mock_get_agent):
     mock_agent = mock_get_agent.return_value
@@ -321,6 +446,7 @@ def test_audio_file_types_are_partitionable(file_type: FileType):
         (None, None, ".wav"),  # fallback
         ("noext", None, ".wav"),  # no extension → fallback
         (None, 3, ".wav"),  # `os.fdopen()` file: name is an int descriptor
+        (None, Path("clip.ogg"), ".ogg"),  # `PathLike` name
     ],
 )
 def test_audio_suffix(metadata_filename, file_name, expected):
