@@ -28,7 +28,7 @@ from unstructured.utils import dependency_exists
 
 Partitioner: TypeAlias = Callable[..., list[Element]]
 
-# -- same values as `_SPOOL_MAX_MEMORY_BYTES` in `partition/tsv.py`, which is not imported here
+# -- same threshold as `_SPOOL_MAX_MEMORY_BYTES` in `partition/tsv.py`, which is not imported here
 # -- because it pulls in pandas
 _SPOOL_MAX_MEMORY_BYTES = 64 * 1024 * 1024
 _COPY_CHUNK_BYTES = 1024 * 1024
