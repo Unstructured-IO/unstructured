@@ -187,6 +187,39 @@ def test_partition_audio_from_file_uses_temp_path_and_cleans_up(mock_get_agent):
 
 
 @patch("unstructured.partition.audio.SpeechToTextAgent.get_agent")
+def test_partition_audio_from_non_seekable_file(mock_get_agent):
+    """A pipe or streamed HTTP body cannot be rewound; all its bytes still reach the STT agent."""
+    import os
+    import threading
+
+    payload = b"RIFF" + (36).to_bytes(4, "little") + b"WAVEfmt " + b"\x00" * 28
+    transcribed: list[bytes] = []
+
+    def transcribe(audio_path, language=None):
+        transcribed.append(Path(audio_path).read_bytes())
+        return _ONE_SEGMENT
+
+    mock_get_agent.return_value.transcribe_segments.side_effect = transcribe
+
+    read_fd, write_fd = os.pipe()
+
+    def write_payload():
+        with os.fdopen(write_fd, "wb") as writer:
+            writer.write(payload)
+
+    writer_thread = threading.Thread(target=write_payload)
+    writer_thread.start()
+    with os.fdopen(read_fd, "rb") as pipe:
+        assert not pipe.seekable()
+        elements = partition_audio(file=pipe)
+    writer_thread.join()
+
+    assert [e.text for e in elements] == ["Hello, world."]
+    assert transcribed == [payload]
+    assert elements[0].metadata.filetype == "audio/wav"
+
+
+@patch("unstructured.partition.audio.SpeechToTextAgent.get_agent")
 def test_partition_audio_cleans_up_temp_file_when_transcription_raises(mock_get_agent):
     mock_agent = mock_get_agent.return_value
     mock_agent.transcribe_segments.side_effect = RuntimeError("transcription failed")
@@ -287,6 +320,7 @@ def test_audio_file_types_are_partitionable(file_type: FileType):
         (None, "audio.flac", ".flac"),
         (None, None, ".wav"),  # fallback
         ("noext", None, ".wav"),  # no extension → fallback
+        (None, 3, ".wav"),  # `os.fdopen()` file: name is an int descriptor
     ],
 )
 def test_audio_suffix(metadata_filename, file_name, expected):

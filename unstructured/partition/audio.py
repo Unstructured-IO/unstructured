@@ -74,6 +74,16 @@ def partition_audio(
 
     # Metadata from original input only (not the temp path); compute before any temp file lifecycle.
     last_modified = get_last_modified_date(filename) if filename else None
+
+    # -- a pipe or streamed HTTP body cannot be rewound, but both file-type detection and the
+    # -- temp-file copy below need to read from the start; buffer it once up front --
+    buffered: IO[bytes] | None = None
+    if file is not None and hasattr(file, "seekable") and not file.seekable():
+        buffered = tempfile.SpooledTemporaryFile()  # noqa: SIM115 - closed below
+        shutil.copyfileobj(file, buffered)
+        buffered.seek(0)
+        file = buffered
+
     mime_type = _audio_mime_type(filename, file, metadata_filename)
     set_partition_document_type_from_mime(mime_type)
 
@@ -87,6 +97,8 @@ def partition_audio(
         with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
             shutil.copyfileobj(file, tmp)
             audio_path = tmp.name
+        if buffered is not None:
+            buffered.close()
 
     try:
         agent = SpeechToTextAgent.get_agent(stt_agent)
@@ -144,7 +156,8 @@ def _audio_suffix(file: IO[bytes], metadata_filename: str | None) -> str:
     3. ".wav" as a safe fallback recognised by all STT backends.
     """
     for name in (metadata_filename, getattr(file, "name", None)):
-        if name:
+        # -- `file.name` is an int file descriptor for `os.fdopen()` streams --
+        if isinstance(name, str) and name:
             suffix = Path(name).suffix
             if suffix:
                 return suffix
