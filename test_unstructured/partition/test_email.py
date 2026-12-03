@@ -919,6 +919,100 @@ def test_fallback_used_inside_attached_compound_is_not_emitted_again():
     ]
 
 
+@pytest.mark.parametrize("process_attachments", [False, True])
+@pytest.mark.parametrize("content_source", ["text/plain", "text/html"])
+def test_alternative_promotes_the_complete_compound_body_plan(content_source, process_attachments):
+    prefer_html = content_source == "text/html"
+    plain = MIMEText("Plain fallback." if prefer_html else "")
+    plain.set_param("name", "body.txt")
+    html = MIMEText(
+        "<header>Filtered.</header>" if prefer_html else "<p>HTML fallback.</p>", "html"
+    )
+    html.set_param("name", "body.html")
+    note = MIMEText("Independent note.")
+    note.add_header("Content-Disposition", "attachment", filename="note.txt")
+    compound = _mixed(plain, html, note)
+    compound.add_header("Content-Disposition", "inline", filename="doc.eml")
+    message = MIMEMultipart("alternative")
+    message.attach(MIMEText("", "html" if prefer_html else "plain"))
+    message.attach(compound)
+    elements = partition_email(
+        file=io.BytesIO(message.as_bytes()),
+        metadata_filename="outer.eml",
+        content_source=content_source,
+        process_attachments=process_attachments,
+        skip_headers_and_footers=True,
+        languages=["eng"],
+    )
+    expected = [("Plain fallback." if prefer_html else "HTML fallback.", "outer.eml", None)]
+    if process_attachments:
+        expected.append(("Independent note.", "note.txt", "outer.eml"))
+    assert [
+        (e.text, e.metadata.filename, e.metadata.attached_to_filename) for e in elements
+    ] == expected
+
+
+@pytest.mark.parametrize("content_source", ["text/plain", "text/html"])
+@pytest.mark.parametrize("process_attachments", [False, True])
+@pytest.mark.parametrize("disposition", ["inline", "attachment", None])
+@pytest.mark.parametrize("outer_empty", [False, True])
+def test_parallel_branch_requires_its_fallback_to_be_body_content(
+    content_source, process_attachments, disposition, outer_empty
+):
+    preferred = "html" if content_source == "text/html" else "plain"
+    other = "plain" if preferred == "html" else "html"
+
+    def text_part(value, subtype):
+        return MIMEText(f"<p>{value}</p>" if subtype == "html" else value, subtype)
+
+    outer = MIMEMultipart("parallel")
+    outer.attach(text_part("" if outer_empty else "Outer body.", preferred))
+    nested = MIMEMultipart("mixed")
+    # These ordinary message headers let automatic file dispatch recognize the enclosed email.
+    del nested["Content-Type"]
+    del nested["MIME-Version"]
+    nested["Date"] = "Thu, 1 Jan 2026 12:00:00 +0000"
+    nested["Message-ID"] = "<nested@example.org>"
+    nested["Subject"] = "Nested document"
+    nested["From"] = "sender@example.org"
+    nested["To"] = "reader@example.org"
+    nested["MIME-Version"] = "1.0"
+    nested["Content-Type"] = "multipart/mixed"
+    nested.attach(text_part("Nested body.", preferred))
+    note = text_part("Other text.", other)
+    if disposition:
+        note.add_header(
+            "Content-Disposition",
+            disposition,
+            filename="note.txt" if other == "plain" else "note.html",
+        )
+    nested.attach(note)
+    outer.attach(nested)
+    options = {
+        "metadata_filename": "outer.eml",
+        "content_source": content_source,
+        "process_attachments": process_attachments,
+        "languages": ["eng"],
+    }
+    data = outer.as_bytes()
+    direct = partition_email(file=io.BytesIO(data), **options)
+    automatic = partition(file=io.BytesIO(data), content_type="message/rfc822", **options)
+    expected = [] if outer_empty else [("Outer body.", "outer.eml", None)]
+    if disposition is None:
+        if outer_empty:
+            expected.extend(
+                [("Nested body.", "outer.eml", None), ("Other text.", "outer.eml", None)]
+            )
+    elif process_attachments:
+        expected.extend(
+            [("Nested body.", None, "outer.eml"), ("Other text.", note.get_filename(), "outer.eml")]
+        )
+    for elements in (direct, automatic):
+        assert [
+            (e.text, e.metadata.filename, e.metadata.attached_to_filename) for e in elements
+        ] == expected
+
+
 @pytest.mark.parametrize("wrapper", ["signed", "related"])
 def test_named_primary_remains_the_body_of_a_wrapper(wrapper):
     body = MIMEText("Named primary.")

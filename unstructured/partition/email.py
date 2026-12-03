@@ -689,6 +689,22 @@ class _MessageParts:
     # A parent alternative can select it once among other renditions of the same file.
     rendition_file: _AttachmentRenditions | None = None
 
+    def includes_body(self, candidate: MIMEPart) -> bool:
+        """Whether this part can supply body content after filename classification."""
+        pending: list[_MessageParts] = [self]
+        visited: set[int] = set()
+        while pending:
+            plan = pending.pop()
+            if id(plan) in visited:
+                continue
+            visited.add(id(plan))
+            for fragment in plan.body:
+                if fragment is candidate:
+                    return True
+                if isinstance(fragment, _BodyAlternatives):
+                    pending.extend(fragment.choices)
+        return False
+
     def preferred_body_parts(self) -> Iterator[MIMEPart]:
         for fragment in self.body:
             if isinstance(fragment, MIMEPart):
@@ -877,11 +893,15 @@ class _MessagePlanner:
         named_files: list[tuple[int, _AttachmentRenditions]] = []
         for child in part.iter_parts():
             if primary is not None and self._primary(child) is primary:
-                rank, planner, branch_primary = 0, self, named_primary
+                rank, planner, branch_primary, candidate = 0, self, named_primary, primary
             elif fallback is not None and self._primary(child, other_type) is fallback:
                 # The fallback can itself contain alternatives. Plan it with the subtype
                 # selected by this wrapper, sharing the message's preference-keyed caches.
-                rank, planner = 1, replace(self, _preference=self._preference[::-1])
+                rank, planner, candidate = (
+                    1,
+                    replace(self, _preference=self._preference[::-1]),
+                    fallback,
+                )
                 # When this wrapper supplies the sole named body, both renditions belong
                 # to the message. Otherwise a named fallback remains a separate file.
                 branch_primary = fallback if named_primary is primary else None
@@ -893,6 +913,14 @@ class _MessagePlanner:
                 selected = planner._from_named_file(child)
             else:
                 selected = planner.from_message(child, named_primary=branch_primary)
+            if selected.body and not selected.includes_body(candidate):
+                # A filename can exclude the leaf that led us into this branch. Keep
+                # an independent multipart document intact for attachment dispatch.
+                if child in attachments:
+                    parts.attachments.append((_FileRendition(child),))
+                else:
+                    parts.attachments.extend(selected.attachments)
+                continue
             parts.attachments.extend(selected.attachments)
             if selected.body:
                 choices.append((rank, selected))
@@ -935,7 +963,7 @@ class _MessagePlanner:
                 rendition.primary is named_primary for rendition in named
             ):
                 for rendition in named:
-                    selected = self.from_message(rendition.part, named_primary=rendition.primary)
+                    selected = self.from_body_root(rendition.part)
                     rendition.choice.body = selected.body
                     rendition.choice.attachments = selected.attachments
                     rendition.choice.rendition_file = None
