@@ -501,18 +501,15 @@ class _AttachmentPartitioner:
         cls, rendition: _FileRendition, ctx: EmailPartitioningContext
     ) -> Iterator[Element]:
         partitioner = cls(rendition.part, ctx)
-        if rendition.body is None:
-            elements = partitioner._iter_file_elements()
-        else:
-            # Partition only this document's body. Its enclosures are separate files,
-            # including when another rendition supplies the usable document content.
-            enclosed = EmailPartitioningContext(
-                metadata_file_path=rendition.part.get_filename(),
-                metadata_last_modified=ctx.metadata_last_modified,
-                kwargs=ctx.partitioning_kwargs,
+        try:
+            elements = partitioner._partition_rendition(rendition.body)
+        except EXPECTED_ATTACHMENT_ERRORS as error:
+            logger.warning(
+                "Skipping attachment %s: %s",
+                partitioner._attachment_file_name,
+                f"{type(error).__name__}: {error}",
             )
-            enclosed.msg = cast(EmailMessage, rendition.part)
-            elements = _EmailPartitioner(enclosed).iter_body(rendition.body)
+            return
         for element in elements:
             if not is_attachment_element(element) or element.metadata.attached_to_filename is None:
                 element.metadata.attached_to_filename = (
@@ -521,11 +518,17 @@ class _AttachmentPartitioner:
             mark_as_attachment_element(element)
             yield element
 
-    def _iter_file_elements(self) -> Iterator[Element]:
-        """Partition the byte-stream in the attachment MIME-part into elements.
+    def _partition_rendition(self, body: _MessageParts | None) -> list[Element]:
+        if body is not None:
+            # Its enclosures are separate files, regardless of which body rendition succeeds.
+            enclosed = EmailPartitioningContext(
+                metadata_file_path=self._attachment_file_name,
+                metadata_last_modified=self._ctx.metadata_last_modified,
+                kwargs=self._ctx.partitioning_kwargs,
+            )
+            enclosed.msg = cast(EmailMessage, self._attachment)
+            return list(_EmailPartitioner(enclosed).iter_body(body))
 
-        Generates zero elements if the attachment is not partitionable.
-        """
         # -- `auto.partition()` imports this module, so we need to defer the import to here to
         # -- avoid a circular import.
         from unstructured.partition.auto import partition
@@ -538,25 +541,12 @@ class _AttachmentPartitioner:
         if self._attachment.get_content_type() == "message/rfc822":
             partitioning_kwargs = {**partitioning_kwargs, "content_type": "message/rfc822"}
 
-        # -- partition the attachment --
-        try:
-            elements = partition(
-                file=file,
-                metadata_filename=self._attachment_file_name,
-                metadata_last_modified=self._ctx.metadata_last_modified,
-                **partitioning_kwargs,
-            )
-        except BaseException as e:
-            if not isinstance(e, EXPECTED_ATTACHMENT_ERRORS):
-                raise
-            logger.warning(
-                "Skipping attachment %s: %s",
-                self._attachment_file_name,
-                f"{type(e).__name__}: {e}",
-            )
-            return
-
-        yield from elements
+        return partition(
+            file=file,
+            metadata_filename=self._attachment_file_name,
+            metadata_last_modified=self._ctx.metadata_last_modified,
+            **partitioning_kwargs,
+        )
 
     @cached_property
     def _attached_to_filename(self) -> str | None:
@@ -838,19 +828,22 @@ class _MessagePlanner:
         named_files: list[tuple[int, _AttachmentRenditions]] = []
         for child in part.iter_parts():
             if primary is not None and self._primary(child) is primary:
-                rank, planner = 0, self
+                rank, planner, branch_primary = 0, self, named_primary
             elif fallback is not None and self._primary(child, other_type) is fallback:
                 # The fallback can itself contain alternatives. Plan it with the subtype
                 # selected by this wrapper, sharing the message's preference-keyed caches.
                 rank, planner = 1, replace(self, _preference=self._preference[::-1])
+                # When this wrapper supplies the sole named body, both renditions belong
+                # to the message. Otherwise a named fallback remains a separate file.
+                branch_primary = fallback if named_primary is primary else None
             else:
                 if child.is_attachment() or child in attachments:
                     parts.attachments.append((_FileRendition(child),))
                 continue
-            if planner._is_named_file(child, named_primary):
+            if planner._is_named_file(child, branch_primary):
                 selected = planner._from_named_file(child)
             else:
-                selected = planner.from_message(child, named_primary=named_primary)
+                selected = planner.from_message(child, named_primary=branch_primary)
             parts.attachments.extend(selected.attachments)
             if selected.body:
                 choices.append((rank, selected))
