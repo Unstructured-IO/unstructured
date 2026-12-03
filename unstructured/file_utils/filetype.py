@@ -410,6 +410,13 @@ class _FileTypeDetector:
         if mime_type.endswith("empty"):
             return FileType.EMPTY
 
+        # libmagic can identify JSON directly, bypassing the text differentiator.
+        if extension in (".text", ".txt") and mime_type in (
+            FileType.JSON.mime_type,
+            FileType.NDJSON.mime_type,
+        ):
+            return FileType.TXT
+
         if mime_type.endswith("json") and self._ctx.extension == ".ndjson":
             return FileType.NDJSON
 
@@ -921,7 +928,9 @@ class _TextFileDifferentiator:
             ".rst",
             ".rtf",
             ".tab",
+            ".text",
             ".tsv",
+            ".txt",
         ]:
             # -- a ".json"/".ndjson" source is trusted by extension here (as the other textual
             # -- formats are), so a valid scalar or scalar-per-line payload -- which the
@@ -940,9 +949,6 @@ class _TextFileDifferentiator:
 
         if self._is_eml:
             return FileType.EML
-
-        if extension in (".text", ".txt"):
-            return FileType.TXT
 
         # Safety catch
         if file_type := FileType.from_mime_type(self._ctx.mime_type):
