@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import tempfile
 from pathlib import Path
@@ -144,7 +145,7 @@ def _audio_suffix(file: IO[bytes], metadata_filename: str | None) -> str:
     3. ".wav" as a safe fallback recognised by all STT backends.
     """
     for name in (metadata_filename, getattr(file, "name", None)):
-        if name:
+        if isinstance(name, (str, os.PathLike)):
             suffix = Path(name).suffix
             if suffix:
                 return suffix
