@@ -175,6 +175,23 @@ class DescribeHtmlTable:
         assert isinstance(html_table, HtmlTable)
         assert html_table._table.tag == "table"
 
+    def it_resolves_zero_spans_without_changing_the_working_rows_or_source(self):
+        html_table = HtmlTable.from_html_text(
+            '<table><tbody><tr><td>Prefix</td></tr><tr><td rowspan="0">Group</td></tr>'
+            '<tr><td>Tail</td></tr></tbody><tfoot><tr><td rowspan="0">Footer</td></tr>'
+            "</tfoot></table>"
+        )
+
+        assert html_table.html == (
+            '<table><tr><td>Prefix</td></tr><tr><td rowspan="2">Group</td></tr>'
+            "<tr><td>Tail</td></tr><tr><td>Footer</td></tr></table>"
+        )
+        rows = list(html_table.iter_rows())
+        assert rows[1].max_rowspan is None
+        assert rows[3].max_rowspan is None
+        assert rows[1].source_html == '<tr><td rowspan="0">Group</td></tr>'
+        assert rows[1].row_group_key is not rows[3].row_group_key
+
     @pytest.mark.parametrize(
         "html_text",
         [

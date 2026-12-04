@@ -255,9 +255,39 @@ class HtmlTable:
 
         The HTML contains no human-readability whitespace, attributes, or `<thead>`, `<tbody>`, or
         `<tfoot>` tags. It is made as compact as possible to maximize the semantic content in a
-        given space. This is particularly important for chunking.
+        given space. Zero rowspans are resolved to their original row-group boundary, since the
+        group wrappers are absent from this representation.
         """
-        return etree.tostring(self._table, encoding=str)
+        if not any(
+            HtmlCell(cell).rowspan is None for cell in self._table.xpath("./tr/*[@rowspan]")
+        ):
+            return etree.tostring(self._table, encoding=str)
+
+        rows = list(self.iter_rows())
+        zero_spans: list[tuple[int, int, int]] = []
+        group_key = object()
+        remaining_rows = 0
+        for row_idx in range(len(rows) - 1, -1, -1):
+            row = rows[row_idx]
+            if row.row_group_key is not group_key:
+                group_key = row.row_group_key
+                remaining_rows = 0
+            remaining_rows += 1
+            for cell_idx, cell in enumerate(row.iter_cells()):
+                if cell.rowspan is None:
+                    zero_spans.append((row_idx, cell_idx, remaining_rows))
+
+        # -- Keep the working rows and their zero-span semantics for the table splitter. Only
+        # -- the flattened serialization needs finite spans, including when the whole table fits.
+        table = copy.deepcopy(self._table)
+        table_rows = table.xpath("./tr")
+        for row_idx, cell_idx, rowspan in zero_spans:
+            cell = table_rows[row_idx][cell_idx]
+            if rowspan == 1:
+                cell.attrib.pop("rowspan", None)
+            else:
+                cell.set("rowspan", str(rowspan))
+        return etree.tostring(table, encoding=str)
 
     def iter_rows(self) -> Iterator[HtmlRow]:
         rows = cast("list[HtmlElement]", self._table.xpath("./tr"))
