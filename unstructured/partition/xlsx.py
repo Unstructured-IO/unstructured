@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import math
+import re
 import struct
 from collections import defaultdict
 from contextlib import contextmanager
@@ -52,6 +53,9 @@ DETECTION_ORIGIN: str = "xlsx"
 
 _ZIP_SIGNATURE = b"PK\x03\x04"
 _OLE_SIGNATURE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+
+# -- the shape of the label Pandas gives a repeated header label, e.g. "name.1" --
+_PANDAS_RENAMED_LABEL = re.compile(r".+\.\d+", re.DOTALL)
 
 
 @partition_runtime_telemetry("xlsx")
@@ -211,7 +215,7 @@ class ExcelWorkbookReader:
 
     def parse(self, sheet_name: str, *, header: int | None = None) -> pd.DataFrame:
         """Read one worksheet, optionally preserving individual cell values for table output."""
-        return self._reader.parse(
+        frame = self._reader.parse(
             sheet_name=sheet_name,
             header=header,
             keep_default_na=False,
@@ -219,6 +223,42 @@ class ExcelWorkbookReader:
             # Pandas uses the default factory for each column without an explicit converter.
             converters=defaultdict(lambda: _cell_for_display) if self._for_display else None,
         )
+        if header == 0:
+            return self._restore_repeated_header_labels(sheet_name, frame)
+        return frame
+
+    def _restore_repeated_header_labels(self, sheet_name: str, frame: pd.DataFrame) -> pd.DataFrame:
+        """Give `frame` the header labels the sheet holds where Pandas renamed a repeated one.
+
+        Pandas makes a repeated label unique, writing "name.1" for a second "name". Each label
+        the sheet holds is restored to its column; an empty header cell keeps the "Unnamed: n"
+        label Pandas gives it. The frame is left as read when no label has the shape of a Pandas
+        rename, or when the sheet's header row holds no repeated label.
+        """
+        if not any(
+            isinstance(label, str) and _PANDAS_RENAMED_LABEL.fullmatch(label)
+            for label in frame.columns
+        ):
+            return frame
+        raw = self._reader.parse(
+            sheet_name=sheet_name,
+            header=None,
+            nrows=1,
+            dtype=object,
+            keep_default_na=False,
+            na_values=[""],
+        )
+        fields = list(raw.iloc[0]) if len(raw) else []
+        if len(fields) > len(frame.columns):
+            return frame
+        fields += [pd.NA] * (len(frame.columns) - len(fields))
+        labels = [field for field in fields if not pd.isna(field)]
+        if len(labels) == len(set(labels)):
+            return frame
+        frame.columns = [
+            field if not pd.isna(field) else label for field, label in zip(fields, frame.columns)
+        ]
+        return frame
 
 
 @contextmanager
