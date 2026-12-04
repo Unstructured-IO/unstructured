@@ -1138,17 +1138,21 @@ def derive_element_type_from_text(text: str) -> type[Text] | None:
 # ------------------------------------------------------------------------------------------------
 
 
-# NOTE(VSathveek): `remove_pis=True` drops processing-instruction nodes (e.g. a
-# stray `<?xml ...?>` declaration) at parse time, just as `remove_comments` drops
-# comments. Without it such a node reaches the element traversal as a bare `lxml`
-# `_ProcessingInstruction`, which has no `is_phrasing` and raises AttributeError
-# (issue #4358).
-html_parser = etree.HTMLParser(remove_comments=True, remove_pis=True)
 # -- elements that don't have a registered class get DefaultElement --
 fallback = etree.ElementDefaultClassLookup(element=DefaultElement)
 # -- elements that do have a registered class are assigned that class via lookup --
 element_class_lookup = etree.ElementNamespaceClassLookup(fallback)
-html_parser.set_element_class_lookup(element_class_lookup)
+
+
+def create_html_parser(*, huge_tree: bool = False) -> etree.HTMLParser:
+    """Create a parser with a document-local error log and the partitioner's tag classes."""
+    # Bare comments and processing instructions have no is_phrasing attribute (#4358).
+    parser = etree.HTMLParser(remove_comments=True, remove_pis=True, huge_tree=huge_tree)
+    parser.set_element_class_lookup(element_class_lookup)
+    return parser
+
+
+html_parser = create_html_parser()
 
 # -- register classes --
 element_class_lookup.get_namespace(None).update(
