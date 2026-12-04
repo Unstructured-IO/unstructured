@@ -111,6 +111,46 @@ class Describe_htmlify_matrix_of_spanned_cell_texts:
             "<tr><td>c</td><td>d</td></tr></table>"
         )
 
+    def it_wraps_leading_header_rows_in_thead_with_th_cells_and_body_in_tbody(self):
+        matrix = [
+            [("Metric", 1, 2), ("Revenue", 2, 1)],
+            [("Q1", 1, 1), ("Q2", 1, 1)],
+            [("ARR", 1, 1), ("100", 1, 1), ("120", 1, 1)],
+        ]
+        rendered = htmlify_matrix_of_spanned_cell_texts(matrix, header_row_count=2)
+        assert rendered == (
+            "<table>"
+            "<thead>"
+            '<tr><th rowspan="2">Metric</th><th colspan="2">Revenue</th></tr>'
+            "<tr><th>Q1</th><th>Q2</th></tr>"
+            "</thead>"
+            "<tbody>"
+            "<tr><td>ARR</td><td>100</td><td>120</td></tr>"
+            "</tbody>"
+            "</table>"
+        )
+        parsed = HtmlTable.from_html_text(rendered)
+        assert [row.is_header for row in parsed.iter_rows()] == [True, True, False]
+
+    def it_omits_tbody_when_all_rows_are_header_rows(self):
+        matrix = [[("Col A", 1, 1), ("", 1, 1)]]
+        assert htmlify_matrix_of_spanned_cell_texts(matrix, header_row_count=5) == (
+            "<table><thead><tr><th>Col A</th><th/></tr></thead></table>"
+        )
+
+    def it_escapes_special_characters_and_newlines_inside_header_cells(self):
+        matrix = [[("A & B\nLine 2", 1, 1)], [("val", 1, 1)]]
+        assert htmlify_matrix_of_spanned_cell_texts(matrix, header_row_count=1) == (
+            "<table>"
+            "<thead><tr><th>A &amp; B<br/>Line 2</th></tr></thead>"
+            "<tbody><tr><td>val</td></tr></tbody>"
+            "</table>"
+        )
+
+    def it_rejects_a_negative_header_row_count(self):
+        with pytest.raises(ValueError, match="header_row_count must be non-negative"):
+            htmlify_matrix_of_spanned_cell_texts([[("a", 1, 1)]], header_row_count=-1)
+
 
 class Describe_collapse_matrix_of_keyed_cells_to_spans:
     """Unit-test suite for `html_table.collapse_matrix_of_keyed_cells_to_spans()`."""

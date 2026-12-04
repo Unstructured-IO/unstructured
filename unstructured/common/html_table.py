@@ -37,8 +37,8 @@ def normalize_html_cell_text(cell: HtmlElement) -> str:
     return " ".join(normalized_cell.text_content().split())
 
 
-def _format_td(cell_text: str, colspan: int = 1, rowspan: int = 1) -> str:
-    """Format a single `<td>` element, escaping and normalizing `cell_text`.
+def _format_cell(cell_text: str, colspan: int = 1, rowspan: int = 1, *, tag: str = "td") -> str:
+    """Format a single table cell (`<td>` or `<th>`), escaping and normalizing `cell_text`.
 
     `colspan`/`rowspan` attributes are only omitted when they have their implicit default of 1, to
     minimize character overhead in the common no-span case. A `rowspan` of 0 is emitted since
@@ -57,8 +57,13 @@ def _format_td(cell_text: str, colspan: int = 1, rowspan: int = 1) -> str:
     if rowspan != 1:
         attrs += f' rowspan="{rowspan}"'
 
-    # -- emit void `<td/>` when cell text is empty string --
-    return f"<td{attrs}>{text}</td>" if text else f"<td{attrs}/>"
+    # -- emit void `<td/>`/`<th/>` when cell text is empty string --
+    return f"<{tag}{attrs}>{text}</{tag}>" if text else f"<{tag}{attrs}/>"
+
+
+def _format_td(cell_text: str, colspan: int = 1, rowspan: int = 1) -> str:
+    """Format a single `<td>` element, escaping and normalizing `cell_text`."""
+    return _format_cell(cell_text, colspan=colspan, rowspan=rowspan, tag="td")
 
 
 def htmlify_matrix_of_cell_texts(matrix: Sequence[Sequence[str]]) -> str:
@@ -82,27 +87,49 @@ def htmlify_matrix_of_cell_texts(matrix: Sequence[Sequence[str]]) -> str:
     return f"<table>{''.join(iter_trs(matrix))}</table>" if matrix else ""
 
 
-def _tr_html(cells: Sequence[SpannedCell]) -> str:
+def _tr_html(cells: Sequence[SpannedCell], *, cell_tag: str = "td") -> str:
     """Serialize one `<tr>` from `(cell_text, colspan, rowspan)` triples."""
-    tds = (_format_td(text, colspan, rowspan) for text, colspan, rowspan in cells)
-    return f"<tr>{''.join(tds)}</tr>"
+    rendered_cells = (
+        _format_cell(text, colspan, rowspan, tag=cell_tag) for text, colspan, rowspan in cells
+    )
+    return f"<tr>{''.join(rendered_cells)}</tr>"
 
 
-def htmlify_matrix_of_spanned_cell_texts(matrix: Sequence[Sequence[SpannedCell]]) -> str:
+def htmlify_matrix_of_spanned_cell_texts(
+    matrix: Sequence[Sequence[SpannedCell]], *, header_row_count: int = 0
+) -> str:
     """Like `htmlify_matrix_of_cell_texts()` but each cell can also carry a colspan/rowspan.
 
     Each row of `matrix` is a sequence of `(cell_text, colspan, rowspan)` triples for each
     grid-position that is the top-left corner of a cell; a caller must omit any grid-position
     covered by an earlier cell's colspan/rowspan.
+
+    When `header_row_count` is positive, the first `header_row_count` rows are wrapped in
+    `<thead>` with `<th>` cells and any remaining rows are wrapped in `<tbody>` with `<td>` cells.
+    When `header_row_count` is 0 (the default), flat `<tr><td>...</td></tr>` markup is emitted
+    without row-group wrappers.
     """
+    if header_row_count < 0:
+        raise ValueError(f"header_row_count must be non-negative, got {header_row_count}")
 
-    def iter_trs(rows: Sequence[Sequence[SpannedCell]]) -> Iterator[str]:
-        for row in rows:
-            # -- an empty row is a real grid-row fully covered by a prior row's rowspan, and must
-            # -- still emit a `<tr>` to keep the rowspan's row-count accounting correct --
-            yield _tr_html(row)
+    if not matrix:
+        return ""
 
-    return f"<table>{''.join(iter_trs(matrix))}</table>" if matrix else ""
+    # -- an empty row is a real grid-row fully covered by a prior row's rowspan, and must
+    # -- still emit a `<tr>` to keep the rowspan's row-count accounting correct --
+    n_headers = min(header_row_count, len(matrix))
+    if n_headers == 0:
+        return f"<table>{''.join(_tr_html(row) for row in matrix)}</table>"
+
+    thead_trs = "".join(_tr_html(row, cell_tag="th") for row in matrix[:n_headers])
+    thead_html = f"<thead>{thead_trs}</thead>"
+    body_rows = matrix[n_headers:]
+    tbody_html = (
+        f"<tbody>{''.join(_tr_html(row, cell_tag='td') for row in body_rows)}</tbody>"
+        if body_rows
+        else ""
+    )
+    return f"<table>{thead_html}{tbody_html}</table>"
 
 
 def collapse_matrix_of_keyed_cells_to_spans(
