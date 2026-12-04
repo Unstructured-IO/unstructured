@@ -6,6 +6,7 @@ import copy
 import errno
 import functools
 import importlib
+import inspect
 import io
 import os
 import tempfile
@@ -40,8 +41,9 @@ def _spool_nonseekable_file(func: Callable[..., list[Element]]) -> Callable[...,
     A pipe or socket can't be rewound between file-type detection and partitioning. The copy is
     closed when `func` returns or raises; the caller's stream is never closed. The extension of
     the stream's `name`, if any, is passed on as the private `_detection_file_path` kwarg so
-    detection still sees it.
+    detection still sees it. The input sources are checked before the stream is read.
     """
+    signature = inspect.signature(func)
 
     @functools.wraps(func)
     def wrapper(*args: Any, **kwargs: Any) -> list[Element]:
@@ -49,6 +51,14 @@ def _spool_nonseekable_file(func: Callable[..., list[Element]]) -> Callable[...,
         file = kwargs.get("file")
         if file is None or not hasattr(file, "seekable") or file.seekable():
             return func(*args, **kwargs)
+
+        # -- check the input sources before the stream is consumed
+        bound = signature.bind(*args, **kwargs)
+        exactly_one(
+            file=file,
+            filename=bound.arguments.get("filename"),
+            url=bound.arguments.get("url"),
+        )
 
         name = getattr(file, "name", None)
         hint = (
