@@ -285,6 +285,9 @@ def _reject_encrypted_workbook(file_bytes: bytes) -> None:
 # -- the most unevaluated formula cells one warning names before eliding the rest --
 _UNEVALUATED_FORMULA_CELLS_NAMED = 10
 
+# -- the worksheet element is the only thing above its sheet data --
+_SHEET_DATA_DEPTH = 2
+
 # -- the one cell type whose cached `<v>` is the formula's own string result, so that an empty
 # -- one is a blank result rather than a missing one. A `t="s"` cell's `<v>` is an index into
 # -- the shared-string table and a `t="inlineStr"` cell keeps its text in `<is>`, so neither
@@ -354,27 +357,33 @@ def _warn_on_formula_cells_without_saved_results(file_bytes: bytes) -> None:
 
 
 def _iter_part_elements(
-    zip_file: zipfile.ZipFile, member_name: str, tag: str
+    zip_file: zipfile.ZipFile, member_name: str, name: str
 ) -> Iterator[etree._Element]:
-    """Generate each `tag` element of a package part, holding one of them at a time.
+    """Generate each `name` element of a package part, holding one of them at a time.
 
-    The part is streamed and each element is dropped, along with the siblings already read,
-    before the next is produced, so the whole part is never resident as a tree. The parser
-    resolves no entities, loads no DTD, and reaches no network: lxml resolves internal
-    entities by default, and openpyxl disables that for the same parts, so a package
-    carrying an internal DTD cannot make this expand text the ordinary reader never reads.
+    Every element is released as the parse passes it, along with the siblings already read,
+    whether or not it is one of those asked for. Filtering the parser's events to the wanted
+    name alone was not enough: the rest of the part was still built and stayed resident until
+    the parse ended, and a manifest read for a handful of attributes can carry megabytes the
+    diagnostic has no use for -- an extension subtree after the sheet list, say -- at the point
+    where the worksheet frames are already in memory. The parser resolves no entities, loads no
+    DTD, and reaches no network: lxml resolves internal entities by default, and openpyxl
+    disables that for the same parts, so a package carrying an internal DTD cannot make this
+    expand text the ordinary reader never reads.
     """
     with zip_file.open(member_name) as stream:
         for _, element in etree.iterparse(
             stream,
             events=("end",),
-            tag=tag,
             resolve_entities=False,
             load_dtd=False,
             no_network=True,
             huge_tree=False,
         ):
-            yield element
+            tag = element.tag
+            # -- a comment or processing instruction carries a callable rather than a name --
+            if isinstance(tag, str) and tag.rpartition("}")[2] == name:
+                yield element
             element.clear()
             parent = element.getparent()
             if parent is not None:
@@ -396,7 +405,7 @@ def _worksheet_members(zip_file: zipfile.ZipFile) -> list[tuple[str, str]]:
     rels_name = posixpath.join(workbook_dir, "_rels", f"{workbook_file}.rels")
 
     members_by_rel_id: dict[str, str] = {}
-    for relationship in _iter_part_elements(zip_file, rels_name, "{*}Relationship"):
+    for relationship in _iter_part_elements(zip_file, rels_name, "Relationship"):
         if relationship.get("TargetMode") == "External":
             continue
         if not (relationship.get("Type") or "").endswith("/worksheet"):
@@ -410,7 +419,7 @@ def _worksheet_members(zip_file: zipfile.ZipFile) -> list[tuple[str, str]]:
 
     member_names = set(zip_file.namelist())
     worksheets: list[tuple[str, str]] = []
-    for sheet in _iter_part_elements(zip_file, workbook_name, "{*}sheet"):
+    for sheet in _iter_part_elements(zip_file, workbook_name, "sheet"):
         rel_id = next((v for k, v in sheet.attrib.items() if k.endswith("}id")), "")
         member = members_by_rel_id.get(rel_id, "")
         if member in member_names:
@@ -427,7 +436,7 @@ def _workbook_member_name(zip_file: zipfile.ZipFile) -> str:
     diagnosed. A package that overrides nothing because it redefines the default content type
     for XML leaves the conventional name as the only candidate.
     """
-    for override in _iter_part_elements(zip_file, "[Content_Types].xml", "{*}Override"):
+    for override in _iter_part_elements(zip_file, "[Content_Types].xml", "Override"):
         if (override.get("ContentType") or "") in _WORKBOOK_CONTENT_TYPES:
             return (override.get("PartName") or "").lstrip("/")
     return "xl/workbook.xml"
@@ -464,11 +473,18 @@ class _UnevaluatedFormulaCellFinder:
     the cells in the file and not the sheet's declared dimensions. A cell or row without a
     stored reference takes the position implied by its predecessor, as consumers read it.
 
-    Each element counts only in the SpreadsheetML namespace and only where the schema puts it,
-    so an extension list's own `<f>` or `<v>` is read as the foreign content it is. No cell text
-    is kept: whether the cached value holds any is all the diagnostic asks of it. A document type
-    declaration is refused rather than parsed, since lxml expands internal entities for a parse
-    target whatever the parser is told, and a worksheet has no use for a DTD.
+    Each element counts only in the SpreadsheetML namespace and only where the schema puts it:
+    the sheet data is the worksheet's own child, a row is the sheet data's, a cell is a row's,
+    and a formula or cached value is a cell's. An extension list inherits the worksheet's
+    default namespace, so SpreadsheetML nested in one cannot be told apart by name, and
+    matching a depth alone let it pass for the structure standing at that depth: a nested
+    `sheetData` ended tracking for the real rows that came after it, and a cell below anything
+    else the sheet data carried was counted as one of the worksheet's own.
+
+    No cell text is kept: whether the cached value holds any is all the diagnostic asks of it.
+    A document type declaration is refused rather than parsed, since lxml expands internal
+    entities for a parse target whatever the parser is told, and a worksheet has no use for
+    a DTD.
     """
 
     def __init__(self) -> None:
@@ -476,6 +492,7 @@ class _UnevaluatedFormulaCellFinder:
         self.named_cells: list[str] = []
         self._depth = 0
         self._sheet_data_depth = -1
+        self._row_depth = -1
         self._cell_depth = -1
         self._result_depth = -1
         self._row_num = 0
@@ -494,14 +511,15 @@ class _UnevaluatedFormulaCellFinder:
         namespace, _, name = tag.rpartition("}")
         if namespace.lstrip("{") not in _SPREADSHEET_NAMESPACES:
             return
-        if name == "sheetData":
+        if name == "sheetData" and self._depth == _SHEET_DATA_DEPTH:
             self._sheet_data_depth = self._depth
         elif self._sheet_data_depth < 0:
             return
         elif name == "row" and self._depth == self._sheet_data_depth + 1:
             self._row_num = int(attrib.get("r") or self._row_num + 1)
             self._column_idx = 0
-        elif name == "c" and self._depth == self._sheet_data_depth + 2:
+            self._row_depth = self._depth
+        elif name == "c" and self._depth == self._row_depth + 1:
             reference = attrib.get("r")
             if reference:
                 self._column_idx = column_index_from_string(reference.rstrip("0123456789"))
@@ -537,6 +555,8 @@ class _UnevaluatedFormulaCellFinder:
                     self.count += 1
                     if len(self.named_cells) < _UNEVALUATED_FORMULA_CELLS_NAMED:
                         self.named_cells.append(self._reference)
+            elif name == "row" and self._depth == self._row_depth:
+                self._row_depth = -1
             elif name == "sheetData" and self._depth == self._sheet_data_depth:
                 self._sheet_data_depth = -1
         self._depth -= 1

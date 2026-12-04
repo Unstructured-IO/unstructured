@@ -43,6 +43,7 @@ from unstructured.errors import UnprocessableEntityError
 from unstructured.partition.xlsx import (
     _ConnectedComponent,
     _ConnectedComponents,
+    _iter_part_elements,
     _iter_worksheet_shapes,
     _RowCompactingOpenpyxlReader,
     _SubtableParser,
@@ -1127,6 +1128,119 @@ def test_partition_xlsx_formula_warning_retains_no_worksheet_xml_outside_the_row
 
     assert elements == [Table("Item Amount Rent 1000 Power 450"), Title("Total")]
     assert "worksheet 'Sheet': 1 formula cell(s) have no saved result" in caplog.text
+
+
+def test_the_part_reader_releases_the_elements_it_does_not_match():
+    # -- the diagnostic reads a manifest for a handful of attributes, but a writer may put
+    # -- megabytes of extension content in the same part. Filtering the parser's events to the
+    # -- wanted name left everything else built and resident until the parse ended, and the
+    # -- diagnostic runs once the worksheet frames are already in memory, so that added to the
+    # -- peak rather than replacing it. Padding the part before <sheets> makes the retention
+    # -- observable from inside the loop: an element is now released as the parse passes it,
+    # -- matched or not, so the tree never grows with the padding --
+    filler = b'<ext uri="{PAD}"><t>x</t></ext>'
+    padded = _repackaged(
+        _budget_workbook_file(),
+        {
+            "xl/workbook.xml": lambda content: (
+                "xl/workbook.xml",
+                content.replace(b"<sheets>", b"<extLst>" + filler * 500 + b"</extLst><sheets>"),
+            )
+        },
+    )
+
+    with zipfile.ZipFile(padded) as zip_file:
+        resident = [
+            sum(1 for _ in sheet.getroottree().getroot().iter())
+            for sheet in _iter_part_elements(zip_file, "xl/workbook.xml", "sheet")
+        ]
+
+    assert resident
+    # -- 500 <ext> of two elements each; retaining them put the count past 1,000 --
+    assert max(resident) < 50
+
+
+def test_partition_xlsx_formula_warning_reads_a_workbook_padded_after_its_sheet_list(
+    caplog: pytest.LogCaptureFixture,
+):
+    # -- the same padding where a writer actually puts it. Nothing after <sheets> reaches the
+    # -- loop above, so this covers the diagnostic end to end instead: the sheet list is still
+    # -- read and the worksheet still diagnosed with the ignored content in the way --
+    filler = b'<ext uri="{PAD}"><t>' + b"9" * 2_000 + b"</t></ext>"
+    padded = _repackaged(
+        _budget_workbook_file(),
+        {
+            "xl/workbook.xml": lambda content: (
+                "xl/workbook.xml",
+                content.replace(
+                    b"</workbook>", b"<extLst>" + filler * 2_000 + b"</extLst></workbook>"
+                ),
+            )
+        },
+    )
+
+    with caplog.at_level(logging.WARNING, logger="unstructured"):
+        elements = partition_xlsx(file=padded)
+
+    assert elements == [Table("Item Amount Rent 1000 Power 450"), Title("Total")]
+    assert "worksheet 'Sheet': 1 formula cell(s) have no saved result" in caplog.text
+
+
+def test_partition_xlsx_formula_warning_reads_past_a_nested_sheet_data(
+    caplog: pytest.LogCaptureFixture,
+):
+    # -- an extension list inherits the worksheet's default namespace, so SpreadsheetML nested
+    # -- in one is indistinguishable from the real thing by name. Recognizing <sheetData> at any
+    # -- depth let such a copy end row tracking when it closed, and every row after it -- the
+    # -- uncached formula in B4 among them -- went unread. The sheet data is now recognized only
+    # -- as the worksheet's own child --
+    nested = _repackaged(
+        _budget_workbook_file(),
+        {
+            "xl/worksheets/sheet1.xml": lambda content: (
+                "xl/worksheets/sheet1.xml",
+                content.replace(
+                    b'<c r="A2" t="inlineStr"><is><t>Rent</t></is></c>',
+                    b'<c r="A2" t="inlineStr"><is><t>Rent</t></is>'
+                    b'<extLst><ext uri="{FCE6A71B}">'
+                    b'<sheetData><row r="1"><c r="A1"/></row></sheetData>'
+                    b"</ext></extLst></c>",
+                ),
+            )
+        },
+    )
+
+    with caplog.at_level(logging.WARNING, logger="unstructured"):
+        partition_xlsx(file=nested)
+
+    assert "worksheet 'Sheet': 1 formula cell(s) have no saved result" in caplog.text
+    assert "B4" in caplog.text
+
+
+def test_partition_xlsx_formula_warning_counts_no_cell_outside_a_row(
+    caplog: pytest.LogCaptureFixture,
+):
+    # -- the same depth matching one level down: a cell was recognized two levels below the
+    # -- sheet data, whatever stood between, so a formula in an extension list the sheet data
+    # -- carried was reported as a worksheet cell. A cell is now a row's own child --
+    foreign_cell = _repackaged(
+        _budget_workbook_file(),
+        {
+            "xl/worksheets/sheet1.xml": lambda content: (
+                "xl/worksheets/sheet1.xml",
+                content.replace(
+                    b'<sheetData><row r="1">',
+                    b'<sheetData><extLst><c r="ZZ99"><f>1+1</f></c></extLst><row r="1">',
+                ),
+            )
+        },
+    )
+
+    with caplog.at_level(logging.WARNING, logger="unstructured"):
+        partition_xlsx(file=foreign_cell)
+
+    assert "worksheet 'Sheet': 1 formula cell(s) have no saved result" in caplog.text
+    assert "ZZ99" not in caplog.text
 
 
 def _cell_rewrite(replacement: bytes) -> io.BytesIO:
