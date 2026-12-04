@@ -172,6 +172,37 @@ class _NonSeekableBytesIO(io.BytesIO):
         return False
 
 
+class _ReadCountingNonSeekable(_NonSeekableBytesIO):
+    """A non-seekable BytesIO that counts `read` calls."""
+
+    def __init__(self, *args, **kwargs):
+        """Start with no reads recorded."""
+        super().__init__(*args, **kwargs)
+        self.reads = 0
+
+    def read(self, *args, **kwargs):
+        """Count the call, then read."""
+        self.reads += 1
+        return super().read(*args, **kwargs)
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param(lambda f: partition("doc.txt", file=f), id="positional-filename"),
+        pytest.param(lambda f: partition(filename="doc.txt", file=f), id="keyword-filename"),
+        pytest.param(lambda f: partition(file=f, url="https://example.com/doc.txt"), id="url"),
+    ],
+)
+def test_partition_checks_sources_before_reading_a_nonseekable_stream(call):
+    """Conflicting input sources raise before the non-seekable stream is read or closed."""
+    stream = _ReadCountingNonSeekable(b"Hello world.\n")
+    with pytest.raises(ValueError, match="Exactly one of"):
+        call(stream)
+    assert stream.reads == 0
+    assert not stream.closed
+
+
 @pytest.mark.parametrize("content_type", [None, "application/json"])
 def test_named_nonseekable_stream_partitions_like_named_seekable(content_type):
     """A named non-seekable stream keeps its extension hint and matches the seekable output."""
