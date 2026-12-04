@@ -164,11 +164,13 @@ class HtmlTable:
         header_row_idxs: set[int] | None = None,
         source_row_htmls: Sequence[str] | None = None,
         row_group_keys: Sequence[object] | None = None,
+        has_ignored_row_content: bool = False,
     ):
         self._table = table
         self._header_row_idxs = header_row_idxs or set()
         self._source_row_htmls = tuple(source_row_htmls or ())
         self._row_group_keys = tuple(row_group_keys or ())
+        self.has_ignored_row_content = has_ignored_row_content
 
     @classmethod
     def from_html_text(cls, html_text: str) -> HtmlTable:
@@ -183,6 +185,17 @@ class HtmlTable:
         # -- compactification strips those details --
         rows = cast("list[HtmlElement]", table.xpath("./tr | ./thead/tr | ./tbody/tr | ./tfoot/tr"))
         source_row_htmls = tuple(etree.tostring(tr, encoding=str) for tr in rows)
+        # -- exclude ignored row children from working HTML as well as cell-text sizing; the
+        # -- original row markup remains available in `source_row_htmls` --
+        has_ignored_row_content = False
+        for tr in rows:
+            for child in list(tr):
+                if child.tag not in ("td", "th"):
+                    if (isinstance(child.tag, str) and "".join(child.itertext()).strip()) or (
+                        child.tail and child.tail.strip()
+                    ):
+                        has_ignored_row_content = True
+                    tr.remove(child)
         header_row_idxs = set()
         for idx, tr in enumerate(rows):
             cells = cast("list[HtmlElement]", tr.xpath("./th | ./td"))
@@ -245,6 +258,7 @@ class HtmlTable:
             header_row_idxs=header_row_idxs,
             source_row_htmls=source_row_htmls,
             row_group_keys=row_group_keys,
+            has_ignored_row_content=has_ignored_row_content,
         )
 
     @cached_property
@@ -300,7 +314,7 @@ class HtmlRow:
         return etree.tostring(self._tr, encoding=str)
 
     def iter_cells(self) -> Iterator[HtmlCell]:
-        for td in self._tr:
+        for td in self._tr.iterchildren("td", "th"):
             yield HtmlCell(td)
 
     @property
@@ -327,7 +341,7 @@ class HtmlRow:
 
         A cell that is empty or contains only whitespace does not generate a string.
         """
-        for td in self._tr:
+        for td in self._tr.iterchildren("td", "th"):
             text = normalize_html_cell_text(td)
             if not text:
                 continue
@@ -358,7 +372,7 @@ class HtmlRow:
         removed, when the correction is `1`); everything else is preserved unchanged.
         """
         tr = copy.deepcopy(self._tr)
-        for td in tr:
+        for td in tr.iterchildren("td", "th"):
             rowspan = HtmlCell(td).rowspan
             if rowspan is not None and rowspan <= max_rowspan:
                 continue  # -- already fits; leave this cell untouched --

@@ -1380,10 +1380,24 @@ class _TableChunker:
         return [orig_table]
 
     @cached_property
+    def _use_filtered_table_text(self) -> bool:
+        """Whether ignored row content requires text to follow the filtered working HTML."""
+        # -- PowerPoint can legitimately contain merged-cell text absent from its HTML. Keep
+        # -- that original text and the existing text-only fallback for oversized tables.
+        return (
+            self._table.metadata.filetype not in (FileType.PPT.mime_type, FileType.PPTX.mime_type)
+            and self._html_table is not None
+            and self._html_table.has_ignored_row_content
+        )
+
+    @cached_property
     def _table_text(self) -> str:
         """The text in this table, not including any overlap-prefix or extra whitespace."""
         if not self._table.text:
             return ""
+        if self._use_filtered_table_text:
+            assert self._html_table is not None
+            return self._html_table.text
         return " ".join(self._table.text.split())
 
     @cached_property
@@ -1391,6 +1405,8 @@ class _TableChunker:
         """The text for this chunk, including the overlap-prefix when present."""
         overlap_prefix = self._overlap_prefix
         table_text = "" if not self._table.text else self._table.text.strip()
+        if self._use_filtered_table_text:
+            table_text = self._table_text
         # -- use row-separator between overlap and table-text --
         return overlap_prefix + "\n" + table_text if overlap_prefix else table_text
 
@@ -2816,7 +2832,7 @@ class _HtmlTableSplitter:
 
     @staticmethod
     def _as_header_row_html(row: HtmlRow, max_rowspan: int) -> str:
-        """Serialize `row` preserving source HTML while converting direct-child `<td>` to `<th>`.
+        """Serialize `row` preserving source cells while converting direct-child `<td>` to `<th>`.
 
         Clips any cell's `rowspan` down to `max_rowspan` -- the number of header rows actually
         being prepended -- so a repeated header can never claim rows beyond its own synthetic
@@ -2829,7 +2845,10 @@ class _HtmlTableSplitter:
         if tr is None:
             return row.html_clipped_to_rows(max_rowspan)
 
-        for cell in tr:
+        for cell in list(tr):
+            if cell.tag not in ("td", "th"):
+                tr.remove(cell)
+                continue
             rowspan = HtmlCell(cell).rowspan
             if rowspan is None or rowspan > max_rowspan:
                 if max_rowspan <= 1:
