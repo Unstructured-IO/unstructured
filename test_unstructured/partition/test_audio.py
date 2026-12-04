@@ -325,6 +325,61 @@ def test_partition_audio_cleans_up_when_non_seekable_detection_fails(
     assert not stream.closed
 
 
+class _TempFileFailingOnClose:
+    """Wraps a real temporary file whose `close()` (the final flush) raises after closing it."""
+
+    def __init__(self, real: IO[bytes], write_error: BaseException | None):
+        self._real = real
+        self._write_error = write_error
+        self.name = real.name
+
+    def write(self, data: bytes) -> int:
+        if self._write_error is not None:
+            raise self._write_error
+        return self._real.write(data)
+
+    def close(self) -> None:
+        self._real.close()
+        raise OSError("flush failed")
+
+    def __enter__(self) -> _TempFileFailingOnClose:
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.close()
+
+
+@pytest.mark.parametrize(
+    ("write_error", "expected_error"),
+    [(None, "flush failed"), (OSError("disk full"), "disk full")],
+    ids=["final-close-fails", "write-and-close-fail"],
+)
+@patch("unstructured.partition.audio.SpeechToTextAgent.get_agent")
+def test_partition_audio_cleans_up_when_temp_file_close_fails(
+    mock_get_agent, write_error, expected_error, isolated_tempdir: Path
+):
+    """A failing flush/close never leaves the staged recording on disk, and the first error wins."""
+    real_named_temp = tempfile.NamedTemporaryFile
+
+    def named_temp_failing_on_close(*args, **kwargs):
+        return _TempFileFailingOnClose(real_named_temp(*args, **kwargs), write_error)
+
+    stream = _NonSeekableStream([b"RIFF", b"more audio"])
+
+    with (
+        patch(
+            "unstructured.partition.audio.tempfile.NamedTemporaryFile",
+            named_temp_failing_on_close,
+        ),
+        pytest.raises(OSError, match=expected_error),
+    ):
+        partition_audio(file=stream)
+
+    mock_get_agent.return_value.transcribe_segments.assert_not_called()
+    assert list(isolated_tempdir.iterdir()) == []
+    assert not stream.closed
+
+
 @pytest.mark.parametrize("name", ["clip.mp3", Path("clip.mp3")])
 @patch("unstructured.partition.audio.SpeechToTextAgent.get_agent")
 def test_partition_audio_keeps_name_of_non_seekable_file(mock_get_agent, name):

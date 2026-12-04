@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import tempfile
 from pathlib import Path
@@ -173,22 +174,29 @@ def _copy_to_temp_file(file: IO[bytes], suffix: str) -> str:
     The copy is streamed in chunks, so a large recording is never held in memory. A read that
     returns `None` or raises `BlockingIOError` means a non-blocking stream has no data available
     *yet*, not that it ended, so it is rejected rather than transcribing a partial recording. The
-    temporary file is removed when the copy fails; `file` itself is left open for the caller.
+    temporary file is removed whenever the copy fails, including when its final flush or close
+    fails, and the first error is the one raised; `file` itself is left open for the caller.
     """
-    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
-        try:
-            while True:
-                try:
-                    chunk = file.read(_COPY_CHUNK_SIZE)
-                except BlockingIOError as e:
-                    raise ValueError(_NON_BLOCKING_STREAM_ERROR) from e
-                if chunk is None:
-                    raise ValueError(_NON_BLOCKING_STREAM_ERROR)
-                if not chunk:
-                    break
-                tmp.write(chunk)
-        except BaseException:
+    # -- not a `with` block: its implicit close could raise past the cleanup below --
+    tmp = tempfile.NamedTemporaryFile(suffix=suffix, delete=False)  # noqa: SIM115
+    try:
+        while True:
+            try:
+                chunk = file.read(_COPY_CHUNK_SIZE)
+            except BlockingIOError as e:
+                raise ValueError(_NON_BLOCKING_STREAM_ERROR) from e
+            if chunk is None:
+                raise ValueError(_NON_BLOCKING_STREAM_ERROR)
+            if not chunk:
+                break
+            tmp.write(chunk)
+        tmp.close()
+    except BaseException:
+        # -- the path is never returned on failure, so it must not outlive this call; a close
+        # -- error here must not mask the original one nor skip the unlink --
+        with contextlib.suppress(Exception):
             tmp.close()
-            Path(tmp.name).unlink(missing_ok=True)
-            raise
+        with contextlib.suppress(OSError):
+            os.unlink(tmp.name)
+        raise
     return tmp.name
