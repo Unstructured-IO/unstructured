@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import contextlib
-import shutil
-import tempfile
 from typing import IO, Any, Iterator, Optional, cast
 
 from unstructured.chunking import add_chunking_strategy
@@ -15,6 +13,7 @@ from unstructured.partition.common.common import (
 )
 from unstructured.partition.common.metadata import apply_metadata, get_last_modified_date
 from unstructured.partition.csv import (
+    _spooled_copy,
     check_cell_count,
     dataframe_to_html,
     open_file_path,
@@ -47,7 +46,10 @@ def partition_tsv(
         its address as `url` to `partition()`.
     file
         A file-like object using "rb" mode --> open(filename, "rb"). Exactly one of `filename`
-        and `file` must be provided.
+        and `file` must be provided. A stream whose `seekable()` query returns `False`, such as the
+        read end of a pipe, is read once into a temporary file. A read of it that returns `None`
+        because it would block raises `ValueError`, and a read that raises `BlockingIOError`
+        propagates it.
     include_header
         Determines whether or not header info info is included in text and medatada.text_as_html.
     infer_table_structure
@@ -103,7 +105,9 @@ def _rereadable(file: IO[bytes]) -> Iterator[IO[bytes]]:
     """`file` itself if it can seek, otherwise a spooled copy of the rest of it.
 
     The size check and the read each read the file, so a stream that cannot seek back (e.g. a
-    pipe or socket) is copied once to a temporary file, which spills to disk when large.
+    pipe or socket) is copied once to a temporary file, which spills to disk when large. A read
+    of such a stream that returns `None` because it would block raises `ValueError` rather than
+    ending the copy at that point, and one that raises `BlockingIOError` propagates it.
     """
     try:
         seekable = file.seekable()
@@ -112,10 +116,6 @@ def _rereadable(file: IO[bytes]) -> Iterator[IO[bytes]]:
     if seekable:
         yield file
         return
-    with tempfile.SpooledTemporaryFile(max_size=_SPOOL_MAX_MEMORY_BYTES) as copy:
-        shutil.copyfileobj(file, copy)
+    with _spooled_copy(file) as copy:
         copy.seek(0)
         yield cast(IO[bytes], copy)
-
-
-_SPOOL_MAX_MEMORY_BYTES = 64 * 1024 * 1024
