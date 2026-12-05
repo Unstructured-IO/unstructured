@@ -9,7 +9,7 @@ import os
 import re
 import zipfile
 from functools import cached_property
-from typing import IO, Any, Iterable, Iterator, Protocol, Type
+from typing import IO, Any, Iterable, Iterator, Protocol, Sequence, Type
 
 import docx
 from docx.document import Document
@@ -33,6 +33,7 @@ from typing_extensions import TypeAlias
 from unstructured.chunking import add_chunking_strategy
 from unstructured.cleaners.core import clean_bullets
 from unstructured.common.html_table import (
+    SpannedCell,
     collapse_matrix_of_keyed_cells_to_spans,
     htmlify_matrix_of_spanned_cell_texts,
 )
@@ -547,21 +548,23 @@ class _DocxPartitioner:
             </tbody>
             </table>
 
-        A merged cell (`gridSpan` and/or `vMerge`) is emitted as a single `<td>` carrying the
+        A merged cell (`gridSpan` and/or `vMerge`) is emitted as a single cell carrying the
         appropriate `colspan`/`rowspan` attribute rather than being repeated into every grid
         position it visually covers.
 
-        `is_nested` is used for recursive calls when a nested table is encountered. Certain
-        behaviors are different in that case, but the caller can safely ignore that parameter and
-        allow it to take its default value.
+        Contiguous leading rows that declare an enabled OOXML `<w:tblHeader/>` property are
+        wrapped in `<thead>` with `<th>` cells (and remaining rows in `<tbody>` with `<td>`
+        cells), unless a vertical merge crosses the header/body boundary, in which case the
+        header prefix is trimmed back to preserve valid HTML row-group spans.
 
         The HTML needs a matrix with one entry per layout-grid position. Those counts come from
         `w:gridBefore`, `w:gridAfter` and `w:gridSpan` values, which a small document can set to
         millions, so `None` is returned once this document's tables exceed `DOCX_TABLE_MAX_CELLS`
         grid positions in total. The table's text is still extracted.
         """
+        rows = list(table.rows)
         try:
-            n_grid_cells = sum(_row_grid_width(row) for row in table.rows)
+            n_grid_cells = sum(_row_grid_width(row) for row in rows)
         except Exception as e:
             # -- e.g. a `w:gridSpan` value that is not a number; the grid size is unknown, so do
             # -- not expand it. The table's text is still extracted from its physical cells. --
@@ -697,9 +700,12 @@ class _DocxPartitioner:
             for text, cell in iter_row_cells(row):
                 yield text, (cell._tc if cell is not None else object())
 
-        matrix = [list(iter_row_merge_keyed_texts(row)) for row in table.rows]
+        matrix = [list(iter_row_merge_keyed_texts(row)) for row in rows]
         spanned_matrix = collapse_matrix_of_keyed_cells_to_spans(matrix)
-        return htmlify_matrix_of_spanned_cell_texts(spanned_matrix)
+        header_row_count = _leading_header_row_count(rows, spanned_matrix)
+        return htmlify_matrix_of_spanned_cell_texts(
+            spanned_matrix, header_row_count=header_row_count
+        )
 
     @cached_property
     def _document(self) -> Document:
@@ -1344,7 +1350,62 @@ def _row_grid_width(row: _Row) -> int:
 
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
+_ON_VALUES = frozenset(("1", "true", "on"))
 _OFF_VALUES = frozenset(("0", "false", "off"))
+
+
+def _row_is_table_header(row: _Row) -> bool:
+    """Return True when `row` declares an enabled OOXML `<w:tblHeader/>` property.
+
+    Per ECMA-376 section 17.4.49, `<w:tblHeader>` lives inside `<w:trPr>` and uses `ST_OnOff`:
+    omitting `w:val` means enabled, `"1"`/`"true"`/`"on"` enables it, and
+    `"0"`/`"false"`/`"off"` (or any unrecognized value) disables it. When multiple
+    `<w:tblHeader>` elements appear in `<w:trPr>`, the last one takes precedence.
+    """
+    tr_pr = row._tr.find(_W + "trPr")
+    if tr_pr is None:
+        return False
+    tbl_headers = tr_pr.findall(_W + "tblHeader")
+    if not tbl_headers:
+        return False
+    raw_val = tbl_headers[-1].get(_W + "val")
+    if raw_val is None:
+        return True
+    return raw_val.strip().lower() in _ON_VALUES
+
+
+def _leading_header_row_count(
+    rows: Sequence[_Row], spanned_matrix: Sequence[Sequence[SpannedCell]]
+) -> int:
+    """Number of leading `rows` that form a valid HTML `<thead>` group.
+
+    Per ECMA-376 section 17.4.49, repeating table header rows must be a contiguous block
+    starting at the first row of the table; `<w:tblHeader/>` on later non-contiguous rows is
+    ignored. In addition, an HTML `rowspan` cannot cross from `<thead>` into `<tbody>`, so if
+    any header row's vertical merge extends past the candidate header prefix, the prefix is
+    trimmed to the earliest row whose span crosses that boundary.
+    """
+    header_count = 0
+    for row in rows:
+        if not _row_is_table_header(row):
+            break
+        header_count += 1
+
+    while header_count > 0:
+        earliest_crossing: int | None = None
+        for row_idx in range(header_count):
+            for _, _, rowspan in spanned_matrix[row_idx]:
+                if rowspan > 1 and row_idx + rowspan > header_count:
+                    earliest_crossing = row_idx
+                    break
+            if earliest_crossing is not None:
+                break
+        if earliest_crossing is None:
+            break
+        header_count = earliest_crossing
+
+    return header_count
+
 
 _UNWRAPPED_TAGS = frozenset(
     _W + tag for tag in ("ins", "moveTo", "customXml", "smartTag", "fldSimple", "dir", "bdo")
