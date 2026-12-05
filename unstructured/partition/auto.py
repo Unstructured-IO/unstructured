@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 import copy
+import errno
+import functools
 import importlib
+import inspect
 import io
+import os
+import tempfile
 from typing import IO, Any, Callable, Optional
 
 from typing_extensions import TypeAlias
@@ -24,8 +29,64 @@ from unstructured.utils import dependency_exists
 
 Partitioner: TypeAlias = Callable[..., list[Element]]
 
+# -- same threshold as `_SPOOL_MAX_MEMORY_BYTES` in `partition/tsv.py`, which is not imported here
+# -- because it pulls in pandas
+_SPOOL_MAX_MEMORY_BYTES = 64 * 1024 * 1024
+_COPY_CHUNK_BYTES = 1024 * 1024
+
+
+def _spool_nonseekable_file(func: Callable[..., list[Element]]) -> Callable[..., list[Element]]:
+    """Copy a non-seekable `file` into a spooled temp file before calling `func`.
+
+    A pipe or socket can't be rewound between file-type detection and partitioning. The copy is
+    closed when `func` returns or raises; the caller's stream is never closed. The extension of
+    the stream's `name`, if any, is passed on as the private `_detection_file_path` kwarg so
+    detection still sees it. The input sources are checked before the stream is read.
+    """
+    signature = inspect.signature(func)
+
+    @functools.wraps(func)
+    def wrapper(*args: Any, **kwargs: Any) -> list[Element]:
+        """Spool the stream when it is non-seekable, then call the wrapped function."""
+        file = kwargs.get("file")
+        if file is None or not hasattr(file, "seekable") or file.seekable():
+            return func(*args, **kwargs)
+
+        # -- check the input sources before the stream is consumed
+        bound = signature.bind(*args, **kwargs)
+        exactly_one(
+            file=file,
+            filename=bound.arguments.get("filename"),
+            url=bound.arguments.get("url"),
+        )
+
+        name = getattr(file, "name", None)
+        hint = (
+            name
+            if isinstance(name, (str, os.PathLike)) and os.path.splitext(name)[1] != ""
+            else None
+        )
+        # -- a read that returns `None` means a non-blocking stream has no data right now, which
+        # -- is not EOF; raise rather than partition a partial document
+        with tempfile.SpooledTemporaryFile(max_size=_SPOOL_MAX_MEMORY_BYTES) as spool:
+            while True:
+                chunk = file.read(_COPY_CHUNK_BYTES)
+                if chunk is None:
+                    raise BlockingIOError(
+                        errno.EAGAIN,
+                        "file is non-blocking and has no data available; pass a blocking stream",
+                    )
+                if not chunk:
+                    break
+                spool.write(chunk)
+            spool.seek(0)
+            return func(*args, **{**kwargs, "file": spool, "_detection_file_path": hint})
+
+    return wrapper
+
 
 @partition_runtime_telemetry()
+@_spool_nonseekable_file
 def partition(
     filename: Optional[str] = None,
     *,
@@ -148,6 +209,8 @@ def partition(
     """
     exactly_one(file=file, filename=filename, url=url)
 
+    detection_file_path = kwargs.pop("_detection_file_path", None)
+
     kwargs.setdefault("metadata_filename", metadata_filename)
 
     if pdf_infer_table_structure:
@@ -177,7 +240,7 @@ def partition(
             file=file,
             encoding=encoding,
             content_type=content_type,
-            metadata_file_path=metadata_filename,
+            metadata_file_path=detection_file_path or metadata_filename,
         )
 
     set_partition_document_type(file_type)
