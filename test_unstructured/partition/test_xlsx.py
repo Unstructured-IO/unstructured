@@ -727,6 +727,35 @@ def test_partition_xlsx_with_find_subtables_False_and_infer_table_structure_Fals
     assert all(e.metadata.text_as_html is None for e in elements)
 
 
+@pytest.mark.parametrize("find_subtable", [True, False])
+@pytest.mark.parametrize("include_header", [True, False])
+def test_partition_xlsx_reads_a_line_break_or_tab_in_a_cell_as_whitespace(
+    tmp_path: Path, find_subtable: bool, include_header: bool
+):
+    file_path = _write_xlsx(
+        tmp_path,
+        {
+            "Sheet": {
+                (1, 1): "Item",
+                (1, 2): "Notes",
+                (2, 1): "Widget",
+                (2, 2): "first line\nsecond line",
+                (3, 1): "Gadget\tA",
+                (3, 2): "a\r\nb",
+            }
+        },
+    )
+
+    (table,) = partition_xlsx(file_path, find_subtable=find_subtable, include_header=include_header)
+
+    assert table.text == "Item Notes Widget first line second line Gadget A a b"
+    assert table.metadata.text_as_html is not None
+    assert "\\n" not in table.metadata.text_as_html
+    assert "\\t" not in table.metadata.text_as_html
+    assert "\\r" not in table.metadata.text_as_html
+    assert "<td>first line second line</td>" in table.metadata.text_as_html
+
+
 # ------------------------------------------------------------------------------------------------
 # UNIT TESTS
 # ------------------------------------------------------------------------------------------------
