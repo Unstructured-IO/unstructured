@@ -24,7 +24,6 @@ from docx.section import Section, _Footer, _Header
 from docx.table import Table as DocxTable
 from docx.table import _Cell, _Row
 from docx.text.hyperlink import Hyperlink
-from docx.text.pagebreak import RenderedPageBreak
 from docx.text.paragraph import Paragraph
 from docx.text.run import Run
 from lxml import etree
@@ -436,7 +435,7 @@ class _DocxPartitioner:
             elif isinstance(  # pyright: ignore[reportUnnecessaryIsInstance]
                 block_item, DocxTable
             ):
-                yield from self._iter_table_element(block_item)
+                yield from self._iter_table_element(block_item, self._list_labels)
 
             # -- A paragraph-level sectPr marks the final paragraph governed by the current
             # -- section. The final section's sectPr lives directly under w:body, so it is handled
@@ -467,7 +466,7 @@ class _DocxPartitioner:
                 yield from self._iter_paragraph_elements(block_item)
             # -- can only be a Paragraph or Table so far but more types may come later --
             elif isinstance(block_item, DocxTable):  # pyright: ignore[reportUnnecessaryIsInstance]
-                yield from self._iter_table_element(block_item)
+                yield from self._iter_table_element(block_item, self._list_labels)
 
     def _classify_paragraph_to_element(
         self, paragraph: Paragraph, label: str = ""
@@ -863,73 +862,49 @@ class _DocxPartitioner:
         anchors the text box, see `._iter_text_box_elements()`.
         """
 
-        def iter_paragraph_items(paragraph: Paragraph) -> Iterator[Paragraph | RenderedPageBreak]:
-            """Generate Paragraph and RenderedPageBreak items from `paragraph`.
-
-            Each generated paragraph is the portion of the paragraph on the same page. When the
-            paragraph contains no page-breaks, it is iterated unchanged and iteration stops. When
-            there is a page-break, in general there one paragraph "fragment" before the page break,
-            the page break, and then the fragment after the page break. However many combinations
-            are possible. The first item can be either a page-break or a paragraph, but the type
-            always alternates throughout the sequence.
-            """
-            if not paragraph.contains_page_break:
-                yield paragraph
-                return
-
-            page_break = paragraph.rendered_page_breaks[0]
-
-            # -- preceding-fragment is None when first paragraph content is a page-break --
-            preceding_paragraph_fragment = page_break.preceding_paragraph_fragment
-            if preceding_paragraph_fragment:
-                yield preceding_paragraph_fragment
-
-            yield page_break
-
-            # -- following-fragment is None when page-break is last paragraph content. This is
-            # -- probably quite rare (Word moves these to the start of the next paragraph) but
-            # -- easier to check for it than prove it can't happen.
-            following_paragraph_fragment = page_break.following_paragraph_fragment
-            # -- the paragraph fragment following a page-break can itself contain another
-            # -- page-break; this would also be quite rare, but it can happen so we just recurse
-            # -- into the second fragment the same way we handled the original paragraph
-            if following_paragraph_fragment:
-                yield from iter_paragraph_items(following_paragraph_fragment)
-
+        has_box_table = paragraph._p in self._box_table_anchors
         label = self._list_labels.label(paragraph)
-        # -- the text boxes anchored before the first rendered page-break, then those anchored
-        # -- between it and the next one, and so on --
-        text_boxes_by_page = iter(_text_boxes_by_page(paragraph._p))
-        for item in iter_paragraph_items(paragraph):
-            if isinstance(item, Paragraph):
-                yield from self._classify_paragraph_to_element(item, label)
-                yield from self._iter_paragraph_images(item)
-                if _paragraph_text(item).strip():
-                    label = ""
-            else:
-                yield from self._iter_text_box_elements(paragraph, next(text_boxes_by_page, ()))
+        for page, (fragment, picture_fragment) in enumerate(_paragraph_pages(paragraph)):
+            if page:
                 yield from self._opts.increment_page_number()
+            if fragment is None:
+                continue
+            if has_box_table:
+                # The block reader can unwrap alternatives only in its own XML. A missing
+                # picture fragment already gave us a private copy of this side of the break.
+                if picture_fragment is not None:
+                    fragment = Paragraph(copy.deepcopy(fragment._p), fragment._parent)
+                _prepare_text_box_tables(fragment._p, paragraph._p.nsmap)
+            if has_box_table or picture_fragment is not None:
+                yield from self._classify_paragraph_to_element(fragment, label)
+                if _paragraph_text(fragment).strip():
+                    label = ""
+            if picture_fragment is not None:
+                yield from self._iter_paragraph_images(picture_fragment)
+            yield from self._iter_text_box_elements(fragment, _text_boxes(fragment._p))
 
-        yield from self._iter_text_box_elements(
-            paragraph, itertools.chain.from_iterable(text_boxes_by_page)
+    @cached_property
+    def _box_table_anchors(self) -> set[CT_P]:
+        """Body paragraphs whose shapes contain tables, including tables in nested boxes."""
+        return set(
+            self._document.element.body.xpath(
+                ".//w:txbxContent[.//w:tbl]/ancestor::w:p[parent::w:body]"
+            )
         )
 
     def _iter_text_box_elements(
         self, paragraph: Paragraph, text_boxes: Iterable[etree._Element]
     ) -> Iterator[Element]:
-        """Generate the elements of the paragraphs in `text_boxes`, anchored in `paragraph`.
+        """Generate the paragraphs and tables in each text box anchored in `paragraph`.
 
-        The runs of an inline DrawingML shape are part of the text of the paragraph that holds it,
-        but any other text box, floating or VML, is only anchored in its paragraph. Each paragraph
-        in such a text box is classified like a body paragraph, in document order, and is followed
-        by the elements of any text box anchored in it.
+        Read the blocks of each box in document order. An inline DrawingML box containing
+        only paragraphs contributes its runs directly to the anchor instead.
 
         A text box sits on the page of the run it is anchored in, so a rendered page-break in it
         neither splits its paragraph nor starts a page. Its paragraphs are not sent to the picture
         sub-partitioner, which already receives the paragraph the text box is anchored in.
 
-        A table in a text box gives no element, but the list counters of the text box advance
-        through it, like those of the body through a table in the body.
+        Each table advances the list counters of its enclosing box.
         """
         for text_box in text_boxes:
             # NOTE(tanishqbaweja): Word numbers the list paragraphs of each text box on their own,
@@ -940,7 +915,9 @@ class _DocxPartitioner:
             list_labels = self._list_labels.with_new_counters()
             for block in text_box.iterchildren(qn("w:p"), qn("w:tbl")):
                 if isinstance(block, CT_Tbl):
-                    self._advance_table_numbering(DocxTable(block, paragraph._parent), list_labels)
+                    yield from self._iter_table_element(
+                        DocxTable(block, paragraph._parent), list_labels
+                    )
                     continue
                 text_box_paragraph = Paragraph(block, paragraph._parent)
                 label = list_labels.label(text_box_paragraph)
@@ -1068,9 +1045,9 @@ class _DocxPartitioner:
         # -- which need our help to get the page-breaks right.
         return
 
-    def _iter_table_element(self, table: DocxTable) -> Iterator[Table]:
+    def _iter_table_element(self, table: DocxTable, list_labels: _ListLabels) -> Iterator[Table]:
         """Generate zero-or-one Table element for a DOCX `w:tbl` XML element."""
-        self._advance_table_numbering(table, self._list_labels)
+        self._advance_table_numbering(table, list_labels)
         # -- at present, we always generate exactly one Table element, but we might want
         # -- to skip, for example, an empty table.
         html_table = (
@@ -1408,14 +1385,42 @@ def _content_control_children(sdt: BaseOxmlElement) -> list[BaseOxmlElement] | N
 # ================================================================================================
 
 
+def _paragraph_pages(paragraph: Paragraph) -> Iterator[tuple[Paragraph | None, Paragraph | None]]:
+    """Yield the text and picture fragments for each page of the original paragraph.
+
+    python-docx can omit a fragment containing only AlternateContent or VML. Its public
+    fragments are the picture reader's contract. Preserve boxes on the omitted side
+    for the block reader, using the same cut and hyperlink boundaries. Only table anchors
+    contribute text from an omitted side. Pictures follow python-docx's public fragments.
+    """
+    while paragraph.contains_page_break:
+        page_break = paragraph.rendered_page_breaks[0]
+        preceding = page_break.preceding_paragraph_fragment
+        text = preceding
+        if preceding is None and next(paragraph._p.iter(_W + "txbxContent"), None) is not None:
+            text = Paragraph(page_break._element.preceding_fragment_p, paragraph._parent)
+        yield text, preceding
+
+        following = page_break.following_paragraph_fragment
+        if following is None:
+            text = (
+                Paragraph(page_break._element.following_fragment_p, paragraph._parent)
+                if next(paragraph._p.iter(_W + "txbxContent"), None) is not None
+                else None
+            )
+            yield text, None
+            return
+        paragraph = following
+    yield paragraph, paragraph
+
+
 def _paragraph_text(paragraph: Paragraph) -> str:
     """The text of `paragraph` that becomes element text: its runs, hyperlinks and inline runs.
 
     The runs of an inline shape in a text box that `paragraph` anchors belong instead to the
     paragraph of the text box that holds the shape in one of its runs. An inline shape no such
-    paragraph holds, in a table in the text box for example, stays part of
-    the text of `paragraph`, and so does one in a text box that is only in `mc:Fallback`, which is
-    not read.
+    paragraph holds, for example in a table cell, stays part of the anchor text. Table text and
+    HTML use the ordinary cell serializer. It does not extract drawings anchored in cells.
     """
     p = paragraph._p
     return "".join(e.text for e in _PARAGRAPH_TEXT_XPATH(p, depth=_text_box_depth(p)))
@@ -1424,9 +1429,8 @@ def _paragraph_text(paragraph: Paragraph) -> str:
 def _text_boxes(p: CT_P) -> list[etree._Element]:
     """The `w:txbxContent` element of each text box anchored in `p`, in document order.
 
-    A text box in an inline DrawingML shape (`wp:inline`) is left out because its runs are part of
-    the text of `p`. Later choices and the VML fallback copy are skipped. A text box nested in
-    another text box is read with that one.
+    Inline DrawingML boxes containing only paragraphs contribute their runs to the text of `p`.
+    Each nested box is read with the paragraph that anchors it.
     """
     return _TEXT_BOXES_XPATH(p, depth=_text_box_depth(p))
 
@@ -1441,24 +1445,6 @@ def _has_numbering_outside_text_boxes(p: CT_P) -> bool:
     return any(boxes.isdisjoint(num_pr.iterancestors()) for num_pr in _NUMBERING_XPATH(p))
 
 
-def _text_boxes_by_page(p: CT_P) -> list[list[etree._Element]]:
-    """The text boxes of `_text_boxes(p)`, grouped by the rendered page-breaks in `p` before them.
-
-    The first group holds the text boxes anchored before the first page-break python-docx splits
-    `p` at, the second those anchored between it and the next one, and so on, so there is one more
-    group than there are such page-breaks. python-docx splits `p` at each rendered page-break in
-    its runs, but only at the first one in a hyperlink, because the part of `p` before that break
-    holds the whole hyperlink.
-    """
-    text_boxes_by_page: list[list[etree._Element]] = [[]]
-    for e in _TEXT_BOXES_AND_PAGE_BREAKS_XPATH(p, depth=_text_box_depth(p)):
-        if e.tag == qn("w:lastRenderedPageBreak"):
-            text_boxes_by_page.append([])
-        else:
-            text_boxes_by_page[-1].append(e)
-    return text_boxes_by_page
-
-
 def _text_box_depth(p: CT_P) -> int:
     """The number of text boxes `p` is nested in, 0 for a paragraph that is not in a text box."""
     return int(_TEXT_BOX_DEPTH_XPATH(p))
@@ -1467,20 +1453,87 @@ def _text_box_depth(p: CT_P) -> int:
 # NOTE(tanishqbaweja): `$depth` is the number of text boxes the paragraph is nested in, so a text
 # box at that depth is anchored in the paragraph itself, not in one of its text boxes.
 #
-# `_TEXT_BOXES` finds the text boxes whose paragraphs are partitioned on their own. It skips a text
-# box in an inline shape, whose runs are part of the paragraph text, and the VML copy of a text box
-# in `mc:Fallback`: Word writes a text box as a DrawingML shape in `mc:AlternateContent/mc:Choice`
-# and again as a VML shape in `mc:Fallback`, for readers that can't read DrawingML.
+# Inline boxes that contain tables have block content. Their paragraphs and tables are emitted
+# together. Other inline shapes contribute their runs to the surrounding paragraph.
 #
 # `_PARAGRAPH_TEXT_XPATH` leaves out an inline shape in a run of a child paragraph of a text box at
 # that depth. The box paragraph emits the shape's runs. Inline shapes in tables and hyperlinks
 # that the box traversal skips still contribute to the anchor text. So do inline shapes in a
-# fallback-only box whose paragraphs are not emitted.
+# fallback-only paragraph box. Word normally duplicates the selected DrawingML box in its
+# VML Fallback, so the paragraph-only walker skips that copy.
 _TEXT_BOX_NAMESPACES = {
     **nsmap,
     "mc": "http://schemas.openxmlformats.org/markup-compatibility/2006",
 }
 _MC = "{" + _TEXT_BOX_NAMESPACES["mc"] + "}"
+_TABLE_CHOICE_NAMESPACES = frozenset(
+    {
+        nsmap["w"],
+        "http://schemas.microsoft.com/office/word/2010/wordprocessingShape",
+        "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup",
+        "http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas",
+    }
+)
+
+_HIDDEN_BOX_TABLES = etree.XPath(
+    ".//w:tbl[ancestor::w:txbxContent][ancestor::w:del | ancestor::w:moveFrom]",
+    namespaces=_TEXT_BOX_NAMESPACES,
+)
+_TABLE_BOX_ALTERNATES = etree.XPath(
+    ".//w:txbxContent[w:tbl]/ancestor::mc:AlternateContent[ancestor::w:r]",
+    namespaces=_TEXT_BOX_NAMESPACES,
+)
+
+_BRANCH_HAS_VISIBLE_BOX = etree.XPath(
+    "boolean(.//w:txbxContent[not(ancestor::w:del | ancestor::w:moveFrom)]"
+    "[count(ancestor::mc:Fallback) = $depth])",
+    namespaces=_TEXT_BOX_NAMESPACES,
+)
+
+
+def _prepare_text_box_tables(p: CT_P, anchor_namespaces: dict[str | None, str]) -> None:
+    """Resolve alternate representations of a box table before reading its paragraphs or cells.
+
+    Word and Pages can store the same box in multiple branches. Unwrap one representation so
+    paragraph text, numbering and tables all read the same XML. This includes the paragraphs
+    in a selected Fallback. Alternatives without a table in any descendant box keep the
+    paragraph walker's original Choice and Fallback rules.
+    """
+    # Inline shapes contribute descendant runs to their anchor. Remove revision-hidden box
+    # tables here so those cell runs are invisible to both the anchor and the block walker.
+    for table in _HIDDEN_BOX_TABLES(p):
+        table.getparent().remove(table)
+
+    # Resolve inner alternatives first so an outer branch sees the nested content we retained.
+    for alternate in reversed(_TABLE_BOX_ALTERNATES(p)):
+        selected = None
+        enclosing_fallbacks = sum(1 for _ in alternate.iterancestors(_MC + "Fallback"))
+        for branch in alternate.iterchildren(_MC + "Choice", _MC + "Fallback"):
+            is_fallback = branch.tag == _MC + "Fallback"
+            # A box inside a nested paragraph-only Fallback is skipped by the paragraph walker.
+            if not _BRANCH_HAS_VISIBLE_BOX(branch, depth=enclosing_fallbacks + is_fallback):
+                continue
+            if is_fallback:
+                selected = branch
+                continue
+            # A detached fragment can lose inherited prefixes used only in Requires.
+            # A local binding on the Choice still takes precedence.
+            requires = branch.get("Requires", "").split()
+            if requires and all(
+                branch.nsmap.get(name, anchor_namespaces.get(name)) in _TABLE_CHOICE_NAMESPACES
+                for name in requires
+            ):
+                selected = branch
+                break
+            # Keep the first readable Choice if the producer has no box in its Fallback.
+            if selected is None:
+                selected = branch
+        if selected is not None:
+            for child in list(selected):
+                alternate.addprevious(child)
+            alternate.getparent().remove(alternate)
+
+
 _CHOICE_HAS_TEXT_BOX = etree.XPath(
     "boolean(.//w:txbxContent[not(ancestor::mc:Fallback)])", namespaces=_TEXT_BOX_NAMESPACES
 )
@@ -1510,10 +1563,17 @@ _BOX_XPATH_EXTENSIONS = {(None, "in-selected-box-branch"): _in_selected_box_bran
 _NUMBERING_XPATH = etree.XPath(
     ".//w:numPr[*][in-selected-box-branch()]", namespaces=nsmap, extensions=_BOX_XPATH_EXTENSIONS
 )
-_BOXES_IN_RUN = (
-    ".//w:txbxContent[count(ancestor::w:txbxContent) = $depth]"
-    "[not(ancestor::wp:inline | ancestor::mc:Fallback)][in-selected-box-branch()]"
+# The anchor owns text from a paragraph-only inline drawing. If the drawing holds a box
+# table, walk all its boxes in order, including sibling captions in a group or canvas.
+_BOXES_AT_DEPTH = "descendant::w:txbxContent[count(ancestor::w:txbxContent) = $depth]"
+_INLINE_AT_DEPTH = "wp:inline[count(ancestor::w:txbxContent) = $depth]"
+_HAS_BOX_TABLE = ".//w:txbxContent/w:tbl"
+_ACTIVE_BOX = "[not(ancestor::mc:Fallback)][in-selected-box-branch()]"
+_FLOATING_BOXES = f"{_BOXES_AT_DEPTH}[not(ancestor::{_INLINE_AT_DEPTH})]{_ACTIVE_BOX}"
+_INLINE_TABLE_BOXES = (
+    f"descendant::{_INLINE_AT_DEPTH}[{_HAS_BOX_TABLE}]/{_BOXES_AT_DEPTH}{_ACTIVE_BOX}"
 )
+_BOXES_IN_RUN = f"{_FLOATING_BOXES} | {_INLINE_TABLE_BOXES}"
 _INLINE_SHAPES = "descendant::wp:inline[ancestor::w:drawing]"
 # A run without a separately emitted box keeps the original first-inline rule. Only a run
 # sharing text with a recovered box needs to exclude alternate copies and box-owned inline text.
@@ -1521,6 +1581,7 @@ _PARAGRAPH_TEXT_XPATH = etree.XPath(
     "w:r | w:hyperlink"
     f" | w:r[not({_BOXES_IN_RUN})]/{_INLINE_SHAPES}[1]//w:r"
     f" | w:r[{_BOXES_IN_RUN}]/{_INLINE_SHAPES}[in-selected-box-branch()]"
+    f"[not(count(ancestor::w:txbxContent) = $depth and {_HAS_BOX_TABLE})]"
     "[not(ancestor::w:r/parent::w:p/parent::w:txbxContent"
     "[count(ancestor::w:txbxContent) = $depth]"
     "[not(ancestor::mc:Fallback)])]"
@@ -1528,16 +1589,9 @@ _PARAGRAPH_TEXT_XPATH = etree.XPath(
     namespaces=_TEXT_BOX_NAMESPACES,
     extensions=_BOX_XPATH_EXTENSIONS,
 )
-_TEXT_BOXES = f"w:r/{_BOXES_IN_RUN}"
+_TEXT_BOXES = f"w:r/{_FLOATING_BOXES} | w:r/{_INLINE_TABLE_BOXES}"
 _TEXT_BOXES_XPATH = etree.XPath(
     _TEXT_BOXES, namespaces=_TEXT_BOX_NAMESPACES, extensions=_BOX_XPATH_EXTENSIONS
-)
-_TEXT_BOXES_AND_PAGE_BREAKS_XPATH = etree.XPath(
-    f"{_TEXT_BOXES} | w:r/w:lastRenderedPageBreak | w:hyperlink/w:r/w:lastRenderedPageBreak"
-    "[not(preceding-sibling::w:lastRenderedPageBreak)]"
-    "[not(../preceding-sibling::w:r/w:lastRenderedPageBreak)]",
-    namespaces=_TEXT_BOX_NAMESPACES,
-    extensions=_BOX_XPATH_EXTENSIONS,
 )
 _TEXT_BOX_DEPTH_XPATH = etree.XPath("count(ancestor::w:txbxContent)", namespaces=nsmap)
 
