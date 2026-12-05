@@ -488,11 +488,19 @@ class _DocxPartitioner:
         if not text.strip():
             return
 
-        metadata = self._paragraph_metadata(paragraph)
+        outline_level = self._outline_level(paragraph)
+        TextSubCls = self._style_based_element_type(paragraph)
+        if outline_level is not None and (
+            TextSubCls is not ListItem or self._list_labels.is_numbered(paragraph)
+        ):
+            TextSubCls = Title
+        metadata = self._paragraph_metadata(
+            paragraph, outline_level if TextSubCls is Title else None
+        )
 
         # -- a list-item gets some special treatment, mutating the text to remove a
         # -- bullet-character if present
-        if self._is_list_item(paragraph):
+        if self._is_list_item(paragraph, TextSubCls):
             clean_text = clean_bullets(text).strip()
             if clean_text:
                 yield ListItem(
@@ -504,10 +512,6 @@ class _DocxPartitioner:
 
         text = self._prefix_label(label, text, metadata)
 
-        # -- determine element-type from an explicit Word paragraph-style if possible --
-        TextSubCls = self._style_based_element_type(paragraph)
-        if TextSubCls is ListItem and self._is_numbered_heading_in_list_style(paragraph):
-            TextSubCls = None
         if TextSubCls:
             yield TextSubCls(text=text, metadata=metadata, detection_origin=DETECTION_ORIGIN)
             return
@@ -757,7 +761,7 @@ class _DocxPartitioner:
 
         return "\n".join(text for text in iter_hdrftr_texts(hdrftr) if text)
 
-    def _is_list_item(self, paragraph: Paragraph) -> bool:
+    def _is_list_item(self, paragraph: Paragraph, style_type: Type[Text] | None) -> bool:
         """True when `paragraph` can be identified as a list-item.
 
         A paragraph is a list-item when its text starts with a bullet or it is numbered, directly or
@@ -768,66 +772,34 @@ class _DocxPartitioner:
             return True
 
         if _has_numbering_outside_text_boxes(paragraph._p):
-            return not self._is_numbered_heading(paragraph)
+            return style_type is not Title
 
-        if not self._list_labels.has_style_numbering(paragraph):
-            return False
+        return style_type in (None, ListItem) and self._list_labels.has_style_numbering(paragraph)
 
-        style_type = self._style_based_element_type(paragraph)
-        if style_type is not None and style_type is not ListItem:
-            return False
-        return not self._has_outline_level(paragraph)
-
-    def _is_numbered_heading_in_list_style(self, paragraph: Paragraph) -> bool:
-        """True when a numbered heading has a list-mapped style, which must not make it a list-item.
-
-        Its type is then left to the text heuristics, like any other numbered heading.
-        """
-        own_num_ids = paragraph._p.xpath("./w:pPr/w:numPr/w:numId/@w:val")
-        is_numbered = (
-            own_num_ids[0] not in ("", "0")
-            if own_num_ids
-            else self._list_labels.has_style_numbering(paragraph)
-        )
-        return is_numbered and self._is_numbered_heading(paragraph)
-
-    def _is_numbered_heading(self, paragraph: Paragraph) -> bool:
-        """True when a numbered `paragraph` is a heading, by a title style or an outline level.
-
-        A paragraph with no explicit style is in the default style, which is not a title style.
-        """
-        if not paragraph._p.xpath("./w:pPr/w:pStyle"):
-            return self._has_outline_level(paragraph)
-        return self._style_based_element_type(paragraph) is Title or self._has_outline_level(
-            paragraph
-        )
-
-    def _has_outline_level(self, paragraph: Paragraph) -> bool:
-        """True when `paragraph` or its style chain gives it a heading outline level, 0 to 8.
+    def _outline_level(self, paragraph: Paragraph) -> int | None:
+        """Heading depth from the paragraph or its style chain, or None for body text.
 
         The nearest `w:outlineLvl` decides; level 9 is body text.
         """
         own = paragraph._p.xpath("./w:pPr/w:outlineLvl/@w:val")
         if own:
-            return self._is_heading_outline_level(own[0])
+            return self._heading_depth(own[0])
         style = self._list_labels.style_of(paragraph)
-        if style is None:
-            return False
-        return self._style_has_outline_level(style)
+        return None if style is None else self._style_outline_level(style)
 
     @cached_property
-    def _style_outline_levels(self) -> dict[str, bool]:
-        """Whether each style seen so far gives a heading outline level, by style-id."""
+    def _style_outline_levels(self) -> dict[str, int | None]:
+        """Effective heading depth for each style seen so far, by style-id."""
         return {}
 
-    def _style_has_outline_level(self, style: Any) -> bool:
-        """True when the nearest `w:outlineLvl` in the chain starting at `style` is 0 to 8.
+    def _style_outline_level(self, style: Any) -> int | None:
+        """Heading depth from the nearest `w:outlineLvl` in the chain starting at `style`.
 
         The answer is recorded for every style on the way to it, so a chain is walked only once.
         """
         levels = self._style_outline_levels
         walked: dict[str, None] = {}
-        result = False
+        result = None
         while style is not None and style.style_id not in walked:
             if style.style_id in levels:
                 result = levels[style.style_id]
@@ -835,19 +807,20 @@ class _DocxPartitioner:
             walked[style.style_id] = None
             level = style.element.xpath("./w:pPr/w:outlineLvl/@w:val")
             if level:
-                result = self._is_heading_outline_level(level[0])
+                result = self._heading_depth(level[0])
                 break
             style = getattr(style, "base_style", None)
         levels.update(dict.fromkeys(walked, result))
         return result
 
     @staticmethod
-    def _is_heading_outline_level(value: str) -> bool:
-        """True when `value` is a `w:outlineLvl` that marks a heading, an integer 0 to 8."""
+    def _heading_depth(value: str) -> int | None:
+        """Zero-based Word heading depth, with body text (9) and invalid values excluded."""
         try:
-            return 0 <= int(value) <= 8
+            level = int(value)
         except ValueError:
-            return False
+            return None
+        return level if 0 <= level <= 8 else None
 
     @cached_property
     def _list_labels(self) -> _ListLabels:
@@ -1205,9 +1178,15 @@ class _DocxPartitioner:
         link_urls = [link["url"] for link in links]
         return link_texts, link_urls, links
 
-    def _paragraph_metadata(self, paragraph: Paragraph) -> ElementMetadata:
+    def _paragraph_metadata(
+        self, paragraph: Paragraph, outline_level: int | None
+    ) -> ElementMetadata:
         """ElementMetadata object describing `paragraph`."""
-        category_depth = self._parse_category_depth_by_style(paragraph)
+        category_depth = (
+            outline_level
+            if outline_level is not None
+            else self._parse_category_depth_by_style(paragraph)
+        )
         emphasized_text_contents, emphasized_text_tags = self._paragraph_emphasis(paragraph)
         link_texts, link_urls, links = self._paragraph_link_meta(paragraph)
         element_metadata = ElementMetadata(
@@ -1592,6 +1571,10 @@ class _ListLabels:
         if key not in self._styles:
             self._styles[key] = paragraph.style
         return self._styles[key]
+
+    def is_numbered(self, paragraph: Paragraph) -> bool:
+        """True when the paragraph's own or inherited numbering specifies an active list."""
+        return self._resolve_num_pr(paragraph)[0] not in (None, "0")
 
     def has_style_numbering(self, paragraph: Paragraph) -> bool:
         """True when `paragraph` gets its numbering from its style chain rather than directly."""
