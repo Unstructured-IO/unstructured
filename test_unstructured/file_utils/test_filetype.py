@@ -526,6 +526,49 @@ def test_detects_TXT_from_an_unknown_guessed_text_subtype(ctx_mime_type_: Mock):
     assert filetype == FileType.TXT
 
 
+@pytest.mark.parametrize("guessed_mime", ["text/plain", "message/rfc822"])
+@pytest.mark.parametrize("suffix", [".txt", ".text"])
+def test_plain_text_suffix_does_not_hide_email(guessed_mime, suffix, ctx_mime_type_: Mock):
+    ctx_mime_type_.return_value = guessed_mime
+    email = Path(example_doc_path("fake-email.txt")).read_bytes()
+    assert (
+        detect_filetype(file=io.BytesIO(email), metadata_file_path=f"message{suffix}")
+        is FileType.EML
+    )
+    assert (
+        detect_filetype(
+            file=io.BytesIO(email),
+            metadata_file_path=f"message{suffix}",
+            content_type="text/plain",
+        )
+        is FileType.TXT
+    )
+
+
+@pytest.mark.parametrize("guessed_mime", ["text/plain", "application/json"])
+def test_plain_text_suffix_uses_explicit_type_and_named_stream_first(
+    guessed_mime, tmp_path: Path, ctx_mime_type_: Mock
+):
+    ctx_mime_type_.return_value = guessed_mime
+    json_bytes = b'{"a": 1}\n'
+    assert (
+        detect_filetype(file=io.BytesIO(json_bytes), metadata_file_path="record.txt")
+        is FileType.TXT
+    )
+    assert (
+        detect_filetype(
+            file=io.BytesIO(json_bytes),
+            metadata_file_path="record.txt",
+            content_type="application/json",
+        )
+        is FileType.JSON
+    )
+    path = tmp_path / "record.json"
+    path.write_bytes(json_bytes)
+    with path.open("rb") as named:
+        assert detect_filetype(file=named, metadata_file_path="record.txt") is FileType.JSON
+
+
 def test_detect_filetype_raises_with_neither_path_or_file_like_object_specified():
     with pytest.raises(ValueError, match="either `file_path` or `file` argument must be provided"):
         detect_filetype()

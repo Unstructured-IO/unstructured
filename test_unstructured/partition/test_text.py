@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import functools
+import io
 import json
 import re
 import uuid
+from pathlib import Path
 from typing import Optional, Type
 
 import pytest
@@ -22,6 +24,7 @@ from unstructured.documents.elements import (
     Title,
 )
 from unstructured.file_utils.model import FileType
+from unstructured.partition.auto import partition
 from unstructured.partition.text import partition_text
 from unstructured.partition.utils.constants import UNSTRUCTURED_INCLUDE_DEBUG_METADATA
 
@@ -58,6 +61,31 @@ The example is simple and repetitive and long and somewhat boring, but it serves
 
 End.
 """
+
+
+@pytest.mark.parametrize("extension", [".txt", ".text"])
+@pytest.mark.parametrize("use_stream", [False, True], ids=["path", "stream"])
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param("Smith, John\nDoe, Jane\nRoe, Richard\n", id="csv"),
+        pytest.param('{"example":"data"}\n', id="json"),
+        pytest.param('{"a":1}\n{"a":2}\n', id="ndjson"),
+    ],
+)
+def test_auto_partition_preserves_content_with_plain_text_extension(
+    tmp_path: Path, extension: str, use_stream: bool, content: str
+):
+    filename = f"notes{extension}"
+    if use_stream:
+        elements = partition(file=io.BytesIO(content.encode("utf-8")), metadata_filename=filename)
+    else:
+        path = tmp_path / filename
+        path.write_text(content, encoding="utf-8")
+        elements = partition(filename=str(path))
+
+    assert [element.text for element in elements] == content.splitlines()
+    assert all(element.metadata.filetype == "text/plain" for element in elements)
 
 
 @pytest.mark.parametrize(
