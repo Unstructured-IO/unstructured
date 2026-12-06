@@ -4,6 +4,7 @@ import io
 import json
 import os
 import tempfile
+from unittest.mock import patch
 
 import pytest
 
@@ -12,6 +13,12 @@ from unstructured.partition import auto
 from unstructured.partition.auto import partition
 
 TEXT = "Hello world. This is a plain text document."
+
+# A minimal 44-byte RIFF/WAVE header with an empty data chunk.
+_WAV_BYTES = (
+    b"RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00"
+    b"\x40\x1f\x00\x00\x80\x3e\x00\x00\x02\x00\x10\x00data\x00\x00\x00\x00"
+)
 
 
 def _pipe_with_text():
@@ -218,3 +225,43 @@ def test_named_nonseekable_stream_partitions_like_named_seekable(content_type):
     assert [e.to_dict() for e in actual] == [e.to_dict() for e in expected]
     assert actual[0].category == "Title"
     assert actual[0].metadata.filename is None
+
+
+def test_partition_transcribes_a_rolled_audio_spool_from_a_wav_temp_file(monkeypatch):
+    """A nameless audio pipe that rolls to disk is transcribed from a `.wav` temp file."""
+    monkeypatch.setattr(auto, "_SPOOL_MAX_MEMORY_BYTES", 16)
+    spools = []
+
+    class RecordingSpool(tempfile.SpooledTemporaryFile):
+        """Spool that records every instance created."""
+
+        def __init__(self, *args, **kwargs):
+            """Create the spool and remember it."""
+            super().__init__(*args, **kwargs)
+            spools.append(self)
+
+    monkeypatch.setattr(auto.tempfile, "SpooledTemporaryFile", RecordingSpool)
+    calls = []
+
+    def fake_transcribe(path, language=None):
+        """Record the temp file path and its bytes while it still exists."""
+        with open(path, "rb") as f:
+            calls.append((path, f.read()))
+        return [{"text": "Hello from a pipe.", "start": 0.0, "end": 1.0}]
+
+    stream = _NonSeekableBytesIO(_WAV_BYTES)
+    with patch("unstructured.partition.audio.SpeechToTextAgent.get_agent") as get_agent:
+        get_agent.return_value.transcribe_segments.side_effect = fake_transcribe
+        elements = partition(file=stream, content_type="audio/wav", metadata_filename="recording")
+
+    assert len(spools) == 1
+    assert spools[0]._rolled
+    assert spools[0].closed
+    assert not stream.closed
+    assert len(calls) == 1
+    path, data = calls[0]
+    assert os.path.splitext(path)[1] == ".wav"
+    assert data == _WAV_BYTES
+    assert not os.path.exists(path)
+    assert [e.text for e in elements] == ["Hello from a pipe."]
+    assert elements[0].metadata.filetype == "audio/wav"
