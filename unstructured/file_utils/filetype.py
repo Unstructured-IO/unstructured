@@ -210,13 +210,14 @@ _MAX_ENCODING_UNIT_BYTES = 4
 
 # -- the reasons a codec gives for finding the END OF DATA inside a character rather than a byte
 # -- sequence it rejects outright; only these describe a read cut at the boundary --
+_UNTERMINATED_SHIFT = "unterminated shift sequence"
+
 _INCOMPLETE_SEQUENCE_REASONS = frozenset(
     {
         "unexpected end of data",
         "truncated data",
         "incomplete multibyte sequence",
-        # -- a stateful codec such as utf-7 says this when the read ends inside a shift sequence --
-        "unterminated shift sequence",
+        _UNTERMINATED_SHIFT,
     }
 )
 
@@ -246,8 +247,22 @@ def _decode_prefix(content: bytes, encoding: str) -> str | None:
     except UnicodeDecodeError as error:
         if error.reason not in _INCOMPLETE_SEQUENCE_REASONS:
             return None
+        reason = error.reason
     except UnicodeError:
         return None
+
+    if reason == _UNTERMINATED_SHIFT:
+        # -- a utf-7 shift sequence starts at its '+', which can sit far more than one encoding
+        # -- unit before the end, so the withheld tail runs from that start rather than a fixed
+        # -- length. Without that, a long shift never becomes decodable and detection falls back
+        # -- to inference, which reads the ASCII bytes with no shift applied at all.
+        shift = content.rfind(b"+")
+        if shift <= 0:
+            return None
+        try:
+            return content[:shift].decode(encoding=encoding)
+        except UnicodeError:
+            return None
 
     for withheld in range(1, _MAX_ENCODING_UNIT_BYTES + 1):
         remainder = content[: len(content) - withheld]

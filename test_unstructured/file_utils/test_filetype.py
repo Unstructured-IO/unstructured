@@ -12,6 +12,7 @@ import shutil
 import tempfile
 import warnings
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -887,12 +888,24 @@ def and_it_still_fails_a_prefix_whose_tail_is_missing_at_EOF():
     assert _decode_head_bytes(payload[:-1], encoding="utf-16", eof_reached=False) == whole_text[:-1]
 
 
-def test_utf7_stream_cut_inside_a_shift_sequence_keeps_the_declared_encoding():
+@pytest.mark.parametrize(
+    ("tail", "cut_after"),
+    [
+        # -- a short shift, resolvable by withholding an encoding unit's worth of bytes --
+        (b"+ACI-q,a\n", b"+ACI"),
+        # -- a long shift: no fixed tail length reaches its start --
+        (b"+Ti1OLU4t-,q\n", b"+Ti1OLU4"),
+    ],
+)
+def test_utf7_stream_cut_inside_a_shift_sequence_keeps_the_declared_encoding(tail, cut_after):
     # -- utf-7 is stateful: a read that ends inside a shift sequence reports "unterminated
     # -- shift sequence", which is the end of data inside a character, not a byte the codec
-    # -- rejects. Falling back to inference there decodes the sample as ASCII, leaves the
-    # -- encoded quotes literal, and reads the extra comma as an unquoted field.
-    payload = b"a,b\n" * 1023 + b"+ACI" + b"-q,a\n"
+    # -- rejects. Falling back to inference there decodes the sample as ASCII with no shift
+    # -- applied, so encoded punctuation and delimiters are read literally.
+    body = b"a,b\n" * ((4096 - len(cut_after)) // 4)
+    payload = body + tail
+    assert len(body + cut_after) == 4096
+
     cut = payload[:4096]
 
     with patch("unstructured.file_utils.filetype.detect_file_encoding") as detect_mock:
@@ -900,6 +913,44 @@ def test_utf7_stream_cut_inside_a_shift_sequence_keeps_the_declared_encoding():
     detect_mock.assert_not_called()
 
     assert decoded.count("a,b") >= 1000
+
+
+def test_file_and_type_from_url_prefers_the_callers_encoding():
+    # -- a response charset is a server hint; the caller's codec is what the payload actually is.
+    # -- detection decodes strictly, so passing the hint instead of the caller's value sends the
+    # -- wrong codec to inference even though the partitioner later receives the right one.
+    from unstructured.partition.auto import file_and_type_from_url
+
+    response = SimpleNamespace(
+        content=b"caf\u00e9,1\n",
+        headers={"Content-Type": "text/csv; charset=utf-8"},
+        encoding="utf-8",
+    )
+    with patch("unstructured.partition.auto.safe_get", return_value=response), patch(
+        "unstructured.partition.auto.detect_filetype"
+    ) as detect_mock:
+        detect_mock.return_value = FileType.CSV
+        file_and_type_from_url("https://example.test/data", encoding="cp1252")
+
+    assert detect_mock.call_args.kwargs["encoding"] == "cp1252"
+    assert detect_mock.call_args.kwargs["content_type"] == "text/csv"
+
+
+def test_file_and_type_from_url_falls_back_to_the_response_charset():
+    from unstructured.partition.auto import file_and_type_from_url
+
+    response = SimpleNamespace(
+        content=b"a,b\n",
+        headers={"Content-Type": "text/csv; charset=utf-16"},
+        encoding="utf-16",
+    )
+    with patch("unstructured.partition.auto.safe_get", return_value=response), patch(
+        "unstructured.partition.auto.detect_filetype"
+    ) as detect_mock:
+        detect_mock.return_value = FileType.CSV
+        file_and_type_from_url("https://example.test/data")
+
+    assert detect_mock.call_args.kwargs["encoding"] == "utf-16"
 
 
 @pytest.mark.parametrize("encoding", ["utf-16", "utf-32"])
