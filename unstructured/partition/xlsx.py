@@ -232,7 +232,8 @@ class ExcelWorkbookReader:
 
         Pandas makes a repeated label unique, writing "name.1" for a second "name". Each label
         the sheet holds is restored to its column; an empty header cell keeps the "Unnamed: n"
-        label Pandas gives it. The frame is left as read when no label has the shape of a Pandas
+        label Pandas gives it. The labels keep the value and type the sheet holds, so the columns
+        are an object index. The frame is left as read when no label has the shape of a Pandas
         rename, or when the sheet's header row holds no repeated label.
         """
         if not any(
@@ -255,9 +256,12 @@ class ExcelWorkbookReader:
         labels = [field for field in fields if not pd.isna(field)]
         if len(labels) == len(set(labels)):
             return frame
-        frame.columns = [
-            field if not pd.isna(field) else label for field, label in zip(fields, frame.columns)
-        ]
+        # -- an object index keeps each label's value and type; a plain list would let Pandas infer
+        # -- a float index, rounding large integers and rendering `1` as `1.0`.
+        frame.columns = pd.Index(
+            [field if not pd.isna(field) else label for field, label in zip(fields, frame.columns)],
+            dtype=object,
+        )
         return frame
 
 

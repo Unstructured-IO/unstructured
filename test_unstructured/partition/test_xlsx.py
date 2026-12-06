@@ -45,6 +45,7 @@ from unstructured.partition.xlsx import (
     _RowCompactingOpenpyxlReader,
     _SubtableParser,
     _XlsxPartitionerOptions,
+    open_excel_workbook,
     partition_xlsx,
 )
 
@@ -751,6 +752,63 @@ def test_partition_xlsx_with_header_restores_only_the_repeated_header_labels(
     (table,) = partition_xlsx(file=file, include_header=True)
 
     assert table.text == expected_text
+
+
+@pytest.mark.parametrize("find_subtable", [True, False])
+@pytest.mark.parametrize(
+    ("header_row", "expected_cells"),
+    [
+        # -- 2**53, not 2**53 + 1: xlsx numbers are doubles, so the latter is stored as 2**53 --
+        (
+            [9007199254740992, 9007199254740992, 0.5],
+            ["9007199254740992", "9007199254740992", "0.5"],
+        ),
+        ([1, 1, 0.5], ["1", "1", "0.5"]),
+    ],
+)
+def test_partition_xlsx_with_header_keeps_numeric_repeated_header_labels_as_written(
+    header_row: list[int | float], expected_cells: list[str], find_subtable: bool
+):
+    workbook = openpyxl.Workbook()
+    worksheet = workbook.active
+    worksheet.append(header_row)
+    worksheet.append(["a", "b", "c"])
+    file = io.BytesIO()
+    workbook.save(file)
+
+    (table,) = partition_xlsx(
+        file=file,
+        include_header=True,
+        infer_table_structure=True,
+        find_subtable=find_subtable,
+    )
+
+    assert table.text == " ".join([*expected_cells, "a", "b", "c"])
+    assert table.metadata.text_as_html == (
+        "<table><tr>"
+        + "".join(f"<td>{cell}</td>" for cell in expected_cells)
+        + "</tr><tr><td>a</td><td>b</td><td>c</td></tr></table>"
+    )
+
+
+@pytest.mark.parametrize("for_display", [True, False])
+@pytest.mark.parametrize("header_row", [[9007199254740992, 9007199254740992, 0.5], [1, 1, 0.5]])
+def test_excel_workbook_reader_keeps_numeric_repeated_header_labels_and_types(
+    header_row: list[int | float], for_display: bool
+):
+    workbook = openpyxl.Workbook()
+    worksheet = workbook.active
+    worksheet.append(header_row)
+    worksheet.append(["a", "b", "c"])
+    file = io.BytesIO()
+    workbook.save(file)
+
+    with open_excel_workbook(file.getvalue(), for_display=for_display) as reader:
+        frame = reader.parse("Sheet", header=0)
+
+    assert list(frame.columns) == header_row
+    assert [type(label) for label in frame.columns] == [int, int, float]
+    assert frame.columns.dtype == object
 
 
 # ================================================================================================
