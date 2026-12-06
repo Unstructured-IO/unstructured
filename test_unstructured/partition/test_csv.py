@@ -59,6 +59,42 @@ from unstructured.partition.utils.constants import UNSTRUCTURED_INCLUDE_DEBUG_ME
 EXPECTED_FILETYPE = "text/csv"
 
 
+def test_partition_csv_without_encoding_reads_the_utf_16_file_by_its_byte_order_mark():
+    elements = partition_csv(example_doc_path("stanley-cups-utf-16.csv"))
+
+    assert clean_extra_whitespace(elements[0].text) == EXPECTED_TEXT
+
+
+@pytest.mark.parametrize(
+    ("encoding", "rows"),
+    [
+        (
+            "cp949",
+            [
+                ["이름", "기관", "내용"],
+                ["홍길동", "국민건강보험공단", "건강검진 결과를 통보했습니다"],
+            ],
+        ),
+        (
+            "shift_jis",
+            [["名前", "都市", "備考"], ["山田太郎", "東京都", "健康診断の結果を通知しました"]],
+        ),
+    ],
+)
+def test_partition_csv_without_encoding_detects_a_legacy_code_page(
+    encoding: str, rows: list[list[str]], tmp_path: Path
+):
+    data = "".join(",".join(row) + "\r\n" for row in rows * 20).encode(encoding)
+    path = tmp_path / "legacy.csv"
+    path.write_bytes(data)
+
+    from_path = partition_csv(str(path), include_header=True)
+    from_file = partition_csv(file=io.BytesIO(data), include_header=True)
+
+    assert rows[1][2] in from_path[0].text
+    assert from_file[0].text == from_path[0].text
+
+
 @pytest.mark.parametrize(
     ("filename", "expected_text", "expected_table"),
     [

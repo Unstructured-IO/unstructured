@@ -20,6 +20,7 @@ from unstructured.chunking import add_chunking_strategy
 from unstructured.common.html_table import HtmlTable
 from unstructured.documents.elements import Element, ElementMetadata, Table
 from unstructured.errors import UnprocessableEntityError
+from unstructured.file_utils.encoding import detect_file_encoding
 from unstructured.file_utils.model import FileType
 from unstructured.partition.common.common import exactly_one
 from unstructured.partition.common.metadata import apply_metadata, get_last_modified_date
@@ -59,7 +60,8 @@ def partition_csv(
         because it would block raises `ValueError`, and a read that raises `BlockingIOError`
         propagates it.
     encoding
-        The encoding method used to decode the text input. If None, utf-8 will be used.
+        The encoding method used to decode the text input. If None, utf-8 is used for a file that
+        is valid UTF-8, and the encoding is detected for any other file.
     include_header
         Determines whether or not header info info is included in text and medatada.text_as_html.
     infer_table_structure
@@ -513,6 +515,8 @@ def check_cell_count(
 _ONE_COLUMN_DELIMITER = "\x1f"
 
 _CSV_CHUNK_CHARS = 1 << 16
+# -- bytes sampled to detect the encoding of a CSV file that is not UTF-8 --
+_ENCODING_SAMPLE_BYTES = 1024 * 1024
 
 
 class _LoneCarriageReturnReader(io.TextIOBase):
@@ -1062,7 +1066,7 @@ class _CsvPartitioningContext:
         with self.open() as file:
             # -- read whole lines, sniffer can be confused by a trailing partial line --
             data = "\n".join(
-                ln.decode(self._encoding or "utf-8") for ln in _read_whole_lines(file, num_bytes)
+                ln.decode(self.encoding or "utf-8") for ln in _read_whole_lines(file, num_bytes)
             )
 
         try:
@@ -1079,8 +1083,33 @@ class _CsvPartitioningContext:
 
     @cached_property
     def encoding(self) -> str | None:
-        """The encoding to use for reading the file."""
-        return self._encoding
+        """The encoding to use for reading the file.
+
+        The `encoding` argument when one was given. Otherwise `None` (UTF-8) for a file that is
+        valid UTF-8, and for any other file the encoding detected from its first bytes, as
+        `partition_text()` detects it, so a CSV saved in a legacy code page such as cp949 or
+        cp1252 is read instead of failing with `UnicodeDecodeError`.
+        """
+        if self._encoding:
+            return self._encoding
+
+        with self.open() as file:
+            decoder = codecs.getincrementaldecoder("utf-8")()
+            prefix = bytearray()
+            try:
+                while chunk := file.read(_CSV_CHUNK_CHARS):
+                    if len(prefix) < _ENCODING_SAMPLE_BYTES:
+                        prefix += chunk[: _ENCODING_SAMPLE_BYTES - len(prefix)]
+                    decoder.decode(chunk)
+                decoder.decode(b"", final=True)
+                return None
+            except UnicodeDecodeError:
+                pass
+            # -- the sample may end mid-file, so a character cut off at its end is not an error --
+            encoding, _ = detect_file_encoding(
+                file=bytes(prefix), final=len(prefix) < _ENCODING_SAMPLE_BYTES
+            )
+            return encoding
 
     @cached_property
     def last_modified(self) -> str | None:
