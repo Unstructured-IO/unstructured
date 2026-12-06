@@ -90,6 +90,40 @@ def test_partition_tsv_from_file_with_metadata_filename():
     assert all(element.metadata.filename == "test" for element in elements)
 
 
+@pytest.mark.parametrize(
+    ("codec", "rows"),
+    [
+        ("cp949", [["이름", "도시", "내용"], ["홍길동", "서울", "똠방각하 뷁 건강검진 결과 통보"]]),
+        (
+            "shift_jis",
+            [["名前", "都市", "備考"], ["山田太郎", "東京都", "健康診断の結果を通知しました"]],
+        ),
+    ],
+)
+def test_partition_tsv_without_encoding_detects_a_legacy_code_page(
+    codec: str, rows: list[list[str]], tmp_path: Path
+):
+    data = "".join("\t".join(row) + "\r\n" for row in rows * 20).encode(codec)
+    path = tmp_path / "legacy.tsv"
+    path.write_bytes(data)
+
+    from_path = partition_tsv(str(path), include_header=True)
+    from_file = partition_tsv(file=io.BytesIO(data), include_header=True)
+
+    assert rows[1][2] in from_path[0].text
+    assert from_file[0].text == from_path[0].text
+
+
+def test_partition_tsv_reads_with_the_given_encoding(tmp_path: Path):
+    # -- valid as cp1252 and as cp949, so only the argument picks cp1252 --
+    data = "name\tcity\r\nZoë\tKöln\r\n".encode("cp1252")
+    path = tmp_path / "latin.tsv"
+    path.write_bytes(data)
+
+    assert partition_tsv(str(path), encoding="cp1252")[0].text == "name city Zoë Köln"
+    assert partition_tsv(file=io.BytesIO(data), encoding="cp1252")[0].text == "name city Zoë Köln"
+
+
 def test_partition_tsv_from_an_empty_file_produces_no_elements():
     elements = partition_tsv(file=io.BytesIO(b""))
 

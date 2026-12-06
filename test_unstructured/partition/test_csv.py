@@ -95,6 +95,85 @@ def test_partition_csv_without_encoding_detects_a_legacy_code_page(
     assert from_file[0].text == from_path[0].text
 
 
+@pytest.mark.parametrize("codec", ["utf-16-le", "utf-16-be"])
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_partition_csv_without_encoding_reads_utf_16_records(codec: str, newline: str):
+    # -- binary lines split a UTF-16 "\n" between its two bytes, so the sniffer has to decode the
+    # -- sample as one text --
+    data = ("\ufeff" + newline.join(["a,b", "1,2", "3,4", "가,😀"]) + newline).encode(codec)
+
+    (table,) = partition_csv(file=io.BytesIO(data))
+
+    assert table.text == "a b 1 2 3 4 가 😀"
+
+
+def test_partition_csv_detects_encoding_from_a_sample_that_splits_a_surrogate_pair(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # -- BOM, "a", "," then the first half of the surrogate pair of "😀": the sample ends mid
+    # -- character but the file goes on, so the cut is not an error --
+    monkeypatch.setattr(csv_module, "_ENCODING_SAMPLE_BYTES", 8)
+    data = "\ufeffa,😀\n1,2\n".encode("utf-16-le")
+
+    assert csv_module.detect_delimited_text_encoding(io.BytesIO(data)) == "utf-16"
+    assert partition_csv(file=io.BytesIO(data))[0].text == "a 😀 1 2"
+
+
+def test_partition_csv_detects_encoding_through_short_reads():
+    class OneByteReads(io.BytesIO):
+        def read(self, size: int | None = -1) -> bytes:
+            return super().read(1 if size is None or size < 0 else min(size, 1))
+
+    data = "이름,내용\r\n홍길동,똠방각하 뷁\r\n".encode("cp949")
+
+    assert (csv_module.detect_delimited_text_encoding(OneByteReads(data)) or "").lower() == "cp949"
+    assert partition_csv(file=OneByteReads(data))[0].text == "이름 내용 홍길동 똠방각하 뷁"
+
+
+def test_partition_csv_rejects_an_oversized_file_without_reading_it_all(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setenv("CSV_MAX_CELLS", "50")
+    data = b"a,b\n" + b"1,2\n" * 1_000_000
+    n_bytes_read = 0
+
+    class CountingBytesIO(io.BytesIO):
+        def read(self, size: int | None = -1) -> bytes:
+            nonlocal n_bytes_read
+            chunk = super().read(size)
+            n_bytes_read += len(chunk)
+            return chunk
+
+    with pytest.raises(UnprocessableEntityError, match="CSV_MAX_CELLS"):
+        partition_csv(file=CountingBytesIO(data))
+
+    assert n_bytes_read <= csv_module._ENCODING_SAMPLE_BYTES + 4 * csv_module._CSV_CHUNK_CHARS
+
+
+def test_partition_csv_rejects_an_oversized_compressed_file_without_decompressing_it_all(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("CSV_MAX_CELLS", "50")
+    file_path = tmp_path / "table.csv.gz"
+    with gzip.open(file_path, "wb") as f:
+        f.write(b"a,b\n" + b"1,2\n" * 1_000_000)
+    n_bytes_read = 0
+    gzip_read = gzip.GzipFile.read
+
+    def counting_read(self: gzip.GzipFile, size: int | None = -1) -> bytes:
+        nonlocal n_bytes_read
+        chunk = gzip_read(self, size)
+        n_bytes_read += len(chunk)
+        return chunk
+
+    monkeypatch.setattr(gzip.GzipFile, "read", counting_read)
+
+    with pytest.raises(UnprocessableEntityError, match="CSV_MAX_CELLS"):
+        partition_csv(str(file_path))
+
+    assert n_bytes_read <= csv_module._ENCODING_SAMPLE_BYTES + 4 * csv_module._CSV_CHUNK_CHARS
+
+
 @pytest.mark.parametrize(
     ("filename", "expected_text", "expected_table"),
     [

@@ -17,6 +17,7 @@ from unstructured.partition.common.metadata import apply_metadata, get_last_modi
 from unstructured.partition.csv import (
     check_cell_count,
     dataframe_to_html,
+    detect_delimited_text_encoding,
     open_file_path,
     read_delimited_text,
 )
@@ -32,6 +33,7 @@ def partition_tsv(
     filename: Optional[str] = None,
     *,
     file: Optional[IO[bytes]] = None,
+    encoding: Optional[str] = None,
     include_header: bool = False,
     infer_table_structure: bool = True,
     **kwargs: Any,
@@ -48,6 +50,9 @@ def partition_tsv(
     file
         A file-like object using "rb" mode --> open(filename, "rb"). Exactly one of `filename`
         and `file` must be provided.
+    encoding
+        The encoding method used to decode the text input. If None, utf-8 is used for a file that
+        is valid UTF-8, and the encoding is detected for any other file.
     include_header
         Determines whether or not header info info is included in text and medatada.text_as_html.
     infer_table_structure
@@ -62,12 +67,15 @@ def partition_tsv(
     header = 0 if include_header else None
 
     if filename:
-        # -- the size check and the read each open the local file afresh --
+        # -- the encoding detection, the size check and the read each open the local file afresh --
+        if encoding is None:
+            with open_file_path(filename) as f:
+                encoding = detect_delimited_text_encoding(f)
         with open_file_path(filename) as f:
-            n_columns = check_cell_count(f, "\t", None, header=include_header)
+            n_columns = check_cell_count(f, "\t", encoding, header=include_header)
         with open_file_path(filename) as f:
             dataframe = read_delimited_text(
-                f, sep="\t", header=header, encoding=None, n_columns=n_columns
+                f, sep="\t", header=header, encoding=encoding, n_columns=n_columns
             )
     else:
         assert file is not None
@@ -76,10 +84,13 @@ def partition_tsv(
         f = rewind_if_spooled(file)
         with _rereadable(f) as f:
             start = f.tell()
-            n_columns = check_cell_count(f, "\t", None, header=include_header)
+            if encoding is None:
+                encoding = detect_delimited_text_encoding(f)
+                f.seek(start)
+            n_columns = check_cell_count(f, "\t", encoding, header=include_header)
             f.seek(start)
             dataframe = read_delimited_text(
-                f, sep="\t", header=header, encoding=None, n_columns=n_columns
+                f, sep="\t", header=header, encoding=encoding, n_columns=n_columns
             )
 
     if not len(dataframe.columns):
