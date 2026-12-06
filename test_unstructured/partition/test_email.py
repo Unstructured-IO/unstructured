@@ -150,6 +150,46 @@ def test_partition_email_keeps_reading_valid_euc_kr_as_euc_kr():
     assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == "회의 안내"
 
 
+def test_partition_email_composes_a_euc_kr_makeup_sequence():
+    # -- Python's EUC-KR codec writes "똠" as a KS X 1001 makeup sequence; code page 949 would
+    # -- read those bytes as separate jamo, so strict EUC-KR must come first --
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content("똠 회의".encode("euc_kr"), maintype="text", subtype="plain", cte="base64")
+    msg.set_param("charset", "euc-kr")
+
+    assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == "똠 회의"
+
+
+def test_partition_email_replaces_only_the_undecodable_bytes_of_a_damaged_euc_kr_part():
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    payload = "똠방각하 ".encode("cp949") + b"\xff" + " 회의 안내".encode("cp949")
+    msg.set_content(payload, maintype="text", subtype="plain", cte="base64")
+    msg.set_param("charset", "ks_c_5601-1987")
+
+    assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == "똠방각하 \ufffd 회의 안내"
+
+
+def test_partition_email_reads_cp949_hangul_in_a_text_attachment_labelled_as_euc_kr():
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content("See the attached notes.")
+    msg.add_attachment(
+        "똠방각하 뷁 회의 안내".encode("cp949"),
+        maintype="text",
+        subtype="plain",
+        filename="notes.txt",
+    )
+    attachment = next(msg.iter_attachments())
+    attachment.set_param("charset", "ks_c_5601-1987")
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()), process_attachments=True)
+
+    attached = [e.text for e in elements if e.metadata.filename == "notes.txt"]
+    assert attached == ["똠방각하 뷁 회의 안내"]
+
+
 def test_partition_email_partitions_an_html_part_with_quoted_printable_encoded_ISO_8859_1_charset():
     elements = partition_email(
         example_doc_path("eml/email-no-utf8-2014-03-17.111517.eml"),
