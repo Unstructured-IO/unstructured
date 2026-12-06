@@ -1520,6 +1520,29 @@ class Describe_ZipFileDetector:
         with patch.object(zipfile.ZipFile, "open", side_effect=exc):
             assert _ZipFileDetector.file_type(ctx) is FileType.ZIP
 
+    @pytest.mark.parametrize(
+        "exc",
+        [
+            zipfile.BadZipFile("Bad CRC-32 for file 'mimetype'"),
+            zlib.error("Error -3 while decompressing data"),
+        ],
+    )
+    def it_falls_back_to_zip_when_reading_opened_mimetype_entry_fails(self, exc: Exception):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("mimetype", b"application/epub+zip")
+        buf.seek(0)
+
+        member = Mock()
+        member.read.side_effect = exc
+        cm = Mock()
+        cm.__enter__ = Mock(return_value=member)
+        cm.__exit__ = Mock(return_value=False)
+
+        with patch.object(zipfile.ZipFile, "open", return_value=cm):
+            assert _ZipFileDetector.file_type(_FileTypeDetectionContext(file=buf)) is FileType.ZIP
+            assert detect_filetype(file=buf) is FileType.ZIP
+
     def it_returns_none_for_valid_utf8_unsupported_opendocument_mimetype(self):
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as zf:
