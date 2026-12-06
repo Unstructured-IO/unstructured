@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import io
-from typing import Any
+from collections.abc import Iterator, Sequence
+from typing import Any, overload
 
 import docx
 import pytest
@@ -13,9 +14,9 @@ from docx.table import _Row
 
 from unstructured.chunking.basic import chunk_elements
 from unstructured.chunking.title import chunk_by_title
-from unstructured.common.html_table import HtmlTable
+from unstructured.common.html_table import HtmlTable, SpannedCell
 from unstructured.documents.elements import Table, TableChunk
-from unstructured.partition.docx import partition_docx
+from unstructured.partition.docx import _leading_header_row_count, partition_docx
 
 
 def _mark_row_header(row: _Row, val: str | None = None) -> None:
@@ -399,3 +400,120 @@ def test_table_without_tbl_header_does_not_repeat_rows_when_chunked():
     for cont_chunk in chunks[1:]:
         assert cont_chunk.metadata.num_carried_over_header_rows == 0
         assert "FirstCol" not in cont_chunk.text
+
+
+def test_cascading_alternating_vmerges_trim_header_prefix_and_preserve_geometry():
+    """Alternating 2-row vertical merges cascade backward cleanly to the safe header prefix."""
+    doc = docx.Document()
+    table = doc.add_table(rows=5, cols=2)
+    for row_idx in range(4):
+        _mark_row_header(table.rows[row_idx])
+
+    table.cell(0, 0).text = "TopA"
+    table.cell(0, 1).text = "TopB"
+    table.cell(1, 0).merge(table.cell(2, 0)).text = "M1"
+    table.cell(1, 1).text = "R1C1"
+    table.cell(2, 1).merge(table.cell(3, 1)).text = "M2"
+    table.cell(3, 0).merge(table.cell(4, 0)).text = "M3"
+    table.cell(4, 1).text = "R4C1"
+
+    table_el = _partition_single_table(doc, infer_table_structure=True)
+
+    assert table_el.metadata.text_as_html == (
+        "<table>"
+        "<thead><tr><th>TopA</th><th>TopB</th></tr></thead>"
+        "<tbody>"
+        '<tr><td rowspan="2">M1</td><td>R1C1</td></tr>'
+        '<tr><td rowspan="2">M2</td></tr>'
+        '<tr><td rowspan="2">M3</td></tr>'
+        "<tr><td>R4C1</td></tr>"
+        "</tbody>"
+        "</table>"
+    )
+
+
+class _CountingRow(Sequence[SpannedCell]):
+    """Row sequence wrapper that counts cell iterations deterministically."""
+
+    def __init__(self, cells: Sequence[SpannedCell], counter: list[int]) -> None:
+        self._cells = cells
+        self._counter = counter
+
+    def __len__(self) -> int:
+        return len(self._cells)
+
+    @overload
+    def __getitem__(self, index: int) -> SpannedCell: ...
+
+    @overload
+    def __getitem__(self, index: slice) -> Sequence[SpannedCell]: ...
+
+    def __getitem__(self, index: int | slice) -> SpannedCell | Sequence[SpannedCell]:
+        return self._cells[index]
+
+    def __iter__(self) -> Iterator[SpannedCell]:
+        for cell in self._cells:
+            self._counter[0] += 1
+            yield cell
+
+
+class _CountingMatrix(Sequence[Sequence[SpannedCell]]):
+    """Matrix sequence wrapper that counts row accesses and cell iterations."""
+
+    def __init__(self, rows: Sequence[Sequence[SpannedCell]]) -> None:
+        self._rows = rows
+        self.row_accesses = 0
+        self._cell_visits = [0]
+
+    @property
+    def cell_visits(self) -> int:
+        return self._cell_visits[0]
+
+    def __len__(self) -> int:
+        return len(self._rows)
+
+    @overload
+    def __getitem__(self, index: int) -> Sequence[SpannedCell]: ...
+
+    @overload
+    def __getitem__(self, index: slice) -> Sequence[Sequence[SpannedCell]]: ...
+
+    def __getitem__(
+        self, index: int | slice
+    ) -> Sequence[SpannedCell] | Sequence[Sequence[SpannedCell]]:
+        if isinstance(index, slice):
+            return self._rows[index]
+        self.row_accesses += 1
+        return _CountingRow(self._rows[index], self._cell_visits)
+
+
+class _StubRow:
+    """Minimal row stub carrying a real `<w:tr>` element for `_leading_header_row_count`."""
+
+    def __init__(self, is_header: bool) -> None:
+        self._tr = OxmlElement("w:tr")
+        if is_header:
+            tr_pr = OxmlElement("w:trPr")
+            tr_pr.append(OxmlElement("w:tblHeader"))
+            self._tr.append(tr_pr)
+
+
+def test_leading_header_row_count_work_is_linear_under_cascading_merges():
+    """Worst-case alternating 2-row vertical merges inspect each row and cell at most once."""
+    n_marked_headers = 2_000
+    rows: list[Any] = [_StubRow(is_header=True) for _ in range(n_marked_headers)]
+    rows.append(_StubRow(is_header=False))
+
+    # Row 0 is unmerged; rows 1..n_marked_headers-1 form a cascading chain of 2-row spans
+    # where row (n_marked_headers - 1) crosses into the trailing body row.
+    raw_matrix: list[list[SpannedCell]] = [[("H0", 1, 1), ("H1", 1, 1)]]
+    for r in range(1, n_marked_headers):
+        raw_matrix.append([(f"M{r}", 1, 2)])
+    raw_matrix.append([("Tail", 1, 1)])
+
+    counted = _CountingMatrix(raw_matrix)
+    header_count = _leading_header_row_count(rows, counted)
+
+    assert header_count == 1
+    assert counted.row_accesses == n_marked_headers
+    assert counted.cell_visits <= n_marked_headers + 1

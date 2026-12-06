@@ -1391,18 +1391,14 @@ def _leading_header_row_count(
             break
         header_count += 1
 
-    while header_count > 0:
-        earliest_crossing: int | None = None
-        for row_idx in range(header_count):
-            for _, _, rowspan in spanned_matrix[row_idx]:
-                if rowspan > 1 and row_idx + rowspan > header_count:
-                    earliest_crossing = row_idx
-                    break
-            if earliest_crossing is not None:
+    # Walk backward in a single pass so each row and cell is inspected at most once.
+    # Tightening `header_count` to `row_idx` lets earlier rows be checked against the
+    # updated boundary without rescanning the prefix.
+    for row_idx in range(header_count - 1, -1, -1):
+        for _, _, rowspan in spanned_matrix[row_idx]:
+            if rowspan > 1 and row_idx + rowspan > header_count:
+                header_count = row_idx
                 break
-        if earliest_crossing is None:
-            break
-        header_count = earliest_crossing
 
     return header_count
 
