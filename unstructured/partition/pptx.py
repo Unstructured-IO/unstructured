@@ -379,7 +379,11 @@ class _PptxPartitioner:
                 continue
             rPr = item.find(qn("a:rPr"))
             hlink = rPr.find(qn("a:hlinkClick")) if rPr is not None else None
-            rel_id = hlink.get(qn("r:id")) if hlink is not None else None
+            rel_id = (
+                hlink.get(qn("r:id"))
+                if hlink is not None and hlink.get("action") != "ppaction://noaction"
+                else None
+            )
             rel = paragraph.part.rels.get(rel_id) if rel_id else None
             url = (
                 rel.target_ref

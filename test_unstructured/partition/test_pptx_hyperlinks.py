@@ -147,7 +147,7 @@ def test_adjacent_formatted_runs_form_one_link_but_plain_text_separates_links(
 
 
 @pytest.mark.parametrize(
-    "link_kind", ["internal", "missing_relation", "empty_id", "action", "hover"]
+    "link_kind", ["internal", "missing_relation", "empty_id", "action", "hover", "noaction"]
 )
 @pytest.mark.parametrize("external_neighbor", [False, True])
 def test_non_external_and_unresolved_links_remain_plain_text(
@@ -158,6 +158,10 @@ def test_non_external_and_unresolved_links_remain_plain_text(
     if link_kind == "internal":
         other = presentation.slides.add_slide(presentation.slide_layouts[6])
         rel_id = paragraph.part.relate_to(other.part, RT.SLIDE, is_external=False)
+    elif link_kind == "noaction":
+        rel_id = paragraph.part.relate_to(
+            "https://example.com/inactive", RT.HYPERLINK, is_external=True
+        )
     else:
         rel_id = "rIdMissing" if link_kind == "missing_relation" else ""
     tag = "a:hlinkHover" if link_kind == "hover" else "a:hlinkClick"
@@ -165,6 +169,8 @@ def test_non_external_and_unresolved_links_remain_plain_text(
     hlink.set(qn("r:id"), rel_id)
     if link_kind == "action":
         hlink.set("action", "ppaction://hlinkshowjump?jump=nextslide")
+    elif link_kind == "noaction":
+        hlink.set("action", "ppaction://noaction")
     run._r.get_or_add_rPr().append(hlink)
     add_run(paragraph, " ")
     add_run(paragraph, "target", "https://example.com/target" if external_neighbor else None)
@@ -181,6 +187,34 @@ def test_non_external_and_unresolved_links_remain_plain_text(
     else:
         assert elements[0].metadata.links is None
         assert elements[0].metadata.link_urls is None
+
+
+@pytest.mark.parametrize("title_shape", [False, True])
+@pytest.mark.parametrize(
+    "action",
+    ["ppaction://noaction", "ppaction://hlinkfile", "ppaction://hlinkpres?slideindex=2"],
+)
+def test_click_actions_preserve_offsets_and_separate_inactive_runs(title_shape, action, tmp_path):
+    presentation, paragraph = presentation_with_paragraph(title_shape)
+    url = "https://example.com/slides.pptx"
+    add_run(paragraph, "go", url)
+    middle = add_run(paragraph, "skip", url)
+    middle._r.get_or_add_rPr().find(qn("a:hlinkClick")).set("action", action)
+    add_run(paragraph, "go", url)
+
+    element = partition_presentation(presentation, tmp_path)[0]
+
+    assert element.text == "goskipgo"
+    expected = (
+        [
+            {"text": "go", "url": url, "start_index": 0},
+            {"text": "go", "url": url, "start_index": 6},
+        ]
+        if action == "ppaction://noaction"
+        else [{"text": "goskipgo", "url": url, "start_index": 0}]
+    )
+    assert_links(element, expected)
+    assert element.to_dict()["metadata"]["links"] == expected
 
 
 def test_empty_hyperlinked_runs_do_not_create_empty_links(tmp_path):
