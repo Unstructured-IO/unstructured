@@ -66,12 +66,38 @@ def test_other_image_sources_keep_their_url(source):
     assert elements[0].metadata.image_mime_type is None
 
 
-def test_data_image_payloads_still_require_explicit_extraction():
+@pytest.mark.parametrize("attribute", ["src", "data-src"])
+@pytest.mark.parametrize(
+    "source",
+    [
+        f"data:image/png;base64,{PNG_BASE64}",
+        f"data:image/png;name=logo;base64,{PNG_BASE64}",
+        f"DATA:IMAGE/PNG;BASE64,{PNG_BASE64}",
+    ],
+    ids=["plain", "parameter", "case"],
+)
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {"extract_image_block_to_payload": True},
+        {"extract_image_block_types": ["Image"]},
+        {"extract_image_block_to_payload": True, "extract_image_block_types": []},
+    ],
+    ids=["default", "payload-only", "type-only", "empty-types"],
+)
+def test_data_image_payloads_still_require_explicit_extraction(attribute, source, options):
     elements = partition_html(
-        text=f'<html><body><img src="data:image/png;base64,{PNG_BASE64}" alt="logo"></body></html>',
+        text=f'<html><body><img {attribute}="{source}" alt="logo"></body></html>',
         languages=[""],
+        **options,
     )
 
     assert len(elements) == 1
     assert elements[0].metadata.image_base64 is None
     assert elements[0].metadata.image_mime_type is None
+    assert elements[0].metadata.image_url == source
+    metadata = elements[0].to_dict()["metadata"]
+    assert metadata["image_url"] == source
+    assert "image_base64" not in metadata
+    assert "image_mime_type" not in metadata

@@ -243,6 +243,8 @@ class _HtmlPartitioner:
             if not self._should_include_image_base64(e):
                 e.metadata.image_base64 = None
                 e.metadata.image_mime_type = None
+            elif e.metadata.image_base64:
+                e.metadata.image_url = None
             yield e
 
     @cached_property
