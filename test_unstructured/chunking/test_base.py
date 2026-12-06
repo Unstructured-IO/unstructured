@@ -38,7 +38,11 @@ from unstructured.chunking.base import (
 )
 from unstructured.chunking.basic import chunk_elements, iter_chunk_elements
 from unstructured.chunking.dispatch import reconstruct_table_from_chunks
-from unstructured.chunking.title import chunk_by_title, iter_chunks_by_title
+from unstructured.chunking.title import (
+    _ByTitleChunkingOptions,
+    chunk_by_title,
+    iter_chunks_by_title,
+)
 from unstructured.common.html_table import HtmlCell, HtmlRow, HtmlTable
 from unstructured.documents.elements import (
     CheckBox,
@@ -1214,6 +1218,49 @@ class DescribeInterChunkOverlapInTokenMode:
         assert any(following in text for text in sized)
         assert not any("cell" in text for text in sized)
 
+    @pytest.mark.parametrize("chunker", [chunk_by_title, iter_chunks_by_title])
+    def it_does_not_size_a_table_tail_that_by_title_combining_discards(
+        self,
+        chunker: Callable[..., Iterable[Element]],
+        _tiktoken_installed: None,
+        word_token_counter_: Mock,
+    ):
+        """By-title combining prefixes the next section from the combined chunk, not from the table.
+
+        The tail `PreChunkBuilder` would size after a table on its own never reaches a chunk
+        there: the combiner sizes the prefix from the chunk the table was combined into. Under
+        token counting that tail is the table's HTML row text, which means parsing the HTML of a
+        table that is then emitted as narrative and never parsed otherwise. The builder reserves
+        `overlap` tokens for the prefix instead, and no table text is measured on that path.
+        """
+        title = "alpha beta gamma delta epsilon zeta"
+        following = "one two three four five six seven eight nine ten eleven"
+        html = "<table>" + "<tr><td>never emitted visible words</td></tr>" * 400 + "</table>"
+
+        chunks = list(
+            chunker(
+                [
+                    Title(title, metadata=ElementMetadata(page_number=1)),
+                    Table("short", metadata=ElementMetadata(page_number=2, text_as_html=html)),
+                    Title(following, metadata=ElementMetadata(page_number=3)),
+                ],
+                max_tokens=16,
+                tokenizer="cl100k_base",
+                multipage_sections=False,
+                overlap=2,
+                overlap_all=True,
+                isolate_table=False,
+            )
+        )
+
+        # -- the output is the same as before: the table is combined into narrative, no chunk --
+        # -- carries HTML row text, and the overlap after it comes from that combined chunk --
+        assert [type(chunk) for chunk in chunks] == [CompositeElement] * len(chunks)
+        assert all("never emitted" not in chunk.text for chunk in chunks)
+        assert chunks[0].text.startswith(f"{title}\n\nshort")
+        sized = [call.args[1] for call in word_token_counter_.call_args_list]
+        assert not any("never emitted" in text for text in sized)
+
     @pytest.mark.parametrize(
         "chunker",
         [chunk_elements, iter_chunk_elements, chunk_by_title, iter_chunks_by_title],
@@ -1671,6 +1718,62 @@ class DescribePreChunkBuilder:
         assert isinstance(pre_chunk, PreChunk)
         # -- narrative after a table does not inherit the table's overlap tail --
         assert pre_chunk._text == "Donec semper facilisis metus finibus."
+
+    @pytest.mark.parametrize(
+        ("opts_type", "source_type", "combine_under", "expected_prefix", "expected_reserve"),
+        [
+            (ChunkingOptions, Table, None, "one", 0),
+            (_ByTitleChunkingOptions, Table, None, "", 4),
+            (_ByTitleChunkingOptions, Table, 0, "", 4),
+            (_ByTitleChunkingOptions, Text, None, "one", 0),
+        ],
+    )
+    def it_reserves_a_table_s_overlap_instead_of_sizing_it_where_combining_discards_it(
+        self,
+        opts_type: type[ChunkingOptions],
+        source_type: type[Element],
+        combine_under: int | None,
+        expected_prefix: str,
+        expected_reserve: int,
+        word_token_counter_: Mock,
+    ):
+        """Under token counting, by-title chunking never sizes the tail of a table on its own.
+
+        Basic chunking hands the tail from one pre-chunk to the next itself, so it sizes the
+        table's tail. By-title chunking prefixes the next section from the chunk the table was
+        combined into, so the tail the builder would size is discarded, and sizing it can mean
+        parsing the table's HTML. The builder holds `overlap` tokens free for it instead. A
+        pre-chunk of text keeps its tail: it is cheap, and it is exact where a reserve would not
+        be. An isolated table hands on nothing in either strategy, as before. The combiner
+        replaces the prefix with `combine_text_under_n_chars=0` too, when it combines nothing.
+        """
+        combine_kwargs = (
+            {} if combine_under is None else {"combine_text_under_n_chars": combine_under}
+        )
+        opts = opts_type(
+            max_tokens=10,
+            tokenizer="cl100k_base",
+            overlap=4,
+            overlap_all=True,
+            isolate_table=False,
+            **combine_kwargs,
+        )
+        builder = PreChunkBuilder(opts=opts)
+
+        # -- a pre-chunk shorter than `overlap` hands on all of its text, one token here -- #
+        builder.add_element(source_type("one"))
+        (pre_chunk,) = list(builder.flush())
+
+        assert builder._overlap_prefix == expected_prefix
+        assert builder._overlap_reserve == expected_reserve
+        # -- the pre-chunk that was flushed is unaffected -- #
+        assert pre_chunk._overlap_prefix == ""
+
+        builder.add_element(Text("seven eight nine"))
+        # -- three words and a five-word element make eight tokens. The one-token prefix that -- #
+        # -- was sized leaves room for them in a ten-token window; four reserved tokens do not. -- #
+        five_words = Text("ten eleven twelve thirteen fourteen")
+        assert builder.will_fit(five_words) is (expected_reserve == 0)
 
     def it_considers_separator_length_when_computing_text_length_and_remaining_space(self):
         builder = PreChunkBuilder(opts=ChunkingOptions(max_characters=50))

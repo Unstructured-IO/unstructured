@@ -232,6 +232,17 @@ class ChunkingOptions:
         return arg_value if arg_value is not None else 0
 
     @cached_property
+    def pre_chunks_are_combined(self) -> bool:
+        """Whether pre-chunks pass through `PreChunkCombiner` before they become chunks.
+
+        The combiner derives the overlap prefix of every pre-chunk after the first from the chunk
+        its predecessor was combined into, so a tail `PreChunkBuilder` hands on there is replaced
+        and never reaches a chunk. Default applied here is `False` (no combining). Must be
+        overridden by subclass where combining behavior is supported.
+        """
+        return False
+
+    @cached_property
     def hard_max(self) -> int:
         """The maximum size for a chunk (in characters or tokens depending on mode).
 
@@ -654,6 +665,9 @@ class PreChunkBuilder:
 
         # -- overlap is only between pre-chunks so starts empty --
         self._overlap_prefix: str = ""
+        # -- tokens held free for an incoming overlap whose text is not known yet (token mode, --
+        # -- by-title combining); zero when the prefix text is in `self._overlap_prefix` --
+        self._overlap_reserve: int = 0
         # -- only includes non-empty element text, e.g. PageBreak.text=="" is not included --
         self._text_segments: list[str] = []
         # -- combined length of text-segments, not including separators --
@@ -669,6 +683,7 @@ class PreChunkBuilder:
             and _element_is_table_family(element)
         ):
             self._overlap_prefix = ""
+            self._overlap_reserve = 0
             self._text_segments = []
             self._text_len = 0
 
@@ -712,10 +727,24 @@ class PreChunkBuilder:
         ):
             # -- a discarded tail is never sized: under token counting that would tokenize a --
             # -- whole table only to throw the result away --
-            overlap_for_next = ""
+            self._reset_state("", overlap_reserve=0)
+        elif (
+            self._opts.use_token_counting
+            and self._opts.pre_chunks_are_combined
+            and len(elements) == 1
+            and isinstance(elements[0], Table)
+        ):
+            # -- `PreChunkCombiner` (by-title) prefixes every pre-chunk after the first from the
+            # -- chunk its predecessor was combined into, whatever `combine_text_under_n_chars`
+            # -- is, so the tail sized here never reaches a chunk. Under token counting a
+            # -- table's tail is measured on the text of the rows of its HTML when the table would
+            # -- be split from that HTML, which means parsing the HTML of a table that the
+            # -- combiner then emits as narrative and never parses otherwise. Size the next
+            # -- pre-chunk against the requested `overlap` instead and leave the tail to the
+            # -- combiner. --
+            self._reset_state("", overlap_reserve=self._opts.inter_chunk_overlap)
         else:
-            overlap_for_next = pre_chunk.overlap_tail
-        self._reset_state(overlap_for_next)
+            self._reset_state(pre_chunk.overlap_tail, overlap_reserve=0)
         yield pre_chunk
 
     def will_fit(self, element: Element) -> bool:
@@ -744,7 +773,7 @@ class PreChunkBuilder:
         if len(self._elements) == 0:
             return True
         # -- a pre-chunk that already exceeds the soft-max is considered "full" --
-        if self._text_length > self._opts.soft_max:
+        if self._text_length + self._overlap_reserve > self._opts.soft_max:
             return False
         # -- don't add an element if it would increase total size beyond the hard-max --
         # -- for token counting, compute what the new total would be --
@@ -752,7 +781,7 @@ class PreChunkBuilder:
             new_text = self._opts.text_separator.join(
                 self._text_segments + ([element.text] if element.text else [])
             )
-            return self._opts.measure(new_text) <= self._opts.hard_max
+            return self._opts.measure(new_text) + self._overlap_reserve <= self._opts.hard_max
         # -- for character counting, use the efficient incremental approach --
         return not self._remaining_space < len(element.text or "")
 
@@ -763,9 +792,10 @@ class PreChunkBuilder:
         separators_len = self._separator_len * len(self._text_segments)
         return self._opts.hard_max - self._text_len - separators_len
 
-    def _reset_state(self, overlap_prefix: str) -> None:
+    def _reset_state(self, overlap_prefix: str, overlap_reserve: int = 0) -> None:
         """Set working-state values back to "empty", ready to accumulate next pre-chunk."""
         self._overlap_prefix = overlap_prefix
+        self._overlap_reserve = overlap_reserve
         self._elements.clear()
         self._contains_table = False
         self._text_segments = [overlap_prefix] if overlap_prefix else []
