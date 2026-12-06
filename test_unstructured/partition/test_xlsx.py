@@ -756,6 +756,42 @@ def test_partition_xlsx_reads_a_line_break_or_tab_in_a_cell_as_whitespace(
     assert "<td>first line second line</td>" in table.metadata.text_as_html
 
 
+@pytest.mark.parametrize(
+    ("cells", "expected_text", "expected_html"),
+    [
+        # -- a literal backslash sequence stays literal beside a real line break --
+        (
+            {(1, 1): "A", (1, 2): "B", (2, 1): "a\nb", (2, 2): "path\\nfile"},
+            "A B a b path\\nfile",
+            "<tr><td>a b</td><td>path\\nfile</td></tr>",
+        ),
+        # -- a cell holding only a line break renders as an empty cell --
+        (
+            {(1, 1): "A", (1, 2): "B", (2, 1): "x", (2, 2): "\n"},
+            "A B x",
+            "<tr><td>x</td><td/></tr>",
+        ),
+        # -- a wrapped header cell is joined with a space like a body cell --
+        (
+            {(1, 1): "Unit\nprice", (1, 2): "Qty", (2, 1): "3", (2, 2): "4"},
+            "Unit price Qty 3 4",
+            "<tr><td>Unit price</td><td>Qty</td></tr>",
+        ),
+    ],
+    ids=["literal-backslash", "control-only-cell", "wrapped-header"],
+)
+def test_partition_xlsx_cell_whitespace_edge_cases(
+    tmp_path: Path, cells: dict[tuple[int, int], Any], expected_text: str, expected_html: str
+):
+    file_path = _write_xlsx(tmp_path, {"Sheet": cells})
+
+    (table,) = partition_xlsx(file_path, include_header=True)
+
+    assert table.text == expected_text
+    assert table.metadata.text_as_html is not None
+    assert expected_html in table.metadata.text_as_html
+
+
 # ------------------------------------------------------------------------------------------------
 # UNIT TESTS
 # ------------------------------------------------------------------------------------------------
