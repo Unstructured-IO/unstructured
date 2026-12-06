@@ -887,6 +887,21 @@ def and_it_still_fails_a_prefix_whose_tail_is_missing_at_EOF():
     assert _decode_head_bytes(payload[:-1], encoding="utf-16", eof_reached=False) == whole_text[:-1]
 
 
+def test_utf7_stream_cut_inside_a_shift_sequence_keeps_the_declared_encoding():
+    # -- utf-7 is stateful: a read that ends inside a shift sequence reports "unterminated
+    # -- shift sequence", which is the end of data inside a character, not a byte the codec
+    # -- rejects. Falling back to inference there decodes the sample as ASCII, leaves the
+    # -- encoded quotes literal, and reads the extra comma as an unquoted field.
+    payload = b"a,b\n" * 1023 + b"+ACI" + b"-q,a\n"
+    cut = payload[:4096]
+
+    with patch("unstructured.file_utils.filetype.detect_file_encoding") as detect_mock:
+        decoded = _decode_head_bytes(cut, encoding="utf-7", eof_reached=False)
+    detect_mock.assert_not_called()
+
+    assert decoded.count("a,b") >= 1000
+
+
 @pytest.mark.parametrize("encoding", ["utf-16", "utf-32"])
 def and_it_classifies_above_bound_BOM_less_UTF16_and_UTF32_payloads_as_NDJSON(encoding, tmp_path):
     # -- the asserted encoding decides the byte order for a payload larger than the read bound,

@@ -211,7 +211,13 @@ _MAX_ENCODING_UNIT_BYTES = 4
 # -- the reasons a codec gives for finding the END OF DATA inside a character rather than a byte
 # -- sequence it rejects outright; only these describe a read cut at the boundary --
 _INCOMPLETE_SEQUENCE_REASONS = frozenset(
-    {"unexpected end of data", "truncated data", "incomplete multibyte sequence"}
+    {
+        "unexpected end of data",
+        "truncated data",
+        "incomplete multibyte sequence",
+        # -- a stateful codec such as utf-7 says this when the read ends inside a shift sequence --
+        "unterminated shift sequence",
+    }
 )
 
 
