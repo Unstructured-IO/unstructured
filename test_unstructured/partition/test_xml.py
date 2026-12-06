@@ -122,6 +122,45 @@ def test_partition_xml_detects_declared_encoding():
     assert [element.text for element in elements] == ["Café"]
 
 
+@pytest.mark.parametrize("declaration", ["EUC-KR", "euc-kr", "ks_c_5601-1987"])
+@pytest.mark.parametrize("xml_path", [None, "//item"])
+def test_partition_xml_reads_a_declared_euc_kr_document_as_cp949(
+    declaration: str, xml_path: str | None
+):
+    # -- "똠" and "뷁" are CP949 (UHC) syllables that strict EUC-KR (KS X 1001) lacks --
+    data = f'<?xml version="1.0" encoding="{declaration}"?><root><item>똠방각하 뷁</item></root>'
+    stream = BytesIO(data.encode("cp949"))
+
+    elements = partition_xml(file=stream, xml_path=xml_path, languages=["kor"])
+
+    assert [element.text for element in elements] == ["똠방각하 뷁"]
+
+
+@pytest.mark.parametrize("encoding", [None, "euc-kr"])
+def test_partition_xml_keeps_tags_of_a_euc_kr_document_as_cp949(
+    tmp_path: Path, encoding: str | None
+):
+    text = '<?xml version="1.0" encoding="EUC-KR"?><root><item>똠방각하 뷁</item></root>'
+    path = tmp_path / "doc.xml"
+    path.write_bytes(text.encode("cp949"))
+
+    from_file = partition_xml(
+        file=BytesIO(path.read_bytes()), xml_keep_tags=True, encoding=encoding
+    )
+    from_filename = partition_xml(str(path), xml_keep_tags=True, encoding=encoding)
+
+    assert [element.text for element in from_file] == [text]
+    assert [element.text for element in from_filename] == [text]
+
+
+def test_partition_xml_keeps_tags_of_a_mislabelled_euc_kr_document_by_detection():
+    text = '<?xml version="1.0" encoding="EUC-KR"?><root><item>Grüße aus Köln</item></root>'
+
+    elements = partition_xml(file=BytesIO(text.encode("utf-8")), xml_keep_tags=True)
+
+    assert [element.text for element in elements] == [text]
+
+
 def test_partition_xml_does_not_apply_byte_encoding_to_text():
     elements = partition_xml(
         text="<root><item>Café 中文</item></root>", encoding="windows-1252", languages=["eng"]

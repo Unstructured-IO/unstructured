@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import codecs
 import copy
+import re
 from io import BytesIO
 from typing import IO, Any, Iterator, cast
 
@@ -20,6 +21,10 @@ from unstructured.partition.text import element_from_text
 from unstructured.telemetry import partition_runtime_telemetry
 
 DETECTION_ORIGIN: str = "xml"
+
+_XML_DECLARED_ENCODING = re.compile(
+    rb"""\A(?:\xef\xbb\xbf)?\s*<\?xml\s[^>]*?\bencoding\s*=\s*["']([A-Za-z][A-Za-z0-9._-]*)["']"""
+)
 
 
 @partition_runtime_telemetry("xml")
@@ -49,6 +54,7 @@ def partition_xml(
         The encoding used to decode `filename` or `file`. When None, the XML parser detects
         the encoding when extracting text; when retaining tags, text encoding detection is used.
         The Python `utf-8-sig` codec and its aliases are accepted for UTF-8 with or without a BOM.
+        EUC-KR, given here or in the XML declaration, is read as its superset CP949.
         Does not affect an already-decoded `text` input.
     xml_keep_tags
         If True, will retain the XML tags in the output. Otherwise it will simply extract
@@ -67,9 +73,9 @@ def partition_xml(
 
     if xml_keep_tags:
         if filename:
-            raw_text = read_txt_file(filename=filename, encoding=encoding)[1]
+            raw_text = _read_xml_text(filename=filename, encoding=encoding)
         elif file:
-            raw_text = read_txt_file(file=rewind_if_spooled(file), encoding=encoding)[1]
+            raw_text = _read_xml_text(file=rewind_if_spooled(file), encoding=encoding)
         else:
             assert text is not None
             raw_text = text
@@ -91,6 +97,65 @@ def partition_xml(
                 elements.append(element)
 
     return elements
+
+
+def _names_euc_kr(encoding: str | None) -> bool:
+    """True when `encoding` is a name of EUC-KR (`EUC-KR`, `ks_c_5601-1987`, ...).
+
+    NOTE(rion): Korean documents labelled EUC-KR are routinely written in CP949 (UHC), which
+    adds the 8,822 Hangul syllables KS X 1001 lacks, such as "똠" and "뷁". The WHATWG Encoding
+    Standard maps the EUC-KR label to windows-949 for that reason. CP949 is a superset, so
+    reading these documents as CP949 keeps every strict EUC-KR document unchanged.
+    """
+    if encoding is None:
+        return False
+    try:
+        return codecs.lookup(encoding).name == "euc_kr"
+    except LookupError:
+        return False
+
+
+def _declared_encoding(source: str | IO[bytes]) -> str | None:
+    """The encoding named in the XML declaration of `source`, without consuming the stream."""
+    if isinstance(source, str):
+        with open(source, "rb") as f:
+            head = f.read(1024)
+    else:
+        if not source.seekable():
+            return None
+        position = source.tell()
+        head = source.read(1024)
+        source.seek(position)
+    match = _XML_DECLARED_ENCODING.match(head)
+    return match.group(1).decode("ascii") if match else None
+
+
+def _read_xml_text(
+    filename: str = "", file: IO[bytes] | None = None, encoding: str | None = None
+) -> str:
+    """Read an XML document as text, tags included.
+
+    EUC-KR, given as `encoding` or named in the XML declaration, is read as CP949 (see
+    `_names_euc_kr()`). A document whose declaration names EUC-KR but that is valid UTF-8, or
+    not valid CP949, is decoded by text encoding detection, as before.
+    """
+    if encoding is not None and _names_euc_kr(encoding):
+        encoding = "cp949"
+    elif encoding is None and _names_euc_kr(_declared_encoding(filename or cast(IO[bytes], file))):
+        if filename:
+            with open(filename, "rb") as f:
+                data = f.read()
+        else:
+            data = cast(IO[bytes], file).read()
+        try:
+            data.decode("utf-8")
+        except UnicodeDecodeError:
+            try:
+                return data.decode("cp949")
+            except UnicodeDecodeError:
+                pass
+        return read_txt_file(file=data)[1]
+    return read_txt_file(filename=filename, file=file, encoding=encoding)[1]
 
 
 def get_leaf_elements(
@@ -121,7 +186,9 @@ def _get_leaf_elements(
     encoding: str | None = None,
 ) -> Iterator[str | None]:
     """Parse the XML tree in a memory efficient manner if possible."""
-    if encoding is not None:
+    if _names_euc_kr(encoding if encoding is not None else _declared_encoding(file)):
+        encoding = "CP949"
+    elif encoding is not None:
         try:
             is_utf8_sig = codecs.lookup(encoding).name == "utf-8-sig"
         except LookupError:
