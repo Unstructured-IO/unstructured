@@ -1389,7 +1389,7 @@ class _TableChunker:
         return (
             self._table.metadata.filetype not in (FileType.PPT.mime_type, FileType.PPTX.mime_type)
             and self._html_table is not None
-            and self._html_table.has_ignored_row_content
+            and self._html_table.filtered_text is not None
         )
 
     @cached_property
@@ -1399,7 +1399,8 @@ class _TableChunker:
             return ""
         if self._use_filtered_table_text:
             assert self._html_table is not None
-            return self._html_table.text
+            assert self._html_table.filtered_text is not None
+            return self._html_table.filtered_text
         return " ".join(self._table.text.split())
 
     @cached_property

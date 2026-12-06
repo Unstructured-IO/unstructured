@@ -164,13 +164,13 @@ class HtmlTable:
         header_row_idxs: set[int] | None = None,
         source_row_htmls: Sequence[str] | None = None,
         row_group_keys: Sequence[object] | None = None,
-        has_ignored_row_content: bool = False,
+        filtered_text: str | None = None,
     ):
         self._table = table
         self._header_row_idxs = header_row_idxs or set()
         self._source_row_htmls = tuple(source_row_htmls or ())
         self._row_group_keys = tuple(row_group_keys or ())
-        self.has_ignored_row_content = has_ignored_row_content
+        self.filtered_text = filtered_text
 
     @classmethod
     def from_html_text(cls, html_text: str) -> HtmlTable:
@@ -196,6 +196,12 @@ class HtmlTable:
                     ):
                         has_ignored_row_content = True
                     tr.remove(child)
+        # -- Capture whole-cell text before compactification normalizes inline whitespace. --
+        filtered_text = (
+            " ".join(text for tr in rows for text in HtmlRow(tr).iter_cell_texts())
+            if has_ignored_row_content
+            else None
+        )
         header_row_idxs = set()
         for idx, tr in enumerate(rows):
             cells = cast("list[HtmlElement]", tr.xpath("./th | ./td"))
@@ -258,7 +264,7 @@ class HtmlTable:
             header_row_idxs=header_row_idxs,
             source_row_htmls=source_row_htmls,
             row_group_keys=row_group_keys,
-            has_ignored_row_content=has_ignored_row_content,
+            filtered_text=filtered_text,
         )
 
     @cached_property

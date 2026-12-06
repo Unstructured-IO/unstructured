@@ -125,6 +125,33 @@ def test_filtering_keeps_powerpoint_text_that_was_already_absent_from_html(
         assert all(chunk.metadata.text_as_html is None for chunk in chunks)
 
 
+@pytest.mark.parametrize("chunker", [chunk_elements, chunk_by_title])
+@pytest.mark.parametrize("max_characters", [12, 500], ids=["text-only", "fits"])
+def test_filtered_table_text_keeps_complete_inline_cell_values(chunker, max_characters):
+    html = (
+        "<table><tr><td>12<b>34</b></td><td><b>ID</b><i>001</i></td>"
+        "<template>hidden</template></tr><tr><td>next<br/>line</td><td/>"
+        "<td>two <b>words</b></td></tr></table>"
+    )
+    table = Table(
+        "1234 ID001 hidden next line two words",
+        metadata=ElementMetadata(text_as_html=html),
+    )
+    source = copy.deepcopy(table.to_dict())
+
+    chunks = chunker([table], max_characters=max_characters)
+
+    assert " ".join(chunk.text for chunk in chunks) == "1234 ID001 next line two words"
+    assert table.to_dict() == source
+    assert all(chunk.metadata.orig_elements[0].to_dict() == source for chunk in chunks)
+    if max_characters == 12:
+        assert len(chunks) > 1
+        assert all(chunk.metadata.text_as_html is None for chunk in chunks)
+    else:
+        assert len(chunks) == 1
+        assert "hidden" not in chunks[0].metadata.text_as_html
+
+
 def test_working_rows_keep_cell_markup_and_original_non_cell_source():
     html = (
         '<table><thead><tr data-row="original"><!-- layout -->'
