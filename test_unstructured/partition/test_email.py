@@ -123,6 +123,33 @@ def test_partition_email_partitions_a_text_plain_part_with_Base64_encoded_window
     assert elements[1].text.startswith("אני חושב שזה לא יהיה מקצועי והוגן שאני אראה לך היכן")
 
 
+@pytest.mark.parametrize("charset", ["ks_c_5601-1987", "euc-kr"])
+@pytest.mark.parametrize("subtype", ["plain", "html"])
+def test_partition_email_reads_cp949_hangul_in_a_part_labelled_as_euc_kr(
+    charset: str, subtype: str
+):
+    # -- "똠" and "뷁" are in code page 949 but not in KS X 1001, the strict EUC-KR set --
+    text = "똠방각하 뷁 회의 안내"
+    body = text if subtype == "plain" else f"<html><body><p>{text}</p></body></html>"
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content(body.encode("cp949"), maintype="text", subtype=subtype, cte="base64")
+    msg.set_param("charset", charset)
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()))
+
+    assert elements[0].text == text
+
+
+def test_partition_email_keeps_reading_valid_euc_kr_as_euc_kr():
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content("회의 안내".encode("euc_kr"), maintype="text", subtype="plain", cte="base64")
+    msg.set_param("charset", "euc-kr")
+
+    assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == "회의 안내"
+
+
 def test_partition_email_partitions_an_html_part_with_quoted_printable_encoded_ISO_8859_1_charset():
     elements = partition_email(
         example_doc_path("eml/email-no-utf8-2014-03-17.111517.eml"),
