@@ -186,6 +186,7 @@ def partition(
             headers=headers,
             ssl_verify=ssl_verify,
             request_timeout=request_timeout,
+            encoding=encoding,
         )
         encoding = encoding or declared_encoding
     else:
@@ -341,6 +342,7 @@ def file_and_type_from_url(
     headers: dict[str, str] = {},
     ssl_verify: bool = True,
     request_timeout: Optional[int] = None,
+    encoding: Optional[str] = None,
 ) -> tuple[io.BytesIO, FileType]:
     """The content of the document at `url` and its file-type."""
     file, filetype, _ = _file_type_and_encoding_from_url(
@@ -374,8 +376,10 @@ def _file_type_and_encoding_from_url(
     if content_type := content_type or response.headers.get("Content-Type", None):
         content_type = content_type.split(";")[0].strip().lower()
 
-    # -- non-None when response is textual --
-    encoding = response.encoding
+    # -- the caller's codec wins: a response charset is a server hint that can contradict what
+    # -- the caller knows about the payload, and detection now decodes strictly, so the wrong
+    # -- codec reaches inference before the partitioner ever sees the caller's value --
+    encoding = encoding or response.encoding
 
     filetype = detect_filetype(file=file, encoding=encoding, content_type=content_type)
     declared_encoding = (
