@@ -10,6 +10,8 @@ import json
 import os
 import shutil
 import tempfile
+import zipfile
+import zlib
 from pathlib import Path
 
 import pytest
@@ -1487,6 +1489,45 @@ class Describe_ZipFileDetector:
     ):
         ctx = _FileTypeDetectionContext(example_doc_path(file_name))
         assert _ZipFileDetector.file_type(ctx) is expected_value
+
+    def it_falls_back_to_zip_when_mimetype_entry_is_non_utf8(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("mimetype", b"\xff\xfe\x00invalid")
+            zf.writestr("readme.txt", b"hi")
+        buf.seek(0)
+
+        ctx = _FileTypeDetectionContext(file=buf)
+        assert _ZipFileDetector.file_type(ctx) is FileType.ZIP
+        assert detect_filetype(file=buf) is FileType.ZIP
+
+    @pytest.mark.parametrize(
+        "exc",
+        [
+            RuntimeError("File 'mimetype' is encrypted, password required for extraction"),
+            zipfile.BadZipFile("Bad CRC-32 for file 'mimetype'"),
+            NotImplementedError("That compression method is not supported"),
+            zlib.error("Error -3 while decompressing data"),
+        ],
+    )
+    def it_falls_back_to_zip_when_mimetype_entry_cannot_be_read(self, exc: Exception):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("mimetype", b"application/epub+zip")
+        buf.seek(0)
+
+        ctx = _FileTypeDetectionContext(file=buf)
+        with patch.object(zipfile.ZipFile, "open", side_effect=exc):
+            assert _ZipFileDetector.file_type(ctx) is FileType.ZIP
+
+    def it_returns_none_for_valid_utf8_unsupported_opendocument_mimetype(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("mimetype", b"application/vnd.oasis.opendocument.spreadsheet")
+        buf.seek(0)
+
+        ctx = _FileTypeDetectionContext(file=buf)
+        assert _ZipFileDetector.file_type(ctx) is None
 
 
 def test_mimetype_magic_detection_is_used_before_filename_when_filetype_is_detected_for_json():
