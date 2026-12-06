@@ -171,7 +171,9 @@ def test_xhtml_parts_are_read_as_html_content():
     assert any(element.text == "Imported section" for element in elements)
 
 
-@pytest.mark.parametrize("html", [b"", b" \n\t"])
+@pytest.mark.parametrize(
+    "html", [b"", b" \n\t", b"<!-- omitted -->", b"<!DOCTYPE html><!-- omitted -->"]
+)
 def test_empty_imports_leave_the_surrounding_body_readable(html):
     elements = partition_docx(file=BytesIO(document_with_chunk(html=html)), languages=["eng"])
 
@@ -303,6 +305,41 @@ def test_table_chunks_bound_zero_rowspans_to_their_original_row_groups(
     assert spans == {"Heading": 1, "First": 2, "Second": 2}
 
 
+@pytest.mark.parametrize("entry_point", ["html", "docx"])
+@pytest.mark.parametrize("chunking_strategy", ["basic", "by_title"])
+@pytest.mark.parametrize(("rowspan", "group_header_rows"), [("0", 1), ("0", 2), ("3", 1)])
+def test_repeated_headers_bound_zero_spans_to_their_original_row_groups(
+    entry_point, chunking_strategy, rowspan, group_header_rows
+):
+    extra_header = "<tr><th>Detail</th></tr>" if group_header_rows == 2 else ""
+    body_rows = "".join(f"<tr><td>{i:040d}</td><td>Value</td></tr>" for i in range(5))
+    html = (
+        f'<table><thead><tr><th rowspan="{rowspan}">Primary</th><th>Value</th></tr>'
+        f"{extra_header}</thead><tbody><tr><th>Secondary</th><th>Units</th></tr>"
+        f"{body_rows}</tbody></table>"
+    )
+    kwargs = {"languages": ["eng"]}
+    if entry_point == "html":
+        partition = partition_html
+        kwargs["text"] = html
+    else:
+        partition = partition_docx
+        kwargs["file"] = BytesIO(document_with_chunk(html=html.encode()))
+
+    chunks = partition(**kwargs, chunking_strategy=chunking_strategy, max_characters=160)
+    repeated = [chunk for chunk in chunks if chunk.metadata.num_carried_over_header_rows]
+
+    assert repeated
+    for chunk in repeated:
+        assert chunk.metadata.num_carried_over_header_rows == group_header_rows + 1
+        tree = fragment_fromstring(chunk.metadata.text_as_html)
+        header_cell = tree.find("thead/tr/th")
+        expected_span = group_header_rows if rowspan == "0" else group_header_rows + 1
+        assert int(header_cell.get("rowspan", "1")) == expected_span
+        assert not tree.xpath('.//*[@rowspan="0"]')
+        assert [row.text_content() for row in tree.findall("thead/tr")][-1] == "SecondaryUnits"
+
+
 def test_invalid_import_encoding_keeps_surrounding_document_content(caplog):
     payload = document_with_chunk(html=b"\xff\xfe\x00")
 
@@ -315,7 +352,9 @@ def test_invalid_import_encoding_keeps_surrounding_document_content(caplog):
     assert "Skipping unreadable DOCX HTML import" in caplog.text
 
 
-@pytest.mark.parametrize("html", [b"", b"<style>" + b"a{color:red}" * 10_000 + b"</style>"])
+@pytest.mark.parametrize(
+    "html", [b"", b"<!-- omitted -->", b"<style>" + b"a{color:red}" * 10_000 + b"</style>"]
+)
 def test_repeated_empty_imports_are_parsed_once_per_part(html, mocker):
     from unstructured.partition.html.partition import _HtmlPartitioner
 

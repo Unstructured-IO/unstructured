@@ -5,7 +5,8 @@
 from __future__ import annotations
 
 import pytest
-from lxml.html import fragment_fromstring
+from lxml import etree
+from lxml.html import HtmlElement, HTMLParser, fragment_fromstring
 
 from unstructured.common.html_table import (
     HtmlCell,
@@ -191,6 +192,34 @@ class DescribeHtmlTable:
         assert rows[3].max_rowspan is None
         assert rows[1].source_html == '<tr><td rowspan="0">Group</td></tr>'
         assert rows[1].row_group_key is not rows[3].row_group_key
+
+    def it_serializes_wide_zero_span_rows_with_linear_child_access(self):
+        indexed_child_steps = 0
+
+        class CountingElement(HtmlElement):
+            def __getitem__(self, index):
+                nonlocal indexed_child_steps
+                if self.tag == "tr" and isinstance(index, int):
+                    indexed_child_steps += min(index + 1, len(self) - index)
+                return super().__getitem__(index)
+
+        width = 256
+        parser = HTMLParser()
+        parser.set_element_class_lookup(etree.ElementDefaultClassLookup(element=CountingElement))
+        table = fragment_fromstring(
+            "<table><tr>"
+            + '<td rowspan="0">Cell</td>' * width
+            + "</tr><tr><td>Tail</td></tr></table>",
+            parser=parser,
+        )
+        group_key = object()
+        html_table = HtmlTable(table, row_group_keys=(group_key, group_key))
+
+        result = fragment_fromstring(html_table.html)
+
+        assert result.xpath("./tr[1]/td/@rowspan") == ["2"] * width
+        assert table.xpath("./tr[1]/td/@rowspan") == ["0"] * width
+        assert indexed_child_steps <= 2 * width
 
     @pytest.mark.parametrize(
         "html_text",

@@ -990,8 +990,9 @@ def test_partition_html_keeps_display_math_boundaries_inside_an_unrecognized_ele
 # -- parsing edge cases --------------------------------------------------------------------------
 
 
-def test_partition_html_from_text_works_with_empty_string():
-    assert partition_html(text="") == []
+@pytest.mark.parametrize("html", ["", "<!-- omitted -->", "<!DOCTYPE html><!-- omitted -->"])
+def test_partition_html_from_text_with_no_element_root_is_empty(html):
+    assert partition_html(text=html) == []
 
 
 def test_partition_html_accommodates_block_item_nested_inside_phrasing_element():

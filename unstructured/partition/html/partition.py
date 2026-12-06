@@ -269,6 +269,9 @@ class _HtmlPartitioner:
         except ValueError:
             root = etree.fromstring(html_text.encode("utf-8"), html_parser)
 
+        if root is None:
+            return cast(Flow, html_parser.makeelement("html"))
+
         Math._normalize_katex(root)
 
         # -- remove a variety of HTML element types like <script> and <style> that we prefer not

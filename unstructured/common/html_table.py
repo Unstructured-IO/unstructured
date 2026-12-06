@@ -280,7 +280,7 @@ class HtmlTable:
         # -- Keep the working rows and their zero-span semantics for the table splitter. Only
         # -- the flattened serialization needs finite spans, including when the whole table fits.
         table = copy.deepcopy(self._table)
-        table_rows = table.xpath("./tr")
+        table_rows = [list(row) for row in table.xpath("./tr")]
         for row_idx, cell_idx, rowspan in zero_spans:
             cell = table_rows[row_idx][cell_idx]
             if rowspan == 1:
