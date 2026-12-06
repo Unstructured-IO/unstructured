@@ -13,6 +13,7 @@ from unstructured.documents.elements import Element, ElementMetadata, Text
 from unstructured.file_utils.encoding import read_txt_file
 from unstructured.file_utils.model import FileType
 from unstructured.partition.common.common import (
+    convert_to_bytes,
     exactly_one,
     rewind_if_spooled,
 )
@@ -115,47 +116,93 @@ def _names_euc_kr(encoding: str | None) -> bool:
         return False
 
 
-def _declared_encoding(source: str | IO[bytes]) -> str | None:
-    """The encoding named in the XML declaration of `source`, without consuming the stream."""
+def _declared_encoding(source: str | bytes | IO[bytes] | None) -> str | None:
+    """The encoding named in the XML declaration of `source`, without consuming the stream.
+
+    `source` is a filename, the document's bytes or a binary stream. A stream that cannot seek,
+    or a text-mode stream, has no declaration read from it.
+    """
+    if source is None:
+        return None
     if isinstance(source, str):
         with open(source, "rb") as f:
             head = f.read(1024)
+    elif isinstance(source, bytes):
+        head = source[:1024]
     else:
-        if not source.seekable():
+        seekable = getattr(source, "seekable", None)
+        if not callable(seekable) or not seekable():
             return None
         position = source.tell()
-        head = source.read(1024)
-        source.seek(position)
+        try:
+            head = source.read(1024)
+        finally:
+            source.seek(position)
+        if not isinstance(head, bytes):
+            return None
     match = _XML_DECLARED_ENCODING.match(head)
     return match.group(1).decode("ascii") if match else None
 
 
+def _decode_euc_kr(data: bytes) -> str:
+    """Decode `data` as strict EUC-KR, or as CP949 when strict EUC-KR fails.
+
+    Strict EUC-KR comes first because only its codec composes KS X 1001 "makeup" sequences,
+    which CP949 reads as separate jamo. Raises the EUC-KR error when CP949 fails too.
+    """
+    try:
+        return data.decode("euc_kr")
+    except UnicodeDecodeError as error:
+        try:
+            return data.decode("cp949")
+        except UnicodeDecodeError:
+            raise error from None
+
+
 def _read_xml_text(
-    filename: str = "", file: IO[bytes] | None = None, encoding: str | None = None
+    filename: str = "", file: bytes | IO[bytes] | None = None, encoding: str | None = None
 ) -> str:
     """Read an XML document as text, tags included.
 
-    EUC-KR passed as `encoding` is read as CP949 (see `_names_euc_kr()`). A document whose XML
-    declaration names EUC-KR is read as EUC-KR when that succeeds and as CP949 otherwise; one
+    EUC-KR, passed as `encoding` or named in the XML declaration, is read as strict EUC-KR and,
+    when that fails, as its superset CP949 (see `_names_euc_kr()`). A declared-EUC-KR document
     that is valid UTF-8, or not valid CP949, is decoded by text encoding detection, as before.
+    Every other input takes the `read_txt_file()` path unchanged.
     """
     if encoding is not None and _names_euc_kr(encoding):
-        encoding = "cp949"
-    elif encoding is None and _names_euc_kr(_declared_encoding(filename or cast(IO[bytes], file))):
         if filename:
+            # -- text mode, like `read_txt_file()`, so line endings are translated as before --
+            try:
+                return read_txt_file(filename=filename, encoding=encoding)[1]
+            except UnicodeDecodeError as error:
+                try:
+                    return read_txt_file(filename=filename, encoding="cp949")[1]
+                except UnicodeDecodeError:
+                    raise error from None
+        assert file is not None
+        content = file if isinstance(file, bytes) else file.read()
+        return content if isinstance(content, str) else _decode_euc_kr(content)
+
+    if encoding is None:
+        if filename:
+            if not _names_euc_kr(_declared_encoding(filename)):
+                return read_txt_file(filename=filename)[1]
             with open(filename, "rb") as f:
                 data = f.read()
         else:
-            data = cast(IO[bytes], file).read()
+            assert file is not None
+            # -- `convert_to_bytes()` keeps the caller's stream position and accepts raw bytes and
+            # -- text-mode files, as detection did --
+            data = convert_to_bytes(file)
+            if not _names_euc_kr(_declared_encoding(data)):
+                return read_txt_file(file=data)[1]
         try:
             data.decode("utf-8")
         except UnicodeDecodeError:
-            # -- strict EUC-KR first: only its codec composes KS X 1001 "makeup" sequences --
-            for codec in ("euc_kr", "cp949"):
-                try:
-                    return data.decode(codec)
-                except UnicodeDecodeError:
-                    pass
+            try:
+                return _decode_euc_kr(data)
+            except UnicodeDecodeError:
+                pass
         return read_txt_file(file=data)[1]
     return read_txt_file(filename=filename, file=file, encoding=encoding)[1]
 
