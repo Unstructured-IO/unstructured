@@ -135,9 +135,9 @@ def _read_xml_text(
 ) -> str:
     """Read an XML document as text, tags included.
 
-    EUC-KR, given as `encoding` or named in the XML declaration, is read as CP949 (see
-    `_names_euc_kr()`). A document whose declaration names EUC-KR but that is valid UTF-8, or
-    not valid CP949, is decoded by text encoding detection, as before.
+    EUC-KR passed as `encoding` is read as CP949 (see `_names_euc_kr()`). A document whose XML
+    declaration names EUC-KR is read as EUC-KR when that succeeds and as CP949 otherwise; one
+    that is valid UTF-8, or not valid CP949, is decoded by text encoding detection, as before.
     """
     if encoding is not None and _names_euc_kr(encoding):
         encoding = "cp949"
@@ -150,10 +150,12 @@ def _read_xml_text(
         try:
             data.decode("utf-8")
         except UnicodeDecodeError:
-            try:
-                return data.decode("cp949")
-            except UnicodeDecodeError:
-                pass
+            # -- strict EUC-KR first: only its codec composes KS X 1001 "makeup" sequences --
+            for codec in ("euc_kr", "cp949"):
+                try:
+                    return data.decode(codec)
+                except UnicodeDecodeError:
+                    pass
         return read_txt_file(file=data)[1]
     return read_txt_file(filename=filename, file=file, encoding=encoding)[1]
 
