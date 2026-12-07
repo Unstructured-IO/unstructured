@@ -33,23 +33,37 @@ jobs:
           registry: quay.io
           username: ${{ secrets.QUAY_IO_ROBOT_USERNAME }}
           password: ${{ secrets.QUAY_IO_ROBOT_TOKEN }}
-      - name: Build and publish system image
-        id: build
+      - name: Build and publish runtime image
+        id: runtime
         uses: docker/build-push-action@v6
         with:
           context: .
           file: docker/system-deps.Dockerfile
+          target: runtime
           platforms: linux/${{ matrix.arch }}
           push: true
-          tags: ${{ env.IMAGE }}:system-deps-${{ github.sha }}-${{ github.run_id }}-${{ matrix.arch }}
+          tags: ${{ env.IMAGE }}:system-deps-${{ github.sha }}-${{ github.run_id }}-${{ matrix.arch }}-runtime
+          cache-from: type=gha,scope=system-deps-${{ matrix.arch }}
+      - name: Build and publish CI image
+        id: ci
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/system-deps.Dockerfile
+          target: ci
+          platforms: linux/${{ matrix.arch }}
+          push: true
+          tags: ${{ env.IMAGE }}:system-deps-${{ github.sha }}-${{ github.run_id }}-${{ matrix.arch }}-ci
           cache-from: type=gha,scope=system-deps-${{ matrix.arch }}
           cache-to: type=gha,scope=system-deps-${{ matrix.arch }},mode=max
-      - name: Record immutable image reference
+      - name: Record immutable image references
         env:
-          DIGEST: ${{ steps.build.outputs.digest }}
+          RUNTIME_DIGEST: ${{ steps.runtime.outputs.digest }}
+          CI_DIGEST: ${{ steps.ci.outputs.digest }}
         run: |
           mkdir -p digests
-          echo "$IMAGE@$DIGEST" >digests/${{ matrix.arch }}
+          echo "$IMAGE@$RUNTIME_DIGEST" >digests/runtime-${{ matrix.arch }}
+          echo "$IMAGE@$CI_DIGEST" >digests/ci-${{ matrix.arch }}
       - uses: actions/upload-artifact@v4
         with:
           name: system-deps-${{ matrix.arch }}
@@ -75,6 +89,13 @@ jobs:
         env:
           TAG: system-deps-${{ github.sha }}-${{ github.run_id }}
         run: |
-          docker buildx imagetools create -t "$IMAGE:$TAG" "$(cat digests/amd64)" "$(cat digests/arm64)"
-          digest=$(docker buildx imagetools inspect "$IMAGE:$TAG" --format '{{.Manifest.Digest}}')
-          echo "Pin ARG SYSTEM_DEPS_IMAGE=$IMAGE@$digest in Dockerfile in an upgrade PR." >>"$GITHUB_STEP_SUMMARY"
+          for target in runtime ci; do
+            docker buildx imagetools create -t "$IMAGE:$TAG-$target" "$(cat "digests/$target-amd64")" "$(cat "digests/$target-arm64")"
+            digest=$(docker buildx imagetools inspect "$IMAGE:$TAG-$target" --format '{{.Manifest.Digest}}')
+            if [[ "$target" == runtime ]]; then
+              variable=SYSTEM_DEPS_IMAGE
+            else
+              variable=CI_SYSTEM_DEPS_IMAGE
+            fi
+            echo "Pin ARG $variable=$IMAGE@$digest in Dockerfile in an upgrade PR." >>"$GITHUB_STEP_SUMMARY"
+          done
