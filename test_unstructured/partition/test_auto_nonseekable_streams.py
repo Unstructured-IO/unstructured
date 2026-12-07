@@ -20,6 +20,9 @@ _WAV_BYTES = (
     b"\x40\x1f\x00\x00\x80\x3e\x00\x00\x02\x00\x10\x00data\x00\x00\x00\x00"
 )
 
+# Non-WAV bytes (an ID3 header plus padding) longer than the 16-byte test spool threshold.
+_MP3_BYTES = b"ID3\x04\x00\x00\x00\x00\x00\x00" + b"\x00" * 16
+
 
 def _pipe_with_text():
     """Return the read end of a real OS pipe that holds TEXT plus a newline."""
@@ -265,3 +268,57 @@ def test_partition_transcribes_a_rolled_audio_spool_from_a_wav_temp_file(monkeyp
     assert not os.path.exists(path)
     assert [e.text for e in elements] == ["Hello from a pipe."]
     assert elements[0].metadata.filetype == "audio/wav"
+
+
+@pytest.mark.parametrize(
+    "max_memory_bytes",
+    [
+        pytest.param(None, id="in-memory"),
+        pytest.param(16, id="rolled"),
+    ],
+)
+def test_named_nonseekable_audio_temp_suffix(monkeypatch, max_memory_bytes):
+    """A named non-seekable MP3 gets the same `.mp3` temp file suffix as a seekable one."""
+    if max_memory_bytes is not None:
+        monkeypatch.setattr(auto, "_SPOOL_MAX_MEMORY_BYTES", max_memory_bytes)
+    spools = []
+
+    class RecordingSpool(tempfile.SpooledTemporaryFile):
+        """Spool that records every instance created."""
+
+        def __init__(self, *args, **kwargs):
+            """Create the spool and remember it."""
+            super().__init__(*args, **kwargs)
+            spools.append(self)
+
+    monkeypatch.setattr(auto.tempfile, "SpooledTemporaryFile", RecordingSpool)
+    calls = []
+
+    def fake_transcribe(path, language=None):
+        """Record the temp file path and its bytes while it still exists."""
+        with open(path, "rb") as f:
+            calls.append((path, f.read()))
+        return [{"text": "Hello from a pipe.", "start": 0.0, "end": 1.0}]
+
+    seekable = io.BytesIO(_MP3_BYTES)
+    seekable.name = "recording.mp3"
+    stream = _NonSeekableBytesIO(_MP3_BYTES)
+    stream.name = "recording.mp3"
+    with patch("unstructured.partition.audio.SpeechToTextAgent.get_agent") as get_agent:
+        get_agent.return_value.transcribe_segments.side_effect = fake_transcribe
+        partition(file=seekable, content_type="audio/mpeg")
+        elements = partition(file=stream, content_type="audio/mpeg")
+
+    assert len(spools) == 1
+    assert spools[0]._rolled is (max_memory_bytes is not None)
+    assert spools[0].closed
+    assert not stream.closed
+    assert len(calls) == 2
+    (seekable_path, _), (path, data) = calls
+    assert data == _MP3_BYTES
+    assert not os.path.exists(path)
+    assert os.path.splitext(path)[1] == ".mp3"
+    assert os.path.splitext(path)[1] == os.path.splitext(seekable_path)[1]
+    assert [e.text for e in elements] == ["Hello from a pipe."]
+    assert elements[0].metadata.filetype == "audio/mpeg"
+    assert elements[0].metadata.filename is None
