@@ -37,6 +37,7 @@ from unstructured.partition.html.parser import (
     _PhraseAccumulator,
     _PreElementAccumulator,
     html_parser,
+    iter_elements_with_list_item_depths,
 )
 
 # -- MODULE-LEVEL FUNCTIONS ----------------------------------------------------------------------
@@ -96,6 +97,53 @@ def it_consolidates_annotations_from_multiple_text_segments():
 )
 def test_normalize_text_produces_normalized_text(text: str, expected_value: str):
     assert _normalize_text(text) == expected_value
+
+
+# -- iter_elements_with_list_item_depths() ------
+
+
+@pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        ("<ul><li>item</li></ul>", [("item", 1)]),
+        (
+            "<ul><li>a<ul><li>b<ul><li>c</li></ul></li></ul></li></ul>",
+            [("a", 1), ("b", 2), ("c", 3)],
+        ),
+        # -- a list nested in an item with no text, or in a definition term, is not nested in a
+        # -- list item --
+        ("<ul><li><ul><li>x</li></ul></li></ul>", [("x", 1)]),
+        (
+            "<ul><li><ul><li><ul><li>x<ul><li>y</li></ul></li></ul></li></ul></li></ul>",
+            [("x", 1), ("y", 2)],
+        ),
+        ("<dl><dt><ul><li>x</li></ul></dt><dd>definition</dd></dl>", [("x", 1), ("definition", 1)]),
+        ("<ul><li>a<dl><dd>b</dd></dl></li></ul>", [("a", 1), ("b", 2)]),
+        # -- bulleted text outside a list has no list depth --
+        (
+            "<p>• bulleted</p><ul><li>a<p>• bulleted</p></li></ul>",
+            [("bulleted", 0), ("a", 1), ("bulleted", 0)],
+        ),
+        # -- a list item formed after an image contains the list nested after it --
+        (
+            '<ul><li><img src="i.png" alt="">• own<ul><li>nested</li></ul></li></ul>',
+            [("", None), ("own", 1), ("nested", 2)],
+        ),
+        # -- a list after a heading in a list item is left to the hierarchy rules --
+        (
+            "<ul><li>a<h2>heading</h2><ul><li>b</li></ul></li></ul>",
+            [("a", 1), ("heading", 1), ("b", 1)],
+        ),
+    ],
+)
+def test_iter_elements_with_list_item_depths_sets_depth_from_the_containing_list_items(
+    html: str, expected: list[tuple[str, int | None]]
+):
+    root = etree.fromstring(html, html_parser)
+
+    elements = list(iter_elements_with_list_item_depths(root.find("body").iter_elements()))
+
+    assert [(e.text, e.metadata.category_depth) for e in elements] == expected
 
 
 # -- PHRASING ACCUMULATORS -----------------------------------------------------------------------
@@ -428,6 +476,8 @@ class DescribeListItemBlock:
         [
             "<span><p>first paragraph</p><p>second paragraph</p></span>",
             "<div><span><p>first paragraph</p><p>second paragraph</p></span></div>",
+            "<ul><li>nested item</li></ul>",
+            "<ul><li>nested item</li></ul><p>following paragraph</p>",
             "<pre>  code\n  block</pre>",
             "<pre>code</pre><p>following paragraph</p>",
             "<h2>heading text</h2>",
@@ -627,35 +677,32 @@ class DescribeListItemBlock:
         assert elements[0].metadata.link_texts == ["KEEP THIS TEXT"]
         assert elements[0].metadata.link_urls == ["#x"]
 
-    @pytest.mark.parametrize(
-        ("content", "expected"),
-        [
-            ("<ul><li>nested item</li></ul>", [("nested item", 1)]),
-            (
-                "<ul><li>nested item</li></ul><p>• bulleted</p>",
-                [("nested item", 1), ("bulleted", 0)],
-            ),
-            ("<div><ul><li>a<ul><li>b</li></ul></li></ul></div>", [("a", 1), ("b", 2)]),
-            ("<ul><li><ul><li>deepest</li></ul></li></ul>", [("deepest", 1)]),
-            (
-                "<h2>heading</h2><ul><li>under heading</li></ul>",
-                [("heading", 1), ("under heading", 1)],
-            ),
-            # -- an item formed after an image keeps the items nested after it under it --
-            (
-                '<img src="https://example.com/i.png" alt="">• own text<ul><li>nested</li></ul>',
-                [("", None), ("own text", 1), ("nested", 2)],
-            ),
-        ],
-    )
-    def it_does_not_count_an_item_without_leading_text_in_the_depth_of_lists_nested_in_it(
-        self, content: str, expected: list[tuple[str, int | None]]
-    ):
-        root = etree.fromstring(f"<ul><li>{content}</li></ul>", html_parser)
+    def it_links_the_blocks_after_a_list_item_formed_after_an_image_to_that_list_item(self):
+        root = etree.fromstring(
+            '<ul><li><img src="https://example.com/i.png" alt="icon">• Own item.'
+            "<p>Continuation.</p><ul><li>Nested item.</li></ul></li></ul>",
+            html_parser,
+        )
 
-        elements = list(root.find("body").iter_elements())
+        image, item, continuation, nested = root.find("body").iter_elements()
 
-        assert [(e.text, e.metadata.category_depth) for e in elements] == expected
+        assert image.metadata.parent_id is None
+        assert item == ListItem("Own item.")
+        assert continuation.metadata.parent_id == item.id
+        assert nested.metadata.parent_id == item.id
+
+    def and_it_links_a_list_item_formed_after_an_image_to_the_list_item_containing_it(self):
+        root = etree.fromstring(
+            '<ul><li>Outer item.<ul><li><img src="icon.png" alt="icon">• Inner item.'
+            "<ul><li>Deep item.</li></ul></li></ul></li></ul>",
+            html_parser,
+        )
+
+        outer, image, inner, deep = root.find("body").iter_elements()
+
+        assert image.metadata.parent_id == outer.id
+        assert inner.metadata.parent_id == outer.id
+        assert deep.metadata.parent_id == inner.id
 
     def it_examines_a_deep_and_wide_blank_subtree_once(self, monkeypatch: pytest.MonkeyPatch):
         depth, width = 30, 300

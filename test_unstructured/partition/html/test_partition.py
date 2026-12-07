@@ -1310,16 +1310,20 @@ def test_partition_html_combines_list_item_links_with_heading_hierarchy():
         "<ul><li>First item.</li></ul>",
     ],
 )
+@pytest.mark.parametrize(
+    "later_list",
+    [
+        "<ul><li><ul><li>Unrelated next item.</li></ul></li></ul>",
+        "<dl><dt><ul><li>Unrelated next item.</li></ul></dt></dl>",
+    ],
+)
 @pytest.mark.parametrize("heading", ["", "<h1>Heading</h1>"])
 @pytest.mark.parametrize("unique_element_ids", [True, False])
 def test_partition_html_does_not_nest_an_item_of_a_later_list_under_an_item_of_an_earlier_list(
-    unique_element_ids: bool, heading: str, first_list: str
+    unique_element_ids: bool, heading: str, later_list: str, first_list: str
 ):
     elements = partition_html(
-        text=(
-            f'<div data-page-number="1">{heading}{first_list}'
-            "<ul><li><ul><li>Unrelated next item.</li></ul></li></ul></div>"
-        ),
+        text=f'<div data-page-number="1">{heading}{first_list}{later_list}</div>',
         unique_element_ids=unique_element_ids,
         languages=[""],
     )
@@ -1341,6 +1345,36 @@ def test_partition_html_does_not_nest_an_item_of_a_later_list_under_an_item_of_a
     )
     assert "Unrelated next item." not in first_li.text
     assert "Unrelated next item." in html
+
+
+@pytest.mark.parametrize("unique_element_ids", [True, False])
+def test_partition_html_nests_a_list_under_an_item_formed_after_an_image(
+    unique_element_ids: bool,
+):
+    outer, image, inner, deep = partition_html(
+        text=(
+            '<ul data-page-number="1"><li>Outer item.<ul><li>'
+            '<img src="https://example.com/icon.png" alt="icon">• Inner item.'
+            "<ul><li>Deep item.</li></ul></li></ul></li></ul>"
+        ),
+        unique_element_ids=unique_element_ids,
+        languages=[""],
+    )
+
+    assert [e.category for e in (outer, inner, deep)] == ["ListItem"] * 3
+    assert image.metadata.parent_id == outer.id
+    assert inner.metadata.parent_id == outer.id
+    assert deep.metadata.parent_id == inner.id
+    assert [e.metadata.category_depth for e in (outer, inner, deep)] == [1, 2, 3]
+
+    html = elements_to_html([outer, image, inner, deep])
+
+    inner_li = next(
+        li
+        for li in BeautifulSoup(html, "html.parser").find_all("li")
+        if li.text.strip().startswith("Inner item.")
+    )
+    assert "Deep item." in inner_li.text
 
 
 def test_partition_html_retains_the_section_of_a_heading_inside_a_list_item():

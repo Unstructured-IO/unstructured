@@ -161,6 +161,29 @@ def _normalize_text(text: str) -> str:
     return " ".join(text.strip().split())
 
 
+def iter_elements_with_list_item_depths(elements: Iterable[Element]) -> Iterator[Element]:
+    """Generate `elements` with the depth of each list item set from the list items containing it.
+
+    Each list item is linked to the list item containing it while parsing, so its depth is one
+    more than the depth of that list item, and a list item contained in no list item has depth 1.
+    Counting the enclosing `<ul>`, `<ol>` and `<dl>` elements instead would count lists that aren't
+    nested in a list item, like a list in an `<li>` with no text or in a `<dt>`. The hierarchy
+    rules, which can't tell where a list ends, would then link the deeper item to an item of an
+    earlier list.
+
+    A list item from bulleted text outside a list has depth 0 and is unchanged. `elements` must be
+    in document order, so a list item comes before the elements linked to it.
+    """
+    depths: dict[str, int] = {}
+    for element in elements:
+        if isinstance(element, ListItem) and (element.metadata.category_depth or 0) > 0:
+            parent_id = element.metadata.parent_id
+            parent_depth = depths.get(parent_id) if parent_id is not None else None
+            element.metadata.category_depth = 1 if parent_depth is None else parent_depth + 1
+            depths[element.id] = element.metadata.category_depth
+        yield element
+
+
 class TextSegment(NamedTuple):
     """An annotated string from a Phrasing element.
 
@@ -531,24 +554,29 @@ class ListItemBlock(Flow):
     def _iter_without_list_item(self) -> Iterator[Element]:
         """Generate the elements of this item using the normal traversal, as it has no leading text.
 
-        Until this item forms a `ListItem` of its own, a list nested in it isn't nested in a
-        `ListItem`, so the depth of that list's items doesn't count the list of this item. Otherwise
-        the hierarchy rules, which can't tell where a list ends, would link an item of that list to
-        an item of an earlier list, as a deeper item.
-
-        A `ListItem` this item forms later, like one from bulleted text after an image, has this
-        item's depth and the items nested after it keep their depth so they're linked to it. Items
-        formed from bulleted text outside a list have no list depth and are unchanged.
+        This item can still form a `ListItem` of its own later, like one from bulleted text after an
+        image. The blocks after it, including a nested list, are linked to it as they are to a
+        leading `ListItem`, before an enclosing list item can claim them. A later `ListItem` of this
+        item starts a new one, and a heading after one leaves the rest to the hierarchy rules.
         """
         depth = sum(1 for e in self.iterancestors() if e.tag in ("dl", "ol", "ul"))
-        has_list_item = False
-        for element in super().iter_elements():
-            if isinstance(element, ListItem):
-                element_depth = element.metadata.category_depth or 0
-                if element_depth == depth:
-                    has_list_item = True
-                elif element_depth > depth and not has_list_item:
-                    element.metadata.category_depth = element_depth - 1
+        elements = super().iter_elements()
+        list_item: ListItem | None = None
+        for element in elements:
+            if (
+                isinstance(element, ListItem)
+                and element.metadata.category_depth == depth
+                and element.metadata.parent_id is None
+            ):
+                list_item = element
+            elif list_item is None:
+                pass
+            elif isinstance(element, Title):
+                yield element
+                yield from elements
+                return
+            elif element.metadata.parent_id is None:
+                element.metadata.parent_id = list_item.id
             yield element
 
     def _iter_from_leading_text(self, block: Flow) -> Generator[Element, None, bool]:
