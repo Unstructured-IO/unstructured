@@ -1,5 +1,6 @@
 import os
 import pathlib
+import shutil
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -105,11 +106,36 @@ def mock_dependencies():
         yield mocks
 
 
+@pytest.fixture()
+def _cleanup_after_test():
+    """Fixture for removing side-effects of running tests in this file."""
+
+    def remove_generated_directories():
+        """Remove directories created from running tests."""
+
+        # Directories to be removed:
+        target_dir_names = [
+            "test_evaluate_results_cct",
+            "test_evaluate_results_cct_txt",
+            "test_evaluate_results_element_type",
+            "test_evaluate_result_table_structure",
+        ]
+        subdirs = (d for d in os.scandir(TESTING_FILE_DIR) if d.is_dir())
+        for d in subdirs:
+            if d.name in target_dir_names:
+                shutil.rmtree(d.path)
+
+    # Run test as normal
+    yield
+    remove_generated_directories()
+
+
 @pytest.mark.skipif(is_in_docker, reason="Skipping this test in Docker container")
-def test_text_extraction_evaluation(tmp_path):
+@pytest.mark.usefixtures("_cleanup_after_test")
+def test_text_extraction_evaluation():
     output_dir = os.path.join(TESTING_FILE_DIR, UNSTRUCTURED_OUTPUT_DIRNAME)
     source_dir = os.path.join(TESTING_FILE_DIR, GOLD_CCT_DIRNAME)
-    export_dir = os.path.join(tmp_path, "test_evaluate_results_cct")
+    export_dir = os.path.join(TESTING_FILE_DIR, "test_evaluate_results_cct")
 
     TextExtractionMetricsCalculator(
         documents_dir=output_dir, ground_truths_dir=source_dir
@@ -163,7 +189,7 @@ def test_process_document_returns_the_correct_amount_of_values(
 
 
 @pytest.mark.skipif(is_in_docker, reason="Skipping this test in Docker container")
-@pytest.mark.usefixtures("mock_dependencies")
+@pytest.mark.usefixtures("_cleanup_after_test", "mock_dependencies")
 @pytest.mark.parametrize(
     ("calculator_class", "output_dirname", "source_dirname", "path", "kwargs"),
     [
@@ -193,7 +219,7 @@ def test_TextExtractionMetricsCalculator_process_document_returns_the_correct_do
 
 
 @pytest.mark.skipif(is_in_docker, reason="Skipping this test in Docker container")
-@pytest.mark.usefixtures("mock_dependencies")
+@pytest.mark.usefixtures("_cleanup_after_test", "mock_dependencies")
 @pytest.mark.parametrize(
     ("calculator_class", "output_dirname", "source_dirname", "path", "kwargs"),
     [
@@ -236,7 +262,7 @@ def test_TableStructureMetricsCalculator_process_document_returns_the_correct_do
 
 
 @pytest.mark.skipif(is_in_docker, reason="Skipping this test in Docker container")
-@pytest.mark.usefixtures("mock_dependencies")
+@pytest.mark.usefixtures("_cleanup_after_test", "mock_dependencies")
 @pytest.mark.parametrize(
     ("calculator_class", "output_dirname", "source_dirname", "path", "kwargs"),
     [
@@ -268,10 +294,11 @@ def test_ElementTypeMetricsCalculator_process_document_returns_the_correct_docty
 
 
 @pytest.mark.skipif(is_in_docker, reason="Skipping this test in Docker container")
-def test_text_extraction_evaluation_type_txt(tmp_path):
+@pytest.mark.usefixtures("_cleanup_after_test")
+def test_text_extraction_evaluation_type_txt():
     output_dir = os.path.join(TESTING_FILE_DIR, UNSTRUCTURED_CCT_DIRNAME)
     source_dir = os.path.join(TESTING_FILE_DIR, GOLD_CCT_DIRNAME)
-    export_dir = os.path.join(tmp_path, "test_evaluate_results_cct")
+    export_dir = os.path.join(TESTING_FILE_DIR, "test_evaluate_results_cct")
 
     TextExtractionMetricsCalculator(
         documents_dir=output_dir, ground_truths_dir=source_dir, document_type="txt"
@@ -284,10 +311,11 @@ def test_text_extraction_evaluation_type_txt(tmp_path):
 
 
 @pytest.mark.skipif(is_in_docker, reason="Skipping this test in Docker container")
-def test_element_type_evaluation(tmp_path):
+@pytest.mark.usefixtures("_cleanup_after_test")
+def test_element_type_evaluation():
     output_dir = os.path.join(TESTING_FILE_DIR, UNSTRUCTURED_OUTPUT_DIRNAME)
     source_dir = os.path.join(TESTING_FILE_DIR, GOLD_ELEMENT_TYPE_DIRNAME)
-    export_dir = os.path.join(tmp_path, "test_evaluate_results_cct")
+    export_dir = os.path.join(TESTING_FILE_DIR, "test_evaluate_results_cct")
 
     ElementTypeMetricsCalculator(
         documents_dir=output_dir,
@@ -302,10 +330,11 @@ def test_element_type_evaluation(tmp_path):
 
 
 @pytest.mark.skipif(is_in_docker, reason="Skipping this test in Docker container")
-def test_table_structure_evaluation(tmp_path):
+@pytest.mark.usefixtures("_cleanup_after_test")
+def test_table_structure_evaluation():
     output_dir = os.path.join(TESTING_FILE_DIR, UNSTRUCTURED_TABLE_STRUCTURE_DIRNAME)
     source_dir = os.path.join(TESTING_FILE_DIR, GOLD_TABLE_STRUCTURE_DIRNAME)
-    export_dir = os.path.join(tmp_path, "test_evaluate_result_table_structure")
+    export_dir = os.path.join(TESTING_FILE_DIR, "test_evaluate_result_table_structure")
 
     TableStructureMetricsCalculator(
         documents_dir=output_dir,
@@ -328,11 +357,12 @@ def test_table_structure_evaluation(tmp_path):
 
 
 @pytest.mark.skipif(is_in_docker, reason="Skipping this test in Docker container")
-def test_text_extraction_takes_list(tmp_path):
+@pytest.mark.usefixtures("_cleanup_after_test")
+def test_text_extraction_takes_list():
     output_dir = os.path.join(TESTING_FILE_DIR, UNSTRUCTURED_OUTPUT_DIRNAME)
     output_list = ["currency.csv.json"]
     source_dir = os.path.join(TESTING_FILE_DIR, GOLD_CCT_DIRNAME)
-    export_dir = os.path.join(tmp_path, "test_evaluate_results_cct")
+    export_dir = os.path.join(TESTING_FILE_DIR, "test_evaluate_results_cct")
 
     TextExtractionMetricsCalculator(
         documents_dir=output_dir,
@@ -346,10 +376,11 @@ def test_text_extraction_takes_list(tmp_path):
 
 
 @pytest.mark.skipif(is_in_docker, reason="Skipping this test in Docker container")
-def test_text_extraction_with_grouping(tmp_path):
+@pytest.mark.usefixtures("_cleanup_after_test")
+def test_text_extraction_with_grouping():
     output_dir = os.path.join(TESTING_FILE_DIR, UNSTRUCTURED_OUTPUT_DIRNAME)
     source_dir = os.path.join(TESTING_FILE_DIR, GOLD_CCT_DIRNAME)
-    export_dir = os.path.join(tmp_path, "test_evaluate_results_cct")
+    export_dir = os.path.join(TESTING_FILE_DIR, "test_evaluate_results_cct")
 
     TextExtractionMetricsCalculator(
         documents_dir=output_dir,
@@ -362,10 +393,11 @@ def test_text_extraction_with_grouping(tmp_path):
 
 
 @pytest.mark.skipif(is_in_docker, reason="Skipping this test in Docker container")
-def test_text_extraction_wrong_type(tmp_path):
+@pytest.mark.usefixtures("_cleanup_after_test")
+def test_text_extraction_wrong_type():
     output_dir = os.path.join(TESTING_FILE_DIR, UNSTRUCTURED_OUTPUT_DIRNAME)
     source_dir = os.path.join(TESTING_FILE_DIR, GOLD_CCT_DIRNAME)
-    export_dir = os.path.join(tmp_path, "test_evaluate_results_cct")
+    export_dir = os.path.join(TESTING_FILE_DIR, "test_evaluate_results_cct")
     with pytest.raises(ValueError):
         TextExtractionMetricsCalculator(
             documents_dir=output_dir, ground_truths_dir=source_dir, document_type="invalid type"
@@ -373,9 +405,10 @@ def test_text_extraction_wrong_type(tmp_path):
 
 
 @pytest.mark.skipif(is_in_docker, reason="Skipping this test in Docker container")
+@pytest.mark.usefixtures("_cleanup_after_test")
 @pytest.mark.parametrize(("grouping", "count_row"), [("doctype", 3), ("connector", 2)])
-def test_get_mean_grouping_df_input(grouping: str, count_row: int, tmp_path):
-    export_dir = os.path.join(tmp_path, "test_evaluate_results_cct")
+def test_get_mean_grouping_df_input(grouping: str, count_row: int):
+    export_dir = os.path.join(TESTING_FILE_DIR, "test_evaluate_results_cct")
     get_mean_grouping(
         group_by=grouping,
         data_input=DUMMY_DF_CCT,
@@ -387,10 +420,11 @@ def test_get_mean_grouping_df_input(grouping: str, count_row: int, tmp_path):
 
 
 @pytest.mark.skipif(is_in_docker, reason="Skipping this test in Docker container")
-def test_get_mean_grouping_tsv_input(tmp_path):
+@pytest.mark.usefixtures("_cleanup_after_test")
+def test_get_mean_grouping_tsv_input():
     output_dir = os.path.join(TESTING_FILE_DIR, UNSTRUCTURED_OUTPUT_DIRNAME)
     source_dir = os.path.join(TESTING_FILE_DIR, GOLD_CCT_DIRNAME)
-    export_dir = os.path.join(tmp_path, "test_evaluate_results_cct")
+    export_dir = os.path.join(TESTING_FILE_DIR, "test_evaluate_results_cct")
 
     TextExtractionMetricsCalculator(
         documents_dir=output_dir,
@@ -409,10 +443,11 @@ def test_get_mean_grouping_tsv_input(tmp_path):
 
 
 @pytest.mark.skipif(is_in_docker, reason="Skipping this test in Docker container")
-def test_get_mean_grouping_invalid_group(tmp_path):
+@pytest.mark.usefixtures("_cleanup_after_test")
+def test_get_mean_grouping_invalid_group():
     output_dir = os.path.join(TESTING_FILE_DIR, UNSTRUCTURED_OUTPUT_DIRNAME)
     source_dir = os.path.join(TESTING_FILE_DIR, GOLD_CCT_DIRNAME)
-    export_dir = os.path.join(tmp_path, "test_evaluate_results_cct")
+    export_dir = os.path.join(TESTING_FILE_DIR, "test_evaluate_results_cct")
 
     TextExtractionMetricsCalculator(
         documents_dir=output_dir,
@@ -430,6 +465,7 @@ def test_get_mean_grouping_invalid_group(tmp_path):
 
 
 @pytest.mark.skipif(is_in_docker, reason="Skipping this test in Docker container")
+@pytest.mark.usefixtures("_cleanup_after_test")
 def test_text_extraction_grouping_empty_df():
     empty_df = pd.DataFrame()
     with pytest.raises(SystemExit):
@@ -437,6 +473,7 @@ def test_text_extraction_grouping_empty_df():
 
 
 @pytest.mark.skipif(is_in_docker, reason="Skipping this test in Docker container")
+@pytest.mark.usefixtures("_cleanup_after_test")
 def test_get_mean_grouping_missing_grouping_column():
     df_with_no_grouping = pd.DataFrame({"some_column": [1, 2, 3]})
     with pytest.raises(SystemExit):
@@ -444,6 +481,7 @@ def test_get_mean_grouping_missing_grouping_column():
 
 
 @pytest.mark.skipif(is_in_docker, reason="Skipping this test in Docker container")
+@pytest.mark.usefixtures("_cleanup_after_test")
 def test_get_mean_grouping_all_null_grouping_column():
     df_with_null_grouping = pd.DataFrame({"doctype": [None, None, None]})
     with pytest.raises(SystemExit):
@@ -451,15 +489,17 @@ def test_get_mean_grouping_all_null_grouping_column():
 
 
 @pytest.mark.skipif(is_in_docker, reason="Skipping this test in Docker container")
+@pytest.mark.usefixtures("_cleanup_after_test")
 def test_get_mean_grouping_invalid_eval_name():
     with pytest.raises(ValueError):
         get_mean_grouping("doctype", DUMMY_DF_ELEMENT_TYPE, "some_dir", eval_name="invalid")
 
 
 @pytest.mark.skipif(is_in_docker, reason="Skipping this test in Docker container")
+@pytest.mark.usefixtures("_cleanup_after_test")
 @pytest.mark.parametrize(("group_by", "count_row"), [("doctype", 3), ("connector", 2)])
-def test_get_mean_grouping_element_type(group_by: str, count_row: int, tmp_path):
-    export_dir = os.path.join(tmp_path, "test_evaluate_results_element_type")
+def test_get_mean_grouping_element_type(group_by: str, count_row: int):
+    export_dir = os.path.join(TESTING_FILE_DIR, "test_evaluate_results_element_type")
     get_mean_grouping(
         group_by=group_by,
         data_input=DUMMY_DF_ELEMENT_TYPE,
@@ -473,15 +513,16 @@ def test_get_mean_grouping_element_type(group_by: str, count_row: int, tmp_path)
 
 
 @pytest.mark.skipif(is_in_docker, reason="Skipping this test in Docker container")
-def test_filter_metrics(tmp_path):
-    with open(os.path.join(tmp_path, "filter_list.txt"), "w") as file:
+@pytest.mark.usefixtures("_cleanup_after_test")
+def test_filter_metrics():
+    with open(os.path.join(TESTING_FILE_DIR, "filter_list.txt"), "w") as file:
         file.write("Bank Good Credit Loan.pptx\n")
         file.write("Performance-Audit-Discussion.pdf\n")
-    export_dir = os.path.join(tmp_path, "test_evaluate_results_cct")
+    export_dir = os.path.join(TESTING_FILE_DIR, "test_evaluate_results_cct")
 
     filter_metrics(
         data_input=DUMMY_DF_CCT,
-        filter_list=os.path.join(tmp_path, "filter_list.txt"),
+        filter_list=os.path.join(TESTING_FILE_DIR, "filter_list.txt"),
         filter_by="filename",
         export_filename="filtered_metrics.tsv",
         export_dir=export_dir,
@@ -493,11 +534,12 @@ def test_filter_metrics(tmp_path):
 
 
 @pytest.mark.skipif(is_in_docker, reason="Skipping this test in Docker container")
-def test_get_mean_grouping_all_file(tmp_path):
-    with open(os.path.join(tmp_path, "filter_list.txt"), "w") as file:
+@pytest.mark.usefixtures("_cleanup_after_test")
+def test_get_mean_grouping_all_file():
+    with open(os.path.join(TESTING_FILE_DIR, "filter_list.txt"), "w") as file:
         file.write("Bank Good Credit Loan.pptx\n")
         file.write("Performance-Audit-Discussion.pdf\n")
-    export_dir = os.path.join(tmp_path, "test_evaluate_results_cct")
+    export_dir = os.path.join(TESTING_FILE_DIR, "test_evaluate_results_cct")
 
     filter_metrics(
         data_input=DUMMY_DF_CCT,
@@ -524,15 +566,16 @@ def test_get_mean_grouping_all_file(tmp_path):
 
 
 @pytest.mark.skipif(is_in_docker, reason="Skipping this test in Docker container")
-def test_get_mean_grouping_all_file_txt(tmp_path):
-    with open(os.path.join(tmp_path, "filter_list.txt"), "w") as file:
+@pytest.mark.usefixtures("_cleanup_after_test")
+def test_get_mean_grouping_all_file_txt():
+    with open(os.path.join(TESTING_FILE_DIR, "filter_list.txt"), "w") as file:
         file.write("Bank Good Credit Loan.pptx\n")
         file.write("Performance-Audit-Discussion.pdf\n")
-    export_dir = os.path.join(tmp_path, "test_evaluate_results_cct")
+    export_dir = os.path.join(TESTING_FILE_DIR, "test_evaluate_results_cct")
 
     filter_metrics(
         data_input=DUMMY_DF_CCT,
-        filter_list=os.path.join(tmp_path, "filter_list.txt"),
+        filter_list=os.path.join(TESTING_FILE_DIR, "filter_list.txt"),
         filter_by="filename",
         export_filename="filtered_metrics.tsv",
         export_dir=export_dir,
