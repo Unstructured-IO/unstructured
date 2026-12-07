@@ -1,5 +1,6 @@
 # Publish docker/system-deps.Dockerfile before updating this immutable reference.
-ARG SYSTEM_DEPS_IMAGE=quay.io/unstructured-io/unstructured:system-deps-bootstrap
+ARG SYSTEM_DEPS_IMAGE=quay.io/unstructured-io/unstructured:runtime-system-deps-bootstrap
+ARG CI_SYSTEM_DEPS_IMAGE=quay.io/unstructured-io/unstructured:ci-system-deps-bootstrap
 FROM ${SYSTEM_DEPS_IMAGE} AS base
 
 ARG PYTHON=python3.12
