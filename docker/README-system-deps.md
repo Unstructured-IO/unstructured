@@ -24,11 +24,12 @@ require updating APK pins when upstream packages expire.
 ## Bootstrap
 
 Merge the [base publisher PR](https://github.com/Unstructured-IO/unstructured/pull/4908)
-first. Its first main publish uses the existing Quay robot secrets. Bump both image arguments in `Dockerfile` to the corresponding `runtime` and `ci`
-multi-platform digests from the publish workflow's summary, then rerun CI. No local registry credentials are needed.
-Until publication, the bootstrap tags is an explicit invalid placeholder;
-the image-resolution job rejects it. Do not merge the consumer change until the
-digest is pinned and tests pass.
+first. Its first main publish uses the existing Quay robot secrets. Bump both
+image arguments in `Dockerfile` to the corresponding `runtime` and `ci`
+multi-platform digests from the publish workflow's summary, then rerun CI.
+No local registry credentials are needed. Until publication, the bootstrap tags
+are explicit invalid placeholders; the image-resolution job rejects them. Do not
+merge the consumer change until both digests are pinned and tests pass.
 
 ## Environment upgrades
 
@@ -52,7 +53,8 @@ with the green reference run `47494738021`. Sum job durations in minutes for
 runner-minutes; do not use workflow wall time. Include publication separately
 because normal PR runs only pull the public image. The `Initialize containers`
 step measures container setup, including the image pull, for each job. The
-`Build and publish system image` step measures publication build/upload time.
+`Build and publish runtime image` and `Build and publish CI image` steps
+measure publication build/upload time.
 Compare cold and warm runs before drawing conclusions about savings.
 
 `test_dockerfile` and `test_unit (3.12)` both execute the full unit suite, but the
