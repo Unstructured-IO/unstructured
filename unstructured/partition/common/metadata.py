@@ -115,8 +115,10 @@ def category_depth_from_html_tag(
     - `Title` (which includes ontology Title/Subtitle/Heading, i.e. ``<h1>``-``<h6>``): the heading
       level, zero-indexed -- ``h1`` -> 0, ``h2`` -> 1, ... ``h6`` -> 5. A `Title` whose tag is not a
       heading (e.g. a styled paragraph) is treated as a top-level heading (0).
-    - `ListItem`: the number of enclosing list containers (``ol``/``ul``/``dl``), passed in by the
-      caller (the v1 HTML parser, which computes it from list nesting). The v2 converter serializes
+    - `ListItem`: the list-nesting depth passed in by the caller, the v1 HTML parser. It counts the
+      enclosing list containers (``ol``/``ul``/``dl``), except the list of an ``<li>`` that forms no
+      `ListItem` before a nested list, so an item of that nested list isn't taken to be nested in
+      an earlier item (see `ListItemBlock` in the parser). The v2 converter serializes
       a whole ``ol``/``ul``/``dl`` as one element and never emits a standalone ``ListItem``, so it
       does not use this.
     - Everything else: ``None`` (no meaningful depth).
