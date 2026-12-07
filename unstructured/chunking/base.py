@@ -910,10 +910,12 @@ class PreChunk:
 def _payload_size(element: Element) -> int:
     """Characters of text, HTML and image data `element` adds to `.metadata.orig_elements`."""
     metadata = element.metadata
+    image_url = metadata.image_url or ""
     return (
         len(element.text or "")
         + len(metadata.text_as_html or "")
         + len(metadata.image_base64 or "")
+        + (len(image_url) if image_url[:5].lower() == "data:" else 0)
     )
 
 

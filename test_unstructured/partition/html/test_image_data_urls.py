@@ -2,6 +2,9 @@ import base64
 
 import pytest
 
+from unstructured.chunking.base import SPLIT_ORIG_ELEMENTS_MAX_CHARS
+from unstructured.chunking.basic import chunk_elements
+from unstructured.chunking.title import chunk_by_title
 from unstructured.documents.elements import Image
 from unstructured.partition.html import partition_html
 
@@ -101,3 +104,41 @@ def test_data_image_payloads_still_require_explicit_extraction(attribute, source
     assert metadata["image_url"] == source
     assert "image_base64" not in metadata
     assert "image_mime_type" not in metadata
+
+
+@pytest.mark.parametrize("chunker", [chunk_elements, chunk_by_title], ids=["basic", "by-title"])
+@pytest.mark.parametrize(
+    "prefix",
+    ["data:image/png;base64,", "data:image/png;name=logo;base64,", "DATA:IMAGE/PNG;BASE64,"],
+    ids=["plain", "parameter", "case"],
+)
+@pytest.mark.parametrize("large_source", [False, True], ids=["small", "large"])
+@pytest.mark.parametrize(
+    "options",
+    [{}, {"extract_image_block_to_payload": True}, {"extract_image_block_types": ["Image"]}],
+    ids=["default", "payload-only", "type-only"],
+)
+def test_chunking_bounds_repeated_inline_image_sources(chunker, prefix, large_source, options):
+    payload = PNG_BASE64 + ("AAAA" * (SPLIT_ORIG_ELEMENTS_MAX_CHARS // 4) if large_source else "")
+    source = prefix + payload
+    alt_text = "A detailed description of this image. " * 6
+    elements = partition_html(
+        text=f'<html><body><img src="{source}" alt="{alt_text}"></body></html>',
+        languages=[""],
+        **options,
+    )
+    original = elements[0].to_dict()
+
+    chunks = chunker(elements, max_characters=80)
+
+    assert len(chunks) > 1
+    assert " ".join(chunk.text for chunk in chunks) == alt_text.strip()
+    if large_source:
+        assert all(chunk.metadata.orig_elements is None for chunk in chunks)
+        assert all("orig_elements" not in chunk.to_dict()["metadata"] for chunk in chunks)
+    else:
+        assert all(chunk.metadata.orig_elements == elements for chunk in chunks)
+        assert all(chunk.metadata.orig_elements[0].metadata.image_url == source for chunk in chunks)
+    assert elements[0].to_dict() == original
+    assert elements[0].metadata.image_url == source
+    assert elements[0].metadata.image_base64 is None
