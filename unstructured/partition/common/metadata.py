@@ -140,18 +140,10 @@ def set_element_hierarchy(
     `parent_id` assignment is based on the element's category and depth. The importance of an
     element's category is determined by a rule set. The rule set trumps category_depth. That is,
     category_depth is only relevant when elements are of the same category.
-
-    An element whose `parent_id` is already set keeps it. When that parent is itself part of the
-    inferred hierarchy, the element still takes its place in the hierarchy so the elements after it
-    are linked as they would be if its parent had been inferred. Otherwise, a list item followed by
-    its explicitly-linked continuation would stay available as a parent for an unrelated item of a
-    later list.
     """
     stack: list[Element] = []
-    hierarchy_ids: set[str] = set()
     for element in elements:
-        explicit_parent_id = element.metadata.parent_id
-        if explicit_parent_id is not None and explicit_parent_id not in hierarchy_ids:
+        if element.metadata.parent_id is not None:
             continue
         parent_id = None
         element_category = getattr(element, "category", None)
@@ -185,9 +177,7 @@ def set_element_hierarchy(
 
             stack.pop()
 
-        if explicit_parent_id is None:
-            element.metadata.parent_id = parent_id
-        hierarchy_ids.add(element.id)
+        element.metadata.parent_id = parent_id
         stack.append(element)
 
     return list(elements)

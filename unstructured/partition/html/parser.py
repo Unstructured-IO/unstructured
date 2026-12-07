@@ -80,7 +80,7 @@ import re
 from collections import defaultdict, deque
 from functools import cached_property
 from types import MappingProxyType
-from typing import Any, Iterable, Iterator, Mapping, NamedTuple, Sequence, cast
+from typing import Any, Generator, Iterable, Iterator, Mapping, NamedTuple, Sequence, cast
 
 from lxml import etree
 from typing_extensions import TypeAlias
@@ -513,7 +513,7 @@ class ListItemBlock(Flow):
 
         list_item = next(elements, None)
         if list_item is None:
-            yield from super().iter_elements()
+            yield from self._iter_without_list_item()
             return
 
         yield list_item
@@ -528,12 +528,39 @@ class ListItemBlock(Flow):
                 element.metadata.parent_id = list_item.id
             yield element
 
-    def _iter_from_leading_text(self, block: Flow) -> Iterator[Element]:
+    def _iter_without_list_item(self) -> Iterator[Element]:
+        """Generate the elements of this item using the normal traversal, as it has no leading text.
+
+        Until this item forms a `ListItem` of its own, a list nested in it isn't nested in a
+        `ListItem`, so the depth of that list's items doesn't count the list of this item. Otherwise
+        the hierarchy rules, which can't tell where a list ends, would link an item of that list to
+        an item of an earlier list, as a deeper item.
+
+        A `ListItem` this item forms later, like one from bulleted text after an image, has this
+        item's depth and the items nested after it keep their depth so they're linked to it. Items
+        formed from bulleted text outside a list have no list depth and are unchanged.
+        """
+        depth = sum(1 for e in self.iterancestors() if e.tag in ("dl", "ol", "ul"))
+        has_list_item = False
+        for element in super().iter_elements():
+            if isinstance(element, ListItem):
+                element_depth = element.metadata.category_depth or 0
+                if element_depth == depth:
+                    has_list_item = True
+                elif element_depth > depth and not has_list_item:
+                    element.metadata.category_depth = element_depth - 1
+            yield element
+
+    def _iter_from_leading_text(self, block: Flow) -> Generator[Element, None, bool]:
         """Generate elements of `block` when it starts with text, `ListItem` for that text first.
 
         Generates nothing when `block` contains no text or something else comes before its text.
         Only removed blocks and blank blocks like an empty paragraph can be skipped to reach the
         leading text. Wrappers like `<div>` are searched recursively.
+
+        Returns True when it generates nothing because `block` is blank. Blankness is decided by
+        this same search, so each block is examined once however deeply the blank blocks are
+        nested. Any text, including text after an empty block, is not blank.
 
         What leads is decided from the HTML tree, without generating the elements of a child that
         doesn't lead. The caller falls back to the normal traversal when there's no leading text, so
@@ -546,7 +573,7 @@ class ListItemBlock(Flow):
             # -- a block nested in phrasing is not valid HTML; it can't be told apart from the text
             # -- around it here, so such an item gets the normal traversal.
             if self._starts_with_block_in_phrasing(q):
-                return
+                return False
 
             # -- use the accumulator of this list item to retain its list-nesting depth --
             list_item = next(self._element_from_text_or_tail(text, q, ListItem), None)
@@ -554,10 +581,11 @@ class ListItemBlock(Flow):
                 list_item.metadata.page_number = block._page_number
                 yield list_item
                 yield from block._iter_block_items(q)
-                return
+                return False
 
+            # -- every text, phrasing and child so far was blank or removed --
             if not q:
-                return
+                return True
 
             child = cast(Flow, q.popleft())
 
@@ -565,37 +593,21 @@ class ListItemBlock(Flow):
             # -- heading, code block, or nested list --
             if type(child) in (Flow, BlockItem):
                 child_elements = self._iter_from_leading_text(child)
-                if (list_item := next(child_elements, None)) is not None:
+                try:
+                    list_item = next(child_elements)
+                except StopIteration as no_elements:
+                    if not no_elements.value:
+                        return False
+                else:
                     yield list_item
                     yield from child_elements
                     yield from block._element_from_text_or_tail(child.tail or "", q)
                     yield from block._iter_block_items(q)
-                    return
-                if not self._is_blank(child):
-                    return
+                    return False
             elif not isinstance(child, RemovedBlock):
-                return
+                return False
 
             text = child.tail or ""
-
-    @staticmethod
-    def _is_blank(block: Flow) -> bool:
-        """True when `block` can be skipped because it has no content, False when it might have.
-
-        A false negative only means the item gets the normal traversal, while a false positive would
-        lose the content of `block`, so anything uncertain is not blank.
-
-        The text checked includes the tails of descendants, like text after an empty paragraph, but
-        not the tail of `block` itself, which belongs to its parent.
-        """
-        return (
-            all(
-                type(node) in (Flow, BlockItem, RemovedBlock)
-                or (node.is_phrasing and not isinstance(node, Math))
-                for node in block.iterdescendants()
-            )
-            and not "".join(block.itertext()).strip()
-        )
 
     @staticmethod
     def _starts_with_block_in_phrasing(q: deque[Flow | Phrasing]) -> bool:

@@ -1300,33 +1300,45 @@ def test_partition_html_combines_list_item_links_with_heading_hierarchy():
     assert after_list.metadata.parent_id == heading.id
 
 
+@pytest.mark.parametrize(
+    "first_list",
+    [
+        "<ul><li>First item.<p>Continuation.</p></li></ul>",
+        "<ul><li><p>First item.</p><ul><li>Nested item.</li></ul></li></ul>",
+        "<ul><li><p>First item.</p><p></p></li></ul>",
+        "<ul><li><div><p>First item.</p></div></li></ul>",
+        "<ul><li>First item.</li></ul>",
+    ],
+)
 @pytest.mark.parametrize("heading", ["", "<h1>Heading</h1>"])
 @pytest.mark.parametrize("unique_element_ids", [True, False])
-def test_partition_html_does_not_nest_an_item_of_a_later_list_under_a_multi_block_item(
-    unique_element_ids: bool, heading: str
+def test_partition_html_does_not_nest_an_item_of_a_later_list_under_an_item_of_an_earlier_list(
+    unique_element_ids: bool, heading: str, first_list: str
 ):
-    *headings, item, continuation, unrelated = partition_html(
+    elements = partition_html(
         text=(
-            f'<div data-page-number="1">{heading}'
-            "<ul><li>First item.<p>Continuation.</p></li></ul>"
+            f'<div data-page-number="1">{heading}{first_list}'
             "<ul><li><ul><li>Unrelated next item.</li></ul></li></ul></div>"
         ),
         unique_element_ids=unique_element_ids,
         languages=[""],
     )
 
-    heading_id = headings[0].id if headings else None
+    heading_id = elements[0].id if heading else None
+    item = next(e for e in elements if e.text == "First item.")
+    unrelated = elements[-1]
+    assert item.category == unrelated.category == "ListItem"
     assert item.metadata.parent_id == heading_id
-    assert continuation.metadata.parent_id == item.id
-    assert unrelated.category == "ListItem"
     assert unrelated.metadata.parent_id == heading_id
+    for element in elements:
+        if element not in (item, unrelated) and element.id != heading_id:
+            assert element.metadata.parent_id == item.id
 
-    html = elements_to_html([*headings, item, continuation, unrelated])
+    html = elements_to_html(elements)
 
     first_li = next(
         li for li in BeautifulSoup(html, "html.parser").find_all("li") if "First" in li.text
     )
-    assert "Continuation." in first_li.text
     assert "Unrelated next item." not in first_li.text
     assert "Unrelated next item." in html
 

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from collections import deque
+from typing import Any
 
 import pytest
 from lxml import etree
@@ -427,8 +428,6 @@ class DescribeListItemBlock:
         [
             "<span><p>first paragraph</p><p>second paragraph</p></span>",
             "<div><span><p>first paragraph</p><p>second paragraph</p></span></div>",
-            "<ul><li>nested item</li></ul>",
-            "<ul><li>nested item</li></ul><p>following paragraph</p>",
             "<pre>  code\n  block</pre>",
             "<pre>code</pre><p>following paragraph</p>",
             "<h2>heading text</h2>",
@@ -627,6 +626,68 @@ class DescribeListItemBlock:
         assert [e.text for e in elements] == ["KEEP THIS TEXT", "Next text"]
         assert elements[0].metadata.link_texts == ["KEEP THIS TEXT"]
         assert elements[0].metadata.link_urls == ["#x"]
+
+    @pytest.mark.parametrize(
+        ("content", "expected"),
+        [
+            ("<ul><li>nested item</li></ul>", [("nested item", 1)]),
+            (
+                "<ul><li>nested item</li></ul><p>• bulleted</p>",
+                [("nested item", 1), ("bulleted", 0)],
+            ),
+            ("<div><ul><li>a<ul><li>b</li></ul></li></ul></div>", [("a", 1), ("b", 2)]),
+            ("<ul><li><ul><li>deepest</li></ul></li></ul>", [("deepest", 1)]),
+            (
+                "<h2>heading</h2><ul><li>under heading</li></ul>",
+                [("heading", 1), ("under heading", 1)],
+            ),
+            # -- an item formed after an image keeps the items nested after it under it --
+            (
+                '<img src="https://example.com/i.png" alt="">• own text<ul><li>nested</li></ul>',
+                [("", None), ("own text", 1), ("nested", 2)],
+            ),
+        ],
+    )
+    def it_does_not_count_an_item_without_leading_text_in_the_depth_of_lists_nested_in_it(
+        self, content: str, expected: list[tuple[str, int | None]]
+    ):
+        root = etree.fromstring(f"<ul><li>{content}</li></ul>", html_parser)
+
+        elements = list(root.find("body").iter_elements())
+
+        assert [(e.text, e.metadata.category_depth) for e in elements] == expected
+
+    def it_examines_a_deep_and_wide_blank_subtree_once(self, monkeypatch: pytest.MonkeyPatch):
+        depth, width = 30, 300
+        root = etree.fromstring(
+            "<ul><li>"
+            + "<div>" * depth
+            + "<p></p>" * width
+            + "</div>" * depth
+            + "<p>leading text</p></li></ul>",
+            html_parser,
+        )
+        visits = 0
+
+        def counting(name: str):
+            iterate = getattr(etree.ElementBase, name)
+
+            def counting_iterate(self: Flow, *args: Any, **kwargs: Any):
+                nonlocal visits
+                for node in iterate(self, *args, **kwargs):
+                    visits += 1
+                    yield node
+
+            return counting_iterate
+
+        for name in ("__iter__", "iter", "iterchildren", "iterdescendants", "itertext"):
+            monkeypatch.setattr(Flow, name, counting(name))
+
+        (item,) = root.find("body").iter_elements()
+
+        assert item == ListItem("leading text")
+        # -- each node is visited a small, fixed number of times, not once per enclosing wrapper --
+        assert visits <= 3 * (depth + width)
 
     @pytest.mark.parametrize(
         ("opening", "closing"),
