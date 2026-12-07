@@ -4630,11 +4630,11 @@ class Describe_HtmlTableSplitter:
         # -- non-text content on every run, not only when a chunk boundary forces it --
         assert chunks == [
             (
-                "Group Q1100details Other row content",
+                "Group Q1 100 details Chart Other row content",
                 "<table>"
                 '<tr><td rowspan="2">Group</td>'
                 "<td><table><tr><td>Q1</td><td>100</td></tr></table><a>details</a></td>"
-                "<td><img/></td></tr>"
+                '<td><img alt="Chart"/></td></tr>'
                 "<tr><td>Other</td><td>row</td><td>content</td></tr>"
                 "</table>",
             )

@@ -199,6 +199,14 @@ class DescribeHtmlTable:
         )
         assert html_table.html == "<table><tr><td>foobar</td></tr></table>"
 
+    @pytest.mark.parametrize("cell", ['<input value="123">', '<img alt="Yes">'])
+    def it_does_not_classify_a_semantic_value_as_an_empty_header_corner(self, cell):
+        table = HtmlTable.from_html_text(f"<table><tr><td>{cell}</td><th>Label</th></tr></table>")
+        (row,) = table.iter_rows()
+
+        assert not row.is_header
+        assert len(list(row.iter_cell_texts())) == 2
+
     def but_it_preserves_colspan_and_rowspan_as_structural_cell_attributes(self):
         html_table = HtmlTable.from_html_text(
             "<table>"

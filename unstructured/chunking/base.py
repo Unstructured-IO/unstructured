@@ -1190,6 +1190,16 @@ class _TableChunker:
             yield from self._iter_text_only_table_chunks()
             return
 
+        # -- Row-based HTML splitting cannot carry captions or other table-level text. When
+        # -- filtering requires reconstructed text, preserve that complete text in the fallback.
+        if self._use_filtered_table_text and self._html_table is not None:
+            row_text = " ".join(
+                text for row in self._html_table.iter_rows() for text in row.iter_cell_texts()
+            )
+            if self._table_text != row_text:
+                yield from self._iter_text_only_table_chunks()
+                return
+
         # A merged PowerPoint cell can cover text that has no visible HTML cell.
         # Splitting that table by HTML rows would discard part of its extracted text.
         if (

@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Iterator, Sequence, cast
 
 from lxml import etree
 from lxml.html import fragment_fromstring
+from lxml.html.defs import block_tags
 from typing_extensions import TypeAlias
 
 if TYPE_CHECKING:
@@ -20,21 +21,50 @@ if TYPE_CHECKING:
 # -- (cell_text, colspan, rowspan) for one HTML `<td>` --
 SpannedCell: TypeAlias = "tuple[str, int, int]"
 
+_TEXT_BOUNDARY_TAGS = (block_tags - {"del", "ins"}) | {
+    "article",
+    "aside",
+    "br",
+    "details",
+    "dialog",
+    "figcaption",
+    "figure",
+    "footer",
+    "header",
+    "main",
+    "nav",
+    "section",
+    "summary",
+}
+
 
 def normalize_html_cell_text(cell: HtmlElement) -> str:
-    """Return normalized cell text, treating a ``<br>`` as a word boundary.
+    """Normalize retained HTML text without joining separate blocks or splitting inline values.
 
-    ``lxml.text_content()`` does not consistently insert whitespace for a line break; whether a
-    space survives can depend on incidental source whitespace around the tag. Normalize that
-    semantic boundary explicitly so compactified and source-preserving table HTML agree.
+    Cells and table-level content share the same extraction rules. Input values and image alt
+    text contribute their semantic values, while comments and processing instructions do not.
     """
-    if next(cell.iterdescendants("br"), None) is None:
-        return " ".join(cell.text_content().split())
 
-    normalized_cell = copy.deepcopy(cell)
-    for br in normalized_cell.xpath(".//br"):
-        br.tail = f" {br.tail or ''}"
-    return " ".join(normalized_cell.text_content().split())
+    def iter_text(element: HtmlElement) -> Iterator[str]:
+        """Yield text in document order, including semantic word boundaries."""
+        if not isinstance(element.tag, str):
+            return
+        boundary = element.tag in _TEXT_BOUNDARY_TAGS
+        if boundary:
+            yield " "
+        attribute = {"input": "value", "img": "alt"}.get(element.tag)
+        if attribute and (value := element.get(attribute)):
+            yield f" {value} "
+        if element.text:
+            yield element.text
+        for child in element:
+            yield from iter_text(child)
+            if child.tail:
+                yield child.tail
+        if boundary:
+            yield " "
+
+    return " ".join("".join(iter_text(cell)).split())
 
 
 def _format_td(cell_text: str, colspan: int = 1, rowspan: int = 1) -> str:
@@ -191,27 +221,34 @@ class HtmlTable:
         for tr in rows:
             for child in list(tr):
                 if child.tag not in ("td", "th"):
-                    if (isinstance(child.tag, str) and "".join(child.itertext()).strip()) or (
-                        child.tail and child.tail.strip()
-                    ):
+                    if normalize_html_cell_text(child) or (child.tail and child.tail.strip()):
                         has_ignored_row_content = True
                     tr.remove(child)
-        # -- Capture whole-cell text before compactification normalizes inline whitespace. --
-        filtered_text = (
-            " ".join(text for tr in rows for text in HtmlRow(tr).iter_cell_texts())
-            if has_ignored_row_content
-            else None
-        )
+
+        def iter_retained_text() -> Iterator[str]:
+            """Keep captions and cell values without adopting non-rendered table children."""
+            for element in table.xpath("./caption | ./tr | ./thead/tr | ./tbody/tr | ./tfoot/tr"):
+                if element.tag != "caption":
+                    yield from HtmlRow(element).iter_cell_texts()
+                    continue
+                caption = copy.deepcopy(element)
+                for hidden in caption.xpath(".//script | .//style | .//template"):
+                    hidden.drop_tree()
+                if text := normalize_html_cell_text(caption):
+                    yield text
+
+        # -- Capture retained captions and complete cells before compactification. --
+        filtered_text = " ".join(iter_retained_text()) if has_ignored_row_content else None
         header_row_idxs = set()
         for idx, tr in enumerate(rows):
             cells = cast("list[HtmlElement]", tr.xpath("./th | ./td"))
             first_th_idx = next((i for i, cell in enumerate(cells) if cell.tag == "th"), None)
             has_blank_corner = first_th_idx is not None and all(
-                cell.tag == "td" and not cell.text_content().strip()
+                cell.tag == "td" and not normalize_html_cell_text(cell)
                 for cell in cells[:first_th_idx]
             )
             has_only_th_after_corner = first_th_idx is not None and all(
-                cell.tag == "th" or (cell.tag == "td" and not cell.text_content().strip())
+                cell.tag == "th" or (cell.tag == "td" and not normalize_html_cell_text(cell))
                 for cell in cells[first_th_idx:]
             )
             if tr.getparent().tag == "thead" or (has_blank_corner and has_only_th_after_corner):
@@ -232,6 +269,9 @@ class HtmlTable:
             # -- Preserve colspan/rowspan: they are structural, not cosmetic, and are
             # -- required to reconstruct merged-cell layout in chunk HTML.
             preserved = {k: e.attrib[k] for k in ("colspan", "rowspan") if k in e.attrib}
+            text_attribute = {"input": "value", "img": "alt"}.get(e.tag)
+            if text_attribute and text_attribute in e.attrib:
+                preserved[text_attribute] = e.attrib[text_attribute]
             e.attrib.clear()
             for k, v in preserved.items():
                 e.attrib[k] = v
@@ -243,17 +283,32 @@ class HtmlTable:
             # -- normalize whitespace in element text; this removes indent whitespace before nested
             # -- elements and reduces whitespace between words to a single space.
             if e.text:
-                e.text = " ".join(e.text.split())
+                parts = e.text.split()
+                inline = e.tag not in _TEXT_BOUNDARY_TAGS
+                if not parts:
+                    e.text = " " if inline else None
+                else:
+                    prefix = " " if inline and e.text[0].isspace() else ""
+                    inline_child = len(e) > 0 and e[0].tag not in _TEXT_BOUNDARY_TAGS
+                    suffix = " " if (inline or inline_child) and e.text[-1].isspace() else ""
+                    e.text = prefix + " ".join(parts) + suffix
 
-            # -- normalize tails. A tail is the text between an element's closing tag and the
-            # -- start of the next sibling. Pure-whitespace tails are pretty-printing noise and
-            # -- can be dropped, but tails can also carry real content (e.g. mixed inline
-            # -- markup like `<b>foo</b> bar <b>baz</b>` or text between `<br/>` tags), which
-            # -- must be preserved.
+            # -- Normalize tails without joining adjacent inline words. Whitespace around block
+            # -- elements is indentation; between inline elements it can be a word boundary.
             if e.tail:
                 parts = e.tail.split()
                 if not parts:
-                    e.tail = None
+                    next_sibling = e.getnext()
+                    parent = e.getparent()
+                    inline_gap = e.tag not in _TEXT_BOUNDARY_TAGS and (
+                        (next_sibling is not None and next_sibling.tag not in _TEXT_BOUNDARY_TAGS)
+                        or (
+                            next_sibling is None
+                            and parent is not None
+                            and parent.tag not in _TEXT_BOUNDARY_TAGS
+                        )
+                    )
+                    e.tail = " " if inline_gap else None
                 else:
                     prefix = " " if e.tail[0].isspace() else ""
                     suffix = " " if e.tail[-1].isspace() else ""
@@ -273,9 +328,9 @@ class HtmlTable:
 
         Like: `<table><tr><td>foo</td></tr><tr><td>bar</td></tr></table>`
 
-        The HTML contains no human-readability whitespace, attributes, or `<thead>`, `<tbody>`, or
-        `<tfoot>` tags. It is made as compact as possible to maximize the semantic content in a
-        given space. This is particularly important for chunking.
+        Cosmetic whitespace and attributes, and `<thead>`, `<tbody>`, and `<tfoot>` wrappers are
+        removed. Cell spans, input values, image alt text, and semantic whitespace are retained.
+        Compactification keeps as much semantic content as possible in a chunking window.
         """
         return etree.tostring(self._table, encoding=str)
 
