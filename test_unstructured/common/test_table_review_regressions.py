@@ -38,11 +38,9 @@ def test_semantic_form_cell_attributes_survive_conversion_and_chunking(
     assert table.text.split() == expected
     original = copy.deepcopy(table.to_dict())
     source = fragment_fromstring(table.metadata.text_as_html)
-    cells = source.xpath(f"./tr/{cell_tag}")
+    cells = source.xpath(f"./tr/{cell_tag}[1]")
     assert [cell.get("colspan") for cell in cells] == ["2"] * 6
-    assert source.xpath(f"./tr/{cell_tag}/input/@value") == [
-        f"entered{i}" for i in range(6)
-    ]
+    assert source.xpath(f"./tr/{cell_tag}/input/@value") == [f"entered{i}" for i in range(6)]
     assert not source.xpath(".//*[@onclick]")
 
     chunks = chunker([table], max_characters=max_characters, repeat_table_headers=False)
@@ -81,9 +79,7 @@ def test_semantic_image_cell_attributes_and_text_policy_survive_chunking(
         word
         for i in range(6)
         for word in (
-            [f"image{i}", f"row{i}", f"value{i}"]
-            if add_img_alt_text
-            else [f"row{i}", f"value{i}"]
+            [f"image{i}", f"row{i}", f"value{i}"] if add_img_alt_text else [f"row{i}", f"value{i}"]
         )
     ]
     assert table.text.split() == expected
@@ -146,8 +142,7 @@ def test_literal_markup_selected_by_the_producer_is_not_stripped(chunker, max_ch
     html = (
         "<table>"
         + "".join(
-            f"<tr><td>row{i}</td><td>&lt;b&gt;123{i}&lt;/b&gt;</td>"
-            "<span>ignored</span></tr>"
+            f"<tr><td>row{i}</td><td>&lt;b&gt;123{i}&lt;/b&gt;</td><span>ignored</span></tr>"
             for i in range(6)
         )
         + "</table>"
@@ -169,10 +164,7 @@ def test_literal_markup_selected_by_the_producer_is_not_stripped(chunker, max_ch
 @pytest.mark.parametrize("max_characters", [60, 5000], ids=["split", "fits"])
 def test_unknown_embedded_markup_interpretation_retains_source_text(chunker, max_characters):
     text = "The producer selected a separate description for this table. " * 3
-    html = (
-        "<table><tr><td>&lt;b&gt;different&lt;/b&gt;</td>"
-        "<span>ignored</span></tr></table>"
-    )
+    html = "<table><tr><td>&lt;b&gt;different&lt;/b&gt;</td><span>ignored</span></tr></table>"
     table = Table(text=text, metadata=ElementMetadata(text_as_html=html))
     original = copy.deepcopy(table.to_dict())
 
@@ -267,9 +259,7 @@ def test_reconstruction_accepts_fixed_legacy_header_fixtures(
     assert html.xpath("./thead/tr/th/@scope") == ["col"]
     assert html.xpath("./tr/td/text()") == ["row0", "row1", "row2"]
     assert saved_chunks == original
-    assert [chunk.text for chunk in chunks] == [
-        f"{header_text} row{index}" for index in range(3)
-    ]
+    assert [chunk.text for chunk in chunks] == [f"{header_text} row{index}" for index in range(3)]
 
 
 @pytest.mark.parametrize(
@@ -296,9 +286,7 @@ def test_reconstruction_does_not_infer_legacy_headers_from_partial_matches(
                 "table_id": "different-headers",
                 "chunk_index": 0,
                 "num_carried_over_header_rows": 0,
-                "text_as_html": (
-                    f"<table><tr>{first_header}</tr><tr><td>row0</td></tr></table>"
-                ),
+                "text_as_html": (f"<table><tr>{first_header}</tr><tr><td>row0</td></tr></table>"),
             },
         },
         {
@@ -309,8 +297,7 @@ def test_reconstruction_does_not_infer_legacy_headers_from_partial_matches(
                 "chunk_index": 1,
                 "num_carried_over_header_rows": 1,
                 "text_as_html": (
-                    f"<table><thead><tr>{carried_header}</tr></thead>"
-                    "<tr><td>row1</td></tr></table>"
+                    f"<table><thead><tr>{carried_header}</tr></thead><tr><td>row1</td></tr></table>"
                 ),
             },
         },
@@ -320,9 +307,9 @@ def test_reconstruction_does_not_infer_legacy_headers_from_partial_matches(
 
     html = fragment_fromstring(table.metadata.text_as_html)
     assert not html.xpath("./thead")
-    assert [
-        "".join(cell.itertext()) for cell in html.xpath("./tr[1]/td")
-    ] == ["".join(cell.itertext()) for cell in fragment_fromstring(f"<tr>{first_header}</tr>")]
+    assert ["".join(cell.itertext()) for cell in html.xpath("./tr[1]/td")] == [
+        "".join(cell.itertext()) for cell in fragment_fromstring(f"<tr>{first_header}</tr>")
+    ]
     assert html.xpath("./tr[1]/td/input/@value") == fragment_fromstring(
         f"<tr>{first_header}</tr>"
     ).xpath("./td/input/@value")
@@ -378,10 +365,11 @@ def test_semantic_void_cell_bodies_precede_the_attribute_values(
     rows = []
     for i in range(6):
         body = f"<span><b>label{i}</b></span>" if nested_body else f"label{i}"
-        attribute = f'value="entered{i}"' if semantic_class == "FormFieldValue" else f'alt="image{i}"'
+        attribute = (
+            f'value="entered{i}"' if semantic_class == "FormFieldValue" else f'alt="image{i}"'
+        )
         rows.append(
-            f'<tr><td class="{semantic_class}" {attribute}>{body}</td>'
-            f"<td>row{i} value{i}</td></tr>"
+            f'<tr><td class="{semantic_class}" {attribute}>{body}</td><td>row{i} value{i}</td></tr>'
         )
     html = '<body class="Document"><table>' + "".join(rows) + "</table></body>"
     (table,) = ontology_to_unstructured_elements(

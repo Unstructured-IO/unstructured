@@ -337,10 +337,7 @@ def _normalizer_for_chunk(chunk: TableChunk, rows: list[Any]) -> Callable[[Any],
     )
     for normalizer in normalizers:
         text = " ".join(
-            text
-            for row in rows
-            for cell in row.xpath("./td | ./th")
-            if (text := normalizer(cell))
+            text for row in rows for cell in row.xpath("./td | ./th") if (text := normalizer(cell))
         )
         if text == chunk_text:
             return normalizer
