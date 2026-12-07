@@ -18,27 +18,13 @@ require updating APK pins when upstream packages expire.
 
 ## Bootstrap
 
-A maintainer with Quay robot credentials must publish the first image before the
-CI jobs can run. No workflow is dispatched automatically. Until publication,
-`system-deps-bootstrap` is an explicit invalid placeholder and the image-resolution
-job fails with instructions; this branch must not merge in that state.
-
-From this checkout, authenticate to Quay using the same robot account as the
-existing product publisher, then run:
-
-```bash
-docker login quay.io
-image="quay.io/unstructured-io/unstructured:system-deps-$(git rev-parse HEAD)"
-docker buildx build --platform linux/amd64,linux/arm64 \
-  -f docker/system-deps.Dockerfile --push -t "$image" .
-docker buildx imagetools inspect "$image"
-```
-
-Replace the `ARG SYSTEM_DEPS_IMAGE` value in `Dockerfile` with
-`quay.io/unstructured-io/unstructured@sha256:<multi-platform digest>` from that
-inspection, commit, and push. Both architectures must exist because the product
-publisher builds amd64 and arm64. The local Docker builder needs QEMU or native
-nodes for both platforms.
+Merge the [base publisher PR](https://github.com/Unstructured-IO/unstructured/pull/4908)
+first. Its first main publish uses the existing Quay robot secrets. Bump
+`SYSTEM_DEPS_IMAGE` in `Dockerfile` to the multi-platform digest from the publish
+workflow's summary, then rerun CI. No local registry credentials are needed.
+Until publication, `system-deps-bootstrap` is an explicit invalid placeholder;
+the image-resolution job rejects it. Do not merge the consumer change until the
+digest is pinned and tests pass.
 
 ## Environment upgrades
 
