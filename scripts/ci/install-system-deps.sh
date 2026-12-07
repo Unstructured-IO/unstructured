@@ -46,12 +46,24 @@ if [[ "${1:-}" == "--packages-only" ]]; then
   exit 0
 fi
 install_packages libmagic-dev poppler-utils libreoffice
-# The tesseract PPA publishes only some Ubuntu releases; elsewhere the distro package is used.
+# The tesseract PPA publishes only some Ubuntu releases; on the others the distro package is used.
+# Any answer other than "published" or "not published" fails rather than silently switching.
 codename="$(lsb_release -cs)"
-if curl -fsS --max-time 30 --retry 2 -o /dev/null "https://ppa.launchpadcontent.net/alex-p/tesseract-ocr5/ubuntu/dists/${codename}/Release"; then
+ppa_release_url="https://ppa.launchpadcontent.net/alex-p/tesseract-ocr5/ubuntu/dists/${codename}/Release"
+ppa_status="$(curl -sS --max-time 30 --retry 2 -o /dev/null -w '%{http_code}' "$ppa_release_url" || true)"
+case "$ppa_status" in
+200)
   # Avoid add-apt-repository's implicit, unbounded index download.
   retry_download add-apt-repository --no-update -y ppa:alex-p/tesseract-ocr5
   retry_download apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
-fi
+  ;;
+404)
+  echo "The tesseract PPA does not publish ${codename}; using the distro tesseract package."
+  ;;
+*)
+  echo "Could not determine whether the tesseract PPA publishes ${codename} (HTTP ${ppa_status:-none})." >&2
+  exit 1
+  ;;
+esac
 install_packages tesseract-ocr tesseract-ocr-kor "$@"
 tesseract --version
