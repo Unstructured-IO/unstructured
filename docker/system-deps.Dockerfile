@@ -29,7 +29,7 @@ RUN git init /tmp/tessdata && \
     rm -rf /tmp/tessdata /tmp/tessconfigs
 
 # Keep the Python tool available to both the product and CI.
-COPY --from=ghcr.io/astral-sh/uv:0.9.17@sha256:5cb6b54d2bc3fe2eb9a8483db958a0b9eebf9edff68adedb369df8e7b98711a2 /uv /uvx /usr/local/bin/
+COPY --from=ghcr.io/astral-sh/uv:0.13.13@sha256:b22461f453ec935bce4a4c3f81f6a0b108868936a28d19ba268187a561bb27af /uv /uvx /usr/local/bin/
 RUN rm -rf /usr/lib/python3.10 /usr/lib/python3.11 /usr/lib/python3.13 && \
     rm -f /usr/bin/python3.13 && \
     mkdir -p /usr/share/unstructured && \
