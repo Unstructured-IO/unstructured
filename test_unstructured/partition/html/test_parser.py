@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import sys
 from collections import deque
 from typing import Any
 
@@ -713,6 +714,42 @@ class DescribeListItemBlock:
         assert image.metadata.parent_id == outer.id
         assert inner.metadata.parent_id == outer.id
         assert deep.metadata.parent_id == inner.id
+
+    @pytest.mark.parametrize(
+        ("opening", "closing", "frames_per_level"),
+        [
+            ("<div>", "</div>", 1),
+            ("<ul><li>text", "</li></ul>", 3),
+            ("<ul><li>", "</li></ul>", 3),
+            ("<ul><li><p>text</p>", "</li></ul>", 3),
+            ("<ul><li><div><p>text</p>", "</div></li></ul>", 3),
+            ('<ul><li><img src="i.png">', "</li></ul>", 3),
+        ],
+    )
+    def it_adds_no_more_stack_frames_per_level_of_nesting_than_the_normal_traversal(
+        self, monkeypatch: pytest.MonkeyPatch, opening: str, closing: str, frames_per_level: int
+    ):
+        # -- the normal traversal of a list adds three generators per level, `<ul>`, `<li>` and
+        # -- the `<li>`'s blocks; more would reach Python's recursion limit at a shallower depth --
+        flush = _ElementAccumulator.flush
+        stack_depths: list[int] = []
+
+        def recording_flush(self: _ElementAccumulator, ElementCls: type[Element] | None):
+            for element in flush(self, ElementCls):
+                if element.text == "leaf":
+                    frame, stack_depth = sys._getframe(), 0
+                    while frame:
+                        frame, stack_depth = frame.f_back, stack_depth + 1
+                    stack_depths.append(stack_depth)
+                yield element
+
+        monkeypatch.setattr(_ElementAccumulator, "flush", recording_flush)
+
+        for levels in (10, 20):
+            html = opening * levels + "<p>leaf</p>" + closing * levels
+            list(etree.fromstring(html, html_parser).find("body").iter_elements())
+
+        assert (stack_depths[1] - stack_depths[0]) / 10 == frames_per_level
 
     def it_examines_a_deep_and_wide_blank_subtree_once(self, monkeypatch: pytest.MonkeyPatch):
         depth, width = 30, 300

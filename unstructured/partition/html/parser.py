@@ -76,11 +76,12 @@ Other background
 from __future__ import annotations
 
 import html
+import itertools
 import re
 from collections import defaultdict, deque
 from functools import cached_property
 from types import MappingProxyType
-from typing import Any, Generator, Iterable, Iterator, Mapping, NamedTuple, Sequence, cast
+from typing import Any, Iterable, Iterator, Mapping, NamedTuple, Sequence, cast
 
 from lxml import etree
 from typing_extensions import TypeAlias
@@ -417,7 +418,15 @@ class Flow(etree.ElementBase):
         q: deque[Flow | Phrasing] = deque(self)
 
         yield from self._element_from_text_or_tail(self.text or "", q, self._ElementCls)
-        yield from self._iter_block_items(q)
+
+        # -- the same loop as `._iter_block_items()`, repeated so each level of nesting adds one
+        # -- generator to the stack rather than two, which would halve the nesting depth that
+        # -- can be traversed before reaching Python's recursion limit --
+        while q:
+            assert not q[0].is_phrasing
+            block_item = cast(Flow, q.popleft())
+            yield from block_item.iter_elements()
+            yield from self._element_from_text_or_tail(block_item.tail or "", q)
 
     def _iter_block_items(self, q: deque[Flow | Phrasing]) -> Iterator[Element]:
         """Generate elements for each block in `q`, along with its tail and contiguous phrasing."""
@@ -540,69 +549,58 @@ class ListItemBlock(Flow):
         this link because they have no way to distinguish a block inside this list item from one
         that follows the list.
 
-        An item led by anything other than text, like a heading or an image, has no `ListItem` to
-        link to and gets the normal traversal.
+        An item led by anything other than text, like a heading or an image, gets the normal
+        traversal. It can still form a `ListItem` of its own later, like one from bulleted text
+        after an image, directly or in a block like `<p>`. The blocks after that one, including a
+        nested list, are linked to it the same way, before an enclosing list item can claim them. A
+        later `ListItem` of this item starts a new one. A `ListItem` of a list nested in this item
+        is deeper than this item, so it's never taken to be one of this item's own.
+
+        Both cases are traversed in this one generator, so each level of list nesting adds no more
+        generators to the stack than the normal traversal does.
         """
-        elements = self._iter_from_leading_text(self)
+        found = self._find_leading_text(self)
+        own_item_depth: int | None = None
+        if isinstance(found, tuple):
+            list_item, continuations = found
+            yield list_item
+            elements: Iterator[Element] = itertools.chain.from_iterable(continuations)
+        else:
+            list_item = None
+            elements = super().iter_elements()
+            own_item_depth = sum(1 for e in self.iterancestors() if e.tag in _LIST_TAGS)
 
-        list_item = next(elements, None)
-        if list_item is None:
-            yield from self._iter_without_list_item()
-            return
-
-        yield list_item
-        for element in elements:
-            # -- a heading starts a section, the hierarchy rules link it and what follows it --
-            if isinstance(element, Title):
-                yield element
-                yield from elements
-                return
-            # -- a block inside a nested list item is already linked to that item --
-            if element.metadata.parent_id is None:
-                element.metadata.parent_id = list_item.id
-            yield element
-
-    def _iter_without_list_item(self) -> Iterator[Element]:
-        """Generate the elements of this item using the normal traversal, as it has no leading text.
-
-        This item can still form a `ListItem` of its own later, like one from bulleted text after an
-        image, directly or in a block like `<p>`. The blocks after it, including a nested list, are
-        linked to it as they are to a leading `ListItem`, before an enclosing list item can claim
-        them. A later `ListItem` of this item starts a new one, and a heading after one leaves the
-        rest to the hierarchy rules.
-
-        A `ListItem` of a list nested in this item is deeper than this item, so it's never taken to
-        be one of this item's own.
-        """
-        depth = sum(1 for e in self.iterancestors() if e.tag in _LIST_TAGS)
-        elements = super().iter_elements()
-        list_item: ListItem | None = None
         for element in elements:
             if (
-                isinstance(element, ListItem)
-                and (element.metadata.category_depth or 0) <= depth
+                own_item_depth is not None
+                and isinstance(element, ListItem)
+                and (element.metadata.category_depth or 0) <= own_item_depth
                 and element.metadata.parent_id is None
             ):
                 list_item = element
             elif list_item is None:
                 pass
+            # -- a heading starts a section, the hierarchy rules link it and what follows it --
             elif isinstance(element, Title):
                 yield element
                 yield from elements
                 return
+            # -- a block inside a nested list item is already linked to that item --
             elif element.metadata.parent_id is None:
                 element.metadata.parent_id = list_item.id
             yield element
 
-    def _iter_from_leading_text(self, block: Flow) -> Generator[Element, None, bool]:
-        """Generate elements of `block` when it starts with text, `ListItem` for that text first.
+    def _find_leading_text(self, block: Flow) -> tuple[Element, list[Iterator[Element]]] | bool:
+        """The `ListItem` for the text `block` starts with, and generators of the elements after it.
 
-        Generates nothing when `block` contains no text or something else comes before its text.
-        Only removed blocks and blank blocks like an empty paragraph can be skipped to reach the
-        leading text. Wrappers like `<div>` are searched recursively.
+        The generators, in order, generate the rest of `block`, including the rest of each wrapper
+        the text was found in. They are returned rather than run here so the caller runs them at
+        its own level of the stack.
 
-        Returns True when it generates nothing because `block` is blank. Blankness is decided by
-        this same search, so each block is examined once however deeply the blank blocks are
+        Returns True instead when `block` is blank, and False when something other than text comes
+        first. Only removed blocks and blank blocks like an empty paragraph can be skipped to reach
+        the leading text, and wrappers like `<div>` are searched recursively. Blankness is decided
+        by this same search, so each block is examined once however deeply blank blocks are
         nested. Any text, including text after an empty block, is not blank.
 
         What leads is decided from the HTML tree, without generating the elements of a child that
@@ -622,9 +620,7 @@ class ListItemBlock(Flow):
             list_item = next(self._element_from_text_or_tail(text, q, ListItem), None)
             if list_item is not None:
                 list_item.metadata.page_number = block._page_number
-                yield list_item
-                yield from block._iter_block_items(q)
-                return False
+                return list_item, [block._iter_block_items(q)]
 
             # -- every text, phrasing and child so far was blank or removed --
             if not q:
@@ -635,17 +631,13 @@ class ListItemBlock(Flow):
             # -- only an ordinary text block can provide the leading text, not a table, image,
             # -- heading, code block, or nested list --
             if type(child) in (Flow, BlockItem):
-                child_elements = self._iter_from_leading_text(child)
-                try:
-                    list_item = next(child_elements)
-                except StopIteration as no_elements:
-                    if not no_elements.value:
-                        return False
-                else:
-                    yield list_item
-                    yield from child_elements
-                    yield from block._element_from_text_or_tail(child.tail or "", q)
-                    yield from block._iter_block_items(q)
+                found = self._find_leading_text(child)
+                if isinstance(found, tuple):
+                    list_item, continuations = found
+                    continuations.append(block._element_from_text_or_tail(child.tail or "", q))
+                    continuations.append(block._iter_block_items(q))
+                    return list_item, continuations
+                if not found:
                     return False
             elif not isinstance(child, RemovedBlock):
                 return False
