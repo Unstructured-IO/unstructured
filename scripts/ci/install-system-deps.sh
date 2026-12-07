@@ -47,7 +47,7 @@ if [[ "${1:-}" == "--packages-only" ]]; then
 fi
 install_packages libmagic-dev poppler-utils libreoffice
 # The tesseract PPA publishes only some Ubuntu releases; elsewhere the distro package is used.
-codename="$(. /etc/os-release && echo "$VERSION_CODENAME")"
+codename="$(lsb_release -cs)"
 if curl -fsS --max-time 30 --retry 2 -o /dev/null "https://ppa.launchpadcontent.net/alex-p/tesseract-ocr5/ubuntu/dists/${codename}/Release"; then
   # Avoid add-apt-repository's implicit, unbounded index download.
   retry_download add-apt-repository --no-update -y ppa:alex-p/tesseract-ocr5
