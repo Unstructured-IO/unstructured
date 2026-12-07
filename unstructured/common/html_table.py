@@ -38,11 +38,12 @@ _TEXT_BOUNDARY_TAGS = (block_tags - {"del", "ins"}) | {
 }
 
 
-def normalize_html_cell_text(cell: HtmlElement) -> str:
+def normalize_html_cell_text(cell: HtmlElement, *, add_img_alt_text: bool = True) -> str:
     """Normalize retained HTML text without joining separate blocks or splitting inline values.
 
     Cells and table-level content share the same extraction rules. Input values and image alt
-    text contribute their semantic values, while comments and processing instructions do not.
+    text contribute their semantic values, unless image descriptions were excluded by the
+    producer. Comments and processing instructions do not contribute text.
     """
 
     def iter_text(element: HtmlElement) -> Iterator[str]:
@@ -53,7 +54,11 @@ def normalize_html_cell_text(cell: HtmlElement) -> str:
         if boundary:
             yield " "
         attribute = {"input": "value", "img": "alt"}.get(element.tag)
-        if attribute and (value := element.get(attribute)):
+        if (
+            attribute
+            and (element.tag != "img" or add_img_alt_text)
+            and (value := element.get(attribute))
+        ):
             yield f" {value} "
         if element.text:
             yield element.text
@@ -195,21 +200,42 @@ class HtmlTable:
         source_row_htmls: Sequence[str] | None = None,
         row_group_keys: Sequence[object] | None = None,
         filtered_text: str | None = None,
+        requires_text_only: bool = False,
+        add_img_alt_text: bool = True,
     ):
         self._table = table
         self._header_row_idxs = header_row_idxs or set()
         self._source_row_htmls = tuple(source_row_htmls or ())
         self._row_group_keys = tuple(row_group_keys or ())
         self.filtered_text = filtered_text
+        self.requires_text_only = requires_text_only
+        self.add_img_alt_text = add_img_alt_text
 
     @classmethod
-    def from_html_text(cls, html_text: str) -> HtmlTable:
+    def from_html_text(cls, html_text: str, *, source_text: str | None = None) -> HtmlTable:
         # -- root is always a `<table>` element so far but let's be robust --
         root = fragment_fromstring(html_text)
         tables = root.xpath("//table")
         if not tables:
             raise ValueError("`html_text` contains no `<table>` element")
         table = tables[0]
+
+        # -- HTML retains image attributes even when the producer excluded descriptions from
+        # -- Table.text. Infer that policy only from whole-table equality, never a substring.
+        # -- Unknown text selections retain the producer's text instead of inventing content.
+        add_img_alt_text = True
+        preserve_source_text = False
+        requires_text_only = False
+        if source_text is not None and table.xpath(".//img[@alt]"):
+            text = " ".join(source_text.split())
+            with_alt = normalize_html_cell_text(table)
+            without_alt = normalize_html_cell_text(table, add_img_alt_text=False)
+            if with_alt != without_alt:
+                if text == without_alt:
+                    add_img_alt_text = False
+                elif text != with_alt:
+                    preserve_source_text = True
+                    requires_text_only = True
 
         # -- capture header semantics, source row HTML, and row-group identity before
         # -- compactification strips those details --
@@ -225,30 +251,33 @@ class HtmlTable:
                         has_ignored_row_content = True
                     tr.remove(child)
 
-        def iter_retained_text() -> Iterator[str]:
-            """Keep captions and cell values without adopting non-rendered table children."""
-            for element in table.xpath("./caption | ./tr | ./thead/tr | ./tbody/tr | ./tfoot/tr"):
-                if element.tag != "caption":
-                    yield from HtmlRow(element).iter_cell_texts()
-                    continue
-                caption = copy.deepcopy(element)
-                for hidden in caption.xpath(".//script | .//style | .//template"):
-                    hidden.drop_tree()
-                if text := normalize_html_cell_text(caption):
-                    yield text
-
-        # -- Capture retained captions and complete cells before compactification. --
-        filtered_text = " ".join(iter_retained_text()) if has_ignored_row_content else None
+        # -- Preserve table-level text and child tails in document order, while each row still
+        # -- contributes only its retained cells. Hidden bodies are excluded; their tails remain.
+        filtered_text = None
+        if has_ignored_row_content and not preserve_source_text:
+            retained = copy.deepcopy(table)
+            for row in retained.xpath("./tr | ./thead/tr | ./tbody/tr | ./tfoot/tr"):
+                row.text = None
+                for cell in row:
+                    cell.tail = None
+            for hidden in retained.xpath(".//script | .//style | .//template"):
+                hidden.drop_tree()
+            filtered_text = normalize_html_cell_text(retained, add_img_alt_text=add_img_alt_text)
         header_row_idxs = set()
         for idx, tr in enumerate(rows):
             cells = cast("list[HtmlElement]", tr.xpath("./th | ./td"))
             first_th_idx = next((i for i, cell in enumerate(cells) if cell.tag == "th"), None)
             has_blank_corner = first_th_idx is not None and all(
-                cell.tag == "td" and not normalize_html_cell_text(cell)
+                cell.tag == "td"
+                and not normalize_html_cell_text(cell, add_img_alt_text=add_img_alt_text)
                 for cell in cells[:first_th_idx]
             )
             has_only_th_after_corner = first_th_idx is not None and all(
-                cell.tag == "th" or (cell.tag == "td" and not normalize_html_cell_text(cell))
+                cell.tag == "th"
+                or (
+                    cell.tag == "td"
+                    and not normalize_html_cell_text(cell, add_img_alt_text=add_img_alt_text)
+                )
                 for cell in cells[first_th_idx:]
             )
             if tr.getparent().tag == "thead" or (has_blank_corner and has_only_th_after_corner):
@@ -320,6 +349,8 @@ class HtmlTable:
             source_row_htmls=source_row_htmls,
             row_group_keys=row_group_keys,
             filtered_text=filtered_text,
+            requires_text_only=requires_text_only,
+            add_img_alt_text=add_img_alt_text,
         )
 
     @cached_property
@@ -344,6 +375,7 @@ class HtmlTable:
                 is_header=(idx in self._header_row_idxs),
                 source_html=source_html,
                 row_group_key=row_group_key,
+                add_img_alt_text=self.add_img_alt_text,
             )
 
     @cached_property
@@ -363,11 +395,13 @@ class HtmlRow:
         is_header: bool = False,
         source_html: str | None = None,
         row_group_key: object = None,
+        add_img_alt_text: bool = True,
     ):
         self._tr = tr
         self._is_header = is_header
         self._source_html = source_html
         self._row_group_key = row_group_key
+        self._add_img_alt_text = add_img_alt_text
 
     @cached_property
     def html(self) -> str:
@@ -376,7 +410,7 @@ class HtmlRow:
 
     def iter_cells(self) -> Iterator[HtmlCell]:
         for td in self._tr.iterchildren("td", "th"):
-            yield HtmlCell(td)
+            yield HtmlCell(td, add_img_alt_text=self._add_img_alt_text)
 
     @property
     def is_header(self) -> bool:
@@ -403,7 +437,7 @@ class HtmlRow:
         A cell that is empty or contains only whitespace does not generate a string.
         """
         for td in self._tr.iterchildren("td", "th"):
-            text = normalize_html_cell_text(td)
+            text = normalize_html_cell_text(td, add_img_alt_text=self._add_img_alt_text)
             if not text:
                 continue
             yield text
@@ -459,14 +493,16 @@ class HtmlRow:
             is_header=self._is_header,
             source_html=self._source_html,
             row_group_key=self._row_group_key,
+            add_img_alt_text=self._add_img_alt_text,
         )
 
 
 class HtmlCell:
     """A `<td>` element."""
 
-    def __init__(self, td: HtmlElement):
+    def __init__(self, td: HtmlElement, *, add_img_alt_text: bool = True):
         self._td = td
+        self._add_img_alt_text = add_img_alt_text
 
     @cached_property
     def html(self) -> str:
@@ -480,7 +516,7 @@ class HtmlCell:
     @cached_property
     def text(self) -> str:
         """Text inside `<td>` element, empty string when no text."""
-        return normalize_html_cell_text(self._td)
+        return normalize_html_cell_text(self._td, add_img_alt_text=self._add_img_alt_text)
 
     @cached_property
     def rowspan(self) -> int | None:

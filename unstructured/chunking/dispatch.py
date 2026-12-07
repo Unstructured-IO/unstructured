@@ -319,10 +319,26 @@ def _strip_carried_over_header_text(chunk: TableChunk) -> str:
     if carried_row_count > len(rows):
         return chunk.text
 
+    # -- Recovered chunks do not carry a separate image-text policy. Compare the complete
+    # -- emitted row text before omitting image descriptions from the repeated header.
+    add_img_alt_text = True
+    if parsed.xpath(".//img[@alt]"):
+        without_alt = " ".join(
+            text
+            for row in rows
+            for cell in row.xpath("./td | ./th")
+            if (text := normalize_html_cell_text(cell, add_img_alt_text=False))
+        )
+        if without_alt == " ".join(chunk.text.split()):
+            add_img_alt_text = False
+
     carried_header_text = " ".join(
         text
         for row in rows[:carried_row_count]
-        for text in (normalize_html_cell_text(cell) for cell in row.xpath("./td | ./th"))
+        for text in (
+            normalize_html_cell_text(cell, add_img_alt_text=add_img_alt_text)
+            for cell in row.xpath("./td | ./th")
+        )
         if text
     )
     if not carried_header_text:

@@ -8,10 +8,218 @@ import pytest
 from lxml.html import fragment_fromstring
 
 from unstructured.chunking.basic import chunk_elements
+from unstructured.chunking.dispatch import reconstruct_table_from_chunks
 from unstructured.chunking.title import chunk_by_title
 from unstructured.common.html_table import HtmlTable
 from unstructured.documents.elements import ElementMetadata, Table
 from unstructured.file_utils.model import FileType
+from unstructured.partition.html.transformations import (
+    ontology_to_unstructured_elements,
+    parse_html_to_ontology,
+)
+
+
+@pytest.mark.parametrize("chunker", [chunk_elements, chunk_by_title])
+@pytest.mark.parametrize("max_characters", [60, 5000], ids=["split", "fits"])
+@pytest.mark.parametrize("add_img_alt_text", [False, True])
+@pytest.mark.parametrize("ignored_row_child", [False, True])
+def test_converter_image_text_policy_survives_table_chunking(
+    chunker, max_characters, add_img_alt_text, ignored_row_child
+):
+    ignored = "<template>ignored</template>" if ignored_row_child else ""
+    html = (
+        '<body class="Document"><table>'
+        + "".join(
+            f'<tr><td>row{i}</td><td><img alt="image{i}"> value{i}</td>{ignored}</tr>'
+            for i in range(6)
+        )
+        + "</table></body>"
+    )
+    elements = ontology_to_unstructured_elements(
+        parse_html_to_ontology(html), add_img_alt_text=add_img_alt_text
+    )
+    (table,) = (element for element in elements if isinstance(element, Table))
+    source = copy.deepcopy(table.to_dict())
+    source_html = table.metadata.text_as_html
+    assert fragment_fromstring(source_html).xpath(".//img/@alt") == [
+        f"image{i}" for i in range(6)
+    ], "excluding descriptions from text deliberately keeps their HTML attributes"
+    expected = [
+        word
+        for i in range(6)
+        for word in (
+            [f"row{i}", f"image{i}", f"value{i}"] if add_img_alt_text else [f"row{i}", f"value{i}"]
+        )
+    ]
+    assert ("image0" in table.text) is add_img_alt_text
+    assert ("ignored" in table.text) is ignored_row_child
+
+    chunks = chunker([table], max_characters=max_characters, repeat_table_headers=False)
+
+    assert " ".join(chunk.text for chunk in chunks).split() == expected
+    assert (len(chunks) > 1) is (max_characters == 60)
+    assert table.to_dict() == source
+    assert all(chunk.metadata.orig_elements[0].to_dict() == source for chunk in chunks)
+    if max_characters == 5000:
+        assert fragment_fromstring(chunks[0].metadata.text_as_html).xpath(".//img/@alt") == [
+            f"image{i}" for i in range(6)
+        ]
+    else:
+        assert all(chunk.metadata.text_as_html is not None for chunk in chunks)
+
+
+@pytest.mark.parametrize("chunker", [chunk_elements, chunk_by_title])
+@pytest.mark.parametrize("max_characters", [60, 5000], ids=["split", "fits"])
+@pytest.mark.parametrize("add_img_alt_text", [False, True])
+def test_converter_image_policy_survives_repeated_header_reconstruction(
+    chunker, max_characters, add_img_alt_text
+):
+    html = (
+        '<body class="Document"><table><thead><tr>'
+        '<th><img alt="label"> Header</th><th>Value</th></tr></thead>'
+        + "".join(f"<tr><td>row{i}</td><td>value{i}</td></tr>" for i in range(6))
+        + "</table></body>"
+    )
+    (table,) = ontology_to_unstructured_elements(
+        parse_html_to_ontology(html), add_img_alt_text=add_img_alt_text
+    )
+    source = copy.deepcopy(table.to_dict())
+
+    chunks = chunker([table], max_characters=max_characters, repeat_table_headers=True)
+
+    assert (len(chunks) > 1) is (max_characters == 60)
+    assert all(("label" in chunk.text) is add_img_alt_text for chunk in chunks)
+    if max_characters == 60:
+        assert all(chunk.metadata.num_carried_over_header_rows == 1 for chunk in chunks[1:])
+        assert all(
+            fragment_fromstring(chunk.metadata.text_as_html).xpath("./thead/tr/th/img/@alt")
+            == ["label"]
+            for chunk in chunks[1:]
+        )
+        (reconstructed,) = reconstruct_table_from_chunks(chunks)
+        assert reconstructed.text.split() == table.text.split()
+    else:
+        assert chunks[0].text.split() == table.text.split()
+    assert table.to_dict() == source
+    assert all(chunk.metadata.orig_elements[0].to_dict() == source for chunk in chunks)
+
+
+@pytest.mark.parametrize("chunker", [chunk_elements, chunk_by_title])
+@pytest.mark.parametrize("max_characters", [60, 5000], ids=["split", "fits"])
+def test_unknown_table_image_text_policy_keeps_the_producers_text(chunker, max_characters):
+    text = "The word image0 belongs to a separately selected cell. " * 4
+    html = (
+        '<table><tr><td>Different source text</td><td><img alt="image0"></td>'
+        "<template>ignored</template></tr></table>"
+    )
+    table = Table(text, metadata=ElementMetadata(text_as_html=html))
+    source = copy.deepcopy(table.to_dict())
+
+    chunks = chunker([table], max_characters=max_characters)
+
+    assert " ".join(chunk.text for chunk in chunks).split() == text.split()
+    assert (len(chunks) > 1) is (max_characters == 60)
+    assert table.to_dict() == source
+    assert all(chunk.metadata.orig_elements[0].to_dict() == source for chunk in chunks)
+    if max_characters == 60:
+        assert all(chunk.metadata.text_as_html is None for chunk in chunks)
+
+
+@pytest.mark.parametrize("chunker", [chunk_elements, chunk_by_title])
+@pytest.mark.parametrize("max_characters", [50, 5000], ids=["split", "fits"])
+@pytest.mark.parametrize(
+    ("contents", "expected"),
+    [
+        (
+            "Revenue report for the current quarter<caption>Revenue</caption> units"
+            "<tr><td>123</td><template>ignored</template></tr> total",
+            "Revenue report for the current quarter Revenue units 123 total",
+        ),
+        (
+            "<caption><span/></caption>units<tr><td/><td/><td/><template>ignored</template></tr>",
+            "units",
+        ),
+        *[
+            (f"<{tag}>not-visible</{tag}>units<tr><td/><template>ignored</template></tr>", "units")
+            for tag in ["script", "style", "template"]
+        ],
+        (
+            "before<tbody>group-start<tr>ignored-row-text<td>123</td>ignored-cell-tail"
+            "<template>ignored</template>ignored-template-tail</tr>group-end</tbody>after",
+            "before group-start 123 group-end after",
+        ),
+    ],
+    ids=[
+        "table-text-and-tails",
+        "caption-tail-only",
+        "script-tail",
+        "style-tail",
+        "template-tail",
+        "row-group-tails",
+    ],
+)
+def test_filtered_table_keeps_visible_table_text_and_tails(
+    chunker, max_characters, contents, expected
+):
+    html = f"<table>{contents}</table>"
+    table = Table(f"{expected} ignored", metadata=ElementMetadata(text_as_html=html))
+    source = copy.deepcopy(table.to_dict())
+
+    chunks = chunker([table], max_characters=max_characters, repeat_table_headers=False)
+
+    assert " ".join(chunk.text for chunk in chunks).split() == expected.split()
+    assert table.to_dict() == source
+    assert all(chunk.metadata.orig_elements[0].to_dict() == source for chunk in chunks)
+    if max_characters == 50:
+        assert all(chunk.metadata.text_as_html is None for chunk in chunks)
+        if len(expected) > max_characters:
+            assert len(chunks) > 1
+    else:
+        assert len(chunks) == 1
+
+
+@pytest.mark.parametrize("chunker", [chunk_elements, chunk_by_title])
+@pytest.mark.parametrize("max_characters", [50, 5000], ids=["split", "fits"])
+@pytest.mark.parametrize(
+    ("contents", "expected"),
+    [
+        (
+            "Revenue report for the current quarter<caption>Revenue</caption> units"
+            "<tr><td>123</td><template>ignored</template></tr> total",
+            "Revenue report for the current quarter Revenue units 123 total",
+        ),
+        (
+            "<caption><span/></caption>units<tr><td/><td/><td/><template>ignored</template></tr>",
+            "units",
+        ),
+        (
+            "before<tbody>group-start<tr>ignored-row-text<td>123</td>ignored-cell-tail"
+            "<template>ignored</template>ignored-template-tail</tr>group-end</tbody>after",
+            "before group-start 123 group-end after",
+        ),
+    ],
+    ids=["table-text-and-tails", "caption-tail-only", "row-group-tails"],
+)
+def test_converter_table_level_text_survives_filtering_and_chunking(
+    chunker, max_characters, contents, expected
+):
+    (table,) = ontology_to_unstructured_elements(
+        parse_html_to_ontology(f'<body class="Document"><table>{contents}</table></body>')
+    )
+    source = copy.deepcopy(table.to_dict())
+    assert "ignored" in table.text
+
+    chunks = chunker([table], max_characters=max_characters, repeat_table_headers=False)
+
+    assert " ".join(chunk.text for chunk in chunks).split() == expected.split()
+    assert table.to_dict() == source
+    assert all(chunk.metadata.orig_elements[0].to_dict() == source for chunk in chunks)
+    if max_characters == 50:
+        assert all(chunk.metadata.text_as_html is None for chunk in chunks)
+        if len(expected) > max_characters:
+            assert len(chunks) > 1
+    else:
+        assert len(chunks) == 1
 
 
 @pytest.mark.parametrize("chunker", [chunk_elements, chunk_by_title])

@@ -1190,6 +1190,12 @@ class _TableChunker:
             yield from self._iter_text_only_table_chunks()
             return
 
+        # -- When neither HTML image-text policy matches the producer's text, preserve that
+        # -- source selection instead of inventing content while reconstructing rows.
+        if self._html_table is not None and self._html_table.requires_text_only:
+            yield from self._iter_text_only_table_chunks()
+            return
+
         # -- Row-based HTML splitting cannot carry captions or other table-level text. When
         # -- filtering requires reconstructed text, preserve that complete text in the fallback.
         if self._use_filtered_table_text and self._html_table is not None:
@@ -1239,7 +1245,7 @@ class _TableChunker:
             return None
 
         try:
-            return HtmlTable.from_html_text(text_as_html)
+            return HtmlTable.from_html_text(text_as_html, source_text=self._table.text)
         except (ParserError, ValueError):
             logger.warning(
                 "Could not parse text_as_html for table element; skipping HTML-based chunking."
@@ -2027,7 +2033,10 @@ class _HtmlTableSplitter:
         def start_fragment_text_cover(cells: list[str]) -> None:
             """Index initial blank intervals and label expiry without later row scans."""
             nonlocal fragment_width
-            row = HtmlRow(_HtmlTableSplitter._parse_row_fragment(f"<tr>{''.join(cells)}</tr>"))
+            row = HtmlRow(
+                _HtmlTableSplitter._parse_row_fragment(f"<tr>{''.join(cells)}</tr>"),
+                add_img_alt_text=self._table_element.add_img_alt_text,
+            )
             col = 0
             for offset, cell in enumerate(row.iter_cells()):
                 end = col + cell.colspan
@@ -2287,7 +2296,7 @@ class _HtmlTableSplitter:
                 bound = m - k
                 html_cells = "".join(cell if isinstance(cell, str) else cell.html for cell in cells)
                 tr = _HtmlTableSplitter._parse_row_fragment(f"<tr>{html_cells}</tr>")
-                row = HtmlRow(tr)
+                row = HtmlRow(tr, add_img_alt_text=self._table_element.add_img_alt_text)
                 trs.append(
                     row.html_clipped_to_rows(bound)
                     if row.max_rowspan is None or row.max_rowspan > bound
@@ -2451,7 +2460,9 @@ class _HtmlTableSplitter:
                     tr = _HtmlTableSplitter._parse_row_fragment(
                         f"<tr>{''.join(fallback_cells)}</tr>"
                     )
-                    bounded_row = HtmlRow(tr).row_clipped_to_rows(1)
+                    bounded_row = HtmlRow(
+                        tr, add_img_alt_text=self._table_element.add_img_alt_text
+                    ).row_clipped_to_rows(1)
                     # -- One colspan represents a run of plain blank cells, preserving
                     # -- column geometry without hundreds of repeated empty tags. --
                     compact_cells: list[str] = []
@@ -2467,7 +2478,10 @@ class _HtmlTableSplitter:
                     if blank_cols:
                         compact_cells.append(_format_td("", blank_cols))
                     bounded_row = HtmlRow(
-                        _HtmlTableSplitter._parse_row_fragment(f"<tr>{''.join(compact_cells)}</tr>")
+                        _HtmlTableSplitter._parse_row_fragment(
+                            f"<tr>{''.join(compact_cells)}</tr>"
+                        ),
+                        add_img_alt_text=self._table_element.add_img_alt_text,
                     )
                     empty_markup_len = sum(
                         len(cell.html) for cell in bounded_row.iter_cells() if not cell.text
