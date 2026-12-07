@@ -74,9 +74,10 @@ def partition_text(
     languages
         The languages present in the document, for use in language-aware element classification
         and `metadata.languages`. Only explicit language codes affect classification: when
-        `languages` is omitted, empty or `["auto"]`, elements are classified as English text,
-        because language detection is unreliable on short text. `metadata.languages` is
-        auto-detected in those cases.
+        `languages` is omitted, empty or contains "auto" (which makes the other codes ignored, as
+        for `metadata.languages`), elements are classified as English text, because language
+        detection is unreliable on short text. `metadata.languages` is auto-detected in those
+        cases.
     """
     if text is not None and text.strip() == "" and not file and not filename:
         return []
@@ -101,13 +102,11 @@ def partition_text(
 
     file_content = _split_by_paragraph(file_text)
 
-    # -- classify with the caller's explicit language codes; without them (omitted, empty or
-    # -- ["auto"]), keep the English default because detection is unreliable on short text, e.g.
-    # -- a heading followed by a short list --
+    # -- classify with the caller's explicit language codes; without them (omitted, empty or any
+    # -- list containing "auto", whose other codes `detect_languages` ignores), keep the English
+    # -- default because detection is unreliable on short text, e.g. a heading and a short list --
     classification_languages = ["eng"]
-    explicit_languages = (
-        [lang for lang in languages if lang != "auto"] if isinstance(languages, list) else languages
-    )
+    explicit_languages = [] if isinstance(languages, list) and "auto" in languages else languages
     if explicit_languages:
         detected_languages = detect_languages(text=file_text, languages=explicit_languages)
         if detected_languages:
