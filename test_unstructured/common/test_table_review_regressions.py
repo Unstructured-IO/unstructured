@@ -362,3 +362,56 @@ def test_reconstruction_keeps_unknown_text_instead_of_stripping_a_near_prefix():
     (table,) = reconstruct_table_from_chunks(chunks)
 
     assert table.text == "Field row0 Fieldish row1"
+
+
+@pytest.mark.parametrize("chunker", [chunk_elements, chunk_by_title])
+@pytest.mark.parametrize("max_characters", [60, 5000], ids=["split", "fits"])
+@pytest.mark.parametrize("nested_body", [False, True], ids=["plain-body", "nested-inline-body"])
+@pytest.mark.parametrize(
+    ("semantic_class", "add_img_alt_text"),
+    [("FormFieldValue", True), ("Image", False), ("Image", True)],
+    ids=["form-value", "image-without-alt", "image-with-alt"],
+)
+def test_semantic_void_cell_bodies_precede_the_attribute_values(
+    chunker, max_characters, nested_body, semantic_class, add_img_alt_text
+):
+    rows = []
+    for i in range(6):
+        body = f"<span><b>label{i}</b></span>" if nested_body else f"label{i}"
+        attribute = f'value="entered{i}"' if semantic_class == "FormFieldValue" else f'alt="image{i}"'
+        rows.append(
+            f'<tr><td class="{semantic_class}" {attribute}>{body}</td>'
+            f"<td>row{i} value{i}</td></tr>"
+        )
+    html = '<body class="Document"><table>' + "".join(rows) + "</table></body>"
+    (table,) = ontology_to_unstructured_elements(
+        parse_html_to_ontology(html), add_img_alt_text=add_img_alt_text
+    )
+    expected = [
+        word
+        for i in range(6)
+        for word in (
+            [f"label{i}", f"entered{i}", f"row{i}", f"value{i}"]
+            if semantic_class == "FormFieldValue"
+            else (
+                [f"label{i}", f"image{i}", f"row{i}", f"value{i}"]
+                if add_img_alt_text
+                else [f"label{i}", f"row{i}", f"value{i}"]
+            )
+        )
+    ]
+    assert table.text.split() == expected
+    original = copy.deepcopy(table.to_dict())
+    source = fragment_fromstring(table.metadata.text_as_html)
+    semantic_values = source.xpath("./tr/td/input | ./tr/td/img")
+    assert len(semantic_values) == 6
+    assert all(len(value) == 0 and not value.text for value in semantic_values)
+    assert len(source.xpath("./tr/td/span")) == 6
+
+    chunks = chunker([table], max_characters=max_characters, repeat_table_headers=False)
+
+    assert (len(chunks) > 1) is (max_characters == 60)
+    assert " ".join(chunk.text for chunk in chunks).split() == expected
+    assert all(chunk.metadata.text_as_html is not None for chunk in chunks)
+    assert table.to_dict() == original
+    assert all(chunk.metadata.orig_elements[0].to_dict() == original for chunk in chunks)

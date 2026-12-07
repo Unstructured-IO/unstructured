@@ -533,9 +533,19 @@ def parse_html_to_ontology_element(soup: Tag, recursion_depth: int = 1) -> ontol
         additional_attributes=escaped_attrs,
     )
     if semantic_cell:
+        cell_children = [output_element]
+        if ontology_html_tag in ("input", "img") and (text or children):
+            # Void elements cannot contain the cell's body. Put that content before
+            # the semantic attribute value so HTML and plain text retain the same order.
+            body = ontology.Paragraph(
+                text=text, children=children, html_tag_name="span", css_class_name=None
+            )
+            output_element.text = ""
+            output_element.children = []
+            cell_children.insert(0, body)
         cell_class = ontology.TableCell if soup.name == "td" else ontology.TableCellHeader
         return cell_class(
-            children=[output_element],
+            children=cell_children,
             html_tag_name=soup.name,
             additional_attributes=get_sanitized_attributes(soup, tag_name=soup.name),
         )
