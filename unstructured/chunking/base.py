@@ -3529,9 +3529,11 @@ def is_on_next_page() -> BoundaryPredicate:
 
         # -- The first element never reports a page break, it starts the first page of the
         # -- document. That page could be numbered (page_number is non-None) or not. If it is not
-        # -- numbered we assign it page-number 1.
+        # -- numbered we assign it page-number 1. `0` is a real page number (`starting_page_number`
+        # -- can be 0); `or` would treat it as missing and then both split that page and merge it
+        # -- with page 1.
         if is_first:
-            current_page_number = page_number or 1
+            current_page_number = 1 if page_number is None else page_number
             is_first = False
             return False
 

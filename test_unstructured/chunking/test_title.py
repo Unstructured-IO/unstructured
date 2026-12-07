@@ -262,6 +262,27 @@ def test_chunk_by_title():
     assert chunks[0].metadata == ElementMetadata(emphasized_text_contents=["Day", "day"])
 
 
+def test_chunk_by_title_keeps_page_zero_together_and_apart_from_page_one():
+    """`metadata.page_number == 0` is a page, not a missing page number.
+
+    `is_on_next_page()` used to store `page_number or 1`, so the first element on page 0
+    was recorded as page 1. The next element on page 0 then looked like a page change, and
+    an element on page 1 looked like the same page.
+    """
+    elements: list[Element] = [
+        Text("Still on the cover.", metadata=ElementMetadata(page_number=0)),
+        Text("Also on the cover.", metadata=ElementMetadata(page_number=0)),
+        Text("Now the first numbered page.", metadata=ElementMetadata(page_number=1)),
+    ]
+
+    chunks = chunk_by_title(elements, multipage_sections=False, combine_text_under_n_chars=0)
+
+    assert [chunk.text for chunk in chunks] == [
+        "Still on the cover.\n\nAlso on the cover.",
+        "Now the first numbered page.",
+    ]
+
+
 def test_chunk_by_title_separates_by_page_number():
     elements: list[Element] = [
         Title("A Great Day", metadata=ElementMetadata(page_number=1)),
