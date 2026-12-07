@@ -1,0 +1,48 @@
+# The published image digest pins the complete installed package closure.
+FROM cgr.dev/chainguard/wolfi-base@sha256:cc7d4006ee760d035bbfb8475cabbed324d2ee400bfce8972742a318608d31fd
+
+USER root
+RUN apk add --no-cache \
+      libxml2 python-3.12 python-3.12-base glib mesa-gl mesa-libgallium \
+      cmake bash libmagic=5.48-r5 wget git openjpeg \
+      poppler=26.12.0-r0 poppler-utils=26.12.0-r0 poppler-glib=26.12.0-r0 \
+      libreoffice-26.8=26.8.3.1-r0 tesseract=5.5.2-r8 font-ubuntu=1.001-r2 fontconfig=2.18.4-r0 \
+      make coreutils curl jq diffutils findutils gzip grep gawk sed \
+      docker-cli docker-compose && \
+    ln -sf /usr/bin/python3.12 /usr/bin/python3 && \
+    ln -sf /usr/bin/python3.12 /usr/bin/python && \
+    ln -sf /usr/lib/libreoffice/program/soffice.bin /usr/bin/libreoffice && \
+    ln -sf /usr/lib/libreoffice/program/soffice.bin /usr/bin/soffice && \
+    chmod +x /usr/lib/libreoffice/program/soffice.bin && fc-cache -fv
+
+# Wolfi does not package diffstat, used by the fixture comparison scripts.
+RUN apk add --no-cache --virtual .diffstat-build gcc glibc-dev && \
+    wget -q -O /tmp/diffstat.tgz https://invisible-island.net/archives/diffstat/diffstat-1.68.tgz && \
+    echo '89f9294a8ac74fcef6f1b9ac408f43ebedf8d208e3efe0b99b4acc16dc6582c7  /tmp/diffstat.tgz' | sha256sum -c - && \
+    tar -xzf /tmp/diffstat.tgz -C /tmp && \
+    cd /tmp/diffstat-1.68 && ./configure && make && make install && \
+    rm -rf /tmp/diffstat* && apk del .diffstat-build
+
+ARG TESSDATA_COMMIT=ced78752cc61322fb554c280d13360b35b8684e4
+ARG TESSCONFIGS_COMMIT=3decf1c8252ba6dbeef0bf908f4b0aab7f18d113
+RUN git init /tmp/tessdata && \
+    git -C /tmp/tessdata remote add origin https://github.com/tesseract-ocr/tessdata.git && \
+    git -C /tmp/tessdata fetch --depth 1 origin ${TESSDATA_COMMIT} && \
+    git -C /tmp/tessdata checkout FETCH_HEAD && \
+    mkdir -p /usr/local/share/tessdata && \
+    cp /tmp/tessdata/*.traineddata /usr/local/share/tessdata && \
+    git init /tmp/tessconfigs && \
+    git -C /tmp/tessconfigs remote add origin https://github.com/tesseract-ocr/tessconfigs.git && \
+    git -C /tmp/tessconfigs fetch --depth 1 origin ${TESSCONFIGS_COMMIT} && \
+    git -C /tmp/tessconfigs checkout FETCH_HEAD && \
+    cp -r /tmp/tessconfigs/configs /tmp/tessconfigs/tessconfigs /usr/local/share/tessdata/ && \
+    rm -rf /tmp/tessdata /tmp/tessconfigs
+
+COPY --from=ghcr.io/astral-sh/uv@sha256:5cb6b54d2bc3fe2eb9a8483db958a0b9eebf9edff68adedb369df8e7b98711a2 /uv /uvx /usr/local/bin/
+RUN apk add --no-cache gnutar zstd && \
+    mkdir -p /usr/share/unstructured && \
+    apk info -vv | sort > /usr/share/unstructured/system-packages.txt
+ENV TESSDATA_PREFIX=/usr/local/share/tessdata
+ENV UV_PYTHON_DOWNLOADS=never
+ENV DO_NOT_TRACK=1
+WORKDIR /app
