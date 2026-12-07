@@ -49,7 +49,8 @@ def partition_xml(
         The encoding used to decode `filename` or `file`. When None, the XML parser detects
         the encoding when extracting text; when retaining tags, text encoding detection is used.
         The Python `utf-8-sig` codec and its aliases are accepted for UTF-8 with or without a BOM.
-        Does not affect an already-decoded `text` input.
+        Does not affect an already-decoded `text` input. An encoding declaration inside
+        `text` is not used to reinterpret that string.
     xml_keep_tags
         If True, will retain the XML tags in the output. Otherwise it will simply extract
         the text from within the tags.
@@ -110,8 +111,13 @@ def get_leaf_elements(
             file=rewind_if_spooled(file), xml_path=xml_path, encoding=encoding
         )
     else:
+        # `text` is already decoded. Re-encoding it as UTF-8 and then honoring an
+        # embedded encoding declaration (for example encoding="ISO-8859-1") makes
+        # the parser read those UTF-8 bytes as the declared encoding, so "café"
+        # becomes "cafÃ©", and a UTF-16 declaration fails the parse. The bytes
+        # we just wrote are UTF-8, so that encoding is authoritative.
         b = BytesIO(bytes(cast(str, text), encoding="utf-8"))
-        return _get_leaf_elements(b, xml_path=xml_path)
+        return _get_leaf_elements(b, xml_path=xml_path, encoding="UTF-8")
 
 
 def _get_leaf_elements(
