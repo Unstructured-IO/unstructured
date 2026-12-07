@@ -364,6 +364,9 @@ def partition(
     partitioning_kwargs["strategy"] = strategy
     partitioning_kwargs["extract_image_block_types"] = extract_image_block_types
     partitioning_kwargs["extract_image_block_to_payload"] = extract_image_block_to_payload
+    # -- audio writes the stream to a temp file named by extension; keep a spooled pipe's name --
+    if file_type.partitioner_shortname == "audio" and detection_file_path:
+        partitioning_kwargs["_detection_file_path"] = detection_file_path
 
     partition = partitioner_loader.get(file_type)
     elements = partition(filename=filename, file=file, **partitioning_kwargs)
