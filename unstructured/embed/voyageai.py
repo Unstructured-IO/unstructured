@@ -42,10 +42,11 @@ class VoyageAIEmbeddingConfig(EmbeddingConfig):
     show_progress_bar: bool = False
     batch_size: Optional[int] = Field(
         default=None,
-        gt=0,
         description=(
-            "Maximum texts per request for non-contextual models. Contextual models retain "
-            "their existing token and chunk-count boundaries to preserve shared context."
+            "Positive values limit texts per request for non-contextual models. None, zero, "
+            "and negative values retain the default limit for existing configurations. "
+            "Contextual models retain their existing token and chunk-count boundaries to "
+            "preserve shared context."
         ),
     )
     truncation: Optional[bool] = Field(default=None)
@@ -109,8 +110,13 @@ class VoyageAIEmbeddingEncoder(BaseEmbeddingEncoder):
         max_tokens_per_batch = self.config.get_token_limit()
         max_batch_size = MAX_BATCH_SIZE
         # A smaller request size must not split chunks that share contextual embeddings.
-        if not self._is_context_model():
-            max_batch_size = min(self.config.batch_size or MAX_BATCH_SIZE, MAX_BATCH_SIZE)
+        configured_batch_size = self.config.batch_size
+        if (
+            not self._is_context_model()
+            and configured_batch_size is not None
+            and configured_batch_size > 0
+        ):
+            max_batch_size = min(configured_batch_size, MAX_BATCH_SIZE)
         current_batch: List[str] = []
         current_batch_tokens = 0
 

@@ -2,7 +2,6 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from pydantic import ValidationError
 
 from unstructured.documents.elements import Text
 from unstructured.embed.voyageai import (
@@ -122,6 +121,86 @@ def test_configured_batch_size_also_respects_the_token_limit(mocker):
 
 
 @pytest.mark.parametrize("batch_size", [0, -1])
-def test_nonpositive_batch_sizes_are_rejected_at_configuration_time(batch_size):
-    with pytest.raises(ValidationError, match="batch_size"):
-        VoyageAIEmbeddingConfig(api_key="unused", model_name="voyage-3.5", batch_size=batch_size)
+@pytest.mark.parametrize("model_name", ["voyage-3.5", "voyage-context-3"])
+@pytest.mark.parametrize(
+    ("token_counts", "expected_batch_lengths"),
+    [
+        pytest.param([1] * (MAX_BATCH_SIZE + 2), [MAX_BATCH_SIZE, 2], id="count-boundary"),
+        pytest.param([16_000, 16_000, 1], [2, 1], id="token-boundary"),
+    ],
+)
+def test_nonpositive_batch_sizes_preserve_default_document_requests(
+    mocker, batch_size, model_name, token_counts, expected_batch_lengths
+):
+    client = Mock()
+    client.tokenize.return_value = [[1] * count for count in token_counts]
+    client.embed.side_effect = lambda **kwargs: SimpleNamespace(
+        embeddings=[[float(text)] for text in kwargs["texts"]]
+    )
+    client.contextualized_embed.side_effect = lambda **kwargs: SimpleNamespace(
+        results=[SimpleNamespace(embeddings=[[float(text)] for text in kwargs["inputs"][0]])]
+    )
+    mocker.patch.object(VoyageAIEmbeddingConfig, "get_client", return_value=client)
+    mocker.patch.object(VoyageAIEmbeddingConfig, "get_token_limit", return_value=32_000)
+    encoder = VoyageAIEmbeddingEncoder(
+        config=VoyageAIEmbeddingConfig(
+            api_key="unused", model_name=model_name, batch_size=batch_size
+        )
+    )
+    elements = [Text(str(index)) for index in range(len(token_counts))]
+    texts = [element.text for element in elements]
+
+    result = encoder.embed_documents(elements)
+
+    expected_batches = []
+    start = 0
+    for length in expected_batch_lengths:
+        expected_batches.append(texts[start : start + length])
+        start += length
+    if model_name == "voyage-context-3":
+        assert [call.kwargs["inputs"] for call in client.contextualized_embed.call_args_list] == (
+            [[batch] for batch in expected_batches]
+        )
+        client.embed.assert_not_called()
+    else:
+        assert [call.kwargs["texts"] for call in client.embed.call_args_list] == expected_batches
+        client.contextualized_embed.assert_not_called()
+    client.tokenize.assert_called_once_with(texts, model=model_name)
+    assert all(result[index] is element for index, element in enumerate(elements))
+    assert [element.embeddings for element in result] == [
+        [float(index)] for index in range(len(elements))
+    ]
+
+
+@pytest.mark.parametrize("batch_size", [0, -1])
+@pytest.mark.parametrize("model_name", ["voyage-3.5", "voyage-context-3"])
+def test_nonpositive_batch_sizes_preserve_query_requests(mocker, batch_size, model_name):
+    client = Mock()
+    client.embed.return_value = SimpleNamespace(embeddings=[[1.0, 2.0]])
+    client.contextualized_embed.return_value = SimpleNamespace(
+        results=[SimpleNamespace(embeddings=[[1.0, 2.0]])]
+    )
+    mocker.patch.object(VoyageAIEmbeddingConfig, "get_client", return_value=client)
+    encoder = VoyageAIEmbeddingEncoder(
+        config=VoyageAIEmbeddingConfig(
+            api_key="unused", model_name=model_name, batch_size=batch_size
+        )
+    )
+
+    assert encoder.embed_query("query") == [1.0, 2.0]
+
+    if model_name == "voyage-context-3":
+        client.contextualized_embed.assert_called_once_with(
+            inputs=[["query"]], model=model_name, input_type="query", output_dimension=None
+        )
+        client.embed.assert_not_called()
+    else:
+        client.embed.assert_called_once_with(
+            texts=["query"],
+            model=model_name,
+            input_type="query",
+            truncation=None,
+            output_dimension=None,
+        )
+        client.contextualized_embed.assert_not_called()
+    client.tokenize.assert_not_called()
