@@ -21,6 +21,103 @@ from unstructured.partition.html.transformations import (
 
 @pytest.mark.parametrize("chunker", [chunk_elements, chunk_by_title])
 @pytest.mark.parametrize("max_characters", [60, 5000], ids=["split", "fits"])
+@pytest.mark.parametrize("ignored_row_child", [False, True])
+@pytest.mark.parametrize(
+    ("input_attributes", "include_option_value"),
+    [
+        ('type="checkbox"', False),
+        ('type="RADIO"', False),
+        ('class="Checkbox"', False),
+        ('class="RadioButton" type="text"', False),
+        ('class="FormFieldValue" type="checkbox"', True),
+    ],
+    ids=["checkbox", "radio", "checkbox-class", "radio-class", "generic-class"],
+)
+def test_converter_input_text_policy_survives_table_chunking(
+    chunker, max_characters, ignored_row_child, input_attributes, include_option_value
+):
+    ignored = "<template>ignored</template>" if ignored_row_child else ""
+    rows = []
+    for i in range(6):
+        checked = " checked" if i % 2 else ""
+        rows.append(
+            f'<tr><td>row{i} <input {input_attributes} value="option{i}"{checked}></td>'
+            f'<td><input value="entered{i}"> value{i}</td>{ignored}</tr>'
+        )
+    html = '<body class="Document"><table>' + "".join(rows) + "</table></body>"
+    (table,) = ontology_to_unstructured_elements(parse_html_to_ontology(html))
+    source = copy.deepcopy(table.to_dict())
+    expected = [
+        word
+        for i in range(6)
+        for word in (
+            [f"row{i}", f"option{i}", f"entered{i}", f"value{i}"]
+            if include_option_value
+            else [f"row{i}", f"entered{i}", f"value{i}"]
+        )
+    ]
+    assert ("option0" in table.text) is include_option_value
+    assert ("ignored" in table.text) is ignored_row_child
+
+    chunks = chunker([table], max_characters=max_characters, repeat_table_headers=False)
+
+    assert " ".join(chunk.text for chunk in chunks).split() == expected
+    assert (len(chunks) > 1) is (max_characters == 60)
+    assert all(chunk.metadata.text_as_html is not None for chunk in chunks)
+    assert table.to_dict() == source
+    assert all(chunk.metadata.orig_elements[0].to_dict() == source for chunk in chunks)
+    emitted_inputs = [
+        element
+        for chunk in chunks
+        for element in fragment_fromstring(chunk.metadata.text_as_html).xpath(".//input")
+    ]
+    source_inputs = fragment_fromstring(source["metadata"]["text_as_html"]).xpath(".//input")
+    assert [
+        (
+            element.get("type"),
+            element.get("class"),
+            element.get("value"),
+            "checked" in element.attrib,
+        )
+        for element in emitted_inputs
+    ] == [
+        (
+            element.get("type"),
+            element.get("class"),
+            element.get("value"),
+            "checked" in element.attrib,
+        )
+        for element in source_inputs
+    ]
+
+
+@pytest.mark.parametrize("chunker", [chunk_elements, chunk_by_title])
+@pytest.mark.parametrize("input_type", ["checkbox", "radio"])
+def test_converter_input_text_policy_survives_repeated_header_reconstruction(chunker, input_type):
+    html = (
+        '<body class="Document"><table><thead><tr>'
+        f'<th><input type="{input_type}" value="option" checked> Header</th>'
+        '<th><input value="entered"></th></tr></thead>'
+        + "".join(f"<tr><td>row{i}</td><td>value{i}</td></tr>" for i in range(6))
+        + "</table></body>"
+    )
+    (table,) = ontology_to_unstructured_elements(parse_html_to_ontology(html))
+    source = copy.deepcopy(table.to_dict())
+
+    chunks = chunker([table], max_characters=60, repeat_table_headers=True)
+
+    assert len(chunks) > 1
+    assert all(chunk.text.startswith("Header entered ") for chunk in chunks)
+    assert all("option" not in chunk.text for chunk in chunks)
+    assert all(chunk.metadata.num_carried_over_header_rows == 1 for chunk in chunks[1:])
+    (reconstructed,) = reconstruct_table_from_chunks(chunks)
+    assert reconstructed.text.split() == table.text.split()
+    assert table.to_dict() == source
+    assert all(chunk.metadata.orig_elements[0].to_dict() == source for chunk in chunks)
+
+
+@pytest.mark.parametrize("chunker", [chunk_elements, chunk_by_title])
+@pytest.mark.parametrize("max_characters", [60, 5000], ids=["split", "fits"])
 @pytest.mark.parametrize("add_img_alt_text", [False, True])
 @pytest.mark.parametrize("ignored_row_child", [False, True])
 def test_converter_image_text_policy_survives_table_chunking(

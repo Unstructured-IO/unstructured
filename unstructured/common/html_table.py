@@ -38,12 +38,23 @@ _TEXT_BOUNDARY_TAGS = (block_tags - {"del", "ins"}) | {
 }
 
 
+def _input_value_is_text(element: HtmlElement) -> bool:
+    """Match the converter's distinction between form-field values and selectable options."""
+    classes = element.get("class", "").split()
+    if classes:
+        if classes[0] == "FormFieldValue":
+            return True
+        if classes[0] in ("Checkbox", "RadioButton"):
+            return False
+    return element.get("type", "").lower() not in ("checkbox", "radio")
+
+
 def normalize_html_cell_text(cell: HtmlElement, *, add_img_alt_text: bool = True) -> str:
     """Normalize retained HTML text without joining separate blocks or splitting inline values.
 
-    Cells and table-level content share the same extraction rules. Input values and image alt
-    text contribute their semantic values, unless image descriptions were excluded by the
-    producer. Comments and processing instructions do not contribute text.
+    Cells and table-level content share the same extraction rules. Generic input values and image
+    alt text contribute their semantic values, unless image descriptions were excluded by the
+    producer. Checkbox/radio values, comments and processing instructions do not contribute text.
     """
 
     def iter_text(element: HtmlElement) -> Iterator[str]:
@@ -57,6 +68,7 @@ def normalize_html_cell_text(cell: HtmlElement, *, add_img_alt_text: bool = True
         if (
             attribute
             and (element.tag != "img" or add_img_alt_text)
+            and (element.tag != "input" or _input_value_is_text(element))
             and (value := element.get(attribute))
         ):
             yield f" {value} "
@@ -301,6 +313,15 @@ class HtmlTable:
             text_attribute = {"input": "value", "img": "alt"}.get(e.tag)
             if text_attribute and text_attribute in e.attrib:
                 preserved[text_attribute] = e.attrib[text_attribute]
+            if e.tag == "input":
+                # -- Input types and ontology classes select text semantics, not presentation.
+                # -- Keep checked state alongside the option's type/value in emitted HTML.
+                for attribute in ("type", "checked"):
+                    if attribute in e.attrib:
+                        preserved[attribute] = e.attrib[attribute]
+                classes = e.get("class", "").split()
+                if classes and classes[0] in ("FormFieldValue", "Checkbox", "RadioButton"):
+                    preserved["class"] = classes[0]
             e.attrib.clear()
             for k, v in preserved.items():
                 e.attrib[k] = v
@@ -360,7 +381,7 @@ class HtmlTable:
         Like: `<table><tr><td>foo</td></tr><tr><td>bar</td></tr></table>`
 
         Cosmetic whitespace and attributes, and `<thead>`, `<tbody>`, and `<tfoot>` wrappers are
-        removed. Cell spans, input values, image alt text, and semantic whitespace are retained.
+        removed. Cell spans, input semantics, image alt text, and semantic whitespace are retained.
         Compactification keeps as much semantic content as possible in a chunking window.
         """
         return etree.tostring(self._table, encoding=str)

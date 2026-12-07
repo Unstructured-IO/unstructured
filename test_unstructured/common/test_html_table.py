@@ -26,6 +26,13 @@ from unstructured.common.html_table import (
         ("<td>foo<br/></td>", "foo"),
         ("<td><b>foo<br/>bar</b><br/>baz</td>", "foo bar baz"),
         ("<td><br/></td>", ""),
+        ('<td>before<input type="checkbox" value="option">after</td>', "beforeafter"),
+        ('<td>before<input type="RADIO" value="option" checked>after</td>', "beforeafter"),
+        ('<td><input value="entered"></td>', "entered"),
+        ('<td><input type="number" value="123"></td>', "123"),
+        ('<td><input class="Checkbox" value="option"></td>', ""),
+        ('<td><input class="RadioButton" type="text" value="option"></td>', ""),
+        ('<td><input class="FormFieldValue" type="checkbox" value="entered"></td>', "entered"),
     ],
 )
 def test_normalize_html_cell_text(cell_html: str, expected: str):
