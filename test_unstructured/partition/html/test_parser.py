@@ -119,11 +119,18 @@ def test_normalize_text_produces_normalized_text(text: str, expected_value: str)
         ),
         ("<dl><dt><ul><li>x</li></ul></dt><dd>definition</dd></dl>", [("x", 1), ("definition", 1)]),
         ("<ul><li>a<dl><dd>b</dd></dl></li></ul>", [("a", 1), ("b", 2)]),
-        # -- bulleted text outside a list has no list depth --
+        ("<menu><li>a<menu><li>b</li></menu></li></menu>", [("a", 1), ("b", 2)]),
+        # -- bulleted text has no list depth outside a list item, and is nested in one --
         (
             "<p>• bulleted</p><ul><li>a<p>• bulleted</p></li></ul>",
-            [("bulleted", 0), ("a", 1), ("bulleted", 0)],
+            [("bulleted", 0), ("a", 1), ("bulleted", 2)],
         ),
+        (
+            '<ul><li>a<ul><li><img src="i.png" alt=""><p>• b</p>'
+            "<ul><li>c</li></ul></li></ul></li></ul>",
+            [("a", 1), ("", None), ("b", 2), ("c", 3)],
+        ),
+        ("<p>• a</p><ul><li>b</li></ul>", [("a", 0), ("b", 1)]),
         # -- a list item formed after an image contains the list nested after it --
         (
             '<ul><li><img src="i.png" alt="">• own<ul><li>nested</li></ul></li></ul>',
@@ -691,9 +698,12 @@ class DescribeListItemBlock:
         assert continuation.metadata.parent_id == item.id
         assert nested.metadata.parent_id == item.id
 
-    def and_it_links_a_list_item_formed_after_an_image_to_the_list_item_containing_it(self):
+    @pytest.mark.parametrize("inner_item", ["• Inner item.", "<p>• Inner item.</p>"])
+    def and_it_links_a_list_item_formed_after_an_image_to_the_list_item_containing_it(
+        self, inner_item: str
+    ):
         root = etree.fromstring(
-            '<ul><li>Outer item.<ul><li><img src="icon.png" alt="icon">• Inner item.'
+            f'<ul><li>Outer item.<ul><li><img src="icon.png" alt="icon">{inner_item}'
             "<ul><li>Deep item.</li></ul></li></ul></li></ul>",
             html_parser,
         )

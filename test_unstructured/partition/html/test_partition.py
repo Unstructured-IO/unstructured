@@ -1308,6 +1308,9 @@ def test_partition_html_combines_list_item_links_with_heading_hierarchy():
         "<ul><li><p>First item.</p><p></p></li></ul>",
         "<ul><li><div><p>First item.</p></div></li></ul>",
         "<ul><li>First item.</li></ul>",
+        "<menu><li>First item.<p>Continuation.</p></li></menu>",
+        # -- a list item outside any list --
+        "<div><li>First item.<p>Continuation.</p></li></div>",
     ],
 )
 @pytest.mark.parametrize(
@@ -1347,14 +1350,15 @@ def test_partition_html_does_not_nest_an_item_of_a_later_list_under_an_item_of_a
     assert "Unrelated next item." in html
 
 
+@pytest.mark.parametrize("inner_item", ["• Inner item.", "<p>• Inner item.</p>"])
 @pytest.mark.parametrize("unique_element_ids", [True, False])
 def test_partition_html_nests_a_list_under_an_item_formed_after_an_image(
-    unique_element_ids: bool,
+    unique_element_ids: bool, inner_item: str
 ):
     outer, image, inner, deep = partition_html(
         text=(
             '<ul data-page-number="1"><li>Outer item.<ul><li>'
-            '<img src="https://example.com/icon.png" alt="icon">• Inner item.'
+            f'<img src="https://example.com/icon.png" alt="icon">{inner_item}'
             "<ul><li>Deep item.</li></ul></li></ul></li></ul>"
         ),
         unique_element_ids=unique_element_ids,
@@ -1365,7 +1369,6 @@ def test_partition_html_nests_a_list_under_an_item_formed_after_an_image(
     assert image.metadata.parent_id == outer.id
     assert inner.metadata.parent_id == outer.id
     assert deep.metadata.parent_id == inner.id
-    assert [e.metadata.category_depth for e in (outer, inner, deep)] == [1, 2, 3]
 
     html = elements_to_html([outer, image, inner, deep])
 
@@ -1375,6 +1378,41 @@ def test_partition_html_nests_a_list_under_an_item_formed_after_an_image(
         if li.text.strip().startswith("Inner item.")
     )
     assert "Deep item." in inner_li.text
+
+
+@pytest.mark.parametrize("heading", ["", "<h1>Heading</h1>"])
+@pytest.mark.parametrize("unique_element_ids", [True, False])
+def test_partition_html_does_not_nest_later_items_under_a_bulleted_paragraph_in_a_list_item(
+    unique_element_ids: bool, heading: str
+):
+    elements = partition_html(
+        text=(
+            f'<div data-page-number="1">{heading}'
+            "<ul><li>First item.<p>• Bulleted paragraph.</p></li><li>Second item.</li></ul>"
+            "<ul><li>Item of a later list.</li></ul></div>"
+        ),
+        unique_element_ids=unique_element_ids,
+        languages=[""],
+    )
+
+    *headings, first, bulleted, second, later = elements
+    heading_id = headings[0].id if headings else None
+    assert bulleted.category == "ListItem"
+    assert bulleted.metadata.parent_id == first.id
+    assert [e.metadata.category_depth for e in (first, bulleted, second, later)] == [1, 2, 1, 1]
+    assert second.metadata.parent_id == heading_id
+    assert later.metadata.parent_id == heading_id
+
+    html = elements_to_html(elements)
+
+    first_li = next(
+        li
+        for li in BeautifulSoup(html, "html.parser").find_all("li")
+        if li.text.strip().startswith("First item.")
+    )
+    assert "Bulleted paragraph." in first_li.text
+    assert "Second item." not in first_li.text
+    assert "Item of a later list." not in first_li.text
 
 
 def test_partition_html_retains_the_section_of_a_heading_inside_a_list_item():

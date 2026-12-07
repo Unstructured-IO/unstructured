@@ -116,12 +116,11 @@ def category_depth_from_html_tag(
       level, zero-indexed -- ``h1`` -> 0, ``h2`` -> 1, ... ``h6`` -> 5. A `Title` whose tag is not a
       heading (e.g. a styled paragraph) is treated as a top-level heading (0).
     - `ListItem`: the list-nesting depth passed in by the caller, the v1 HTML parser, which counts
-      the enclosing list containers (``ol``/``ul``/``dl``). After parsing, the v1 HTML partitioner
-      sets the final depth from the list items containing each one, so a list not nested in a list
-      item starts again at 1 (see `iter_elements_with_list_item_depths()` in the parser). The v2
-      converter serializes
-      a whole ``ol``/``ul``/``dl`` as one element and never emits a standalone ``ListItem``, so it
-      does not use this.
+      the enclosing list containers (``ol``/``ul``/``dl``/``menu``). After parsing, the v1 HTML
+      partitioner sets the final depth from the list items containing each one, so a list not
+      nested in a list item starts again at 1 (see `iter_elements_with_list_item_depths()` in the
+      parser). The v2 converter serializes a whole ``ol``/``ul``/``dl`` as one element and never
+      emits a standalone ``ListItem``, so it does not use this.
     - Everything else: ``None`` (no meaningful depth).
 
     `tag` is the element's HTML tag name (e.g. ``"h2"``); it may be ``None`` for derived elements.
@@ -143,10 +142,18 @@ def set_element_hierarchy(
     `parent_id` assignment is based on the element's category and depth. The importance of an
     element's category is determined by a rule set. The rule set trumps category_depth. That is,
     category_depth is only relevant when elements are of the same category.
+
+    An element whose `parent_id` is already set keeps it. When that parent is itself part of the
+    inferred hierarchy, the element still takes its place in the hierarchy, so the elements after it
+    are linked as they would be without the explicit link. For example, an HTML list item's
+    continuation paragraph, linked to that item, still ends the item's place in the hierarchy as an
+    unlinked paragraph would, so the item isn't taken as the parent of an item of a later list.
     """
     stack: list[Element] = []
+    hierarchy_ids: set[str] = set()
     for element in elements:
-        if element.metadata.parent_id is not None:
+        explicit_parent_id = element.metadata.parent_id
+        if explicit_parent_id is not None and explicit_parent_id not in hierarchy_ids:
             continue
         parent_id = None
         element_category = getattr(element, "category", None)
@@ -180,7 +187,9 @@ def set_element_hierarchy(
 
             stack.pop()
 
-        element.metadata.parent_id = parent_id
+        if explicit_parent_id is None:
+            element.metadata.parent_id = parent_id
+        hierarchy_ids.add(element.id)
         stack.append(element)
 
     return list(elements)

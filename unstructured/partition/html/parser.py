@@ -161,26 +161,37 @@ def _normalize_text(text: str) -> str:
     return " ".join(text.strip().split())
 
 
+# -- elements whose `<li>` children are items of a list; `<menu>` is a list like `<ul>` in HTML --
+_LIST_TAGS = ("dl", "menu", "ol", "ul")
+
+
 def iter_elements_with_list_item_depths(elements: Iterable[Element]) -> Iterator[Element]:
     """Generate `elements` with the depth of each list item set from the list items containing it.
 
     Each list item is linked to the list item containing it while parsing, so its depth is one
     more than the depth of that list item, and a list item contained in no list item has depth 1.
-    Counting the enclosing `<ul>`, `<ol>` and `<dl>` elements instead would count lists that aren't
-    nested in a list item, like a list in an `<li>` with no text or in a `<dt>`. The hierarchy
-    rules, which can't tell where a list ends, would then link the deeper item to an item of an
-    earlier list.
+    Counting the enclosing list elements, like `<ul>`, instead would count lists that aren't nested
+    in a list item, like a list in an `<li>` with no text or in a `<dt>`. The hierarchy rules,
+    which can't tell where a list ends, would then link the deeper item to an item of an earlier
+    list.
 
-    A list item from bulleted text outside a list has depth 0 and is unchanged. `elements` must be
-    in document order, so a list item comes before the elements linked to it.
+    A list item from bulleted text, like `<p>• text</p>`, is nested the same way when it's in a
+    list item. Otherwise it keeps depth 0 and a list item it contains has depth 1. A bulleted
+    paragraph at depth 0 in a list item would be taken by the hierarchy rules as the parent of the
+    next item of the list, or of a later list.
+
+    `elements` must be in document order, so a list item comes before the elements linked to it.
     """
     depths: dict[str, int] = {}
     for element in elements:
-        if isinstance(element, ListItem) and (element.metadata.category_depth or 0) > 0:
+        if isinstance(element, ListItem):
             parent_id = element.metadata.parent_id
             parent_depth = depths.get(parent_id) if parent_id is not None else None
-            element.metadata.category_depth = 1 if parent_depth is None else parent_depth + 1
-            depths[element.id] = element.metadata.category_depth
+            if parent_depth is not None:
+                depth = parent_depth + 1
+            else:
+                depth = 1 if (element.metadata.category_depth or 0) > 0 else 0
+            element.metadata.category_depth = depths[element.id] = depth
         yield element
 
 
@@ -318,7 +329,7 @@ class _ElementAccumulator:
         HTML parsers compute `category_depth` identically.
         """
         list_ancestor_count = (
-            len([e for e in self._element.iterancestors() if e.tag in ("dl", "ol", "ul")])
+            len([e for e in self._element.iterancestors() if e.tag in _LIST_TAGS])
             if self._element.tag in ("li", "dd")
             else 0
         )
@@ -555,17 +566,21 @@ class ListItemBlock(Flow):
         """Generate the elements of this item using the normal traversal, as it has no leading text.
 
         This item can still form a `ListItem` of its own later, like one from bulleted text after an
-        image. The blocks after it, including a nested list, are linked to it as they are to a
-        leading `ListItem`, before an enclosing list item can claim them. A later `ListItem` of this
-        item starts a new one, and a heading after one leaves the rest to the hierarchy rules.
+        image, directly or in a block like `<p>`. The blocks after it, including a nested list, are
+        linked to it as they are to a leading `ListItem`, before an enclosing list item can claim
+        them. A later `ListItem` of this item starts a new one, and a heading after one leaves the
+        rest to the hierarchy rules.
+
+        A `ListItem` of a list nested in this item is deeper than this item, so it's never taken to
+        be one of this item's own.
         """
-        depth = sum(1 for e in self.iterancestors() if e.tag in ("dl", "ol", "ul"))
+        depth = sum(1 for e in self.iterancestors() if e.tag in _LIST_TAGS)
         elements = super().iter_elements()
         list_item: ListItem | None = None
         for element in elements:
             if (
                 isinstance(element, ListItem)
-                and element.metadata.category_depth == depth
+                and (element.metadata.category_depth or 0) <= depth
                 and element.metadata.parent_id is None
             ):
                 list_item = element
