@@ -710,6 +710,23 @@ class DescribeMsgPartitionerOptions:
             "a@example.com, b@example.com (unterminated, c@example.com",
             ["a@example.com", "b@example.com (unterminated, c@example.com"],
         ),
+        ("undisclosed-recipients:;", []),
+        ("Team: a@example.com, b@example.com;", ["a@example.com", "b@example.com"]),
+        (
+            'Team: "Doe, John" <john@example.com>, Jane <jane@example.com>;',
+            ['"Doe, John" <john@example.com>', "Jane <jane@example.com>"],
+        ),
+        (
+            "Alice <a@example.com>, Team: b@example.com;",
+            ["Alice <a@example.com>", "b@example.com"],
+        ),
+        ("a@example.com,", ["a@example.com"]),
+        (
+            "Alice <a@example.com>, , Bob <b@example.com>",
+            ["Alice <a@example.com>", "Bob <b@example.com>"],
+        ),
+        ('"Team: Sales" <a@example.com>', ['"Team: Sales" <a@example.com>']),
+        ("a@example.com (note: hi), b@example.com", ["a@example.com (note: hi)", "b@example.com"]),
     ],
 )
 def test_split_addresses(addresses: str, expected_value: list[str]):

@@ -70,13 +70,29 @@ def _split_addresses(addresses: str) -> list[str]:
     quoted name or a comment, so `\\"` does not end the name and `\\)` does not end the comment.
     A quote inside a comment is plain text and a parenthesis inside a quoted name is plain text.
     Comments can nest. An unterminated quote or comment runs to the end of the value and leaves
-    the addresses before it unchanged. This is one forward pass over the value.
+    the addresses before it unchanged.
+
+    A group (`Team: a@example.com, b@example.com;`) contributes its members and not the group
+    name. The colon that opens the group and the semicolon that closes it are not part of those
+    members. A colon inside quotes, a comment, or angle brackets is not a group. An empty group
+    such as `undisclosed-recipients:;` contributes nothing, and so does a blank entry from a
+    doubled or trailing comma. This is one forward pass over the value.
     """
     parts: list[str] = []
     start = 0
     in_quotes = False
+    in_angles = False
+    in_group = False
     comment_depth = 0
     escaped = False
+
+    def take(end: int) -> None:
+        nonlocal start
+        part = addresses[start:end].strip().strip(",")
+        if part:
+            parts.append(part)
+        start = end + 1
+
     for i, ch in enumerate(addresses):
         if escaped:
             escaped = False
@@ -92,10 +108,22 @@ def _split_addresses(addresses: str) -> list[str]:
             continue
         elif ch == '"':
             in_quotes = True
-        elif ch == ",":
-            parts.append(addresses[start:i].strip())
+        elif ch == "<":
+            in_angles = True
+        elif ch == ">" and in_angles:
+            in_angles = False
+        elif ch == ":" and not in_angles and not in_group:
+            # Group display-name is not an address. Members start after the colon.
+            in_group = True
             start = i + 1
-    parts.append(addresses[start:].strip())
+        elif ch == ";" and in_group:
+            take(i)
+            in_group = False
+        elif ch == ",":
+            take(i)
+    tail = addresses[start:].strip().strip(",")
+    if tail:
+        parts.append(tail)
     return parts
 
 
@@ -132,10 +160,10 @@ class MsgPartitionerOptions:
         # -- header names are case-insensitive; Outlook writes `CC:`, `BCC:` and `Message-ID:` --
         headers = {name.lower(): value for name, value in msg.message_headers.items()}
 
-        sent_from = _split_addresses(sender) if (sender := msg.sender) else None
+        sent_from = (_split_addresses(sender) or None) if (sender := msg.sender) else None
         sent_to = [r.email_address for r in msg.recipients] or None
-        bcc_recipient = _split_addresses(bcc) if (bcc := headers.get("bcc")) else None
-        cc_recipient = _split_addresses(cc) if (cc := headers.get("cc")) else None
+        bcc_recipient = (_split_addresses(bcc) or None) if (bcc := headers.get("bcc")) else None
+        cc_recipient = (_split_addresses(cc) or None) if (cc := headers.get("cc")) else None
         if email_message_id := headers.get("message-id"):
             email_message_id = re.sub(r"^<|>$", "", email_message_id)  # Strip angle brackets
 
