@@ -18,6 +18,7 @@ from lxml.html import fragment_fromstring
 from typing_extensions import ParamSpec
 
 from unstructured.chunking.basic import chunk_elements
+from unstructured.chunking.by_page import chunk_by_page
 from unstructured.chunking.title import chunk_by_title
 from unstructured.common.html_table import normalize_html_cell_text
 from unstructured.documents.elements import Element, Table, TableChunk
@@ -57,7 +58,7 @@ def add_chunking_strategy(func: Callable[_P, list[Element]]) -> Callable[_P, lis
         func.__doc__ += (
             "\nchunking_strategy"
             + "\n\tStrategy used for chunking text into larger or smaller elements."
-            + "\n\tDefaults to `None` with optional arg of 'basic' or 'by_title'."
+            + "\n\tDefaults to `None` with optional arg of 'basic', 'by_title' or 'by_page'."
             + "\n\tAdditional Parameters:"
             + "\n\t\tmultipage_sections"
             + "\n\t\t\tIf True, sections can span multiple pages. Defaults to True."
@@ -141,6 +142,7 @@ class _ChunkerSpec:
 _chunker_registry: dict[str, _ChunkerSpec] = {
     "basic": _ChunkerSpec(chunk_elements),
     "by_title": _ChunkerSpec(chunk_by_title),
+    "by_page": _ChunkerSpec(chunk_by_page),
 }
 
 
