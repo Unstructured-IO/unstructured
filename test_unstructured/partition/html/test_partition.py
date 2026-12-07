@@ -1300,6 +1300,37 @@ def test_partition_html_combines_list_item_links_with_heading_hierarchy():
     assert after_list.metadata.parent_id == heading.id
 
 
+@pytest.mark.parametrize("heading", ["", "<h1>Heading</h1>"])
+@pytest.mark.parametrize("unique_element_ids", [True, False])
+def test_partition_html_does_not_nest_an_item_of_a_later_list_under_a_multi_block_item(
+    unique_element_ids: bool, heading: str
+):
+    *headings, item, continuation, unrelated = partition_html(
+        text=(
+            f'<div data-page-number="1">{heading}'
+            "<ul><li>First item.<p>Continuation.</p></li></ul>"
+            "<ul><li><ul><li>Unrelated next item.</li></ul></li></ul></div>"
+        ),
+        unique_element_ids=unique_element_ids,
+        languages=[""],
+    )
+
+    heading_id = headings[0].id if headings else None
+    assert item.metadata.parent_id == heading_id
+    assert continuation.metadata.parent_id == item.id
+    assert unrelated.category == "ListItem"
+    assert unrelated.metadata.parent_id == heading_id
+
+    html = elements_to_html([*headings, item, continuation, unrelated])
+
+    first_li = next(
+        li for li in BeautifulSoup(html, "html.parser").find_all("li") if "First" in li.text
+    )
+    assert "Continuation." in first_li.text
+    assert "Unrelated next item." not in first_li.text
+    assert "Unrelated next item." in html
+
+
 def test_partition_html_retains_the_section_of_a_heading_inside_a_list_item():
     item, continuation, heading, section_text = partition_html(
         text=(

@@ -584,6 +584,9 @@ class ListItemBlock(Flow):
 
         A false negative only means the item gets the normal traversal, while a false positive would
         lose the content of `block`, so anything uncertain is not blank.
+
+        The text checked includes the tails of descendants, like text after an empty paragraph, but
+        not the tail of `block` itself, which belongs to its parent.
         """
         return (
             all(
@@ -591,7 +594,7 @@ class ListItemBlock(Flow):
                 or (node.is_phrasing and not isinstance(node, Math))
                 for node in block.iterdescendants()
             )
-            and not "".join(block.itertext(with_tail=False)).strip()
+            and not "".join(block.itertext()).strip()
         )
 
     @staticmethod

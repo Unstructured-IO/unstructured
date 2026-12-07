@@ -613,6 +613,22 @@ class DescribeListItemBlock:
         assert following.metadata.parent_id is None
 
     @pytest.mark.parametrize(
+        "wrapper",
+        [
+            '<div><a href="#x"><p></p>KEEP THIS TEXT</a></div>',
+            '<div><div><a href="#x"><p></p>KEEP THIS TEXT</a></div></div>',
+        ],
+    )
+    def it_does_not_skip_a_wrapper_whose_only_text_follows_an_empty_block(self, wrapper: str):
+        root = etree.fromstring(f"<ul><li>{wrapper}<p>Next text</p></li></ul>", html_parser)
+
+        elements = list(root.find("body").iter_elements())
+
+        assert [e.text for e in elements] == ["KEEP THIS TEXT", "Next text"]
+        assert elements[0].metadata.link_texts == ["KEEP THIS TEXT"]
+        assert elements[0].metadata.link_urls == ["#x"]
+
+    @pytest.mark.parametrize(
         ("opening", "closing"),
         [
             # -- no text at any level, each item falls back to the normal traversal --
