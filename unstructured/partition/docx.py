@@ -521,8 +521,10 @@ class _DocxPartitioner:
 
         if part not in self._alt_chunk_elements:
             self._alt_chunk_elements[part] = self._parse_alt_chunk(part)
+        source_metadata = ElementMetadata(filename=self._opts.metadata_file_path)
         for element in deepcopy(self._alt_chunk_elements[part]):
-            element.metadata.filename = self._opts.metadata_file_path
+            element.metadata.filename = source_metadata.filename
+            element.metadata.file_directory = source_metadata.file_directory
             element.metadata.last_modified = self._opts.last_modified
             element.metadata.page_number = self._opts.metadata_page_number
             if not self._opts.infer_table_structure:

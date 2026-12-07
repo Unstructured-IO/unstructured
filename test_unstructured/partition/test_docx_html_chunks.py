@@ -9,7 +9,7 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from lxml.html import fragment_fromstring
 
-from unstructured.documents.elements import Table, Title
+from unstructured.documents.elements import ElementMetadata, NarrativeText, Table, Title
 from unstructured.partition.docx import partition_docx
 from unstructured.partition.html import partition_html
 from unstructured.staging.base import elements_from_dicts, elements_to_dicts
@@ -103,6 +103,91 @@ def test_internal_html_imports_preserve_document_order_and_content(
     assert elements_from_dicts(elements_to_dicts(elements)) == elements
     assert path.read_bytes() == payload
     assert file.getvalue() == payload
+
+
+@pytest.mark.parametrize("source", ["file", "filename"])
+@pytest.mark.parametrize("metadata_filename", [None, "report.docx"])
+@pytest.mark.parametrize("chunking_strategy", [None, "basic", "by_title"])
+def test_imported_source_paths_match_native_metadata_before_and_after_chunking(
+    tmp_path, source, metadata_filename, chunking_strategy
+):
+    """Keep imported and native source paths aligned through metadata overrides and chunking."""
+    payload = document_with_chunk()
+    path = tmp_path / "incoming" / "source.docx"
+    path.parent.mkdir()
+    path.write_bytes(payload)
+    kwargs = {"file": BytesIO(payload)} if source == "file" else {"filename": str(path)}
+
+    elements = partition_docx(
+        **kwargs,
+        metadata_filename=metadata_filename,
+        chunking_strategy=chunking_strategy,
+        include_orig_elements=True,
+        max_characters=5000,
+        languages=["eng"],
+    )
+
+    source_filename = path.name if source == "filename" else None
+    source_directory = str(path.parent) if source == "filename" else None
+    assert elements
+    assert {
+        (element.metadata.filename, element.metadata.file_directory) for element in elements
+    } == {(metadata_filename or source_filename, source_directory)}
+
+    if chunking_strategy is None:
+        source_elements = elements
+        expected_filename = metadata_filename or source_filename
+    else:
+        assert all(element.metadata.orig_elements for element in elements)
+        source_elements = [
+            original for element in elements for original in element.metadata.orig_elements or []
+        ]
+        expected_filename = source_filename
+
+    native_texts = {"Before imported content", "After imported content"}
+    native = [element for element in source_elements if element.text in native_texts]
+    imported = [element for element in source_elements if element.text not in native_texts]
+    assert len(native) == 2
+    assert len(imported) == 3
+    for group in (native, imported):
+        assert {
+            (element.metadata.filename, element.metadata.file_directory) for element in group
+        } == {(expected_filename, source_directory)}
+
+
+@pytest.mark.parametrize(("page_break", "expected_page"), [(False, None), (True, 10)])
+def test_imported_source_metadata_clears_unavailable_fields_without_mutating_cache(
+    page_break, expected_page, mocker
+):
+    """Clear unavailable DOCX fields on each copy while retaining imported metadata."""
+    imported = NarrativeText(
+        "Imported fixture content.",
+        metadata=ElementMetadata(
+            filename="embedded/import.html",
+            page_number=99,
+            link_urls=["https://example.com/source"],
+        ),
+    )
+    original_metadata = imported.metadata.to_dict()
+    mocker.patch(
+        "unstructured.partition.docx._DocxPartitioner._parse_alt_chunk",
+        return_value=(imported,),
+    )
+
+    elements = partition_docx(
+        file=BytesIO(document_with_chunk(page_break=page_break)),
+        starting_page_number=9,
+        languages=["eng"],
+    )
+    actual = next(element for element in elements if element.text == imported.text)
+
+    assert actual is not imported
+    assert actual.metadata is not imported.metadata
+    assert actual.metadata.filename is None
+    assert actual.metadata.file_directory is None
+    assert actual.metadata.page_number == expected_page
+    assert actual.metadata.link_urls == ["https://example.com/source"]
+    assert imported.metadata.to_dict() == original_metadata
 
 
 @pytest.mark.parametrize("infer_table_structure", [False, True])
