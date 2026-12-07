@@ -1852,13 +1852,19 @@ class _HtmlTableSplitter:
         reach = [0] * n
         clipped = [False] * n
         for idx, row in enumerate(rows):
-            if row.max_rowspan is None:
-                reach[idx] = group_last_idx[idx]
+            spans = [cell.rowspan for cell in row.iter_cells()]
+            finite_span = max((span for span in spans if span is not None), default=1)
+            declared_reach = idx + finite_span - 1
+            reach[idx] = min(declared_reach, n - 1)
+            clipped[idx] = declared_reach > n - 1
+            if None in spans:
+                reach[idx] = max(reach[idx], group_last_idx[idx])
                 clipped[idx] = True
-            else:
-                declared_reach = idx + row.max_rowspan - 1
-                reach[idx] = min(declared_reach, n - 1)
-                clipped[idx] = declared_reach > n - 1
+                # -- Resolve zero spans before a longer finite span connects this row-group to
+                # -- the next one. The connected group's bound must not extend a zero span.
+                rows[idx] = row.row_clipped_to_rows(
+                    n - idx, max_zero_rowspan=group_last_idx[idx] - idx + 1
+                )
 
         group_start = 0
         group_end = -1  # -- index of the furthest row any span opened so far reaches --

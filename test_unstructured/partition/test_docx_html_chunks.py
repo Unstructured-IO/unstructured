@@ -307,6 +307,71 @@ def test_table_chunks_bound_zero_rowspans_to_their_original_row_groups(
 
 @pytest.mark.parametrize("entry_point", ["html", "docx"])
 @pytest.mark.parametrize("chunking_strategy", ["basic", "by_title"])
+@pytest.mark.parametrize("max_characters", [180, 1000])
+@pytest.mark.parametrize("positive_span_row", ["same", "later"])
+def test_table_chunks_keep_mixed_zero_and_positive_spans_within_their_own_bounds(
+    entry_point, chunking_strategy, max_characters, positive_span_row
+):
+    if positive_span_row == "same":
+        body_rows = (
+            '<tr><td rowspan="0">ZERO</td><td rowspan="3">LONG</td><td>first</td></tr>'
+            "<tr><td>second</td></tr>"
+        )
+        expected_positive_span = 3
+    else:
+        body_rows = (
+            '<tr><td rowspan="0">ZERO</td><td>first</td></tr>'
+            '<tr><td rowspan="2">LONG</td><td>second</td></tr>'
+        )
+        expected_positive_span = 2
+    html = (
+        f"<table><tbody><tr><td>{'before ' * 10}</td></tr></tbody>"
+        f"<tbody>{body_rows}</tbody><tbody><tr><td>TAIL</td></tr></tbody>"
+        f"<tbody><tr><td>{'after ' * 10}</td></tr></tbody></table>"
+    )
+    kwargs = {"languages": ["eng"]}
+    if entry_point == "html":
+        partition = partition_html
+        kwargs["text"] = html
+    else:
+        partition = partition_docx
+        kwargs["file"] = BytesIO(document_with_chunk(html=html.encode()))
+
+    elements = partition(**kwargs)
+    original = next(element for element in elements if isinstance(element, Table))
+    original_html = original.metadata.text_as_html
+    assert 'rowspan="0"' in original_html
+    if entry_point == "docx":
+        kwargs["file"].seek(0)
+    chunks = partition(
+        **kwargs,
+        chunking_strategy=chunking_strategy,
+        max_characters=max_characters,
+        repeat_table_headers=False,
+    )
+    tables = [chunk for chunk in chunks if chunk.metadata.text_as_html]
+
+    assert (len(tables) == 1) is (max_characters == 1000)
+    assert " ".join(table.text for table in tables).split() == original.text.split()
+    mixed = next(table for table in tables if "ZERO" in table.text)
+    tree = fragment_fromstring(mixed.metadata.text_as_html)
+    zero = tree.xpath('./tr/td[text()="ZERO"]')[0]
+    positive = tree.xpath('./tr/td[text()="LONG"]')[0]
+    assert zero.get("rowspan") == "2", "a zero span ends at its original tbody boundary"
+    assert positive.get("rowspan") == str(expected_positive_span), (
+        "a finite span keeps its longer reach across the tbody boundary"
+    )
+    assert tree.xpath('./tr/td[text()="TAIL"]'), "the finite span's covered row stays in its chunk"
+    assert not tree.xpath('.//*[@rowspan="0"]')
+    for table in tables:
+        source = next(
+            element for element in table.metadata.orig_elements if isinstance(element, Table)
+        )
+        assert source.metadata.text_as_html == original_html
+
+
+@pytest.mark.parametrize("entry_point", ["html", "docx"])
+@pytest.mark.parametrize("chunking_strategy", ["basic", "by_title"])
 @pytest.mark.parametrize(("rowspan", "group_header_rows"), [("0", 1), ("0", 2), ("3", 1)])
 def test_repeated_headers_bound_zero_spans_to_their_original_row_groups(
     entry_point, chunking_strategy, rowspan, group_header_rows

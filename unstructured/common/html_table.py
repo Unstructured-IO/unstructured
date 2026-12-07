@@ -373,29 +373,35 @@ class HtmlRow:
         """Largest `rowspan` declared by any cell in this row, `1` when none span multiple rows.
 
         `None` when any cell in this row declares `rowspan="0"` (HTML's "span every remaining
-        row"), since it reaches farther than any positive count could name.
+        row"), whose finite reach depends on the original row-group boundary.
         """
         spans = [cell.rowspan for cell in self.iter_cells()]
         if any(span is None for span in spans):
             return None
         return max((span for span in spans if span is not None), default=1)
 
-    def _clipped_tr(self, max_rowspan: int) -> HtmlElement:
+    def _clipped_tr(self, max_rowspan: int, *, max_zero_rowspan: int | None = None) -> HtmlElement:
         """A deep-copied `<tr>` with any over-reaching cell `rowspan` clipped to `max_rowspan`.
 
         `max_rowspan` is the number of rows, including this one, actually present starting here in
         the emitted fragment. Only an over-reaching cell's `rowspan` attribute is rewritten (or
-        removed, when the correction is `1`); everything else is preserved unchanged.
+        removed, when the correction is `1`); everything else is preserved unchanged. When
+        supplied, `max_zero_rowspan` additionally bounds zero spans to their original row-group.
         """
         tr = copy.deepcopy(self._tr)
         for td in tr:
             rowspan = HtmlCell(td).rowspan
-            if rowspan is not None and rowspan <= max_rowspan:
+            bound = (
+                min(max_rowspan, max_zero_rowspan)
+                if rowspan is None and max_zero_rowspan is not None
+                else max_rowspan
+            )
+            if rowspan is not None and rowspan <= bound:
                 continue  # -- already fits; leave this cell untouched --
-            if max_rowspan <= 1:
+            if bound <= 1:
                 td.attrib.pop("rowspan", None)
             else:
-                td.attrib["rowspan"] = str(max_rowspan)
+                td.attrib["rowspan"] = str(bound)
         return tr
 
     def html_clipped_to_rows(self, max_rowspan: int) -> str:
@@ -405,12 +411,15 @@ class HtmlRow:
         """
         return etree.tostring(self._clipped_tr(max_rowspan), encoding=str)
 
-    def row_clipped_to_rows(self, max_rowspan: int) -> "HtmlRow":
+    def row_clipped_to_rows(
+        self, max_rowspan: int, *, max_zero_rowspan: int | None = None
+    ) -> "HtmlRow":
         """This row, with any over-reaching cell `rowspan` clipped to `max_rowspan`, as a fresh
         `HtmlRow` -- for callers that need a row object rather than a serialized string.
+        `max_zero_rowspan`, when supplied, separately bounds zero spans to their own row-group.
         """
         return HtmlRow(
-            self._clipped_tr(max_rowspan),
+            self._clipped_tr(max_rowspan, max_zero_rowspan=max_zero_rowspan),
             is_header=self._is_header,
             source_html=self._source_html,
             row_group_key=self._row_group_key,
