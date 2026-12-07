@@ -485,6 +485,15 @@ def parse_html_to_ontology_element(soup: Tag, recursion_depth: int = 1) -> ontol
         OntologyElement: The converted OntologyElement object.
     """
     ontology_html_tag, ontology_class = extract_tag_and_ontology_class_from_tag(soup)
+    semantic_cell = soup.name in ("td", "th") and ontology_class not in (
+        ontology.TableCell,
+        ontology.TableCellHeader,
+    )
+    if semantic_cell:
+        # A cell and its semantic value have different attribute allowlists. Keep the
+        # structural cell outside a correctly tagged semantic child, rather than losing
+        # input/image attributes by sanitizing the semantic value as a td or th.
+        ontology_html_tag = ontology_class().allowed_tags[0]
     escaped_attrs = get_sanitized_attributes(soup, tag_name=ontology_html_tag)
 
     if soup.name == "br":  # Note(Pluto) should it be <br class="UncategorizedText">?
@@ -523,6 +532,13 @@ def parse_html_to_ontology_element(soup: Tag, recursion_depth: int = 1) -> ontol
         html_tag_name=ontology_html_tag,
         additional_attributes=escaped_attrs,
     )
+    if semantic_cell:
+        cell_class = ontology.TableCell if soup.name == "td" else ontology.TableCellHeader
+        return cell_class(
+            children=[output_element],
+            html_tag_name=soup.name,
+            additional_attributes=get_sanitized_attributes(soup, tag_name=soup.name),
+        )
     # TODO (Pluto): <input class="FormFieldValue"/> requires being wrapped in <label> tags
     return output_element
 

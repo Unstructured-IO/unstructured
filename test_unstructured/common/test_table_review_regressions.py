@@ -1,0 +1,364 @@
+"""Regression coverage for semantic cells, producer text, and saved table chunks."""
+
+from __future__ import annotations
+
+import copy
+
+import pytest
+from lxml.html import fragment_fromstring
+
+from unstructured.chunking.basic import chunk_elements
+from unstructured.chunking.dispatch import reconstruct_table_from_chunks
+from unstructured.chunking.title import chunk_by_title
+from unstructured.documents.elements import ElementMetadata, Table
+from unstructured.partition.html.transformations import (
+    ontology_to_unstructured_elements,
+    parse_html_to_ontology,
+)
+from unstructured.staging.base import elements_from_dicts
+
+
+@pytest.mark.parametrize("chunker", [chunk_elements, chunk_by_title])
+@pytest.mark.parametrize("cell_tag", ["td", "th"])
+@pytest.mark.parametrize("max_characters", [60, 5000], ids=["split", "fits"])
+def test_semantic_form_cell_attributes_survive_conversion_and_chunking(
+    chunker, cell_tag, max_characters
+):
+    html = (
+        '<body class="Document"><table>'
+        + "".join(
+            f'<tr><{cell_tag} class="FormFieldValue" value="entered{i}" colspan="2" '
+            f'onclick="alert(1)"></{cell_tag}><td>row{i} value{i}</td></tr>'
+            for i in range(6)
+        )
+        + "</table></body>"
+    )
+    (table,) = ontology_to_unstructured_elements(parse_html_to_ontology(html))
+    expected = [word for i in range(6) for word in (f"entered{i}", f"row{i}", f"value{i}")]
+    assert table.text.split() == expected
+    original = copy.deepcopy(table.to_dict())
+    source = fragment_fromstring(table.metadata.text_as_html)
+    cells = source.xpath(f"./tr/{cell_tag}")
+    assert [cell.get("colspan") for cell in cells] == ["2"] * 6
+    assert source.xpath(f"./tr/{cell_tag}/input/@value") == [
+        f"entered{i}" for i in range(6)
+    ]
+    assert not source.xpath(".//*[@onclick]")
+
+    chunks = chunker([table], max_characters=max_characters, repeat_table_headers=False)
+
+    assert (len(chunks) > 1) is (max_characters == 60)
+    assert " ".join(chunk.text for chunk in chunks).split() == expected
+    assert [
+        value
+        for chunk in chunks
+        for value in fragment_fromstring(chunk.metadata.text_as_html).xpath(".//input/@value")
+    ] == [f"entered{i}" for i in range(6)]
+    assert table.to_dict() == original
+    assert all(chunk.metadata.orig_elements[0].to_dict() == original for chunk in chunks)
+
+
+@pytest.mark.parametrize("chunker", [chunk_elements, chunk_by_title])
+@pytest.mark.parametrize("cell_tag", ["td", "th"])
+@pytest.mark.parametrize("max_characters", [60, 5000], ids=["split", "fits"])
+@pytest.mark.parametrize("add_img_alt_text", [False, True])
+def test_semantic_image_cell_attributes_and_text_policy_survive_chunking(
+    chunker, cell_tag, max_characters, add_img_alt_text
+):
+    html = (
+        '<body class="Document"><table>'
+        + "".join(
+            f'<tr><{cell_tag} class="Image" alt="image{i}" src="https://example.com/{i}.png" '
+            f'rowspan="1" onerror="alert(1)"></{cell_tag}><td>row{i} value{i}</td></tr>'
+            for i in range(6)
+        )
+        + "</table></body>"
+    )
+    (table,) = ontology_to_unstructured_elements(
+        parse_html_to_ontology(html), add_img_alt_text=add_img_alt_text
+    )
+    expected = [
+        word
+        for i in range(6)
+        for word in (
+            [f"image{i}", f"row{i}", f"value{i}"]
+            if add_img_alt_text
+            else [f"row{i}", f"value{i}"]
+        )
+    ]
+    assert table.text.split() == expected
+    original = copy.deepcopy(table.to_dict())
+    source = fragment_fromstring(table.metadata.text_as_html)
+    assert source.xpath(f"./tr/{cell_tag}/img/@src") == [
+        f"https://example.com/{i}.png" for i in range(6)
+    ]
+    assert source.xpath(f"./tr/{cell_tag}/img/@alt") == [f"image{i}" for i in range(6)]
+    assert not source.xpath(".//*[@onerror]")
+
+    chunks = chunker([table], max_characters=max_characters, repeat_table_headers=False)
+
+    assert (len(chunks) > 1) is (max_characters == 60)
+    assert " ".join(chunk.text for chunk in chunks).split() == expected
+    assert [
+        value
+        for chunk in chunks
+        for value in fragment_fromstring(chunk.metadata.text_as_html).xpath(".//img/@alt")
+    ] == [f"image{i}" for i in range(6)]
+    assert table.to_dict() == original
+    assert all(chunk.metadata.orig_elements[0].to_dict() == original for chunk in chunks)
+
+
+@pytest.mark.parametrize("chunker", [chunk_elements, chunk_by_title])
+@pytest.mark.parametrize("max_characters", [60, 5000], ids=["split", "fits"])
+@pytest.mark.parametrize("ignored_row_child", [False, True])
+def test_nested_inline_converter_text_survives_filtering_and_chunking(
+    chunker, max_characters, ignored_row_child
+):
+    ignored = "<template>ignored</template>" if ignored_row_child else ""
+    html = (
+        '<body class="Document"><table>'
+        + "".join(
+            f"<tr><td>row{i}</td><td><span><b>123{i}</b></span></td>{ignored}</tr>"
+            for i in range(8)
+        )
+        + "</table></body>"
+    )
+    (table,) = ontology_to_unstructured_elements(parse_html_to_ontology(html))
+    assert "&lt;b&gt;" in table.metadata.text_as_html
+    assert "<b>" not in table.text
+    assert ("ignored" in table.text) is ignored_row_child
+    original = copy.deepcopy(table.to_dict())
+
+    chunks = chunker([table], max_characters=max_characters, repeat_table_headers=False)
+
+    assert (len(chunks) > 1) is (max_characters == 60)
+    assert " ".join(chunk.text for chunk in chunks).split() == [
+        word for i in range(8) for word in (f"row{i}", f"123{i}")
+    ]
+    assert all("<b>" not in chunk.text and "ignored" not in chunk.text for chunk in chunks)
+    assert table.to_dict() == original
+    assert all(chunk.metadata.orig_elements[0].to_dict() == original for chunk in chunks)
+
+
+@pytest.mark.parametrize("chunker", [chunk_elements, chunk_by_title])
+@pytest.mark.parametrize("max_characters", [60, 5000], ids=["split", "fits"])
+def test_literal_markup_selected_by_the_producer_is_not_stripped(chunker, max_characters):
+    html = (
+        "<table>"
+        + "".join(
+            f"<tr><td>row{i}</td><td>&lt;b&gt;123{i}&lt;/b&gt;</td>"
+            "<span>ignored</span></tr>"
+            for i in range(6)
+        )
+        + "</table>"
+    )
+    text = " ".join(f"row{i} <b>123{i}</b> ignored" for i in range(6))
+    table = Table(text=text, metadata=ElementMetadata(text_as_html=html))
+    original = copy.deepcopy(table.to_dict())
+
+    chunks = chunker([table], max_characters=max_characters, repeat_table_headers=False)
+
+    assert (len(chunks) > 1) is (max_characters == 60)
+    assert " ".join(chunk.text for chunk in chunks).split() == [
+        word for i in range(6) for word in (f"row{i}", f"<b>123{i}</b>")
+    ]
+    assert table.to_dict() == original
+
+
+@pytest.mark.parametrize("chunker", [chunk_elements, chunk_by_title])
+@pytest.mark.parametrize("max_characters", [60, 5000], ids=["split", "fits"])
+def test_unknown_embedded_markup_interpretation_retains_source_text(chunker, max_characters):
+    text = "The producer selected a separate description for this table. " * 3
+    html = (
+        "<table><tr><td>&lt;b&gt;different&lt;/b&gt;</td>"
+        "<span>ignored</span></tr></table>"
+    )
+    table = Table(text=text, metadata=ElementMetadata(text_as_html=html))
+    original = copy.deepcopy(table.to_dict())
+
+    chunks = chunker([table], max_characters=max_characters)
+
+    assert " ".join(chunk.text for chunk in chunks).split() == text.split()
+    assert (len(chunks) > 1) is (max_characters == 60)
+    if max_characters == 60:
+        assert all(chunk.metadata.text_as_html is None for chunk in chunks)
+    assert table.to_dict() == original
+
+
+@pytest.mark.parametrize("chunker", [chunk_elements, chunk_by_title])
+def test_nested_inline_header_text_survives_reconstruction(chunker):
+    html = (
+        '<body class="Document"><table><thead><tr>'
+        "<th><span><b>Header</b></span></th><th>Value</th>"
+        "<template>ignored</template></tr></thead>"
+        + "".join(f"<tr><td>row{i}</td><td>value{i}</td></tr>" for i in range(8))
+        + "</table></body>"
+    )
+    (table,) = ontology_to_unstructured_elements(parse_html_to_ontology(html))
+    original = copy.deepcopy(table.to_dict())
+
+    chunks = chunker([table], max_characters=60, repeat_table_headers=True)
+
+    assert len(chunks) > 1
+    assert all(chunk.text.startswith("Header Value ") for chunk in chunks)
+    assert all("<b>" not in chunk.text and "ignored" not in chunk.text for chunk in chunks)
+    (reconstructed,) = reconstruct_table_from_chunks(chunks)
+    assert reconstructed.text.split() == [
+        "Header",
+        "Value",
+        *[word for i in range(8) for word in (f"row{i}", f"value{i}")],
+    ]
+    assert len(fragment_fromstring(reconstructed.metadata.text_as_html).xpath("./thead/tr")) == 1
+    assert table.to_dict() == original
+
+
+# These values describe already-saved output, not chunks regenerated by today's chunker.
+@pytest.mark.parametrize(
+    ("header_text", "first_header", "carried_header"),
+    [
+        (
+            "Field",
+            "<td>Field<input/></td>",
+            '<th scope="col">Field<input value="default"/></th>',
+        ),
+        (
+            "NorthAmerica",
+            "<td>NorthAmerica</td>",
+            '<th scope="col"><p>North</p><p>America</p></th>',
+        ),
+        (
+            "Field Name",
+            "<td>Field<br/>Name</td>",
+            '<th scope="col">Field<br/>Name<input value="default"/></th>',
+        ),
+    ],
+    ids=["legacy-input-value", "legacy-block-boundaries", "legacy-line-break"],
+)
+def test_reconstruction_accepts_fixed_legacy_header_fixtures(
+    header_text, first_header, carried_header
+):
+    saved_chunks = [
+        {
+            "type": "TableChunk",
+            "element_id": f"legacy-{index}",
+            "text": f"{header_text} row{index}",
+            "metadata": {
+                "table_id": "legacy-table",
+                "chunk_index": index,
+                "num_carried_over_header_rows": int(index > 0),
+                "text_as_html": (
+                    f"<table><tr>{first_header}</tr><tr><td>row0</td></tr></table>"
+                    if index == 0
+                    else f"<table><thead><tr>{carried_header}</tr></thead>"
+                    f"<tr><td>row{index}</td></tr></table>"
+                ),
+            },
+        }
+        for index in range(3)
+    ]
+    original = copy.deepcopy(saved_chunks)
+    chunks = elements_from_dicts(saved_chunks)
+
+    (table,) = reconstruct_table_from_chunks(chunks)
+
+    assert table.text == f"{header_text} row0 row1 row2"
+    html = fragment_fromstring(table.metadata.text_as_html)
+    assert len(html.xpath("./thead/tr")) == 1
+    assert html.xpath("./thead/tr/th/@scope") == ["col"]
+    assert html.xpath("./tr/td/text()") == ["row0", "row1", "row2"]
+    assert saved_chunks == original
+    assert [chunk.text for chunk in chunks] == [
+        f"{header_text} row{index}" for index in range(3)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("first_text", "first_header", "carried_text", "carried_header"),
+    [
+        (
+            "Field one",
+            '<td>Field<input value="one"/></td>',
+            "Field two",
+            '<th>Field<input value="two"/></th>',
+        ),
+        ("A BC", "<td>A</td><td>BC</td>", "AB C", "<th>AB</th><th>C</th>"),
+    ],
+    ids=["distinct-current-input-values", "distinct-cell-boundaries"],
+)
+def test_reconstruction_does_not_infer_legacy_headers_from_partial_matches(
+    first_text, first_header, carried_text, carried_header
+):
+    saved_chunks = [
+        {
+            "type": "TableChunk",
+            "text": f"{first_text} row0",
+            "metadata": {
+                "table_id": "different-headers",
+                "chunk_index": 0,
+                "num_carried_over_header_rows": 0,
+                "text_as_html": (
+                    f"<table><tr>{first_header}</tr><tr><td>row0</td></tr></table>"
+                ),
+            },
+        },
+        {
+            "type": "TableChunk",
+            "text": f"{carried_text} row1",
+            "metadata": {
+                "table_id": "different-headers",
+                "chunk_index": 1,
+                "num_carried_over_header_rows": 1,
+                "text_as_html": (
+                    f"<table><thead><tr>{carried_header}</tr></thead>"
+                    "<tr><td>row1</td></tr></table>"
+                ),
+            },
+        },
+    ]
+
+    (table,) = reconstruct_table_from_chunks(elements_from_dicts(saved_chunks))
+
+    html = fragment_fromstring(table.metadata.text_as_html)
+    assert not html.xpath("./thead")
+    assert [
+        "".join(cell.itertext()) for cell in html.xpath("./tr[1]/td")
+    ] == ["".join(cell.itertext()) for cell in fragment_fromstring(f"<tr>{first_header}</tr>")]
+    assert html.xpath("./tr[1]/td/input/@value") == fragment_fromstring(
+        f"<tr>{first_header}</tr>"
+    ).xpath("./td/input/@value")
+
+
+def test_reconstruction_keeps_unknown_text_instead_of_stripping_a_near_prefix():
+    chunks = elements_from_dicts(
+        [
+            {
+                "type": "TableChunk",
+                "text": "Field row0",
+                "metadata": {
+                    "table_id": "unknown-text",
+                    "chunk_index": 0,
+                    "num_carried_over_header_rows": 0,
+                    "text_as_html": (
+                        "<table><tr><td>Field</td></tr><tr><td>row0</td></tr></table>"
+                    ),
+                },
+            },
+            {
+                "type": "TableChunk",
+                "text": "Fieldish row1",
+                "metadata": {
+                    "table_id": "unknown-text",
+                    "chunk_index": 1,
+                    "num_carried_over_header_rows": 1,
+                    "text_as_html": (
+                        "<table><thead><tr><th>Field</th></tr></thead>"
+                        "<tr><td>row1</td></tr></table>"
+                    ),
+                },
+            },
+        ]
+    )
+
+    (table,) = reconstruct_table_from_chunks(chunks)
+
+    assert table.text == "Field row0 Fieldish row1"

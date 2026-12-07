@@ -10,6 +10,7 @@ import html
 from functools import cached_property
 from typing import TYPE_CHECKING, Iterator, Sequence, cast
 
+from bs4 import BeautifulSoup
 from lxml import etree
 from lxml.html import fragment_fromstring
 from lxml.html.defs import block_tags
@@ -49,7 +50,17 @@ def _input_value_is_text(element: HtmlElement) -> bool:
     return element.get("type", "").lower() not in ("checkbox", "radio")
 
 
-def normalize_html_cell_text(cell: HtmlElement, *, add_img_alt_text: bool = True) -> str:
+def _plain_text_from_embedded_markup(text: str) -> str:
+    """Use the ontology producer's plain-text interpretation of a collapsed subtree."""
+    return BeautifulSoup(text, "html.parser").get_text() if "<" in text else text
+
+
+def normalize_html_cell_text(
+    cell: HtmlElement,
+    *,
+    add_img_alt_text: bool = True,
+    strip_embedded_markup: bool = False,
+) -> str:
     """Normalize retained HTML text without joining separate blocks or splitting inline values.
 
     Cells and table-level content share the same extraction rules. Generic input values and image
@@ -73,11 +84,19 @@ def normalize_html_cell_text(cell: HtmlElement, *, add_img_alt_text: bool = True
         ):
             yield f" {value} "
         if element.text:
-            yield element.text
+            yield (
+                _plain_text_from_embedded_markup(element.text)
+                if strip_embedded_markup
+                else element.text
+            )
         for child in element:
             yield from iter_text(child)
             if child.tail:
-                yield child.tail
+                yield (
+                    _plain_text_from_embedded_markup(child.tail)
+                    if strip_embedded_markup
+                    else child.tail
+                )
         if boundary:
             yield " "
 
@@ -232,27 +251,46 @@ class HtmlTable:
             raise ValueError("`html_text` contains no `<table>` element")
         table = tables[0]
 
-        # -- HTML retains image attributes even when the producer excluded descriptions from
-        # -- Table.text. Infer that policy only from whole-table equality, never a substring.
-        # -- Unknown text selections retain the producer's text instead of inventing content.
+        # -- Capture source rows before interpreting or compactifying the working tree. --
+        rows = cast("list[HtmlElement]", table.xpath("./tr | ./thead/tr | ./tbody/tr | ./tfoot/tr"))
+        source_row_htmls = tuple(etree.tostring(tr, encoding=str) for tr in rows)
+
+        # -- Safe ontology HTML may contain escaped markup from a collapsed subtree, while
+        # -- Table.text contains its plain text. Select that interpretation, and the image-text
+        # -- policy, only when the complete table agrees with the producer's complete text.
+        # -- Unknown selections retain the source text; escaped text is never inserted as DOM.
         add_img_alt_text = True
         preserve_source_text = False
         requires_text_only = False
-        if source_text is not None and table.xpath(".//img[@alt]"):
+        has_embedded_markup = any(
+            "<" in (element.text or "") or "<" in (element.tail or "")
+            for element in table.iter()
+            if isinstance(element.tag, str)
+        )
+        if source_text is not None and (table.xpath(".//img[@alt]") or has_embedded_markup):
             text = " ".join(source_text.split())
-            with_alt = normalize_html_cell_text(table)
-            without_alt = normalize_html_cell_text(table, add_img_alt_text=False)
-            if with_alt != without_alt:
-                if text == without_alt:
-                    add_img_alt_text = False
-                elif text != with_alt:
-                    preserve_source_text = True
-                    requires_text_only = True
+            policies = ((True, False), (False, False), (True, True), (False, True))
+            for include_alt, strip_markup in policies:
+                if text != normalize_html_cell_text(
+                    table,
+                    add_img_alt_text=include_alt,
+                    strip_embedded_markup=strip_markup,
+                ):
+                    continue
+                add_img_alt_text = include_alt
+                if strip_markup:
+                    for element in table.iter():
+                        if not isinstance(element.tag, str):
+                            continue
+                        if element.text:
+                            element.text = _plain_text_from_embedded_markup(element.text)
+                        if element.tail:
+                            element.tail = _plain_text_from_embedded_markup(element.tail)
+                break
+            else:
+                preserve_source_text = True
+                requires_text_only = True
 
-        # -- capture header semantics, source row HTML, and row-group identity before
-        # -- compactification strips those details --
-        rows = cast("list[HtmlElement]", table.xpath("./tr | ./thead/tr | ./tbody/tr | ./tfoot/tr"))
-        source_row_htmls = tuple(etree.tostring(tr, encoding=str) for tr in rows)
         # -- exclude ignored row children from working HTML as well as cell-text sizing; the
         # -- original row markup remains available in `source_row_htmls` --
         has_ignored_row_content = False

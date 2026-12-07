@@ -66,6 +66,12 @@ def test_cell_structure_takes_priority_without_changing_other_typed_tags(
     document = parse_html_to_ontology(html)
     (element,) = document.children
 
-    assert element.__class__.__name__ == class_name
     assert element.html_tag_name == expected_tag
     assert element.to_text() == "$100"
+    if tag in ("td", "th"):
+        assert element.__class__.__name__ == ("TableCell" if tag == "td" else "TableCellHeader")
+        (semantic_value,) = element.children
+        assert semantic_value.__class__.__name__ == class_name
+        assert semantic_value.html_tag_name == "span"
+    else:
+        assert element.__class__.__name__ == class_name
