@@ -494,9 +494,6 @@ def test_filter_metrics(tmp_path):
 
 @pytest.mark.skipif(is_in_docker, reason="Skipping this test in Docker container")
 def test_get_mean_grouping_all_file(tmp_path):
-    with open(os.path.join(tmp_path, "filter_list.txt"), "w") as file:
-        file.write("Bank Good Credit Loan.pptx\n")
-        file.write("Performance-Audit-Discussion.pdf\n")
     export_dir = os.path.join(tmp_path, "test_evaluate_results_cct")
 
     filter_metrics(
