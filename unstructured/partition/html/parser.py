@@ -682,6 +682,38 @@ class RemovedBlock(Flow):
         yield
 
 
+class Form(Flow):
+    """A `<form>` element.
+
+    A form is usually user-interface, like a login box or a search field, and its text is skipped.
+    Some pages, though, place their whole document inside a `<form>`; an ASP.NET Web Forms page
+    wraps its entire `<body>` in one so its controls can post back. Skipping such a form would
+    leave no elements at all for the page.
+
+    So a form that holds document structure, like a heading, table or sectioning element, is read
+    like a `<div>`. The controls inside it (`<input>`, `<label>`, `<textarea>`, `<select>`,
+    `<button>`) are still skipped by their own element classes. Any other form is skipped whole.
+    """
+
+    _DOCUMENT_CONTENT_TAGS = frozenset(
+        ("article", "h1", "h2", "h3", "h4", "h5", "h6", "main", "section", "table")
+    )
+
+    def iter_elements(self) -> Iterator[Element]:
+        """Generate elements for a form that wraps document content, otherwise none."""
+        if not self._holds_document_content:
+            return
+        yield from super().iter_elements()
+
+    @property
+    def _holds_document_content(self) -> bool:
+        """True when a heading, table or sectioning element is nested anywhere in this form."""
+        return any(
+            isinstance(e.tag, str) and e.tag in self._DOCUMENT_CONTENT_TAGS
+            for e in self.iterdescendants()
+        )
+
+
 # -- PHRASING ELEMENTS ---------------------------------------------------------------------------
 
 
@@ -1264,7 +1296,7 @@ element_class_lookup.get_namespace(None).update(
         "nav": RemovedBlock,
         "template": RemovedBlock,
         # -- removed form-related --
-        "form": RemovedBlock,
+        "form": Form,
         "input": RemovedBlock,
         "summary": RemovedBlock,  # -- child of `details`
     }

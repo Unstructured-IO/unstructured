@@ -1348,6 +1348,46 @@ def test_exclude_tag_types(tag: str):
     assert elements == []
 
 
+def test_partition_html_reads_a_page_wrapped_in_a_form():
+    # -- an ASP.NET Web Forms page wraps its whole body in one `<form>` --
+    html_text = (
+        "<html><body>"
+        '<form method="post" action="./Default.aspx" id="form1">'
+        '<div><input type="hidden" name="__VIEWSTATE" value="abc"/></div>'
+        "<h1>Annual Report 2024</h1>"
+        "<p>Revenue grew by twelve percent compared with the previous year.</p>"
+        "<table><tr><td>Q1</td><td>10</td></tr></table>"
+        '<label for="q">Search</label><input id="q" type="text" value="typed"/>'
+        "<button>Go</button>"
+        "</form>"
+        "</body></html>"
+    )
+
+    elements = partition_html(text=html_text)
+
+    assert [(e.category, e.text) for e in elements] == [
+        ("Title", "Annual Report 2024"),
+        ("NarrativeText", "Revenue grew by twelve percent compared with the previous year."),
+        ("Table", "Q1 10"),
+    ]
+
+
+def test_partition_html_still_skips_a_form_without_document_content():
+    html_text = (
+        "<body><h1>Contact</h1>"
+        "<form><p><label>Name</label><input/></p>"
+        "<p>You must have Flash 10 installed to download this file.</p></form>"
+        "<p>Thank you for visiting our website today.</p></body>"
+    )
+
+    elements = partition_html(text=html_text)
+
+    assert [e.text for e in elements] == [
+        "Contact",
+        "Thank you for visiting our website today.",
+    ]
+
+
 # ================================================================================================
 # OTHER ARGS
 # ================================================================================================
