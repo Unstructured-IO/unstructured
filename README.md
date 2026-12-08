@@ -136,6 +136,46 @@ elements = partition(filename="example-docs/eml/fake-email.eml")
 print("\n\n".join([str(el) for el in elements]))
 ```
 
+### Use a LiteLLM gateway
+
+To use the Unitalk gateway for embeddings, supply a caller-specific gateway key and the
+embedding model alias configured in LiteLLM:
+
+```python
+import os
+
+from unstructured.embed.litellm import LiteLLMEmbeddingConfig, LiteLLMEmbeddingEncoder
+
+key = os.environ["LITELLM_API_KEY"]
+encoder = LiteLLMEmbeddingEncoder(
+    config=LiteLLMEmbeddingConfig(api_key=key, model_name="your-embedding-model"),
+)
+vector = encoder.embed_query("Example query")
+```
+
+For PDFs and images, optionally enrich locally detected image and table regions with a
+vision-capable gateway model:
+
+```python
+from unstructured.partition.litellm import partition_via_litellm
+
+elements = partition_via_litellm(
+    filename="document.pdf",
+    api_key=key,
+    model_name="your-vision-model",
+)
+encoder.embed_documents(elements)
+```
+
+Both integrations default to `https://llmgateway.unitalk.ai/v1`. Set `base_url` if your
+gateway uses a different OpenAI-compatible API prefix. The key is forwarded as a bearer token;
+it is not used for local partitioning. Enrichment sends document image/table crops to the
+gateway and its configured model provider. It uses local `hi_res` parsing and its dependencies,
+and only affects detected image/table regions. Image crops are removed from the returned
+metadata unless `include_image_payload=True`. Apply chunking after enrichment. Gateway errors
+are raised rather than silently falling back. Embedding input sizes and batches must fit the
+configured gateway model's limits; the encoder does not truncate or split them automatically.
+
 ### Installation Instructions for Local Development
 
 The following instructions are intended to help you get up and running with `unstructured`
