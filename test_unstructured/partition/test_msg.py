@@ -511,6 +511,28 @@ class DescribeMsgPartitionerOptions:
         ]
         assert m.bcc_recipient == ["hello@example.com", '"Poe, Ed" <ed@example.com>']
 
+    def it_reads_grouped_and_empty_cc_and_bcc_headers(
+        self, opts_args: dict[str, Any], Message_message_headers_: Mock
+    ):
+        """Group members reach CC metadata, and a comment-only BCC group is absent."""
+        Message_message_headers_.return_value = {
+            "Cc": (
+                "Team: alice@example.com (desk); (team), bob@example.com, carol@[IPv6:2001:db8::1]"
+            ),
+            "Bcc": "undisclosed-recipients: (hidden);",
+        }
+        opts_args["file_path"] = example_doc_path("fake-email.msg")
+        opts = MsgPartitionerOptions(**opts_args)
+
+        metadata = opts.extra_msg_metadata
+
+        assert metadata.cc_recipient == [
+            "alice@example.com (desk)",
+            "bob@example.com",
+            "carol@[IPv6:2001:db8::1]",
+        ]
+        assert metadata.bcc_recipient is None
+
     def it_keeps_a_quote_inside_an_address_comment_from_merging_recipients(
         self, opts_args: dict[str, Any]
     ):
@@ -727,6 +749,20 @@ class DescribeMsgPartitionerOptions:
         ),
         ('"Team: Sales" <a@example.com>', ['"Team: Sales" <a@example.com>']),
         ("a@example.com (note: hi), b@example.com", ["a@example.com (note: hi)", "b@example.com"]),
+        ("alice@[IPv6:2001:db8::1]", ["alice@[IPv6:2001:db8::1]"]),
+        ("Alice <alice@[IPv6:2001:db8::1]>", ["Alice <alice@[IPv6:2001:db8::1]>"]),
+        (
+            "alice@[IPv6:2001:db8::1], Team: bob@example.com;",
+            ["alice@[IPv6:2001:db8::1]", "bob@example.com"],
+        ),
+        (
+            "Team: alice@example.com; (team), bob@example.com",
+            ["alice@example.com", "bob@example.com"],
+        ),
+        ("Team: alice@example.com; (team)", ["alice@example.com"]),
+        ("undisclosed-recipients: (hidden);", []),
+        ("Team: alice@example.com (desk);", ["alice@example.com (desk)"]),
+        ("Team: (hidden), alice@example.com;", ["alice@example.com"]),
     ],
 )
 def test_split_addresses(addresses: str, expected_value: list[str]):

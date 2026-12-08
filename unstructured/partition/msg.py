@@ -74,24 +74,31 @@ def _split_addresses(addresses: str) -> list[str]:
 
     A group (`Team: a@example.com, b@example.com;`) contributes its members and not the group
     name. The colon that opens the group and the semicolon that closes it are not part of those
-    members. A colon inside quotes, a comment, or angle brackets is not a group. An empty group
-    such as `undisclosed-recipients:;` contributes nothing, and so does a blank entry from a
-    doubled or trailing comma. This is one forward pass over the value.
+    members. A colon inside quotes, a comment, angle brackets, or a square-bracketed domain
+    literal (`alice@[IPv6:2001:db8::1]`) is not a group. An empty group such as
+    `undisclosed-recipients:;` contributes nothing, and so does a blank entry from a doubled or
+    trailing comma. A comment with no mailbox, such as the `(team)` after a group's semicolon or
+    the only contents of `undisclosed-recipients: (hidden);`, is not an address. A comment that
+    follows a mailbox, such as `alice@example.com (desk)`, stays with that mailbox. This is one
+    forward pass over the value.
     """
     parts: list[str] = []
     start = 0
     in_quotes = False
     in_angles = False
+    in_domain = False
     in_group = False
     comment_depth = 0
     escaped = False
 
     def take(end: int) -> None:
-        nonlocal start
+        nonlocal start, in_domain
         part = addresses[start:end].strip().strip(",")
-        if part:
+        if part and not _is_comment_only(part):
             parts.append(part)
         start = end + 1
+        # A comma is not legal inside a domain literal; the next address starts outside one.
+        in_domain = False
 
     for i, ch in enumerate(addresses):
         if escaped:
@@ -112,19 +119,53 @@ def _split_addresses(addresses: str) -> list[str]:
             in_angles = True
         elif ch == ">" and in_angles:
             in_angles = False
-        elif ch == ":" and not in_angles and not in_group:
+        elif ch == "[":
+            in_domain = True
+        elif ch == "]" and in_domain:
+            in_domain = False
+        elif ch == ":" and not in_angles and not in_group and not in_domain:
             # Group display-name is not an address. Members start after the colon.
             in_group = True
             start = i + 1
-        elif ch == ";" and in_group:
+        elif ch == ";" and in_group and not in_domain:
             take(i)
             in_group = False
-        elif ch == ",":
+        elif ch == "," and not in_domain:
             take(i)
     tail = addresses[start:].strip().strip(",")
-    if tail:
+    if tail and not _is_comment_only(tail):
         parts.append(tail)
     return parts
+
+
+def _is_comment_only(part: str) -> bool:
+    """True when `part` has no mailbox text outside a parenthesized comment.
+
+    `"(team)"` is only a comment. `alice@example.com (desk)` is a mailbox with a comment attached,
+    so it is kept whole by the caller. A quoted display name is mailbox text.
+    """
+    comment_depth = 0
+    escaped = False
+    for ch in part:
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\" and comment_depth:
+            escaped = True
+            continue
+        if comment_depth:
+            if ch == "(":
+                comment_depth += 1
+            elif ch == ")":
+                comment_depth -= 1
+            continue
+        if ch == "(":
+            comment_depth += 1
+            continue
+        if ch.isspace() or ch == ",":
+            continue
+        return False
+    return True
 
 
 class MsgPartitionerOptions:
