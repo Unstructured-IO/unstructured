@@ -1,4 +1,4 @@
-# Publish docker/system-deps.Dockerfile before updating this immutable reference.
+# Digests published from docker/system-deps.Dockerfile; see docker/README-system-deps.md.
 ARG SYSTEM_DEPS_IMAGE=quay.io/unstructured-io/unstructured@sha256:a9d4fa5bec98248e6621f686851524a9f0aa2671f29ec2d99e32a93b6d9f25e6
 ARG CI_SYSTEM_DEPS_IMAGE=quay.io/unstructured-io/unstructured@sha256:d20da815c7ae1b42c22ef925bd7dd95cd376eb099a6b07dea72c1232691407df
 FROM ${SYSTEM_DEPS_IMAGE} AS base
