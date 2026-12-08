@@ -5,6 +5,7 @@ Main entry point is the `@add_chunking_strategy()` decorator.
 
 from __future__ import annotations
 
+import copy
 from functools import cached_property
 from typing import Iterable, Iterator, Optional
 
@@ -32,20 +33,23 @@ def chunk_by_page(
     skip_table_chunking: Optional[bool] = None,
     isolate_table: Optional[bool] = None,
 ) -> list[Element]:
-    """Split `elements` into one chunk per page of the source document.
+    """Split `elements` along page boundaries.
 
-    Each page becomes its own chunk (a `CompositeElement`, `Table`, or `TableChunk`), so a
-    chunk never contains text from two different pages. This is the primitive for
-    per-page citations and page-grounded RAG retrieval: the chunk a retrieved passage
-    came from identifies exactly the page it was read from.
+    Each detected page change starts a new chunk, so a chunk never merges two numbered
+    pages together. Because physical pages remain isolated, overlap (`overlap`, `overlap_all`)
+    is retained between chunks within the same page and cleared at page boundaries.
 
-    A page whose text exceeds `max_characters` (or `max_tokens`) is still divided into two
-    or more chunks by text-splitting, as with the other strategies. Elements without a
-    page number are assumed to continue the current page and never start a new chunk.
+    A single page can still produce multiple chunks when `max_characters` (or `max_tokens`),
+    `new_after_n_chars` (or `new_after_n_tokens`), or `isolate_table=True` splits elements on
+    that page. Elements without a page number (`page_number=None`) continue the current page
+    and receive that known `page_number` in output metadata without mutating input elements
+    (including `Table` elements passed through unchanged under `skip_table_chunking=True`).
+    Documents with missing or incomplete initial page metadata cannot establish physical
+    page boundaries before the first numbered element.
 
     Small pages are deliberately *not* combined: merging two pages into one chunk would
-    break the one-chunk-per-page guarantee this strategy exists to provide. There is
-    therefore no `combine_text_under_n_chars` argument here, unlike `chunk_by_title`.
+    break page isolation. There is therefore no `combine_text_under_n_chars` argument here,
+    unlike `chunk_by_title`.
 
     Parameters
     ----------
@@ -179,12 +183,35 @@ def _chunk_by_page(elements: Iterable[Element], opts: _ByPageChunkingOptions) ->
     return list(_iter_chunk_by_page(elements, opts))
 
 
+def _with_page_number(chunk: Element, page_number: int) -> Element:
+    """Return a shallow copy of `chunk` carrying `page_number` without mutating inputs."""
+    copied_chunk = copy.copy(chunk)
+    copied_metadata = copy.copy(chunk.metadata)
+    copied_metadata.page_number = page_number
+    copied_chunk.metadata = copied_metadata
+    return copied_chunk
+
+
 def _iter_chunk_by_page(
     elements: Iterable[Element], opts: _ByPageChunkingOptions
 ) -> Iterator[Element]:
     """Lazy implementation of actual "by-page" chunking, shared with `_chunk_by_page`."""
+    active_page_number: Optional[int] = None
+
     for pre_chunk in PreChunker.iter_pre_chunks(elements, opts):
-        yield from pre_chunk.iter_chunks()
+        chunk_page = next(
+            (e.metadata.page_number for e in reversed(pre_chunk._elements) if e.metadata.page_number is not None),
+            None,
+        )
+        if chunk_page is not None:
+            active_page_number = chunk_page
+
+        for chunk in pre_chunk.iter_chunks():
+            if chunk.metadata.page_number is not None:
+                active_page_number = chunk.metadata.page_number
+            elif active_page_number is not None:
+                chunk = _with_page_number(chunk, active_page_number)
+            yield chunk
         # -- release the emitted pre-chunk before advancing. The loop variable would otherwise
         # -- keep its elements alive while the next pre-chunk fills, so a streaming caller would
         # -- hold two pre-chunks' worth of elements at each transition instead of one.
@@ -193,6 +220,11 @@ def _iter_chunk_by_page(
 
 class _ByPageChunkingOptions(ChunkingOptions):
     """Options for `by_page` chunking."""
+
+    @property
+    def clear_overlap_on_semantic_boundary(self) -> bool:
+        """Clear inter-chunk overlap whenever a new page begins."""
+        return True
 
     @cached_property
     def boundary_predicates(self) -> tuple[BoundaryPredicate, ...]:

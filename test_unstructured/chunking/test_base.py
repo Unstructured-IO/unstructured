@@ -6471,6 +6471,12 @@ class Describe_is_on_next_page:
         assert not pred(Text("abcd"))
         assert not pred(Text("efgh", metadata=ElementMetadata(page_number=1)))
 
+    def it_distinguishes_zero_page_number_from_none_and_page_one(self):
+        pred = is_on_next_page()
+        assert not pred(Text("zero", metadata=ElementMetadata(page_number=0)))
+        assert not pred(Text("still zero", metadata=ElementMetadata(page_number=0)))
+        assert pred(Text("one", metadata=ElementMetadata(page_number=1)))
+
     def it_is_true_for_an_element_with_an_explicit_different_page_number(self):
         pred = is_on_next_page()
         assert not pred(Text("abcd", metadata=ElementMetadata(page_number=1)))

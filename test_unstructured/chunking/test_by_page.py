@@ -10,6 +10,8 @@ from unstructured.chunking.dispatch import chunk
 from unstructured.documents.elements import (
     CompositeElement,
     ElementMetadata,
+    Table,
+    TableChunk,
     Text,
     Title,
 )
@@ -147,3 +149,101 @@ def partition_this(chunking_strategy=None, **kwargs):
         Text("Page one.", metadata=ElementMetadata(page_number=1)),
         Text("Page two.", metadata=ElementMetadata(page_number=2)),
     ]
+
+
+def test_output_chunks_carry_page_metadata():
+    elements = [
+        Title("Page One Title", metadata=ElementMetadata(page_number=1)),
+        Text("Page one body.", metadata=ElementMetadata(page_number=1)),
+        Text("Page two body.", metadata=ElementMetadata(page_number=2)),
+    ]
+
+    chunks = chunk_by_page(elements)
+
+    assert [c.metadata.page_number for c in chunks] == [1, 2]
+
+
+def test_overlap_is_cleared_at_page_boundaries_but_kept_within_a_page():
+    elements = [
+        Text("alpha", metadata=ElementMetadata(page_number=1)),
+        Text("bravo", metadata=ElementMetadata(page_number=2)),
+    ]
+
+    cross_page = chunk_by_page(elements, overlap=3, overlap_all=True)
+
+    assert len(cross_page) == 2
+    assert cross_page[0].text == "alpha"
+    assert cross_page[1].text == "bravo"
+    assert "pha" not in cross_page[1].text
+    assert [c.metadata.page_number for c in cross_page] == [1, 2]
+
+    same_page = chunk_by_page(
+        [
+            Text("alpha", metadata=ElementMetadata(page_number=1)),
+            Text("bravo", metadata=ElementMetadata(page_number=1)),
+        ],
+        max_characters=15,
+        new_after_n_chars=5,
+        overlap=3,
+        overlap_all=True,
+    )
+
+    assert len(same_page) == 2
+    assert same_page[1].text == "pha\n\nbravo"
+    assert [c.metadata.page_number for c in same_page] == [1, 1]
+
+
+def test_unnumbered_continuation_chunks_retain_page_without_mutating_inputs():
+    el1 = Text("aaaa", metadata=ElementMetadata(page_number=7))
+    el2 = Text("bbbb")
+    el3 = Text("cccc", metadata=ElementMetadata(page_number=8))
+
+    chunks = chunk_by_page([el1, el2, el3], max_characters=4)
+
+    assert [c.text for c in chunks] == ["aaaa", "bbbb", "cccc"]
+    assert [c.metadata.page_number for c in chunks] == [7, 7, 8]
+    # Input elements remain untouched
+    assert el2.metadata.page_number is None
+
+
+def test_isolated_and_passthrough_unnumbered_tables_keep_page_without_mutating_inputs():
+    table_chunked = Table("Header\nRow")
+    chunks = chunk_by_page(
+        [Text("Intro", metadata=ElementMetadata(page_number=7)), table_chunked]
+    )
+    assert len(chunks) == 2
+    assert isinstance(chunks[1], (Table, TableChunk))
+    assert [c.metadata.page_number for c in chunks] == [7, 7]
+    assert table_chunked.metadata.page_number is None
+
+    table_passthrough = Table("Header\nRow")
+    passthrough_chunks = chunk_by_page(
+        [Text("Intro", metadata=ElementMetadata(page_number=7)), table_passthrough],
+        skip_table_chunking=True,
+    )
+    assert len(passthrough_chunks) == 2
+    assert passthrough_chunks[1] is not table_passthrough
+    assert passthrough_chunks[1].metadata.page_number == 7
+    assert table_passthrough.metadata.page_number is None
+
+
+def test_zero_based_first_page_stays_separate_from_page_one():
+    chunks_01 = chunk_by_page(
+        [
+            Text("Cover page.", metadata=ElementMetadata(page_number=0)),
+            Text("First page.", metadata=ElementMetadata(page_number=1)),
+        ]
+    )
+    assert [c.text for c in chunks_01] == ["Cover page.", "First page."]
+    assert [c.metadata.page_number for c in chunks_01] == [0, 1]
+
+    chunks_001 = chunk_by_page(
+        [
+            Text("Cover part A.", metadata=ElementMetadata(page_number=0)),
+            Text("Cover part B.", metadata=ElementMetadata(page_number=0)),
+            Text("First page.", metadata=ElementMetadata(page_number=1)),
+        ]
+    )
+    assert len(chunks_001) == 2
+    assert chunks_001[0].text == "Cover part A.\n\nCover part B."
+    assert [c.metadata.page_number for c in chunks_001] == [0, 1]
