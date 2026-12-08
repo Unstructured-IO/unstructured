@@ -40,11 +40,11 @@ WORKDIR /app
 
 # CI inherits the exact runtime layer and adds only test orchestration tools.
 FROM runtime AS ci
-RUN apk add --no-cache --no-upgrade make coreutils curl jq diffutils findutils gzip grep gawk sed \
+RUN apk add --no-cache make coreutils curl jq diffutils findutils gzip grep gawk sed \
       docker-cli docker-compose gnutar zstd
 
 # Wolfi does not package diffstat, used by the fixture comparison scripts.
-RUN apk add --no-cache --no-upgrade --virtual .diffstat-build gcc glibc-dev && \
+RUN apk add --no-cache --virtual .diffstat-build gcc glibc-dev && \
     wget -q -O /tmp/diffstat.tgz https://invisible-island.net/archives/diffstat/diffstat-1.68.tgz && \
     echo '89f9294a8ac74fcef6f1b9ac408f43ebedf8d208e3efe0b99b4acc16dc6582c7  /tmp/diffstat.tgz' | sha256sum -c - && \
     tar -xzf /tmp/diffstat.tgz -C /tmp && \
