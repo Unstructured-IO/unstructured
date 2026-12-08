@@ -124,6 +124,12 @@ def partition_xlsx(
                 )
             )
 
+    if opts._excel_engine == "openpyxl":
+        # -- a diagnostic, and only XLSX keeps its formulas where one can read them. It runs
+        # -- here, once, after the loop above has released the last worksheet frame, so that
+        # -- what it reads cannot add to that peak --
+        _warn_on_formula_cells_without_saved_results(opts._file_bytes)
+
     return elements
 
 
@@ -363,7 +369,12 @@ def _warn_on_formula_cells_without_saved_results(file_bytes: bytes) -> None:
 
 
 def _iter_part_elements(
-    zip_file: zipfile.ZipFile, member_name: str, name: str
+    zip_file: zipfile.ZipFile,
+    member_name: str,
+    name: str,
+    *,
+    namespaces: frozenset[str] | None = None,
+    ancestry: tuple[str, ...] = (),
 ) -> Iterator[etree._Element]:
     """Generate each `name` element of a package part, holding one of them at a time.
 
@@ -372,10 +383,17 @@ def _iter_part_elements(
     name alone was not enough: the rest of the part was still built and stayed resident until
     the parse ended, and a manifest read for a handful of attributes can carry megabytes the
     diagnostic has no use for -- an extension subtree after the sheet list, say -- at the point
-    where the worksheet frames are already in memory. The parser resolves no entities, loads no
-    DTD, and reaches no network: lxml resolves internal entities by default, and openpyxl
-    disables that for the same parts, so a package carrying an internal DTD cannot make this
-    expand text the ordinary reader never reads.
+    where the worksheet frames are already in memory. A comment and a processing instruction
+    raise no end event, so neither could be released that way and a run of them stayed attached
+    to the root for the whole parse; the parser drops both instead of building them.
+
+    `namespaces` and `ancestry`, where given, keep a record to the vocabulary it belongs to and
+    to the place the schema puts it, so that a copy of it carried inside a foreign extension is
+    read as the extension's own business rather than as the part's.
+
+    The parser resolves no entities, loads no DTD, and reaches no network: lxml resolves
+    internal entities by default, and openpyxl disables that for the same parts, so a package
+    carrying an internal DTD cannot make this expand text the ordinary reader never reads.
     """
     with zip_file.open(member_name) as stream:
         for _, element in etree.iterparse(
@@ -385,16 +403,43 @@ def _iter_part_elements(
             load_dtd=False,
             no_network=True,
             huge_tree=False,
+            remove_comments=True,
+            remove_pis=True,
         ):
-            tag = element.tag
-            # -- a comment or processing instruction carries a callable rather than a name --
-            if isinstance(tag, str) and tag.rpartition("}")[2] == name:
+            if _element_is_the_record_wanted(element, name, namespaces, ancestry):
                 yield element
             element.clear()
             parent = element.getparent()
             if parent is not None:
                 while element.getprevious() is not None:
                     del parent[0]
+
+
+def _element_is_the_record_wanted(
+    element: etree._Element,
+    name: str,
+    namespaces: frozenset[str] | None,
+    ancestry: tuple[str, ...],
+) -> bool:
+    """True when the element is the named one, in a wanted namespace, where the schema puts it.
+
+    With an `ancestry` the whole chain up to the root is matched, so a `sheet` record is read
+    only as `workbook/sheets/sheet`. A foreign extension may carry records of its own naming,
+    and a worksheet of the package at that: each would otherwise be scanned a second time and
+    warned about under whatever name the extension gave it.
+    """
+    candidate: etree._Element | None = element
+    for expected_name in (name, *reversed(ancestry)):
+        # -- a comment or processing instruction carries a callable rather than a name --
+        if candidate is None or not isinstance(candidate.tag, str):
+            return False
+        namespace, _, local_name = candidate.tag.rpartition("}")
+        if local_name != expected_name:
+            return False
+        if namespaces is not None and namespace.lstrip("{") not in namespaces:
+            return False
+        candidate = candidate.getparent()
+    return candidate is None if ancestry else True
 
 
 def _worksheet_members(zip_file: zipfile.ZipFile) -> list[tuple[str, str]]:
@@ -425,7 +470,13 @@ def _worksheet_members(zip_file: zipfile.ZipFile) -> list[tuple[str, str]]:
 
     member_names = set(zip_file.namelist())
     worksheets: list[tuple[str, str]] = []
-    for sheet in _iter_part_elements(zip_file, workbook_name, "sheet"):
+    for sheet in _iter_part_elements(
+        zip_file,
+        workbook_name,
+        "sheet",
+        namespaces=_SPREADSHEET_NAMESPACES,
+        ancestry=("workbook", "sheets"),
+    ):
         rel_id = next((v for k, v in sheet.attrib.items() if k.endswith("}id")), "")
         member = members_by_rel_id.get(rel_id, "")
         if member in member_names:
@@ -657,12 +708,9 @@ class _XlsxPartitionerOptions:
         with open_excel_workbook(
             self._file_bytes, compact_empty_rows=self.find_subtable, for_display=True
         ) as reader:
-            sheets = {
+            return {
                 name: reader.parse(name, header=self.header_row_idx) for name in reader.sheet_names
             }
-        if self._excel_engine == "openpyxl":
-            _warn_on_formula_cells_without_saved_results(self._file_bytes)
-        return sheets
 
     @cached_property
     def _excel_engine(self) -> str:

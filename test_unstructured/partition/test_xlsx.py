@@ -41,6 +41,7 @@ from unstructured.cleaners.core import clean_extra_whitespace
 from unstructured.documents.elements import ListItem, Table, Text, Title
 from unstructured.errors import UnprocessableEntityError
 from unstructured.partition.xlsx import (
+    _SPREADSHEET_NAMESPACES,
     _ConnectedComponent,
     _ConnectedComponents,
     _iter_part_elements,
@@ -1158,6 +1159,80 @@ def test_the_part_reader_releases_the_elements_it_does_not_match():
     assert resident
     # -- 500 <ext> of two elements each; retaining them put the count past 1,000 --
     assert max(resident) < 50
+
+
+def test_the_part_reader_releases_the_comments_and_instructions_it_passes():
+    # -- a comment and a processing instruction raise no end event, so the loop that releases
+    # -- each element as the parse passes it never saw them, and clearing an element's
+    # -- preceding siblings only reaches those sharing its parent. A run of them among the
+    # -- workbook's own children therefore stayed attached to the root for the whole parse,
+    # -- which is where the sheet list is read from. The parser drops both now --
+    filler = b"<!--" + b"p" * 200 + b"--><?pad " + b"p" * 200 + b"?>"
+    padded = _repackaged(
+        _budget_workbook_file(),
+        {
+            "xl/workbook.xml": lambda content: (
+                "xl/workbook.xml",
+                content.replace(b"<sheets>", filler * 500 + b"<sheets>").replace(
+                    b"</sheets>", b"</sheets>" + filler * 500
+                ),
+            )
+        },
+    )
+
+    with zipfile.ZipFile(padded) as zip_file:
+        resident = [
+            sum(1 for _ in sheet.getroottree().getroot().iter())
+            for sheet in _iter_part_elements(
+                zip_file,
+                "xl/workbook.xml",
+                "sheet",
+                namespaces=_SPREADSHEET_NAMESPACES,
+                ancestry=("workbook", "sheets"),
+            )
+        ]
+
+    # -- the first yield is the one that matters: the padding ahead of <sheets> is already
+    # -- parsed by then, and nothing later in the loop can release it --
+    assert resident
+    # -- 500 comments and 500 instructions before the sheet list; retaining them put the
+    # -- count past 1,000 --
+    assert resident[0] < 50
+    assert max(resident) < 50
+
+
+def test_partition_xlsx_formula_warning_ignores_sheet_records_inside_an_extension(
+    caplog: pytest.LogCaptureFixture,
+):
+    # -- a sheet record was matched on its local name alone, so an extension carrying one --
+    # -- which may name a worksheet the package really holds -- had it read as the workbook's
+    # -- own. That scanned the worksheet a second time and warned about it again under
+    # -- whatever name the extension gave it. Discovery now follows workbook/sheets/sheet in
+    # -- the SpreadsheetML namespace --
+    foreign = (
+        b'<extLst><ext uri="{B4C8D5F1}">'
+        b"<sheets><sheet"
+        b' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+        b' name="Impostor" sheetId="9" r:id="rId1"/></sheets>'
+        b"</ext></extLst>"
+    )
+    workbook = _repackaged(
+        _budget_workbook_file(),
+        {
+            "xl/workbook.xml": lambda content: (
+                "xl/workbook.xml",
+                content.replace(b"</workbook>", foreign + b"</workbook>"),
+            )
+        },
+    )
+
+    with caplog.at_level(logging.WARNING, logger="unstructured"):
+        elements = partition_xlsx(file=workbook)
+
+    assert elements == [Table("Item Amount Rent 1000 Power 450"), Title("Total")]
+    assert caplog.text.count("formula cell(s) have no saved result") == 1
+    assert "worksheet 'Sheet': 1 formula cell(s) have no saved result" in caplog.text
+    assert "Impostor" not in caplog.text
 
 
 def test_partition_xlsx_formula_warning_reads_a_workbook_padded_after_its_sheet_list(
