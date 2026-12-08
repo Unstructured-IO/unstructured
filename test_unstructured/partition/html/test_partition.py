@@ -370,6 +370,23 @@ def test_partition_from_url_includes_provided_headers_in_request(safe_get_: Mock
 # ================================================================================================
 
 
+def test_partition_html_keeps_alt_text_when_an_image_has_no_source():
+    """A source-less `<img>` is text, not a hole in the sentence.
+
+    Table cells already use the alt text when that is all a cell holds. The same image in a
+    paragraph was dropped, and the words before and after it became two elements.
+    """
+    elements = partition_html(
+        text='<p>See <img alt="the diagram"> please.</p><p>Hello<img> there.</p>',
+        languages=[""],
+    )
+
+    assert [element.text for element in elements] == [
+        "See the diagram please.",
+        "Hello there.",
+    ]
+
+
 def test_partition_html_on_ideas_page():
     elements = partition_html(example_doc_path("ideas-page.html"))
 

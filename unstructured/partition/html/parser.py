@@ -538,12 +538,34 @@ class ImageBlock(Flow):
 
     BASE64_IMAGE_REGEX = re.compile(r"^data:(image/[^;]+);base64,(.*)")
 
+    @property
+    def is_phrasing(self) -> bool:
+        """An `<img>` with no source contributes its alt text to the surrounding phrase.
+
+        A block image with a source is its own element. One with neither source nor alt text is
+        skipped, but it must not split the phrase around it: `<p>Hello<img> there.</p>` is one
+        sentence. The alt of a source-less image is that phrase's text, as it is inside a table
+        cell.
+        """
+        return not self._source()
+
+    def _source(self) -> str:
+        """`data-src` when set, otherwise `src`, with surrounding whitespace removed."""
+        return (self.get("data-src") or "").strip() or (self.get("src") or "").strip()
+
+    def iter_text_segments(self, _enclosing_emphasis: str = "") -> Iterator[TextSegment]:
+        """Alt text and tail of a source-less image, in place of a separate element."""
+        if alt := (self.get("alt") or "").strip():
+            yield TextSegment(alt, {})
+        if tail := self.tail:
+            yield TextSegment(tail, {})
+
     def iter_elements(self) -> Iterator[Element]:
         """Generate an Image element based on `src`, `data-src`, and `alt`."""
-        img_src = self.get("data-src", "").strip() or self.get("src", "").strip()
-        img_alt = self.get("alt", "").strip()
+        img_src = self._source()
+        img_alt = (self.get("alt") or "").strip()
 
-        if not img_src:  # Early exit if no image source
+        if not img_src:  # Alt text is emitted by iter_text_segments instead.
             return
 
         mime_match = self.BASE64_IMAGE_REGEX.match(img_src)
