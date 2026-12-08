@@ -2,7 +2,7 @@ name: Publish system dependency image
 
 on:
   push:
-    branches: [main]
+    branches: [main, ci/pinned-container-test-environment]
     paths:
       - docker/system-deps.Dockerfile
       - .github/workflows/system-deps-publish.yml
