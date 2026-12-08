@@ -6,14 +6,17 @@ import io
 import json
 import os
 import pathlib
-import sys
 import tempfile
 from collections.abc import Iterable
 
 import pytest
 from pytest_mock import MockFixture
 
-from test_unstructured.unit_utils import example_doc_path
+from test_unstructured.unit_utils import (
+    default_recursion_limit,
+    example_doc_path,
+    json_parses_deeper_than_it_pretty_prints,
+)
 from unstructured.chunking import register_chunking_strategy
 from unstructured.chunking.dispatch import reconstruct_table_from_chunks
 from unstructured.chunking.title import chunk_by_title
@@ -707,17 +710,16 @@ def it_rejects_non_standard_json_constants(payload: str):
         partition_json(text=payload)
 
 
-@pytest.mark.skipif(
-    not (3, 12) <= sys.version_info < (3, 14),
-    reason="Only Python 3.12 and 3.13 parse JSON nesting deeper than json.dumps() can serialize",
-)
 def and_it_raises_ValueError_when_a_valid_payload_is_too_deep_to_pretty_print():
-    # -- json.loads() (C scanner) parses deeper than json.dumps() (pure Python) can serialize,
+    # -- some interpreters parse nesting deeper than json.dumps() can pretty-print,
     # -- so a valid payload can still fail pretty-printing; that surfaces as ValueError too --
     text = "[" * 5000 + "1" + "]" * 5000
 
-    with pytest.raises(ValueError, match="nested too deeply"):
-        partition_json(text=text)
+    with default_recursion_limit():
+        if not json_parses_deeper_than_it_pretty_prints(text):
+            pytest.skip("this interpreter cannot parse deeper JSON than it can pretty-print")
+        with pytest.raises(ValueError, match="nested too deeply"):
+            partition_json(text=text)
 
 
 # -- file= routing --------------------------------------------------------------------------------
