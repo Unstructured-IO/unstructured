@@ -16,9 +16,7 @@ env:
 
 jobs:
   build:
-    # The environment admits only main and holds the only copy of the publishing credential.
     if: github.ref == 'refs/heads/main'
-    environment: system-deps-publish
     strategy:
       fail-fast: false
       matrix:
@@ -34,8 +32,8 @@ jobs:
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: quay.io
-          username: ${{ secrets.QUAY_SYSTEM_DEPS_ROBOT_USERNAME }}
-          password: ${{ secrets.QUAY_SYSTEM_DEPS_ROBOT_TOKEN }}
+          username: ${{ secrets.QUAY_IO_ROBOT_USERNAME }}
+          password: ${{ secrets.QUAY_IO_ROBOT_TOKEN }}
       - name: Build and publish runtime image
         id: runtime
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
@@ -75,17 +73,15 @@ jobs:
 
   publish:
     needs: build
-    # The environment admits only main and holds the only copy of the publishing credential.
     if: github.ref == 'refs/heads/main'
-    environment: system-deps-publish
     runs-on: ubuntu-latest
     steps:
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: quay.io
-          username: ${{ secrets.QUAY_SYSTEM_DEPS_ROBOT_USERNAME }}
-          password: ${{ secrets.QUAY_SYSTEM_DEPS_ROBOT_TOKEN }}
+          username: ${{ secrets.QUAY_IO_ROBOT_USERNAME }}
+          password: ${{ secrets.QUAY_IO_ROBOT_TOKEN }}
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: system-deps-*

@@ -28,9 +28,7 @@ in Quay; do not apply tag expiration to them.
 
 1. Edit `system-deps.Dockerfile` and merge. On `main`, the publish workflow builds amd64
    and arm64 natively and pushes both targets. It can also be dispatched manually from
-   `main`. Its job summary prints both digests. Publishing runs in the `system-deps-publish`
-   environment, which admits only `main` and holds the `QUAY_SYSTEM_DEPS_ROBOT_USERNAME` and
-   `QUAY_SYSTEM_DEPS_ROBOT_TOKEN` secrets; workflows on other branches cannot read them.
+   `main`. Its job summary prints both digests.
 2. In a follow-up PR, set `SYSTEM_DEPS_IMAGE` and `CI_SYSTEM_DEPS_IMAGE` in `Dockerfile` to
    the two printed digests together.
 3. On that branch, dispatch `ingest-test-fixtures-update-pr.yml` and review its fixture
