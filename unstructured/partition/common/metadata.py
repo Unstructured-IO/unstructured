@@ -116,7 +116,7 @@ def category_depth_from_html_tag(
       level, zero-indexed -- ``h1`` -> 0, ``h2`` -> 1, ... ``h6`` -> 5. A `Title` whose tag is not a
       heading (e.g. a styled paragraph) is treated as a top-level heading (0).
     - `ListItem`: the list-nesting depth passed in by the caller, the v1 HTML parser, which counts
-      the enclosing list containers (``ol``/``ul``/``dl``/``menu``). After parsing, the v1 HTML
+      the list items (``li``/``dd``) the element is in, including itself. After parsing, the v1 HTML
       partitioner sets the final depth from the list items containing each one, so a list not
       nested in a list item starts again at 1 (see `iter_elements_with_list_item_depths()` in the
       parser). The v2 converter serializes a whole ``ol``/``ul``/``dl`` as one element and never

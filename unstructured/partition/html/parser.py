@@ -162,8 +162,16 @@ def _normalize_text(text: str) -> str:
     return " ".join(text.strip().split())
 
 
-# -- elements whose `<li>` children are items of a list; `<menu>` is a list like `<ul>` in HTML --
-_LIST_TAGS = ("dl", "menu", "ol", "ul")
+def _list_item_depth(node: etree._Element) -> int:
+    """The number of list items `node` is in, counting `node` itself when it's a list item.
+
+    A list item is an `<li>` or a `<dd>`. Counting list items rather than the lists that contain
+    them gives an `<li>` outside any list depth 1, and gives a bulleted paragraph, like
+    `<p>• text</p>`, the depth of the list item it's in, so it's never taken to be an item of an
+    enclosing list item. Only content outside every list item has depth 0.
+    """
+    depth = sum(1 for e in node.iterancestors() if e.tag in ("li", "dd"))
+    return depth + 1 if node.tag in ("li", "dd") else depth
 
 
 def iter_elements_with_list_item_depths(elements: Iterable[Element]) -> Iterator[Element]:
@@ -171,15 +179,12 @@ def iter_elements_with_list_item_depths(elements: Iterable[Element]) -> Iterator
 
     Each list item is linked to the list item containing it while parsing, so its depth is one
     more than the depth of that list item, and a list item contained in no list item has depth 1.
-    Counting the enclosing list elements, like `<ul>`, instead would count lists that aren't nested
-    in a list item, like a list in an `<li>` with no text or in a `<dt>`. The hierarchy rules,
-    which can't tell where a list ends, would then link the deeper item to an item of an earlier
-    list.
+    The depth from parsing counts the list items enclosing it, including ones that formed no
+    `ListItem`, like an `<li>` with no text. The hierarchy rules, which can't tell where a list
+    ends, would then link a deeper item to an item of an earlier list.
 
-    A list item from bulleted text, like `<p>• text</p>`, is nested the same way when it's in a
-    list item. Otherwise it keeps depth 0 and a list item it contains has depth 1. A bulleted
-    paragraph at depth 0 in a list item would be taken by the hierarchy rules as the parent of the
-    next item of the list, or of a later list.
+    A list item from bulleted text, like `<p>• text</p>`, is nested the same way. Outside every
+    list item it keeps depth 0, and a list item it contains has depth 1.
 
     `elements` must be in document order, so a list item comes before the elements linked to it.
     """
@@ -329,13 +334,8 @@ class _ElementAccumulator:
         Delegates to the shared `category_depth_from_html_tag` helper so the v1 and v2 (ontology)
         HTML parsers compute `category_depth` identically.
         """
-        list_ancestor_count = (
-            len([e for e in self._element.iterancestors() if e.tag in _LIST_TAGS])
-            if self._element.tag in ("li", "dd")
-            else 0
-        )
         return category_depth_from_html_tag(
-            ElementCls, self._element.tag, list_ancestor_count=list_ancestor_count
+            ElementCls, self._element.tag, list_ancestor_count=_list_item_depth(self._element)
         )
 
     @property
@@ -568,7 +568,7 @@ class ListItemBlock(Flow):
         else:
             list_item = None
             elements = super().iter_elements()
-            own_item_depth = sum(1 for e in self.iterancestors() if e.tag in _LIST_TAGS)
+            own_item_depth = _list_item_depth(self)
 
         for element in elements:
             if (
@@ -609,6 +609,7 @@ class ListItemBlock(Flow):
         """
         q: deque[Flow | Phrasing] = deque(block)
         text = block.text or ""
+        is_own_text = block is self
 
         while True:
             # -- a block nested in phrasing is not valid HTML; it can't be told apart from the text
@@ -618,6 +619,15 @@ class ListItemBlock(Flow):
 
             # -- use the accumulator of this list item to retain its list-nesting depth --
             list_item = next(self._element_from_text_or_tail(text, q, ListItem), None)
+
+            # -- the normal traversal removes a leading bullet, like "•", from text other than this
+            # -- item's own first text or the text of a sole block, so the text is the same here.
+            # -- A bullet alone is dropped, as there. --
+            if list_item is not None and not is_own_text and not self._is_sole_text_block:
+                list_item.text = clean_bullets(list_item.text)
+                if not list_item.text:
+                    list_item = None
+
             if list_item is not None:
                 list_item.metadata.page_number = block._page_number
                 return list_item, [block._iter_block_items(q)]
@@ -643,6 +653,22 @@ class ListItemBlock(Flow):
                 return False
 
             text = child.tail or ""
+            is_own_text = False
+
+    @cached_property
+    def _is_sole_text_block(self) -> bool:
+        """True when this item holds only one ordinary block of text, like `<li><p>text</p></li>`.
+
+        The normal traversal uses the text of such a block as this item's own text.
+        """
+        if len(self) != 1 or (self.text or "").strip():
+            return False
+        child = self[0]
+        return (
+            type(child) in (Flow, BlockItem)
+            and not (child.tail or "").strip()
+            and all(node.is_phrasing for node in child.iterdescendants())
+        )
 
     @staticmethod
     def _starts_with_block_in_phrasing(q: deque[Flow | Phrasing]) -> bool:

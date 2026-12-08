@@ -354,7 +354,9 @@ class Describe_ElementAccumulator:
         [
             ("<p>Ford... you're turning into a penguin. Stop it.<p>", "p", Text, None),
             ("<p>* thanks for all the fish.</p>", "p", ListItem, 0),
-            ("<li>thanks for all the fish.</li>", "li", ListItem, 0),
+            # -- an `<li>` outside any list is still a list item --
+            ("<li>thanks for all the fish.</li>", "li", ListItem, 1),
+            ("<ul><li>a<p>* thanks for all the fish.</p></li></ul>", "p", ListItem, 1),
             ("<ul><li>So long</li><li>and thanks for all the fish.</li></ul>", "li", ListItem, 1),
             ("<dl><dd>So long<ol><li>and thanks for the fish.</li></ol></ul>", "li", ListItem, 2),
             ("<p>Examples</p>", "p", Title, 0),
@@ -540,7 +542,10 @@ class DescribeListItemBlock:
             ("<div><p> </p></div><p>lead</p><p>second</p>", "lead", ["second"]),
             ("<p><span> </span><br></p><p>lead</p><p>second</p>", "lead", ["second"]),
             ("<p>A</p><p>second</p>", "A", ["second"]),
-            ("<p>* lead</p><p>second</p>", "* lead", ["second"]),
+            # -- a leading bullet is removed from text in a block, as by the normal traversal --
+            ("<p>* lead</p><p>second</p>", "lead", ["second"]),
+            ("<p>• lead</p><p>second</p>", "lead", ["second"]),
+            ("<div></div>• lead<p>second</p>", "lead", ["second"]),
         ],
     )
     def it_emits_leading_text_as_list_item_and_links_the_other_blocks_to_it(
@@ -750,6 +755,53 @@ class DescribeListItemBlock:
             list(etree.fromstring(html, html_parser).find("body").iter_elements())
 
         assert (stack_depths[1] - stack_depths[0]) / 10 == frames_per_level
+
+    @pytest.mark.parametrize(
+        ("content", "expected_text"),
+        [
+            # -- the normal traversal keeps the bullet of an item's own text and of a sole block --
+            ("• own text", "• own text"),
+            ("• own text<p>second</p>", "• own text"),
+            ("<p>• sole block</p>", "• sole block"),
+            ("<p><b>• sole block</b></p>", "• sole block"),
+        ],
+    )
+    def it_keeps_the_bullet_where_the_normal_traversal_does(self, content: str, expected_text: str):
+        root = etree.fromstring(f"<ul><li>{content}</li></ul>", html_parser)
+
+        item = next(root.find("body").iter_elements())
+
+        assert item == ListItem(expected_text)
+
+    def it_drops_a_bullet_alone_as_the_normal_traversal_does(self):
+        root = etree.fromstring("<ul><li><p>•</p><p>Second.</p></li></ul>", html_parser)
+
+        (item,) = root.find("body").iter_elements()
+
+        assert item == ListItem("Second.")
+
+    def it_does_not_take_a_list_item_of_a_nested_item_as_its_own(self):
+        root = etree.fromstring(
+            '<ul><li><ul><li><img src="icon.png"><p>• Inner item.</p></li></ul>'
+            "<p>Outer continuation.</p>"
+            '<img src="icon.png"><p>• Outer item.</p><p>Outer item continuation.</p></li></ul>',
+            html_parser,
+        )
+
+        (
+            image,
+            inner,
+            outer_continuation,
+            outer_image,
+            outer,
+            outer_item_continuation,
+        ) = root.find("body").iter_elements()
+
+        assert inner == ListItem("Inner item.")
+        assert outer == ListItem("Outer item.")
+        assert outer_continuation.metadata.parent_id is None
+        assert outer_image.metadata.parent_id is None
+        assert outer_item_continuation.metadata.parent_id == outer.id
 
     def it_examines_a_deep_and_wide_blank_subtree_once(self, monkeypatch: pytest.MonkeyPatch):
         depth, width = 30, 300

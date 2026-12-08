@@ -963,7 +963,8 @@ def test_partition_html_recognizes_h1_to_h6_as_Title_with_category_depth():
     assert e.metadata.category_depth == 5
     e = elements[7]
     assert e == ListItem("- invalidly nested list item")
-    assert e.metadata.category_depth == 0
+    # -- an `<li>` outside any list is still a list item --
+    assert e.metadata.category_depth == 1
 
 
 def test_partition_html_with_widely_encompassing_pre_tag():
@@ -1563,6 +1564,9 @@ def test_partition_html_combines_list_item_links_with_heading_hierarchy():
         "<menu><li>First item.<p>Continuation.</p></li></menu>",
         # -- a list item outside any list --
         "<div><li>First item.<p>Continuation.</p></li></div>",
+        "<div><li><p>First item.</p><ul><li>Nested item.</li></ul></li></div>",
+        "<div><li><p>First item.</p><p></p></li></div>",
+        "<div><li>First item.</li></div>",
     ],
 )
 @pytest.mark.parametrize(
@@ -1665,6 +1669,31 @@ def test_partition_html_does_not_nest_later_items_under_a_bulleted_paragraph_in_
     assert "Bulleted paragraph." in first_li.text
     assert "Second item." not in first_li.text
     assert "Item of a later list." not in first_li.text
+
+
+@pytest.mark.parametrize("unique_element_ids", [True, False])
+def test_partition_html_keeps_the_content_of_an_item_out_of_a_list_item_nested_in_it(
+    unique_element_ids: bool,
+):
+    image, inner, outer_continuation = elements = partition_html(
+        text=(
+            '<ul data-page-number="1"><li><ul><li><img src="https://example.com/icon.png" alt="">'
+            "<p>• Inner item.</p></li></ul><p>Outer continuation.</p></li></ul>"
+        ),
+        unique_element_ids=unique_element_ids,
+        languages=[""],
+    )
+
+    assert inner.category == "ListItem"
+    assert outer_continuation.metadata.parent_id is None
+
+    html = elements_to_html(elements)
+
+    inner_li = next(
+        li for li in BeautifulSoup(html, "html.parser").find_all("li") if "Inner" in li.text
+    )
+    assert "Outer continuation." not in inner_li.text
+    assert "Outer continuation." in html
 
 
 def test_partition_html_retains_the_section_of_a_heading_inside_a_list_item():
