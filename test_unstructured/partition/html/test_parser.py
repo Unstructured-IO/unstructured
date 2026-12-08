@@ -780,6 +780,46 @@ class DescribeListItemBlock:
 
         assert item == ListItem("Second.")
 
+    @pytest.mark.parametrize(
+        "nested_list",
+        [
+            "<dl><dt>• Inner term.</dt><dd>Definition.</dd></dl>",
+            "<dl><dt><p>• Inner term.</p></dt></dl>",
+            "<ul><p>• Inner term.</p></ul>",
+        ],
+    )
+    def it_does_not_take_a_list_item_of_a_nested_list_as_its_own(self, nested_list: str):
+        root = etree.fromstring(
+            f"<ul><li>{nested_list}<p>Outer continuation.</p></li></ul>", html_parser
+        )
+
+        elements = list(root.find("body").iter_elements())
+
+        assert elements[0] == ListItem("Inner term.")
+        assert elements[-1].text == "Outer continuation."
+        assert all(e.metadata.parent_id is None for e in elements)
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            # -- the same rule whether the item starts with its text or with something else --
+            'First.<img src="i.png">• Second.<p>Continuation.</p>',
+            '<img src="i.png">• First.<img src="i.png">• Second.<p>Continuation.</p>',
+            '<img src="i.png"><p>• First.</p><p>• Second.</p><p>Continuation.</p>',
+        ],
+    )
+    def it_links_everything_after_its_first_list_item_to_that_list_item(self, content: str):
+        root = etree.fromstring(f"<ul><li>{content}</li></ul>", html_parser)
+
+        elements = [e for e in root.find("body").iter_elements() if e.text]
+
+        first, second, continuation = elements
+        assert first == ListItem("First.")
+        assert first.metadata.parent_id is None
+        assert second == ListItem("Second.")
+        assert second.metadata.parent_id == first.id
+        assert continuation.metadata.parent_id == first.id
+
     def it_does_not_take_a_list_item_of_a_nested_item_as_its_own(self):
         root = etree.fromstring(
             '<ul><li><ul><li><img src="icon.png"><p>• Inner item.</p></li></ul>'

@@ -167,11 +167,29 @@ def _list_item_depth(node: etree._Element) -> int:
 
     A list item is an `<li>` or a `<dd>`. Counting list items rather than the lists that contain
     them gives an `<li>` outside any list depth 1, and gives a bulleted paragraph, like
-    `<p>• text</p>`, the depth of the list item it's in, so it's never taken to be an item of an
-    enclosing list item. Only content outside every list item has depth 0.
+    `<p>• text</p>`, the depth of the list item it's in. Only content outside every list item has
+    depth 0.
+
+    Content of a list nested in a list item, outside that list's own items, is one level deeper
+    than the content of the list item itself. This includes a definition term, like the
+    `<dt>• term</dt>` of a nested `<dl>`, and text placed directly in a nested `<ul>`. So only the
+    list item's own content can be taken as one of its list items.
     """
-    depth = sum(1 for e in node.iterancestors() if e.tag in ("li", "dd"))
-    return depth + 1 if node.tag in ("li", "dd") else depth
+    ancestors = list(node.iterancestors())
+    depth = sum(1 for e in ancestors if e.tag in _LIST_ITEM_TAGS)
+    if node.tag in _LIST_ITEM_TAGS:
+        return depth + 1
+    if depth:
+        for e in [node, *ancestors]:
+            if e.tag in _LIST_ITEM_TAGS:
+                break
+            if e.tag in _NESTED_LIST_TAGS:
+                return depth + 1
+    return depth
+
+
+_LIST_ITEM_TAGS = ("li", "dd")
+_NESTED_LIST_TAGS = ("dl", "dt", "menu", "ol", "ul")
 
 
 def iter_elements_with_list_item_depths(elements: Iterable[Element]) -> Iterator[Element]:
@@ -551,10 +569,10 @@ class ListItemBlock(Flow):
 
         An item led by anything other than text, like a heading or an image, gets the normal
         traversal. It can still form a `ListItem` of its own later, like one from bulleted text
-        after an image, directly or in a block like `<p>`. The blocks after that one, including a
-        nested list, are linked to it the same way, before an enclosing list item can claim them. A
-        later `ListItem` of this item starts a new one. A `ListItem` of a list nested in this item
-        is deeper than this item, so it's never taken to be one of this item's own.
+        after an image, directly or in a block like `<p>`. The first one is linked to like a leading
+        `ListItem`: the blocks after it, including a nested list and any later `ListItem` of this
+        item, are linked to it before an enclosing list item can claim them. A `ListItem` of a list
+        nested in this item is deeper than this item, so it's never taken to be one of its own.
 
         Both cases are traversed in this one generator, so each level of list nesting adds no more
         generators to the stack than the normal traversal does.
@@ -573,6 +591,7 @@ class ListItemBlock(Flow):
         for element in elements:
             if (
                 own_item_depth is not None
+                and list_item is None
                 and isinstance(element, ListItem)
                 and (element.metadata.category_depth or 0) <= own_item_depth
                 and element.metadata.parent_id is None

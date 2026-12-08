@@ -1696,6 +1696,44 @@ def test_partition_html_keeps_the_content_of_an_item_out_of_a_list_item_nested_i
     assert "Outer continuation." in html
 
 
+@pytest.mark.parametrize(
+    "nested_list",
+    [
+        "<dl><dt>• Inner term.</dt><dd>Definition.</dd></dl>",
+        "<dl><dt><p>• Inner term.</p></dt></dl>",
+        "<ul><p>• Inner term.</p></ul>",
+    ],
+)
+@pytest.mark.parametrize("heading", ["", "<h1>Heading</h1>"])
+@pytest.mark.parametrize("unique_element_ids", [True, False])
+def test_partition_html_keeps_an_item_s_content_out_of_a_list_nested_in_it(
+    unique_element_ids: bool, heading: str, nested_list: str
+):
+    elements = partition_html(
+        text=(
+            f'<div data-page-number="1">{heading}'
+            f"<ul><li>{nested_list}<p>Outer continuation.</p></li></ul></div>"
+        ),
+        unique_element_ids=unique_element_ids,
+        languages=[""],
+    )
+
+    heading_id = elements[0].id if heading else None
+    term = next(e for e in elements if e.text == "Inner term.")
+    outer_continuation = elements[-1]
+    assert term.category == "ListItem"
+    assert outer_continuation.text == "Outer continuation."
+    assert outer_continuation.metadata.parent_id == heading_id
+
+    html = elements_to_html(elements)
+
+    term_li = next(
+        li for li in BeautifulSoup(html, "html.parser").find_all("li") if "Inner term." in li.text
+    )
+    assert "Outer continuation." not in term_li.text
+    assert "Outer continuation." in html
+
+
 def test_partition_html_retains_the_section_of_a_heading_inside_a_list_item():
     item, continuation, heading, section_text = partition_html(
         text=(
