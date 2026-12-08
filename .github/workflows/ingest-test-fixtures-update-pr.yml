@@ -11,31 +11,11 @@ permissions:
   contents: read
 
 jobs:
-  system-deps-image:
-    runs-on: ubuntu-latest
-    outputs:
-      image: ${{ steps.image.outputs.image }}
-    steps:
-      - uses: actions/checkout@v4
-      - id: image
-        name: Read pinned CI image
-        shell: bash
-        run: |
-          runtime=$(sed -n 's/^ARG SYSTEM_DEPS_IMAGE=//p' Dockerfile)
-          ci=$(sed -n 's/^ARG CI_SYSTEM_DEPS_IMAGE=//p' Dockerfile)
-          for image in "$runtime" "$ci"; do
-            if [[ ! "$image" =~ ^quay.io/unstructured-io/unstructured@sha256:[a-f0-9]{64}$ ]]; then
-              echo 'Publish the system images and pin both digests in Dockerfile before running tests.' >&2
-              exit 1
-            fi
-          done
-          echo "image=$ci" >>"$GITHUB_OUTPUT"
-
   update-fixtures-and-pr:
     runs-on: ubuntu-latest
-    needs: system-deps-image
     container:
-      image: ${{ needs.system-deps-image.outputs.image }}
+      # Must match the CI test image in ci.yml.
+      image: quay.io/unstructured-io/unstructured@sha256:d20da815c7ae1b42c22ef925bd7dd95cd376eb099a6b07dea72c1232691407df
       options: --add-host host.docker.internal:host-gateway
       volumes:
         - /var/run/docker.sock:/var/run/docker.sock

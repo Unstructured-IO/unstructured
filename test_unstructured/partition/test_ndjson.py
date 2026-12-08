@@ -7,6 +7,7 @@ import json
 import os
 import pathlib
 import tempfile
+from types import SimpleNamespace
 
 import pytest
 from pytest_mock import MockFixture
@@ -18,6 +19,7 @@ from test_unstructured.unit_utils import (
 )
 from unstructured.documents.elements import CompositeElement, TableChunk, Text, Title
 from unstructured.file_utils.model import FileType
+from unstructured.partition.common import json_partitioning
 from unstructured.partition.email import partition_email
 from unstructured.partition.html import partition_html
 from unstructured.partition.ndjson import partition_ndjson
@@ -450,6 +452,16 @@ def and_it_raises_ValueError_when_a_valid_line_is_too_deep_to_pretty_print():
             pytest.skip("this interpreter cannot parse deeper JSON than it can pretty-print")
         with pytest.raises(ValueError, match="nested too deeply"):
             partition_ndjson(text=text)
+
+
+def and_it_raises_ValueError_when_pretty_printing_a_valid_line_exceeds_the_recursion_limit(
+    mocker: MockFixture,
+):
+    json_module = SimpleNamespace(dumps=mocker.Mock(side_effect=RecursionError))
+    mocker.patch.object(json_partitioning, "json", json_module)
+
+    with pytest.raises(ValueError, match="nested too deeply"):
+        partition_ndjson(text='{"make": "Fabrikam", "specs": [1, 2]}\n')
 
 
 # -- file= routing --------------------------------------------------------------------------------
