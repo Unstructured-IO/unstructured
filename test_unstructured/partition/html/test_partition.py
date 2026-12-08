@@ -1734,6 +1734,47 @@ def test_partition_html_keeps_an_item_s_content_out_of_a_list_nested_in_it(
     assert "Outer continuation." in html
 
 
+@pytest.mark.parametrize(
+    "bulleted",
+    [
+        "<dl><dt>• Bulleted.</dt><dd><p>Definition.</p><ul><li>Nested item.</li></ul></dd></dl>",
+        "<dl><dt>• Bulleted.</dt><dd>Definition.</dd></dl>",
+        "<p>• Bulleted.</p>",
+        "<p>• Bulleted.</p><ul><li><p>First.</p><p>More.</p></li></ul>",
+    ],
+)
+@pytest.mark.parametrize("heading", ["", "<h1>Heading</h1>"])
+@pytest.mark.parametrize("unique_element_ids", [True, False])
+def test_partition_html_does_not_nest_a_later_list_under_bulleted_text(
+    unique_element_ids: bool, heading: str, bulleted: str
+):
+    elements = partition_html(
+        text=(
+            f'<div data-page-number="1">{heading}{bulleted}<ul><li>Unrelated item.</li></ul></div>'
+        ),
+        unique_element_ids=unique_element_ids,
+        languages=[""],
+    )
+
+    heading_id = elements[0].id if heading else None
+    bulleted_item = next(e for e in elements if e.text == "Bulleted.")
+    unrelated = elements[-1]
+    assert bulleted_item.category == unrelated.category == "ListItem"
+    assert unrelated.text == "Unrelated item."
+    assert unrelated.metadata.parent_id == heading_id
+    assert [e.metadata.parent_id for e in elements if e.category == "ListItem"].count(
+        bulleted_item.id
+    ) == 0
+
+    html = elements_to_html(elements)
+
+    bulleted_li = next(
+        li for li in BeautifulSoup(html, "html.parser").find_all("li") if "Bulleted." in li.text
+    )
+    assert "Unrelated item." not in bulleted_li.text
+    assert "Unrelated item." in html
+
+
 def test_partition_html_retains_the_section_of_a_heading_inside_a_list_item():
     item, continuation, heading, section_text = partition_html(
         text=(

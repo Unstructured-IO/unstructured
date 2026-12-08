@@ -201,8 +201,12 @@ def iter_elements_with_list_item_depths(elements: Iterable[Element]) -> Iterator
     `ListItem`, like an `<li>` with no text. The hierarchy rules, which can't tell where a list
     ends, would then link a deeper item to an item of an earlier list.
 
-    A list item from bulleted text, like `<p>• text</p>`, is nested the same way. Outside every
-    list item it keeps depth 0, and a list item it contains has depth 1.
+    A list item from bulleted text, like `<p>• text</p>`, is nested the same way, and outside
+    every list item it has depth 1 too. At depth 0 the hierarchy rules would take it as the parent
+    of the next list item, even of a separate list after it.
+
+    So every list item not contained in a list item has depth 1, and a list item is only ever
+    nested in a list item that contains it in the HTML.
 
     `elements` must be in document order, so a list item comes before the elements linked to it.
     """
@@ -211,10 +215,7 @@ def iter_elements_with_list_item_depths(elements: Iterable[Element]) -> Iterator
         if isinstance(element, ListItem):
             parent_id = element.metadata.parent_id
             parent_depth = depths.get(parent_id) if parent_id is not None else None
-            if parent_depth is not None:
-                depth = parent_depth + 1
-            else:
-                depth = 1 if (element.metadata.category_depth or 0) > 0 else 0
+            depth = 1 if parent_depth is None else parent_depth + 1
             element.metadata.category_depth = depths[element.id] = depth
         yield element
 
