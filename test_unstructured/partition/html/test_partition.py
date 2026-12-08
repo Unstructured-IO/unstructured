@@ -1420,6 +1420,49 @@ def test_partition_html_keeps_only_the_data_of_a_table_with_controls_in_a_form()
     )
 
 
+def test_partition_html_skips_a_template_in_a_controls_only_table_cell_in_a_form():
+    html_text = (
+        "<body><form><table><tr><td>"
+        "<template><p>Payment declined.</p></template><label>Card number</label><input/>"
+        "</td></tr></table></form></body>"
+    )
+
+    assert partition_html(text=html_text) == []
+
+
+def test_partition_html_skips_a_template_but_keeps_its_tail_in_a_table_cell_in_a_form():
+    html_text = (
+        "<body><form><table><tr><th>Total</th><td>"
+        "<template><p>Payment declined.</p></template>$42.00 <label>Pay</label>"
+        "</td></tr></table></form></body>"
+    )
+
+    (table,) = partition_html(text=html_text)
+
+    assert table.text == "Total $42.00"
+    assert table.metadata.text_as_html == "<table><tr><th>Total</th><td>$42.00</td></tr></table>"
+
+
+def test_partition_html_keeps_control_text_of_a_table_in_a_main_inside_a_form():
+    # -- partitioning starts from the `<main>`, so the enclosing form is never read and the table
+    # -- keeps the output it had before forms were read --
+    html_text = (
+        "<body><form><main><table>"
+        "<tr><th>Plan</th><th>Seats</th></tr>"
+        "<tr><td>Team <label>(change)</label></td>"
+        '<td><select><option selected="">10</option><option>20</option></select></td></tr>'
+        "</table></main></form></body>"
+    )
+
+    (table,) = partition_html(text=html_text)
+
+    assert table.text == "Plan Seats Team (change) 10"
+    assert table.metadata.text_as_html == (
+        "<table><tr><th>Plan</th><th>Seats</th></tr>"
+        "<tr><td>Team (change)</td><td>10</td></tr></table>"
+    )
+
+
 @pytest.mark.parametrize("container", ["template", "nav", "dialog", "details", "svg"])
 def test_partition_html_ignores_a_discarded_heading_when_deciding_to_read_a_form(container: str):
     html_text = (

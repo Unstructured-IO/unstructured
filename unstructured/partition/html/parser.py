@@ -573,7 +573,9 @@ class TableBlock(Flow):
         # -- a cell within a table within a cell too.)
 
         html_parts = ["<table>"]
-        in_form = any(isinstance(e, Form) for e in self.iterancestors())
+        # -- a table reached by reading an enclosing form; not one inside a `<main>` the
+        # -- partitioner starts from, whose enclosing form is never read --
+        in_form = any(isinstance(e, Form) and e.is_being_read for e in self.iterancestors())
         caption_texts: list[str] = []
         row_texts: list[str] = []
 
@@ -585,9 +587,10 @@ class TableBlock(Flow):
             contributes only those options, each by its `label` when set, as a browser shows it, so
             a seat picker set to 10 reads "10 seats".
 
-            A table inside a `<form>` is usually the form's layout, so there the text of its
-            controls, like labels, buttons, selects and textareas, is skipped as it is elsewhere in
-            the form.
+            A table read as part of a `<form>` is usually the form's layout, so there the content
+            of its controls, like labels, buttons, selects and textareas, and of any other element
+            whose content is discarded, like `<template>`, is skipped as it is elsewhere in the
+            form. Its tail is kept.
             """
             if node.text:
                 yield node.text
@@ -595,8 +598,9 @@ class TableBlock(Flow):
                 if child.tag == "img":
                     if alt := child.get("alt"):
                         yield alt
-                elif in_form and child.tag in Form.CONTROL_TAGS:
-                    # -- in a form, a control's label, value or options are not document text --
+                elif in_form and isinstance(child, (RemovedBlock, RemovedPhrasing)):
+                    # -- in a form, a control's label, value or options are not document text, nor
+                    # -- is the content of an element like `<template>` --
                     pass
                 elif child.tag == "select" and (
                     selected := [o for o in child.iter("option") if o.get("selected") is not None]
@@ -700,14 +704,12 @@ class Form(Flow):
 
     So a form that holds document structure, like a heading, table or sectioning element, is read
     like a `<div>`. The controls inside it (`<input>`, `<label>`, `<textarea>`, `<select>`,
-    `<button>`) are still skipped, including in a table. Any other form is skipped whole.
+    `<button>`) and the content of elements like `<template>` are still skipped, including in a
+    table. Any other form is skipped whole.
 
     Structure inside a subtree that is never extracted, like `<template>`, `<nav>` or `<dialog>`,
     does not count.
     """
-
-    CONTROL_TAGS = frozenset(("button", "datalist", "input", "label", "select", "textarea"))
-    """Form controls, whose text is user-interface rather than document content."""
 
     _DOCUMENT_CONTENT_TAGS = frozenset(
         ("article", "h1", "h2", "h3", "h4", "h5", "h6", "main", "section", "table")
@@ -715,6 +717,17 @@ class Form(Flow):
 
     _HOLDS_DOCUMENT_CONTENT_ATTR = "data-unstructured-form-holds-document-content"
     """Marks a form found to hold document content before optional `<header>` removal."""
+
+    _BEING_READ_ATTR = "data-unstructured-form-being-read"
+    """Marks a form whose content is being read, so tables in it can leave out its controls."""
+
+    @property
+    def is_being_read(self) -> bool:
+        """True when this form was admitted and its content is being read.
+
+        False for a form the partitioner never reads, like one around the `<main>` it starts from.
+        """
+        return self.get(self._BEING_READ_ATTR) is not None
 
     @classmethod
     def mark_forms_holding_document_content(cls, root: etree._Element) -> None:
@@ -731,6 +744,7 @@ class Form(Flow):
         """Generate elements for a form that wraps document content, otherwise none."""
         if self.get(self._HOLDS_DOCUMENT_CONTENT_ATTR) is None and not self._holds_document_content:
             return
+        self.set(self._BEING_READ_ATTR, "")
         yield from super().iter_elements()
 
     @property
