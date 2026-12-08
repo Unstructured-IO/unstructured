@@ -154,11 +154,17 @@ def test_remove_punctuation(text, expected):
         ("Item\xa01A", "Item 1A"),
         ("  Risk factors ", "Risk factors"),
         ("Risk   factors ", "Risk factors"),
+        ("ITEM 1.\r\nBUSINESS", "ITEM 1. BUSINESS"),
+        ("ITEM\t1.\tBUSINESS", "ITEM 1. BUSINESS"),
+        ("Line\x0bfeed", "Line feed"),
+        ("Page\x0cbreak", "Page break"),
     ],
 )
 def test_clean_extra_whitespace(text, expected):
     assert core.clean_extra_whitespace(text) == expected
     assert core.clean(text=text, extra_whitespace=True) == expected
+    cleaned, _moved = core.clean_extra_whitespace_with_index_run(text)
+    assert cleaned == expected
 
 
 @pytest.mark.parametrize(
