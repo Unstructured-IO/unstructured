@@ -573,6 +573,7 @@ class TableBlock(Flow):
         # -- a cell within a table within a cell too.)
 
         html_parts = ["<table>"]
+        in_form = any(isinstance(e, Form) for e in self.iterancestors())
         caption_texts: list[str] = []
         row_texts: list[str] = []
 
@@ -583,6 +584,10 @@ class TableBlock(Flow):
             holds, so its alt text is the cell's text. A `<select>` with options marked `selected`
             contributes only those options, each by its `label` when set, as a browser shows it, so
             a seat picker set to 10 reads "10 seats".
+
+            A table inside a `<form>` is usually the form's layout, so there the text of its
+            controls, like labels, buttons, selects and textareas, is skipped as it is elsewhere in
+            the form.
             """
             if node.text:
                 yield node.text
@@ -590,6 +595,9 @@ class TableBlock(Flow):
                 if child.tag == "img":
                     if alt := child.get("alt"):
                         yield alt
+                elif in_form and child.tag in Form.CONTROL_TAGS:
+                    # -- in a form, a control's label, value or options are not document text --
+                    pass
                 elif child.tag == "select" and (
                     selected := [o for o in child.iter("option") if o.get("selected") is not None]
                 ):
@@ -692,26 +700,55 @@ class Form(Flow):
 
     So a form that holds document structure, like a heading, table or sectioning element, is read
     like a `<div>`. The controls inside it (`<input>`, `<label>`, `<textarea>`, `<select>`,
-    `<button>`) are still skipped by their own element classes. Any other form is skipped whole.
+    `<button>`) are still skipped, including in a table. Any other form is skipped whole.
+
+    Structure inside a subtree that is never extracted, like `<template>`, `<nav>` or `<dialog>`,
+    does not count.
     """
+
+    CONTROL_TAGS = frozenset(("button", "datalist", "input", "label", "select", "textarea"))
+    """Form controls, whose text is user-interface rather than document content."""
 
     _DOCUMENT_CONTENT_TAGS = frozenset(
         ("article", "h1", "h2", "h3", "h4", "h5", "h6", "main", "section", "table")
     )
 
+    _HOLDS_DOCUMENT_CONTENT_ATTR = "data-unstructured-form-holds-document-content"
+    """Marks a form found to hold document content before optional `<header>` removal."""
+
+    @classmethod
+    def mark_forms_holding_document_content(cls, root: etree._Element) -> None:
+        """Record which forms under `root` hold document content.
+
+        Called before `<header>` and `<footer>` elements are removed when the caller skips them,
+        so a form whose only heading is in its `<header>` still has its other content read.
+        """
+        for form in root.iter("form"):
+            if isinstance(form, Form) and form._holds_document_content:
+                form.set(cls._HOLDS_DOCUMENT_CONTENT_ATTR, "")
+
     def iter_elements(self) -> Iterator[Element]:
         """Generate elements for a form that wraps document content, otherwise none."""
-        if not self._holds_document_content:
+        if self.get(self._HOLDS_DOCUMENT_CONTENT_ATTR) is None and not self._holds_document_content:
             return
         yield from super().iter_elements()
 
     @property
     def _holds_document_content(self) -> bool:
-        """True when a heading, table or sectioning element is nested anywhere in this form."""
-        return any(
-            isinstance(e.tag, str) and e.tag in self._DOCUMENT_CONTENT_TAGS
-            for e in self.iterdescendants()
-        )
+        """True when a heading, table or sectioning element is in this form and would be read.
+
+        Structure under an element whose content is discarded, like `<template>` or `<nav>`, is
+        ignored.
+        """
+        stack: list[etree._Element] = list(self)
+        while stack:
+            e = stack.pop()
+            if isinstance(e, (RemovedBlock, RemovedPhrasing)) or not isinstance(e.tag, str):
+                continue
+            if e.tag in self._DOCUMENT_CONTENT_TAGS:
+                return True
+            stack.extend(e)
+        return False
 
 
 # -- PHRASING ELEMENTS ---------------------------------------------------------------------------

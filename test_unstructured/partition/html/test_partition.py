@@ -1388,6 +1388,107 @@ def test_partition_html_still_skips_a_form_without_document_content():
     ]
 
 
+def test_partition_html_skips_a_layout_table_of_controls_in_a_form():
+    html_text = (
+        "<body><form><h2>Leave a comment</h2><table>"
+        "<tr><td><label>Comment</label></td><td><textarea>Draft comment</textarea></td></tr>"
+        '<tr><td><select><option selected="">Public</option></select></td>'
+        "<td><button>Send</button><input type='submit' value='Post'/></td></tr>"
+        "</table></form></body>"
+    )
+
+    elements = partition_html(text=html_text)
+
+    assert [(e.category, e.text) for e in elements] == [("Title", "Leave a comment")]
+
+
+def test_partition_html_keeps_only_the_data_of_a_table_with_controls_in_a_form():
+    html_text = (
+        "<body><form><table>"
+        "<tr><th>Item</th><th>Qty</th></tr>"
+        "<tr><td>Widget <label>Remove</label></td>"
+        '<td>3 <select><option selected="">3</option></select><button>Update</button></td></tr>'
+        "</table></form></body>"
+    )
+
+    (table,) = partition_html(text=html_text)
+
+    assert table.category == "Table"
+    assert table.text == "Item Qty Widget 3"
+    assert table.metadata.text_as_html == (
+        "<table><tr><th>Item</th><th>Qty</th></tr><tr><td>Widget</td><td>3</td></tr></table>"
+    )
+
+
+@pytest.mark.parametrize("container", ["template", "nav", "dialog", "details", "svg"])
+def test_partition_html_ignores_a_discarded_heading_when_deciding_to_read_a_form(container: str):
+    html_text = (
+        "<body><form>"
+        f"<{container}><h2>Unused validation message</h2></{container}>"
+        "<p>You must have Flash 10 installed to download this file.</p>"
+        "</form><p>Thank you for visiting our website today.</p></body>"
+    )
+
+    elements = partition_html(text=html_text)
+
+    assert [e.text for e in elements] == ["Thank you for visiting our website today."]
+
+
+def test_partition_html_reads_a_form_with_a_visible_heading_beside_a_discarded_one():
+    html_text = (
+        "<body><form>"
+        "<template><h2>Unused validation message</h2></template>"
+        "<h2>Opening hours</h2>"
+        "<p>The library is open from nine until five on weekdays.</p>"
+        "</form></body>"
+    )
+
+    elements = partition_html(text=html_text)
+
+    assert [e.text for e in elements] == [
+        "Opening hours",
+        "The library is open from nine until five on weekdays.",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("skip_headers_and_footers", "expected"),
+    [
+        (
+            False,
+            ["Annual Report", "Revenue grew by twelve percent compared with the previous year."],
+        ),
+        (True, ["Revenue grew by twelve percent compared with the previous year."]),
+    ],
+)
+def test_partition_html_reads_a_form_whose_only_heading_is_in_its_header(
+    skip_headers_and_footers: bool, expected: list[str]
+):
+    html_text = (
+        "<body><form>"
+        "<header><h1>Annual Report</h1></header>"
+        "<p>Revenue grew by twelve percent compared with the previous year.</p>"
+        "</form></body>"
+    )
+
+    elements = partition_html(text=html_text, skip_headers_and_footers=skip_headers_and_footers)
+
+    assert [e.text for e in elements] == expected
+
+
+def test_partition_html_ignores_a_discarded_heading_in_a_form_header_when_skipping_headers():
+    html_text = (
+        "<body><form>"
+        "<header><nav><h2>Menu</h2></nav></header>"
+        "<p>You must have Flash 10 installed to download this file.</p>"
+        "</form></body>"
+    )
+
+    elements = partition_html(text=html_text, skip_headers_and_footers=True)
+
+    assert elements == []
+
+
 # ================================================================================================
 # OTHER ARGS
 # ================================================================================================
