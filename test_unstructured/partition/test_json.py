@@ -708,8 +708,8 @@ def it_rejects_non_standard_json_constants(payload: str):
 
 
 @pytest.mark.skipif(
-    sys.version_info >= (3, 14),
-    reason="Python 3.14+ json encoder no longer hits a RecursionError at this depth",
+    not (3, 12) <= sys.version_info < (3, 14),
+    reason="Only Python 3.12 and 3.13 parse JSON nesting deeper than json.dumps() can serialize",
 )
 def and_it_raises_ValueError_when_a_valid_payload_is_too_deep_to_pretty_print():
     # -- json.loads() (C scanner) parses deeper than json.dumps() (pure Python) can serialize,
