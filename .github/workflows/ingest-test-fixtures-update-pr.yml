@@ -45,6 +45,9 @@ jobs:
     steps:
       # actions/checkout MUST come before auth
       - uses: "actions/checkout@v4"
+      # The container user differs from the runner user that owns the checkout.
+      - name: Trust the checkout for git
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - uses: ./.github/actions/container-cache
         with:
           python-version: ${{ env.PYTHON_VERSION }}
