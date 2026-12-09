@@ -90,6 +90,8 @@ jobs:
       run: uv sync --locked --only-group lint
     - name: Lint
       run: make check
+    - name: Check system dependency image pins
+      run: bash scripts/ci/check-system-deps-pins.sh
 
   shellcheck:
     runs-on: ubuntu-latest
@@ -113,17 +115,21 @@ jobs:
       matrix:
         python-version: ["3.11", "3.12", "3.13", "3.14"]
     runs-on: opensource-linux-8core
+    container:
+      # Published from docker/system-deps.Dockerfile; see docker/README-system-deps.md.
+      image: &ci-system-deps-image quay.io/unstructured-io/unstructured@sha256:d20da815c7ae1b42c22ef925bd7dd95cd376eb099a6b07dea72c1232691407df
+    defaults:
+      run:
+        shell: bash
     steps:
     - uses: actions/checkout@v4
-    - uses: ./.github/actions/base-cache
+    - uses: ./.github/actions/container-cache
       with:
         python-version: ${{ matrix.python-version }}
-    - name: Install system dependencies
-      run: bash scripts/ci/install-system-deps.sh
     - name: Test
       env:
         UNS_API_KEY: ${{ secrets.UNS_API_KEY }}
-        TESSERACT_VERSION: "5.5.1"
+        TESSERACT_VERSION: "5.5.2"
       run: |
         installed_tesseract_version=$(tesseract --version | grep -oP '(?<=tesseract )\d+\.\d+\.\d+')
         if [ "$installed_tesseract_version" != "${{env.TESSERACT_VERSION}}" ]; then
@@ -181,32 +187,18 @@ jobs:
           - extra: xlsx
             uv-extras: "--extra xlsx"
     runs-on: opensource-linux-8core
+    container:
+      image: *ci-system-deps-image
+    defaults:
+      run:
+        shell: bash
     steps:
     - uses: actions/checkout@v4
-    - name: Install uv
-      uses: astral-sh/setup-uv@v5
-      with:
-        enable-cache: true
-    - name: Set up Python ${{ matrix.python-version }}
-      uses: actions/setup-python@v5
+    - uses: ./.github/actions/container-cache
       with:
         python-version: ${{ matrix.python-version }}
-    - name: Install extra dependencies
-      run: |
-        uv sync --locked ${{ matrix.uv-extras }} --group test
-    - name: Install document system dependencies
-      if: matrix.extra != 'pdf-image'
-      run: |
-        packages=(libmagic-dev)
-        case "${{ matrix.extra }}" in
-          # The doc/ppt tests exercise legacy formats through LibreOffice.
-          docx|pptx) packages+=(libreoffice) ;;
-        esac
-        bash scripts/ci/install-system-deps.sh --packages-only "${packages[@]}"
-    - name: Install system dependencies
-      if: matrix.extra == 'pdf-image'
-      run: |
-        bash scripts/ci/install-system-deps.sh
+        uv-extras: ${{ matrix.uv-extras }}
+        groups: --group test
     - name: Test
       env:
         UNS_API_KEY: ${{ secrets.UNS_API_KEY }}
@@ -219,18 +211,20 @@ jobs:
       matrix:
         python-version: ["3.12"]
     runs-on: opensource-linux-8core
+    container:
+      image: *ci-system-deps-image
+      options: --add-host host.docker.internal:host-gateway
+      volumes:
+        - /var/run/docker.sock:/var/run/docker.sock
+    defaults:
+      run:
+        shell: bash
     steps:
     # actions/checkout MUST come before auth
     - uses: 'actions/checkout@v4'
-    - uses: ./.github/actions/base-cache
+    - uses: ./.github/actions/container-cache
       with:
         python-version: ${{ matrix.python-version }}
-    - name: Set up Docker
-      uses: docker/setup-docker-action@v4
-    - name: Set up Docker Compose
-      uses: docker/setup-compose-action@v1
-    - name: Install system dependencies
-      run: bash scripts/ci/install-system-deps.sh diffstat
     - name: Test (end-to-end)
       env:
         AIRTABLE_PERSONAL_ACCESS_TOKEN: ${{ secrets.AIRTABLE_PERSONAL_ACCESS_TOKEN }}
@@ -275,6 +269,7 @@ jobs:
         ASTRA_DB_APPLICATION_TOKEN: ${{secrets.ASTRA_DB_TOKEN}}
         ASTRA_DB_API_ENDPOINT: ${{secrets.ASTRA_DB_ENDPOINT}}
         MXBAI_API_KEY: ${{secrets.MXBAI_API_KEY}}
+        MINIO_ENDPOINT_URL: "http://host.docker.internal:9000"
         OCR_AGENT: "unstructured.partition.utils.ocr_models.tesseract_ocr.OCRAgentTesseract"
         CI: "true"
       run: |
@@ -285,16 +280,20 @@ jobs:
       matrix:
         python-version: ["3.12"]
     runs-on: ubuntu-latest
+    container:
+      image: *ci-system-deps-image
+    defaults:
+      run:
+        shell: bash
     steps:
     - uses: 'actions/checkout@v4'
-    - uses: ./.github/actions/base-cache
+    - uses: ./.github/actions/container-cache
       with:
         python-version: ${{ matrix.python-version }}
     - name: Test HTML fixtures
       env:
         OVERWRITE_FIXTURES: "false"
       run: |
-        sudo apt-get install diffstat
         uv run --no-sync ./test_unstructured_ingest/check-diff-expected-output-html.sh
 
   test_json_to_markdown:
@@ -302,16 +301,20 @@ jobs:
       matrix:
         python-version: ["3.12"]
     runs-on: ubuntu-latest
+    container:
+      image: *ci-system-deps-image
+    defaults:
+      run:
+        shell: bash
     steps:
     - uses: 'actions/checkout@v4'
-    - uses: ./.github/actions/base-cache
+    - uses: ./.github/actions/container-cache
       with:
         python-version: ${{ matrix.python-version }}
     - name: Test markdown fixtures
       env:
         OVERWRITE_FIXTURES: "false"
       run: |
-        sudo apt-get install diffstat
         uv run --no-sync ./test_unstructured_ingest/check-diff-expected-output-markdown.sh
 
   # TODO - figure out best practice for caching docker images
