@@ -165,6 +165,18 @@ class _TableRowRenderer(HTMLFormatter):
         self._html = io.StringIO() if include_html else None
         self._text = io.StringIO()
 
+    def _get_formatted_values(self) -> dict[int, list[str]]:
+        # -- Pandas writes a missing date or duration as "NaT" whatever `na_rep` says. Leave it
+        # -- empty like any other missing cell, so a blank date cell stays blank. --
+        values = super()._get_formatted_values()
+        frame = self.fmt.tr_frame
+        for i, column_values in values.items():
+            column = frame.iloc[:, i]
+            if column.dtype.kind in "mM":
+                missing = column.isna().tolist()
+                values[i] = ["" if na else value for value, na in zip(column_values, missing)]
+        return values
+
     def write_tr(self, *args: Any, **kwargs: Any) -> None:
         self.elements.clear()
         super().write_tr(*args, **kwargs)
