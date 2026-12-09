@@ -179,3 +179,16 @@ def test_vis_polygons_with_index():
         mock_vis_points.assert_called_once()
 
         assert np.array_equal(result_img, img)
+
+
+@pytest.mark.parametrize("recursive_func", [xycut.recursive_xy_cut, xycut.recursive_xy_cut_swapped])
+def test_recursive_xy_cut_keeps_tied_boxes_in_input_order(recursive_func):
+    # One column of overlapping boxes whose top edges repeat, enough of them that numpy's default
+    # argsort reorders the ties, in an order that depends on the SIMD code it picks for the CPU.
+    # Callers pass boxes already sorted by full-precision coordinates, so ties must keep that
+    # order on every CPU.
+    tops = [index % 3 for index in range(24)]
+    boxes = np.array([[10, top, 60, 100] for top in tops])
+    res = []
+    recursive_func(boxes, np.arange(len(boxes)), res)
+    assert [int(index) for index in res] == sorted(range(len(tops)), key=lambda index: tops[index])
