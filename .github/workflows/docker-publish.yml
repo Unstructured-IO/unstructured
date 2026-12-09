@@ -31,6 +31,8 @@ jobs:
             runs-on: ubuntu-24.04-arm
     runs-on: ${{ matrix.runs-on }}
     needs: set-short-sha
+    # Publishing credentials live only in this environment, which admits only main.
+    environment: quay-publish
     env:
       SHORT_SHA: ${{ needs.set-short-sha.outputs.short_sha }}
     steps:
@@ -71,6 +73,8 @@ jobs:
   publish-images:
     runs-on: ubuntu-latest-m
     needs: [set-short-sha, build-images]
+    # Publishing credentials live only in this environment, which admits only main.
+    environment: quay-publish
     env:
       SHORT_SHA: ${{ needs.set-short-sha.outputs.short_sha }}
     steps:
