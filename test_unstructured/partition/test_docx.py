@@ -53,6 +53,7 @@ from unstructured.documents.elements import (
 from unstructured.partition.docx import (
     DocxPartitionerOptions,
     _DocxPartitioner,
+    _ListLabels,
     _row_grid_width,
     partition_docx,
     register_picture_partitioner,
@@ -1536,6 +1537,52 @@ def test_partition_docx_uses_the_effective_outline_for_custom_section_hierarchy(
     assert inherited.metadata.parent_id == overridden.metadata.parent_id == heading.id
     assert isinstance(body_text, NarrativeText)
     assert body_text.metadata.parent_id == overridden.id
+
+
+def test_partition_docx_keeps_paragraphs_when_style_numbering_cannot_be_read(tmp_path, monkeypatch):
+    document = docx.Document()
+    document.add_paragraph("Before")
+    style = document.styles["List Paragraph"]
+    style.element.get_or_add_pPr().append(parse_xml(f'<w:outlineLvl {_W_NS} w:val="2"/>'))
+    document.add_paragraph("Item", style=style)
+    document.add_paragraph("After")
+    path = tmp_path / "items.docx"
+    document.save(path)
+
+    resolve = _ListLabels._resolve_style_num_pr
+
+    def resolve_style_numbering(self, paragraph):
+        if paragraph.style.name == "List Paragraph":
+            raise ValueError("Could not read the list level")
+        return resolve(self, paragraph)
+
+    monkeypatch.setattr(_ListLabels, "_resolve_style_num_pr", resolve_style_numbering)
+    elements = partition_docx(path)
+
+    assert [e.text for e in elements] == ["Before", "Item", "After"]
+    assert isinstance(elements[1], ListItem)
+
+
+@pytest.mark.parametrize("inherited", [False, True])
+def test_partition_docx_keeps_outlined_bullets_at_their_list_depth(tmp_path, inherited):
+    document = docx.Document()
+    document.add_heading("Supplies", level=1)
+    document.add_paragraph("• Folders")
+    style = document.styles.add_style("Item outline", WD_STYLE_TYPE.PARAGRAPH)
+    bullet = document.add_paragraph("• Labels", style=style)
+    target = style.element if inherited else bullet._p
+    target.get_or_add_pPr().append(parse_xml(f'<w:outlineLvl {_W_NS} w:val="2"/>'))
+    _add_direct_num_pr(bullet, ilvl=0)
+    path = tmp_path / "supplies.docx"
+    document.save(path)
+
+    heading, first, second = partition_docx(path)
+
+    assert [(type(e), e.metadata.category_depth) for e in (first, second)] == [
+        (ListItem, 0),
+        (ListItem, 0),
+    ]
+    assert first.metadata.parent_id == second.metadata.parent_id == heading.id
 
 
 def test_partition_docx_keeps_the_heading_depth_of_a_directly_numbered_heading(tmp_path):

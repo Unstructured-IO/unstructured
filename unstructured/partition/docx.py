@@ -494,13 +494,14 @@ class _DocxPartitioner:
             TextSubCls is not ListItem or self._list_labels.is_numbered(paragraph)
         ):
             TextSubCls = Title
+        is_list_item = self._is_list_item(paragraph, TextSubCls)
         metadata = self._paragraph_metadata(
-            paragraph, outline_level if TextSubCls is Title else None
+            paragraph, outline_level if TextSubCls is Title and not is_list_item else None
         )
 
         # -- a list-item gets some special treatment, mutating the text to remove a
         # -- bullet-character if present
-        if self._is_list_item(paragraph, TextSubCls):
+        if is_list_item:
             clean_text = clean_bullets(text).strip()
             if clean_text:
                 yield ListItem(
@@ -1574,7 +1575,8 @@ class _ListLabels:
 
     def is_numbered(self, paragraph: Paragraph) -> bool:
         """True when the paragraph's own or inherited numbering specifies an active list."""
-        return self._resolve_num_pr(paragraph)[0] not in (None, "0")
+        own = paragraph._p.xpath("./w:pPr/w:numPr/w:numId/@w:val")
+        return own[0] not in ("", "0") if own else self.has_style_numbering(paragraph)
 
     def has_style_numbering(self, paragraph: Paragraph) -> bool:
         """True when `paragraph` gets its numbering from its style chain rather than directly."""
