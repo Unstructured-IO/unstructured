@@ -1371,10 +1371,19 @@ def _render_legacy_checkboxes(root: BaseOxmlElement) -> None:
 
 def _is_uncached_checkbox(begin: etree._Element) -> bool:
     """Check the instruction and existing result up to the end of this complex field."""
-    run = begin.getparent()
-    following = itertools.chain.from_iterable(sibling.iter() for sibling in run.itersiblings())
+
+    def following_tokens() -> Iterator[etree._Element]:
+        yield from begin.itersiblings()
+        for sibling in begin.getparent().itersiblings():
+            tokens = etree.iterwalk(sibling, events=("start",))
+            for _, token in tokens:
+                if token.tag in (_W + "del", _W + "moveFrom"):
+                    tokens.skip_subtree()
+                else:
+                    yield token
+
     instructions = []
-    for token in itertools.chain(begin.itersiblings(), following):
+    for token in following_tokens():
         if token.tag == _W + "instrText":
             instructions.append(token.text or "")
         elif token.tag == _W + "t" and (token.text or "").strip():

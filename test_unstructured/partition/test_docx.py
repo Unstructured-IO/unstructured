@@ -395,6 +395,31 @@ def test_partition_docx_uses_legacy_checkbox_defaults_in_table_text_and_html(tmp
     assert element.metadata.text_as_html == "<table><tr><td>☒</td><td>☐</td></tr></table>"
 
 
+@pytest.mark.parametrize(("removed", "added"), [("del", "ins"), ("moveFrom", "moveTo")])
+def test_partition_docx_reads_only_the_accepted_checkbox_result(tmp_path, removed, added):
+    document = docx.Document()
+    paragraph = document.add_paragraph()
+    cell = document.add_table(rows=1, cols=1).cell(0, 0)
+    for p in (paragraph, cell.paragraphs[0]):
+        p.add_run("Status ")
+        _add_legacy_checkbox(
+            p,
+            '<w:checked w:val="0"/>',
+            result=(
+                f'<w:{removed} w:id="1" w:author="Editor">'
+                f'<w:r><w:fldChar w:fldCharType="end"/></w:r></w:{removed}>'
+                f'<w:{added} w:id="2" w:author="Editor"><w:r><w:t>☐</w:t></w:r></w:{added}>'
+            ),
+        )
+    path = tmp_path / "reviewed-form.docx"
+    document.save(path)
+
+    body, table = partition_docx(path)
+
+    assert body.text == table.text == "Status ☐"
+    assert table.metadata.text_as_html == "<table><tr><td>Status ☐</td></tr></table>"
+
+
 def test_partition_docx_keeps_cached_checkbox_text_and_ignores_other_fields(tmp_path):
     document = docx.Document()
     paragraph = document.add_paragraph("Status ")
