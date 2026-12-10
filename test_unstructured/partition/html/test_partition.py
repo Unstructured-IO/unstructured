@@ -626,6 +626,107 @@ def test_it_emits_a_Table_element_for_a_table_whose_cells_are_only_images():
     assert element.text == "Accepted"
 
 
+def test_it_keeps_only_the_selected_option_of_a_dropdown_in_a_table_cell():
+    html_text = (
+        "<table>\n"
+        "  <tr><th>Plan</th><th>Seats</th></tr>\n"
+        "  <tr><td>Team <button>Upgrade</button></td>"
+        "<td><select><option>5</option><option selected>10</option></select> seats</td></tr>\n"
+        "</table>"
+    )
+
+    (element,) = partition_html(text=html_text)
+
+    assert isinstance(element, Table)
+    assert element.text == "Plan Seats Team Upgrade 10 seats"
+    assert element.metadata.text_as_html == (
+        "<table>"
+        "<tr><th>Plan</th><th>Seats</th></tr>"
+        "<tr><td>Team Upgrade</td><td>10 seats</td></tr>"
+        "</table>"
+    )
+
+
+def test_it_keeps_every_option_of_a_dropdown_with_no_selection_in_a_table_cell():
+    html_text = (
+        "<table>\n"
+        "  <tr><th>Plan</th><th>Seats</th></tr>\n"
+        "  <tr><td>Team <button>Upgrade</button></td>"
+        "<td><select><option>5</option><option>10</option></select> seats</td></tr>\n"
+        "</table>"
+    )
+
+    (element,) = partition_html(text=html_text)
+
+    assert isinstance(element, Table)
+    assert element.text == "Plan Seats Team Upgrade 5 10 seats"
+    assert element.metadata.text_as_html == (
+        "<table>"
+        "<tr><th>Plan</th><th>Seats</th></tr>"
+        "<tr><td>Team Upgrade</td><td>5 10 seats</td></tr>"
+        "</table>"
+    )
+
+
+@pytest.mark.parametrize(
+    ("option", "expected_text"),
+    [
+        ('<option selected label="10"></option>', "10 seats"),
+        ('<option selected label="10">ten</option>', "10 seats"),
+        ('<option selected label="">ten</option>', "ten seats"),
+        ("<option selected>ten</option>", "ten seats"),
+    ],
+)
+def test_it_reads_a_selected_option_by_its_label_when_it_has_one(option: str, expected_text: str):
+    html_text = (
+        f"<table><tr><td><select><option>5</option>{option}</select> seats</td></tr></table>"
+    )
+
+    (element,) = partition_html(text=html_text)
+
+    assert isinstance(element, Table)
+    assert element.text == expected_text
+    assert element.metadata.text_as_html == f"<table><tr><td>{expected_text}</td></tr></table>"
+
+
+def test_it_emits_a_Table_element_for_a_table_whose_only_cell_is_a_selected_option_label():
+    html_text = (
+        '<table><tr><td><select><option>No</option><option selected label="Yes"></option>'
+        "</select></td></tr></table>"
+    )
+
+    (element,) = partition_html(text=html_text)
+
+    assert isinstance(element, Table)
+    assert element.text == "Yes"
+    assert element.metadata.text_as_html == "<table><tr><td>Yes</td></tr></table>"
+
+
+def test_it_keeps_every_selected_option_of_a_dropdown_in_document_order():
+    html_text = (
+        "<table><tr><td><select multiple>"
+        '<optgroup label="Small"><option selected>1</option><option>2</option></optgroup>'
+        '<optgroup label="Large"><option>5</option><option selected label="10">ten</option>'
+        "</optgroup></select> seats</td></tr></table>"
+    )
+
+    (element,) = partition_html(text=html_text)
+
+    assert isinstance(element, Table)
+    assert element.text == "1 10 seats"
+    assert element.metadata.text_as_html == "<table><tr><td>1 10 seats</td></tr></table>"
+
+
+def test_it_emits_a_Table_element_for_a_table_whose_only_cell_is_a_textarea():
+    html_text = "<table><tr><td><textarea>Bring a laptop</textarea></td></tr></table>"
+
+    (element,) = partition_html(text=html_text)
+
+    assert isinstance(element, Table)
+    assert element.text == "Bring a laptop"
+    assert element.metadata.text_as_html == "<table><tr><td>Bring a laptop</td></tr></table>"
+
+
 def test_it_does_not_emit_a_Table_element_for_a_table_with_only_a_caption():
     html_text = "<table><caption>Empty results</caption><tr><td> </td></tr></table>"
 
