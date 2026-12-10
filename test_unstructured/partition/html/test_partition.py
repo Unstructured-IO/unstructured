@@ -38,6 +38,7 @@ from unstructured.documents.elements import (
     Title,
 )
 from unstructured.file_utils.encoding import read_txt_file
+from unstructured.partition.html import parser as parser_module
 from unstructured.partition.html import partition_html
 from unstructured.partition.html.convert import elements_to_html
 from unstructured.partition.html.partition import HtmlPartitionerOptions, _HtmlPartitioner
@@ -106,9 +107,123 @@ def test_partition_html_accepts_a_file_like_object():
     assert all(e.metadata.filename is None for e in elements)
 
 
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16"])
+@pytest.mark.parametrize("newline", [None, ""])
+@pytest.mark.parametrize("mode", ["r", "r+"])
+@pytest.mark.parametrize(
+    "padding", ["", "<!--" + "café ☕ " * 2000 + "-->\r\n"], ids=["short", "beyond-buffer"]
+)
+def test_partition_html_preserves_a_partially_iterated_text_handle(
+    encoding: str, newline: str | None, mode: str, padding: str, tmp_path: pathlib.Path
+):
+    html = (
+        "<!DOCTYPE html>\r\n"
+        "<html><body>\r\n"
+        f"{padding}"
+        "<h1>Original café document</h1>\r\n"
+        "<p>The original document remains readable after partitioning.</p>\r\n"
+        "</body></html>\r\n"
+    )
+    path = tmp_path / "document.html"
+    path.write_bytes(html.encode(encoding))
+    with path.open(mode, encoding=encoding, newline=newline) as stream:
+        first_line = next(stream)
+        with pytest.raises(OSError, match="telling position disabled"):
+            stream.tell()
+
+        elements = partition_html(file=stream, languages=["eng"])
+
+        assert [element.text for element in elements] == [
+            "Original café document",
+            "The original document remains readable after partitioning.",
+        ]
+        assert not stream.closed
+        remaining = html.replace("\r\n", "\n") if newline is None else html
+        assert first_line + next(stream) + stream.read() == remaining
+
+
 def test_partition_html_accepts_an_html_str():
     elements = partition_html(text=example_doc_text("example-10k-1p.html"))
     assert len(elements) > 0
+
+
+@pytest.mark.parametrize(
+    ("setting", "enabled"),
+    [(None, False), ("0", False), ("other", False), ("1", True), ("TRUE", True), ("yes", True)],
+)
+def test_partition_html_selects_parser_limits(monkeypatch, setting, enabled):
+    if setting is None:
+        monkeypatch.delenv("UNSTRUCTURED_HTML_HUGE_TREE", raising=False)
+    else:
+        monkeypatch.setenv("UNSTRUCTURED_HTML_HUGE_TREE", setting)
+    constructor = Mock(wraps=etree.HTMLParser)
+    monkeypatch.setattr(parser_module.etree, "HTMLParser", constructor)
+
+    elements = partition_html(text="<h1>Report<!--hidden--><?note hidden?></h1>")
+
+    constructor.assert_called_once_with(remove_comments=True, remove_pis=True, huge_tree=enabled)
+    assert elements == [Title("Report")]
+
+
+@pytest.fixture
+def deeply_nested_html():
+    """The contributor's fixed document from #4340."""
+    depth = 260
+    return (
+        "<html><body>"
+        + "<div>" * depth
+        + "<p>deeply nested paragraph</p>"
+        + "</div>" * depth
+        + "</body></html>"
+    )
+
+
+def test_partition_html_parses_deeply_nested_html_when_huge_tree_enabled(
+    monkeypatch, deeply_nested_html
+):
+    monkeypatch.setenv("UNSTRUCTURED_HTML_HUGE_TREE", "1")
+    assert [e.text for e in partition_html(text=deeply_nested_html)] == ["deeply nested paragraph"]
+
+
+def test_partition_html_preserves_paragraph_or_warns(monkeypatch, caplog, deeply_nested_html):
+    monkeypatch.delenv("UNSTRUCTURED_HTML_HUGE_TREE", raising=False)
+    texts = [e.text for e in partition_html(text=deeply_nested_html)]
+    if not texts:
+        assert "Extracted content may be incomplete" in caplog.text
+    else:
+        assert texts == ["deeply nested paragraph"]
+
+
+@pytest.mark.parametrize("setting", ["0", "1"])
+def test_partition_html_warns_when_parser_reports_depth_truncation(monkeypatch, caplog, setting):
+    class ParserWithDepthDiagnostic(etree.HTMLParser):
+        @property
+        def error_log(self):
+            return [Mock(message="Excessive depth in document: 256, use XML_PARSE_HUGE option")]
+
+    monkeypatch.setenv("UNSTRUCTURED_HTML_HUGE_TREE", setting)
+    monkeypatch.setattr(parser_module.etree, "HTMLParser", ParserWithDepthDiagnostic)
+
+    elements = partition_html(text="<h1>Surviving title</h1>")
+
+    assert elements == [Title("Surviving title")]
+    assert "Extracted content may be incomplete" in caplog.text
+    assert ("UNSTRUCTURED_HTML_HUGE_TREE=1" in caplog.text) == (setting == "0")
+
+
+def test_partition_html_explains_traversal_recursion_errors(monkeypatch):
+    monkeypatch.setenv("UNSTRUCTURED_HTML_HUGE_TREE", "1")
+    monkeypatch.setattr(parser_module.Flow, "iter_elements", Mock(side_effect=RecursionError))
+    with pytest.raises(RecursionError) as exc:
+        partition_html(text="<p>Report</p>")
+    assert "Check nesting depth" in exc.value.__notes__[0]
+
+
+@pytest.mark.parametrize("html", ["<body></body>", "<body><!-- comment --></body>", "<p></div>"])
+def test_partition_html_empty_output_without_depth_diagnostic_is_quiet(monkeypatch, caplog, html):
+    monkeypatch.delenv("UNSTRUCTURED_HTML_HUGE_TREE", raising=False)
+    assert partition_html(text=html) == []
+    assert "UNSTRUCTURED_HTML_HUGE_TREE" not in caplog.text
 
 
 def test_partition_html_accepts_a_url_to_an_HTML_document(safe_get_: Mock):
@@ -301,8 +416,10 @@ def test_partition_html_on_ideas_page():
 
     assert len(elements) == 1
     e = elements[0]
+    # -- the essay title is an image, `<img alt="How to Get New Ideas">`, so it is text too --
     assert e == Table(
-        "January 2023 ( Someone fed my essays into GPT to make something that could answer"
+        "How to Get New Ideas January 2023 ( Someone fed my essays into GPT to make something"
+        " that could answer"
         "\nquestions based on them, then asked it where good ideas come from.  The"
         "\nanswer was ok, but not what I would have said. This is what I would have said.)"
         " The way to get new ideas is to notice anomalies: what seems strange,"
@@ -514,6 +631,141 @@ def test_it_keeps_the_table_caption_in_the_text_and_html():
         "<tr><td>EMEA</td><td>4.2</td></tr>"
         "</table>"
     )
+
+
+def test_it_keeps_the_alt_text_of_an_image_in_a_table_cell():
+    # -- a feature table often marks a cell with an image only, such as a check mark --
+    html_text = (
+        "<table>\n"
+        "  <tr><th>Feature</th><th>Supported</th></tr>\n"
+        '  <tr><td>Search</td><td><img src="check.png" alt="Yes"></td></tr>\n'
+        '  <tr><td>Export</td><td>Partly <img src="half.png" alt="(beta)"> now</td></tr>\n'
+        '  <tr><td>Sync</td><td><img src="spacer.gif"></td></tr>\n'
+        "</table>"
+    )
+
+    (element,) = partition_html(text=html_text)
+
+    assert isinstance(element, Table)
+    assert element.text == "Feature Supported Search Yes Export Partly (beta) now Sync"
+    assert element.metadata.text_as_html == (
+        "<table>"
+        "<tr><th>Feature</th><th>Supported</th></tr>"
+        "<tr><td>Search</td><td>Yes</td></tr>"
+        "<tr><td>Export</td><td>Partly (beta) now</td></tr>"
+        "<tr><td>Sync</td><td/></tr>"
+        "</table>"
+    )
+
+
+def test_it_emits_a_Table_element_for_a_table_whose_cells_are_only_images():
+    html_text = '<table><tr><td><img src="a.png" alt="Accepted"></td></tr></table>'
+
+    (element,) = partition_html(text=html_text)
+
+    assert isinstance(element, Table)
+    assert element.text == "Accepted"
+
+
+def test_it_keeps_only_the_selected_option_of_a_dropdown_in_a_table_cell():
+    html_text = (
+        "<table>\n"
+        "  <tr><th>Plan</th><th>Seats</th></tr>\n"
+        "  <tr><td>Team <button>Upgrade</button></td>"
+        "<td><select><option>5</option><option selected>10</option></select> seats</td></tr>\n"
+        "</table>"
+    )
+
+    (element,) = partition_html(text=html_text)
+
+    assert isinstance(element, Table)
+    assert element.text == "Plan Seats Team Upgrade 10 seats"
+    assert element.metadata.text_as_html == (
+        "<table>"
+        "<tr><th>Plan</th><th>Seats</th></tr>"
+        "<tr><td>Team Upgrade</td><td>10 seats</td></tr>"
+        "</table>"
+    )
+
+
+def test_it_keeps_every_option_of_a_dropdown_with_no_selection_in_a_table_cell():
+    html_text = (
+        "<table>\n"
+        "  <tr><th>Plan</th><th>Seats</th></tr>\n"
+        "  <tr><td>Team <button>Upgrade</button></td>"
+        "<td><select><option>5</option><option>10</option></select> seats</td></tr>\n"
+        "</table>"
+    )
+
+    (element,) = partition_html(text=html_text)
+
+    assert isinstance(element, Table)
+    assert element.text == "Plan Seats Team Upgrade 5 10 seats"
+    assert element.metadata.text_as_html == (
+        "<table>"
+        "<tr><th>Plan</th><th>Seats</th></tr>"
+        "<tr><td>Team Upgrade</td><td>5 10 seats</td></tr>"
+        "</table>"
+    )
+
+
+@pytest.mark.parametrize(
+    ("option", "expected_text"),
+    [
+        ('<option selected label="10"></option>', "10 seats"),
+        ('<option selected label="10">ten</option>', "10 seats"),
+        ('<option selected label="">ten</option>', "ten seats"),
+        ("<option selected>ten</option>", "ten seats"),
+    ],
+)
+def test_it_reads_a_selected_option_by_its_label_when_it_has_one(option: str, expected_text: str):
+    html_text = (
+        f"<table><tr><td><select><option>5</option>{option}</select> seats</td></tr></table>"
+    )
+
+    (element,) = partition_html(text=html_text)
+
+    assert isinstance(element, Table)
+    assert element.text == expected_text
+    assert element.metadata.text_as_html == f"<table><tr><td>{expected_text}</td></tr></table>"
+
+
+def test_it_emits_a_Table_element_for_a_table_whose_only_cell_is_a_selected_option_label():
+    html_text = (
+        '<table><tr><td><select><option>No</option><option selected label="Yes"></option>'
+        "</select></td></tr></table>"
+    )
+
+    (element,) = partition_html(text=html_text)
+
+    assert isinstance(element, Table)
+    assert element.text == "Yes"
+    assert element.metadata.text_as_html == "<table><tr><td>Yes</td></tr></table>"
+
+
+def test_it_keeps_every_selected_option_of_a_dropdown_in_document_order():
+    html_text = (
+        "<table><tr><td><select multiple>"
+        '<optgroup label="Small"><option selected>1</option><option>2</option></optgroup>'
+        '<optgroup label="Large"><option>5</option><option selected label="10">ten</option>'
+        "</optgroup></select> seats</td></tr></table>"
+    )
+
+    (element,) = partition_html(text=html_text)
+
+    assert isinstance(element, Table)
+    assert element.text == "1 10 seats"
+    assert element.metadata.text_as_html == "<table><tr><td>1 10 seats</td></tr></table>"
+
+
+def test_it_emits_a_Table_element_for_a_table_whose_only_cell_is_a_textarea():
+    html_text = "<table><tr><td><textarea>Bring a laptop</textarea></td></tr></table>"
+
+    (element,) = partition_html(text=html_text)
+
+    assert isinstance(element, Table)
+    assert element.text == "Bring a laptop"
+    assert element.metadata.text_as_html == "<table><tr><td>Bring a laptop</td></tr></table>"
 
 
 def test_it_does_not_emit_a_Table_element_for_a_table_with_only_a_caption():
