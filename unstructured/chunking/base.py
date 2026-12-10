@@ -1188,6 +1188,22 @@ class _TableChunker:
             yield from self._iter_text_only_table_chunks()
             return
 
+        # -- When neither HTML image-text policy matches the producer's text, preserve that
+        # -- source selection instead of inventing content while reconstructing rows.
+        if self._html_table is not None and self._html_table.requires_text_only:
+            yield from self._iter_text_only_table_chunks()
+            return
+
+        # -- Row-based HTML splitting cannot carry captions or other table-level text. When
+        # -- filtering requires reconstructed text, preserve that complete text in the fallback.
+        if self._use_filtered_table_text and self._html_table is not None:
+            row_text = " ".join(
+                text for row in self._html_table.iter_rows() for text in row.iter_cell_texts()
+            )
+            if self._table_text != row_text:
+                yield from self._iter_text_only_table_chunks()
+                return
+
         # A merged PowerPoint cell can cover text that has no visible HTML cell.
         # Splitting that table by HTML rows would discard part of its extracted text.
         if (
@@ -1227,7 +1243,7 @@ class _TableChunker:
             return None
 
         try:
-            return HtmlTable.from_html_text(text_as_html)
+            return HtmlTable.from_html_text(text_as_html, source_text=self._table.text)
         except (ParserError, ValueError):
             logger.warning(
                 "Could not parse text_as_html for table element; skipping HTML-based chunking."
@@ -1380,10 +1396,25 @@ class _TableChunker:
         return [orig_table]
 
     @cached_property
+    def _use_filtered_table_text(self) -> bool:
+        """Whether ignored row content requires text to follow the filtered working HTML."""
+        # -- PowerPoint can legitimately contain merged-cell text absent from its HTML. Keep
+        # -- that original text and the existing text-only fallback for oversized tables.
+        return (
+            self._table.metadata.filetype not in (FileType.PPT.mime_type, FileType.PPTX.mime_type)
+            and self._html_table is not None
+            and self._html_table.filtered_text is not None
+        )
+
+    @cached_property
     def _table_text(self) -> str:
         """The text in this table, not including any overlap-prefix or extra whitespace."""
         if not self._table.text:
             return ""
+        if self._use_filtered_table_text:
+            assert self._html_table is not None
+            assert self._html_table.filtered_text is not None
+            return self._html_table.filtered_text
         return " ".join(self._table.text.split())
 
     @cached_property
@@ -1391,6 +1422,8 @@ class _TableChunker:
         """The text for this chunk, including the overlap-prefix when present."""
         overlap_prefix = self._overlap_prefix
         table_text = "" if not self._table.text else self._table.text.strip()
+        if self._use_filtered_table_text:
+            table_text = self._table_text
         # -- use row-separator between overlap and table-text --
         return overlap_prefix + "\n" + table_text if overlap_prefix else table_text
 
@@ -1998,7 +2031,10 @@ class _HtmlTableSplitter:
         def start_fragment_text_cover(cells: list[str]) -> None:
             """Index initial blank intervals and label expiry without later row scans."""
             nonlocal fragment_width
-            row = HtmlRow(_HtmlTableSplitter._parse_row_fragment(f"<tr>{''.join(cells)}</tr>"))
+            row = HtmlRow(
+                _HtmlTableSplitter._parse_row_fragment(f"<tr>{''.join(cells)}</tr>"),
+                add_img_alt_text=self._table_element.add_img_alt_text,
+            )
             col = 0
             for offset, cell in enumerate(row.iter_cells()):
                 end = col + cell.colspan
@@ -2258,7 +2294,7 @@ class _HtmlTableSplitter:
                 bound = m - k
                 html_cells = "".join(cell if isinstance(cell, str) else cell.html for cell in cells)
                 tr = _HtmlTableSplitter._parse_row_fragment(f"<tr>{html_cells}</tr>")
-                row = HtmlRow(tr)
+                row = HtmlRow(tr, add_img_alt_text=self._table_element.add_img_alt_text)
                 trs.append(
                     row.html_clipped_to_rows(bound)
                     if row.max_rowspan is None or row.max_rowspan > bound
@@ -2422,7 +2458,9 @@ class _HtmlTableSplitter:
                     tr = _HtmlTableSplitter._parse_row_fragment(
                         f"<tr>{''.join(fallback_cells)}</tr>"
                     )
-                    bounded_row = HtmlRow(tr).row_clipped_to_rows(1)
+                    bounded_row = HtmlRow(
+                        tr, add_img_alt_text=self._table_element.add_img_alt_text
+                    ).row_clipped_to_rows(1)
                     # -- One colspan represents a run of plain blank cells, preserving
                     # -- column geometry without hundreds of repeated empty tags. --
                     compact_cells: list[str] = []
@@ -2438,7 +2476,10 @@ class _HtmlTableSplitter:
                     if blank_cols:
                         compact_cells.append(_format_td("", blank_cols))
                     bounded_row = HtmlRow(
-                        _HtmlTableSplitter._parse_row_fragment(f"<tr>{''.join(compact_cells)}</tr>")
+                        _HtmlTableSplitter._parse_row_fragment(
+                            f"<tr>{''.join(compact_cells)}</tr>"
+                        ),
+                        add_img_alt_text=self._table_element.add_img_alt_text,
                     )
                     empty_markup_len = sum(
                         len(cell.html) for cell in bounded_row.iter_cells() if not cell.text
@@ -2816,7 +2857,7 @@ class _HtmlTableSplitter:
 
     @staticmethod
     def _as_header_row_html(row: HtmlRow, max_rowspan: int) -> str:
-        """Serialize `row` preserving source HTML while converting direct-child `<td>` to `<th>`.
+        """Serialize `row` preserving source cells while converting direct-child `<td>` to `<th>`.
 
         Clips any cell's `rowspan` down to `max_rowspan` -- the number of header rows actually
         being prepended -- so a repeated header can never claim rows beyond its own synthetic
@@ -2829,7 +2870,10 @@ class _HtmlTableSplitter:
         if tr is None:
             return row.html_clipped_to_rows(max_rowspan)
 
-        for cell in tr:
+        for cell in list(tr):
+            if cell.tag not in ("td", "th"):
+                tr.remove(cell)
+                continue
             rowspan = HtmlCell(cell).rowspan
             if rowspan is None or rowspan > max_rowspan:
                 if max_rowspan <= 1:

@@ -26,6 +26,13 @@ from unstructured.common.html_table import (
         ("<td>foo<br/></td>", "foo"),
         ("<td><b>foo<br/>bar</b><br/>baz</td>", "foo bar baz"),
         ("<td><br/></td>", ""),
+        ('<td>before<input type="checkbox" value="option">after</td>', "beforeafter"),
+        ('<td>before<input type="RADIO" value="option" checked>after</td>', "beforeafter"),
+        ('<td><input value="entered"></td>', "entered"),
+        ('<td><input type="number" value="123"></td>', "123"),
+        ('<td><input class="Checkbox" value="option"></td>', ""),
+        ('<td><input class="RadioButton" type="text" value="option"></td>', ""),
+        ('<td><input class="FormFieldValue" type="checkbox" value="entered"></td>', "entered"),
     ],
 )
 def test_normalize_html_cell_text(cell_html: str, expected: str):
@@ -199,6 +206,14 @@ class DescribeHtmlTable:
         )
         assert html_table.html == "<table><tr><td>foobar</td></tr></table>"
 
+    @pytest.mark.parametrize("cell", ['<input value="123">', '<img alt="Yes">'])
+    def it_does_not_classify_a_semantic_value_as_an_empty_header_corner(self, cell):
+        table = HtmlTable.from_html_text(f"<table><tr><td>{cell}</td><th>Label</th></tr></table>")
+        (row,) = table.iter_rows()
+
+        assert not row.is_header
+        assert len(list(row.iter_cell_texts())) == 2
+
     def but_it_preserves_colspan_and_rowspan_as_structural_cell_attributes(self):
         html_table = HtmlTable.from_html_text(
             "<table>"
@@ -357,6 +372,37 @@ class DescribeHtmlTable:
 
 class DescribeHtmlRow:
     """Unit-test suite for `unstructured.common.html_table.HtmlRow`."""
+
+    @pytest.mark.parametrize(
+        "non_cell",
+        [
+            "<!-- layout marker -->",
+            "<?layout marker?>",
+            '<template rowspan="100" colspan="100">hidden</template>',
+            '<script rowspan="100" colspan="100">hidden</script>',
+        ],
+    )
+    def it_uses_only_direct_table_cells_for_text_and_spans(self, non_cell: str):
+        row = HtmlRow(
+            fragment_fromstring(
+                f"<tr>{non_cell}<th>Header</th>{non_cell}"
+                '<td rowspan="3"><b>Body</b></td><td/>'
+                f"{non_cell}</tr>"
+            )
+        )
+
+        assert [cell.text for cell in row.iter_cells()] == ["Header", "Body", ""]
+        assert list(row.iter_cell_texts()) == ["Header", "Body"]
+        assert row.text_len == len("Header Body")
+        assert row.max_rowspan == 3
+        clipped = row.row_clipped_to_rows(2)
+        assert [cell.rowspan for cell in clipped.iter_cells()] == [1, 2, 1]
+        assert list(clipped.iter_cell_texts()) == ["Header", "Body"]
+        assert [cell.rowspan for cell in row.iter_cells()] == [1, 3, 1]
+        non_cell_spans = "./template/@rowspan | ./script/@rowspan"
+        assert fragment_fromstring(clipped.html).xpath(non_cell_spans) == fragment_fromstring(
+            row.html
+        ).xpath(non_cell_spans)
 
     def it_can_serialize_the_row_to_html(self):
         assert HtmlRow(fragment_fromstring("<tr><td>a</td><td>b</td><td/></tr>")).html == (

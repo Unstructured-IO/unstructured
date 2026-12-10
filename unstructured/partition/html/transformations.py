@@ -485,6 +485,15 @@ def parse_html_to_ontology_element(soup: Tag, recursion_depth: int = 1) -> ontol
         OntologyElement: The converted OntologyElement object.
     """
     ontology_html_tag, ontology_class = extract_tag_and_ontology_class_from_tag(soup)
+    semantic_cell = soup.name in ("td", "th") and ontology_class not in (
+        ontology.TableCell,
+        ontology.TableCellHeader,
+    )
+    if semantic_cell:
+        # A cell and its semantic value have different attribute allowlists. Keep the
+        # structural cell outside a correctly tagged semantic child, rather than losing
+        # input/image attributes by sanitizing the semantic value as a td or th.
+        ontology_html_tag = ontology_class().allowed_tags[0]
     escaped_attrs = get_sanitized_attributes(soup, tag_name=ontology_html_tag)
 
     if soup.name == "br":  # Note(Pluto) should it be <br class="UncategorizedText">?
@@ -523,6 +532,23 @@ def parse_html_to_ontology_element(soup: Tag, recursion_depth: int = 1) -> ontol
         html_tag_name=ontology_html_tag,
         additional_attributes=escaped_attrs,
     )
+    if semantic_cell:
+        cell_children = [output_element]
+        if ontology_html_tag in ("input", "img") and (text or children):
+            # Void elements cannot contain the cell's body. Put that content before
+            # the semantic attribute value so HTML and plain text retain the same order.
+            body = ontology.Paragraph(
+                text=text, children=children, html_tag_name="span", css_class_name=None
+            )
+            output_element.text = ""
+            output_element.children = []
+            cell_children.insert(0, body)
+        cell_class = ontology.TableCell if soup.name == "td" else ontology.TableCellHeader
+        return cell_class(
+            children=cell_children,
+            html_tag_name=soup.name,
+            additional_attributes=get_sanitized_attributes(soup, tag_name=soup.name),
+        )
     # TODO (Pluto): <input class="FormFieldValue"/> requires being wrapped in <label> tags
     return output_element
 
@@ -533,7 +559,8 @@ def extract_tag_and_ontology_class_from_tag(
     """
     Extracts the HTML tag and corresponding ontology class
     from a BeautifulSoup Tag object. The CSS class is prioritized over
-    the HTML tag. If not recognized soup.name and UnstructuredText is returned.
+    the HTML tag for the ontology class, while structural table-cell tags are preserved.
+    If not recognized soup.name and UnstructuredText is returned.
 
     Args:
         soup (Tag): The BeautifulSoup Tag object to extract information from.
@@ -551,14 +578,14 @@ def extract_tag_and_ontology_class_from_tag(
         )
 
     # Scenario 2: HTML tag incorrect, CSS class correct
-    # Fallback to css name selector and overwrite html tag
+    # Fallback to css name selector without replacing structural table-cell tags
     if (
         not element_class
         and soup.attrs.get("class")
         and soup.attrs["class"][0] in CSS_CLASS_TO_ELEMENT_TYPE_MAP
     ):
         element_class = CSS_CLASS_TO_ELEMENT_TYPE_MAP.get(soup.attrs["class"][0])
-        html_tag = element_class().allowed_tags[0]
+        html_tag = soup.name if soup.name in ("td", "th") else element_class().allowed_tags[0]
 
     # Scenario 3: <input> elements, handled explicitly based on their 'type' attribute
     if not element_class and soup.name == "input":
