@@ -20,6 +20,7 @@ from pandas.io.excel._openpyxl import OpenpyxlReader
 from pandas.io.excel._xlrd import XlrdReader
 from pandas.io.formats.format import DataFrameFormatter
 from pandas.io.formats.html import HTMLFormatter
+from pandas.io.formats.printing import pprint_thing
 from typing_extensions import Self, TypeAlias
 
 from unstructured.chunking import add_chunking_strategy
@@ -161,7 +162,22 @@ class _TableRowRenderer(HTMLFormatter):
     """Apply Pandas' column formatting while retaining only one row of HTML at a time."""
 
     def __init__(self, frame: pd.DataFrame, *, header: bool, include_html: bool):
-        super().__init__(DataFrameFormatter(frame, index=False, header=header, na_rep=""))
+        # -- by default Pandas writes a line break or tab in a text cell as its escape sequence,
+        # -- so "a<LF>b" becomes the literal text `a\nb`. Format object columns without that
+        # -- escaping; HTML escaping and every other column's formatting are unchanged. --
+        formatters = [
+            _format_text_cell if pd.api.types.is_object_dtype(dtype) else None
+            for dtype in frame.dtypes
+        ]
+        super().__init__(
+            DataFrameFormatter(
+                frame,
+                index=False,
+                header=header,
+                na_rep="",
+                formatters=formatters,  # pyright: ignore[reportArgumentType]
+            )
+        )
         self._html = io.StringIO() if include_html else None
         self._text = io.StringIO()
 
@@ -190,6 +206,11 @@ def _render_table(frame: pd.DataFrame, opts: _XlsxPartitionerOptions) -> tuple[s
     return _TableRowRenderer(
         frame, header=opts.include_header, include_html=opts.infer_table_structure
     ).table_text_and_html()
+
+
+def _format_text_cell(value: Any) -> str:
+    """Pandas' default cell formatting, without escaping a line break or tab in the text."""
+    return pprint_thing(value)
 
 
 def _cell_for_display(value: Any) -> Any:

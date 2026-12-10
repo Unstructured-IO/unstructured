@@ -9,14 +9,17 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+from pandas.io.formats.printing import pprint_thing
 
 from unstructured.common.html_table import HtmlTable
 from unstructured.partition import xlsx
 
 
 def _legacy_render(frame, opts):
+    # -- whole-table rendering; text columns are written as-is so a line break stays one --
+    formatters = [pprint_thing if pd.api.types.is_object_dtype(t) else None for t in frame.dtypes]
     table = HtmlTable.from_html_text(
-        frame.to_html(index=False, header=opts.include_header, na_rep="")
+        frame.to_html(index=False, header=opts.include_header, na_rep="", formatters=formatters)
     )
     return table.text, table.html if opts.infer_table_structure else None
 
