@@ -580,7 +580,9 @@ class TableBlock(Flow):
             """Text of `node` in document order, like `.itertext()`, plus each image's `alt`.
 
             An image in a cell, such as a check mark with `alt="Yes"`, is often all the cell
-            holds, so its alt text is the cell's text.
+            holds, so its alt text is the cell's text. A `<select>` with options marked `selected`
+            contributes only those options, each by its `label` when set, as a browser shows it, so
+            a seat picker set to 10 reads "10 seats".
             """
             if node.text:
                 yield node.text
@@ -588,6 +590,14 @@ class TableBlock(Flow):
                 if child.tag == "img":
                     if alt := child.get("alt"):
                         yield alt
+                elif child.tag == "select" and (
+                    selected := [o for o in child.iter("option") if o.get("selected") is not None]
+                ):
+                    for option in selected:
+                        if label := option.get("label"):
+                            yield label
+                        else:
+                            yield from text_nodes(option)
                 elif isinstance(child.tag, str):
                     # -- comments and processing instructions contribute no text, as with
                     # -- `.itertext()`, but their tail still does
