@@ -5,7 +5,8 @@
 from __future__ import annotations
 
 import pytest
-from lxml.html import fragment_fromstring
+from lxml import etree
+from lxml.html import HtmlElement, HTMLParser, fragment_fromstring
 
 from unstructured.common.html_table import (
     HtmlCell,
@@ -174,6 +175,51 @@ class DescribeHtmlTable:
 
         assert isinstance(html_table, HtmlTable)
         assert html_table._table.tag == "table"
+
+    def it_resolves_zero_spans_without_changing_the_working_rows_or_source(self):
+        html_table = HtmlTable.from_html_text(
+            '<table><tbody><tr><td>Prefix</td></tr><tr><td rowspan="0">Group</td></tr>'
+            '<tr><td>Tail</td></tr></tbody><tfoot><tr><td rowspan="0">Footer</td></tr>'
+            "</tfoot></table>"
+        )
+
+        assert html_table.html == (
+            '<table><tr><td>Prefix</td></tr><tr><td rowspan="2">Group</td></tr>'
+            "<tr><td>Tail</td></tr><tr><td>Footer</td></tr></table>"
+        )
+        rows = list(html_table.iter_rows())
+        assert rows[1].max_rowspan is None
+        assert rows[3].max_rowspan is None
+        assert rows[1].source_html == '<tr><td rowspan="0">Group</td></tr>'
+        assert rows[1].row_group_key is not rows[3].row_group_key
+
+    def it_serializes_wide_zero_span_rows_with_linear_child_access(self):
+        indexed_child_steps = 0
+
+        class CountingElement(HtmlElement):
+            def __getitem__(self, index):
+                nonlocal indexed_child_steps
+                if self.tag == "tr" and isinstance(index, int):
+                    indexed_child_steps += min(index + 1, len(self) - index)
+                return super().__getitem__(index)
+
+        width = 256
+        parser = HTMLParser()
+        parser.set_element_class_lookup(etree.ElementDefaultClassLookup(element=CountingElement))
+        table = fragment_fromstring(
+            "<table><tr>"
+            + '<td rowspan="0">Cell</td>' * width
+            + "</tr><tr><td>Tail</td></tr></table>",
+            parser=parser,
+        )
+        group_key = object()
+        html_table = HtmlTable(table, row_group_keys=(group_key, group_key))
+
+        result = fragment_fromstring(html_table.html)
+
+        assert result.xpath("./tr[1]/td/@rowspan") == ["2"] * width
+        assert table.xpath("./tr[1]/td/@rowspan") == ["0"] * width
+        assert indexed_child_steps <= 2 * width
 
     @pytest.mark.parametrize(
         "html_text",
