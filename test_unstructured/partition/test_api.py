@@ -31,7 +31,9 @@ DIRECTORY = pathlib.Path(__file__).parent.resolve()
 API_URL = "https://api.unstructuredapp.io/general/v0/general"
 
 is_in_ci = os.getenv("CI", "").lower() not in {"", "false", "f", "0"}
-skip_not_on_main = os.getenv("GITHUB_REF_NAME", "").lower() != "main"
+# Live-API tests run on main and in the merge queue, which tests the commit that lands on main.
+_ref_name = os.getenv("GITHUB_REF_NAME", "").lower()
+skip_not_on_main = _ref_name != "main" and not _ref_name.startswith("gh-readonly-queue/main/")
 
 
 def test_partition_via_api_with_filename_correctly_calls_sdk(
@@ -125,7 +127,7 @@ def test_partition_via_api_raises_with_bad_response(request: FixtureRequest):
 
 
 @pytest.mark.skipif(not is_in_ci, reason="Skipping test run outside of CI")
-@pytest.mark.skipif(skip_not_on_main, reason="Skipping test run outside of main branch")
+@pytest.mark.skipif(skip_not_on_main, reason="Live-API tests run on main and in the merge queue")
 def test_partition_via_api_with_no_strategy():
     test_file = example_doc_path("pdf/loremipsum-flat.pdf")
     elements_no_strategy = partition_via_api(
@@ -165,7 +167,7 @@ def test_partition_via_api_with_no_strategy():
 
 
 @pytest.mark.skipif(not is_in_ci, reason="Skipping test run outside of CI")
-@pytest.mark.skipif(skip_not_on_main, reason="Skipping test run outside of main branch")
+@pytest.mark.skipif(skip_not_on_main, reason="Live-API tests run on main and in the merge queue")
 def test_partition_via_api_with_image_hi_res_strategy_includes_coordinates():
     # coordinates not included by default to limit payload size
     elements = partition_via_api(
@@ -180,7 +182,7 @@ def test_partition_via_api_with_image_hi_res_strategy_includes_coordinates():
 
 
 @pytest.mark.skipif(not is_in_ci, reason="Skipping test run outside of CI")
-@pytest.mark.skipif(skip_not_on_main, reason="Skipping test run outside of main branch")
+@pytest.mark.skipif(skip_not_on_main, reason="Live-API tests run on main and in the merge queue")
 def test_partition_via_api_image_block_extraction():
     elements = partition_via_api(
         filename=example_doc_path("pdf/embedded-images-tables.pdf"),
@@ -199,7 +201,7 @@ def test_partition_via_api_image_block_extraction():
 
 
 @pytest.mark.skipif(not is_in_ci, reason="Skipping test run outside of CI")
-@pytest.mark.skipif(skip_not_on_main, reason="Skipping test run outside of main branch")
+@pytest.mark.skipif(skip_not_on_main, reason="Live-API tests run on main and in the merge queue")
 def test_partition_via_api_retries_config():
     elements = partition_via_api(
         filename=example_doc_path("pdf/embedded-images-tables.pdf"),
@@ -490,7 +492,7 @@ def get_api_key():
 
 
 @pytest.mark.skipif(not is_in_ci, reason="Skipping test run outside of CI")
-@pytest.mark.skipif(skip_not_on_main, reason="Skipping test run outside of main branch")
+@pytest.mark.skipif(skip_not_on_main, reason="Live-API tests run on main and in the merge queue")
 def test_partition_multiple_via_api_valid_request_data_kwargs():
     filenames = [
         example_doc_path("fake-text.txt"),
