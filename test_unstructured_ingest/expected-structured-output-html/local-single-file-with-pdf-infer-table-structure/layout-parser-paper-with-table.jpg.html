@@ -13,14 +13,14 @@
   <p class="FigureCaption" id="d9d53799fbfc3f90096f9dc9d45ff667">
    Table 1: Current layout detection models in the LayoutParser model zoo
   </p>
-  <table class="Table" id="dddac446da6c93dc1449ecb5d997c423" style="border:1px solid black;border-collapse:collapse">
+  <table class="Table" id="0e8c6cf25fa93563f3bed7b5f4e930bb" style="border:1px solid black;border-collapse:collapse">
    <thead>
     <tr style="border:1px solid black">
      <th style="border:1px solid black">
       Dataset
      </th>
      <th style="border:1px solid black">
-      | Base Model!|
+      | Base Model'|
      </th>
      <th style="border:1px solid black">
       Large Model
@@ -33,10 +33,10 @@
    <tbody>
     <tr style="border:1px solid black">
      <td style="border:1px solid black">
-      PubLayNet [33]
+      PubLayNet [38]
      </td>
      <td style="border:1px solid black">
-      P/M
+      F/M
      </td>
      <td style="border:1px solid black">
       M
@@ -47,7 +47,7 @@
     </tr>
     <tr style="border:1px solid black">
      <td style="border:1px solid black">
-      PRImA [3]
+      PRImA [3)
      </td>
      <td style="border:1px solid black">
       M
@@ -73,12 +73,13 @@
     </tr>
     <tr style="border:1px solid black">
      <td style="border:1px solid black">
-      TableBank [18]
+      TableBank [13)
      </td>
      <td style="border:1px solid black">
       P
      </td>
      <td style="border:1px solid black">
+      LI
      </td>
      <td style="border:1px solid black">
       Table region on modern scientific and business document
@@ -89,7 +90,7 @@
       HIDataset (31)
      </td>
      <td style="border:1px solid black">
-      P/M
+      F/M
      </td>
      <td style="border:1px solid black">
      </td>
@@ -99,11 +100,11 @@
     </tr>
    </tbody>
   </table>
-  <p class="FigureCaption" id="3d1c1bf1eb6a87a874d21d8f11b226b1">
-   2 For each dataset, we train several models of different sizes for different needs (the trade-off between accuracy vs. computational cost). For “base model” and “large model”, we refer to using the ResNet 50 or ResNet 101 backbones [13], respectively. One can train models of different architectures, like Fuster R-CNN [28] (P) and Mask R-CNN [12] (M). For example, an F in the Large Model column indicates it has m Faster R-CNN model trained using the ResNet 10] backbone. The platform is maintained and a number of additions will be made to the model zoo in coming months.
+  <p class="FigureCaption" id="13a98fef1815ad47de238aa22e262a27">
+   ? For each datasst, we train several models of different sizes for different needs (the trade-off between accuracy vs. computational cost). For “base model” and “large model”, we refer to using the ResNet 50 or ResNet 101 backbones [13, respectively. One can train models of diffecent architectures, like Faster R-CNN (28] (F) and Mask R-CNN [12] (M). For example, an F in the Large Model column indicates it has &amp; Faster R-CNN model trainad using the ResNet 101 backbone. The platfoem is maintained and a number of additicas will be made to the model 200 in coming months.
   </p>
-  <p class="NarrativeText" id="b68ca269882f83b03827b5edf0fec979">
-   layout data structures, which are optimized for efficiency and versatility. 3) When necessary, users can employ existing or customized OCR models via the unified API provided in the OCR module. 4) LayoutParser comes with a set of utility functions for the visualization and stomge of the layout data. 5) LayoutParser is also highly customizable, via its integration with functions for layout data annotation and model training. We now provide detailed descriptions for each component.
+  <p class="NarrativeText" id="28a6ecb0035d74ed0c63a30a52934671">
+   layout data structures, which are optimized for efficiency and versatility. 3) When necessary, users can employ existing or customized OCR models via the unified API provided in the OCR module. 4) LayoutParser comes with a set of utility functions for the visualization and storage of the layout data. 5) LayoutParser is also highly customizable, via its integration with functions for layout data annotation and model training. We now provide detailed descriptions for each component.
   </p>
   <h1 class="Title" id="a98721b4c18e53da7ee4e38512d91480">
    3.1 Layout Detection Models
@@ -111,26 +112,26 @@
   <p class="NarrativeText" id="84bf4abf7f899f83b876d112cbe176f4">
    In LayoutParser, a layout model takes a document image as an input and generates a list of rectangular boxes for the target content regions. Different from traditional methods, it relies on deep convolutional neural networks rather than manually curated rules to identify content regions. It is formulated as an object detection problem and state-of-the-art models like Faster R-CNN [28] and Mask R-CNN [12] are used. This yields prediction results of high accuracy and makes it possible to build a concise, generalized interface for layout detection. LayoutParser, built upon Detectron2 [35], provides a minimal API that can perform layout detection with only four lines of code in Python:
   </p>
-  <li class="ListItem" id="04d62ad595016d7b490dff67a00b9f35">
-   import layoutparser as lp
+  <li class="ListItem" id="325b49bd5b8655f11d27d908c6cd1e2a">
+   e import layoutparser as lp
   </li>
-  <p class="UncategorizedText" id="9d40bf1b2e2af1692f5689a1c44ab2ae">
-   wwe
+  <p class="UncategorizedText" id="6ac950b709186af8077855516f53f7ec">
+   LR
   </p>
   <li class="ListItem" id="cafbdebf75706654ed769cd9785e8697">
    image = cv2.imread("image_file") # load images
   </li>
-  <li class="ListItem" id="e8455ed7a816cc15906468871b66a90a">
-   model = lp. Detectron2LayoutModel (
+  <li class="ListItem" id="f53113a16ff0fca4cd403f75521db7b3">
+   model = lp.Detectron2LayoutModel(
   </li>
-  <li class="ListItem" id="44fd87fd2c9870a523e3b8cc3483da53">
-   ea "lp: //PubLayNet/faster_rcnn_R_50_FPN_3x/config")
+  <li class="ListItem" id="2c696c5003e207ff2bb80b87fd3cb423">
+   "lp://PubLaylNet/faster_rcan R_60_FPN_3x/config")
   </li>
-  <li class="ListItem" id="f4db9091ab6b62feee72d2bde0ff9e87">
-   layout = model.detect (image)
+  <li class="ListItem" id="15d47386765582615bfd1e75ce3cd12c">
+   layout = model.detect(image)
   </li>
-  <p class="NarrativeText" id="e277edc46744590708425e453eea87c1">
-   LayoutParser provides a wealth of pre-trained model weights using various datasets covering different languages, time periods, and document types. Due to domain shift [7], the prediction performance can notably drop when models are ap- plied to target samples that are significantly different from the training dataset. As document structures and layouts vary greatly in different domains, it is important to select models trained on a dataset similar to the test samples. A semantic syntax is used for initializing the model weights in Layout Parser, using both the dataset name and model name 1p://&lt;dataset-name&gt;/&lt;model-architecture-name&gt;.
+  <p class="NarrativeText" id="cd041b34537c7fa3ea2c9de1b453b249">
+   LayoutParser provides a wealth of pre-trained model weights using various datasets covering different languages, time periods, and document types. Due to domain shift (7], the prediction performance can notably drop when models are ap- plied to target samples that are significantly different from the training dataset. As document structures and layouts vary greatly in different domains, it is important to select models trained on a dataset similar to the test samples. A semantic syntax is used for initializing the model weights in LayoutParser, using both the dataset name and model name 1p://&lt;dataset-name&gt;/&lt;model-architecture-name&gt;.
   </p>
  </body>
 </html>
