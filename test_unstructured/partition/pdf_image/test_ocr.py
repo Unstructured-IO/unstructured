@@ -4,6 +4,7 @@ from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pandas as pd
+import pikepdf
 import pytest
 import unstructured_pytesseract
 from lxml import etree
@@ -18,6 +19,8 @@ from unstructured_inference.inference.layoutelement import (
 
 from test_unstructured.unit_utils import example_doc_path
 from unstructured.documents.elements import ElementType
+from unstructured.partition.image import partition_image
+from unstructured.partition.pdf import partition_pdf
 from unstructured.partition.pdf_image import ocr
 from unstructured.partition.pdf_image.pdf_image_utils import (
     convert_pdf_to_images,
@@ -27,6 +30,8 @@ from unstructured.partition.utils.config import env_config
 from unstructured.partition.utils.constants import (
     OCR_AGENT_PADDLE,
     OCR_AGENT_TESSERACT,
+    SORT_MODE_DONT,
+    SORT_MODE_XY_CUT,
     Source,
 )
 from unstructured.partition.utils.ocr_models.google_vision_ocr import OCRAgentGoogleVision
@@ -178,6 +183,89 @@ def test_get_ocr_layout_from_image_paddle(monkeypatch):
     assert ocr_layout.texts.tolist() == expected_layout.texts.tolist()
     np.testing.assert_array_equal(ocr_layout.element_coords, expected_layout.element_coords)
     np.testing.assert_array_equal(ocr_layout.sources, expected_layout.sources)
+
+
+def test_paddle_maps_recognized_regions_to_uncategorized_text(monkeypatch):
+    monkeypatch.setattr(OCRAgentPaddle, "load_agent", monkeypatch_load_agent)
+
+    layout = OCRAgentPaddle().get_layout_elements_from_image(Image.new("RGB", (100, 100)))
+
+    assert [region.type for region in layout.as_list()] == [ElementType.UNCATEGORIZED_TEXT] * 3
+
+
+@pytest.fixture()
+def paddle_recognizer(monkeypatch):
+    recognizer = MagicMock()
+    monkeypatch.setenv("OCR_AGENT", OCR_AGENT_PADDLE)
+    monkeypatch.setattr(OCRAgentPaddle, "load_agent", lambda self, language: recognizer)
+    OCRAgent.get_instance.cache_clear()
+    yield recognizer
+    OCRAgent.get_instance.cache_clear()
+
+
+@pytest.mark.parametrize(
+    ("include_page_breaks", "sort_mode"),
+    [(False, SORT_MODE_XY_CUT), (True, SORT_MODE_XY_CUT), (True, SORT_MODE_DONT)],
+)
+def test_partition_image_ocr_only_with_paddle(
+    tmp_path, paddle_recognizer, include_page_breaks, sort_mode
+):
+    filename = tmp_path / "page.png"
+    Image.new("RGB", (32, 40)).save(filename)
+    lower = ([(2, 23), (24, 23), (24, 33), (2, 33)], ("lower@example.org", 0.99))
+    upper = ([(2, 3), (24, 3), (24, 13), (2, 13)], ("ocr@example.org", 0.99))
+    paddle_recognizer.ocr.side_effect = [[[lower, upper]], [None]]
+    options = {
+        "filename": str(filename),
+        "strategy": "ocr_only",
+        "languages": ["eng"],
+        "include_page_breaks": include_page_breaks,
+        "sort_mode": sort_mode,
+    }
+
+    populated = partition_image(**options)
+    blank = partition_image(**options)
+
+    marker = [(ElementType.PAGE_BREAK, "")] if include_page_breaks else []
+    assert [(el.category, el.text) for el in populated] == [
+        (ElementType.EMAIL_ADDRESS, "lower@example.org"),
+        (ElementType.EMAIL_ADDRESS, "ocr@example.org"),
+        *marker,
+    ]
+    assert populated[1].metadata.coordinates.points == ((2, 3), (2, 13), (24, 13), (24, 3))
+    assert [(el.category, el.text) for el in blank] == marker
+    assert paddle_recognizer.ocr.call_count == 2
+
+
+def test_partition_pdf_ocr_only_with_paddle_keeps_blank_page_boundaries(
+    tmp_path, paddle_recognizer
+):
+    filename = tmp_path / "pages.pdf"
+    with pikepdf.Pdf.new() as pdf:
+        for _ in range(3):
+            pdf.add_blank_page(page_size=(32, 20))
+        pdf.save(filename)
+    box = [(2, 3), (24, 3), (24, 13), (2, 13)]
+    pages = [[[(box, ("first@example.org", 0.99))]], [None], [[(box, ("last@example.org", 0.99))]]]
+    paddle_recognizer.ocr.side_effect = pages * 2
+
+    plain = partition_pdf(filename=str(filename), strategy="ocr_only", languages=["eng"])
+    marked = partition_pdf(
+        filename=str(filename), strategy="ocr_only", languages=["eng"], include_page_breaks=True
+    )
+
+    assert [(el.text, el.metadata.page_number) for el in plain] == [
+        ("first@example.org", 1),
+        ("last@example.org", 3),
+    ]
+    assert [el.category for el in marked] == [
+        ElementType.EMAIL_ADDRESS,
+        ElementType.PAGE_BREAK,
+        ElementType.PAGE_BREAK,
+        ElementType.EMAIL_ADDRESS,
+        ElementType.PAGE_BREAK,
+    ]
+    assert [marked[0].to_dict(), marked[3].to_dict()] == [el.to_dict() for el in plain]
 
 
 def test_get_ocr_text_from_image_tesseract(monkeypatch):
@@ -688,3 +776,33 @@ def test_pass_down_agents(mock_ocr_get_instance, mocker, mock_page):
         "language": "eng",
         "ocr_agent_module": OCR_AGENT_TESSERACT,
     }
+
+
+def test_process_file_with_ocr_uses_given_image_paths_without_rendering(mocker, tmp_path):
+    from unstructured.partition.pdf_image.ocr import PILImage
+
+    def fail_render(*args, **kwargs):
+        raise AssertionError("pdf must not be rendered when image_paths are given")
+
+    mocker.patch.object(ocr, "convert_pdf_to_image", side_effect=fail_render)
+    seen = []
+
+    def record(page_layout, image, **kwargs):
+        seen.append((page_layout, image.size))
+        return page_layout
+
+    mocker.patch.object(ocr, "supplement_page_layout_with_ocr", side_effect=record)
+    page_paths = []
+    for i, size in enumerate(((50, 50), (60, 70))):
+        page_path = tmp_path / f"page-{i}.png"
+        PILImage.new("RGB", size).save(page_path)
+        page_paths.append(str(page_path))
+    doc = MagicMock(DocumentLayout)
+    doc.pages = [MagicMock(), MagicMock()]
+
+    result = ocr.process_file_with_ocr(
+        "foo.pdf", doc, [[], []], is_image=False, image_paths=page_paths
+    )
+
+    assert seen == [(doc.pages[0], (50, 50)), (doc.pages[1], (60, 70))]
+    assert result.pages == doc.pages
