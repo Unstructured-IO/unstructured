@@ -157,6 +157,19 @@ def test_it_detects_correct_file_type_from_file_no_name_with_correct_asserted_co
     assert file_type is expected_value
 
 
+def test_it_recognizes_an_asserted_audio_type_with_parameters():
+    """An upload can declare its type even when there is no extension or useful signature."""
+    file = io.BytesIO(bytes(44))
+    assert detect_filetype(file=file, content_type='Audio/WebM; codecs="opus"') is FileType.WEBM
+
+
+def test_it_preserves_an_explicitly_registered_parameterized_type():
+    """A custom format registered with its parameters still takes precedence."""
+    mime = "application/example;version=2"
+    custom = create_file_type("EXAMPLE_V2", canonical_mime_type=mime)
+    assert detect_filetype(file=io.BytesIO(bytes(44)), content_type=mime) is custom
+
+
 def test_it_identifies_NDJSON_for_file_like_object_with_no_name_but_NDJSON_content_type():
     with open(example_doc_path("simple.ndjson"), "rb") as f:
         file = io.BytesIO(f.read())
