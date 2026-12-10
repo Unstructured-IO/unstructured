@@ -443,7 +443,7 @@ def test_partition_md_tables_only_differs_from_default_for_code_fence():
 def test_partition_md_skips_yaml_front_matter(front_matter: str):
     body = "\n## Install\n\nInstall the package and run the server.\n"
 
-    elements = partition_md(text=front_matter + body)
+    elements = partition_md(text=front_matter + body, skip_front_matter=True)
 
     assert [(e.category, e.text) for e in elements] == [
         (ElementType.TITLE, "Install"),
@@ -471,14 +471,18 @@ def test_partition_md_skips_yaml_front_matter(front_matter: str):
         # -- not a valid YAML mapping --
         "title: one\ntitle: two\n",
         "tags: [setup,\n",
+        # -- values that only start and end with a quote or bracket --
+        "note: [Read the installation guide][install]\n",
+        'note: "Draft" and "Final"\n',
+        "status: {open} {closed}\n",
     ],
 )
 def test_partition_md_keeps_content_between_thematic_breaks(prefix: str):
     text = f"---\n{prefix}---\n\nThe body of the document.\n"
 
-    elements = partition_md(text=text)
+    elements = partition_md(text=text, skip_front_matter=True)
 
-    unchanged = partition_md(text=text, skip_front_matter=False)
+    unchanged = partition_md(text=text)
     assert [(e.category, e.text) for e in elements] == [(e.category, e.text) for e in unchanged]
     joined = " ".join(e.text for e in elements)
     for word in re.findall(r"\w+", prefix):
@@ -486,31 +490,52 @@ def test_partition_md_keeps_content_between_thematic_breaks(prefix: str):
     assert elements[-1].text == "The body of the document."
 
 
-def test_partition_md_can_keep_front_matter():
+def test_partition_md_keeps_a_reference_link_in_a_front_matter_like_block():
+    text = (
+        "---\nnote: [Read the installation guide][install]\n---\n\n"
+        "The body of the document.\n\n[install]: https://example.com/install\n"
+    )
+
+    elements = partition_md(text=text, skip_front_matter=True)
+
+    assert [(e.category, e.text) for e in elements] == [
+        (ElementType.TITLE, "note: Read the installation guide"),
+        (ElementType.UNCATEGORIZED_TEXT, "The body of the document."),
+    ]
+    assert elements[0].metadata.link_urls == ["https://example.com/install"]
+    assert elements[0].metadata.link_texts == ["Read the installation guide"]
+
+
+def test_partition_md_keeps_front_matter_by_default():
     text = "---\ntitle: Getting started\n---\n\nInstall the package.\n"
 
-    elements = partition_md(text=text, skip_front_matter=False)
+    elements = partition_md(text=text)
 
     assert [e.text for e in elements] == ["title: Getting started", "Install the package."]
+    assert [e.text for e in elements] == [
+        e.text for e in partition_md(text=text, skip_front_matter=False)
+    ]
 
 
 def test_auto_partition_md_forwards_skip_front_matter(tmp_path: pathlib.Path):
     path = tmp_path / "doc.md"
     path.write_text("---\ntitle: Getting started\n---\n\nInstall the package.\n")
 
-    assert [e.text for e in partition(str(path))] == ["Install the package."]
-    assert "title: Getting started" in [
-        e.text for e in partition(str(path), skip_front_matter=False)
+    assert "title: Getting started" in [e.text for e in partition(str(path))]
+    assert [e.text for e in partition(str(path), skip_front_matter=True)] == [
+        "Install the package."
     ]
 
 
 def test_partition_md_keeps_a_leading_thematic_break_that_is_not_front_matter():
-    elements = partition_md(text="---\nIntroduction\n---\n\nThe body of the document.\n")
+    elements = partition_md(
+        text="---\nIntroduction\n---\n\nThe body of the document.\n", skip_front_matter=True
+    )
 
     assert [e.text for e in elements] == ["Introduction", "The body of the document."]
 
 
 def test_partition_md_keeps_a_front_matter_like_block_that_is_not_at_the_start():
-    elements = partition_md(text="# Notes\n\n---\ntitle: kept\n---\n")
+    elements = partition_md(text="# Notes\n\n---\ntitle: kept\n---\n", skip_front_matter=True)
 
     assert "title: kept" in [e.text for e in elements]

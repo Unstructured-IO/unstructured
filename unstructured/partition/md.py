@@ -39,11 +39,45 @@ _BLOCK_SCALAR_RE = re.compile(r"[|>][+-]?(?:[ \t]+#.*)?")
 _CLOSING_DELIMITER = {'"': '"', "'": "'", "[": "]", "{": "}"}
 
 
+def _closes_at_end(value: str) -> bool:
+    """True when the quote or bracket that opens `value` is closed by its last character.
+
+    Quotes inside flow collections are skipped, and in a single-quoted string `''` is an escaped
+    quote. So `[a, "b]"]` and `'it''s'` are complete values, while text that only starts and ends
+    with a delimiter, such as the Markdown reference link `[guide][install]` or `"a" and "b"`, is
+    not.
+    """
+    stack: list[str] = []
+    quote: Optional[str] = None
+    i = 0
+    while i < len(value):
+        char = value[i]
+        if quote == '"':
+            if char == "\\":
+                i += 1
+            elif char == '"':
+                quote = None
+        elif quote == "'":
+            if char == "'" and value[i + 1 : i + 2] == "'":
+                i += 1
+            elif char == "'":
+                quote = None
+        elif char in "\"'":
+            quote = char
+        elif char in "[{":
+            stack.append(_CLOSING_DELIMITER[char])
+        elif char in "]}" and (not stack or stack.pop() != char):
+            return False
+        if quote is None and not stack:
+            return i == len(value) - 1
+        i += 1
+    return False
+
+
 def _is_yaml_value(value: str) -> bool:
     """True when `value` is a complete single-line YAML scalar or flow collection."""
-    closing_delimiter = _CLOSING_DELIMITER.get(value[0])
-    if closing_delimiter is not None:
-        return len(value) > 1 and value.endswith(closing_delimiter)
+    if value[0] in _CLOSING_DELIMITER:
+        return _closes_at_end(value)
     # -- these characters cannot start a plain YAML scalar, and `: ` cannot appear inside one --
     return value[0] not in "*&!%@`|>,]}#" and not re.search(r":(?:\s|$)", value)
 
@@ -141,7 +175,7 @@ def partition_md(
     languages: Optional[list[str]] = None,
     *,
     encoding: str | None = None,
-    skip_front_matter: bool = True,
+    skip_front_matter: bool = False,
     **kwargs: Any,
 ) -> list[Element]:
     """Partitions a markdown file into its constituent elements
@@ -166,10 +200,14 @@ def partition_md(
         best-effort detection and URLs use the HTTP response's encoding. An explicit
         encoding is decoded strictly and is never replaced by an automatic guess.
     skip_front_matter
-        When True (the default), a YAML front-matter block at the start of the document (`---` ...
-        `---`), as used by Jekyll, Hugo, Docusaurus and similar tools, is not part of the content
-        and is skipped. The block is kept unless all of it is YAML metadata. Use False to pass the
-        document to Markdown unchanged, for example when a custom extension reads front matter.
+        When True, a YAML front-matter block at the start of the document (`---` ... `---`), as
+        used by Jekyll, Hugo, Docusaurus and similar tools, is removed before partitioning, so it
+        produces no elements: no `Title` or `NarrativeText` for its lines, nothing for the first
+        `---`, and no text from it in the chunks built from the elements. Headings after the block
+        keep their hierarchy. The block is removed only when all of it is YAML metadata; anything
+        else, such as a line of prose or a reference link, keeps the whole block. The default,
+        False, leaves the document unchanged, as before this option existed. `partition()`
+        forwards it too, e.g. `partition(filename="post.md", skip_front_matter=True)`.
 
     Other keyword arguments are forwarded to ``partition_html``. In addition, ``extensions`` may be
     passed to ``markdown.markdown()`` as a list of registered extension names (``str``) and/or
