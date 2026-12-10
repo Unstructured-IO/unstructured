@@ -85,8 +85,10 @@ def partition_xml(
             encoding=encoding,
         )
         for leaf_element in leaf_elements:
-            if leaf_element:
-                element = element_from_text(leaf_element)
+            # -- drop the indentation and line breaks of pretty-printed XML around the text --
+            leaf_text = leaf_element.strip() if leaf_element else ""
+            if leaf_text:
+                element = element_from_text(leaf_text)
                 element.metadata = copy.deepcopy(metadata)
                 elements.append(element)
 

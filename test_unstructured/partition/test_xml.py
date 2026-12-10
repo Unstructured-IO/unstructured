@@ -16,7 +16,7 @@ from pytest_mock import MockerFixture
 
 from test_unstructured.unit_utils import example_doc_path
 from unstructured.chunking.title import chunk_by_title
-from unstructured.documents.elements import NarrativeText, Title
+from unstructured.documents.elements import ListItem, NarrativeText, Title
 from unstructured.partition.json import partition_json
 from unstructured.partition.utils.constants import UNSTRUCTURED_INCLUDE_DEBUG_METADATA
 from unstructured.partition.xml import _partition_events, get_leaf_elements, partition_xml
@@ -320,6 +320,22 @@ def test_partition_xml_with_narrative_line_breaks():
     assert isinstance(elements[1], NarrativeText)
     assert str(elements[1]).startswith("A conure is a very friendly bird.")
     assert str(elements[1]).strip().endswith("Conures are feathery and like to dance.")
+
+
+def test_partition_xml_strips_indentation_of_pretty_printed_xml():
+    xml_text = (
+        "<doc>\n"
+        "  <title>\n    Getting Started\n  </title>\n"
+        "  <steps>\n"
+        "    <item>\n      \u2022 Install the package\n    </item>\n"
+        "  </steps>\n"
+        "</doc>\n"
+    )
+
+    elements = partition_xml(text=xml_text)
+
+    assert elements == [Title("Getting Started"), ListItem("Install the package")]
+    assert elements[0].id == partition_xml(text="<doc><title>Getting Started</title></doc>")[0].id
 
 
 @pytest.mark.parametrize("xml_path", [None, ".//body"])
