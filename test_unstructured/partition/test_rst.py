@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 from pathlib import Path
 
 from pytest_mock import MockFixture
@@ -10,7 +11,7 @@ from test_unstructured.unit_utils import (
     find_text_in_elements,
 )
 from unstructured.chunking.title import chunk_by_title
-from unstructured.documents.elements import Title
+from unstructured.documents.elements import ListItem, Title
 from unstructured.partition.rst import partition_rst
 
 
@@ -138,3 +139,16 @@ def test_rst_wont_include_external_files():
     assert find_text_in_elements("instructions", elements)
     # But we don't find something from the file included within the file we partitioned directly
     assert not find_text_in_elements("wombat", elements)
+
+
+def test_partition_rst_keeps_list_items_that_start_with_a_ballot_box():
+    rst = "Todo\n====\n\n- ☒ Write the report\n- ☐ Send the *report*\n- Plain item\n"
+
+    elements = partition_rst(file=io.BytesIO(rst.encode("utf-8")))
+
+    assert [(type(e), e.text) for e in elements] == [
+        (Title, "Todo"),
+        (ListItem, "☒ Write the report"),
+        (ListItem, "☐ Send the report"),
+        (ListItem, "Plain item"),
+    ]

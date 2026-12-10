@@ -10,6 +10,19 @@ from unstructured.errors import UnprocessableEntityError
 from unstructured.partition.common.common import exactly_one
 from unstructured.utils import requires_dependencies
 
+# -- pandoc writes a list item that starts with "☒" or "☐" (such as an Org "[X]" item) as a
+# -- checkbox inside a `<label>`, and `partition_html()` skips `<label>` content --
+_PANDOC_TASK_LIST_ITEM_RE = re.compile(
+    r'<label><input type="checkbox"( checked="")? />(.*?)</label>', re.DOTALL
+)
+
+
+def _restore_task_list_items(html_text: str) -> str:
+    """Write each pandoc task-list checkbox back as its "☒" or "☐" text."""
+    return _PANDOC_TASK_LIST_ITEM_RE.sub(
+        lambda m: f"{'☒' if m.group(1) else '☐'} {m.group(2)}", html_text
+    )
+
 
 @requires_dependencies(["pypandoc"])
 def convert_file_to_text(filename: str, source_format: str, target_format: str) -> str:
@@ -72,11 +85,13 @@ def convert_file_to_html_text_using_pandoc(
             tmp_file_path = os.path.join(temp_dir_path, f"tmp_file.{source_format}")
             with open(tmp_file_path, "wb") as tmp_file:
                 shutil.copyfileobj(file, tmp_file, length=1024 * 1024)
-            return convert_file_to_text(
-                filename=tmp_file_path, source_format=source_format, target_format="html"
+            return _restore_task_list_items(
+                convert_file_to_text(
+                    filename=tmp_file_path, source_format=source_format, target_format="html"
+                )
             )
 
     assert filename is not None
-    return convert_file_to_text(
-        filename=filename, source_format=source_format, target_format="html"
+    return _restore_task_list_items(
+        convert_file_to_text(filename=filename, source_format=source_format, target_format="html")
     )
