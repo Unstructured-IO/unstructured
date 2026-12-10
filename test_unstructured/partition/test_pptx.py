@@ -353,19 +353,22 @@ def _add_group(
     shape_id: int,
     rotation: int | None = None,
     flip_h: bool = False,
+    flip_v: bool = False,
 ) -> Any:
     """Move the `children` XML elements into a new `p:grpSp` element appended to `parent`.
 
     `python-pptx` has no public API for creating a group shape, so the group is built from XML. The
-    `a:off`/`a:ext` of the group place it on the slide, while `a:chOff`/`a:chExt` define the
-    coordinate system its children are positioned in. `rotation` (in degrees) and `flip_h` add the
-    group-level `rot`/`flipH` attributes the partitioner does not map.
+    `a:off`/`a:ext` of the group place it on its parent, while `a:chOff`/`a:chExt` define the
+    coordinate system its children are positioned in. `rotation` (in degrees), `flip_h`, and
+    `flip_v` set the group-level `rot`/`flipH`/`flipV` attributes on `a:xfrm`.
     """
     xfrm_attributes = ""
     if rotation:
         xfrm_attributes += ' rot="%d"' % (rotation * 60000)
     if flip_h:
         xfrm_attributes += ' flipH="1"'
+    if flip_v:
+        xfrm_attributes += ' flipV="1"'
     group = parse_xml(
         "<p:grpSp %s>"
         "<p:nvGrpSpPr>"
@@ -490,10 +493,10 @@ def test_partition_pptx_handles_group_flip_flags(
     flip_value: str | None,
     is_flipped: bool,
 ):
-    """A flipped group cannot be mapped by translation and scaling, so the child keeps its own box.
+    """A group's `flipH`/`flipV` XML boolean flag mirrors children about the group center.
 
-    Translating the child without applying the flip would put it off the slide and drop it, while
-    the unflipped coordinates are on the slide, as they were before group coordinates were mapped.
+    Without the flip the child translates off the slide (x=11 or y=9), while with the flip it
+    mirrors back onto the slide (x=8 or y=6) and is kept.
     """
     filename = str(tmp_path / "test-group-flipped.pptx")
     presentation = pptx.Presentation()
@@ -501,7 +504,7 @@ def test_partition_pptx_handles_group_flip_flags(
 
     left, top = (3, 0) if flip_attribute == "flipH" else (0, 3)
     txBox = slide.shapes.add_textbox(Inches(left), Inches(top), Inches(1), Inches(1))
-    txBox.text_frame.text = "Kept because the group flip is not mapped."
+    txBox.text_frame.text = "Visible after the group flip."
 
     group = _add_group(
         slide.shapes._spTree,
@@ -521,23 +524,20 @@ def test_partition_pptx_handles_group_flip_flags(
 
     elements = partition_pptx(filename=filename)
 
-    expected = ["Kept because the group flip is not mapped."] if is_flipped else []
+    expected = ["Visible after the group flip."] if is_flipped else []
     assert [e.text for e in elements] == expected
 
 
 def test_partition_pptx_keeps_group_child_when_the_group_is_rotated(
     tmp_path: pathlib.Path,
 ):
-    """A rotated group cannot be mapped by translation and scaling.
-
-    The child keeps its own box, as it did before group coordinates were mapped.
-    """
+    """Rotating the group by 180 degrees brings a child at the right edge back onto the slide."""
     filename = str(tmp_path / "test-group-rotated.pptx")
     presentation = pptx.Presentation()
     slide = presentation.slides.add_slide(presentation.slide_layouts[6])
 
     txBox = slide.shapes.add_textbox(Inches(3), Inches(0), Inches(1), Inches(1))
-    txBox.text_frame.text = "Kept because the group rotation is not mapped."
+    txBox.text_frame.text = "Visible after the 180-degree group rotation."
 
     _add_group(
         slide.shapes._spTree,
@@ -554,15 +554,25 @@ def test_partition_pptx_keeps_group_child_when_the_group_is_rotated(
 
     elements = partition_pptx(filename=filename)
 
-    assert [e.text for e in elements] == ["Kept because the group rotation is not mapped."]
+    assert [e.text for e in elements] == ["Visible after the 180-degree group rotation."]
 
 
-@pytest.mark.parametrize("flip_attribute", ["flipH", "flipV"])
-@pytest.mark.parametrize("flip_value", ["1", "true", " 1 ", " true ", "\t1\r\n"])
+@pytest.mark.parametrize(
+    "outer_defect",
+    [
+        "zero_ch_ext",
+        "missing_xfrm",
+        "missing_off",
+        "invalid_off",
+        "empty_rot",
+        "invalid_rot",
+        "invalid_flip",
+        "negative_ext",
+    ],
+)
 def test_partition_pptx_keeps_group_child_when_an_outer_group_is_unsupported(
     tmp_path: pathlib.Path,
-    flip_attribute: str,
-    flip_value: str,
+    outer_defect: str,
 ):
     """An inner transform is not left partly applied when an outer group cannot be mapped."""
     filename = str(tmp_path / "test-nested-group-unsupported-outer.pptx")
@@ -570,7 +580,7 @@ def test_partition_pptx_keeps_group_child_when_an_outer_group_is_unsupported(
     slide = presentation.slides.add_slide(presentation.slide_layouts[6])
 
     txBox = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(1), Inches(0.5))
-    txBox.text_frame.text = "Kept because the outer group flip is not mapped."
+    txBox.text_frame.text = "Kept because the outer group transform is invalid."
 
     inner_group = _add_group(
         slide.shapes._spTree,
@@ -581,22 +591,380 @@ def test_partition_pptx_keeps_group_child_when_an_outer_group_is_unsupported(
         child_extent=(Inches(2), Inches(2)),
         shape_id=101,
     )
+    outer_extent = (
+        (Inches(-2), Inches(2)) if outer_defect == "negative_ext" else (Inches(2), Inches(2))
+    )
     outer_group = _add_group(
         slide.shapes._spTree,
         [inner_group],
         offset=(Inches(0), Inches(0)),
-        extent=(Inches(2), Inches(2)),
+        extent=outer_extent,
         child_offset=(Inches(0), Inches(0)),
-        child_extent=(Inches(2), Inches(2)),
+        child_extent=(Inches(0), Inches(0))
+        if outer_defect == "zero_ch_ext"
+        else (Inches(2), Inches(2)),
         shape_id=100,
     )
 
-    outer_group.grpSpPr.xfrm.set(flip_attribute, flip_value)
+    if outer_defect == "missing_xfrm":
+        outer_group.grpSpPr.remove(outer_group.grpSpPr.xfrm)
+    elif outer_defect == "missing_off":
+        outer_group.grpSpPr.xfrm.remove(outer_group.grpSpPr.xfrm.off)
+    elif outer_defect == "invalid_off":
+        outer_group.grpSpPr.xfrm.off.set("x", "bad")
+    elif outer_defect == "empty_rot":
+        outer_group.grpSpPr.xfrm.set("rot", "   ")
+    elif outer_defect == "invalid_rot":
+        outer_group.grpSpPr.xfrm.set("rot", "not-an-int")
+    elif outer_defect == "invalid_flip":
+        outer_group.grpSpPr.xfrm.set("flipH", "yes")
     presentation.save(filename)
 
     elements = partition_pptx(filename=filename)
 
-    assert [e.text for e in elements] == ["Kept because the outer group flip is not mapped."]
+    assert [e.text for e in elements] == ["Kept because the outer group transform is invalid."]
+
+
+@pytest.mark.parametrize(
+    ("rotation", "flip_h", "flip_v", "include_title"),
+    [
+        (20, False, False, True),
+        (20, False, False, False),
+        (None, True, False, True),
+        (None, False, True, True),
+        (20, True, False, True),
+    ],
+)
+def test_partition_pptx_keeps_visible_text_in_rotated_or_flipped_group_with_off_slide_local_coords(
+    tmp_path: pathlib.Path,
+    rotation: int | None,
+    flip_h: bool,
+    flip_v: bool,
+    include_title: bool,
+):
+    """Visible text in a rotated or flipped group is kept even when local coordinates are x=13in."""
+    filename = str(tmp_path / "test-group-rotated-flipped-off-slide-local.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    expected: list[str] = []
+    if include_title:
+        title_box = slide.shapes.add_textbox(Inches(0.5), Inches(0.5), Inches(4), Inches(0.5))
+        title_box.text_frame.text = "Slide Title"
+        expected.append("Slide Title")
+
+    label_one = slide.shapes.add_textbox(Inches(13), Inches(1), Inches(2), Inches(0.8))
+    label_one.text_frame.text = "First grouped label."
+    label_two = slide.shapes.add_textbox(Inches(13), Inches(2), Inches(2), Inches(0.8))
+    label_two.text_frame.text = "Second grouped label."
+    expected.extend(["First grouped label.", "Second grouped label."])
+
+    _add_group(
+        slide.shapes._spTree,
+        [label_one._element, label_two._element],
+        offset=(Inches(2), Inches(2)),
+        extent=(Inches(3), Inches(2.5)),
+        child_offset=(Inches(12.5), Inches(0.5)),
+        child_extent=(Inches(3), Inches(2.5)),
+        shape_id=100,
+        rotation=rotation,
+        flip_h=flip_h,
+        flip_v=flip_v,
+    )
+
+    presentation.save(filename)
+    assert [e.text for e in partition_pptx(filename=filename)] == expected
+
+
+@pytest.mark.parametrize(
+    ("raw_rot", "expected_text"),
+    [
+        ("5400000", ["Bottom box."]),
+        (" 5400000\n", ["Bottom box."]),
+        ("27000000", ["Bottom box."]),
+        ("-5400000", ["Top box."]),
+    ],
+)
+def test_partition_pptx_maps_rotated_group_children_onto_and_off_the_slide(
+    tmp_path: pathlib.Path,
+    raw_rot: str,
+    expected_text: list[str],
+):
+    """Group rotation keeps children swung onto the slide and excludes those swung off it."""
+    filename = str(tmp_path / "test-group-rotated-bidirectional.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    top_box = slide.shapes.add_textbox(Inches(1.5), Inches(0), Inches(1), Inches(1))
+    top_box.text_frame.text = "Top box."
+    bottom_box = slide.shapes.add_textbox(Inches(1.5), Inches(3), Inches(1), Inches(1))
+    bottom_box.text_frame.text = "Bottom box."
+
+    group = _add_group(
+        slide.shapes._spTree,
+        [top_box._element, bottom_box._element],
+        offset=(Inches(7.5), Inches(2.5)),
+        extent=(Inches(4), Inches(4)),
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=(Inches(4), Inches(4)),
+        shape_id=100,
+    )
+    group.grpSpPr.xfrm.set("rot", raw_rot)
+
+    presentation.save(filename)
+    assert [e.text for e in partition_pptx(filename=filename)] == expected_text
+
+
+@pytest.mark.parametrize(
+    ("flip_h", "flip_v", "expected_text"),
+    [
+        (True, False, ["Top-right child."]),
+        (False, True, ["Bottom-left child."]),
+        (True, True, ["Bottom-right child."]),
+    ],
+)
+def test_partition_pptx_excludes_group_children_flipped_off_the_slide(
+    tmp_path: pathlib.Path,
+    flip_h: bool,
+    flip_v: bool,
+    expected_text: list[str],
+):
+    """Flipping a group keeps children mirrored onto the slide and drops those mirrored off it."""
+    filename = str(tmp_path / "test-group-flipped-bidirectional.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    children = []
+    for x, y, text in [
+        (0, 0, "Top-left child."),
+        (3, 0, "Top-right child."),
+        (0, 3, "Bottom-left child."),
+        (3, 3, "Bottom-right child."),
+    ]:
+        box = slide.shapes.add_textbox(Inches(x), Inches(y), Inches(1), Inches(1))
+        box.text_frame.text = text
+        children.append(box._element)
+
+    _add_group(
+        slide.shapes._spTree,
+        children,
+        offset=(Inches(8), Inches(5.5)),
+        extent=(Inches(4), Inches(4)),
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=(Inches(4), Inches(4)),
+        shape_id=100,
+        flip_h=flip_h,
+        flip_v=flip_v,
+    )
+
+    presentation.save(filename)
+    assert [e.text for e in partition_pptx(filename=filename)] == expected_text
+
+
+def test_partition_pptx_applies_group_flip_before_rotation(tmp_path: pathlib.Path):
+    """OOXML applies `flipH`/`flipV` before `rot` (`T_rf = U^-1 * R * F * U`)."""
+    filename = str(tmp_path / "test-group-flip-before-rot.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    top_left = slide.shapes.add_textbox(Inches(0), Inches(0), Inches(1), Inches(1))
+    top_left.text_frame.text = "Moved off-slide when flip precedes rotation."
+    bottom_left = slide.shapes.add_textbox(Inches(0), Inches(3), Inches(1), Inches(1))
+    bottom_left.text_frame.text = "Kept on-slide when flip precedes rotation."
+
+    _add_group(
+        slide.shapes._spTree,
+        [top_left._element, bottom_left._element],
+        offset=(Inches(7.5), Inches(2.5)),
+        extent=(Inches(4), Inches(4)),
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=(Inches(4), Inches(4)),
+        shape_id=100,
+        rotation=90,
+        flip_h=True,
+    )
+
+    presentation.save(filename)
+    assert [e.text for e in partition_pptx(filename=filename)] == [
+        "Kept on-slide when flip precedes rotation."
+    ]
+    assert [e.text for e in partition_pptx(filename=filename, include_off_slide_shapes=True)] == [
+        "Moved off-slide when flip precedes rotation.",
+        "Kept on-slide when flip precedes rotation.",
+    ]
+
+
+def test_partition_pptx_negates_leaf_rotation_under_flipped_group(tmp_path: pathlib.Path):
+    """A horizontally flipped group mirrors a rotated leaf before applying the group's rotation."""
+    filename = str(tmp_path / "test-group-flipped-rotated-leaf.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    kept_leaf = slide.shapes.add_textbox(Inches(1), Inches(2.5), Inches(4), Inches(1))
+    kept_leaf.text_frame.text = "Mirrored to upright 90 degrees."
+    kept_leaf.rotation = 315
+
+    dropped_leaf = slide.shapes.add_textbox(Inches(1), Inches(2.5), Inches(4), Inches(1))
+    dropped_leaf.text_frame.text = "Mirrored to horizontal 0 degrees."
+    dropped_leaf.rotation = 45
+
+    _add_group(
+        slide.shapes._spTree,
+        [kept_leaf._element, dropped_leaf._element],
+        offset=(Inches(6.2), Inches(4.4)),
+        extent=(Inches(6), Inches(6)),
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=(Inches(6), Inches(6)),
+        shape_id=100,
+        rotation=45,
+        flip_h=True,
+    )
+
+    presentation.save(filename)
+    assert [e.text for e in partition_pptx(filename=filename)] == [
+        "Mirrored to upright 90 degrees."
+    ]
+
+
+def test_partition_pptx_maps_nested_rotated_and_flipped_groups(tmp_path: pathlib.Path):
+    """Nested rotated and flipped groups compose from innermost to outermost."""
+    filename = str(tmp_path / "test-nested-rotated-flipped-groups.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    visible_box = slide.shapes.add_textbox(Inches(13.5), Inches(12), Inches(1), Inches(1))
+    visible_box.text_frame.text = "Visible through nested rotation and flip."
+    off_slide_box = slide.shapes.add_textbox(Inches(13.5), Inches(15), Inches(1), Inches(1))
+    off_slide_box.text_frame.text = "Off-slide through nested rotation and flip."
+
+    inner_group = _add_group(
+        slide.shapes._spTree,
+        [visible_box._element, off_slide_box._element],
+        offset=(Inches(0), Inches(0)),
+        extent=(Inches(4), Inches(4)),
+        child_offset=(Inches(12), Inches(12)),
+        child_extent=(Inches(4), Inches(4)),
+        shape_id=101,
+        rotation=90,
+    )
+    _add_group(
+        slide.shapes._spTree,
+        [inner_group],
+        offset=(Inches(8), Inches(1)),
+        extent=(Inches(4), Inches(4)),
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=(Inches(4), Inches(4)),
+        shape_id=100,
+        flip_h=True,
+    )
+
+    presentation.save(filename)
+    assert [e.text for e in partition_pptx(filename=filename)] == [
+        "Visible through nested rotation and flip."
+    ]
+
+
+def test_partition_pptx_maps_rotated_nonuniformly_scaled_group_with_unrotated_leaf(
+    tmp_path: pathlib.Path,
+):
+    """A nonuniformly scaled group that is itself rotated/flipped maps unrotated leaves cleanly."""
+    filename = str(tmp_path / "test-group-nonuniform-rotated-unrotated-leaf.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    visible_box = slide.shapes.add_textbox(Inches(13), Inches(10.5), Inches(1), Inches(1))
+    visible_box.text_frame.text = "Visible in rotated nonuniform group."
+    off_slide_box = slide.shapes.add_textbox(Inches(20), Inches(10.5), Inches(1), Inches(1))
+    off_slide_box.text_frame.text = "Off-slide in rotated nonuniform group."
+
+    _add_group(
+        slide.shapes._spTree,
+        [visible_box._element, off_slide_box._element],
+        offset=(Inches(2), Inches(2)),
+        extent=(Inches(6), Inches(2)),
+        child_offset=(Inches(12), Inches(10)),
+        child_extent=(Inches(3), Inches(2)),
+        shape_id=100,
+        rotation=20,
+        flip_h=True,
+    )
+
+    presentation.save(filename)
+    assert [e.text for e in partition_pptx(filename=filename)] == [
+        "Visible in rotated nonuniform group."
+    ]
+
+
+def test_partition_pptx_falls_back_when_nonuniform_outer_group_wraps_rotated_inner_group(
+    tmp_path: pathlib.Path,
+):
+    """Nonuniform outer scaling wrapping a rotated inner group falls back to the leaf's own box."""
+    filename = str(tmp_path / "test-nested-nonuniform-outer-rotated-inner.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    txBox = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(1), Inches(4))
+    txBox.text_frame.text = "Kept under nonuniform outer scaling wrapping rotated inner group."
+
+    inner_group = _add_group(
+        slide.shapes._spTree,
+        [txBox._element],
+        offset=(Inches(1), Inches(1)),
+        extent=(Inches(1), Inches(4)),
+        child_offset=(Inches(1), Inches(1)),
+        child_extent=(Inches(1), Inches(4)),
+        shape_id=101,
+        rotation=30,
+    )
+    _add_group(
+        slide.shapes._spTree,
+        [inner_group],
+        offset=(Inches(1), Inches(1.75)),
+        extent=(Inches(8), Inches(4)),
+        child_offset=(Inches(1), Inches(1)),
+        child_extent=(Inches(1), Inches(4)),
+        shape_id=100,
+    )
+
+    presentation.save(filename)
+    assert [e.text for e in partition_pptx(filename=filename)] == [
+        "Kept under nonuniform outer scaling wrapping rotated inner group."
+    ]
+
+
+@pytest.mark.parametrize("shape_kind", ["zero_area", "sizeless"])
+def test_partition_pptx_maps_point_origin_in_rotated_and_flipped_group(
+    tmp_path: pathlib.Path,
+    shape_kind: str,
+):
+    """Zero-area and sizeless children map their origin through a rotated or flipped group."""
+    filename = str(tmp_path / f"test-group-{shape_kind}-rotated-flipped.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    size = Inches(0) if shape_kind == "zero_area" else Inches(1)
+    on_slide = slide.shapes.add_textbox(Inches(13), Inches(1), size, size)
+    on_slide.text_frame.text = "Point child on slide."
+    off_slide = slide.shapes.add_textbox(Inches(25), Inches(1), size, size)
+    off_slide.text_frame.text = "Point child off slide."
+    if shape_kind == "sizeless":
+        on_slide._element.spPr.xfrm.remove(on_slide._element.spPr.xfrm.ext)
+        off_slide._element.spPr.xfrm.remove(off_slide._element.spPr.xfrm.ext)
+
+    _add_group(
+        slide.shapes._spTree,
+        [on_slide._element, off_slide._element],
+        offset=(Inches(2), Inches(2)),
+        extent=(Inches(3), Inches(2.5)),
+        child_offset=(Inches(12.5), Inches(0.5)),
+        child_extent=(Inches(3), Inches(2.5)),
+        shape_id=100,
+        rotation=20,
+        flip_h=True,
+    )
+
+    presentation.save(filename)
+    assert [e.text for e in partition_pptx(filename=filename)] == ["Point child on slide."]
 
 
 def test_partition_pptx_include_off_slide_shapes_keeps_an_off_slide_group_child(
