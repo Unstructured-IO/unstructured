@@ -1,0 +1,112 @@
+name: Publish system dependency image
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - docker/system-deps.Dockerfile
+      - .github/workflows/system-deps-publish.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: quay.io/unstructured-io/unstructured
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    # Publishing credentials live only in this environment, which admits only main.
+    environment: quay-publish
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: opensource-linux-8core
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+        with:
+          version: v0.39.1
+          driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: quay.io
+          username: ${{ secrets.QUAY_IO_ROBOT_USERNAME }}
+          password: ${{ secrets.QUAY_IO_ROBOT_TOKEN }}
+      - name: Build and publish runtime image
+        id: runtime
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: docker/system-deps.Dockerfile
+          target: runtime
+          platforms: linux/${{ matrix.arch }}
+          push: true
+          tags: ${{ env.IMAGE }}:system-deps-${{ github.sha }}-${{ github.run_id }}-${{ matrix.arch }}-runtime
+          cache-from: type=gha,scope=system-deps-${{ matrix.arch }}
+      - name: Build and publish CI image
+        id: ci
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: docker/system-deps.Dockerfile
+          target: ci
+          platforms: linux/${{ matrix.arch }}
+          push: true
+          tags: ${{ env.IMAGE }}:system-deps-${{ github.sha }}-${{ github.run_id }}-${{ matrix.arch }}-ci
+          cache-from: type=gha,scope=system-deps-${{ matrix.arch }}
+          cache-to: type=gha,scope=system-deps-${{ matrix.arch }},mode=max
+      - name: Record immutable image references
+        env:
+          RUNTIME_DIGEST: ${{ steps.runtime.outputs.digest }}
+          CI_DIGEST: ${{ steps.ci.outputs.digest }}
+        run: |
+          mkdir -p digests
+          echo "$IMAGE@$RUNTIME_DIGEST" >digests/runtime-${{ matrix.arch }}
+          echo "$IMAGE@$CI_DIGEST" >digests/ci-${{ matrix.arch }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: system-deps-${{ matrix.arch }}
+          path: digests/
+          retention-days: 7
+
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    # Publishing credentials live only in this environment, which admits only main.
+    environment: quay-publish
+    runs-on: ubuntu-latest
+    steps:
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+        with:
+          version: v0.39.1
+          driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: quay.io
+          username: ${{ secrets.QUAY_IO_ROBOT_USERNAME }}
+          password: ${{ secrets.QUAY_IO_ROBOT_TOKEN }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: system-deps-*
+          merge-multiple: true
+          path: digests
+      - name: Publish multi-platform image and upgrade instructions
+        env:
+          TAG: system-deps-${{ github.sha }}-${{ github.run_id }}
+        run: |
+          for target in runtime ci; do
+            docker buildx imagetools create -t "$IMAGE:$TAG-$target" "$(cat "digests/$target-amd64")" "$(cat "digests/$target-arm64")"
+            digest=$(docker buildx imagetools inspect "$IMAGE:$TAG-$target" --format '{{.Manifest.Digest}}')
+            if [[ "$target" == runtime ]]; then
+              echo "Runtime: set ARG SYSTEM_DEPS_IMAGE=$IMAGE@$digest in Dockerfile." >>"$GITHUB_STEP_SUMMARY"
+            else
+              echo "CI: set the container image in ci.yml and ingest-test-fixtures-update-pr.yml to $IMAGE@$digest." >>"$GITHUB_STEP_SUMMARY"
+            fi
+          done
