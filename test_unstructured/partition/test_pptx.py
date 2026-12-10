@@ -35,6 +35,7 @@ from unstructured.documents.elements import (
     ListItem,
     NarrativeText,
     PageBreak,
+    Table,
     Text,
     Title,
 )
@@ -1009,8 +1010,9 @@ def test_partition_pptx_top_level_shape_visibility_is_unchanged(tmp_path: pathli
 def test_partition_pptx_grabs_tables():
     elements = partition_pptx(example_doc_path("fake-power-point-table.pptx"))
 
-    assert elements[1].text.startswith("Column 1")
-    assert elements[1].text.strip().endswith("Aqua")
+    assert elements[1].text == (
+        "Column 1 Column 2 Column 3 Red Green Blue Purple Orange Yellow Tangerine Pink Aqua"
+    )
     assert elements[1].metadata.text_as_html == (
         "<table>"
         "<tr><td>Column 1</td><td>Column 2</td><td>Column 3</td></tr>"
@@ -1020,6 +1022,72 @@ def test_partition_pptx_grabs_tables():
         "</table>"
     )
     assert elements[1].metadata.filename == "fake-power-point-table.pptx"
+
+
+def test_partition_pptx_preserves_merged_table_cells(tmp_path: pathlib.Path):
+    filename = str(tmp_path / "merged-table.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    table = slide.shapes.add_table(3, 3, Inches(1), Inches(1), Inches(6), Inches(2)).table
+    table.cell(0, 0).merge(table.cell(0, 1))
+    table.cell(0, 0).text = "horizontal"
+    table.cell(0, 2).text = "right"
+    table.cell(1, 0).merge(table.cell(2, 0))
+    table.cell(1, 0).text = "vertical"
+    # A producer can store text in a covered cell after the merge.
+    table.cell(2, 0).text = "covered"
+    table.cell(1, 1).text = "middle"
+    table.cell(1, 2).text = "r1"
+    table.cell(2, 1).text = "bottom"
+    table.cell(2, 2).text = "r2"
+    presentation.save(filename)
+
+    (element,) = partition_pptx(filename)
+
+    assert isinstance(element, Table)
+    assert element.text == "horizontal right vertical middle r1 covered bottom r2"
+    assert element.metadata.text_as_html == (
+        '<table><tr><td colspan="2">horizontal</td><td>right</td></tr>'
+        '<tr><td rowspan="2">vertical</td><td>middle</td><td>r1</td></tr>'
+        "<tr><td>bottom</td><td>r2</td></tr></table>"
+    )
+
+
+@pytest.mark.parametrize("infer_table_structure", [True, False])
+def test_partition_pptx_keeps_table_with_only_covered_text(
+    tmp_path: pathlib.Path, infer_table_structure: bool
+):
+    filename = str(tmp_path / "covered-text.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    table = slide.shapes.add_table(1, 2, Inches(1), Inches(1), Inches(4), Inches(1)).table
+    table.cell(0, 0).merge(table.cell(0, 1))
+    table.cell(0, 1).text = "covered\ntext"
+    presentation.save(filename)
+
+    (element,) = partition_pptx(filename, infer_table_structure=infer_table_structure)
+
+    assert isinstance(element, Table)
+    assert element.text == "covered text"
+    expected_html = '<table><tr><td colspan="2"/></tr></table>' if infer_table_structure else None
+    assert element.metadata.text_as_html == expected_html
+
+
+def test_partition_pptx_preserves_covered_text_when_splitting_table(tmp_path: pathlib.Path):
+    filename = str(tmp_path / "chunked-table.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    table = slide.shapes.add_table(1, 2, Inches(1), Inches(1), Inches(4), Inches(1)).table
+    table.cell(0, 0).merge(table.cell(0, 1))
+    text = " ".join(f"word{i}" for i in range(40))
+    table.cell(0, 1).text = text
+    presentation.save(filename)
+
+    chunks = partition_pptx(filename, chunking_strategy="basic", max_characters=100)
+
+    assert len(chunks) > 1
+    assert " ".join(chunk.text for chunk in chunks) == text
+    assert all(chunk.metadata.text_as_html is None for chunk in chunks)
 
 
 @pytest.mark.parametrize("infer_table_structure", [True, False])
@@ -1283,7 +1351,7 @@ def test_partition_pptx_hierarchy_sample_document():
     test_cases = [
         (0, None, "b2859226ba1f9243fb3f1b2ace889f43"),
         (1, "b2859226ba1f9243fb3f1b2ace889f43", "d13f8827e94541c8b818b0df8f942526"),
-        (None, None, "cbb95b030de22979af6bfa42969c8202"),
+        (None, "d13f8827e94541c8b818b0df8f942526", "cbb95b030de22979af6bfa42969c8202"),
         (0, None, "e535f799d1f0e79d6777efa873a16ce1"),
         (1, "e535f799d1f0e79d6777efa873a16ce1", "f02bbfb417ad60daa2ba35080e96262f"),
         (0, "f02bbfb417ad60daa2ba35080e96262f", "414dfce72ea53cd4649176af0d62a4c1"),
@@ -1291,7 +1359,7 @@ def test_partition_pptx_hierarchy_sample_document():
         (1, "414dfce72ea53cd4649176af0d62a4c1", "a33333f527851f700ca175acd04b8a2c"),
         (2, "a33333f527851f700ca175acd04b8a2c", "6f1b87689e4da2b0fb865bc5f92d5702"),
         (0, "f02bbfb417ad60daa2ba35080e96262f", "3f58e0be3b8e8b15cba7adc4eae68586"),
-        (None, None, "e5de1b503e64da424fb7d8113371e16d"),
+        (None, "f02bbfb417ad60daa2ba35080e96262f", "e5de1b503e64da424fb7d8113371e16d"),
         (0, None, "8319096532fe2e55f66c491ea8313150"),
         (0, "8319096532fe2e55f66c491ea8313150", "17a7e78277ab131a627cb4538bab7390"),
         (0, "8319096532fe2e55f66c491ea8313150", "41a9e1d0390f4edd77181142ceae51bc"),
@@ -1305,8 +1373,8 @@ def test_partition_pptx_hierarchy_sample_document():
         (1, "7f647b1f0f20c3db40c36ab57d9a5550", "6ec455f5f19782facf184886876c9a66"),
         (2, "6ec455f5f19782facf184886876c9a66", "5614b00c3f6bff23ebba1360e10f6428"),
         (0, "8319096532fe2e55f66c491ea8313150", "2f57a8d4182e6fd5bd5842b0a2d9841b"),
-        (None, None, "4120066d251ba675ade42e8a167ca61f"),
-        (None, None, "efb9d74b4f8be6308c9a9006da994e12"),
+        (None, "8319096532fe2e55f66c491ea8313150", "4120066d251ba675ade42e8a167ca61f"),
+        (None, "8319096532fe2e55f66c491ea8313150", "efb9d74b4f8be6308c9a9006da994e12"),
         (0, None, "fd08cacbaddafee5cbacc02528536ee5"),
     ]
 

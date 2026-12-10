@@ -25,8 +25,8 @@
   <p class="UncategorizedText" id="4608f9aa33a0cab158565817b0d15743">
    v
   </p>
-  <p class="UncategorizedText" id="32c128c3cfeca2ab12b98d336ccfddfc">
-   arX1V
+  <p class="UncategorizedText" id="8b3a294fd23888f0372d19d8af86cc8c">
+   arxiv
   </p>
   <p class="UncategorizedText" id="ed4e590932b333f40d0e1367b6b0e32e">
    i
@@ -43,8 +43,8 @@
   <h1 class="Title" id="d3be9e3d661e2a79f37257caa5b54d8c">
    LayoutParser: A Uniﬁed Toolkit for Deep Learning Based Document Image Analysis
   </h1>
-  <p class="NarrativeText" id="607ee712429ac9cf3540dbdc5e55e143">
-   Zejiang Shen! (4), Ruochen Zhang”, Melissa Dell?, Benjamin Charles Germain Lee*, Jacob Carlson?, and Weining Li®
+  <p class="NarrativeText" id="8266a0fac3e0685d304323c63004aec6">
+   Zejiang Shen® (XJ), Ruochen Zhang?, Melissa Dell®, Benjamin Charles Germain Lee?, Jacob Carlson?®, and Weining Li®
   </p>
   <p class="NarrativeText" id="23b8def20ce16f929d4f558b2a19f200">
    1 Allen Institute for AI shannons@allenai.org 2 Brown University ruochen zhang@brown.edu 3 Harvard University {melissadell,jacob carlson}@fas.harvard.edu 4 University of Washington bcgl@cs.washington.edu 5 University of Waterloo w422li@uwaterloo.ca
@@ -168,7 +168,7 @@
       Dataset
      </th>
      <th style="border:1px solid black">
-      Base Model’
+      Base Model®
      </th>
      <th style="border:1px solid black">
       Large Model
@@ -283,7 +283,7 @@
   <p class="NarrativeText" id="9822d87165468afaadb6f46d821030af">
    6 Z. Shen et al.
   </p>
-  <img alt="o ) # ay Ss cH 3 Rectangle Quadrilateral g 4 M&lt; -d fe) 3 v Es 4 4 o for) ° q a Coordinate 8S 4 P 9 + () ‘ 3 ri) Block Block Reading] g Extra features Text Tye | | onder E ° 4 a ¢ a [ coordinatel textblock1 4 » 1 pees ‘ 3 ES .., textblock2 layout1 ] F 1 Uf lf a q o A list of the layout elements E" class="Image" id="b03c134c31ac99a48d297deeb16360c4"/>
+  <img alt="o 0 2 By : 4 :E,' Rectangle Quadrilateral g H &lt; 1 o 3 + s Y] - o N o g % Coordinate g 3 g 9 + o % i ) Block Block Reading| K] Extra features o Twe | | order E &lt;) [ 0 -] o [ coordinatel textblockl H » , 7o &quot; 3 &gt; .. textblock2 layoutl ] E © 4 4 ] - 0 A list of the layout elements ﬁ" class="Image" id="2660489c94ef0798c8030c7adfb6965d"/>
   <p class="FigureCaption" id="0a9486298b412d0a5afd62b652c6ccda">
    Fig.2: The relationship between the three types of layout data structures. Coordinate supports three kinds of variation; TextBlock consists of the co- ordinate information and extra features like block text, types, and reading orders; a Layout object is a list of all possible layout elements, including other Layout objects. They all support the same set of transformation and operation APIs for maximum ﬂexibility.
   </p>
@@ -381,19 +381,19 @@
     </tr>
     <tr style="border:1px solid black">
      <td style="border:1px solid black">
-      block1.is_in(block2)
+      blockl.is_in(block2)
      </td>
      <td style="border:1px solid black">
      </td>
      <td style="border:1px solid black">
      </td>
      <td style="border:1px solid black">
-      Whether block] is inside of block2
+      Whether blockl is inside of block2
      </td>
     </tr>
     <tr style="border:1px solid black">
      <td style="border:1px solid black">
-      block1.intersect
+      blockl.intersect
      </td>
      <td style="border:1px solid black">
       (block2)
@@ -401,7 +401,7 @@
      <td style="border:1px solid black">
      </td>
      <td style="border:1px solid black">
-      Return the intersection region of block1 and block2. Coordinate type to be determined based on the inputs.
+      Return the intersection region of blockl and block2. Coordinate type to be determined based on the inputs.
      </td>
     </tr>
     <tr style="border:1px solid black">
@@ -416,31 +416,31 @@
     </tr>
     <tr style="border:1px solid black">
      <td style="border:1px solid black">
-      block1.union(block2)
+      blockl.union(block2)
      </td>
      <td style="border:1px solid black">
      </td>
      <td style="border:1px solid black">
      </td>
      <td style="border:1px solid black">
-      Return the union region of blockl and block2. Coordinate type to be determined based on the inputs. Convert the absolute coordinates of block1 to
-     </td>
-    </tr>
-    <tr style="border:1px solid black">
-     <td style="border:1px solid black">
-      block1.relative_to(block2)
-     </td>
-     <td style="border:1px solid black">
-     </td>
-     <td style="border:1px solid black">
-     </td>
-     <td style="border:1px solid black">
-      relative coordinates to block2 Calculate the absolute coordinates of block1 given
+      Return the union region of blockl and block2. Coordinate type to be determined based on the inputs. Convert the absolute coordinates of blockl to
      </td>
     </tr>
     <tr style="border:1px solid black">
      <td style="border:1px solid black">
-      block1.condition_on(block2) block. crop_image
+      blockl.relative_to(block2)
+     </td>
+     <td style="border:1px solid black">
+     </td>
+     <td style="border:1px solid black">
+     </td>
+     <td style="border:1px solid black">
+      relative coordinates to block2 Calculate the absolute coordinates of blockl given
+     </td>
+    </tr>
+    <tr style="border:1px solid black">
+     <td style="border:1px solid black">
+      blockl.condition_on(block2) block.crop_-image
      </td>
      <td style="border:1px solid black">
       (image)
@@ -477,7 +477,7 @@
   <p class="UncategorizedText" id="dfa95a5d6dec88cb5c802366b8841672">
    LayoutParser: A Uniﬁed Toolkit for DL-Based DIA
   </p>
-  <img alt="4 Anonymous ICDAR 2021 Submission 3 ynonymous_)FCDAR_] 2021) Submission &lt;= + + xog Buipunog uayo, Aejdsig :1 uondo ated | vith fimetions for! layout | ‘etailed descriptions for’ each! xog Bulpunog uayo) apiy :z uondo Mode |: Showing Layout on the Original Image Mode II: Drawing OCR’d Text at the Correspoding Position" class="Image" id="8c7735c2c17a96741a9d5d6b3740f8d6"/>
+  <img alt="1 Anonymous ICDAR 2021 Submission s nonymous | ICDAR | 8021 Submission e 4 4 xog buipunog uaxoy Aejdsiq :| uondo sted | it ncions | for fayout | etaild Hescriptions | for each xog Buipunog uaxoJ apiH -z uondo Mode I: Showing Layout on the Original Image Mode II: Drawing OCR'd Text at the Correspoding Position" class="Image" id="5537da9d3ba3d82fd1b92e3f9ae38b84"/>
   <p class="NarrativeText" id="fb0f4f71d292bd9f2f935ca0c76cf6a3">
    Fig.3: Layout detection and OCR results visualization generated by the LayoutParser APIs. Mode I directly overlays the layout region bounding boxes and categories over the original image. Mode II recreates the original document via drawing the OCR’d texts at their corresponding positions on the image canvas. In this ﬁgure, tokens in textual regions are ﬁltered using the API and then displayed.
   </p>
@@ -493,7 +493,7 @@
   <li class="ListItem" id="59c95b02b488f297417af4125e4ac316">
    10 Z. Shen et al.
   </li>
-  <img alt="Intra-column reading order Token Categories 2 (Address £ = / Number 3 Variable {7 company type Column Categories Title = ier, Ba KS ie A ATL ge HR a OH a A a S| Rolls Soper ee eres be] Address B Rm a Sanne i es g ee a RUC AH unl een cen RENE Section Header S| ganm Bin MR TR RM AM L_ ES Baap hn} 4 Hb es GH A AR 25% B ei FE : ie § Aa at FL eta BE &amp; ih 3 as GJ rr S me (b) Illustration of the recreated document with dense text structure for better OCR performance" class="Image" id="a6aa8357c70f57fb94d3168f2f32c24a"/>
+  <img alt="Intra-column reading order Token Categories g’ [ Address e g | Number § Variable [ companyType Column Categories Title = w0k = K K TR g OO A O 0 g 5| Rolsk ”“’ﬂE-‘”ﬁﬁ&quot;—‘gml@lmmq‘lfgfsm Address ® Al b Pt R e g K g ”’%Eg mvb‘.ﬁ'mwﬂnﬂw,ﬂiﬁ.i*kﬂmgbﬁ/‘eﬁ Section Header E| marw LI et T e L 2 m:wg int s B AR R B 4R st - §: Py 1 : I { g P i - i 9 3 gme g% £ fit 5 W ] vy = ] (b) llustration of the recreated document with dense text structure for better OCR performance" class="Image" id="3172b62e9a6cdffd9e978f5bd10078ea"/>
   <p class="NarrativeText" id="9667b0e42f9d28607c7c13bffb760906">
    Fig.4: Illustration of (a) the original historical Japanese document with layout detection results and (b) a recreated version of the document image that achieves much better character recognition recall. The reorganization algorithm rearranges the tokens based on the their detected bounding boxes given a maximum allowed height.
   </p>
@@ -530,7 +530,7 @@
   <p class="NarrativeText" id="42551c9b40827dcdc52055b4d25c6fc3">
    As shown in Figure 4 (a), the document contains columns of text written vertically 15, a common style in Japanese. Due to scanning noise and archaic printing technology, the columns can be skewed or have vari- able widths, and hence cannot be eas- ily identiﬁed via rule-based methods. Within each column, words are sepa- rated by white spaces of variable size, and the vertical positions of objects can be an indicator of their layout type.
   </p>
-  <img alt="Active Learning Layout Annotate Layout Dataset | + Model Training &amp; Inference Post processing Handy Dat Structures &amp; —e—e€v Text Recognition | &lt;—— ations Layout Structure Visualization &amp; Export | «| V3. alization &amp; Storage Default and Customized OCR Models The Japanese Document Helpful LayoutParser Digitization Pipeline Modules" class="Image" id="22458898f1f58cfb0b54a438a4737567"/>
+  <img alt=": : Active Learning Layout Annotate Layout Dataset | +—— &lt; Model Training &amp; Inference Postprooessing Hinsy?anz Structtgrets&amp; S o ayon e Text Recognition | +—— I Layout Structure Visualization &amp; Export | | ;. _1ization &amp; Storage Default and Customized OCR Models The Japanese Document Helpful LayoutParser Digitization Pipeline Modules" class="Image" id="593092a5ef747e026e70d40b276885b5"/>
   <p class="NarrativeText" id="80291b42f1785935496188bb52788288">
    Fig.5: Illustration of how LayoutParser helps with the historical document digi- tization pipeline.
   </p>
@@ -564,7 +564,7 @@
   <li class="ListItem" id="f1b03448874d9c98a0a59a20b134c513">
    LayoutParser: A Uniﬁed Toolkit for DL-Based DIA 13
   </li>
-  <img alt="ra (a) Partial table at the bottom (b) Full page table (c) Partial table at the top (d) Mis-detected text line" class="Image" id="d7ab3da5ec0adb1b2b4fb5f800a545a0"/>
+  <img alt="= (a) Partial table at the bottom (b) Full page table (c) Partial table at the top (d) Mis-detected text line" class="Image" id="9c11a2643536a7a5e4e3c89e6dfaf7dc"/>
   <p class="FigureCaption" id="d35d253341e8b8d837f384ecd6ac410a">
    Fig.6: This lightweight table detector can identify tables (outlined in red) and cells (shaded in blue) in diﬀerent locations on a page. In very few cases (d), it might generate minor error predictions, e.g, failing to capture the top text line of a table.
   </p>
