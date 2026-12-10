@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import copy
 import itertools
 import logging
 import os
 import re
 import zipfile
 from functools import cached_property
-from typing import IO, Any, Iterator, Protocol, Type
+from typing import IO, Any, Iterable, Iterator, Protocol, Type
 
 import docx
 from docx.document import Document
@@ -16,6 +17,9 @@ from docx.enum.section import WD_SECTION_START
 from docx.oxml.ns import nsmap, qn
 from docx.oxml.table import CT_Tbl
 from docx.oxml.text.paragraph import CT_P
+from docx.oxml.xmlchemy import BaseOxmlElement
+from docx.parts.document import DocumentPart
+from docx.parts.hdrftr import FooterPart, HeaderPart
 from docx.section import Section, _Footer, _Header
 from docx.table import Table as DocxTable
 from docx.table import _Cell, _Row
@@ -244,8 +248,16 @@ class DocxPartitionerOptions:
 
     @cached_property
     def document(self) -> Document:
-        """The python-docx `Document` object loaded from file or filename."""
-        return docx.Document(self._docx_file)
+        """The python-docx `Document` object loaded from file or filename.
+
+        Content python-docx would skip because a wrapper element encloses it is lifted into place
+        first; see `_unwrap_nested_content()`.
+        """
+        document = docx.Document(self._docx_file)
+        for part in document.part.package.iter_parts():
+            if isinstance(part, (DocumentPart, HeaderPart, FooterPart)):
+                _unwrap_nested_content(part.element)
+        return document
 
     @cached_property
     def include_page_breaks(self) -> bool:
@@ -570,6 +582,12 @@ class _DocxPartitioner:
         # -- text once --
         cell_texts: dict[Any, str] = {}
 
+        # -- The origin `tc` of the vertical span covering each grid column, tracked while rows
+        # -- are visited top-down. This resolves `vMerge="continue"` without `row.cells`, which
+        # -- recurses to the cell above once per merged row and raises RecursionError on a long
+        # -- merge (the recursion is inside python-docx, so it can't be raised on its behalf). --
+        vmerge_origins: dict[int, Any] = {}
+
         def iter_cell_block_items(cell: _Cell) -> Iterator[str]:
             """Generate the text of each paragraph or table in `cell` as a separate string.
 
@@ -608,13 +626,61 @@ class _DocxPartitioner:
                 yield "", None
 
             try:
-                # -- row.cells may introduce `ValueError: no tc element at grid_offset=X` if the
-                # -- table has merged or malformed cells. always wrap in try/except.
-                for cell in row.cells:
-                    yield cell_text(cell), cell
+                # -- Walk the row's own `tc` elements and expand their grid spans by hand rather
+                # -- than via `row.cells`: a `vMerge="continue"` tc is resolved to the origin
+                # -- tracked for its grid column (the same underlying `tc` python-docx would
+                # -- find by recursing upward), so no recursion runs however long the merge is.
+                # -- A malformed row can still raise (e.g. `ValueError` from a tc wider than the
+                # -- grid accounts for); that still skips the rest of the row, as before.
+                offset = row.grid_cols_before
+                covered_cols: set[int] = set()
+                for tc in row._tr.tc_lst:
+                    span = max(tc.grid_span, 1)
+                    covered_cols.update(range(offset, offset + span))
+                    if tc.vMerge == "continue":
+                        # -- resolve to the tracked origin, as python-docx would by recursing
+                        # -- upward. A "continue" with no origin in the row above is malformed;
+                        # -- emit an empty position rather than its own text, matching the
+                        # -- plain-text and emphasis walkers, which skip every continue tc.
+                        origin = vmerge_origins.get(offset)
+                        if origin is None:
+                            # -- This continuation is unresolved: its starting column has no
+                            # -- origin in the row above. It emits blanks for every column it
+                            # -- covers, so none of those columns may retain an origin from
+                            # -- older rows -- otherwise a later orphan "continue" in one of
+                            # -- them resolves to stale text several rows up. Drop them here
+                            # -- (the end-of-row pruning only removes columns this row did
+                            # -- NOT cover, which is the opposite set for a spanned cell). --
+                            for col in range(offset, offset + span):
+                                vmerge_origins.pop(col, None)
+                            for _ in range(span):
+                                yield "", None
+                            offset += span
+                            continue
+                        # -- A resolved continuation emits `origin` across its whole span,
+                        # -- so every column it covers now displays that origin. Track it
+                        # -- for all of them, not just the starting column: a non-starting
+                        # -- column would otherwise keep an origin from an older row and a
+                        # -- later orphan continuation there would re-emit stale text. --
+                    else:
+                        origin = tc
+                    for col in range(offset, offset + span):
+                        vmerge_origins[col] = origin
+                    origin_cell = _Cell(origin, table)
+                    for _ in range(span):
+                        yield cell_text(origin_cell), origin_cell
+                    offset += span
             except Exception as e:
                 logging.warning(f"Skipping cell in _convert_table_to_html due to: {e}")
                 yield "", None
+            # -- An origin is only valid for the row immediately below it: a merged cell
+            # -- continues from the cell above in the same column. When a row omits a
+            # -- leading/trailing column (gridBefore/gridAfter) or is malformed, that
+            # -- column has no cell in this row, so a later orphan "continue" must not
+            # -- resolve back to a stale origin several rows up. Drop origins for every
+            # -- column this row did not cover. --
+            for col in set(vmerge_origins) - covered_cols:
+                del vmerge_origins[col]
 
             # -- Each omitted cell at the end of the row (also rare) gets the empty string. --
             for _ in range(row.grid_cols_after):
@@ -669,7 +735,18 @@ class _DocxPartitioner:
 
             This includes paragraphs as well as table cell contents.
             """
-            for block_item in hdrftr.iter_inner_content():
+            # -- A corrupt DOCX can reference a header/footer part by a relationship-id that does
+            # -- not resolve to a part. python-docx raises `KeyError` resolving that missing part;
+            # -- treat it like an absent header/footer and contribute no text, but warn so the
+            # -- dropped header/footer is observable rather than silently lost. --
+            try:
+                block_items = list(hdrftr.iter_inner_content())
+            except KeyError as err:
+                logging.warning(
+                    "Skipping a header/footer with an unresolved relationship id %s", err
+                )
+                return
+            for block_item in block_items:
                 if isinstance(block_item, Paragraph):
                     yield block_item.text.strip()
                 # -- can only be a Paragraph or Table so far but more types may come later --
@@ -690,7 +767,7 @@ class _DocxPartitioner:
         if is_bulleted_text(paragraph.text):
             return True
 
-        if "<w:numPr>" in paragraph._p.xml:
+        if _has_numbering_outside_text_boxes(paragraph._p):
             return not self._is_numbered_heading(paragraph)
 
         if not self._list_labels.has_style_numbering(paragraph):
@@ -781,7 +858,9 @@ class _DocxPartitioner:
         """Generate zero-or-more document elements for `paragraph`.
 
         The generated elements can be both textual elements and PageBreak elements. An empty
-        paragraph produces no elements.
+        paragraph produces no elements of its own. The elements of the paragraphs in a text box
+        anchored in `paragraph` follow those of the part of `paragraph` on the page of the run that
+        anchors the text box, see `._iter_text_box_elements()`.
         """
 
         def iter_paragraph_items(paragraph: Paragraph) -> Iterator[Paragraph | RenderedPageBreak]:
@@ -818,6 +897,9 @@ class _DocxPartitioner:
                 yield from iter_paragraph_items(following_paragraph_fragment)
 
         label = self._list_labels.label(paragraph)
+        # -- the text boxes anchored before the first rendered page-break, then those anchored
+        # -- between it and the next one, and so on --
+        text_boxes_by_page = iter(_text_boxes_by_page(paragraph._p))
         for item in iter_paragraph_items(paragraph):
             if isinstance(item, Paragraph):
                 yield from self._classify_paragraph_to_element(item, label)
@@ -825,7 +907,47 @@ class _DocxPartitioner:
                 if _paragraph_text(item).strip():
                     label = ""
             else:
+                yield from self._iter_text_box_elements(paragraph, next(text_boxes_by_page, ()))
                 yield from self._opts.increment_page_number()
+
+        yield from self._iter_text_box_elements(
+            paragraph, itertools.chain.from_iterable(text_boxes_by_page)
+        )
+
+    def _iter_text_box_elements(
+        self, paragraph: Paragraph, text_boxes: Iterable[etree._Element]
+    ) -> Iterator[Element]:
+        """Generate the elements of the paragraphs in `text_boxes`, anchored in `paragraph`.
+
+        The runs of an inline DrawingML shape are part of the text of the paragraph that holds it,
+        but any other text box, floating or VML, is only anchored in its paragraph. Each paragraph
+        in such a text box is classified like a body paragraph, in document order, and is followed
+        by the elements of any text box anchored in it.
+
+        A text box sits on the page of the run it is anchored in, so a rendered page-break in it
+        neither splits its paragraph nor starts a page. Its paragraphs are not sent to the picture
+        sub-partitioner, which already receives the paragraph the text box is anchored in.
+
+        A table in a text box gives no element, but the list counters of the text box advance
+        through it, like those of the body through a table in the body.
+        """
+        for text_box in text_boxes:
+            # NOTE(tanishqbaweja): Word numbers the list paragraphs of each text box on their own,
+            # apart from those of the body and of any other text box. [MS-DOC] 2.4.6.4 counts, for
+            # a numbered paragraph, only the list paragraphs in the same "valid selection", and
+            # 2.2.3 keeps a valid selection within one document part and, in the text-box part,
+            # within one text box. So each text box gets list counters of its own.
+            list_labels = self._list_labels.with_new_counters()
+            for block in text_box.iterchildren(qn("w:p"), qn("w:tbl")):
+                if isinstance(block, CT_Tbl):
+                    self._advance_table_numbering(DocxTable(block, paragraph._parent), list_labels)
+                    continue
+                text_box_paragraph = Paragraph(block, paragraph._parent)
+                label = list_labels.label(text_box_paragraph)
+                yield from self._classify_paragraph_to_element(text_box_paragraph, label)
+                yield from self._iter_text_box_elements(
+                    text_box_paragraph, _text_boxes(text_box_paragraph._p)
+                )
 
     def _iter_paragraph_emphasis(self, paragraph: Paragraph) -> Iterator[dict[str, str]]:
         """Generate e.g. {"text": "MUST", "tag": "b"} for each emphasis in `paragraph`."""
@@ -948,7 +1070,7 @@ class _DocxPartitioner:
 
     def _iter_table_element(self, table: DocxTable) -> Iterator[Table]:
         """Generate zero-or-one Table element for a DOCX `w:tbl` XML element."""
-        self._advance_table_numbering(table)
+        self._advance_table_numbering(table, self._list_labels)
         # -- at present, we always generate exactly one Table element, but we might want
         # -- to skip, for example, an empty table.
         html_table = (
@@ -970,10 +1092,11 @@ class _DocxPartitioner:
             ),
         )
 
-    def _advance_table_numbering(self, table: DocxTable) -> None:
-        """Advance the list counters for each numbered paragraph in `table`, in document order.
+    def _advance_table_numbering(self, table: DocxTable, list_labels: _ListLabels) -> None:
+        """Advance `list_labels` for each numbered paragraph in `table`, in document order.
 
         Table text is not labeled, but Word counts its numbered paragraphs like any other.
+        `list_labels` holds the counters of the body, or of the text box the table is in.
         """
         for row in table.rows:
             for tc in row._tr.tc_lst:
@@ -981,9 +1104,9 @@ class _DocxPartitioner:
                     continue
                 for block_item in _Cell(tc, table).iter_inner_content():
                     if isinstance(block_item, Paragraph):
-                        self._list_labels.label(block_item)
+                        list_labels.label(block_item)
                     else:
-                        self._advance_table_numbering(block_item)
+                        self._advance_table_numbering(block_item, list_labels)
 
     def _iter_table_emphasis(self, table: DocxTable) -> Iterator[dict[str, str]]:
         """Generate e.g. {"text": "word", "tag": "b"} for each emphasis in `table`.
@@ -1097,6 +1220,9 @@ class _DocxPartitioner:
             link_urls=link_urls or None,
             links=links or None,
             page_number=self._opts.metadata_page_number,
+            # -- `category_depth` is 0 for both `Title` and `Heading 1`, so the style name is the
+            # -- only thing that lets a consumer tell a document title from a top-level heading.
+            style_name=self._style_name(paragraph),
         )
         element_metadata.detection_origin = "docx"
         return element_metadata
@@ -1210,8 +1336,71 @@ def _row_grid_width(row: _Row) -> int:
     the positive counts it would otherwise cancel.
     """
     tr = row._tr
-    counts = [tr.grid_before, *(tc.grid_span for tc in tr.tc_lst), tr.grid_after]
-    return sum(max(count, 0) for count in counts)
+    # -- cell spans are normalized to >=1 to match iter_row_cells (gridSpan<=0 still
+    # -- expands to one position); leading/trailing omissions charge max(count, 0). --
+    cell_positions = sum(max(tc.grid_span, 1) for tc in tr.tc_lst)
+    return max(tr.grid_before, 0) + cell_positions + max(tr.grid_after, 0)
+
+
+_W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+
+_OFF_VALUES = frozenset(("0", "false", "off"))
+
+_UNWRAPPED_TAGS = frozenset(
+    _W + tag for tag in ("ins", "moveTo", "customXml", "smartTag", "fldSimple", "dir", "bdo")
+)
+
+
+def _unwrap_nested_content(root: BaseOxmlElement) -> None:
+    """Replace each wrapper element under `root` with its content, in place.
+
+    python-docx reads only the `w:p` and `w:tbl` children of the body, a cell, a header or a
+    footer, and only the runs and hyperlinks directly inside a paragraph. Content one level deeper
+    is skipped. That covers:
+
+    - content controls (`w:sdt`), which hold paragraphs, tables, rows, cells or runs in
+      `w:sdtContent`;
+    - insertions and moves made with track changes on (`w:ins`, `w:moveTo`);
+    - custom XML, smart tags, simple fields (`w:fldSimple`, which holds a caption's `SEQ`
+      number) and bidirectional spans (`w:dir`, `w:bdo`).
+
+    Deleted and moved-away content (`w:del`, `w:moveFrom`) is left where it is, where python-docx
+    skips it, so the text read is what Word shows once all revisions are accepted.
+
+    Two content controls keep their old treatment: the automatic table of contents stays unread,
+    and a control still showing its placeholder text is dropped, since that text only tells the
+    reader what to enter.
+    """
+    for wrapper in list(root.iter(_W + "sdt", *_UNWRAPPED_TAGS)):
+        parent = wrapper.getparent()
+        if parent is None:
+            continue
+        if wrapper.tag == _W + "sdt":
+            children = _content_control_children(wrapper)
+        else:
+            children = list(wrapper)
+        if children is None:
+            continue
+        index = parent.index(wrapper)
+        parent[index : index + 1] = children
+
+
+def _content_control_children(sdt: BaseOxmlElement) -> list[BaseOxmlElement] | None:
+    """The elements to put in place of content control `sdt`, or None to leave it as it is.
+
+    `w:showingPlcHdr` is an on/off flag: present without a value, or with any value but "0",
+    "false" or "off", it is on.
+    """
+    properties = sdt.find(_W + "sdtPr")
+    if properties is not None:
+        placeholder_flag = properties.find(_W + "showingPlcHdr")
+        if placeholder_flag is not None and placeholder_flag.get(_W + "val") not in _OFF_VALUES:
+            return []
+        gallery = properties.find(f"{_W}docPartObj/{_W}docPartGallery")
+        if gallery is not None and gallery.get(_W + "val") == "Table of Contents":
+            return None
+    content = sdt.find(_W + "sdtContent")
+    return [] if content is None else list(content)
 
 
 # ================================================================================================
@@ -1220,13 +1409,137 @@ def _row_grid_width(row: _Row) -> int:
 
 
 def _paragraph_text(paragraph: Paragraph) -> str:
-    """The text of `paragraph` that becomes element text: its runs, hyperlinks and inline runs."""
-    return "".join(
-        e.text
-        for e in paragraph._p.xpath(
-            "w:r | w:hyperlink | w:r/descendant::wp:inline[ancestor::w:drawing][1]//w:r"
-        )
-    )
+    """The text of `paragraph` that becomes element text: its runs, hyperlinks and inline runs.
+
+    The runs of an inline shape in a text box that `paragraph` anchors belong instead to the
+    paragraph of the text box that holds the shape in one of its runs. An inline shape no such
+    paragraph holds, in a table in the text box for example, stays part of
+    the text of `paragraph`, and so does one in a text box that is only in `mc:Fallback`, which is
+    not read.
+    """
+    p = paragraph._p
+    return "".join(e.text for e in _PARAGRAPH_TEXT_XPATH(p, depth=_text_box_depth(p)))
+
+
+def _text_boxes(p: CT_P) -> list[etree._Element]:
+    """The `w:txbxContent` element of each text box anchored in `p`, in document order.
+
+    A text box in an inline DrawingML shape (`wp:inline`) is left out because its runs are part of
+    the text of `p`. Later choices and the VML fallback copy are skipped. A text box nested in
+    another text box is read with that one.
+    """
+    return _TEXT_BOXES_XPATH(p, depth=_text_box_depth(p))
+
+
+def _has_numbering_outside_text_boxes(p: CT_P) -> bool:
+    """Ignore numbering owned by a separately emitted box or its alternate representation."""
+    if "<w:numPr>" not in p.xml:
+        return False
+    boxes = set(_text_boxes(p))
+    if not boxes:
+        return True
+    return any(boxes.isdisjoint(num_pr.iterancestors()) for num_pr in _NUMBERING_XPATH(p))
+
+
+def _text_boxes_by_page(p: CT_P) -> list[list[etree._Element]]:
+    """The text boxes of `_text_boxes(p)`, grouped by the rendered page-breaks in `p` before them.
+
+    The first group holds the text boxes anchored before the first page-break python-docx splits
+    `p` at, the second those anchored between it and the next one, and so on, so there is one more
+    group than there are such page-breaks. python-docx splits `p` at each rendered page-break in
+    its runs, but only at the first one in a hyperlink, because the part of `p` before that break
+    holds the whole hyperlink.
+    """
+    text_boxes_by_page: list[list[etree._Element]] = [[]]
+    for e in _TEXT_BOXES_AND_PAGE_BREAKS_XPATH(p, depth=_text_box_depth(p)):
+        if e.tag == qn("w:lastRenderedPageBreak"):
+            text_boxes_by_page.append([])
+        else:
+            text_boxes_by_page[-1].append(e)
+    return text_boxes_by_page
+
+
+def _text_box_depth(p: CT_P) -> int:
+    """The number of text boxes `p` is nested in, 0 for a paragraph that is not in a text box."""
+    return int(_TEXT_BOX_DEPTH_XPATH(p))
+
+
+# NOTE(tanishqbaweja): `$depth` is the number of text boxes the paragraph is nested in, so a text
+# box at that depth is anchored in the paragraph itself, not in one of its text boxes.
+#
+# `_TEXT_BOXES` finds the text boxes whose paragraphs are partitioned on their own. It skips a text
+# box in an inline shape, whose runs are part of the paragraph text, and the VML copy of a text box
+# in `mc:Fallback`: Word writes a text box as a DrawingML shape in `mc:AlternateContent/mc:Choice`
+# and again as a VML shape in `mc:Fallback`, for readers that can't read DrawingML.
+#
+# `_PARAGRAPH_TEXT_XPATH` leaves out an inline shape in a run of a child paragraph of a text box at
+# that depth. The box paragraph emits the shape's runs. Inline shapes in tables and hyperlinks
+# that the box traversal skips still contribute to the anchor text. So do inline shapes in a
+# fallback-only box whose paragraphs are not emitted.
+_TEXT_BOX_NAMESPACES = {
+    **nsmap,
+    "mc": "http://schemas.openxmlformats.org/markup-compatibility/2006",
+}
+_MC = "{" + _TEXT_BOX_NAMESPACES["mc"] + "}"
+_CHOICE_HAS_TEXT_BOX = etree.XPath(
+    "boolean(.//w:txbxContent[not(ancestor::mc:Fallback)])", namespaces=_TEXT_BOX_NAMESPACES
+)
+
+
+def _in_selected_box_branch(context: Any) -> bool:
+    """Select the first box-bearing choice once per AlternateContent in this XPath evaluation."""
+    for branch in context.context_node.iterancestors(_MC + "Choice", _MC + "Fallback"):
+        alternate = branch.getparent()
+        cache = context.eval_context
+        if alternate not in cache:
+            cache[alternate] = next(
+                (
+                    choice
+                    for choice in alternate.iterchildren(_MC + "Choice")
+                    if _CHOICE_HAS_TEXT_BOX(choice)
+                ),
+                None,
+            )
+        selected = cache[alternate]
+        if selected is not None and branch is not selected:
+            return False
+    return True
+
+
+_BOX_XPATH_EXTENSIONS = {(None, "in-selected-box-branch"): _in_selected_box_branch}
+_NUMBERING_XPATH = etree.XPath(
+    ".//w:numPr[*][in-selected-box-branch()]", namespaces=nsmap, extensions=_BOX_XPATH_EXTENSIONS
+)
+_BOXES_IN_RUN = (
+    ".//w:txbxContent[count(ancestor::w:txbxContent) = $depth]"
+    "[not(ancestor::wp:inline | ancestor::mc:Fallback)][in-selected-box-branch()]"
+)
+_INLINE_SHAPES = "descendant::wp:inline[ancestor::w:drawing]"
+# A run without a separately emitted box keeps the original first-inline rule. Only a run
+# sharing text with a recovered box needs to exclude alternate copies and box-owned inline text.
+_PARAGRAPH_TEXT_XPATH = etree.XPath(
+    "w:r | w:hyperlink"
+    f" | w:r[not({_BOXES_IN_RUN})]/{_INLINE_SHAPES}[1]//w:r"
+    f" | w:r[{_BOXES_IN_RUN}]/{_INLINE_SHAPES}[in-selected-box-branch()]"
+    "[not(ancestor::w:r/parent::w:p/parent::w:txbxContent"
+    "[count(ancestor::w:txbxContent) = $depth]"
+    "[not(ancestor::mc:Fallback)])]"
+    "[1]//w:r",
+    namespaces=_TEXT_BOX_NAMESPACES,
+    extensions=_BOX_XPATH_EXTENSIONS,
+)
+_TEXT_BOXES = f"w:r/{_BOXES_IN_RUN}"
+_TEXT_BOXES_XPATH = etree.XPath(
+    _TEXT_BOXES, namespaces=_TEXT_BOX_NAMESPACES, extensions=_BOX_XPATH_EXTENSIONS
+)
+_TEXT_BOXES_AND_PAGE_BREAKS_XPATH = etree.XPath(
+    f"{_TEXT_BOXES} | w:r/w:lastRenderedPageBreak | w:hyperlink/w:r/w:lastRenderedPageBreak"
+    "[not(preceding-sibling::w:lastRenderedPageBreak)]"
+    "[not(../preceding-sibling::w:r/w:lastRenderedPageBreak)]",
+    namespaces=_TEXT_BOX_NAMESPACES,
+    extensions=_BOX_XPATH_EXTENSIONS,
+)
+_TEXT_BOX_DEPTH_XPATH = etree.XPath("count(ancestor::w:txbxContent)", namespaces=nsmap)
 
 
 class _ListLabels:
@@ -1256,6 +1569,17 @@ class _ListLabels:
         self._counters: dict[str, list[int | None]] = {}
         self._restarted: set[tuple[str, int]] = set()
         self._style_num_prs: dict[str | None, tuple[str | None, int | None, str | None]] = {}
+
+    def with_new_counters(self) -> _ListLabels:
+        """A renderer for a separately numbered part of the document, such as a text box.
+
+        It shares the numbering definitions and the style lookups of this one, but every list in it
+        starts anew, and labeling its paragraphs leaves the counters of this one unchanged.
+        """
+        list_labels = copy.copy(self)
+        list_labels._counters = {}
+        list_labels._restarted = set()
+        return list_labels
 
     def style_of(self, paragraph: Paragraph) -> Any:
         """The style of `paragraph`, looked up once per style-id.

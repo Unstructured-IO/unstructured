@@ -405,11 +405,24 @@ def convert_to_bytes(file: bytes | IO[bytes]) -> bytes:
     if isinstance(file, BytesIO):
         return file.getvalue()
 
-    if isinstance(file, (TextIOWrapper, BufferedReader)) and isinstance(
-        getattr(file, "name", None), (str, bytes, os.PathLike)
+    if (
+        isinstance(file, (TextIOWrapper, BufferedReader))
+        and isinstance(getattr(file, "name", None), (str, bytes, os.PathLike))
+        and file.seekable()
     ):
-        with open(file.name, "rb") as f:
-            return f.read()
+        # -- a stream's path can be replaced, removed, or relative to an old cwd;
+        # -- read the open handle and preserve the caller's position instead --
+        # -- flush pending writes without seeking the wrapper; iteration can disable
+        # -- its tell(), and seeking it would discard decoded read-ahead --
+        if isinstance(file, TextIOWrapper) and file.writable():
+            file.flush()
+        source = file.buffer if isinstance(file, TextIOWrapper) else file
+        position = source.tell()
+        try:
+            source.seek(0)
+            return source.read()
+        finally:
+            source.seek(position)
 
     if callable(getattr(file, "read", None)) and callable(getattr(file, "seek", None)):
         # -- a pipe or socket cannot be rewound, so its remaining content is read once --
@@ -481,16 +494,18 @@ def ocr_data_to_elements(
     coordinate_system = PixelSpace(width=image_width, height=image_height)
     elements: list[Element] = []
     for layout_element in ocr_data:
-        element = normalize_layout_element(
+        normalized = normalize_layout_element(
             layout_element,
             coordinate_system=coordinate_system,
             infer_list_items=infer_list_items,
             source_format=source_format if source_format else "html",
         )
-
-        if common_metadata:
-            element.metadata.update(common_metadata)
-
-        elements.append(element)
+        # -- an inferred ``List`` becomes one ``ListItem`` per item, so normalize can return
+        # -- several elements for a single layout element --
+        normalized_elements = normalized if isinstance(normalized, list) else [normalized]
+        for element in normalized_elements:
+            if common_metadata:
+                element.metadata.update(common_metadata)
+            elements.append(element)
 
     return elements

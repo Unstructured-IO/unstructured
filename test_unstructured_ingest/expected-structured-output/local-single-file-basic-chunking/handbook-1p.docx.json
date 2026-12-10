@@ -6,7 +6,7 @@
     "metadata": {
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/example-docs/handbook-1p.docx"
+          "path": "/__w/unstructured/unstructured/example-docs/handbook-1p.docx"
         },
         "permissions_data": [
           {
@@ -27,7 +27,7 @@
         "eng"
       ],
       "page_number": 1,
-      "orig_elements": "eJztlV1r2zAUhv+K0fWS+NvW7kpXSG+akCZXbTD6OHJMLcnI8pYu5L9PSpqtHYGxjcEydmUdnffovDoPwg87BC1IULZqOHofoIQBwSUTEPKsKPMcEwoxS5NMYJGFnKB3AZJgCSeWOP0O+UXV68EwOMQdGNn0faNVX72IHnZIau7TSRKV5X7tzjDAtOFVqxmx2hwrid14C5ONljAxg1JgJp+0eZoMqrdmYHYwwN8GsCWya2HENesnG6I41fppFHVjt7FF+73rJJoW7HPn2yPSdW3jOjp3k4+Kj3UHaitboY0kth9pIRoGrnTwExm73rwzmoG7jqplOz5l/BA2QDiYSmht3efUoDONJObZC1qi6oHU0PsJIFA1Wns7FrbWK1f3wdIMvQUIpi++fdXpoOnheOQqvickOMYl4WnKIcNZVuCkjHmRu0VBaVyyyyMEstuQvvkMvPLTqZhW1t33OLjr6dV8ebMIIrQ+I7WkPsroIf2HWJ9B6XY7t1OpQVLw04lew/1m+hXSlXJuoNbG21965Rm6tOQh5lnKOMRlGfKC8ATnOYQkZIxS+o/Rvb1bLmYfVtfL29ndJQF+4/unGSdZnpUkFUXMHVoq4jBnQHOWxDFgEV8e478Fy9d3FzwOcRglwW9xYjnEBY7crzBKS47TOCuKKEnBh0mE0/+cfpXT1fjRzleL+ez+5gdU1l8AKnj1Ng=="
+      "orig_elements": "eJztlV1r2zAUhv+K0fWS+NvW7kpXSG+akCZXbTD6OHLMLMnI8pos9L9PSpqtHYExtsEydmXr6Hy873kwftgjaEGCslXD0fsAJQwILpmAkGdFmeeYUIhZmmQCiyzkBL0LkARLOLHE5e+Rf6l6PRgGh3MHRjZ932jVVy9JD3skNffXSRKV5fPa9TDAtOFVqxmx2hwrid14CZOqepoMqrdmYHYwwN8eYEtk18KIa9ZPNkRxqvXHUdSNXWCLnp9dc9G0YHedn4hI17WNG+IETT4pPtYdqK1shTaS2H6khWgYuNLBL2H85ER1RjNwDlQt2/HpxvveAOFgKqG1dY/TgM40kpidT2iJqgdSQ+9NI1A1Wns5FrbWZ67ug6UZegsQTF90+6pTo+mhPXIV30MRHOOS8DTlkOEsK3BSxrzI3UtBaVyyi4ACstuQvvkMvPILqZhW1lk87up6ejVf3iyCCK3PpFpSH9Po4foP4T1Dz0U7F6nUICn4hUQu0ttd60JEHgQoP6lFrzl/M/OK7ko5lVBr420tfeYZ0LTkIeZZyjjEZRnygvAE5zmEJGSMUnr5oG/vlovZh9X18nZ29y+wfuPnp3EnWZ6VJBVFzB1lKuIwZ0BzlsQxYBFfBO6/ndDXrzF4HOIwSoJfQsZyiAscud9jlJYcp3FWFFGSgj8mEU7/I/sNyK7Gj3a+Wsxn9zc/ALT+ArOM+us="
     }
   },
   {
@@ -37,7 +37,7 @@
     "metadata": {
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/example-docs/handbook-1p.docx"
+          "path": "/__w/unstructured/unstructured/example-docs/handbook-1p.docx"
         },
         "permissions_data": [
           {
@@ -50,7 +50,7 @@
         "eng"
       ],
       "page_number": 1,
-      "orig_elements": "eJx1VNtu2zAM/RXCTymQOnHTdtn2tgLFnoail6etCGSJjoXKkiFRuaDov490krVdWiCIbfF2eHio388FOuzQ08Ka4hsUyjSzy+qinmE9PTPTaXN2oefn83M01Vx/xaYYQ9EhKaNIsf9zIS+LFHLUOHz3GDubkg0+LfZOv5+LLhgxz2bVfP7yyDki6hDNwgWtKMRdpKJWIEza0OEkZu8xTtYhPk2yTxSzphzRvP/Ajep6h6cm6DRplTd1CE+nVV/ywaZ4eeFKjXVI2x6H7vreWa7I6CYrb8rQo990rgmxU5ROQ9NYjRyahZGSa5s+Bo3cjl92rjxYhASn/DKrJSZpsEC/LKStnk8WPnc1Sk+V1CfckNS+bxEevCU0cEeKMMF9zIkQgVEF6ykB44eUmcGVTWxPxAdcGWjnuHPoAicJ8chbK/nP3mAE3aqe+FnNIDRAlhxCVQ3vRyiueDQlwNkcHsq78qqEP3k6VV/gYn45qk/YIsB/7qkdA882c7BK0KtIkpJnDyaT/Vf9o1RjQG6ndja17BcYolPRNhIkkPqQrEzlY4gHom5iWEbVwWj/cgIcIe778mHNMfUW1BF1QGHniLVwNwbN6rG718CGOHQjOaznH3PHcMcDxZ/C+Y8aMIFtPhD0HMwqYRhNdm5IooPIlFCA0bBvh06dWn8HS5DakJ0Z4muEnHYccye5TjzAzLEsU3C4VA6kgIq6HXIrr9w22bTHc9R6xw/J2ajOOqsirC21nMLhSnlBG1hAsq8HSD+Uf4q5J70dxDGGa+Sxctnb7HDweuNxIwtieBlhNJhPhLUtyGI7qF/9ohh3jIpSpW8GzKJ8L5XZWTX+REB8elVel7dvTsvLkToZzUSld8fLwpjQa5YnL6URBTTBubBmyEoTLzrc254HbngaokQjs6fWpteR1pmEEYYryWQ2mnniCFYPdOwll9e2lPvgcMX8UjHyBbPCe9n7l8e/SDHcqA=="
+      "orig_elements": "eJx1VE1v2zAM/SuETymQukmzdtl2W4Fhp2FY21NXBLREx0JlyZCopkHR/z7SSbZ16YAgtvmlx8dH3T1X5KmnwCtnq49QoW0Xl/OLZkHN7NzOZu35hVm+W74jO1+aD9RWU6h6YrTIKPHPlb6scizJ0Pg9UOpdzi6GvNoH3T1XfbTqXizmy+XLvdRIZGKyKx8Ncky7TOROIZytVpuzEjKnYrgksq8/6An7wdOpjSafdRhsE+PD6XyoxfBUvbxI8dZ54u1AY0PD4J0cIoDOHoOt40DhqfdtTD1yPo1t6wxJalES6o2AGlI0JB2Ede/rg0f79hjWBdeUtaeKwrrSTgaxrELpG9I25mLJvPViwn4EEPQkXykupidW001HcBsck4VrRqYMN6lkJgJBG13gDNIX5CJkPros/sxiEETAu8BdQB+lSExH0Qb1vwRLCUyHA8tzvoDYAjv2BPP5+H6E4kqmVAOcL+G2vq6vavhZZjN8DxfLy0lzIh4F/nVP+RRkzEWSMcOAibWkyABsYff79LdKTYGknca73ElcFIgek2s1SSENMTud1tsQD0R9T3GdsIfJ/uUEJEPD98fHjeQ0W8Aj6oDjLpAa5W4KRlTldq9RHGnsRmu4ID/hTuBOR4r/C+cfasBG8YXIMEiyqEdgtMX7sYiJKl8mBcbj6h069bj5BI4hd7F4O+Y3BCXvOJZOSpNlgEVyRb7gaY0e9ABMphtrY0C/zS7v8Ry13stDa7bYO+8wwcZxJyU8PWJQtFEEpKt7gPQZw0MqA5vtKI4pfCEZqxz7o3gao/6K+K6LY2VJYTK6T5S1LeiOe2j+xCV17hhVpWrfAlhE+Voqi3NZprcFJNar+kv94y9rfTnBk8lCVXp9vCyCiYIRecqyWlVAG72PG4GMhuUCgBs3yMCtTEOVaHX23Ln8Z6RNYWVE4GoxnY0RniRD1AO9ROk9tq31njhcPd8wJbl4HulG9/7l/hc2PN9h"
     }
   },
   {
@@ -60,7 +60,7 @@
     "metadata": {
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/example-docs/handbook-1p.docx"
+          "path": "/__w/unstructured/unstructured/example-docs/handbook-1p.docx"
         },
         "permissions_data": [
           {
@@ -73,7 +73,7 @@
         "eng"
       ],
       "page_number": 1,
-      "orig_elements": "eJx1VNtu2zAM/RXCTymQOnHTdtn2tgLFnoail6etCGSJjoXKkiFRuaDov490krVdWiCIbfF2eHio388FOuzQ08Ka4hsUyjSzy+qinmE9PTPTaXN2oefn83M01Vx/xaYYQ9EhKaNIsf9zIS+LFHLUOHz3GDubkg0+LfZOv5+LLhgxz2bVfP7yyDki6hDNwgWtKMRdpKJWIEza0OEkZu8xTtYhPk2yTxSzphzRvP/Ajep6h6cm6DRplTd1CE+nVV/ywaZ4eeFKjXVI2x6H7vreWa7I6CYrb8rQo990rgmxU5ROQ9NYjRyahZGSa5s+Bo3cjl92rjxYhASn/DKrJSZpsEC/LKStnk8WPnc1Sk+V1CfckNS+bxEevCU0cEeKMMF9zIkQgVEF6ykB44eUmcGVTWxPxAdcGWjnuHPoAicJ8chbK/nP3mAE3aqe+FnNIDRAlhxCVQ3vRyiueDQlwNkcHsq78qqEP3k6VV/gYn45qk/YIsB/7qkdA882c7BK0KtIkpJnDyaT/Vf9o1RjQG6ndja17BcYolPRNhIkkPqQrEzlY4gHom5iWEbVwWj/cgIcIe778mHNMfUW1BF1QGHniLVwNwbN6rG718CGOHQjOaznH3PHcMcDxZ/C+Y8aMIFtPhD0HMwqYRhNdm5IooPIlFCA0bBvh06dWn8HS5DakJ0Z4muEnHYccye5TjzAzLEsU3C4VA6kgIq6HXIrr9w22bTHc9R6xw/J2ajOOqsirC21nMLhSnlBG1hAsq8HSD+Uf4q5J70dxDGGa+Sxctnb7HDweuNxIwtieBlhNJhPhLUtyGI7qF/9ohh3jIpSpW8GzKJ8L5XZWTX+REB8elVel7dvTsvLkToZzUSld8fLwpjQa5YnL6URBTTBubBmyEoTLzrc254HbngaokQjs6fWpteR1pmEEYYryWQ2mnniCFYPdOwll9e2lPvgcMX8UjHyBbPCe9n7l8e/SDHcqA==",
+      "orig_elements": "eJx1VE1v2zAM/SuETymQukmzdtl2W4Fhp2FY21NXBLREx0JlyZCopkHR/z7SSbZ16YAgtvmlx8dH3T1X5KmnwCtnq49QoW0Xl/OLZkHN7NzOZu35hVm+W74jO1+aD9RWU6h6YrTIKPHPlb6scizJ0Pg9UOpdzi6GvNoH3T1XfbTqXizmy+XLvdRIZGKyKx8Ncky7TOROIZytVpuzEjKnYrgksq8/6An7wdOpjSafdRhsE+PD6XyoxfBUvbxI8dZ54u1AY0PD4J0cIoDOHoOt40DhqfdtTD1yPo1t6wxJalES6o2AGlI0JB2Ede/rg0f79hjWBdeUtaeKwrrSTgaxrELpG9I25mLJvPViwn4EEPQkXykupidW001HcBsck4VrRqYMN6lkJgJBG13gDNIX5CJkPros/sxiEETAu8BdQB+lSExH0Qb1vwRLCUyHA8tzvoDYAjv2BPP5+H6E4kqmVAOcL+G2vq6vavhZZjN8DxfLy0lzIh4F/nVP+RRkzEWSMcOAibWkyABsYff79LdKTYGknca73ElcFIgek2s1SSENMTud1tsQD0R9T3GdsIfJ/uUEJEPD98fHjeQ0W8Aj6oDjLpAa5W4KRlTldq9RHGnsRmu4ID/hTuBOR4r/C+cfasBG8YXIMEiyqEdgtMX7sYiJKl8mBcbj6h069bj5BI4hd7F4O+Y3BCXvOJZOSpNlgEVyRb7gaY0e9ABMphtrY0C/zS7v8Ry13stDa7bYO+8wwcZxJyU8PWJQtFEEpKt7gPQZw0MqA5vtKI4pfCEZqxz7o3gao/6K+K6LY2VJYTK6T5S1LeiOe2j+xCV17hhVpWrfAlhE+Voqi3NZprcFJNar+kv94y9rfTnBk8lCVXp9vCyCiYIRecqyWlVAG72PG4GMhuUCgBs3yMCtTEOVaHX23Ln8Z6RNYWVE4GoxnY0RniRD1AO9ROk9tq31njhcPd8wJbl4HulG9/7l/hc2PN9h",
       "is_continuation": true
     }
   },
@@ -84,7 +84,7 @@
     "metadata": {
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/example-docs/handbook-1p.docx"
+          "path": "/__w/unstructured/unstructured/example-docs/handbook-1p.docx"
         },
         "permissions_data": [
           {
@@ -97,7 +97,7 @@
         "eng"
       ],
       "page_number": 1,
-      "orig_elements": "eJx1VNtu2zAM/RXCTymQOnHTdtn2tgLFnoail6etCGSJjoXKkiFRuaDov490krVdWiCIbfF2eHio388FOuzQ08Ka4hsUyjSzy+qinmE9PTPTaXN2oefn83M01Vx/xaYYQ9EhKaNIsf9zIS+LFHLUOHz3GDubkg0+LfZOv5+LLhgxz2bVfP7yyDki6hDNwgWtKMRdpKJWIEza0OEkZu8xTtYhPk2yTxSzphzRvP/Ajep6h6cm6DRplTd1CE+nVV/ywaZ4eeFKjXVI2x6H7vreWa7I6CYrb8rQo990rgmxU5ROQ9NYjRyahZGSa5s+Bo3cjl92rjxYhASn/DKrJSZpsEC/LKStnk8WPnc1Sk+V1CfckNS+bxEevCU0cEeKMMF9zIkQgVEF6ykB44eUmcGVTWxPxAdcGWjnuHPoAicJ8chbK/nP3mAE3aqe+FnNIDRAlhxCVQ3vRyiueDQlwNkcHsq78qqEP3k6VV/gYn45qk/YIsB/7qkdA882c7BK0KtIkpJnDyaT/Vf9o1RjQG6ndja17BcYolPRNhIkkPqQrEzlY4gHom5iWEbVwWj/cgIcIe778mHNMfUW1BF1QGHniLVwNwbN6rG718CGOHQjOaznH3PHcMcDxZ/C+Y8aMIFtPhD0HMwqYRhNdm5IooPIlFCA0bBvh06dWn8HS5DakJ0Z4muEnHYccye5TjzAzLEsU3C4VA6kgIq6HXIrr9w22bTHc9R6xw/J2ajOOqsirC21nMLhSnlBG1hAsq8HSD+Uf4q5J70dxDGGa+Sxctnb7HDweuNxIwtieBlhNJhPhLUtyGI7qF/9ohh3jIpSpW8GzKJ8L5XZWTX+REB8elVel7dvTsvLkToZzUSld8fLwpjQa5YnL6URBTTBubBmyEoTLzrc254HbngaokQjs6fWpteR1pmEEYYryWQ2mnniCFYPdOwll9e2lPvgcMX8UjHyBbPCe9n7l8e/SDHcqA==",
+      "orig_elements": "eJx1VE1v2zAM/SuETymQukmzdtl2W4Fhp2FY21NXBLREx0JlyZCopkHR/z7SSbZ16YAgtvmlx8dH3T1X5KmnwCtnq49QoW0Xl/OLZkHN7NzOZu35hVm+W74jO1+aD9RWU6h6YrTIKPHPlb6scizJ0Pg9UOpdzi6GvNoH3T1XfbTqXizmy+XLvdRIZGKyKx8Ncky7TOROIZytVpuzEjKnYrgksq8/6An7wdOpjSafdRhsE+PD6XyoxfBUvbxI8dZ54u1AY0PD4J0cIoDOHoOt40DhqfdtTD1yPo1t6wxJalES6o2AGlI0JB2Ede/rg0f79hjWBdeUtaeKwrrSTgaxrELpG9I25mLJvPViwn4EEPQkXykupidW001HcBsck4VrRqYMN6lkJgJBG13gDNIX5CJkPros/sxiEETAu8BdQB+lSExH0Qb1vwRLCUyHA8tzvoDYAjv2BPP5+H6E4kqmVAOcL+G2vq6vavhZZjN8DxfLy0lzIh4F/nVP+RRkzEWSMcOAibWkyABsYff79LdKTYGknca73ElcFIgek2s1SSENMTud1tsQD0R9T3GdsIfJ/uUEJEPD98fHjeQ0W8Aj6oDjLpAa5W4KRlTldq9RHGnsRmu4ID/hTuBOR4r/C+cfasBG8YXIMEiyqEdgtMX7sYiJKl8mBcbj6h069bj5BI4hd7F4O+Y3BCXvOJZOSpNlgEVyRb7gaY0e9ABMphtrY0C/zS7v8Ry13stDa7bYO+8wwcZxJyU8PWJQtFEEpKt7gPQZw0MqA5vtKI4pfCEZqxz7o3gao/6K+K6LY2VJYTK6T5S1LeiOe2j+xCV17hhVpWrfAlhE+Voqi3NZprcFJNar+kv94y9rfTnBk8lCVXp9vCyCiYIRecqyWlVAG72PG4GMhuUCgBs3yMCtTEOVaHX23Ln8Z6RNYWVE4GoxnY0RniRD1AO9ROk9tq31njhcPd8wJbl4HulG9/7l/hc2PN9h",
       "is_continuation": true
     }
   },
@@ -108,7 +108,7 @@
     "metadata": {
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/example-docs/handbook-1p.docx"
+          "path": "/__w/unstructured/unstructured/example-docs/handbook-1p.docx"
         },
         "permissions_data": [
           {
@@ -121,7 +121,7 @@
         "eng"
       ],
       "page_number": 1,
-      "orig_elements": "eJx1VNtu2zAM/RXCTymQOnHTdtn2tgLFnoail6etCGSJjoXKkiFRuaDov490krVdWiCIbfF2eHio388FOuzQ08Ka4hsUyjSzy+qinmE9PTPTaXN2oefn83M01Vx/xaYYQ9EhKaNIsf9zIS+LFHLUOHz3GDubkg0+LfZOv5+LLhgxz2bVfP7yyDki6hDNwgWtKMRdpKJWIEza0OEkZu8xTtYhPk2yTxSzphzRvP/Ajep6h6cm6DRplTd1CE+nVV/ywaZ4eeFKjXVI2x6H7vreWa7I6CYrb8rQo990rgmxU5ROQ9NYjRyahZGSa5s+Bo3cjl92rjxYhASn/DKrJSZpsEC/LKStnk8WPnc1Sk+V1CfckNS+bxEevCU0cEeKMMF9zIkQgVEF6ykB44eUmcGVTWxPxAdcGWjnuHPoAicJ8chbK/nP3mAE3aqe+FnNIDRAlhxCVQ3vRyiueDQlwNkcHsq78qqEP3k6VV/gYn45qk/YIsB/7qkdA882c7BK0KtIkpJnDyaT/Vf9o1RjQG6ndja17BcYolPRNhIkkPqQrEzlY4gHom5iWEbVwWj/cgIcIe778mHNMfUW1BF1QGHniLVwNwbN6rG718CGOHQjOaznH3PHcMcDxZ/C+Y8aMIFtPhD0HMwqYRhNdm5IooPIlFCA0bBvh06dWn8HS5DakJ0Z4muEnHYccye5TjzAzLEsU3C4VA6kgIq6HXIrr9w22bTHc9R6xw/J2ajOOqsirC21nMLhSnlBG1hAsq8HSD+Uf4q5J70dxDGGa+Sxctnb7HDweuNxIwtieBlhNJhPhLUtyGI7qF/9ohh3jIpSpW8GzKJ8L5XZWTX+REB8elVel7dvTsvLkToZzUSld8fLwpjQa5YnL6URBTTBubBmyEoTLzrc254HbngaokQjs6fWpteR1pmEEYYryWQ2mnniCFYPdOwll9e2lPvgcMX8UjHyBbPCe9n7l8e/SDHcqA==",
+      "orig_elements": "eJx1VE1v2zAM/SuETymQukmzdtl2W4Fhp2FY21NXBLREx0JlyZCopkHR/z7SSbZ16YAgtvmlx8dH3T1X5KmnwCtnq49QoW0Xl/OLZkHN7NzOZu35hVm+W74jO1+aD9RWU6h6YrTIKPHPlb6scizJ0Pg9UOpdzi6GvNoH3T1XfbTqXizmy+XLvdRIZGKyKx8Ncky7TOROIZytVpuzEjKnYrgksq8/6An7wdOpjSafdRhsE+PD6XyoxfBUvbxI8dZ54u1AY0PD4J0cIoDOHoOt40DhqfdtTD1yPo1t6wxJalES6o2AGlI0JB2Ede/rg0f79hjWBdeUtaeKwrrSTgaxrELpG9I25mLJvPViwn4EEPQkXykupidW001HcBsck4VrRqYMN6lkJgJBG13gDNIX5CJkPros/sxiEETAu8BdQB+lSExH0Qb1vwRLCUyHA8tzvoDYAjv2BPP5+H6E4kqmVAOcL+G2vq6vavhZZjN8DxfLy0lzIh4F/nVP+RRkzEWSMcOAibWkyABsYff79LdKTYGknca73ElcFIgek2s1SSENMTud1tsQD0R9T3GdsIfJ/uUEJEPD98fHjeQ0W8Aj6oDjLpAa5W4KRlTldq9RHGnsRmu4ID/hTuBOR4r/C+cfasBG8YXIMEiyqEdgtMX7sYiJKl8mBcbj6h069bj5BI4hd7F4O+Y3BCXvOJZOSpNlgEVyRb7gaY0e9ABMphtrY0C/zS7v8Ry13stDa7bYO+8wwcZxJyU8PWJQtFEEpKt7gPQZw0MqA5vtKI4pfCEZqxz7o3gao/6K+K6LY2VJYTK6T5S1LeiOe2j+xCV17hhVpWrfAlhE+Voqi3NZprcFJNar+kv94y9rfTnBk8lCVXp9vCyCiYIRecqyWlVAG72PG4GMhuUCgBs3yMCtTEOVaHX23Ln8Z6RNYWVE4GoxnY0RniRD1AO9ROk9tq31njhcPd8wJbl4HulG9/7l/hc2PN9h",
       "is_continuation": true
     }
   },
@@ -132,7 +132,7 @@
     "metadata": {
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/example-docs/handbook-1p.docx"
+          "path": "/__w/unstructured/unstructured/example-docs/handbook-1p.docx"
         },
         "permissions_data": [
           {
@@ -145,7 +145,7 @@
         "eng"
       ],
       "page_number": 1,
-      "orig_elements": "eJx1VNtu2zAM/RXCTymQOnHTdtn2tgLFnoail6etCGSJjoXKkiFRuaDov490krVdWiCIbfF2eHio388FOuzQ08Ka4hsUyjSzy+qinmE9PTPTaXN2oefn83M01Vx/xaYYQ9EhKaNIsf9zIS+LFHLUOHz3GDubkg0+LfZOv5+LLhgxz2bVfP7yyDki6hDNwgWtKMRdpKJWIEza0OEkZu8xTtYhPk2yTxSzphzRvP/Ajep6h6cm6DRplTd1CE+nVV/ywaZ4eeFKjXVI2x6H7vreWa7I6CYrb8rQo990rgmxU5ROQ9NYjRyahZGSa5s+Bo3cjl92rjxYhASn/DKrJSZpsEC/LKStnk8WPnc1Sk+V1CfckNS+bxEevCU0cEeKMMF9zIkQgVEF6ykB44eUmcGVTWxPxAdcGWjnuHPoAicJ8chbK/nP3mAE3aqe+FnNIDRAlhxCVQ3vRyiueDQlwNkcHsq78qqEP3k6VV/gYn45qk/YIsB/7qkdA882c7BK0KtIkpJnDyaT/Vf9o1RjQG6ndja17BcYolPRNhIkkPqQrEzlY4gHom5iWEbVwWj/cgIcIe778mHNMfUW1BF1QGHniLVwNwbN6rG718CGOHQjOaznH3PHcMcDxZ/C+Y8aMIFtPhD0HMwqYRhNdm5IooPIlFCA0bBvh06dWn8HS5DakJ0Z4muEnHYccye5TjzAzLEsU3C4VA6kgIq6HXIrr9w22bTHc9R6xw/J2ajOOqsirC21nMLhSnlBG1hAsq8HSD+Uf4q5J70dxDGGa+Sxctnb7HDweuNxIwtieBlhNJhPhLUtyGI7qF/9ohh3jIpSpW8GzKJ8L5XZWTX+REB8elVel7dvTsvLkToZzUSld8fLwpjQa5YnL6URBTTBubBmyEoTLzrc254HbngaokQjs6fWpteR1pmEEYYryWQ2mnniCFYPdOwll9e2lPvgcMX8UjHyBbPCe9n7l8e/SDHcqA==",
+      "orig_elements": "eJx1VE1v2zAM/SuETymQukmzdtl2W4Fhp2FY21NXBLREx0JlyZCopkHR/z7SSbZ16YAgtvmlx8dH3T1X5KmnwCtnq49QoW0Xl/OLZkHN7NzOZu35hVm+W74jO1+aD9RWU6h6YrTIKPHPlb6scizJ0Pg9UOpdzi6GvNoH3T1XfbTqXizmy+XLvdRIZGKyKx8Ncky7TOROIZytVpuzEjKnYrgksq8/6An7wdOpjSafdRhsE+PD6XyoxfBUvbxI8dZ54u1AY0PD4J0cIoDOHoOt40DhqfdtTD1yPo1t6wxJalES6o2AGlI0JB2Ede/rg0f79hjWBdeUtaeKwrrSTgaxrELpG9I25mLJvPViwn4EEPQkXykupidW001HcBsck4VrRqYMN6lkJgJBG13gDNIX5CJkPros/sxiEETAu8BdQB+lSExH0Qb1vwRLCUyHA8tzvoDYAjv2BPP5+H6E4kqmVAOcL+G2vq6vavhZZjN8DxfLy0lzIh4F/nVP+RRkzEWSMcOAibWkyABsYff79LdKTYGknca73ElcFIgek2s1SSENMTud1tsQD0R9T3GdsIfJ/uUEJEPD98fHjeQ0W8Aj6oDjLpAa5W4KRlTldq9RHGnsRmu4ID/hTuBOR4r/C+cfasBG8YXIMEiyqEdgtMX7sYiJKl8mBcbj6h069bj5BI4hd7F4O+Y3BCXvOJZOSpNlgEVyRb7gaY0e9ABMphtrY0C/zS7v8Ry13stDa7bYO+8wwcZxJyU8PWJQtFEEpKt7gPQZw0MqA5vtKI4pfCEZqxz7o3gao/6K+K6LY2VJYTK6T5S1LeiOe2j+xCV17hhVpWrfAlhE+Voqi3NZprcFJNar+kv94y9rfTnBk8lCVXp9vCyCiYIRecqyWlVAG72PG4GMhuUCgBs3yMCtTEOVaHX23Ln8Z6RNYWVE4GoxnY0RniRD1AO9ROk9tq31njhcPd8wJbl4HulG9/7l/hc2PN9h",
       "is_continuation": true
     }
   },
@@ -156,7 +156,7 @@
     "metadata": {
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/example-docs/handbook-1p.docx"
+          "path": "/__w/unstructured/unstructured/example-docs/handbook-1p.docx"
         },
         "permissions_data": [
           {
@@ -169,7 +169,7 @@
         "eng"
       ],
       "page_number": 1,
-      "orig_elements": "eJx1VNtu2zAM/RXCTymQOnHTdtn2tgLFnoail6etCGSJjoXKkiFRuaDov490krVdWiCIbfF2eHio388FOuzQ08Ka4hsUyjSzy+qinmE9PTPTaXN2oefn83M01Vx/xaYYQ9EhKaNIsf9zIS+LFHLUOHz3GDubkg0+LfZOv5+LLhgxz2bVfP7yyDki6hDNwgWtKMRdpKJWIEza0OEkZu8xTtYhPk2yTxSzphzRvP/Ajep6h6cm6DRplTd1CE+nVV/ywaZ4eeFKjXVI2x6H7vreWa7I6CYrb8rQo990rgmxU5ROQ9NYjRyahZGSa5s+Bo3cjl92rjxYhASn/DKrJSZpsEC/LKStnk8WPnc1Sk+V1CfckNS+bxEevCU0cEeKMMF9zIkQgVEF6ykB44eUmcGVTWxPxAdcGWjnuHPoAicJ8chbK/nP3mAE3aqe+FnNIDRAlhxCVQ3vRyiueDQlwNkcHsq78qqEP3k6VV/gYn45qk/YIsB/7qkdA882c7BK0KtIkpJnDyaT/Vf9o1RjQG6ndja17BcYolPRNhIkkPqQrEzlY4gHom5iWEbVwWj/cgIcIe778mHNMfUW1BF1QGHniLVwNwbN6rG718CGOHQjOaznH3PHcMcDxZ/C+Y8aMIFtPhD0HMwqYRhNdm5IooPIlFCA0bBvh06dWn8HS5DakJ0Z4muEnHYccye5TjzAzLEsU3C4VA6kgIq6HXIrr9w22bTHc9R6xw/J2ajOOqsirC21nMLhSnlBG1hAsq8HSD+Uf4q5J70dxDGGa+Sxctnb7HDweuNxIwtieBlhNJhPhLUtyGI7qF/9ohh3jIpSpW8GzKJ8L5XZWTX+REB8elVel7dvTsvLkToZzUSld8fLwpjQa5YnL6URBTTBubBmyEoTLzrc254HbngaokQjs6fWpteR1pmEEYYryWQ2mnniCFYPdOwll9e2lPvgcMX8UjHyBbPCe9n7l8e/SDHcqA==",
+      "orig_elements": "eJx1VE1v2zAM/SuETymQukmzdtl2W4Fhp2FY21NXBLREx0JlyZCopkHR/z7SSbZ16YAgtvmlx8dH3T1X5KmnwCtnq49QoW0Xl/OLZkHN7NzOZu35hVm+W74jO1+aD9RWU6h6YrTIKPHPlb6scizJ0Pg9UOpdzi6GvNoH3T1XfbTqXizmy+XLvdRIZGKyKx8Ncky7TOROIZytVpuzEjKnYrgksq8/6An7wdOpjSafdRhsE+PD6XyoxfBUvbxI8dZ54u1AY0PD4J0cIoDOHoOt40DhqfdtTD1yPo1t6wxJalES6o2AGlI0JB2Ede/rg0f79hjWBdeUtaeKwrrSTgaxrELpG9I25mLJvPViwn4EEPQkXykupidW001HcBsck4VrRqYMN6lkJgJBG13gDNIX5CJkPros/sxiEETAu8BdQB+lSExH0Qb1vwRLCUyHA8tzvoDYAjv2BPP5+H6E4kqmVAOcL+G2vq6vavhZZjN8DxfLy0lzIh4F/nVP+RRkzEWSMcOAibWkyABsYff79LdKTYGknca73ElcFIgek2s1SSENMTud1tsQD0R9T3GdsIfJ/uUEJEPD98fHjeQ0W8Aj6oDjLpAa5W4KRlTldq9RHGnsRmu4ID/hTuBOR4r/C+cfasBG8YXIMEiyqEdgtMX7sYiJKl8mBcbj6h069bj5BI4hd7F4O+Y3BCXvOJZOSpNlgEVyRb7gaY0e9ABMphtrY0C/zS7v8Ry13stDa7bYO+8wwcZxJyU8PWJQtFEEpKt7gPQZw0MqA5vtKI4pfCEZqxz7o3gao/6K+K6LY2VJYTK6T5S1LeiOe2j+xCV17hhVpWrfAlhE+Voqi3NZprcFJNar+kv94y9rfTnBk8lCVXp9vCyCiYIRecqyWlVAG72PG4GMhuUCgBs3yMCtTEOVaHX23Ln8Z6RNYWVE4GoxnY0RniRD1AO9ROk9tq31njhcPd8wJbl4HulG9/7l/hc2PN9h",
       "is_continuation": true
     }
   },
@@ -180,7 +180,7 @@
     "metadata": {
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/example-docs/handbook-1p.docx"
+          "path": "/__w/unstructured/unstructured/example-docs/handbook-1p.docx"
         },
         "permissions_data": [
           {
@@ -193,7 +193,7 @@
         "eng"
       ],
       "page_number": 1,
-      "orig_elements": "eJx1VNtu2zAM/RXCTymQOnHTdtn2tgLFnoail6etCGSJjoXKkiFRuaDov490krVdWiCIbfF2eHio388FOuzQ08Ka4hsUyjSzy+qinmE9PTPTaXN2oefn83M01Vx/xaYYQ9EhKaNIsf9zIS+LFHLUOHz3GDubkg0+LfZOv5+LLhgxz2bVfP7yyDki6hDNwgWtKMRdpKJWIEza0OEkZu8xTtYhPk2yTxSzphzRvP/Ajep6h6cm6DRplTd1CE+nVV/ywaZ4eeFKjXVI2x6H7vreWa7I6CYrb8rQo990rgmxU5ROQ9NYjRyahZGSa5s+Bo3cjl92rjxYhASn/DKrJSZpsEC/LKStnk8WPnc1Sk+V1CfckNS+bxEevCU0cEeKMMF9zIkQgVEF6ykB44eUmcGVTWxPxAdcGWjnuHPoAicJ8chbK/nP3mAE3aqe+FnNIDRAlhxCVQ3vRyiueDQlwNkcHsq78qqEP3k6VV/gYn45qk/YIsB/7qkdA882c7BK0KtIkpJnDyaT/Vf9o1RjQG6ndja17BcYolPRNhIkkPqQrEzlY4gHom5iWEbVwWj/cgIcIe778mHNMfUW1BF1QGHniLVwNwbN6rG718CGOHQjOaznH3PHcMcDxZ/C+Y8aMIFtPhD0HMwqYRhNdm5IooPIlFCA0bBvh06dWn8HS5DakJ0Z4muEnHYccye5TjzAzLEsU3C4VA6kgIq6HXIrr9w22bTHc9R6xw/J2ajOOqsirC21nMLhSnlBG1hAsq8HSD+Uf4q5J70dxDGGa+Sxctnb7HDweuNxIwtieBlhNJhPhLUtyGI7qF/9ohh3jIpSpW8GzKJ8L5XZWTX+REB8elVel7dvTsvLkToZzUSld8fLwpjQa5YnL6URBTTBubBmyEoTLzrc254HbngaokQjs6fWpteR1pmEEYYryWQ2mnniCFYPdOwll9e2lPvgcMX8UjHyBbPCe9n7l8e/SDHcqA==",
+      "orig_elements": "eJx1VE1v2zAM/SuETymQukmzdtl2W4Fhp2FY21NXBLREx0JlyZCopkHR/z7SSbZ16YAgtvmlx8dH3T1X5KmnwCtnq49QoW0Xl/OLZkHN7NzOZu35hVm+W74jO1+aD9RWU6h6YrTIKPHPlb6scizJ0Pg9UOpdzi6GvNoH3T1XfbTqXizmy+XLvdRIZGKyKx8Ncky7TOROIZytVpuzEjKnYrgksq8/6An7wdOpjSafdRhsE+PD6XyoxfBUvbxI8dZ54u1AY0PD4J0cIoDOHoOt40DhqfdtTD1yPo1t6wxJalES6o2AGlI0JB2Ede/rg0f79hjWBdeUtaeKwrrSTgaxrELpG9I25mLJvPViwn4EEPQkXykupidW001HcBsck4VrRqYMN6lkJgJBG13gDNIX5CJkPros/sxiEETAu8BdQB+lSExH0Qb1vwRLCUyHA8tzvoDYAjv2BPP5+H6E4kqmVAOcL+G2vq6vavhZZjN8DxfLy0lzIh4F/nVP+RRkzEWSMcOAibWkyABsYff79LdKTYGknca73ElcFIgek2s1SSENMTud1tsQD0R9T3GdsIfJ/uUEJEPD98fHjeQ0W8Aj6oDjLpAa5W4KRlTldq9RHGnsRmu4ID/hTuBOR4r/C+cfasBG8YXIMEiyqEdgtMX7sYiJKl8mBcbj6h069bj5BI4hd7F4O+Y3BCXvOJZOSpNlgEVyRb7gaY0e9ABMphtrY0C/zS7v8Ry13stDa7bYO+8wwcZxJyU8PWJQtFEEpKt7gPQZw0MqA5vtKI4pfCEZqxz7o3gao/6K+K6LY2VJYTK6T5S1LeiOe2j+xCV17hhVpWrfAlhE+Voqi3NZprcFJNar+kv94y9rfTnBk8lCVXp9vCyCiYIRecqyWlVAG72PG4GMhuUCgBs3yMCtTEOVaHX23Ln8Z6RNYWVE4GoxnY0RniRD1AO9ROk9tq31njhcPd8wJbl4HulG9/7l/hc2PN9h",
       "is_continuation": true
     }
   },
@@ -204,7 +204,7 @@
     "metadata": {
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/example-docs/handbook-1p.docx"
+          "path": "/__w/unstructured/unstructured/example-docs/handbook-1p.docx"
         },
         "permissions_data": [
           {
@@ -217,7 +217,7 @@
         "eng"
       ],
       "page_number": 1,
-      "orig_elements": "eJx1VNtu2zAM/RXCTymQOnHTdtn2tgLFnoail6etCGSJjoXKkiFRuaDov490krVdWiCIbfF2eHio388FOuzQ08Ka4hsUyjSzy+qinmE9PTPTaXN2oefn83M01Vx/xaYYQ9EhKaNIsf9zIS+LFHLUOHz3GDubkg0+LfZOv5+LLhgxz2bVfP7yyDki6hDNwgWtKMRdpKJWIEza0OEkZu8xTtYhPk2yTxSzphzRvP/Ajep6h6cm6DRplTd1CE+nVV/ywaZ4eeFKjXVI2x6H7vreWa7I6CYrb8rQo990rgmxU5ROQ9NYjRyahZGSa5s+Bo3cjl92rjxYhASn/DKrJSZpsEC/LKStnk8WPnc1Sk+V1CfckNS+bxEevCU0cEeKMMF9zIkQgVEF6ykB44eUmcGVTWxPxAdcGWjnuHPoAicJ8chbK/nP3mAE3aqe+FnNIDRAlhxCVQ3vRyiueDQlwNkcHsq78qqEP3k6VV/gYn45qk/YIsB/7qkdA882c7BK0KtIkpJnDyaT/Vf9o1RjQG6ndja17BcYolPRNhIkkPqQrEzlY4gHom5iWEbVwWj/cgIcIe778mHNMfUW1BF1QGHniLVwNwbN6rG718CGOHQjOaznH3PHcMcDxZ/C+Y8aMIFtPhD0HMwqYRhNdm5IooPIlFCA0bBvh06dWn8HS5DakJ0Z4muEnHYccye5TjzAzLEsU3C4VA6kgIq6HXIrr9w22bTHc9R6xw/J2ajOOqsirC21nMLhSnlBG1hAsq8HSD+Uf4q5J70dxDGGa+Sxctnb7HDweuNxIwtieBlhNJhPhLUtyGI7qF/9ohh3jIpSpW8GzKJ8L5XZWTX+REB8elVel7dvTsvLkToZzUSld8fLwpjQa5YnL6URBTTBubBmyEoTLzrc254HbngaokQjs6fWpteR1pmEEYYryWQ2mnniCFYPdOwll9e2lPvgcMX8UjHyBbPCe9n7l8e/SDHcqA==",
+      "orig_elements": "eJx1VE1v2zAM/SuETymQukmzdtl2W4Fhp2FY21NXBLREx0JlyZCopkHR/z7SSbZ16YAgtvmlx8dH3T1X5KmnwCtnq49QoW0Xl/OLZkHN7NzOZu35hVm+W74jO1+aD9RWU6h6YrTIKPHPlb6scizJ0Pg9UOpdzi6GvNoH3T1XfbTqXizmy+XLvdRIZGKyKx8Ncky7TOROIZytVpuzEjKnYrgksq8/6An7wdOpjSafdRhsE+PD6XyoxfBUvbxI8dZ54u1AY0PD4J0cIoDOHoOt40DhqfdtTD1yPo1t6wxJalES6o2AGlI0JB2Ede/rg0f79hjWBdeUtaeKwrrSTgaxrELpG9I25mLJvPViwn4EEPQkXykupidW001HcBsck4VrRqYMN6lkJgJBG13gDNIX5CJkPros/sxiEETAu8BdQB+lSExH0Qb1vwRLCUyHA8tzvoDYAjv2BPP5+H6E4kqmVAOcL+G2vq6vavhZZjN8DxfLy0lzIh4F/nVP+RRkzEWSMcOAibWkyABsYff79LdKTYGknca73ElcFIgek2s1SSENMTud1tsQD0R9T3GdsIfJ/uUEJEPD98fHjeQ0W8Aj6oDjLpAa5W4KRlTldq9RHGnsRmu4ID/hTuBOR4r/C+cfasBG8YXIMEiyqEdgtMX7sYiJKl8mBcbj6h069bj5BI4hd7F4O+Y3BCXvOJZOSpNlgEVyRb7gaY0e9ABMphtrY0C/zS7v8Ry13stDa7bYO+8wwcZxJyU8PWJQtFEEpKt7gPQZw0MqA5vtKI4pfCEZqxz7o3gao/6K+K6LY2VJYTK6T5S1LeiOe2j+xCV17hhVpWrfAlhE+Voqi3NZprcFJNar+kv94y9rfTnBk8lCVXp9vCyCiYIRecqyWlVAG72PG4GMhuUCgBs3yMCtTEOVaHX23Ln8Z6RNYWVE4GoxnY0RniRD1AO9ROk9tq31njhcPd8wJbl4HulG9/7l/hc2PN9h",
       "is_continuation": true
     }
   },
@@ -228,7 +228,7 @@
     "metadata": {
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/example-docs/handbook-1p.docx"
+          "path": "/__w/unstructured/unstructured/example-docs/handbook-1p.docx"
         },
         "permissions_data": [
           {
@@ -241,7 +241,7 @@
         "eng"
       ],
       "page_number": 1,
-      "orig_elements": "eJyVUk1v2zAM/SuEz4kTN82S7Lb1slMPa3vqikCW6FioLHkSlcQo8t9HOmnRFcWA3SR+vffI9/hSoMMOPW2tKb5CsVrUmy96szArtVk3G1NfXS+XV2p53SyWq3o9LyZQdEjKKFJc/1LIY5tCjhrHf4+xsynZ4NP2UvT4UnTBSHqxqNbr0xPPiKhDNFsXtKIQz52KWqEwa0OHs5i9xzg7hPg8yz5RzJpyRPP3B4+q6x1OTdBp1ipv6hCep1VfcuBYnE6M1FiHNPQCX6i+d5YRmd1s700ZevTHzjUhdorSNDSN1citWTZSMrbpY9DIcvyuc+VrRpbglN9ltcMkAgv0u0Jk9RzZ+tzVKJoqwSc8kmDfBmp5DFgP/Ejw48IWUhuyM1Aj6DBqQwMUAI86J+RahERcK72cTIQITQwdV7P0QcIHSy0o58BkspjAdn1IPKUexvbvyj/H3JMe4IbvADwMfmaHaQKyfwfx/JE4S8aYIDRjp+a7Uglw/xmJC28fyDZnoAdviWHvSBGzuL/UHVr0uMc4lvA+91bc8QrxtgYW3/BxKJ3lSO4dOyb2P9x4v0pzhSdVO94Xd7/bT0KSEKN8PMYE6kzgEUddwGZOwXPnIE+xCS9pkDEDZM+0mA1ziQfLl7JMgb2Fhkl9YzAmRZnNPUDEBiN6Laf5eP0xJ/f+5FITqCp4KO/KmxJ+5flcraCaV8DsE/4uJ/+iIBZ9df2tipE9v8d7seLp6Q+7i2fd"
+      "orig_elements": "eJyVU0tv2zAM/iuEz4kTN82S7Lb1slMPa3vqCkOW6ESoLHkSlcQo8t9HOmnRFcWA3SSKj+9BPb4U6LBDT7U1xVcoVotm80VvFmalNut2Y5qr6+XySi2v28Vy1aznxQSKDkkZRYrzXwo51CnkqHG89xg7m5INPtWXpMeXogtGnheLar0+PXGPiDpEU7ugFYV4rlS0Ewizuj7Msk8Us6Yc0fx9waPqeodTE3Sa7ZQ3TQjP06ovOXAsTidu3lqHNPQysVB97ywPYUCzvTdl6NEfO9eG2ClK09C2ViOXZhGhPDCoPgaNzMBvO1e+vghvp/w2qy0m4VSg3xbCpOdI7XPXoNCoOJJocBxS3QjAyyRXCC7CI0noNtCO24P1wIcEPy4sIO1CdgYaBB1GzmiAAuBR54Sci5CIc6WWHxMhQhtDx9ksySDhg6UdKOfAZLKYwHZ9SNylGcby78o/x9yTHuCGLQFuBj+zwzQBscJBPF8kzlJgTBDasVKzxVQC3H8G4oLbB7LtedCDt8Rj70gRo7i/5B126HGPcUxhnfdWFuV1xJsMTL5l0yid6cjbO3QM7H+wsb5Kc4Yn1TjWi6vf6ZOQJMRTPpoxgSYTeMSRF/Bep+C5cpCjrA+LNEibAbJnWIyGscSDZacsQ+CdQ8OgvvEwBkWZ93yAiC1G9Fqs+ej++CZ+f+LUBKoKHsq78qaEX3k+Vyuo5hUw+oS/y8m/IMjqvv6GWxUj/4U93ssqnp7+AMBzapY="
     }
   },
   {
@@ -251,7 +251,7 @@
     "metadata": {
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/example-docs/handbook-1p.docx"
+          "path": "/__w/unstructured/unstructured/example-docs/handbook-1p.docx"
         },
         "permissions_data": [
           {
@@ -264,7 +264,7 @@
         "eng"
       ],
       "page_number": 1,
-      "orig_elements": "eJyVUk1v2zAM/SuEz4kTN82S7Lb1slMPa3vqikCW6FioLHkSlcQo8t9HOmnRFcWA3SR+vffI9/hSoMMOPW2tKb5CsVrUmy96szArtVk3G1NfXS+XV2p53SyWq3o9LyZQdEjKKFJc/1LIY5tCjhrHf4+xsynZ4NP2UvT4UnTBSHqxqNbr0xPPiKhDNFsXtKIQz52KWqEwa0OHs5i9xzg7hPg8yz5RzJpyRPP3B4+q6x1OTdBp1ipv6hCep1VfcuBYnE6M1FiHNPQCX6i+d5YRmd1s700ZevTHzjUhdorSNDSN1citWTZSMrbpY9DIcvyuc+VrRpbglN9ltcMkAgv0u0Jk9RzZ+tzVKJoqwSc8kmDfBmp5DFgP/Ejw48IWUhuyM1Aj6DBqQwMUAI86J+RahERcK72cTIQITQwdV7P0QcIHSy0o58BkspjAdn1IPKUexvbvyj/H3JMe4IbvADwMfmaHaQKyfwfx/JE4S8aYIDRjp+a7Uglw/xmJC28fyDZnoAdviWHvSBGzuL/UHVr0uMc4lvA+91bc8QrxtgYW3/BxKJ3lSO4dOyb2P9x4v0pzhSdVO94Xd7/bT0KSEKN8PMYE6kzgEUddwGZOwXPnIE+xCS9pkDEDZM+0mA1ziQfLl7JMgb2Fhkl9YzAmRZnNPUDEBiN6Laf5eP0xJ/f+5FITqCp4KO/KmxJ+5flcraCaV8DsE/4uJ/+iIBZ9df2tipE9v8d7seLp6Q+7i2fd",
+      "orig_elements": "eJyVU0tv2zAM/iuEz4kTN82S7Lb1slMPa3vqCkOW6ESoLHkSlcQo8t9HOmnRFcWA3SSKj+9BPb4U6LBDT7U1xVcoVotm80VvFmalNut2Y5qr6+XySi2v28Vy1aznxQSKDkkZRYrzXwo51CnkqHG89xg7m5INPtWXpMeXogtGnheLar0+PXGPiDpEU7ugFYV4rlS0Ewizuj7Msk8Us6Yc0fx9waPqeodTE3Sa7ZQ3TQjP06ovOXAsTidu3lqHNPQysVB97ywPYUCzvTdl6NEfO9eG2ClK09C2ViOXZhGhPDCoPgaNzMBvO1e+vghvp/w2qy0m4VSg3xbCpOdI7XPXoNCoOJJocBxS3QjAyyRXCC7CI0noNtCO24P1wIcEPy4sIO1CdgYaBB1GzmiAAuBR54Sci5CIc6WWHxMhQhtDx9ksySDhg6UdKOfAZLKYwHZ9SNylGcby78o/x9yTHuCGLQFuBj+zwzQBscJBPF8kzlJgTBDasVKzxVQC3H8G4oLbB7LtedCDt8Rj70gRo7i/5B126HGPcUxhnfdWFuV1xJsMTL5l0yid6cjbO3QM7H+wsb5Kc4Yn1TjWi6vf6ZOQJMRTPpoxgSYTeMSRF/Bep+C5cpCjrA+LNEibAbJnWIyGscSDZacsQ+CdQ8OgvvEwBkWZ93yAiC1G9Fqs+ej++CZ+f+LUBKoKHsq78qaEX3k+Vyuo5hUw+oS/y8m/IMjqvv6GWxUj/4U93ssqnp7+AMBzapY=",
       "is_continuation": true
     }
   },
@@ -275,7 +275,7 @@
     "metadata": {
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/example-docs/handbook-1p.docx"
+          "path": "/__w/unstructured/unstructured/example-docs/handbook-1p.docx"
         },
         "permissions_data": [
           {
@@ -288,7 +288,7 @@
         "eng"
       ],
       "page_number": 1,
-      "orig_elements": "eJyVUk1v2zAM/SuEz4kTN82S7Lb1slMPa3vqikCW6FioLHkSlcQo8t9HOmnRFcWA3SR+vffI9/hSoMMOPW2tKb5CsVrUmy96szArtVk3G1NfXS+XV2p53SyWq3o9LyZQdEjKKFJc/1LIY5tCjhrHf4+xsynZ4NP2UvT4UnTBSHqxqNbr0xPPiKhDNFsXtKIQz52KWqEwa0OHs5i9xzg7hPg8yz5RzJpyRPP3B4+q6x1OTdBp1ipv6hCep1VfcuBYnE6M1FiHNPQCX6i+d5YRmd1s700ZevTHzjUhdorSNDSN1citWTZSMrbpY9DIcvyuc+VrRpbglN9ltcMkAgv0u0Jk9RzZ+tzVKJoqwSc8kmDfBmp5DFgP/Ejw48IWUhuyM1Aj6DBqQwMUAI86J+RahERcK72cTIQITQwdV7P0QcIHSy0o58BkspjAdn1IPKUexvbvyj/H3JMe4IbvADwMfmaHaQKyfwfx/JE4S8aYIDRjp+a7Uglw/xmJC28fyDZnoAdviWHvSBGzuL/UHVr0uMc4lvA+91bc8QrxtgYW3/BxKJ3lSO4dOyb2P9x4v0pzhSdVO94Xd7/bT0KSEKN8PMYE6kzgEUddwGZOwXPnIE+xCS9pkDEDZM+0mA1ziQfLl7JMgb2Fhkl9YzAmRZnNPUDEBiN6Laf5eP0xJ/f+5FITqCp4KO/KmxJ+5flcraCaV8DsE/4uJ/+iIBZ9df2tipE9v8d7seLp6Q+7i2fd",
+      "orig_elements": "eJyVU0tv2zAM/iuEz4kTN82S7Lb1slMPa3vqCkOW6ESoLHkSlcQo8t9HOmnRFcWA3SSKj+9BPb4U6LBDT7U1xVcoVotm80VvFmalNut2Y5qr6+XySi2v28Vy1aznxQSKDkkZRYrzXwo51CnkqHG89xg7m5INPtWXpMeXogtGnheLar0+PXGPiDpEU7ugFYV4rlS0Ewizuj7Msk8Us6Yc0fx9waPqeodTE3Sa7ZQ3TQjP06ovOXAsTidu3lqHNPQysVB97ywPYUCzvTdl6NEfO9eG2ClK09C2ViOXZhGhPDCoPgaNzMBvO1e+vghvp/w2qy0m4VSg3xbCpOdI7XPXoNCoOJJocBxS3QjAyyRXCC7CI0noNtCO24P1wIcEPy4sIO1CdgYaBB1GzmiAAuBR54Sci5CIc6WWHxMhQhtDx9ksySDhg6UdKOfAZLKYwHZ9SNylGcby78o/x9yTHuCGLQFuBj+zwzQBscJBPF8kzlJgTBDasVKzxVQC3H8G4oLbB7LtedCDt8Rj70gRo7i/5B126HGPcUxhnfdWFuV1xJsMTL5l0yid6cjbO3QM7H+wsb5Kc4Yn1TjWi6vf6ZOQJMRTPpoxgSYTeMSRF/Bep+C5cpCjrA+LNEibAbJnWIyGscSDZacsQ+CdQ8OgvvEwBkWZ93yAiC1G9Fqs+ej++CZ+f+LUBKoKHsq78qaEX3k+Vyuo5hUw+oS/y8m/IMjqvv6GWxUj/4U93ssqnp7+AMBzapY=",
       "is_continuation": true
     }
   },
@@ -299,7 +299,7 @@
     "metadata": {
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/example-docs/handbook-1p.docx"
+          "path": "/__w/unstructured/unstructured/example-docs/handbook-1p.docx"
         },
         "permissions_data": [
           {
@@ -312,7 +312,7 @@
         "eng"
       ],
       "page_number": 1,
-      "orig_elements": "eJyVUk1v2zAM/SuEz4kTN82S7Lb1slMPa3vqikCW6FioLHkSlcQo8t9HOmnRFcWA3SR+vffI9/hSoMMOPW2tKb5CsVrUmy96szArtVk3G1NfXS+XV2p53SyWq3o9LyZQdEjKKFJc/1LIY5tCjhrHf4+xsynZ4NP2UvT4UnTBSHqxqNbr0xPPiKhDNFsXtKIQz52KWqEwa0OHs5i9xzg7hPg8yz5RzJpyRPP3B4+q6x1OTdBp1ipv6hCep1VfcuBYnE6M1FiHNPQCX6i+d5YRmd1s700ZevTHzjUhdorSNDSN1citWTZSMrbpY9DIcvyuc+VrRpbglN9ltcMkAgv0u0Jk9RzZ+tzVKJoqwSc8kmDfBmp5DFgP/Ejw48IWUhuyM1Aj6DBqQwMUAI86J+RahERcK72cTIQITQwdV7P0QcIHSy0o58BkspjAdn1IPKUexvbvyj/H3JMe4IbvADwMfmaHaQKyfwfx/JE4S8aYIDRjp+a7Uglw/xmJC28fyDZnoAdviWHvSBGzuL/UHVr0uMc4lvA+91bc8QrxtgYW3/BxKJ3lSO4dOyb2P9x4v0pzhSdVO94Xd7/bT0KSEKN8PMYE6kzgEUddwGZOwXPnIE+xCS9pkDEDZM+0mA1ziQfLl7JMgb2Fhkl9YzAmRZnNPUDEBiN6Laf5eP0xJ/f+5FITqCp4KO/KmxJ+5flcraCaV8DsE/4uJ/+iIBZ9df2tipE9v8d7seLp6Q+7i2fd",
+      "orig_elements": "eJyVU0tv2zAM/iuEz4kTN82S7Lb1slMPa3vqCkOW6ESoLHkSlcQo8t9HOmnRFcWA3SSKj+9BPb4U6LBDT7U1xVcoVotm80VvFmalNut2Y5qr6+XySi2v28Vy1aznxQSKDkkZRYrzXwo51CnkqHG89xg7m5INPtWXpMeXogtGnheLar0+PXGPiDpEU7ugFYV4rlS0Ewizuj7Msk8Us6Yc0fx9waPqeodTE3Sa7ZQ3TQjP06ovOXAsTidu3lqHNPQysVB97ywPYUCzvTdl6NEfO9eG2ClK09C2ViOXZhGhPDCoPgaNzMBvO1e+vghvp/w2qy0m4VSg3xbCpOdI7XPXoNCoOJJocBxS3QjAyyRXCC7CI0noNtCO24P1wIcEPy4sIO1CdgYaBB1GzmiAAuBR54Sci5CIc6WWHxMhQhtDx9ksySDhg6UdKOfAZLKYwHZ9SNylGcby78o/x9yTHuCGLQFuBj+zwzQBscJBPF8kzlJgTBDasVKzxVQC3H8G4oLbB7LtedCDt8Rj70gRo7i/5B126HGPcUxhnfdWFuV1xJsMTL5l0yid6cjbO3QM7H+wsb5Kc4Yn1TjWi6vf6ZOQJMRTPpoxgSYTeMSRF/Bep+C5cpCjrA+LNEibAbJnWIyGscSDZacsQ+CdQ8OgvvEwBkWZ93yAiC1G9Fqs+ej++CZ+f+LUBKoKHsq78qaEX3k+Vyuo5hUw+oS/y8m/IMjqvv6GWxUj/4U93ssqnp7+AMBzapY=",
       "is_continuation": true
     }
   },
@@ -323,7 +323,7 @@
     "metadata": {
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/example-docs/handbook-1p.docx"
+          "path": "/__w/unstructured/unstructured/example-docs/handbook-1p.docx"
         },
         "permissions_data": [
           {
@@ -336,7 +336,7 @@
         "eng"
       ],
       "page_number": 1,
-      "orig_elements": "eJyVUk1v2zAM/SuEz4kTN82S7Lb1slMPa3vqikCW6FioLHkSlcQo8t9HOmnRFcWA3SR+vffI9/hSoMMOPW2tKb5CsVrUmy96szArtVk3G1NfXS+XV2p53SyWq3o9LyZQdEjKKFJc/1LIY5tCjhrHf4+xsynZ4NP2UvT4UnTBSHqxqNbr0xPPiKhDNFsXtKIQz52KWqEwa0OHs5i9xzg7hPg8yz5RzJpyRPP3B4+q6x1OTdBp1ipv6hCep1VfcuBYnE6M1FiHNPQCX6i+d5YRmd1s700ZevTHzjUhdorSNDSN1citWTZSMrbpY9DIcvyuc+VrRpbglN9ltcMkAgv0u0Jk9RzZ+tzVKJoqwSc8kmDfBmp5DFgP/Ejw48IWUhuyM1Aj6DBqQwMUAI86J+RahERcK72cTIQITQwdV7P0QcIHSy0o58BkspjAdn1IPKUexvbvyj/H3JMe4IbvADwMfmaHaQKyfwfx/JE4S8aYIDRjp+a7Uglw/xmJC28fyDZnoAdviWHvSBGzuL/UHVr0uMc4lvA+91bc8QrxtgYW3/BxKJ3lSO4dOyb2P9x4v0pzhSdVO94Xd7/bT0KSEKN8PMYE6kzgEUddwGZOwXPnIE+xCS9pkDEDZM+0mA1ziQfLl7JMgb2Fhkl9YzAmRZnNPUDEBiN6Laf5eP0xJ/f+5FITqCp4KO/KmxJ+5flcraCaV8DsE/4uJ/+iIBZ9df2tipE9v8d7seLp6Q+7i2fd",
+      "orig_elements": "eJyVU0tv2zAM/iuEz4kTN82S7Lb1slMPa3vqCkOW6ESoLHkSlcQo8t9HOmnRFcWA3SSKj+9BPb4U6LBDT7U1xVcoVotm80VvFmalNut2Y5qr6+XySi2v28Vy1aznxQSKDkkZRYrzXwo51CnkqHG89xg7m5INPtWXpMeXogtGnheLar0+PXGPiDpEU7ugFYV4rlS0Ewizuj7Msk8Us6Yc0fx9waPqeodTE3Sa7ZQ3TQjP06ovOXAsTidu3lqHNPQysVB97ywPYUCzvTdl6NEfO9eG2ClK09C2ViOXZhGhPDCoPgaNzMBvO1e+vghvp/w2qy0m4VSg3xbCpOdI7XPXoNCoOJJocBxS3QjAyyRXCC7CI0noNtCO24P1wIcEPy4sIO1CdgYaBB1GzmiAAuBR54Sci5CIc6WWHxMhQhtDx9ksySDhg6UdKOfAZLKYwHZ9SNylGcby78o/x9yTHuCGLQFuBj+zwzQBscJBPF8kzlJgTBDasVKzxVQC3H8G4oLbB7LtedCDt8Rj70gRo7i/5B126HGPcUxhnfdWFuV1xJsMTL5l0yid6cjbO3QM7H+wsb5Kc4Yn1TjWi6vf6ZOQJMRTPpoxgSYTeMSRF/Bep+C5cpCjrA+LNEibAbJnWIyGscSDZacsQ+CdQ8OgvvEwBkWZ93yAiC1G9Fqs+ej++CZ+f+LUBKoKHsq78qaEX3k+Vyuo5hUw+oS/y8m/IMjqvv6GWxUj/4U93ssqnp7+AMBzapY=",
       "is_continuation": true
     }
   },
@@ -347,7 +347,7 @@
     "metadata": {
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/example-docs/handbook-1p.docx"
+          "path": "/__w/unstructured/unstructured/example-docs/handbook-1p.docx"
         },
         "permissions_data": [
           {
@@ -360,7 +360,7 @@
         "eng"
       ],
       "page_number": 1,
-      "orig_elements": "eJztUsmO2zAM/RVB58bL2Nl67KmnQYGmp8HAoCXKFmItkOg0RZB/L9VmgGmB/kFvosint4gvN4kLOvQ0WC0/Com4b5vdCI1+6pv9sekb0xg8bo+tgQ7GXn4Q0iGBBgKev8lyGHJYk8JfdcTkbM42+Dw8hl5u0gVd2l3XHg73V34joQpJD0tQQCH9RgLNRUI9B4d1Wr3HVH8P6VyvPlNaFa0J9Z8FXsHFBTc6qFzP4PUYwnnTxoovrvJ+ZyZjF6QfsdBLiHGxzMjq6ovXVYjor24xITmgvAnGWIUMXUsiFXPrmIJCtuMnt1RvnRLCAn5aYcJcDEr0kyy2It8MfnUjFk9t4Se8UuE+zTaLzw+JQgfMwgcSKiEQCtDaFlmwiGSnmbKACSxbFTSjyMQ41iDYeSZEEZL45i2hFl+J4VmcHg3rhYELt4MRgaFJREhkMVdF9FsOz5ASp3DBUxHHKv9eg2402wa2DW47rXBU4/6wM3vTd7tDt+8B/q/Bv9fg/ae/D/0Lj33i3z7L++tP43k1Mw=="
+      "orig_elements": "eJztUstu2zAQ/BWC51qWKtmyc+ypp6JA3VMQCCtxKRHhC+TKcWD437tMHSDpN/RGzu5wZ4b7eJVo0aGnwSj5ICRi39T7EWr1tav7Y93VutZ43B0bDS2MnfwipEMCBQTcf5XlMOSwpgnf7hGTMzmb4PNwb3q8ShdUKbdtczjcnviNhFNIarBhAgrpLxNoKRK2w/CyXX2mtE60JlSfL3gBFy1uVJjydgGvxhCeN02sGLjI240f18YivcYyUUKM1vAQFrQ9e1WFiP7irA7JAeVN0NpMyNS1hFC9sKiYwoTswM/OVu+V4tuCn1eYMRdPEv0si5PIyOBXN2Kx0TCS6dUyBO5NgC+TrCy6CC9UoNNisvh+ly5UwCx8IDElBEIBSpkiF6xIZl4oC5jBcASCFhSZmMfaBCeSCVGEJH57Q6jEL2J6Fqd7wXih4czloEVgahIREhnMVTHzns8PSInTOeOpiGOV/25EO+pdDbsad62acJzG/rDXve7a/aHtO4D/G/FpIz7+88ecf3LbN/7gZ3l7+gN76DK9"
     }
   },
   {
@@ -370,7 +370,7 @@
     "metadata": {
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/example-docs/handbook-1p.docx"
+          "path": "/__w/unstructured/unstructured/example-docs/handbook-1p.docx"
         },
         "permissions_data": [
           {
@@ -383,7 +383,7 @@
         "eng"
       ],
       "page_number": 2,
-      "orig_elements": "eJxVkMtOwzAQRX8l8pomtGmlhB2IIJAQldp0VarIsSdpVNtj+QGBKv+ODe2C3bzPvbM/ExAgQblm4OQuIcucccp52eaLlpfzJVvkvCvboiyKFbtd5eQmIRIc5dTRMH8mMWgsesPgN9dg5GDtgMo2l6H9mUjksZ3n86KYDuGGAYaGNwIZdWj+Nqk7RgnZESVkxisFJvtEc8q8ss545rwB/j+BkUotYMaR2exIFW8RT7O5TkNhJNMUSN0gwH3piCdUazEEYlCXfSieogY1StGhkdTZGXbdwCCs+viRNLC5Nsgg2FG9FOm1E58gqOo97cFGgwRUT6ItHSqN8rKF6GkR+Q5GF9kP6bvbrF+rZP2U1M9Vsnt7qavHZFvf19U2qTe7bV1V8fJV7E4FpdCjGb6B1/HKdPgBKuqS2A=="
+      "orig_elements": "eJxVkMlOwzAURX8l8pomtGmlhB2IIJAQlVp3VSrLsV/SCE/yQFOq/Ds20AU7v/uGe4/3FwQCJChPBo7uMrQsGaec1225aHk9X7JFybu6reqqWrHbVYluMiTBU049jfMXlB7E6WAZ/NQGrBycG7Ry5G9of0FS89Quy3lVTYd4wwLTlhOhGfXa/m5Sf0wRCkJORVDO28B8sMD/FzBSaQTMuGauOFLFW60/ZnOTR2FE0xSPd4MAfzbJEVFjxBBNYqDiU/FcG1CjFJ22kno30103MIirIX1CfoqhjNUMIoHqpcivncQtqOoD7cElJgSqR4nERIWoIFtIGIuoOH8WUaLyJ4BKTgKlXB5Gn6SH/N1v1q9Ntn7K8HOT7d5ecPOYbfE9brYZ3uy2uGmS4xVipyIB9NoOX8BxujIdvgEHSZWR"
     }
   },
   {
@@ -393,7 +393,7 @@
     "metadata": {
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/example-docs/handbook-1p.docx"
+          "path": "/__w/unstructured/unstructured/example-docs/handbook-1p.docx"
         },
         "permissions_data": [
           {
@@ -406,7 +406,7 @@
         "eng"
       ],
       "page_number": 2,
-      "orig_elements": "eJxdUkuP2jAQ/iujnCEQKIXtrVXPPVTcVivk2BPiEnussc1DiP/eccL2sZfI8cx8L8/rvcIBHfp0sKb6AlXT7Zpd15hta5abpVo2643qupfPq+W2+4SrTTWDymFSRiUl/feqHA6RMmsc/wOyszFa8vHwbHq9V45MKa/XzW73eBMMRk1sDgNplYinSZX6ImHRk8MFZ++RFxfi0yL7mDjrlBnN/z94VS4MODek46JX3rREp3kTarm4Vo+HMHV2wHQLhb5SIQxWGEXd4uxNTQH91Q0dsVMpzqnrrEYZzSWRWrhNYNIodvzRDfV7pYQwKH/M6oixGKzQH6tiK8jNwWfXYvG0KvwJr6lw73uEb8qfOIekb/ATCyt81Qmog+ZluwNGR2c0kKSz/dv5K5sjQsfkxgpjDBKube1gk8UIggNG3RLJB5Rx1ltJaDRZoLWKGGuA79hK0nEGWoKz01ECE0zLBoLiEexiUy8gZ+SIYH1CoUsREo3cEnxMiHCRa9DkNbIfBas01rXsQZrBpbe6h8B4tpTjIKpCoAJmRsaYZUnONj6tPkFljPJgwFMC60Y9aiizRgIoj4al2zKwPfYiScWnTsVFuDidZExoNexJ6kbkxzIX/+gV2yOgoI9q/k3sLDlnr0t0UxTWf3yNeBN4NyXQ2k72XpSZuqzE+5b9UDyB7cvTP95+AzyBOSk="
+      "orig_elements": "eJxdU8tu2zAQ/JWFzrFs2XXt9Nai5x4K34JAoMiVxIYvkEvZhuF/71Jy+shFIPcxOzNLvdwqNGjRUatV9QWqpj82x75Rh05t9huxaXZ70ffPn7ebQ/8Jt/vqCSqLJJQgwfW3qhza5HOUON8DRqtT0t6l9lH0cqusVyW92zXH4/2VMSJKH1VrvBTk49IpaCwU1m17XmeXKGZJOaL6/4IXYYPBlfIyrUfhVOf926oJNQcu1f3O4L02SNdQJlYiBKN5CBNaT07VPqC7WNP7aAWlle97LZFbczGhPjOpEL1EVuAGa+r3TNFthBuyGDAVTRW6oSpKAkdal22HRcaWI4muhkPCzgRcmWSqwovwQiV0GhG+CfcWcyB5hZ9Y2MBXSeB7aJ4PR4ho/YQKiCu7v5W/shoQ+ujtnImYAvusO200aUzAOKDElTx/QCirnWbnZvEFWoqEqQb4jh2bnp5AsqF6ObKRjKmjgiDiDHbWNDLIhDEhaEfI4ygB+Xk2LyQRIpw5DNI7idHNhAXNeclPgp7gPGo5Qog4aZ+TYVYh+AKm5okp83uZdHpIfYBym89GgfME2s58hCm9ig0oy8RSrSNEPYxMSaQHTxELcVa60FjQajh5ziumn0pf+sOXZc+AjD6z+dexiX3OThbrFiu0+7iNdGV4uzjQ6Z5/AWam6vJU3l/fDxEXsFNZ/f31N7okO+I="
     }
   },
   {
@@ -416,7 +416,7 @@
     "metadata": {
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/example-docs/handbook-1p.docx"
+          "path": "/__w/unstructured/unstructured/example-docs/handbook-1p.docx"
         },
         "permissions_data": [
           {
@@ -429,7 +429,7 @@
         "eng"
       ],
       "page_number": 2,
-      "orig_elements": "eJxdUkuP2jAQ/iujnCEQKIXtrVXPPVTcVivk2BPiEnussc1DiP/eccL2sZfI8cx8L8/rvcIBHfp0sKb6AlXT7Zpd15hta5abpVo2643qupfPq+W2+4SrTTWDymFSRiUl/feqHA6RMmsc/wOyszFa8vHwbHq9V45MKa/XzW73eBMMRk1sDgNplYinSZX6ImHRk8MFZ++RFxfi0yL7mDjrlBnN/z94VS4MODek46JX3rREp3kTarm4Vo+HMHV2wHQLhb5SIQxWGEXd4uxNTQH91Q0dsVMpzqnrrEYZzSWRWrhNYNIodvzRDfV7pYQwKH/M6oixGKzQH6tiK8jNwWfXYvG0KvwJr6lw73uEb8qfOIekb/ATCyt81Qmog+ZluwNGR2c0kKSz/dv5K5sjQsfkxgpjDBKube1gk8UIggNG3RLJB5Rx1ltJaDRZoLWKGGuA79hK0nEGWoKz01ECE0zLBoLiEexiUy8gZ+SIYH1CoUsREo3cEnxMiHCRa9DkNbIfBas01rXsQZrBpbe6h8B4tpTjIKpCoAJmRsaYZUnONj6tPkFljPJgwFMC60Y9aiizRgIoj4al2zKwPfYiScWnTsVFuDidZExoNexJ6kbkxzIX/+gV2yOgoI9q/k3sLDlnr0t0UxTWf3yNeBN4NyXQ2k72XpSZuqzE+5b9UDyB7cvTP95+AzyBOSk=",
+      "orig_elements": "eJxdU8tu2zAQ/JWFzrFs2XXt9Nai5x4K34JAoMiVxIYvkEvZhuF/71Jy+shFIPcxOzNLvdwqNGjRUatV9QWqpj82x75Rh05t9huxaXZ70ffPn7ebQ/8Jt/vqCSqLJJQgwfW3qhza5HOUON8DRqtT0t6l9lH0cqusVyW92zXH4/2VMSJKH1VrvBTk49IpaCwU1m17XmeXKGZJOaL6/4IXYYPBlfIyrUfhVOf926oJNQcu1f3O4L02SNdQJlYiBKN5CBNaT07VPqC7WNP7aAWlle97LZFbczGhPjOpEL1EVuAGa+r3TNFthBuyGDAVTRW6oSpKAkdal22HRcaWI4muhkPCzgRcmWSqwovwQiV0GhG+CfcWcyB5hZ9Y2MBXSeB7aJ4PR4ho/YQKiCu7v5W/shoQ+ujtnImYAvusO200aUzAOKDElTx/QCirnWbnZvEFWoqEqQb4jh2bnp5AsqF6ObKRjKmjgiDiDHbWNDLIhDEhaEfI4ygB+Xk2LyQRIpw5DNI7idHNhAXNeclPgp7gPGo5Qog4aZ+TYVYh+AKm5okp83uZdHpIfYBym89GgfME2s58hCm9ig0oy8RSrSNEPYxMSaQHTxELcVa60FjQajh5ziumn0pf+sOXZc+AjD6z+dexiX3OThbrFiu0+7iNdGV4uzjQ6Z5/AWam6vJU3l/fDxEXsFNZ/f31N7okO+I=",
       "is_continuation": true
     }
   },
@@ -440,7 +440,7 @@
     "metadata": {
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/example-docs/handbook-1p.docx"
+          "path": "/__w/unstructured/unstructured/example-docs/handbook-1p.docx"
         },
         "permissions_data": [
           {
@@ -453,7 +453,7 @@
         "eng"
       ],
       "page_number": 2,
-      "orig_elements": "eJxdUkuP2jAQ/iujnCEQKIXtrVXPPVTcVivk2BPiEnussc1DiP/eccL2sZfI8cx8L8/rvcIBHfp0sKb6AlXT7Zpd15hta5abpVo2643qupfPq+W2+4SrTTWDymFSRiUl/feqHA6RMmsc/wOyszFa8vHwbHq9V45MKa/XzW73eBMMRk1sDgNplYinSZX6ImHRk8MFZ++RFxfi0yL7mDjrlBnN/z94VS4MODek46JX3rREp3kTarm4Vo+HMHV2wHQLhb5SIQxWGEXd4uxNTQH91Q0dsVMpzqnrrEYZzSWRWrhNYNIodvzRDfV7pYQwKH/M6oixGKzQH6tiK8jNwWfXYvG0KvwJr6lw73uEb8qfOIekb/ATCyt81Qmog+ZluwNGR2c0kKSz/dv5K5sjQsfkxgpjDBKube1gk8UIggNG3RLJB5Rx1ltJaDRZoLWKGGuA79hK0nEGWoKz01ECE0zLBoLiEexiUy8gZ+SIYH1CoUsREo3cEnxMiHCRa9DkNbIfBas01rXsQZrBpbe6h8B4tpTjIKpCoAJmRsaYZUnONj6tPkFljPJgwFMC60Y9aiizRgIoj4al2zKwPfYiScWnTsVFuDidZExoNexJ6kbkxzIX/+gV2yOgoI9q/k3sLDlnr0t0UxTWf3yNeBN4NyXQ2k72XpSZuqzE+5b9UDyB7cvTP95+AzyBOSk=",
+      "orig_elements": "eJxdU8tu2zAQ/JWFzrFs2XXt9Nai5x4K34JAoMiVxIYvkEvZhuF/71Jy+shFIPcxOzNLvdwqNGjRUatV9QWqpj82x75Rh05t9huxaXZ70ffPn7ebQ/8Jt/vqCSqLJJQgwfW3qhza5HOUON8DRqtT0t6l9lH0cqusVyW92zXH4/2VMSJKH1VrvBTk49IpaCwU1m17XmeXKGZJOaL6/4IXYYPBlfIyrUfhVOf926oJNQcu1f3O4L02SNdQJlYiBKN5CBNaT07VPqC7WNP7aAWlle97LZFbczGhPjOpEL1EVuAGa+r3TNFthBuyGDAVTRW6oSpKAkdal22HRcaWI4muhkPCzgRcmWSqwovwQiV0GhG+CfcWcyB5hZ9Y2MBXSeB7aJ4PR4ho/YQKiCu7v5W/shoQ+ujtnImYAvusO200aUzAOKDElTx/QCirnWbnZvEFWoqEqQb4jh2bnp5AsqF6ObKRjKmjgiDiDHbWNDLIhDEhaEfI4ygB+Xk2LyQRIpw5DNI7idHNhAXNeclPgp7gPGo5Qog4aZ+TYVYh+AKm5okp83uZdHpIfYBym89GgfME2s58hCm9ig0oy8RSrSNEPYxMSaQHTxELcVa60FjQajh5ziumn0pf+sOXZc+AjD6z+dexiX3OThbrFiu0+7iNdGV4uzjQ6Z5/AWam6vJU3l/fDxEXsFNZ/f31N7okO+I=",
       "is_continuation": true
     }
   },
@@ -464,7 +464,7 @@
     "metadata": {
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/example-docs/handbook-1p.docx"
+          "path": "/__w/unstructured/unstructured/example-docs/handbook-1p.docx"
         },
         "permissions_data": [
           {
@@ -477,7 +477,7 @@
         "eng"
       ],
       "page_number": 2,
-      "orig_elements": "eJxdUkuP2jAQ/iujnCEQKIXtrVXPPVTcVivk2BPiEnussc1DiP/eccL2sZfI8cx8L8/rvcIBHfp0sKb6AlXT7Zpd15hta5abpVo2643qupfPq+W2+4SrTTWDymFSRiUl/feqHA6RMmsc/wOyszFa8vHwbHq9V45MKa/XzW73eBMMRk1sDgNplYinSZX6ImHRk8MFZ++RFxfi0yL7mDjrlBnN/z94VS4MODek46JX3rREp3kTarm4Vo+HMHV2wHQLhb5SIQxWGEXd4uxNTQH91Q0dsVMpzqnrrEYZzSWRWrhNYNIodvzRDfV7pYQwKH/M6oixGKzQH6tiK8jNwWfXYvG0KvwJr6lw73uEb8qfOIekb/ATCyt81Qmog+ZluwNGR2c0kKSz/dv5K5sjQsfkxgpjDBKube1gk8UIggNG3RLJB5Rx1ltJaDRZoLWKGGuA79hK0nEGWoKz01ECE0zLBoLiEexiUy8gZ+SIYH1CoUsREo3cEnxMiHCRa9DkNbIfBas01rXsQZrBpbe6h8B4tpTjIKpCoAJmRsaYZUnONj6tPkFljPJgwFMC60Y9aiizRgIoj4al2zKwPfYiScWnTsVFuDidZExoNexJ6kbkxzIX/+gV2yOgoI9q/k3sLDlnr0t0UxTWf3yNeBN4NyXQ2k72XpSZuqzE+5b9UDyB7cvTP95+AzyBOSk=",
+      "orig_elements": "eJxdU8tu2zAQ/JWFzrFs2XXt9Nai5x4K34JAoMiVxIYvkEvZhuF/71Jy+shFIPcxOzNLvdwqNGjRUatV9QWqpj82x75Rh05t9huxaXZ70ffPn7ebQ/8Jt/vqCSqLJJQgwfW3qhza5HOUON8DRqtT0t6l9lH0cqusVyW92zXH4/2VMSJKH1VrvBTk49IpaCwU1m17XmeXKGZJOaL6/4IXYYPBlfIyrUfhVOf926oJNQcu1f3O4L02SNdQJlYiBKN5CBNaT07VPqC7WNP7aAWlle97LZFbczGhPjOpEL1EVuAGa+r3TNFthBuyGDAVTRW6oSpKAkdal22HRcaWI4muhkPCzgRcmWSqwovwQiV0GhG+CfcWcyB5hZ9Y2MBXSeB7aJ4PR4ho/YQKiCu7v5W/shoQ+ujtnImYAvusO200aUzAOKDElTx/QCirnWbnZvEFWoqEqQb4jh2bnp5AsqF6ObKRjKmjgiDiDHbWNDLIhDEhaEfI4ygB+Xk2LyQRIpw5DNI7idHNhAXNeclPgp7gPGo5Qog4aZ+TYVYh+AKm5okp83uZdHpIfYBym89GgfME2s58hCm9ig0oy8RSrSNEPYxMSaQHTxELcVa60FjQajh5ziumn0pf+sOXZc+AjD6z+dexiX3OThbrFiu0+7iNdGV4uzjQ6Z5/AWam6vJU3l/fDxEXsFNZ/f31N7okO+I=",
       "is_continuation": true
     }
   },
@@ -488,7 +488,7 @@
     "metadata": {
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/example-docs/handbook-1p.docx"
+          "path": "/__w/unstructured/unstructured/example-docs/handbook-1p.docx"
         },
         "permissions_data": [
           {
@@ -501,7 +501,7 @@
         "eng"
       ],
       "page_number": 2,
-      "orig_elements": "eJx1Uslu2zAQ/ZWBzrXkJXGj3gr0UBRoUaDuKQ2MMTmSiIgLyKEXGP73DiXn0AC9cdb33jw+XysayZLjvdHVJ6gO2zU+rB63qt1i93H9uGy3a922m1YvSW83D9UHqCwxamSU/mtVHvvkc1Q0xYGiNSkZ79L+3vR8razXpbzZrJ6ebi+yI5LyUe9Hr5B9nCeRh0KhGbylJmbnKDYnH1+b7BLHrDhH0v8GdEYbRlpor1IzoNMH718Xq1BL4lzdboLUmZH4Egp8hSGMRhCFXXN0uvaB3NmOnY8WOS181xlFMprLRWrB1iF6RSLH9Xas3yrlCCO6PmNPqQisyPVVkRUks3fZHqhoWhd8pjMX7O/oLoDaGmdEgHA4EnTZqUImQaFAcbyA3G96azhcgAcCJbdlOFEkCCMKPTgZHoybil8oYOTCCXwH33JiESCV6HM/zOORJr2lXuKf0fcRbQ3w2XrXT7n/skJR3juBZD81/naGJfrFyJRgFwWPaOY27QnBGzfTES8gZVFzNOkOrwYMTBFWG+B5NNUNwG4wCb7evQN5y/fJgpKdluZpb+bBR8OXdyL+5PVy1SYgh4dRLIIkxLJQq6FY9Ob6D4yzsl2x4vbyFyplDUI="
+      "orig_elements": "eJx1kk2P0zAQhv/KKGeabtvdsuGGxAEhgZAop2UVTeNJYuEv2eO2UdX/zjjpHkDi5vl+3hm/XCsyZMlxq1X1AarjfouPm6d91+yxf799emj2W9U0u0Y9kNrvHqt3UFliVMgo+deqPNrkc+xotgNFq1PS3qX2nvRyraxXJbzbbZ6fb6/SI1Lno2qN75B9XCqRx4KwbtvzOrvEMXecI6m/DbqgDYZWyndpPaJTR+9/rzahFselut2kea8N8RTKxApDMFqGCND65FTtA7mLNb2PFjmtfN/rjqQ0lyXUZ4EK0XckCtxgTf0WKboNuiHjQKloqsgNVVESxNO6bI9UZGzFk3gy4kI7A7gyyVSFi+nCxfUV3QSorHZahAnbiaDPriuQCQoaRTOBrHJ+KzhOwCNBJ2tmOFMkCAYFG86aR+3m4CcKGLmwgu/hS04swiQSfR7GpTzSvIcSL/b36IeItgb4aL0bZt9/qVA2MjgZyX5O/Ok0i/WDkSnBIco8ooVt7hOC127BkRtByqLmpNN9fDdiYIqw2QEvpaleAxxGneDz/aYgb/lJWaZkpyR57pt59FHz9I+IX3n7sGkSkMOjkdNBErAsaDWU0739hm8YF2WHcorb6x9z0A/7"
     }
   },
   {
@@ -511,7 +511,7 @@
     "metadata": {
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/example-docs/handbook-1p.docx"
+          "path": "/__w/unstructured/unstructured/example-docs/handbook-1p.docx"
         },
         "permissions_data": [
           {
@@ -524,7 +524,7 @@
         "eng"
       ],
       "page_number": 2,
-      "orig_elements": "eJx1Uslu2zAQ/ZWBzrXkJXGj3gr0UBRoUaDuKQ2MMTmSiIgLyKEXGP73DiXn0AC9cdb33jw+XysayZLjvdHVJ6gO2zU+rB63qt1i93H9uGy3a922m1YvSW83D9UHqCwxamSU/mtVHvvkc1Q0xYGiNSkZ79L+3vR8razXpbzZrJ6ebi+yI5LyUe9Hr5B9nCeRh0KhGbylJmbnKDYnH1+b7BLHrDhH0v8GdEYbRlpor1IzoNMH718Xq1BL4lzdboLUmZH4Egp8hSGMRhCFXXN0uvaB3NmOnY8WOS181xlFMprLRWrB1iF6RSLH9Xas3yrlCCO6PmNPqQisyPVVkRUks3fZHqhoWhd8pjMX7O/oLoDaGmdEgHA4EnTZqUImQaFAcbyA3G96azhcgAcCJbdlOFEkCCMKPTgZHoybil8oYOTCCXwH33JiESCV6HM/zOORJr2lXuKf0fcRbQ3w2XrXT7n/skJR3juBZD81/naGJfrFyJRgFwWPaOY27QnBGzfTES8gZVFzNOkOrwYMTBFWG+B5NNUNwG4wCb7evQN5y/fJgpKdluZpb+bBR8OXdyL+5PVy1SYgh4dRLIIkxLJQq6FY9Ob6D4yzsl2x4vbyFyplDUI=",
+      "orig_elements": "eJx1kk2P0zAQhv/KKGeabtvdsuGGxAEhgZAop2UVTeNJYuEv2eO2UdX/zjjpHkDi5vl+3hm/XCsyZMlxq1X1AarjfouPm6d91+yxf799emj2W9U0u0Y9kNrvHqt3UFliVMgo+deqPNrkc+xotgNFq1PS3qX2nvRyraxXJbzbbZ6fb6/SI1Lno2qN75B9XCqRx4KwbtvzOrvEMXecI6m/DbqgDYZWyndpPaJTR+9/rzahFselut2kea8N8RTKxApDMFqGCND65FTtA7mLNb2PFjmtfN/rjqQ0lyXUZ4EK0XckCtxgTf0WKboNuiHjQKloqsgNVVESxNO6bI9UZGzFk3gy4kI7A7gyyVSFi+nCxfUV3QSorHZahAnbiaDPriuQCQoaRTOBrHJ+KzhOwCNBJ2tmOFMkCAYFG86aR+3m4CcKGLmwgu/hS04swiQSfR7GpTzSvIcSL/b36IeItgb4aL0bZt9/qVA2MjgZyX5O/Ok0i/WDkSnBIco8ooVt7hOC127BkRtByqLmpNN9fDdiYIqw2QEvpaleAxxGneDz/aYgb/lJWaZkpyR57pt59FHz9I+IX3n7sGkSkMOjkdNBErAsaDWU0739hm8YF2WHcorb6x9z0A/7",
       "is_continuation": true
     }
   },
@@ -535,7 +535,7 @@
     "metadata": {
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/example-docs/handbook-1p.docx"
+          "path": "/__w/unstructured/unstructured/example-docs/handbook-1p.docx"
         },
         "permissions_data": [
           {
@@ -548,7 +548,7 @@
         "eng"
       ],
       "page_number": 2,
-      "orig_elements": "eJx1Uslu2zAQ/ZWBzrXkJXGj3gr0UBRoUaDuKQ2MMTmSiIgLyKEXGP73DiXn0AC9cdb33jw+XysayZLjvdHVJ6gO2zU+rB63qt1i93H9uGy3a922m1YvSW83D9UHqCwxamSU/mtVHvvkc1Q0xYGiNSkZ79L+3vR8razXpbzZrJ6ebi+yI5LyUe9Hr5B9nCeRh0KhGbylJmbnKDYnH1+b7BLHrDhH0v8GdEYbRlpor1IzoNMH718Xq1BL4lzdboLUmZH4Egp8hSGMRhCFXXN0uvaB3NmOnY8WOS181xlFMprLRWrB1iF6RSLH9Xas3yrlCCO6PmNPqQisyPVVkRUks3fZHqhoWhd8pjMX7O/oLoDaGmdEgHA4EnTZqUImQaFAcbyA3G96azhcgAcCJbdlOFEkCCMKPTgZHoybil8oYOTCCXwH33JiESCV6HM/zOORJr2lXuKf0fcRbQ3w2XrXT7n/skJR3juBZD81/naGJfrFyJRgFwWPaOY27QnBGzfTES8gZVFzNOkOrwYMTBFWG+B5NNUNwG4wCb7evQN5y/fJgpKdluZpb+bBR8OXdyL+5PVy1SYgh4dRLIIkxLJQq6FY9Ob6D4yzsl2x4vbyFyplDUI=",
+      "orig_elements": "eJx1kk2P0zAQhv/KKGeabtvdsuGGxAEhgZAop2UVTeNJYuEv2eO2UdX/zjjpHkDi5vl+3hm/XCsyZMlxq1X1AarjfouPm6d91+yxf799emj2W9U0u0Y9kNrvHqt3UFliVMgo+deqPNrkc+xotgNFq1PS3qX2nvRyraxXJbzbbZ6fb6/SI1Lno2qN75B9XCqRx4KwbtvzOrvEMXecI6m/DbqgDYZWyndpPaJTR+9/rzahFselut2kea8N8RTKxApDMFqGCND65FTtA7mLNb2PFjmtfN/rjqQ0lyXUZ4EK0XckCtxgTf0WKboNuiHjQKloqsgNVVESxNO6bI9UZGzFk3gy4kI7A7gyyVSFi+nCxfUV3QSorHZahAnbiaDPriuQCQoaRTOBrHJ+KzhOwCNBJ2tmOFMkCAYFG86aR+3m4CcKGLmwgu/hS04swiQSfR7GpTzSvIcSL/b36IeItgb4aL0bZt9/qVA2MjgZyX5O/Ok0i/WDkSnBIco8ooVt7hOC127BkRtByqLmpNN9fDdiYIqw2QEvpaleAxxGneDz/aYgb/lJWaZkpyR57pt59FHz9I+IX3n7sGkSkMOjkdNBErAsaDWU0739hm8YF2WHcorb6x9z0A/7",
       "is_continuation": true
     }
   },
@@ -559,7 +559,7 @@
     "metadata": {
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/example-docs/handbook-1p.docx"
+          "path": "/__w/unstructured/unstructured/example-docs/handbook-1p.docx"
         },
         "permissions_data": [
           {
@@ -572,7 +572,7 @@
         "eng"
       ],
       "page_number": 2,
-      "orig_elements": "eJxVkMtuwjAQRX8l8rokDZRHukOFVmxAgmRRAYqceBIibI/lR5sW8e+1aVl0N+9z7+wvBDgIkLbsGHmOyFOWpcM0G4+mtMoqeBwDjClkkFLGJnQ6IQ8REWApo5b6+QsJQWnQ6RpuuQItOmM6lKb8G9pfiEAW2qNROptdj/6Ghho1KznW1KL+3aT2FCQkJxSQaCcl6OQT9Tlx0ljtaus0sP8J9FQoDgOGtUlOVLIK8TxIVewLPblePanpONgvFfCEKsU7T/Tqkg/JYlQge8Eb1IJaM8Cm6Wrwqy58JPZspjTW4O3IVvD43glP4FS2jrZggkECsiXBlvKVUjpRQfA0DHwLvQ3sl/hgd/k8L/LN9j1aFPlquYs2r9E88tX1YrV+i/JtscuXy8MNcNdcSC8YWtTdN7A8HLsefwA0I5VB"
+      "orig_elements": "eJxVkMtuwjAQRX8l8rokDZRHukOFVmxAgmRRAYom8SRE9Uu2U0JR/r02lEV3njuPe4/3V4IMOQqbN5S8BuQlSeJhnIxHUyiSAp/HiGPABGOgdALTCXkKCEcLFCy4+Svxj9zIVpd4qxVq3hjTSGHyv6H9lXBJfXs0imez/uhuaCylpjmTJVip75tgTz5ClOfnqBXG6ra0rUb6v8AOuGI4oLI00QkELaT8GsQqdEJH+t4drxqG9qK8IwGlWONMXKDoW9BQKhQdZ5XUHKwZyKpqSnSrrf+E8OxCKS1LdASi5ix8dDw3A1G3UKPxTARFTTyJckouWl6gxxg6xdgLcxLwWwDhnRjxuSx21ktv4cHu0nmapZvtZ7DI0tVyF2zeg3ng1PVitf4I0m22S5fLw834wZIJB4K11M0P0tQf64+/I6eX+g=="
     }
   },
   {
@@ -582,7 +582,7 @@
     "metadata": {
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/example-docs/handbook-1p.docx"
+          "path": "/__w/unstructured/unstructured/example-docs/handbook-1p.docx"
         },
         "permissions_data": [
           {
@@ -595,7 +595,7 @@
         "eng"
       ],
       "page_number": 2,
-      "orig_elements": "eJx1Ustu2zAQ/JWFTi1gU/IjttprgAK99NA4pzQwVuTKJsyHwIdrw/C/d6nUQFK4Jz52Z3ZmyJdLRYYsubTVqvoK1bz9slbLvuuWs4VcN/jQrtu2b5oW16uVbOfVBCpLCRUm5P5LVTbb6HOQNJ4HClbHqL2L279NL5fKelXKi8Wsba+vzBFI+qC2xktMPrwhMe2LhHrvLdUhO0eh/u3Doc4uppBlyoHUxwOd0A6GpsrLWO/Rqc77w3Q2CL44VdcrT+q1oXQeyvgKh8Fonsjq6qNTwg/kTtb0PlhMcer7XktiaC6JCJ6thuAlsR23s0bcKiUEg26XcUexGKzI7apia+Cbrcu2o+JpXuYnOqUye7MniIklMhewg5iIYI8REHqtstQYzhAoDpyc7rTR6QzJQ2JYh+4Q8pDkGYgpEgmAu3Q6gvWBGISOeS3xXunY5VAcAItjW//BWl6gI+AHjN6hMWfQ7ujNkRRvRh23Vo4tjCEy1/d+LN2T4gPzSX7MCNlhZ6j4YWiJewSpnDQXGfnReLn0PRv4l3Vyf9YoXVtLSnM4LBzVUUcam5+dTuzgqcQWYfOGYN3zFp7Fk3gU8Cs3Da7hoV196j5PSuFRfBM/3xXEkisssec8nSyT7zUtuEmUr3H7bT8wlJiOtClf4Pr6B/mZL3k="
+      "orig_elements": "eJx1Ustu2zAQ/JUFTy1g08/Eaq8BCvTSQ+Oc0kBYkSubCB8CH44Nw//epVIDTeGeRO3uzM4M+XwWZMmRz63R4iuIZfNlo9d9160XK7WZ412zaZp+Pm9wc3+vmqWYgHCUUWNGnj+LemhTKFHR+D9QdCYlE3xq/ww9n4ULurZXq0XTXF6YI5IKUbc2KMwhviMx76uEWdu+zYpPORaVSyT98YeO6AZLUx1Umu3R6y6E1+likFw4isuFyXtjKZ+GulHgMFjDS1jQ7OC1DAP5o7N9iA5zmoa+N4oYWmoI8o1FDTEoYgd+56y8dqpvi35XcEepehLkd6I6GbjS+uI6qjaWXEn5ZLmEbhTg6yYrqq5Mx1xL2z1ByiyddwA7S5kI9pgAoTe6KIPxBJHSwCGazliTT5ADZIZ16F9jGbI6ATFFJglwk84kcCESg9AzryM+a5O6EqszYNFs9z9Yxx/oCPguU/Bo7QmMPwR7IM2HUcd1lOOMY7jM9b0fW7ekhMh8KjhKUDx2lqofhtZrGEG6ZMNNRn40XouhZwP/sk5u7xqlG+dIGw6HhaM+mETj8JM3mR081tgSbN8RrHvZwJN8lA8SfpX5HDdw19x/6j5PauNBfpM//2rINXdYYs95elU33xpa8ZCsT+b6Cn9grDEdaFufwOXlN4n7MjI="
     }
   },
   {
@@ -605,7 +605,7 @@
     "metadata": {
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/example-docs/handbook-1p.docx"
+          "path": "/__w/unstructured/unstructured/example-docs/handbook-1p.docx"
         },
         "permissions_data": [
           {
@@ -618,7 +618,7 @@
         "eng"
       ],
       "page_number": 2,
-      "orig_elements": "eJx1Ustu2zAQ/JWFTi1gU/IjttprgAK99NA4pzQwVuTKJsyHwIdrw/C/d6nUQFK4Jz52Z3ZmyJdLRYYsubTVqvoK1bz9slbLvuuWs4VcN/jQrtu2b5oW16uVbOfVBCpLCRUm5P5LVTbb6HOQNJ4HClbHqL2L279NL5fKelXKi8Wsba+vzBFI+qC2xktMPrwhMe2LhHrvLdUhO0eh/u3Doc4uppBlyoHUxwOd0A6GpsrLWO/Rqc77w3Q2CL44VdcrT+q1oXQeyvgKh8Fonsjq6qNTwg/kTtb0PlhMcer7XktiaC6JCJ6thuAlsR23s0bcKiUEg26XcUexGKzI7apia+Cbrcu2o+JpXuYnOqUye7MniIklMhewg5iIYI8REHqtstQYzhAoDpyc7rTR6QzJQ2JYh+4Q8pDkGYgpEgmAu3Q6gvWBGISOeS3xXunY5VAcAItjW//BWl6gI+AHjN6hMWfQ7ujNkRRvRh23Vo4tjCEy1/d+LN2T4gPzSX7MCNlhZ6j4YWiJewSpnDQXGfnReLn0PRv4l3Vyf9YoXVtLSnM4LBzVUUcam5+dTuzgqcQWYfOGYN3zFp7Fk3gU8Cs3Da7hoV196j5PSuFRfBM/3xXEkisssec8nSyT7zUtuEmUr3H7bT8wlJiOtClf4Pr6B/mZL3k=",
+      "orig_elements": "eJx1Ustu2zAQ/JUFTy1g08/Eaq8BCvTSQ+Oc0kBYkSubCB8CH44Nw//epVIDTeGeRO3uzM4M+XwWZMmRz63R4iuIZfNlo9d9160XK7WZ412zaZp+Pm9wc3+vmqWYgHCUUWNGnj+LemhTKFHR+D9QdCYlE3xq/ww9n4ULurZXq0XTXF6YI5IKUbc2KMwhviMx76uEWdu+zYpPORaVSyT98YeO6AZLUx1Umu3R6y6E1+likFw4isuFyXtjKZ+GulHgMFjDS1jQ7OC1DAP5o7N9iA5zmoa+N4oYWmoI8o1FDTEoYgd+56y8dqpvi35XcEepehLkd6I6GbjS+uI6qjaWXEn5ZLmEbhTg6yYrqq5Mx1xL2z1ByiyddwA7S5kI9pgAoTe6KIPxBJHSwCGazliTT5ADZIZ16F9jGbI6ATFFJglwk84kcCESg9AzryM+a5O6EqszYNFs9z9Yxx/oCPguU/Bo7QmMPwR7IM2HUcd1lOOMY7jM9b0fW7ekhMh8KjhKUDx2lqofhtZrGEG6ZMNNRn40XouhZwP/sk5u7xqlG+dIGw6HhaM+mETj8JM3mR081tgSbN8RrHvZwJN8lA8SfpX5HDdw19x/6j5PauNBfpM//2rINXdYYs95elU33xpa8ZCsT+b6Cn9grDEdaFufwOXlN4n7MjI=",
       "is_continuation": true
     }
   },
@@ -629,7 +629,7 @@
     "metadata": {
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/example-docs/handbook-1p.docx"
+          "path": "/__w/unstructured/unstructured/example-docs/handbook-1p.docx"
         },
         "permissions_data": [
           {
@@ -642,7 +642,7 @@
         "eng"
       ],
       "page_number": 2,
-      "orig_elements": "eJx1Ustu2zAQ/JWFTi1gU/IjttprgAK99NA4pzQwVuTKJsyHwIdrw/C/d6nUQFK4Jz52Z3ZmyJdLRYYsubTVqvoK1bz9slbLvuuWs4VcN/jQrtu2b5oW16uVbOfVBCpLCRUm5P5LVTbb6HOQNJ4HClbHqL2L279NL5fKelXKi8Wsba+vzBFI+qC2xktMPrwhMe2LhHrvLdUhO0eh/u3Doc4uppBlyoHUxwOd0A6GpsrLWO/Rqc77w3Q2CL44VdcrT+q1oXQeyvgKh8Fonsjq6qNTwg/kTtb0PlhMcer7XktiaC6JCJ6thuAlsR23s0bcKiUEg26XcUexGKzI7apia+Cbrcu2o+JpXuYnOqUye7MniIklMhewg5iIYI8REHqtstQYzhAoDpyc7rTR6QzJQ2JYh+4Q8pDkGYgpEgmAu3Q6gvWBGISOeS3xXunY5VAcAItjW//BWl6gI+AHjN6hMWfQ7ujNkRRvRh23Vo4tjCEy1/d+LN2T4gPzSX7MCNlhZ6j4YWiJewSpnDQXGfnReLn0PRv4l3Vyf9YoXVtLSnM4LBzVUUcam5+dTuzgqcQWYfOGYN3zFp7Fk3gU8Cs3Da7hoV196j5PSuFRfBM/3xXEkisssec8nSyT7zUtuEmUr3H7bT8wlJiOtClf4Pr6B/mZL3k=",
+      "orig_elements": "eJx1Ustu2zAQ/JUFTy1g08/Eaq8BCvTSQ+Oc0kBYkSubCB8CH44Nw//epVIDTeGeRO3uzM4M+XwWZMmRz63R4iuIZfNlo9d9160XK7WZ412zaZp+Pm9wc3+vmqWYgHCUUWNGnj+LemhTKFHR+D9QdCYlE3xq/ww9n4ULurZXq0XTXF6YI5IKUbc2KMwhviMx76uEWdu+zYpPORaVSyT98YeO6AZLUx1Umu3R6y6E1+likFw4isuFyXtjKZ+GulHgMFjDS1jQ7OC1DAP5o7N9iA5zmoa+N4oYWmoI8o1FDTEoYgd+56y8dqpvi35XcEepehLkd6I6GbjS+uI6qjaWXEn5ZLmEbhTg6yYrqq5Mx1xL2z1ByiyddwA7S5kI9pgAoTe6KIPxBJHSwCGazliTT5ADZIZ16F9jGbI6ATFFJglwk84kcCESg9AzryM+a5O6EqszYNFs9z9Yxx/oCPguU/Bo7QmMPwR7IM2HUcd1lOOMY7jM9b0fW7ekhMh8KjhKUDx2lqofhtZrGEG6ZMNNRn40XouhZwP/sk5u7xqlG+dIGw6HhaM+mETj8JM3mR081tgSbN8RrHvZwJN8lA8SfpX5HDdw19x/6j5PauNBfpM//2rINXdYYs95elU33xpa8ZCsT+b6Cn9grDEdaFufwOXlN4n7MjI=",
       "is_continuation": true
     }
   },
@@ -653,7 +653,7 @@
     "metadata": {
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/example-docs/handbook-1p.docx"
+          "path": "/__w/unstructured/unstructured/example-docs/handbook-1p.docx"
         },
         "permissions_data": [
           {
@@ -666,7 +666,7 @@
         "eng"
       ],
       "page_number": 2,
-      "orig_elements": "eJx1Ustu2zAQ/JWFTi1gU/IjttprgAK99NA4pzQwVuTKJsyHwIdrw/C/d6nUQFK4Jz52Z3ZmyJdLRYYsubTVqvoK1bz9slbLvuuWs4VcN/jQrtu2b5oW16uVbOfVBCpLCRUm5P5LVTbb6HOQNJ4HClbHqL2L279NL5fKelXKi8Wsba+vzBFI+qC2xktMPrwhMe2LhHrvLdUhO0eh/u3Doc4uppBlyoHUxwOd0A6GpsrLWO/Rqc77w3Q2CL44VdcrT+q1oXQeyvgKh8Fonsjq6qNTwg/kTtb0PlhMcer7XktiaC6JCJ6thuAlsR23s0bcKiUEg26XcUexGKzI7apia+Cbrcu2o+JpXuYnOqUye7MniIklMhewg5iIYI8REHqtstQYzhAoDpyc7rTR6QzJQ2JYh+4Q8pDkGYgpEgmAu3Q6gvWBGISOeS3xXunY5VAcAItjW//BWl6gI+AHjN6hMWfQ7ujNkRRvRh23Vo4tjCEy1/d+LN2T4gPzSX7MCNlhZ6j4YWiJewSpnDQXGfnReLn0PRv4l3Vyf9YoXVtLSnM4LBzVUUcam5+dTuzgqcQWYfOGYN3zFp7Fk3gU8Cs3Da7hoV196j5PSuFRfBM/3xXEkisssec8nSyT7zUtuEmUr3H7bT8wlJiOtClf4Pr6B/mZL3k=",
+      "orig_elements": "eJx1Ustu2zAQ/JUFTy1g08/Eaq8BCvTSQ+Oc0kBYkSubCB8CH44Nw//epVIDTeGeRO3uzM4M+XwWZMmRz63R4iuIZfNlo9d9160XK7WZ412zaZp+Pm9wc3+vmqWYgHCUUWNGnj+LemhTKFHR+D9QdCYlE3xq/ww9n4ULurZXq0XTXF6YI5IKUbc2KMwhviMx76uEWdu+zYpPORaVSyT98YeO6AZLUx1Umu3R6y6E1+likFw4isuFyXtjKZ+GulHgMFjDS1jQ7OC1DAP5o7N9iA5zmoa+N4oYWmoI8o1FDTEoYgd+56y8dqpvi35XcEepehLkd6I6GbjS+uI6qjaWXEn5ZLmEbhTg6yYrqq5Mx1xL2z1ByiyddwA7S5kI9pgAoTe6KIPxBJHSwCGazliTT5ADZIZ16F9jGbI6ATFFJglwk84kcCESg9AzryM+a5O6EqszYNFs9z9Yxx/oCPguU/Bo7QmMPwR7IM2HUcd1lOOMY7jM9b0fW7ekhMh8KjhKUDx2lqofhtZrGEG6ZMNNRn40XouhZwP/sk5u7xqlG+dIGw6HhaM+mETj8JM3mR081tgSbN8RrHvZwJN8lA8SfpX5HDdw19x/6j5PauNBfpM//2rINXdYYs95elU33xpa8ZCsT+b6Cn9grDEdaFufwOXlN4n7MjI=",
       "is_continuation": true
     }
   },
@@ -677,7 +677,7 @@
     "metadata": {
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/example-docs/handbook-1p.docx"
+          "path": "/__w/unstructured/unstructured/example-docs/handbook-1p.docx"
         },
         "permissions_data": [
           {
@@ -690,7 +690,7 @@
         "eng"
       ],
       "page_number": 2,
-      "orig_elements": "eJxtUcluGzEM/RVizvFsDupxbkUvPfXS9JQEhmbE8QiRREGiYgeG/72UY3cBchNFPr6FT6cKLTr0vDO6eoBq+2Xu7/uxHVGNQ4/rWbfzZrvGzTAOw3buqzuoHLLSipXMn6ry2CXKccJLHTA6k5Ihn3bXoadT5UiX9nrdDcP5RXZEnCjqnaVJMcUPpOKlSGgWctjE7D3G5kDxtck+ccwT54j6/wKPygWLK01Tahbl9Uj0uupCLR/H6nwWptlY5PdQ6CsVgjXCKOqaN69rCuiPzs4UneK0onk2Ewo0l0Rq4dYh0oRix++drW+dEoJVfp/VHlMxWKHfV8VWkJ+dz27E4qkv/IxHLtxfLS+U9wvwYhJ8v2oFeXtiMJ7Ra9TABCOCgomKMUZIrDhLRu8QccaIfsI72XFpeC3CQOJIjPic+7bbJgjROCXjf4E6s8EEKgoIGcQuL8IIXQe/6p/1txqec9uqDXTrtr+Dw2Km0pcLBYqKBTr+ww5J7gM0X0RcV0s1LSowRtjc9CQhyl5/SrRp72uAxwXTnxXCZ7MWb2Pmi9QSizXO8CWVD88zWUsHMf1QbnA76w8VRaZ5w8eS9fnlNxE8+1s="
+      "orig_elements": "eJxtUclu2zAQ/ZUBz7EsyUEt51b00lMvTU9JIFDiSCLKDeQwtmH43ztU7C5Ab7O/ZV4uAg1adNRrJZ5AHD5N7WM71APKoWtxN6l62h92uO+GrjtMrXgAYZGkkiR5/iJK0Cef44hrHjBanZL2LvW3oZeLsF6V9m7XdN31jW9EHH1UvfGjJB8/NiUthcK274/b7BLFPFKOqP5N8CRtMLhRfkzbRTo1eP9z04SKCydxvfLxSRukcyiIQoZgNIMwoe27U5UP6E7WTD5aSWnjp0mPyKu5mFAdmVSIfkRW4GZrqnun6DbSzVnOmIomgW4WRUngSu+yHbDIaLmS6Gy4JO1KwBUkIwovwhOV0mdDi8/zArToBF9vGoBj5wm0I3QKFZCHAUHC6ItgQkgkKbNdZ4g4YUQ34gPfWBtOMWFgmxIhvua2bg4JQtRW8vifRZVJYwIZeQkJ2AZaGBGaBn5U36svFbzmupZ7aHY1azkueix9flbwURKvDn+hQ/IWwU8ridtpzsZFBsII+zufxEDZqf8C7evHCuB5wfT7BOOZrFjbkGmlWmwx2mpaXfnQPHlj/JFFP5Xf3N/9TUamqd/xuXh9ffsFDsL+FA=="
     }
   },
   {
@@ -700,7 +700,7 @@
     "metadata": {
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/example-docs/handbook-1p.docx"
+          "path": "/__w/unstructured/unstructured/example-docs/handbook-1p.docx"
         },
         "permissions_data": [
           {
@@ -713,7 +713,7 @@
         "eng"
       ],
       "page_number": 2,
-      "orig_elements": "eJxtUcluGzEM/RVizvFsDupxbkUvPfXS9JQEhmbE8QiRREGiYgeG/72UY3cBchNFPr6FT6cKLTr0vDO6eoBq+2Xu7/uxHVGNQ4/rWbfzZrvGzTAOw3buqzuoHLLSipXMn6ry2CXKccJLHTA6k5Ihn3bXoadT5UiX9nrdDcP5RXZEnCjqnaVJMcUPpOKlSGgWctjE7D3G5kDxtck+ccwT54j6/wKPygWLK01Tahbl9Uj0uupCLR/H6nwWptlY5PdQ6CsVgjXCKOqaN69rCuiPzs4UneK0onk2Ewo0l0Rq4dYh0oRix++drW+dEoJVfp/VHlMxWKHfV8VWkJ+dz27E4qkv/IxHLtxfLS+U9wvwYhJ8v2oFeXtiMJ7Ra9TABCOCgomKMUZIrDhLRu8QccaIfsI72XFpeC3CQOJIjPic+7bbJgjROCXjf4E6s8EEKgoIGcQuL8IIXQe/6p/1txqec9uqDXTrtr+Dw2Km0pcLBYqKBTr+ww5J7gM0X0RcV0s1LSowRtjc9CQhyl5/SrRp72uAxwXTnxXCZ7MWb2Pmi9QSizXO8CWVD88zWUsHMf1QbnA76w8VRaZ5w8eS9fnlNxE8+1s=",
+      "orig_elements": "eJxtUclu2zAQ/ZUBz7EsyUEt51b00lMvTU9JIFDiSCLKDeQwtmH43ztU7C5Ab7O/ZV4uAg1adNRrJZ5AHD5N7WM71APKoWtxN6l62h92uO+GrjtMrXgAYZGkkiR5/iJK0Cef44hrHjBanZL2LvW3oZeLsF6V9m7XdN31jW9EHH1UvfGjJB8/NiUthcK274/b7BLFPFKOqP5N8CRtMLhRfkzbRTo1eP9z04SKCydxvfLxSRukcyiIQoZgNIMwoe27U5UP6E7WTD5aSWnjp0mPyKu5mFAdmVSIfkRW4GZrqnun6DbSzVnOmIomgW4WRUngSu+yHbDIaLmS6Gy4JO1KwBUkIwovwhOV0mdDi8/zArToBF9vGoBj5wm0I3QKFZCHAUHC6ItgQkgkKbNdZ4g4YUQ34gPfWBtOMWFgmxIhvua2bg4JQtRW8vifRZVJYwIZeQkJ2AZaGBGaBn5U36svFbzmupZ7aHY1azkueix9flbwURKvDn+hQ/IWwU8ridtpzsZFBsII+zufxEDZqf8C7evHCuB5wfT7BOOZrFjbkGmlWmwx2mpaXfnQPHlj/JFFP5Xf3N/9TUamqd/xuXh9ffsFDsL+FA==",
       "is_continuation": true
     }
   },
@@ -724,7 +724,7 @@
     "metadata": {
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/example-docs/handbook-1p.docx"
+          "path": "/__w/unstructured/unstructured/example-docs/handbook-1p.docx"
         },
         "permissions_data": [
           {
@@ -737,7 +737,7 @@
         "eng"
       ],
       "page_number": 2,
-      "orig_elements": "eJxtUcluGzEM/RVizvFsDupxbkUvPfXS9JQEhmbE8QiRREGiYgeG/72UY3cBchNFPr6FT6cKLTr0vDO6eoBq+2Xu7/uxHVGNQ4/rWbfzZrvGzTAOw3buqzuoHLLSipXMn6ry2CXKccJLHTA6k5Ihn3bXoadT5UiX9nrdDcP5RXZEnCjqnaVJMcUPpOKlSGgWctjE7D3G5kDxtck+ccwT54j6/wKPygWLK01Tahbl9Uj0uupCLR/H6nwWptlY5PdQ6CsVgjXCKOqaN69rCuiPzs4UneK0onk2Ewo0l0Rq4dYh0oRix++drW+dEoJVfp/VHlMxWKHfV8VWkJ+dz27E4qkv/IxHLtxfLS+U9wvwYhJ8v2oFeXtiMJ7Ra9TABCOCgomKMUZIrDhLRu8QccaIfsI72XFpeC3CQOJIjPic+7bbJgjROCXjf4E6s8EEKgoIGcQuL8IIXQe/6p/1txqec9uqDXTrtr+Dw2Km0pcLBYqKBTr+ww5J7gM0X0RcV0s1LSowRtjc9CQhyl5/SrRp72uAxwXTnxXCZ7MWb2Pmi9QSizXO8CWVD88zWUsHMf1QbnA76w8VRaZ5w8eS9fnlNxE8+1s=",
+      "orig_elements": "eJxtUclu2zAQ/ZUBz7EsyUEt51b00lMvTU9JIFDiSCLKDeQwtmH43ztU7C5Ab7O/ZV4uAg1adNRrJZ5AHD5N7WM71APKoWtxN6l62h92uO+GrjtMrXgAYZGkkiR5/iJK0Cef44hrHjBanZL2LvW3oZeLsF6V9m7XdN31jW9EHH1UvfGjJB8/NiUthcK274/b7BLFPFKOqP5N8CRtMLhRfkzbRTo1eP9z04SKCydxvfLxSRukcyiIQoZgNIMwoe27U5UP6E7WTD5aSWnjp0mPyKu5mFAdmVSIfkRW4GZrqnun6DbSzVnOmIomgW4WRUngSu+yHbDIaLmS6Gy4JO1KwBUkIwovwhOV0mdDi8/zArToBF9vGoBj5wm0I3QKFZCHAUHC6ItgQkgkKbNdZ4g4YUQ34gPfWBtOMWFgmxIhvua2bg4JQtRW8vifRZVJYwIZeQkJ2AZaGBGaBn5U36svFbzmupZ7aHY1azkueix9flbwURKvDn+hQ/IWwU8ridtpzsZFBsII+zufxEDZqf8C7evHCuB5wfT7BOOZrFjbkGmlWmwx2mpaXfnQPHlj/JFFP5Xf3N/9TUamqd/xuXh9ffsFDsL+FA==",
       "is_continuation": true
     }
   },
@@ -748,7 +748,7 @@
     "metadata": {
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/example-docs/handbook-1p.docx"
+          "path": "/__w/unstructured/unstructured/example-docs/handbook-1p.docx"
         },
         "permissions_data": [
           {
@@ -760,7 +760,7 @@
       "languages": [
         "eng"
       ],
-      "orig_elements": "eJxVUNFuwyAM/JWJ5zVZ1C6L9jppP1FVkQMmQQWMDGypqvz7IFsf9gS2z3fnO98FWnTo02iUeH8S0Es1dKfj6bV/64cJ9HQaZD9JOb1MEjstnp+EwwQKEhT8XdTPGCmzxL0OyM7EaMjH8Q90vgtHqo6Px24YtkvhYJTEarQkIRH/bkJaqoV2IYctZ++R22/ia5t9TJxlyozqf4EruGDxoEjGdgGvJqLroQtNaaxi24qSNhbTLeB+XQjWFMXirv3yqqGAfnVWEztI8UBaG4llNddEmqKtApPEco6fnW0ekxrCgqCQR02UyvMQCGwc8K0CLPg5w4yxJiDQz+JS7SRcU0V+ULixmZed7LH+ubOJ7fIDJz+OQw=="
+      "orig_elements": "eJxVUNFuwyAM/JWJ5zVZ1C6L9jppP1FVyAGToAFGhqypqvz7IFsf9mSM7853Pt8FOvQYsrRavD8J6JUeutPx9Nq/9cMIZjwNqh+VGl9GhZ0Rz0/CYwYNGQr+LupDJlpY4d5HZG9TshSS/AOd78KTruPjsRuG7VI0GBWxlo4UZOJfJuS5WmilvLZLSJkXlRdG/b/BFXx0eNCkUjtD0CPR16GLTflYxbYVcWMd5lvEPVCMzpYlxVD7HXRDEcPqnSH2kNOBjLEKC3WpR2iuxVRkUlgShMm75jGpuWcEjSwNUS7lsSCy9cC3CnAQpgUmTDW0wDCJS7WTcc0V+UHxxnaad7EH/XNXE9vlB5tniRQ="
     }
   }
 ]

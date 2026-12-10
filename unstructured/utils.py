@@ -12,6 +12,7 @@ import tempfile
 import threading
 from functools import lru_cache, wraps
 from itertools import combinations
+from pathlib import Path
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -64,7 +65,10 @@ def is_temp_file_path(file_path: str) -> bool:
     The Python-defined temp directory is platform dependent (macOS != Linux != Windows)
     and can also be determined by an environment variable (TMPDIR, TEMP, or TMP).
     """
-    return file_path.startswith(tempfile.gettempdir())
+    # -- Compare path components, not a raw string prefix: `startswith()` also matches a
+    # -- path that merely begins with the temp-dir name, e.g. "/tmpdata/report.csv" when
+    # -- the temp dir is "/tmp", which would drop `filename`/`last_modified` metadata.
+    return Path(file_path).is_relative_to(tempfile.gettempdir())
 
 
 def save_as_jsonl(data: list[dict[str, Any]], filename: str) -> None:
@@ -267,10 +271,13 @@ def calculate_largest_ngram_percentage(
         - A string representation of the size of the largest shared n-grams found.
     """
     shared_ngrams: set[tuple[str, ...]] = set()
-    if len(first_string.split()) < len(second_string.split()):
-        n = len(first_string.split()) - 1
+    first_length, second_length = len(first_string.split()), len(second_string.split())
+    if not first_length or not second_length:
+        return 0, shared_ngrams, "0"
+    if first_length < second_length:
+        n = first_length - 1
     else:
-        n = len(second_string.split()) - 1
+        n = second_length - 1
         first_string, second_string = second_string, first_string
     ngram_percentage = 0
     # Start from the biggest ngram possible (`n`) until the ngram_percentage is >0.0% or n == 0
@@ -295,9 +302,9 @@ def is_parent_box(parent_target: Box, child_target: Box, add: float = 0.0) -> bo
     """
     if len(parent_target) != 4:
         return False
-    parent_targets = [0, 0, 0, 0]
-    if add and len(parent_target) == 4:
-        parent_targets = list(parent_target)
+    # Zero tolerance is exact containment. Leave the parent coordinates in place.
+    parent_targets = list(parent_target)
+    if add:
         parent_targets[0] -= add
         parent_targets[1] -= add
         parent_targets[2] += add
