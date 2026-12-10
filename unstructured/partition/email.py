@@ -21,6 +21,7 @@ from typing import IO, Any, Final, Iterator, cast
 from dateutil import parser
 
 from unstructured.documents.elements import Element, ElementMetadata
+from unstructured.file_utils.encoding import detect_file_encoding
 from unstructured.file_utils.model import FileType
 from unstructured.logger import logger
 from unstructured.partition.common import EXPECTED_ATTACHMENT_ERRORS
@@ -38,6 +39,22 @@ VALID_CONTENT_SOURCES: Final[tuple[str, ...]] = ("text/html", "text/plain")
 # -- escapes with a backslash --
 _SPECIALS_RE: Final[re.Pattern[str]] = re.compile(r'[][\\()<>@,:;".]')
 _ESCAPES_RE: Final[re.Pattern[str]] = re.compile(r'[\\"]')
+
+
+def _part_content(part: MIMEPart) -> str | bytes | Message:
+    """Read MIME content, detecting text encoding if its charset name is unknown."""
+    try:
+        return part.get_content()
+    except LookupError:
+        # A charset label is only meaningful for text. Keep errors from unsupported
+        # non-text content handlers visible rather than treating binary data as text.
+        if part.get_content_maintype() != "text":
+            raise
+        payload = part.get_payload(decode=True)
+        if not isinstance(payload, bytes):
+            raise
+        _, content = detect_file_encoding(file=payload)
+        return content
 
 
 def _format_address(name: str, address: str) -> str:
@@ -85,7 +102,9 @@ def partition_email(
         content_source: The preferred message body. Many emails contain both a plain-text and an
             HTML version of the message body. By default, the HTML version will be used when
             available. Specifying "text/plain" will cause the plain-text version to be preferred.
-            When the preferred version is not available, the other version will be used.
+            When the preferred version is not available or produces no elements after partitioning,
+            the other version will be tried. A nonempty preferred version is returned without
+            combining the MIME alternatives.
         metadata_filename: The file-path to use for metadata purposes. Useful when the target file
             is specified as a file-like object or when `filename` is a temporary file and the
             original file-path is known or a more meaningful file-path is desired.
@@ -101,6 +120,10 @@ def partition_email(
     `chunking_strategy` can be used and will be passed along to the decorators that implement
     those functions. Further, any keyword arguments applicable to HTML will be passed along to the
     HTML partitioner when processing an HTML message body.
+
+    HTML-only options, including `skip_headers_and_footers`, do not filter the plain-text rendition.
+    If HTML filtering leaves no elements, a plain-text fallback can return text that was present in
+    the removed HTML header or footer.
     """
     ctx = EmailPartitioningContext.load(
         file_path=filename,
@@ -382,8 +405,24 @@ class _EmailPartitioner:
         if body_part is None:
             return
 
+        elements = self._iter_body_part_elements(body_part)
+        first_element = next(elements, None)
+        if first_element is not None:
+            yield first_element
+            yield from elements
+            return
+
+        # An empty preferred alternative must not hide a usable rendition of the message.
+        # get_body still excludes attachment parts when selecting the fallback.
+        other_type = "plain" if body_part.get_content_type() == "text/html" else "html"
+        alternative = self._ctx.msg.get_body(preferencelist=(other_type,))
+        if alternative is not None and alternative is not body_part:
+            yield from self._iter_body_part_elements(alternative)
+
+    def _iter_body_part_elements(self, body_part: MIMEPart) -> Iterator[Element]:
+        """Partition one selected text body without duplicating MIME alternatives."""
         content_type = body_part.get_content_type()
-        content = body_part.get_content()
+        content = _part_content(body_part)
         assert isinstance(content, str)
 
         if content_type == "text/html":
@@ -484,7 +523,7 @@ class _AttachmentPartitioner:
         if self._attachment.get_content_type().startswith("multipart/"):
             return self._serialized_multipart_bytes
 
-        content = self._attachment.get_content()
+        content = _part_content(self._attachment)
 
         if isinstance(content, str):
             return content.encode("utf-8")
