@@ -1,8 +1,7 @@
 name: CI
 
+# The merge queue tests the exact commit that lands on main, so pushes to main are not re-tested.
 on:
-  push:
-    branches: [ main ]
   pull_request:
     branches: [ main ]
   merge_group:
@@ -21,8 +20,6 @@ env:
 
 jobs:
   check-version:
-    # Pushes have already landed; enforce ordering before merge, including the queue.
-    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
     runs-on: ubuntu-latest
     steps:
       # Keep the default PR merge ref: a stale head can contain an old version.
