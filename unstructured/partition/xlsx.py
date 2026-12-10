@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import io
+import math
 import struct
+from collections import defaultdict
 from contextlib import contextmanager
 from functools import cached_property
 from typing import IO, Any, Iterator, Optional
@@ -15,6 +17,7 @@ import xlrd
 from msoffcrypto import OfficeFile
 from msoffcrypto.exceptions import FileFormatError
 from pandas.io.excel._openpyxl import OpenpyxlReader
+from pandas.io.excel._xlrd import XlrdReader
 from pandas.io.formats.format import DataFrameFormatter
 from pandas.io.formats.html import HTMLFormatter
 from typing_extensions import Self, TypeAlias
@@ -89,8 +92,8 @@ def partition_xlsx(
     -----
     The shared XLSX/XLS reader preserves literal text such as "NA", "N/A", "None", and "null".
     Empty cells and empty strings remain missing. Excel error cells and formula caches retain
-    the engine's existing behavior. Retained tokens can change table boundaries and inferred
-    column types, including numeric rendering.
+    the engine's existing behavior. Numeric and boolean cells retain their values when a column
+    also contains blanks or text. Excel display formats such as currencies are not applied.
     """
     opts = _XlsxPartitionerOptions(
         file_path=filename,
@@ -101,51 +104,57 @@ def partition_xlsx(
     )
 
     elements: list[Element] = []
-    for page_number, (sheet_name, sheet) in enumerate(
-        opts.sheets.items(), start=starting_page_number
-    ):
-        if not opts.find_subtable:
-            text, html = _render_table(sheet, opts)
-
-            metadata = ElementMetadata(
-                text_as_html=html,
-                page_name=sheet_name,
-                page_number=page_number,
-                filename=opts.metadata_file_path,
-                last_modified=opts.last_modified,
+    with open_excel_workbook(
+        opts._file_bytes, compact_empty_rows=opts.find_subtable, for_display=True
+    ) as reader:
+        for page_number, sheet_name in enumerate(reader.sheet_names, start=starting_page_number):
+            # The exhausted generator releases the frame and subtable views before the next
+            # parse. Keeping them in this loop would retain the previous sheet during that read.
+            elements.extend(
+                _partition_sheet(
+                    reader.parse(sheet_name, header=opts.header_row_idx),
+                    sheet_name,
+                    page_number,
+                    opts,
+                )
             )
-            metadata.detection_origin = DETECTION_ORIGIN
-
-            elements.append(Table(text=text, metadata=metadata))
-
-        else:
-            for component in _ConnectedComponents.from_worksheet_df(sheet):
-                subtable_parser = _SubtableParser(component.subtable)
-
-                # -- emit each leading single-cell row as its own `Text`-subtype element --
-                for content in subtable_parser.iter_leading_single_cell_rows_texts():
-                    element = _create_element(str(content))
-                    element.metadata = _get_metadata(sheet_name, page_number, opts)
-                    elements.append(element)
-
-                # -- emit core-table (if it exists) as a `Table` element --
-                core_table = subtable_parser.core_table
-                if core_table is not None:
-                    text, html = _render_table(core_table, opts)
-                    element = Table(text=text)
-                    element.metadata = _get_metadata(sheet_name, page_number, opts)
-                    element.metadata.text_as_html = html
-                    elements.append(element)
-
-                # -- no core-table is emitted if it's empty (all rows are single-cell rows) --
-
-                # -- emit each trailing single-cell row as its own `Text`-subtype element --
-                for content in subtable_parser.iter_trailing_single_cell_rows_texts():
-                    element = _create_element(str(content))
-                    element.metadata = _get_metadata(sheet_name, page_number, opts)
-                    elements.append(element)
 
     return elements
+
+
+def _partition_sheet(
+    sheet: pd.DataFrame, sheet_name: str, page_number: int, opts: _XlsxPartitionerOptions
+) -> Iterator[Element]:
+    """Partition one worksheet without retaining its frame while the next sheet is read."""
+    if not opts.find_subtable:
+        text, html = _render_table(sheet, opts)
+        metadata = _get_metadata(sheet_name, page_number, opts)
+        metadata.text_as_html = html
+        yield Table(text=text, metadata=metadata)
+        return
+
+    for component in _ConnectedComponents.from_worksheet_df(sheet):
+        subtable_parser = _SubtableParser(component.subtable)
+
+        # -- emit each leading single-cell row as its own `Text`-subtype element --
+        for content in subtable_parser.iter_leading_single_cell_rows_texts():
+            element = _create_element(str(content))
+            element.metadata = _get_metadata(sheet_name, page_number, opts)
+            yield element
+
+        core_table = subtable_parser.core_table
+        if core_table is not None:
+            text, html = _render_table(core_table, opts)
+            element = Table(text=text)
+            element.metadata = _get_metadata(sheet_name, page_number, opts)
+            element.metadata.text_as_html = html
+            yield element
+
+        # -- no core-table is emitted if it's empty (all rows are single-cell rows) --
+        for content in subtable_parser.iter_trailing_single_cell_rows_texts():
+            element = _create_element(str(content))
+            element.metadata = _get_metadata(sheet_name, page_number, opts)
+            yield element
 
 
 class _TableRowRenderer(HTMLFormatter):
@@ -183,11 +192,23 @@ def _render_table(frame: pd.DataFrame, opts: _XlsxPartitionerOptions) -> tuple[s
     ).table_text_and_html()
 
 
+def _cell_for_display(value: Any) -> Any:
+    """Protect booleans and fractional numbers before Pandas can coerce the column."""
+    if isinstance(value, bool):
+        return str(value)
+    if isinstance(value, float):
+        # -- the engines return whole numbers as ints and Excel errors as NaN. Treat errors
+        # like empty cells so they cannot promote an otherwise integer column to floats. --
+        return "" if math.isnan(value) else str(value)
+    return value
+
+
 class ExcelWorkbookReader:
     """A validated workbook supporting worksheet-at-a-time reads."""
 
-    def __init__(self, reader: Any):
+    def __init__(self, reader: Any, *, for_display: bool = False):
         self._reader = reader
+        self._for_display = for_display
 
     @property
     def sheet_names(self) -> list[str]:
@@ -195,22 +216,28 @@ class ExcelWorkbookReader:
         return self._reader.sheet_names
 
     def parse(self, sheet_name: str, *, header: int | None = None) -> pd.DataFrame:
-        """Read one worksheet, preserving NA-like text while keeping blank cells missing."""
+        """Read one worksheet, optionally preserving individual cell values for table output."""
         return self._reader.parse(
-            sheet_name=sheet_name, header=header, keep_default_na=False, na_values=[""]
+            sheet_name=sheet_name,
+            header=header,
+            keep_default_na=False,
+            na_values=[""],
+            # Pandas uses the default factory for each column without an explicit converter.
+            converters=defaultdict(lambda: _cell_for_display) if self._for_display else None,
         )
 
 
 @contextmanager
 def open_excel_workbook(
-    file_bytes: bytes, *, compact_empty_rows: bool = False
+    file_bytes: bytes, *, compact_empty_rows: bool = False, for_display: bool = False
 ) -> Iterator[ExcelWorkbookReader]:
     """Open a workbook after rejecting password-protected files and validating its cell count.
 
     The returned Pandas reader supports reading individual sheets in workbook order. Callers
     should release each data-frame before parsing the next sheet. Empty-row compaction is safe
     for subtable detection, but must be disabled when sheet row coordinates are significant.
-    The context closes the reader even if parsing or processing a worksheet fails.
+    Display mode preserves individual numeric values for rendering. The default keeps typed
+    columns for other consumers. The reader closes even if parsing or processing a sheet fails.
     """
     _reject_encrypted_workbook(file_bytes)
     if file_bytes.startswith(_ZIP_SIGNATURE):
@@ -221,13 +248,17 @@ def open_excel_workbook(
         raise UnprocessableEntityError("Not a valid XLSX or XLS file.")
     compact_empty_rows = compact_empty_rows and engine == "openpyxl"
     _check_worksheet_cell_count(file_bytes, engine, env_config.XLSX_MAX_CELLS, compact_empty_rows)
-    reader = (
-        _RowCompactingOpenpyxlReader(io.BytesIO(file_bytes))
-        if compact_empty_rows
-        else pd.ExcelFile(io.BytesIO(file_bytes), engine=engine)
-    )
+    stream = io.BytesIO(file_bytes)
+    if compact_empty_rows or (for_display and engine == "openpyxl"):
+        reader = _RowCompactingOpenpyxlReader(
+            stream, compact_empty_rows=compact_empty_rows, for_display=for_display
+        )
+    elif for_display:
+        reader = _DisplayXlrdReader(stream)
+    else:
+        reader = pd.ExcelFile(stream, engine=engine)
     try:
-        yield ExcelWorkbookReader(reader)
+        yield ExcelWorkbookReader(reader, for_display=for_display)
     finally:
         reader.close()
 
@@ -306,7 +337,9 @@ class _XlsxPartitionerOptions:
     @cached_property
     def sheets(self) -> dict[str, pd.DataFrame]:
         """The spreadsheet worksheets, each as a data-frame mapped by sheet-name."""
-        with open_excel_workbook(self._file_bytes, compact_empty_rows=self.find_subtable) as reader:
+        with open_excel_workbook(
+            self._file_bytes, compact_empty_rows=self.find_subtable, for_display=True
+        ) as reader:
             return {
                 name: reader.parse(name, header=self.header_row_idx) for name in reader.sheet_names
             }
@@ -324,7 +357,9 @@ class _XlsxPartitionerOptions:
     @cached_property
     def _file_bytes(self) -> bytes:
         if file := self._file:
-            file.seek(0)
+            # -- a pipe cannot be rewound; read it once from the current position --
+            if not hasattr(file, "seekable") or file.seekable():
+                file.seek(0)
             return file.read()
         elif self._file_path:
             with open(self._file_path, "rb") as file:
@@ -469,27 +504,23 @@ class _ConnectedComponents:
         # -- order connected-components by their top row --
         sorted_components = sorted(connected_components, key=lambda x: x.min_x)
 
-        current_component = None
+        current_cells: set[_CellCoordinate] = set()
+        current_max_x: int | None = None
 
         for component in sorted_components:
-            # -- prime the pump --
-            if current_component is None:
-                current_component = component
-                continue
-
-            # -- merge this next component with prior if it overlaps row-wise. Note the merged
-            # -- component becomes the new current-component.
-            if component.min_x <= current_component.max_x:
-                current_component = current_component.merge(component)
-
-            # -- otherwise flush and move on --
+            if current_max_x is None or component.min_x > current_max_x:
+                if current_max_x is not None:
+                    yield _ConnectedComponent(self._worksheet_df, current_cells)
+                current_cells = set(component._cell_coordinate_set)
+                current_max_x = component.max_x
             else:
-                yield current_component
-                current_component = component
+                # -- accumulate once, without copying and rescanning the growing union --
+                current_cells.update(component._cell_coordinate_set)
+                current_max_x = max(current_max_x, component.max_x)
 
         # -- flush last component --
-        if current_component is not None:
-            yield current_component
+        if current_max_x is not None:
+            yield _ConnectedComponent(self._worksheet_df, current_cells)
 
 
 class _SubtableParser:
@@ -579,6 +610,20 @@ class _SubtableParser:
 _LEADING_EMPTY_ROWS_KEPT = 2
 
 
+class _DisplayXlrdReader(XlrdReader):
+    """Recover the shortest representation of large BIFF doubles before parsing headers or data."""
+
+    def get_sheet_data(self, sheet: Any, file_rows_needed: int | None = None) -> list[list[Any]]:
+        rows = super().get_sheet_data(sheet, file_rows_needed)
+        for row in rows:
+            for index, value in enumerate(row):
+                # xlrd supplies numbers as doubles. Pandas expands whole-valued doubles to
+                # ints, so converting one back to float here recovers the original exactly.
+                if isinstance(value, int) and abs(value) > 2**53:
+                    row[index] = str(float(value)).removesuffix(".0")
+        return rows
+
+
 class _RowCompactingOpenpyxlReader(OpenpyxlReader):
     """Pandas' openpyxl reader, but each run of empty rows is read as a single empty row.
 
@@ -592,8 +637,20 @@ class _RowCompactingOpenpyxlReader(OpenpyxlReader):
     output is unchanged. A whole worksheet does render its empty rows, so it is not read this way.
     """
 
+    def __init__(self, source: Any, *, compact_empty_rows: bool = True, for_display: bool = False):
+        super().__init__(source)
+        self._compact_empty_rows = compact_empty_rows
+        self._for_display = for_display
+
+    def _convert_cell(self, cell: Any) -> Any:
+        # openpyxl distinguishes integer XML tokens from doubles. Preserve that distinction
+        # before Pandas expands a large whole-valued double into a long integer.
+        if self._for_display and isinstance(cell.value, float) and abs(cell.value) > 2**53:
+            return str(cell.value).removesuffix(".0")
+        return super()._convert_cell(cell)
+
     def get_sheet_data(self, sheet: Any, file_rows_needed: int | None = None) -> list[list[Any]]:
-        if file_rows_needed is not None:
+        if not self._compact_empty_rows or file_rows_needed is not None:
             return super().get_sheet_data(sheet, file_rows_needed)
 
         if self.book.read_only:

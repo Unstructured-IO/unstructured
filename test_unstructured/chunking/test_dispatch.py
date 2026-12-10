@@ -10,7 +10,7 @@ import pytest
 
 from unstructured.chunking import add_chunking_strategy, register_chunking_strategy
 from unstructured.chunking.dispatch import _ChunkerSpec, chunk
-from unstructured.documents.elements import CompositeElement, Element, Text
+from unstructured.documents.elements import CompositeElement, Element, ElementMetadata, Text
 
 
 class Describe_add_chunking_strategy:
@@ -33,6 +33,28 @@ class Describe_add_chunking_strategy:
 
 class Describe_chunk:
     """Unit-test suite for `unstructured.chunking.dispatch.chunk()` function."""
+
+    @pytest.mark.parametrize("strategy", ["basic", "by_title"])
+    def it_preserves_the_callers_ancestry_when_rechunking(self, strategy: str):
+        class Original(Text):
+            def __deepcopy__(self, memo):
+                raise AssertionError("Rechunking copied a discarded ancestor")
+
+        source = Original("A paragraph.", metadata=ElementMetadata(page_number=3))
+        (first,) = chunk([source], strategy)
+        ancestry = first.metadata.orig_elements
+        assert ancestry is not None
+        assert ancestry[0] is source
+        expected = first.to_dict()
+        del expected["metadata"]["orig_elements"]
+
+        (second,) = chunk([first], strategy)
+
+        assert first.metadata.orig_elements is ancestry
+        assert ancestry == [source]
+        stored = ElementMetadata.from_dict(second.to_dict()["metadata"]).orig_elements
+        assert stored is not None
+        assert [element.to_dict() for element in stored] == [expected]
 
     def it_dispatches_to_the_chunker_registered_for_the_chunking_strategy(self):
         register_chunking_strategy("by_something_else", chunk_by_something_else)
