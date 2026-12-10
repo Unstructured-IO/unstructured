@@ -723,9 +723,10 @@ def _pdfminer_page_elements(
                 page_number,
                 annotation_threshold,
             )
-            _, words = get_words_from_obj(obj, height)
-            for annot in annotations_within_element:
-                urls_metadata.append(map_bbox_and_index(words, annot))
+            if annotations_within_element:
+                _, words = get_words_from_obj(obj, height)
+                for annot in annotations_within_element:
+                    urls_metadata.append(map_bbox_and_index(words, annot))
 
         if hasattr(obj, "get_text"):
             # Use deduplication to handle fake bold text (characters rendered twice)
@@ -1485,9 +1486,9 @@ def _partition_pdf_or_image_local(
                 ocr_layout_dumper=ocr_layout_dumper,
                 password=password,
                 table_ocr_agent=table_ocr_agent,
+                image_paths=page_image_paths,
                 progress_callback=progress_callback,
                 show_progress=show_progress,
-                image_paths=page_image_paths,
             )
         else:
             inferred_document_layout = _run_layout_inference(
@@ -1550,9 +1551,9 @@ def _partition_pdf_or_image_local(
                 ocr_layout_dumper=ocr_layout_dumper,
                 password=password,
                 table_ocr_agent=table_ocr_agent,
+                image_paths=page_image_paths,
                 progress_callback=progress_callback,
                 show_progress=show_progress,
-                image_paths=page_image_paths,
             )
 
         # vectorization of the data structure ends here
@@ -1788,16 +1789,12 @@ def _partition_pdf_or_image_with_ocr_from_image(
     sort_mode: str = SORT_MODE_XY_CUT,
     **kwargs: Any,
 ) -> list[Element]:
-    """Extract `unstructured` elements from an image using OCR and perform partitioning."""
+    """Extract elements in recognizer order, regardless of the requested sort mode."""
 
     from unstructured.partition.utils.ocr_models.ocr_interface import OCRAgent
 
     set_partition_document_type(image.format)
     ocr_agent = OCRAgent.get_agent(language=ocr_languages)
-
-    # NOTE(christine): `pytesseract.image_to_string()` returns sorted text
-    if ocr_agent.is_text_sorted():
-        sort_mode = SORT_MODE_DONT
 
     mark_partition_ocr_used()
     ocr_data = ocr_agent.get_layout_elements_from_image(image=image)
@@ -1817,12 +1814,8 @@ def _partition_pdf_or_image_with_ocr_from_image(
         common_metadata=metadata,
     )
 
-    sorted_page_elements = page_elements
-    if sort_mode != SORT_MODE_DONT:
-        sorted_page_elements = sort_page_elements(page_elements, sort_mode)
-
     if include_page_breaks:
-        sorted_page_elements.append(PageBreak(text=""))
+        page_elements.append(PageBreak(text=""))
 
     return page_elements
 

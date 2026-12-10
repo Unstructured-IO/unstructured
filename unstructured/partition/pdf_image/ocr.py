@@ -52,9 +52,9 @@ def process_data_with_ocr(
     ocr_layout_dumper: Optional[OCRLayoutDumper] = None,
     password: Optional[str] = None,
     table_ocr_agent: str = OCR_AGENT_TESSERACT,
+    image_paths: Optional[List[str]] = None,
     progress_callback: Optional[ProgressCallback] = None,
     show_progress: bool = False,
-    image_paths: Optional[List[str]] = None,
 ) -> "DocumentLayout":
     """
     Process OCR data from a given data and supplement the output DocumentLayout
@@ -113,9 +113,9 @@ def process_data_with_ocr(
             ocr_layout_dumper=ocr_layout_dumper,
             password=password,
             table_ocr_agent=table_ocr_agent,
+            image_paths=image_paths,
             progress_callback=progress_callback,
             show_progress=show_progress,
-            image_paths=image_paths,
         )
 
     return merged_layouts
@@ -135,9 +135,9 @@ def process_file_with_ocr(
     ocr_layout_dumper: Optional[OCRLayoutDumper] = None,
     password: Optional[str] = None,
     table_ocr_agent: str = OCR_AGENT_TESSERACT,
+    image_paths: Optional[List[str]] = None,
     progress_callback: Optional[ProgressCallback] = None,
     show_progress: bool = False,
-    image_paths: Optional[List[str]] = None,
 ) -> "DocumentLayout":
     """
     Process OCR data from a given file and supplement the output DocumentLayout
@@ -166,13 +166,14 @@ def process_file_with_ocr(
     - pdf_image_dpi (int, optional): DPI (dots per inch) for processing PDF images. Defaults to
       env_config.PDF_RENDER_DPI.
 
+    - image_paths (List[str], optional): Page images already rendered from the PDF at
+      `pdf_image_dpi`. When given, the PDF is not rendered again.
+
     - progress_callback (ProgressCallback, optional): Called with a `PartitionProgress` after
       each page is OCR'd. Defaults to None.
 
     - show_progress (bool, optional): If True, draw a tqdm progress bar while pages are OCR'd.
       Defaults to False.
-    - image_paths (List[str], optional): Page images already rendered from the PDF at
-      `pdf_image_dpi`. When given, the PDF is not rendered again.
 
     Returns:
         DocumentLayout: The merged layout information obtained after OCR processing.
