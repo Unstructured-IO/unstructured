@@ -88,8 +88,9 @@ def test_partition_epub_from_file_path_gets_last_modified_from_filesystem(mocker
         "unstructured.partition.epub.get_last_modified_date", return_value=filesystem_last_modified
     )
 
-    elements = partition_epub(example_doc_path("winter-sports.epub"))
+    elements = partition_epub(example_doc_path("small-test-book.epub"))
 
+    assert len(elements) > 0
     assert all(e.metadata.last_modified == filesystem_last_modified for e in elements)
 
 
@@ -108,9 +109,10 @@ def test_partition_epub_from_file_path_prefers_metadata_last_modified(mocker: Mo
     )
 
     elements = partition_epub(
-        example_doc_path("winter-sports.epub"), metadata_last_modified=metadata_last_modified
+        example_doc_path("small-test-book.epub"), metadata_last_modified=metadata_last_modified
     )
 
+    assert len(elements) > 0
     assert all(e.metadata.last_modified == metadata_last_modified for e in elements)
 
 
@@ -126,9 +128,10 @@ def test_partition_epub_from_file_prefers_metadata_last_modified():
 
 
 def test_partition_epub_with_json():
-    filename = "example-docs/winter-sports.epub"
+    filename = example_doc_path("small-test-book.epub")
     elements = partition_epub(filename=filename)
 
+    assert len(elements) > 0
     assert_round_trips_through_JSON(elements)
 
 
@@ -162,8 +165,9 @@ def test_add_chunking_strategy_on_partition_epub_non_default():
 
 
 def test_partition_epub_element_metadata_has_languages():
-    filename = example_doc_path("winter-sports.epub")
+    filename = example_doc_path("small-test-book.epub")
     elements = partition_epub(filename=filename)
+    assert len(elements) > 0
     assert elements[0].metadata.languages == ["eng"]
 
 
