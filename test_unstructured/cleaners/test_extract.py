@@ -41,6 +41,20 @@ def test_extract_ip_address():
     ]
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("from 192.168.1.1.", ["192.168.1.1"]),
+        ("0.0.0.0 and 255.255.255.255", ["0.0.0.0", "255.255.255.255"]),
+        ("256.1.1.1", []),
+        ("1234.5.6.7", []),
+        ("1.2.3.4567", []),
+    ],
+)
+def test_extract_ip_address_does_not_cut_numbers_out_of_longer_ones(text, expected):
+    assert extract.extract_ip_address(text) == expected
+
+
 def test_extract_ip_address_name():
     assert extract.extract_ip_address_name(EMAIL_META_DATA_INPUT) == [
         "ABC.DEF.local",
