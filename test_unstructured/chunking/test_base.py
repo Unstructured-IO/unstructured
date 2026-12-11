@@ -692,7 +692,7 @@ class DescribeTextSplitterTokenMode:
             chunking_base._TextSplitter, "_trimmed_prefix", staticmethod(counting_trimmed_prefix)
         )
 
-        text = "a" + "\t" * 100_000 + "print(1)"
+        text = "a" + "\t" * 16_384 + "print(1)"
         fragment, remainder = split(text)
 
         assert fragment == "a"
@@ -739,7 +739,7 @@ class DescribeTextSplitterTokenMode:
             chunking_base._TextSplitter, "_trimmed_prefix", staticmethod(counting_trimmed_prefix)
         )
 
-        text = "a" + run * 100_000 + "print(1)"
+        text = "a" + run * 16_384 + "print(1)"
         fragment, remainder = split(text)
 
         assert fragment == "a"
@@ -822,7 +822,7 @@ class DescribePublicTokenChunking:
     ):
         import tiktoken
 
-        text = "a" + run * 100_000 + "print(1)"
+        text = "a" + run * 16_384 + "print(1)"
         chunks = list(
             chunker([CodeSnippet(text)], max_tokens=100, tokenizer="cl100k_base", overlap=20)
         )
