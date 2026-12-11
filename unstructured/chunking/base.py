@@ -219,6 +219,11 @@ class ChunkingOptions:
         """
         return ()
 
+    @property
+    def clear_overlap_on_semantic_boundary(self) -> bool:
+        """When True, drop carried overlap_prefix whenever a semantic boundary triggers a flush."""
+        return False
+
     @cached_property
     def combine_text_under_n_chars(self) -> int:
         """Combine two consecutive text pre-chunks if first is smaller than this and both will fit.
@@ -548,14 +553,16 @@ class PreChunker:
         pre_chunk_builder = PreChunkBuilder(self._opts)
 
         for element in self._elements:
+            is_semantic_boundary = self._is_in_new_semantic_unit(element)
             # -- start new pre-chunk when necessary to uphold segregation guarantees --
             if (
-                # -- start new pre-chunk when necessary to uphold segregation guarantees --
-                self._is_in_new_semantic_unit(element)
+                is_semantic_boundary
                 # -- or when next element won't fit --
                 or not pre_chunk_builder.will_fit(element)
             ):
                 yield from pre_chunk_builder.flush()
+                if is_semantic_boundary and self._opts.clear_overlap_on_semantic_boundary:
+                    pre_chunk_builder.clear_overlap()
 
             # -- add this element to the work-in-progress (WIP) pre-chunk --
             pre_chunk_builder.add_element(element)
@@ -664,9 +671,7 @@ class PreChunkBuilder:
             and len(self._elements) == 0
             and _element_is_table_family(element)
         ):
-            self._overlap_prefix = ""
-            self._text_segments = []
-            self._text_len = 0
+            self.clear_overlap()
 
         if (
             not self._opts.include_orig_elements
@@ -683,6 +688,12 @@ class PreChunkBuilder:
             self._text_segments.append(element.text)
             # -- only track char-based length; token-based length computed on demand --
             self._text_len += len(element.text)
+
+    def clear_overlap(self) -> None:
+        """Discard any pending overlap tail carried from the previous pre-chunk."""
+        self._overlap_prefix = ""
+        self._text_segments = []
+        self._text_len = 0
 
     def flush(self) -> Iterator[PreChunk]:
         """Generate zero-or-one `PreChunk` object and clear the accumulator.
@@ -877,6 +888,18 @@ class PreChunk:
         """
         overlap = self._opts.inter_chunk_overlap
         return self._text[-overlap:].strip() if overlap else ""
+
+    @property
+    def last_page_number(self) -> int | None:
+        """Last explicit `page_number` among elements in this pre-chunk, if any."""
+        for e in reversed(self._elements):
+            if isinstance(e, _MetadataOnlyImage):
+                page_numbers = e.field_values.get("page_number")
+                if page_numbers:
+                    return cast("int", page_numbers[-1])
+            elif e.metadata.page_number is not None:
+                return e.metadata.page_number
+        return None
 
     def _iter_text_segments(self) -> Iterator[str]:
         """Generate overlap text and each element text segment in order.
@@ -3531,7 +3554,7 @@ def is_on_next_page() -> BoundaryPredicate:
         # -- document. That page could be numbered (page_number is non-None) or not. If it is not
         # -- numbered we assign it page-number 1.
         if is_first:
-            current_page_number = page_number or 1
+            current_page_number = 1 if page_number is None else page_number
             is_first = False
             return False
 
