@@ -247,6 +247,11 @@ class _ByTitleChunkingOptions(ChunkingOptions):
         return min(combine_text_under_n_chars, self.soft_max)
 
     @cached_property
+    def pre_chunks_are_combined(self) -> bool:
+        """`_chunk_by_title()` combines pre-chunks before they become chunks."""
+        return True
+
+    @cached_property
     def requested_combine_text_under_n_chars(self) -> int:
         """The value the caller specified, before it is capped at `new_after_n_chars`.
 

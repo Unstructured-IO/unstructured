@@ -174,7 +174,9 @@ class ChunkingOptions:
     overlap
         Specifies the length of a string ("tail") to be drawn from each chunk and prefixed to the
         next chunk as a context-preserving mechanism. By default, this only applies to split-chunks
-        where an oversized element is divided into multiple chunks by text-splitting.
+        where an oversized element is divided into multiple chunks by text-splitting. The length is
+        in characters, or in tokens when token-based chunking is configured (`max_tokens` with
+        `tokenizer`).
     overlap_all
         Default: `False`. When `True`, apply overlap between "normal" chunks formed from whole
         elements and not subject to text-splitting. Use this with caution as it entails a certain
@@ -228,6 +230,17 @@ class ChunkingOptions:
         """
         arg_value = self._kwargs.get("combine_text_under_n_chars")
         return arg_value if arg_value is not None else 0
+
+    @cached_property
+    def pre_chunks_are_combined(self) -> bool:
+        """Whether pre-chunks pass through `PreChunkCombiner` before they become chunks.
+
+        The combiner derives the overlap prefix of every pre-chunk after the first from the chunk
+        its predecessor was combined into, so a tail `PreChunkBuilder` hands on there is replaced
+        and never reaches a chunk. Default applied here is `False` (no combining). Must be
+        overridden by subclass where combining behavior is supported.
+        """
+        return False
 
     @cached_property
     def hard_max(self) -> int:
@@ -284,20 +297,22 @@ class ChunkingOptions:
 
     @cached_property
     def inter_chunk_overlap(self) -> int:
-        """Characters of overlap to add between chunks.
+        """Amount of overlap to add between chunks, in the configured chunking units.
 
-        This applies only to boundaries between chunks formed from whole elements and not to
-        text-splitting boundaries that arise from splitting an oversized element.
+        Characters in character-based chunking, tokens in token-based chunking (`max_tokens` with
+        `tokenizer`). This applies only to boundaries between chunks formed from whole elements and
+        not to text-splitting boundaries that arise from splitting an oversized element.
         """
         overlap_all_arg = self._kwargs.get("overlap_all")
         return self.overlap if overlap_all_arg else 0
 
     @cached_property
     def overlap(self) -> int:
-        """The number of characters to overlap text when splitting chunks mid-text.
+        """The amount of text to overlap between chunks, in the configured chunking units.
 
-        The actual overlap will not exceed this number of characters but may be less as required to
-        respect splitting-character boundaries.
+        Characters in character-based chunking, tokens in token-based chunking (`max_tokens` with
+        `tokenizer`). The actual overlap is approximate in token mode and may be smaller than the
+        requested amount in either mode.
         """
         overlap_arg = self._kwargs.get("overlap")
         return overlap_arg or 0
@@ -650,6 +665,9 @@ class PreChunkBuilder:
 
         # -- overlap is only between pre-chunks so starts empty --
         self._overlap_prefix: str = ""
+        # -- tokens held free for an incoming overlap whose text is not known yet (token mode, --
+        # -- by-title combining); zero when the prefix text is in `self._overlap_prefix` --
+        self._overlap_reserve: int = 0
         # -- only includes non-empty element text, e.g. PageBreak.text=="" is not included --
         self._text_segments: list[str] = []
         # -- combined length of text-segments, not including separators --
@@ -665,6 +683,7 @@ class PreChunkBuilder:
             and _element_is_table_family(element)
         ):
             self._overlap_prefix = ""
+            self._overlap_reserve = 0
             self._text_segments = []
             self._text_len = 0
 
@@ -700,15 +719,32 @@ class PreChunkBuilder:
         pre_chunk = PreChunk(elements, self._overlap_prefix, self._opts)
         # -- clear builder before yield so we're not sensitive to the timing of how/when this
         # -- iterator is exhausted and can add elements for the next pre-chunk immediately.
-        overlap_for_next = pre_chunk.overlap_tail
         # -- table tails must not prefix the following narrative pre-chunk (overlap_all) --
         if (
             self._opts.isolate_table
             and len(elements) == 1
             and _element_is_table_family(elements[0])
         ):
-            overlap_for_next = ""
-        self._reset_state(overlap_for_next)
+            # -- a discarded tail is never sized: under token counting that would tokenize a --
+            # -- whole table only to throw the result away --
+            self._reset_state("", overlap_reserve=0)
+        elif (
+            self._opts.use_token_counting
+            and self._opts.pre_chunks_are_combined
+            and len(elements) == 1
+            and isinstance(elements[0], Table)
+        ):
+            # -- `PreChunkCombiner` (by-title) prefixes every pre-chunk after the first from the
+            # -- chunk its predecessor was combined into, whatever `combine_text_under_n_chars`
+            # -- is, so the tail sized here never reaches a chunk. Under token counting a
+            # -- table's tail is measured on the text of the rows of its HTML when the table would
+            # -- be split from that HTML, which means parsing the HTML of a table that the
+            # -- combiner then emits as narrative and never parses otherwise. Size the next
+            # -- pre-chunk against the requested `overlap` instead and leave the tail to the
+            # -- combiner. --
+            self._reset_state("", overlap_reserve=self._opts.inter_chunk_overlap)
+        else:
+            self._reset_state(pre_chunk.overlap_tail, overlap_reserve=0)
         yield pre_chunk
 
     def will_fit(self, element: Element) -> bool:
@@ -737,7 +773,7 @@ class PreChunkBuilder:
         if len(self._elements) == 0:
             return True
         # -- a pre-chunk that already exceeds the soft-max is considered "full" --
-        if self._text_length > self._opts.soft_max:
+        if self._text_length + self._overlap_reserve > self._opts.soft_max:
             return False
         # -- don't add an element if it would increase total size beyond the hard-max --
         # -- for token counting, compute what the new total would be --
@@ -745,7 +781,7 @@ class PreChunkBuilder:
             new_text = self._opts.text_separator.join(
                 self._text_segments + ([element.text] if element.text else [])
             )
-            return self._opts.measure(new_text) <= self._opts.hard_max
+            return self._opts.measure(new_text) + self._overlap_reserve <= self._opts.hard_max
         # -- for character counting, use the efficient incremental approach --
         return not self._remaining_space < len(element.text or "")
 
@@ -756,9 +792,10 @@ class PreChunkBuilder:
         separators_len = self._separator_len * len(self._text_segments)
         return self._opts.hard_max - self._text_len - separators_len
 
-    def _reset_state(self, overlap_prefix: str) -> None:
+    def _reset_state(self, overlap_prefix: str, overlap_reserve: int = 0) -> None:
         """Set working-state values back to "empty", ready to accumulate next pre-chunk."""
         self._overlap_prefix = overlap_prefix
+        self._overlap_reserve = overlap_reserve
         self._elements.clear()
         self._contains_table = False
         self._text_segments = [overlap_prefix] if overlap_prefix else []
@@ -852,13 +889,12 @@ class PreChunk:
         # -- a one-table-only pre-chunk is handled specially, by `TablePreChunk`, mainly because
         # -- it may need to be split into multiple `TableChunk` elements and that operation is
         # -- quite specialized.
-        if len(self._elements) == 1 and isinstance(self._elements[0], Table):
+        if (table_chunker := self._table_chunker) is not None:
             if self._opts.skip_table_chunking:
+                assert isinstance(self._elements[0], Table)
                 yield self._elements[0]
             else:
-                yield from _TableChunker.iter_chunks(
-                    self._elements[0], self._overlap_prefix, self._opts
-                )
+                yield from table_chunker.chunks()
         else:
             prefix_len = (
                 len(self._overlap_prefix) + len(self._opts.text_separator)
@@ -874,9 +910,52 @@ class PreChunk:
         This value is the empty-string ("") when either the `.overlap` length option is `0` or
         `.overlap_all` is `False`. When there is a text value, it is stripped of both leading and
         trailing whitespace.
+
+        Like the overlap the text-splitter adds at the split boundary of an oversized element, the
+        tail is measured in the configured chunking units: `overlap` characters in character-based
+        chunking, or about `overlap` tokens in token-based chunking. In token-based chunking the
+        tail is drawn only from the text of this chunk's own elements, never from the overlap it
+        received, so nothing is handed on that this chunk did not add itself. The token lookup
+        starts at a whitespace boundary when one fits; an inter-chunk tail is omitted when its final
+        word is too long for the requested overlap. A table on its own hands on the text its emitted
+        chunks contain: the tail of its own text, or of the text derived from its HTML when the
+        table is split from that HTML.
         """
         overlap = self._opts.inter_chunk_overlap
-        return self._text[-overlap:].strip() if overlap else ""
+        if not overlap:
+            return ""
+        if self._opts.use_token_counting:
+            if (table_chunker := self._table_chunker) is not None:
+                text = table_chunker.overlap_text
+            else:
+                segments = self._iter_text_segments()
+                if self._overlap_prefix:
+                    # -- skip the overlap this chunk received --
+                    next(segments, None)
+                text = self._opts.text_separator.join(segments)
+            return self._opts.split._get_token_overlap_tail(
+                text, overlap, allow_partial_word=False
+            ).strip()
+        return self._text[-overlap:].strip()
+
+    def with_overlap_from(self, preceding: PreChunk) -> PreChunk:
+        """Use the preceding finalized pre-chunk as the source of inter-chunk overlap."""
+        if self._opts.isolate_table and _table_isolation_forbids_side_by_side_merge(
+            preceding._elements, self._elements
+        ):
+            prefix = ""
+        else:
+            prefix = preceding.overlap_tail
+        if prefix == self._overlap_prefix:
+            return self
+        return PreChunk(self._elements, prefix, self._opts)
+
+    @cached_property
+    def _table_chunker(self) -> _TableChunker | None:
+        """The chunker for this pre-chunk's table, when the pre-chunk is a single `Table`."""
+        if len(self._elements) == 1 and isinstance(self._elements[0], Table):
+            return _TableChunker(self._elements[0], self._overlap_prefix, self._opts)
+        return None
 
     def _iter_text_segments(self) -> Iterator[str]:
         """Generate overlap text and each element text segment in order.
@@ -958,15 +1037,19 @@ class _Chunker:
     def _iter_chunks(self) -> Iterator[CompositeElement]:
         """Form zero or more chunks from `elements`."""
         # -- a pre-chunk containing no text (maybe only a PageBreak element for example) does not
-        # -- generate any chunks.
-        if not self._text:
+        # -- generate any chunks. In token mode, an incoming overlap is not text of its own.
+        if not self._text or (
+            self._opts.use_token_counting
+            and self._prefix_len
+            and not self._text[self._prefix_len :]
+        ):
             return
 
         # -- `split()` is the text-splitting function used to split an oversized element --
         split = self._opts.split
 
         # -- emit first chunk --
-        if self._prefix_len and not self._opts.use_token_counting:
+        if self._prefix_len:
             s, remainder = split(self._text, self._prefix_len)
             # A retry without the synthetic prefix can expose a whitespace-only split.
             # Keep first-chunk metadata for the first fragment actually emitted.
@@ -1156,10 +1239,10 @@ class _TableChunker:
     def iter_chunks(
         cls, table: Table, overlap_prefix: str, opts: ChunkingOptions
     ) -> Iterator[Table | TableChunk]:
-        """Split this pre-chunk into `Table` or `TableChunk` objects maxlen or smaller."""
-        return cls(table, overlap_prefix, opts)._iter_chunks()
+        """Split `table` into one or more `Table` or `TableChunk` objects maxlen or smaller."""
+        return cls(table, overlap_prefix, opts).chunks()
 
-    def _iter_chunks(self) -> Iterator[Table | TableChunk]:
+    def chunks(self) -> Iterator[Table | TableChunk]:
         """Split this pre-chunk into `Table` or `TableChunk` objects maxlen or smaller."""
         # -- A table with no non-whitespace text produces no chunks --
         if not self._table_text:
@@ -1167,17 +1250,61 @@ class _TableChunker:
 
         # -- only text-split a table when it's longer than the chunking window --
         maxlen = self._opts.hard_max
-        measure = self._opts.measure
-        text_size = measure(self._text_with_overlap)
-        html_size = measure(self._html) if self._html else 0
+        text, text_size = self._sized_text
+        html_size = self._html_size
 
         if text_size <= maxlen and html_size <= maxlen:
             # -- use the compactified html for .text_as_html, even though we're not splitting --
             metadata = self._metadata
             metadata.text_as_html = self._html or None
-            # -- note the overlap-prefix is prepended to its text --
-            yield Table(text=self._text_with_overlap, metadata=metadata)
+            # -- note an overlap-prefix that was kept is prepended to the table text --
+            yield Table(text=text, metadata=metadata)
             return
+
+        if not self.splits_html_rows:
+            yield from self._iter_text_only_table_chunks()
+            return
+
+        # -- otherwise, form splits with "synchronized" text and html --
+        yield from self._iter_text_and_html_table_chunks()
+
+    @cached_property
+    def _sized_text(self) -> tuple[str, int]:
+        """The table text to be chunked and its size, in configured chunking units.
+
+        The overlap-prefix is synthetic. A table that fits the window on its own is not sent down
+        a split path, where it would become `TableChunk` objects, only because of that prefix; the
+        prefix is dropped instead.
+        """
+        text = self._text_with_overlap
+        text_size = self._opts.measure(text)
+        maxlen = self._opts.hard_max
+
+        if self._opts.use_token_counting and self._overlap_prefix and text_size > maxlen:
+            own_text = self._own_text
+            own_size = self._opts.measure(own_text)
+            if own_size <= maxlen and self._html_size <= maxlen:
+                text, text_size = own_text, own_size
+
+        return text, text_size
+
+    @cached_property
+    def _html_size(self) -> int:
+        """Size of the compactified HTML for this table, `0` when it has none."""
+        return self._opts.measure(self._html) if self._html else 0
+
+    @cached_property
+    def splits_html_rows(self) -> bool:
+        """Whether this table is split by its HTML rows (rather than emitted whole or text-only).
+
+        The text of the `TableChunk` objects formed on that path is derived from the HTML, not
+        from the table's own `.text`. Every other path emits the table's own text: a table that
+        fits the window is emitted as one `Table`, and the fallbacks below form text-only chunks.
+        """
+        maxlen = self._opts.hard_max
+        _, text_size = self._sized_text
+        if text_size <= maxlen and self._html_size <= maxlen:
+            return False
 
         # -- When there's no HTML, split it like a normal element. Also fall back to text-only
         # -- chunks when `max_characters` is less than 50 (or in token mode, less than 15 tokens).
@@ -1185,21 +1312,26 @@ class _TableChunker:
         # -- 33 characters of HTML overhead for each chunk would produce many very small chunks.
         min_html_threshold = 15 if self._opts.use_token_counting else 50
         if not self._html or self._opts.hard_max < min_html_threshold:
-            yield from self._iter_text_only_table_chunks()
-            return
+            return False
 
         # A merged PowerPoint cell can cover text that has no visible HTML cell.
         # Splitting that table by HTML rows would discard part of its extracted text.
-        if (
+        return not (
             self._table.metadata.filetype in (FileType.PPT.mime_type, FileType.PPTX.mime_type)
             and self._html_table is not None
             and self._html_table.text != self._table_text
-        ):
-            yield from self._iter_text_only_table_chunks()
-            return
+        )
 
-        # -- otherwise, form splits with "synchronized" text and html --
-        yield from self._iter_text_and_html_table_chunks()
+    @cached_property
+    def overlap_text(self) -> str:
+        """Use the table's text as emitted, or the row-cell text on the HTML split path."""
+        if not self._own_text or not self.splits_html_rows:
+            return self._own_text
+        html_table = self._html_table
+        assert html_table is not None
+        # -- HTML-split chunks are formed from rows and their cells. Text elsewhere in the table,
+        # -- such as a caption or bare text in a table having no rows, is not emitted on this path.
+        return " ".join(text for row in html_table.iter_rows() for text in row.iter_cell_texts())
 
     @cached_property
     def _html(self) -> str:
@@ -1282,7 +1414,7 @@ class _TableChunker:
             prefix_len = len(self._overlap_prefix) + 1 if self._overlap_prefix else 0
             while text_remainder:
                 # -- split off the next chunk-worth of characters into a TableChunk --
-                if prefix_len and not self._opts.use_token_counting:
+                if prefix_len:
                     chunk_text, text_remainder = split(text_remainder, prefix_len)
                 else:
                     chunk_text, text_remainder = split(text_remainder)
@@ -1387,10 +1519,15 @@ class _TableChunker:
         return " ".join(self._table.text.split())
 
     @cached_property
+    def _own_text(self) -> str:
+        """The table's text without the synthetic prefix, preserving interior whitespace."""
+        return (self._table.text or "").strip()
+
+    @cached_property
     def _text_with_overlap(self) -> str:
         """The text for this chunk, including the overlap-prefix when present."""
         overlap_prefix = self._overlap_prefix
-        table_text = "" if not self._table.text else self._table.text.strip()
+        table_text = self._own_text
         # -- use row-separator between overlap and table-text --
         return overlap_prefix + "\n" + table_text if overlap_prefix else table_text
 
@@ -2898,7 +3035,12 @@ class _TextSplitter:
         if self._opts.use_token_counting:
             if self._fits_token_budget(s):
                 return s, ""
-            return self._split_by_tokens(s)
+            fragment, remainder = self._split_by_tokens(s)
+            # The synthetic inter-chunk prefix must not be the only text in the first split.
+            # Retry with the source alone; split-only overlap still applies to that retry.
+            if prefix_len and len(fragment) <= prefix_len:
+                return self(s[prefix_len:])
+            return fragment, remainder
 
         # -- character-based splitting (original logic) --
         if len(s) <= maxlen:
@@ -3151,14 +3293,41 @@ class _TextSplitter:
         """
         return _TextSplitter._trimmed_prefix(s, end) or s[:end]
 
-    def _get_token_overlap_tail(self, text: str, target_tokens: int) -> str:
+    def _get_token_overlap_tail(
+        self, text: str, target_tokens: int, *, allow_partial_word: bool = True
+    ) -> str:
         """Extract tail of text containing approximately `target_tokens` tokens.
 
         Uses binary search to find the character position from which the tail contains
         approximately the specified number of tokens. Adjusts to word boundaries to avoid
-        splitting words.
+        splitting words. When `allow_partial_word` is false, returns an empty string rather than
+        slicing a final word that cannot fit the requested overlap.
         """
         measure = self._opts.measure
+
+        if not allow_partial_word:
+            text = text.rstrip()
+            if not text:
+                return ""
+            token_counter = self._opts.token_counter
+            assert token_counter is not None
+            # -- a fitting suffix cannot extend beyond this character window --
+            start = max(0, len(text) - target_tokens * token_counter.max_token_bytes)
+            word_starts = [
+                pos
+                for pos in range(start, len(text))
+                if not text[pos].isspace() and (pos == 0 or text[pos - 1].isspace())
+            ]
+            # -- measure the suffix that would actually be emitted, without surrounding
+            # -- whitespace. Token counts can still be nonmonotone, so the size is approximate.
+            low, high = 0, len(word_starts)
+            while low < high:
+                mid = (low + high) // 2
+                if measure(text[word_starts[mid] :]) > target_tokens:
+                    low = mid + 1
+                else:
+                    high = mid
+            return text[word_starts[low] :] if low < len(word_starts) else ""
 
         # -- if the entire text has fewer tokens than target, return all of it --
         if measure(text) <= target_tokens:
@@ -3419,11 +3588,17 @@ class PreChunkCombiner:
     def iter_combined_pre_chunks(self) -> Iterator[PreChunk]:
         """Generate pre-chunk objects, combining `PreChunk` objects when they'll fit in window."""
         accum = _PreChunkAccumulator(self._opts)
+        token_overlap = self._opts.use_token_counting and self._opts.inter_chunk_overlap > 0
 
         for pre_chunk in self._pre_chunks:
             # -- finish accumulating pre-chunk when it's full --
             if not accum.will_fit(pre_chunk):
-                yield from accum.flush()
+                for combined in accum.flush():
+                    if token_overlap:
+                        # -- the original prefix came from just the last uncombined pre-chunk --
+                        pre_chunk = pre_chunk.with_overlap_from(combined)
+                    yield combined
+                    del combined
 
             accum.add_pre_chunk(pre_chunk)
 
