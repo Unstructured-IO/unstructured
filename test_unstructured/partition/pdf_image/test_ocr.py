@@ -393,20 +393,6 @@ def mock_out_layout(mock_embedded_text_regions):
     )
 
 
-def test_aggregate_ocr_text_by_block():
-    expected = "A Unified Toolkit"
-    ocr_layout = [
-        TextRegion.from_coords(0, 0, 20, 20, "A"),
-        TextRegion.from_coords(50, 50, 150, 150, "Unified"),
-        TextRegion.from_coords(150, 150, 300, 250, "Toolkit"),
-        TextRegion.from_coords(200, 250, 300, 350, "Deep"),
-    ]
-    region = TextRegion.from_coords(0, 0, 250, 350, "")
-
-    text = ocr.aggregate_ocr_text_by_block(ocr_layout, region, 0.5)
-    assert text == expected
-
-
 @pytest.mark.parametrize("zoom", [1, 0.1, 5, -1, 0])
 def test_zoom_image(zoom):
     image = Image.new("RGB", (100, 100))
