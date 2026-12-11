@@ -9,6 +9,10 @@ import email.policy
 import io
 import tempfile
 from email.message import EmailMessage
+from email.mime.application import MIMEApplication
+from email.mime.image import MIMEImage
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
 from typing import IO, Any
 
 import pytest
@@ -34,7 +38,7 @@ from unstructured.documents.elements import (
 )
 from unstructured.file_utils.model import FileType
 from unstructured.partition.auto import _PartitionerLoader, partition
-from unstructured.partition.email import EmailPartitioningContext, partition_email
+from unstructured.partition.email import EmailPartitioningContext, _MessagePlanner, partition_email
 
 EXPECTED_OUTPUT = [
     NarrativeText(text="This is a test email to use for unit tests."),
@@ -252,6 +256,1085 @@ def test_partition_email_finds_content_when_it_is_marked_with_content_dispositio
     e = elements[0]
     assert isinstance(e, Text)
     assert e.text == "This is a test of inline"
+
+
+@pytest.mark.parametrize("content_source", ["text/html", "text/plain"])
+def test_partition_email_reads_an_html_body_split_by_an_inline_attachment(content_source: str):
+    """Apple Mail sends a file placed inside the text as a `multipart/mixed` alternative: an HTML
+    part, the file, and another HTML part."""
+    elements = partition_email(
+        example_doc_path("eml/mime-html-split-by-inline-attachment.eml"),
+        content_source=content_source,
+    )
+    if content_source == "text/html":
+        assert [e.text for e in elements[:-1]] == [
+            "Here is the report.",
+            "Let me know what you think.",
+        ]
+    else:
+        assert (
+            " ".join(e.text for e in elements[:-1])
+            == "Here is the report. <report.txt> Let me know what you think."
+        )
+    assert elements[-1].text == "Quarterly report."
+    assert elements[-1].metadata.filename == "report.txt"
+    assert elements[-1].metadata.attached_to_filename == "mime-html-split-by-inline-attachment.eml"
+
+
+def _html(text: str) -> MIMEText:
+    return MIMEText(f"<html><body><p>{text}</p></body></html>", "html")
+
+
+def _inline_file() -> MIMEText:
+    part = MIMEText("a,b\n1,2\n", "csv")
+    part.add_header("Content-Disposition", "inline", filename="table.csv")
+    return part
+
+
+def _mixed(*parts: MIMEText | MIMEMultipart) -> MIMEMultipart:
+    mixed = MIMEMultipart("mixed")
+    mixed["Subject"] = "A body in several parts"
+    for part in parts:
+        mixed.attach(part)
+    return mixed
+
+
+def _alternative_body(text: str) -> MIMEMultipart:
+    alternative = MIMEMultipart("alternative")
+    alternative.attach(MIMEText(text, "plain"))
+    alternative.attach(_html(text))
+    return alternative
+
+
+def _related_body(text: str, image_filename: str | None = None) -> MIMEMultipart:
+    related = MIMEMultipart("related")
+    related.attach(_html(text))
+    image = MIMEImage(b"GIF89a\x01\x00\x01\x00\x00\x00\x00;", "gif")
+    image.add_header("Content-ID", "<logo>")
+    if image_filename:
+        image.add_header("Content-Disposition", "inline", filename=image_filename)
+    related.attach(image)
+    return related
+
+
+@pytest.mark.parametrize(
+    ("message", "expected_texts"),
+    [
+        (
+            _mixed(_html("Text before the file."), _inline_file(), _html("Text after the file.")),
+            ["Text before the file.", "Text after the file."],
+        ),
+        (
+            _mixed(
+                _related_body("Text before the file."),
+                _inline_file(),
+                _html("Text after the file."),
+            ),
+            ["Text before the file.", "Text after the file."],
+        ),
+        (
+            _mixed(_alternative_body("The message."), MIMEText("The list footer.", "plain")),
+            ["The message.", "The list footer."],
+        ),
+    ],
+    ids=["html-parts", "related-then-html", "footer-part"],
+)
+def test_partition_email_reads_every_inline_part_of_a_mixed_body(
+    message: MIMEMultipart, expected_texts: list[str]
+):
+    elements = partition_email(file=io.BytesIO(message.as_bytes()), process_attachments=False)
+
+    assert [e.text for e in elements] == expected_texts
+
+
+@pytest.mark.parametrize(
+    ("message", "expected_texts", "expected_attachments"),
+    [
+        (
+            _mixed(_html("Text before the file."), _inline_file(), _html("Text after the file.")),
+            ["Text before the file.", "Text after the file."],
+            ["table.csv"],
+        ),
+        (
+            _mixed(_alternative_body("The message."), _alternative_body("The list footer.")),
+            ["The message.", "The list footer."],
+            [],
+        ),
+    ],
+    ids=["html-parts", "alternative-parts"],
+)
+def test_partition_email_does_not_partition_a_body_part_again_as_an_attachment(
+    request: FixtureRequest,
+    message: MIMEMultipart,
+    expected_texts: list[str],
+    expected_attachments: list[str],
+):
+    """`iter_attachments()` hands over the second body-like part of a kind as an attachment."""
+    partition_ = function_mock(request, "unstructured.partition.auto.partition", return_value=[])
+
+    elements = partition_email(file=io.BytesIO(message.as_bytes()))
+
+    assert [e.text for e in elements] == expected_texts
+    assert [c.kwargs["metadata_filename"] for c in partition_.call_args_list] == (
+        expected_attachments
+    )
+
+
+@pytest.mark.parametrize("process_attachments", [False, True])
+@pytest.mark.parametrize("forward_name", [None, "forwarded.eml"])
+def test_partition_email_preserves_nested_mime_ownership(
+    process_attachments: bool, forward_name: str | None
+):
+    outer = EmailMessage()
+    outer["Subject"] = "Outer"
+    outer.make_mixed()
+    inner = EmailMessage()
+    inner.set_content("The first body fragment.", subtype="html")
+    inner.add_attachment("Read the report.", filename="report.txt")
+    outer.attach(inner)
+    related = EmailMessage()
+    related.set_content("<p>The second body fragment.</p>", subtype="html")
+    related.add_related("Read the appendix.", filename="appendix.txt")
+    outer.attach(related)
+    forwarded = EmailMessage()
+    forwarded["Subject"] = "Forwarded"
+    forwarded.set_content("The forwarded message.")
+    forwarded.add_attachment("Read the enclosure.", filename="enclosure.txt")
+    outer.add_attachment(forwarded, filename=forward_name)
+
+    elements = partition_email(
+        file=io.BytesIO(outer.as_bytes()),
+        metadata_filename="outer.eml",
+        process_attachments=process_attachments,
+    )
+
+    expected = [
+        ("The first body fragment.", "outer.eml", None, "Outer", "message/rfc822"),
+        ("The second body fragment.", "outer.eml", None, "Outer", "message/rfc822"),
+    ]
+    if process_attachments:
+        expected += [
+            ("Read the report.", "report.txt", "outer.eml", None, "text/plain"),
+            ("Read the appendix.", "appendix.txt", "outer.eml", None, "text/plain"),
+            ("The forwarded message.", forward_name, "outer.eml", "Forwarded", "message/rfc822"),
+            (
+                "Read the enclosure.",
+                "enclosure.txt",
+                forward_name or "outer.eml",
+                None,
+                "text/plain",
+            ),
+        ]
+    assert [
+        (
+            e.text,
+            e.metadata.filename,
+            e.metadata.attached_to_filename,
+            e.metadata.subject,
+            e.metadata.filetype,
+        )
+        for e in elements
+    ] == expected
+
+
+def test_partition_email_keeps_nearest_named_ancestor_across_unnamed_forwards():
+    inner = EmailMessage()
+    inner.set_content("Inner body.")
+    inner.add_attachment("Enclosure.", filename="note.txt")
+    middle = EmailMessage()
+    middle.set_content("Middle body.")
+    middle.add_attachment(inner)
+    outer = EmailMessage()
+    outer.set_content("Outer body.")
+    outer.add_attachment(middle)
+
+    elements = partition_email(file=io.BytesIO(outer.as_bytes()), metadata_filename="outer.eml")
+    assert [(e.text, e.metadata.attached_to_filename) for e in elements] == [
+        ("Outer body.", None),
+        ("Middle body.", "outer.eml"),
+        ("Inner body.", "outer.eml"),
+        ("Enclosure.", "outer.eml"),
+    ]
+    assert elements[-1].metadata.filename == "note.txt"
+
+
+@pytest.mark.parametrize("process_attachments", [False, True])
+def test_partition_email_reads_mixed_content_of_a_signed_message_once(process_attachments: bool):
+    signed = MIMEMultipart("signed")
+    note = MIMEText("Read the attached note.")
+    note.add_header("Content-Disposition", "attachment", filename="signed.txt")
+    signed.attach(_mixed(_html("Read the signed body."), note, _html("This is the footer.")))
+    # Empty signature produces no text elements.
+    signed.attach(MIMEText("", "plain"))
+
+    elements = partition_email(
+        file=io.BytesIO(signed.as_bytes()),
+        metadata_filename="signed.eml",
+        process_attachments=process_attachments,
+    )
+
+    expected = [
+        ("Read the signed body.", "signed.eml", None),
+        ("This is the footer.", "signed.eml", None),
+    ]
+    if process_attachments:
+        expected.append(("Read the attached note.", "signed.txt", "signed.eml"))
+    assert [
+        (e.text, e.metadata.filename, e.metadata.attached_to_filename) for e in elements
+    ] == expected
+
+
+@pytest.mark.parametrize("content_source", ["text/plain", "text/html"])
+@pytest.mark.parametrize("process_attachments", [False, True])
+@pytest.mark.parametrize("subtype", ["plain", "html"])
+def test_signed_inline_file_respects_attachment_flag(subtype, process_attachments, content_source):
+    filename = "note.txt" if subtype == "plain" else "note.html"
+    note = MIMEText("Signed note.") if subtype == "plain" else _html("Signed note.")
+    if subtype == "plain":
+        note.add_header("Content-Disposition", "inline", filename=filename)
+    else:
+        note.set_param("name", filename)
+    signed = MIMEMultipart("signed")
+    signed.attach(note)
+    signed.attach(MIMEApplication(b"", _subtype="pgp-signature"))
+    message = _mixed(MIMEText("Outer body.", subtype), signed)
+
+    elements = partition_email(
+        file=io.BytesIO(message.as_bytes()),
+        metadata_filename="outer.eml",
+        content_source=content_source,
+        process_attachments=process_attachments,
+        languages=["eng"],
+    )
+
+    expected = [("Outer body.", "outer.eml", "message/rfc822", None)]
+    if process_attachments:
+        expected.append(("Signed note.", filename, f"text/{subtype}", "outer.eml"))
+    assert [
+        (e.text, e.metadata.filename, e.metadata.filetype, e.metadata.attached_to_filename)
+        for e in elements
+    ] == expected
+
+
+@pytest.mark.parametrize("content_source", ["text/plain", "text/html"])
+@pytest.mark.parametrize("process_attachments", [False, True])
+@pytest.mark.parametrize("signed", [False, True])
+@pytest.mark.parametrize("has_outer_body", [False, True])
+def test_named_alternatives_represent_one_document(
+    content_source, process_attachments, signed, has_outer_body
+):
+    plain = MIMEText("Plain note.")
+    plain.add_header("Content-Disposition", "inline", filename="note.txt")
+    html = _html("HTML note.")
+    html.set_param("name", "note.html")
+    document = MIMEMultipart("alternative")
+    document.attach(plain)
+    document.attach(html)
+    if signed:
+        wrapper = MIMEMultipart("signed")
+        wrapper.attach(document)
+        wrapper.attach(MIMEApplication(b"", _subtype="pgp-signature"))
+        document = wrapper
+    message = _mixed(_alternative_body("Outer body."), document) if has_outer_body else document
+
+    elements = partition_email(
+        file=io.BytesIO(message.as_bytes()),
+        metadata_filename="outer.eml",
+        content_source=content_source,
+        process_attachments=process_attachments,
+        languages=["eng"],
+    )
+    text, filename = (
+        ("Plain note.", "note.txt")
+        if content_source == "text/plain"
+        else ("HTML note.", "note.html")
+    )
+    expected = [("Outer body.", "outer.eml", "message/rfc822", None)] if has_outer_body else []
+    if not has_outer_body:
+        expected.append((text, "outer.eml", "message/rfc822", None))
+    elif process_attachments:
+        expected.append((text, filename, content_source, "outer.eml"))
+    assert [
+        (e.text, e.metadata.filename, e.metadata.filetype, e.metadata.attached_to_filename)
+        for e in elements
+    ] == expected
+
+
+def test_sole_named_alternative_retries_empty_html_and_retains_independent_file():
+    message = MIMEMultipart("alternative")
+    html = MIMEText("<header>Filtered.</header>", "html")
+    html.set_param("name", "body.html")
+    plain = MIMEText("Plain fallback.")
+    plain.set_param("name", "body.txt")
+    note = MIMEText("Separate file.")
+    note.add_header("Content-Disposition", "attachment", filename="note.txt")
+    for part in (html, plain, note):
+        message.attach(part)
+    elements = partition_email(
+        file=io.BytesIO(message.as_bytes()),
+        metadata_filename="outer.eml",
+        skip_headers_and_footers=True,
+        languages=["eng"],
+    )
+    assert [(e.text, e.metadata.filename, e.metadata.attached_to_filename) for e in elements] == [
+        ("Plain fallback.", "outer.eml", None),
+        ("Separate file.", "note.txt", "outer.eml"),
+    ]
+
+
+@pytest.mark.parametrize("signed", [False, True])
+@pytest.mark.parametrize("process_attachments", [False, True])
+@pytest.mark.parametrize("content_source", ["text/plain", "text/html"])
+@pytest.mark.parametrize("related_root", [False, True])
+def test_wrapped_named_renditions_keep_rendering_role_and_usable_fallback(
+    signed, process_attachments, content_source, related_root
+):
+    prefer_html = content_source == "text/html"
+    plain = MIMEText("Plain fallback." if prefer_html else "")
+    plain.add_header("Content-Disposition", "inline", filename="body.txt")
+    html = MIMEText(
+        "<header>Filtered.</header>" if prefer_html else "<p>HTML fallback.</p>", "html"
+    )
+    html.set_param("name", "body.html")
+    renditions = MIMEMultipart("alternative")
+    renditions.attach(plain)
+    renditions.attach(html)
+    note = MIMEText("Separate file.")
+    note.add_header("Content-Disposition", "attachment", filename="note.txt")
+    renditions.attach(note)
+    document = renditions
+    if signed:
+        document = MIMEMultipart("signed")
+        document.attach(renditions)
+        document.attach(MIMEApplication(b"", _subtype="pgp-signature"))
+    if related_root:
+        document["Content-ID"] = "<root>"
+        related = MIMEMultipart("related", start="<root>")
+        image = MIMEImage(b"GIF89a", "gif")
+        image["Content-ID"] = "<resource>"
+        related.attach(image)
+        related.attach(document)
+        document = related
+    message = _mixed(document, _html("Continuation."))
+    elements = partition_email(
+        file=io.BytesIO(message.as_bytes()),
+        metadata_filename="outer.eml",
+        content_source=content_source,
+        process_attachments=process_attachments,
+        skip_headers_and_footers=True,
+        languages=["eng"],
+    )
+    fallback = "Plain fallback." if prefer_html else "HTML fallback."
+    expected = []
+    if related_root:
+        expected.append((fallback, "outer.eml", "message/rfc822", None))
+    expected.append(("Continuation.", "outer.eml", "message/rfc822", None))
+    if process_attachments:
+        if not related_root:
+            expected.append(
+                (
+                    fallback,
+                    "body.txt" if prefer_html else "body.html",
+                    "text/plain" if prefer_html else "text/html",
+                    "outer.eml",
+                )
+            )
+        expected.append(("Separate file.", "note.txt", "text/plain", "outer.eml"))
+    assert [
+        (e.text, e.metadata.filename, e.metadata.filetype, e.metadata.attached_to_filename)
+        for e in elements
+    ] == expected
+
+
+@pytest.mark.parametrize("content_source", ["text/html", "text/plain"])
+@pytest.mark.parametrize("has_outer_body", [False, True])
+def test_named_rendition_in_mixed_group_retains_its_separate_file(content_source, has_outer_body):
+    plain = MIMEText("Plain note.")
+    plain.set_param("name", "doc.txt")
+    html = _html("HTML note.")
+    html.set_param("name", "doc.html")
+    note = MIMEText("Independent file.")
+    note.add_header("Content-Disposition", "attachment", filename="note.txt")
+    document = MIMEMultipart("alternative")
+    document.attach(plain)
+    document.attach(_mixed(html, note))
+    message = _mixed(_html("Outer body."), document) if has_outer_body else document
+    elements = partition_email(
+        file=io.BytesIO(message.as_bytes()),
+        metadata_filename="outer.eml",
+        content_source=content_source,
+        languages=["eng"],
+    )
+    text, filename = (
+        ("Plain note.", "doc.txt") if content_source == "text/plain" else ("HTML note.", "doc.html")
+    )
+    expected = [("Outer body.", "outer.eml", None)] if has_outer_body else []
+    expected.append(
+        (text, filename if has_outer_body else "outer.eml", "outer.eml" if has_outer_body else None)
+    )
+    expected.append(("Independent file.", "note.txt", "outer.eml"))
+    assert [
+        (e.text, e.metadata.filename, e.metadata.attached_to_filename) for e in elements
+    ] == expected
+
+
+@pytest.mark.parametrize("content_source", ["text/html", "text/plain"])
+@pytest.mark.parametrize("process_attachments", [True, False])
+@pytest.mark.parametrize("html_text", ["<p>HTML document.</p>", "", "<header>Filtered.</header>"])
+def test_named_multipart_rendition_keeps_its_enclosure_when_selecting_document(
+    content_source, process_attachments, html_text
+):
+    plain = MIMEText("Plain document.")
+    plain.add_header("Content-Disposition", "inline", filename="doc.txt")
+    note = MIMEText("Independent enclosure.")
+    note.add_header("Content-Disposition", "attachment", filename="note.txt")
+    compound = _mixed(MIMEText(html_text, "html"), note)
+    compound.add_header("Content-Disposition", "inline", filename="doc.eml")
+    renditions = MIMEMultipart("alternative")
+    renditions.attach(plain)
+    renditions.attach(compound)
+    message = _mixed(_alternative_body("Outer body."), renditions)
+    elements = partition_email(
+        file=io.BytesIO(message.as_bytes()),
+        metadata_filename="outer.eml",
+        content_source=content_source,
+        process_attachments=process_attachments,
+        skip_headers_and_footers=True,
+        languages=["eng"],
+    )
+    expected = [("Outer body.", "outer.eml", "message/rfc822", None)]
+    if process_attachments:
+        if content_source == "text/html" and html_text.startswith("<p>"):
+            expected.append(("HTML document.", "doc.eml", "message/rfc822", "outer.eml"))
+        else:
+            expected.append(("Plain document.", "doc.txt", "text/plain", "outer.eml"))
+        expected.append(("Independent enclosure.", "note.txt", "text/plain", "doc.eml"))
+    assert [
+        (e.text, e.metadata.filename, e.metadata.filetype, e.metadata.attached_to_filename)
+        for e in elements
+    ] == expected
+
+
+@pytest.mark.parametrize("content_source", ["text/plain", "text/html"])
+@pytest.mark.parametrize("process_attachments", [True, False])
+def test_promoted_multipart_body_has_one_role(content_source, process_attachments, monkeypatch):
+    note = MIMEText("Separate note.")
+    note.add_header("Content-Disposition", "attachment", filename="note.txt")
+    rich = _mixed(_html("Rich body."), note)
+    rich.add_header("Content-Disposition", "inline", filename="rich.eml")
+    message = MIMEMultipart("alternative")
+    message.attach(MIMEText("Plain body."))
+    message.attach(rich)
+    data = message.as_bytes()
+    ctx = EmailPartitioningContext(
+        file=io.BytesIO(data),
+        content_source=content_source,
+        process_attachments=process_attachments,
+    )
+
+    seen = set()
+    classify = _MessagePlanner._classify
+
+    def classify_once(planner, part, is_message_root, named_primary):
+        key = (part, is_message_root, named_primary)
+        assert key not in seen
+        seen.add(key)
+        return classify(planner, part, is_message_root, named_primary)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(_MessagePlanner, "_classify", classify_once)
+        (group,) = ctx.parts.body
+    assert seen
+    assert all(choice.rendition_file is None for choice in group.choices)
+    elements = partition_email(
+        file=io.BytesIO(data),
+        content_source=content_source,
+        process_attachments=process_attachments,
+        metadata_filename="outer.eml",
+        languages=["eng"],
+    )
+    expected = [("Plain body." if content_source == "text/plain" else "Rich body.", None)]
+    if process_attachments:
+        expected.append(("Separate note.", "outer.eml"))
+    assert [(e.text, e.metadata.attached_to_filename) for e in elements] == expected
+
+
+@pytest.mark.parametrize("content_source", ["text/plain", "text/html"])
+@pytest.mark.parametrize("process_attachments", [True, False])
+@pytest.mark.parametrize("preferred_content", ["usable", "empty", "filtered"])
+@pytest.mark.parametrize("in_mixed", [True, False])
+def test_parallel_body_preserves_local_element_based_fallback(
+    content_source, process_attachments, preferred_content, in_mixed
+):
+    prefer_html = content_source == "text/html"
+    plain = "" if not prefer_html and preferred_content == "empty" else "Plain body."
+    html = "<p>Rich body.</p>"
+    if prefer_html:
+        if preferred_content == "empty":
+            html = ""
+        elif preferred_content == "filtered":
+            html = "<header>Filtered body.</header>"
+    wrapper = MIMEMultipart("parallel")
+    wrapper.attach(MIMEText(plain))
+    wrapper.attach(MIMEText(html, "html"))
+    note = MIMEText("Separate note.")
+    note.add_header("Content-Disposition", "attachment", filename="note.txt")
+    wrapper.attach(note)
+    message = _mixed(wrapper, _html("Next fragment.")) if in_mixed else wrapper
+    elements = partition_email(
+        file=io.BytesIO(message.as_bytes()),
+        metadata_filename="outer.eml",
+        content_source=content_source,
+        process_attachments=process_attachments,
+        skip_headers_and_footers=True,
+        languages=["eng"],
+    )
+    chose_html = (prefer_html and preferred_content == "usable") or not plain
+    expected = [("Rich body." if chose_html else "Plain body.", "outer.eml", None)]
+    if in_mixed:
+        expected.append(("Next fragment.", "outer.eml", None))
+    if process_attachments:
+        expected.append(("Separate note.", "note.txt", "outer.eml"))
+    assert [
+        (e.text, e.metadata.filename, e.metadata.attached_to_filename) for e in elements
+    ] == expected
+
+
+def test_parallel_fallback_preserves_selected_subtype_inside_an_alternative():
+    message = MIMEMultipart("parallel")
+    message.attach(MIMEText("", "html"))
+    second = MIMEMultipart("alternative")
+    second.attach(_html("Other HTML."))
+    second.attach(MIMEText("Plain fallback."))
+    message.attach(second)
+    elements = partition_email(file=io.BytesIO(message.as_bytes()), languages=["eng"])
+    assert [e.text for e in elements] == ["Plain fallback."]
+
+
+@pytest.mark.parametrize("process_attachments", [False, True])
+def test_parallel_fallback_leaves_a_named_inline_file_attached(process_attachments):
+    message = MIMEMultipart("parallel")
+    message.attach(MIMEText("<header>Filtered.</header>", "html"))
+    file = MIMEText("Separate file.")
+    file.add_header("Content-Disposition", "inline", filename="notes.txt")
+    message.attach(file)
+    elements = partition_email(
+        file=io.BytesIO(message.as_bytes()),
+        metadata_filename="message.eml",
+        skip_headers_and_footers=True,
+        process_attachments=process_attachments,
+        languages=["eng"],
+    )
+    assert [(e.text, e.metadata.filename, e.metadata.attached_to_filename) for e in elements] == (
+        [("Separate file.", "notes.txt", "message.eml")] if process_attachments else []
+    )
+
+
+@pytest.mark.parametrize("content_source", ["text/plain", "text/html"])
+@pytest.mark.parametrize("process_attachments", [False, True])
+@pytest.mark.parametrize("wrapped", [False, True])
+@pytest.mark.parametrize("empty_preferred", [False, True])
+def test_parallel_sole_named_body_keeps_the_other_rendition_for_fallback(
+    content_source, process_attachments, wrapped, empty_preferred
+):
+    prefer_html = content_source == "text/html"
+    plain = MIMEText("" if empty_preferred and not prefer_html else "Plain body.")
+    plain.add_header("Content-Disposition", "inline", filename="plain.txt")
+    html = MIMEText(
+        "<header>Filter.</header>" if empty_preferred and prefer_html else "<p>Rich body.</p>",
+        "html",
+    )
+    html.set_param("name", "rich.html")
+    note = MIMEText("Separate enclosure.")
+    note.add_header("Content-Disposition", "attachment", filename="note.txt")
+    wrapper = MIMEMultipart("parallel")
+    for part in (plain, html, note):
+        wrapper.attach(part)
+    message = _mixed(wrapper) if wrapped else wrapper
+    del message["Subject"]
+    message["Subject"] = "Outer subject"
+    elements = partition_email(
+        file=io.BytesIO(message.as_bytes()),
+        metadata_filename="message.eml",
+        content_source=content_source,
+        process_attachments=process_attachments,
+        skip_headers_and_footers=True,
+        languages=["eng"],
+    )
+    selected_html = prefer_html != empty_preferred
+    expected = [
+        ("Rich body." if selected_html else "Plain body.", "message.eml", "message/rfc822", None)
+    ]
+    if process_attachments:
+        expected.append(("Separate enclosure.", "note.txt", "text/plain", "message.eml"))
+    assert [
+        (e.text, e.metadata.filename, e.metadata.filetype, e.metadata.attached_to_filename)
+        for e in elements
+    ] == expected
+    assert elements[0].metadata.subject == "Outer subject"
+
+
+@pytest.mark.parametrize("unexpected_error", [False, True])
+def test_named_compound_rendition_uses_attachment_error_policy(monkeypatch, unexpected_error):
+    from unstructured.partition import email as email_module
+
+    plain = MIMEText("Fallback document.")
+    plain.set_param("name", "doc.txt")
+    note = MIMEText("Separate enclosure.")
+    note.add_header("Content-Disposition", "attachment", filename="note.txt")
+    compound = _mixed(_html("Unavailable."), note)
+    compound.add_header("Content-Disposition", "inline", filename="doc.eml")
+    documents = MIMEMultipart("alternative")
+    documents.attach(plain)
+    documents.attach(compound)
+    message = _mixed(MIMEText("Outer body."), documents)
+    error = RuntimeError if unexpected_error else FileNotFoundError
+
+    def fail_html(**kwargs):
+        raise error("Attachment delegate unavailable.")
+
+    monkeypatch.setattr(email_module, "partition_html", fail_html)
+    options = {
+        "file": io.BytesIO(message.as_bytes()),
+        "metadata_filename": "outer.eml",
+        "languages": ["eng"],
+    }
+    if unexpected_error:
+        with pytest.raises(RuntimeError, match="Attachment delegate unavailable"):
+            partition_email(**options)
+        return
+    elements = partition_email(**options)
+    assert [(e.text, e.metadata.attached_to_filename) for e in elements] == [
+        ("Outer body.", None),
+        ("Fallback document.", "outer.eml"),
+        ("Separate enclosure.", "doc.eml"),
+    ]
+
+
+@pytest.mark.parametrize("content_source", ["text/html", "text/plain"])
+@pytest.mark.parametrize("process_attachments", [False, True])
+@pytest.mark.parametrize("wrapped", [False, True])
+@pytest.mark.parametrize("usable_preferred", [False, True])
+def test_mixed_sole_named_body_consumes_a_file_only_when_needed_for_fallback(
+    content_source, process_attachments, wrapped, usable_preferred
+):
+    prefer_html = content_source == "text/html"
+    plain = MIMEText("Plain text." if prefer_html or usable_preferred else "")
+    plain.add_header("Content-Disposition", "inline", filename="body.txt")
+    html = MIMEText(
+        "<header>Filtered.</header>"
+        if prefer_html and not usable_preferred
+        else "<p>Rich text.</p>",
+        "html",
+    )
+    html.set_param("name", "body.html")
+    note = MIMEText("Independent note.")
+    note.add_header("Content-Disposition", "attachment", filename="note.txt")
+    mixed = _mixed(plain, html, note)
+    if wrapped:
+        message = MIMEMultipart("parallel")
+        message.attach(mixed)
+    else:
+        message = mixed
+    del message["Subject"]
+    message["Subject"] = "Message subject"
+    elements = partition_email(
+        file=io.BytesIO(message.as_bytes()),
+        metadata_filename="outer.eml",
+        content_source=content_source,
+        process_attachments=process_attachments,
+        skip_headers_and_footers=True,
+        languages=["eng"],
+    )
+    body_text = "Rich text." if prefer_html == usable_preferred else "Plain text."
+    expected = [(body_text, "outer.eml", "message/rfc822", None)]
+    if process_attachments:
+        if usable_preferred:
+            expected.append(
+                ("Plain text.", "body.txt", "text/plain", "outer.eml")
+                if prefer_html
+                else ("Rich text.", "body.html", "text/html", "outer.eml")
+            )
+        expected.append(("Independent note.", "note.txt", "text/plain", "outer.eml"))
+    assert [
+        (e.text, e.metadata.filename, e.metadata.filetype, e.metadata.attached_to_filename)
+        for e in elements
+    ] == expected
+    assert elements[0].metadata.subject == "Message subject"
+
+
+def test_fallback_used_inside_attached_compound_is_not_emitted_again():
+    html = MIMEText("<header>Filtered.</header>", "html")
+    html.set_param("name", "rich.html")
+    plain = MIMEText("Compound body.")
+    plain.set_param("name", "plain.txt")
+    note = MIMEText("Independent note.")
+    note.add_header("Content-Disposition", "attachment", filename="note.txt")
+    document = _mixed(html, plain, note)
+    document.add_header("Content-Disposition", "inline", filename="document.eml")
+    message = _mixed(MIMEText("Outer body."), document)
+    elements = partition_email(
+        file=io.BytesIO(message.as_bytes()),
+        metadata_filename="outer.eml",
+        skip_headers_and_footers=True,
+        languages=["eng"],
+    )
+    assert [(e.text, e.metadata.filename, e.metadata.attached_to_filename) for e in elements] == [
+        ("Outer body.", "outer.eml", None),
+        ("Compound body.", "document.eml", "outer.eml"),
+        ("Independent note.", "note.txt", "document.eml"),
+    ]
+
+
+@pytest.mark.parametrize("process_attachments", [False, True])
+@pytest.mark.parametrize("content_source", ["text/plain", "text/html"])
+def test_alternative_promotes_the_complete_compound_body_plan(content_source, process_attachments):
+    prefer_html = content_source == "text/html"
+    plain = MIMEText("Plain fallback." if prefer_html else "")
+    plain.set_param("name", "body.txt")
+    html = MIMEText(
+        "<header>Filtered.</header>" if prefer_html else "<p>HTML fallback.</p>", "html"
+    )
+    html.set_param("name", "body.html")
+    note = MIMEText("Independent note.")
+    note.add_header("Content-Disposition", "attachment", filename="note.txt")
+    compound = _mixed(plain, html, note)
+    compound.add_header("Content-Disposition", "inline", filename="doc.eml")
+    message = MIMEMultipart("alternative")
+    message.attach(MIMEText("", "html" if prefer_html else "plain"))
+    message.attach(compound)
+    elements = partition_email(
+        file=io.BytesIO(message.as_bytes()),
+        metadata_filename="outer.eml",
+        content_source=content_source,
+        process_attachments=process_attachments,
+        skip_headers_and_footers=True,
+        languages=["eng"],
+    )
+    expected = [("Plain fallback." if prefer_html else "HTML fallback.", "outer.eml", None)]
+    if process_attachments:
+        expected.append(("Independent note.", "note.txt", "outer.eml"))
+    assert [
+        (e.text, e.metadata.filename, e.metadata.attached_to_filename) for e in elements
+    ] == expected
+
+
+@pytest.mark.parametrize("content_source", ["text/plain", "text/html"])
+@pytest.mark.parametrize("process_attachments", [False, True])
+@pytest.mark.parametrize("disposition", ["inline", "attachment", None])
+@pytest.mark.parametrize("outer_empty", [False, True])
+def test_parallel_branch_requires_its_fallback_to_be_body_content(
+    content_source, process_attachments, disposition, outer_empty
+):
+    preferred = "html" if content_source == "text/html" else "plain"
+    other = "plain" if preferred == "html" else "html"
+
+    def text_part(value, subtype):
+        return MIMEText(f"<p>{value}</p>" if subtype == "html" else value, subtype)
+
+    outer = MIMEMultipart("parallel")
+    outer.attach(text_part("" if outer_empty else "Outer body.", preferred))
+    nested = MIMEMultipart("mixed")
+    # These ordinary message headers let automatic file dispatch recognize the enclosed email.
+    del nested["Content-Type"]
+    del nested["MIME-Version"]
+    nested["Date"] = "Thu, 1 Jan 2026 12:00:00 +0000"
+    nested["Message-ID"] = "<nested@example.org>"
+    nested["Subject"] = "Nested document"
+    nested["From"] = "sender@example.org"
+    nested["To"] = "reader@example.org"
+    nested["MIME-Version"] = "1.0"
+    nested["Content-Type"] = "multipart/mixed"
+    nested.attach(text_part("Nested body.", preferred))
+    note = text_part("Other text.", other)
+    if disposition:
+        note.add_header(
+            "Content-Disposition",
+            disposition,
+            filename="note.txt" if other == "plain" else "note.html",
+        )
+    nested.attach(note)
+    outer.attach(nested)
+    options = {
+        "metadata_filename": "outer.eml",
+        "content_source": content_source,
+        "process_attachments": process_attachments,
+        "languages": ["eng"],
+    }
+    data = outer.as_bytes()
+    direct = partition_email(file=io.BytesIO(data), **options)
+    automatic = partition(file=io.BytesIO(data), content_type="message/rfc822", **options)
+    expected = [] if outer_empty else [("Outer body.", "outer.eml", None)]
+    if disposition is None:
+        if outer_empty:
+            expected.extend(
+                [("Nested body.", "outer.eml", None), ("Other text.", "outer.eml", None)]
+            )
+    elif process_attachments:
+        expected.extend(
+            [("Nested body.", None, "outer.eml"), ("Other text.", note.get_filename(), "outer.eml")]
+        )
+    for elements in (direct, automatic):
+        assert [
+            (e.text, e.metadata.filename, e.metadata.attached_to_filename) for e in elements
+        ] == expected
+
+
+@pytest.mark.parametrize("content_source", ["text/html", "text/plain"])
+@pytest.mark.parametrize("process_attachments", [False, True])
+@pytest.mark.parametrize("primary_usable", [True, False])
+@pytest.mark.parametrize("inside_attachment", [False, True])
+def test_promoted_compound_keeps_each_descendant_in_one_role(
+    content_source, process_attachments, primary_usable, inside_attachment
+):
+    prefer_html = content_source == "text/html"
+    preferred, other = ("html", "plain") if prefer_html else ("plain", "html")
+    primary = MIMEText(
+        "Preferred body."
+        if primary_usable
+        else ("<header>Filtered.</header>" if prefer_html else ""),
+        preferred,
+    )
+    primary.set_param("name", "primary.html" if prefer_html else "primary.txt")
+    fallback = MIMEText("<p>Named fallback.</p>" if other == "html" else "Named fallback.", other)
+    fallback.set_param("name", "fallback.html" if other == "html" else "fallback.txt")
+    note = MIMEText("Independent note.")
+    note.add_header("Content-Disposition", "attachment", filename="note.txt")
+    compound = _mixed(MIMEText("Compound body.", preferred), fallback, note)
+    compound.add_header("Content-Disposition", "inline", filename="fallback.eml")
+    message = _mixed(primary, compound)
+    if inside_attachment:
+        message.add_header("Content-Disposition", "inline", filename="inner.eml")
+        message = _mixed(MIMEText("Outer message."), message)
+    options = {
+        "metadata_filename": "outer.eml",
+        "content_source": content_source,
+        "process_attachments": process_attachments,
+        "skip_headers_and_footers": True,
+        "languages": ["eng"],
+    }
+    direct = partition_email(file=io.BytesIO(message.as_bytes()), **options)
+    automatic = partition(
+        file=io.BytesIO(message.as_bytes()), content_type="message/rfc822", **options
+    )
+    name, owner = ("inner.eml", "outer.eml") if inside_attachment else ("outer.eml", None)
+    expected = (
+        [("Outer message.", "outer.eml", "message/rfc822", None)] if inside_attachment else []
+    )
+    if not inside_attachment or process_attachments:
+        if primary_usable:
+            expected.append(("Preferred body.", name, "message/rfc822", owner))
+            if process_attachments:
+                expected.extend(
+                    [
+                        ("Compound body.", "fallback.eml", "message/rfc822", name),
+                        (
+                            "Named fallback.",
+                            fallback.get_filename(),
+                            f"text/{other}",
+                            "fallback.eml",
+                        ),
+                        ("Independent note.", "note.txt", "text/plain", "fallback.eml"),
+                    ]
+                )
+        else:
+            expected.extend(
+                [
+                    ("Compound body.", name, "message/rfc822", owner),
+                    ("Named fallback.", name, "message/rfc822", owner),
+                ]
+            )
+            if process_attachments:
+                expected.append(("Independent note.", "note.txt", "text/plain", name))
+    for elements in (direct, automatic):
+        assert [
+            (e.text, e.metadata.filename, e.metadata.filetype, e.metadata.attached_to_filename)
+            for e in elements
+        ] == expected
+
+
+@pytest.mark.parametrize("process_attachments", [False, True])
+def test_signed_mixed_content_keeps_its_anonymous_body_and_gates_named_html(process_attachments):
+    named = _html("Named file.")
+    named.set_param("name", "note.html")
+    wrapper = MIMEMultipart("signed")
+    wrapper.attach(_mixed(MIMEText("Anonymous signed body."), named))
+    wrapper.attach(MIMEApplication(b"", _subtype="pgp-signature"))
+    elements = partition_email(
+        file=io.BytesIO(wrapper.as_bytes()),
+        metadata_filename="wrapper.eml",
+        process_attachments=process_attachments,
+        languages=["eng"],
+    )
+    expected = [("Anonymous signed body.", "wrapper.eml", None)]
+    if process_attachments:
+        expected.append(("Named file.", "note.html", "wrapper.eml"))
+    assert [
+        (e.text, e.metadata.filename, e.metadata.attached_to_filename) for e in elements
+    ] == expected
+
+
+@pytest.mark.parametrize("wrapper", ["signed", "related"])
+def test_named_primary_remains_the_body_of_a_wrapper(wrapper):
+    body = MIMEText("Named primary.")
+    body.add_header("Content-Disposition", "inline", filename="named.txt")
+    container = MIMEMultipart(wrapper)
+    container.attach(body)
+    if wrapper == "signed":
+        container.attach(MIMEApplication(b"", _subtype="pgp-signature"))
+    message = _mixed(container, _html("Outer continuation.")) if wrapper == "related" else container
+    elements = partition_email(file=io.BytesIO(message.as_bytes()), process_attachments=False)
+    assert [e.text for e in elements] == (
+        ["Named primary.", "Outer continuation."] if wrapper == "related" else ["Named primary."]
+    )
+
+
+@pytest.mark.parametrize("content_source", ["text/plain", "text/html"])
+@pytest.mark.parametrize("process_attachments", [False, True])
+@pytest.mark.parametrize("file_first", [False, True])
+@pytest.mark.parametrize("nested", [False, True])
+def test_partition_email_separates_named_inline_files(
+    content_source: str, process_attachments: bool, file_first: bool, nested: bool
+):
+    body = MIMEText("Read this body.")
+    txt = MIMEText("Read the text file.")
+    txt.add_header("Content-Disposition", "inline", filename="notes.txt")
+    html = _html("Read the HTML file.")
+    html.set_param("name", "notes.html")
+
+    files = [_mixed(html, txt)] if nested else [html, txt]
+    children = [*files, body] if file_first else [body, *files]
+    elements = partition_email(
+        file=io.BytesIO(_mixed(*children, MIMEText("The footer.")).as_bytes()),
+        content_source=content_source,
+        metadata_filename="outer.eml",
+        process_attachments=process_attachments,
+    )
+
+    expected = [
+        ("Read this body.", "outer.eml", None, "message/rfc822"),
+        ("The footer.", "outer.eml", None, "message/rfc822"),
+    ]
+    if process_attachments:
+        expected += [
+            ("Read the HTML file.", "notes.html", "outer.eml", "text/html"),
+            ("Read the text file.", "notes.txt", "outer.eml", "text/plain"),
+        ]
+    assert [
+        (e.text, e.metadata.filename, e.metadata.attached_to_filename, e.metadata.filetype)
+        for e in elements
+    ] == expected
+
+
+@pytest.mark.parametrize("process_attachments", [False, True])
+@pytest.mark.parametrize("has_html_continuation", [False, True])
+def test_alternative_fallback_respects_mixed_body_and_attachment_boundaries(
+    process_attachments: bool, has_html_continuation: bool
+):
+    note = MIMEText("Attached note.")
+    note.add_header("Content-Disposition", "inline", filename="note.txt")
+    html = _mixed(MIMEText("<header>Removed banner.</header>", "html"), note)
+    if has_html_continuation:
+        html.attach(_html("Later HTML fragment."))
+    alternative = MIMEMultipart("alternative")
+    alternative.attach(MIMEText("Plain fallback."))
+    alternative.attach(html)
+    message = _mixed(_html("Introduction."), alternative, _html("Outer continuation."))
+
+    elements = partition_email(
+        file=io.BytesIO(message.as_bytes()),
+        metadata_filename="outer.eml",
+        process_attachments=process_attachments,
+        skip_headers_and_footers=True,
+        languages=["eng"],
+    )
+
+    expected = [
+        ("Introduction.", "outer.eml", None),
+        ("Later HTML fragment." if has_html_continuation else "Plain fallback.", "outer.eml", None),
+        ("Outer continuation.", "outer.eml", None),
+    ]
+    if process_attachments:
+        expected.append(("Attached note.", "note.txt", "outer.eml"))
+    assert [
+        (e.text, e.metadata.filename, e.metadata.attached_to_filename) for e in elements
+    ] == expected
+
+
+def test_partition_email_keeps_a_named_primary_body_when_no_anonymous_body_exists():
+    body = MIMEText("This is the named primary body.")
+    body.add_header("Content-Disposition", "inline", filename="body.txt")
+    elements = partition_email(
+        file=io.BytesIO(_mixed(body).as_bytes()),
+        metadata_filename="outer.eml",
+        process_attachments=False,
+    )
+    assert [(e.text, e.metadata.filename) for e in elements] == [
+        ("This is the named primary body.", "outer.eml")
+    ]
+
+
+@pytest.mark.parametrize("container", ["mixed", "alternative"])
+@pytest.mark.parametrize("image_filename", [None, "logo.gif"])
+def test_partition_email_preserves_nested_related_text_without_dispatching_cid_images(
+    container: str, image_filename: str | None, caplog: LogCaptureFixture, request: FixtureRequest
+):
+    message = MIMEMultipart(container)
+    message.attach(_related_body("The HTML body.", image_filename))
+    message.attach(MIMEText("A plain fragment."))
+    delegate = function_mock(request, "unstructured.partition.auto.partition", wraps=partition)
+    if container == "mixed":
+        note = MIMEText("Read the note.")
+        note.add_header("Content-Disposition", "attachment", filename="note.txt")
+        message.attach(note)
+    elements = partition_email(file=io.BytesIO(message.as_bytes()), process_attachments=True)
+    expected = (
+        ["The HTML body.", "A plain fragment.", "Read the note."]
+        if container == "mixed"
+        else ["The HTML body."]
+    )
+    assert [e.text for e in elements] == expected
+    assert "Skipping attachment" not in caplog.text
+    assert [c.kwargs["metadata_filename"] for c in delegate.call_args_list] == (
+        ["note.txt"] if container == "mixed" else []
+    )
+
+
+@pytest.mark.parametrize("chunking_strategy", [None, "basic"])
+@pytest.mark.parametrize("unique_element_ids", [False, True])
+def test_partition_email_assigns_ids_across_parts(
+    chunking_strategy: str | None, unique_element_ids: bool
+):
+    html = "<html><body><h1>Status</h1><p>This is the current status.</p></body></html>"
+    message = _mixed(MIMEText(html, "html"), MIMEText(html, "html"))
+    for _ in range(2):
+        attachment = MIMEText(html, "html")
+        attachment.add_header("Content-Disposition", "attachment", filename="same.html")
+        message.attach(attachment)
+    data = message.as_bytes()
+
+    def read() -> list[Element]:
+        return partition_email(
+            file=io.BytesIO(data),
+            metadata_filename="outer.eml",
+            languages=["eng"],
+            chunking_strategy=chunking_strategy,
+            unique_element_ids=unique_element_ids,
+        )
+
+    elements = read()
+    if chunking_strategy:
+        assert [e.text for e in elements] == ["Status\n\nThis is the current status."] * 4
+    else:
+        assert [e.text for e in elements] == ["Status", "This is the current status."] * 4
+        assert [e.metadata.parent_id for e in elements[1::2]] == [e.id for e in elements[::2]]
+    ids = [e.id for e in elements]
+    assert len(set(ids)) == len(ids)
+    second_ids = [e.id for e in read()]
+    if unique_element_ids:
+        assert set(ids).isdisjoint(second_ids)
+    else:
+        assert ids == second_ids
 
 
 def test_partition_email_from_filename_malformed_encoding():
@@ -515,6 +1598,7 @@ def test_partition_email_can_process_attachments():
     attachment_element = elements[-1]
     assert attachment_element.text == "Hey this is a fake attachment!"
     assert attachment_element.metadata.filename == "fake-attachment.txt"
+    assert attachment_element.id == "5c87a02d321430d72d6a3ce538e9dd45"
     assert attachment_element.metadata.attached_to_filename == "fake-email-attachment.eml"
 
 
@@ -762,6 +1846,34 @@ class DescribeEmailPartitionerOptions:
     def and_it_returns_None_when_the_email_has_no_body(self):
         ctx = EmailPartitioningContext(example_doc_path("eml/mime-no-body.eml"))
         assert ctx.body_part is None
+
+    # -- .body_parts -----------------------------
+
+    def it_returns_just_the_body_part_when_the_body_is_in_one_part(self):
+        ctx = EmailPartitioningContext(example_doc_path("eml/mime-different-plain-html.eml"))
+        assert ctx.body_parts == [ctx.body_part]
+
+    def and_it_returns_every_inline_part_of_a_body_split_by_an_inline_attachment(self):
+        ctx = EmailPartitioningContext(
+            example_doc_path("eml/mime-html-split-by-inline-attachment.eml")
+        )
+
+        contents = [part.get_content() for part in ctx.body_parts]
+
+        assert len(contents) == 2
+        assert "Here is the report." in contents[0]
+        assert "Let me know what you think." in contents[1]
+
+    def and_it_returns_the_plain_text_part_alone_when_that_is_preferred(self):
+        ctx = EmailPartitioningContext(
+            example_doc_path("eml/mime-html-split-by-inline-attachment.eml"),
+            content_source="text/plain",
+        )
+        assert ctx.body_parts == [ctx.body_part]
+
+    def and_it_returns_no_parts_when_the_email_has_no_body(self):
+        ctx = EmailPartitioningContext(example_doc_path("eml/mime-no-body.eml"))
+        assert ctx.body_parts == []
 
     # -- .cc_addresses ---------------------------
 
