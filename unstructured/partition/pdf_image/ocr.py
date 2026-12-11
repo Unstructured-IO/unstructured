@@ -18,7 +18,7 @@ from unstructured.partition.common.lang import tesseract_to_paddle_language
 from unstructured.partition.pdf_image.analysis.layout_dump import OCRLayoutDumper
 from unstructured.partition.pdf_image.pdf_image_utils import convert_pdf_to_image, valid_text
 from unstructured.partition.pdf_image.pdfminer_processing import (
-    aggregate_embedded_text_by_block,
+    aggregate_embedded_text_by_blocks,
     bboxes1_is_almost_subregion_of_bboxes2,
 )
 from unstructured.partition.utils.config import env_config
@@ -399,12 +399,15 @@ def merge_out_layout_with_ocr_layout(
     invalid_text_indices = [i for i, text in enumerate(out_layout.texts) if not valid_text(text)]
     out_layout.texts = out_layout.texts.astype(object)
 
-    for idx in invalid_text_indices:
-        out_layout.texts[idx], _ = aggregate_embedded_text_by_block(
-            target_region=out_layout.slice([idx]),
-            source_regions=ocr_layout,
-            subregion_threshold=subregion_threshold,
-        )
+    # -- the OCR path only needs the text, so skip the IoU behind `is_extracted` --
+    aggregated = aggregate_embedded_text_by_blocks(
+        target_regions=out_layout.slice(invalid_text_indices),
+        source_regions=ocr_layout,
+        subregion_threshold=subregion_threshold,
+        with_is_extracted=False,
+    )
+    for idx, (text, _) in zip(invalid_text_indices, aggregated):
+        out_layout.texts[idx] = text
 
     final_layout = (
         supplement_layout_with_ocr_elements(out_layout, ocr_layout)

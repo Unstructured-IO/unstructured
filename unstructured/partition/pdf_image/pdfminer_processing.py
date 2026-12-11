@@ -820,12 +820,19 @@ def merge_inferred_with_extracted_layout(
         # so that we can modify the text without worrying about hitting length limit
         merged_layout.texts = merged_layout.texts.astype(object)
         merged_layout.is_extracted_array = merged_layout.is_extracted_array.astype(object)
+        missing = [i for i, text in enumerate(merged_layout.texts) if text is None]
+        aggregated = dict(
+            zip(
+                missing,
+                aggregate_embedded_text_by_blocks(
+                    target_regions=merged_layout.slice(missing),
+                    source_regions=extracted_page_layout,
+                ),
+            )
+        )
         for i, text in enumerate(merged_layout.texts):
             if text is None:
-                text, is_extracted = aggregate_embedded_text_by_block(
-                    target_region=merged_layout.slice([i]),
-                    source_regions=extracted_page_layout,
-                )
+                text, is_extracted = aggregated[i]
                 if merged_layout.element_class_id_map[merged_layout.element_class_ids[i]] not in (
                     "Image",
                     "Picture",
@@ -941,12 +948,74 @@ def aggregate_embedded_text_by_block(
         .sum(axis=1)
         .astype(bool)
     )
+    return _aggregate_selected_text(
+        np.flatnonzero(mask),
+        target_region.element_coords[0, :],
+        source_regions,
+        text_coverage_threshold,
+    )
 
-    selected = source_regions.slice(mask)
+
+# -- upper bound on the source-by-target cells `aggregate_embedded_text_by_blocks` tests at once;
+# -- `bboxes1_is_almost_subregion_of_bboxes2` makes about 20 bytes of temporaries per cell --
+_MAX_SUBREGION_MASK_CELLS = 1 << 18
+
+
+def aggregate_embedded_text_by_blocks(
+    target_regions: TextRegions,
+    source_regions: TextRegions,
+    subregion_threshold: float = env_config.EMBEDDED_TEXT_AGGREGATION_SUBREGION_THRESHOLD,
+    text_coverage_threshold: float = env_config.TEXT_COVERAGE_THRESHOLD,
+    with_is_extracted: bool = True,
+) -> list[tuple[str, IsExtracted | None]]:
+    """`aggregate_embedded_text_by_block` for each region in `target_regions`.
+
+    The source-by-target subregion test runs on chunks of targets rather than once per target,
+    with each chunk capped at `_MAX_SUBREGION_MASK_CELLS` cells to bound memory. Each pair is
+    tested independently, so the result is identical to calling the single-target function per
+    region. Pass `with_is_extracted=False` when only the text is needed: the IoU is then skipped
+    and the second item of each tuple is None.
+    """
+
+    n_targets = len(target_regions)
+    if n_targets == 0:
+        return []
+    if len(source_regions) == 0:
+        return [("", None)] * n_targets
+
+    source_coords = source_regions.element_coords
+    target_coords = target_regions.element_coords
+    chunk = max(1, _MAX_SUBREGION_MASK_CELLS // len(source_regions))
+    results: list[tuple[str, IsExtracted | None]] = []
+    for lo in range(0, n_targets, chunk):
+        # -- transposed so each target's mask is a contiguous row --
+        masks = bboxes1_is_almost_subregion_of_bboxes2(
+            source_coords, target_coords[lo : lo + chunk], subregion_threshold
+        ).T
+        for j, row in enumerate(masks, start=lo):
+            indices = np.flatnonzero(row)
+            if with_is_extracted:
+                results.append(
+                    _aggregate_selected_text(
+                        indices, target_coords[j], source_regions, text_coverage_threshold
+                    )
+                )
+            else:
+                results.append((" ".join([t for t in source_regions.texts[indices] if t]), None))
+    return results
+
+
+def _aggregate_selected_text(
+    indices: np.ndarray,
+    target_coords: np.ndarray,
+    source_regions: TextRegions,
+    text_coverage_threshold: float,
+) -> tuple[str, IsExtracted]:
+    selected = source_regions.slice(indices)
     text = " ".join([text for text in selected.texts if text])
 
-    if mask.any():
-        iou = _aggregated_iou(selected.element_coords, target_region.element_coords[0, :])
+    if indices.size:
+        iou = _aggregated_iou(selected.element_coords, target_coords)
 
         fully_filled = (
             all(flag == IsExtracted.TRUE for flag in selected.is_extracted_array)

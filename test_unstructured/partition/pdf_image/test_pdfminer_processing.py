@@ -25,6 +25,7 @@ from unstructured.partition.pdf_image.pdfminer_processing import (
     _rotate_bboxes,
     _validate_bbox,
     aggregate_embedded_text_by_block,
+    aggregate_embedded_text_by_blocks,
     bboxes1_is_almost_subregion_of_bboxes2,
     boxes_self_iou,
     calculate_bbox_area,
@@ -241,6 +242,46 @@ def test_aggregate_not_filling_target():
     assert extracted.value == "false"
 
 
+@pytest.mark.parametrize("with_is_extracted", [True, False])
+@pytest.mark.parametrize("max_cells", [1 << 18, 64])  # -- 64 forces many small chunks --
+def test_aggregate_embedded_text_by_blocks_matches_per_block(
+    with_is_extracted, max_cells, monkeypatch
+):
+    monkeypatch.setattr(
+        "unstructured.partition.pdf_image.pdfminer_processing._MAX_SUBREGION_MASK_CELLS",
+        max_cells,
+    )
+    rng = np.random.default_rng(0)
+    for _ in range(50):
+        n_src, n_tgt = int(rng.integers(0, 80)), int(rng.integers(0, 12))
+        src_xy = rng.uniform(0, 1000, (n_src, 2))
+        tgt_xy = rng.uniform(0, 800, (n_tgt, 2))
+        sources = TextRegions(
+            element_coords=np.hstack([src_xy, src_xy + rng.uniform(1, 60, (n_src, 2))]),
+            texts=np.array([f"t{i}" if i % 7 else "" for i in range(n_src)], dtype=object),
+            sources=np.array(["pdfminer"] * n_src, dtype=object),
+            is_extracted_array=rng.choice(
+                np.array([IsExtracted.TRUE, IsExtracted.PARTIAL], dtype=object), n_src
+            ),
+        )
+        targets = TextRegions(
+            element_coords=np.hstack([tgt_xy, tgt_xy + rng.uniform(1, 300, (n_tgt, 2))]),
+            texts=np.array([None] * n_tgt, dtype=object),
+            sources=np.array(["detector"] * n_tgt, dtype=object),
+        )
+
+        batched = aggregate_embedded_text_by_blocks(
+            targets, sources, with_is_extracted=with_is_extracted
+        )
+
+        expected = [
+            aggregate_embedded_text_by_block(targets.slice([j]), sources) for j in range(n_tgt)
+        ]
+        if not with_is_extracted:
+            expected = [(text, None) for text, _ in expected]
+        assert batched == expected
+
+
 def _scalar_aggregated_iou(box1s, box2):
     """Reference: the per-box loop `_aggregated_iou` used before it was vectorized."""
     intersection = 0.0
@@ -252,7 +293,21 @@ def _scalar_aggregated_iou(box1s, box2):
     return 1.0 if union == 0 else intersection / union
 
 
-@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        pytest.param(
+            np.float32,
+            # -- NumPy 1 promotes `0.0 + np.float32` to float64, so the old loop accumulated the
+            # -- intersection in float64 there. Production coords are always float64. --
+            marks=pytest.mark.skipif(
+                np.lib.NumpyVersion(np.__version__) < "2.0.0",
+                reason="float32 scalar promotion differs before NumPy 2 (NEP 50)",
+            ),
+        ),
+        np.float64,
+    ],
+)
 def test_aggregated_iou_matches_scalar_loop_bit_for_bit(dtype):
     # -- the result is compared against a coverage threshold, so a last-bit difference could
     # -- flip `is_extracted` at the boundary; require exact equality and the same dtype --
