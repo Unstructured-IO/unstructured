@@ -895,8 +895,9 @@ def test_partition_pptx_top_level_shape_visibility_is_unchanged(tmp_path: pathli
 def test_partition_pptx_grabs_tables():
     elements = partition_pptx(example_doc_path("fake-power-point-table.pptx"))
 
-    assert elements[1].text.startswith("Column 1")
-    assert elements[1].text.strip().endswith("Aqua")
+    assert elements[1].text == (
+        "Column 1 Column 2 Column 3 Red Green Blue Purple Orange Yellow Tangerine Pink Aqua"
+    )
     assert elements[1].metadata.text_as_html == (
         "<table>"
         "<tr><td>Column 1</td><td>Column 2</td><td>Column 3</td></tr>"
@@ -906,6 +907,72 @@ def test_partition_pptx_grabs_tables():
         "</table>"
     )
     assert elements[1].metadata.filename == "fake-power-point-table.pptx"
+
+
+def test_partition_pptx_preserves_merged_table_cells(tmp_path: pathlib.Path):
+    filename = str(tmp_path / "merged-table.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    table = slide.shapes.add_table(3, 3, Inches(1), Inches(1), Inches(6), Inches(2)).table
+    table.cell(0, 0).merge(table.cell(0, 1))
+    table.cell(0, 0).text = "horizontal"
+    table.cell(0, 2).text = "right"
+    table.cell(1, 0).merge(table.cell(2, 0))
+    table.cell(1, 0).text = "vertical"
+    # A producer can store text in a covered cell after the merge.
+    table.cell(2, 0).text = "covered"
+    table.cell(1, 1).text = "middle"
+    table.cell(1, 2).text = "r1"
+    table.cell(2, 1).text = "bottom"
+    table.cell(2, 2).text = "r2"
+    presentation.save(filename)
+
+    (element,) = partition_pptx(filename)
+
+    assert isinstance(element, Table)
+    assert element.text == "horizontal right vertical middle r1 covered bottom r2"
+    assert element.metadata.text_as_html == (
+        '<table><tr><td colspan="2">horizontal</td><td>right</td></tr>'
+        '<tr><td rowspan="2">vertical</td><td>middle</td><td>r1</td></tr>'
+        "<tr><td>bottom</td><td>r2</td></tr></table>"
+    )
+
+
+@pytest.mark.parametrize("infer_table_structure", [True, False])
+def test_partition_pptx_keeps_table_with_only_covered_text(
+    tmp_path: pathlib.Path, infer_table_structure: bool
+):
+    filename = str(tmp_path / "covered-text.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    table = slide.shapes.add_table(1, 2, Inches(1), Inches(1), Inches(4), Inches(1)).table
+    table.cell(0, 0).merge(table.cell(0, 1))
+    table.cell(0, 1).text = "covered\ntext"
+    presentation.save(filename)
+
+    (element,) = partition_pptx(filename, infer_table_structure=infer_table_structure)
+
+    assert isinstance(element, Table)
+    assert element.text == "covered text"
+    expected_html = '<table><tr><td colspan="2"/></tr></table>' if infer_table_structure else None
+    assert element.metadata.text_as_html == expected_html
+
+
+def test_partition_pptx_preserves_covered_text_when_splitting_table(tmp_path: pathlib.Path):
+    filename = str(tmp_path / "chunked-table.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    table = slide.shapes.add_table(1, 2, Inches(1), Inches(1), Inches(4), Inches(1)).table
+    table.cell(0, 0).merge(table.cell(0, 1))
+    text = " ".join(f"word{i}" for i in range(40))
+    table.cell(0, 1).text = text
+    presentation.save(filename)
+
+    chunks = partition_pptx(filename, chunking_strategy="basic", max_characters=100)
+
+    assert len(chunks) > 1
+    assert " ".join(chunk.text for chunk in chunks) == text
+    assert all(chunk.metadata.text_as_html is None for chunk in chunks)
 
 
 @pytest.mark.parametrize("infer_table_structure", [True, False])
