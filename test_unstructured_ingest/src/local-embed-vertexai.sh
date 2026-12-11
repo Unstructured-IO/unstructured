@@ -25,6 +25,7 @@ if [ -z "$GCP_INGEST_SERVICE_KEY" ]; then
   exit 8
 fi
 
+# gemini-embedding-001 accepts one text per request; unstructured-ingest still batches.
 RUN_SCRIPT=${RUN_SCRIPT:-unstructured-ingest}
 PYTHONPATH=${PYTHONPATH:-.} "$RUN_SCRIPT" \
   local \
@@ -36,7 +37,7 @@ PYTHONPATH=${PYTHONPATH:-.} "$RUN_SCRIPT" \
   --work-dir "$WORK_DIR" \
   --embedding-provider "vertexai" \
   --embedding-api-key "$GCP_INGEST_SERVICE_KEY" \
-  --embedding-model-name "gemini-embedding-001" \
+  --embedding-model-name "textembedding-gecko@001" \
   local \
   --output-dir "$OUTPUT_DIR"
 
