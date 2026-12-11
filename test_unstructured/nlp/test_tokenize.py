@@ -52,10 +52,11 @@ def test_tokenizers_functions_run():
     tokenize.pos_tag(sentence)
 
 
-def test_process_truncates_text_exceeding_spacy_max_length(caplog):
-    # Build text well above spaCy's default 1,000,000-char limit, like the prod trace.
+def test_process_truncates_text_exceeding_spacy_max_length(caplog, monkeypatch):
     nlp = tokenize._get_nlp()
-    long_text = "This is a sentence. " * ((nlp.max_length // 20) + 10_000)
+    monkeypatch.setattr(nlp, "max_length", 1_000)
+    long_text = "This is a sentence. " * ((tokenize.MAX_CACHEABLE_CHARS // 20) + 10)
+    assert len(long_text) > tokenize.MAX_CACHEABLE_CHARS
     assert len(long_text) > nlp.max_length
 
     with caplog.at_level("WARNING", logger=tokenize.logger.name):
