@@ -190,6 +190,48 @@ def test_partition_xlsx_leaves_a_missing_date_empty_under_a_header(find_subtable
     )
 
 
+def test_partition_xlsx_gives_the_header_row_only_to_the_subtable_under_it():
+    book = openpyxl.Workbook()
+    for row in [["Region", "Sales"], ["North", 10], ["South", 20], [], ["Product", "Units"]]:
+        book.active.append(row)
+    book.active.append(["Pens", 5])
+    book.active["D6"] = "Total"
+    book.active["E6"] = 5
+    stream = io.BytesIO()
+    book.save(stream)
+
+    first, second = partition_xlsx(file=stream, include_header=True)
+
+    assert first.text == "Region Sales North 10 South 20"
+    assert first.metadata.text_as_html == (
+        "<table><tr><td>Region</td><td>Sales</td></tr>"
+        "<tr><td>North</td><td>10</td></tr><tr><td>South</td><td>20</td></tr></table>"
+    )
+    assert second.text == "Product Units Pens 5 Total 5"
+    assert second.metadata.text_as_html == (
+        "<table><tr><td>Product</td><td>Units</td><td/><td/><td/></tr>"
+        "<tr><td>Pens</td><td>5</td><td/><td>Total</td><td>5</td></tr></table>"
+    )
+
+
+def test_partition_xlsx_keeps_the_header_row_when_a_text_cell_is_above_the_first_table():
+    book = openpyxl.Workbook()
+    for row in [["Report", None], ["Revenue"], [], ["Region", "Sales"], ["North", 10], []]:
+        book.active.append(row)
+    book.active.append(["Product", "Units"])
+    book.active.append(["Pens", 5])
+    stream = io.BytesIO()
+    book.save(stream)
+
+    elements = partition_xlsx(file=stream, include_header=True)
+
+    assert [e.text for e in elements] == [
+        "Revenue",
+        "Report Unnamed: 1 Region Sales North 10",
+        "Product Units Pens 5",
+    ]
+
+
 @pytest.mark.parametrize("find_subtable", [False, True])
 def test_xlsx_keeps_exact_integer_tokens_distinct_from_scientific_numbers(find_subtable: bool):
     # Both cells have the same nearest double. Only the first stores the full integer in XML.

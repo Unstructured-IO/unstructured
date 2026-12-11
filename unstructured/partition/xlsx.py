@@ -133,8 +133,21 @@ def _partition_sheet(
         yield Table(text=text, metadata=metadata)
         return
 
-    for component in _ConnectedComponents.from_worksheet_df(sheet):
-        subtable_parser = _SubtableParser(component.subtable)
+    parsed = [
+        (component, _SubtableParser(component.subtable))
+        for component in _ConnectedComponents.from_worksheet_df(sheet)
+    ]
+    tables = [component for component, parser in parsed if parser.core_table is not None]
+
+    for component, subtable_parser in parsed:
+        # -- the header row labels the topmost table in its columns; a table below another one
+        # -- has its own first row and is not rendered under the labels of the one above --
+        header = opts.include_header and not any(
+            other.min_x < component.min_x
+            and other.min_y <= component.max_y
+            and component.min_y <= other.max_y
+            for other in tables
+        )
 
         # -- emit each leading single-cell row as its own `Text`-subtype element --
         for content in subtable_parser.iter_leading_single_cell_rows_texts():
@@ -144,7 +157,7 @@ def _partition_sheet(
 
         core_table = subtable_parser.core_table
         if core_table is not None:
-            text, html = _render_table(core_table, opts)
+            text, html = _render_table(core_table, opts, header=header)
             element = Table(text=text)
             element.metadata = _get_metadata(sheet_name, page_number, opts)
             element.metadata.text_as_html = html
@@ -197,10 +210,14 @@ class _TableRowRenderer(HTMLFormatter):
         return self._text.getvalue(), html
 
 
-def _render_table(frame: pd.DataFrame, opts: _XlsxPartitionerOptions) -> tuple[str, str | None]:
+def _render_table(
+    frame: pd.DataFrame, opts: _XlsxPartitionerOptions, *, header: bool | None = None
+) -> tuple[str, str | None]:
     """Render normalized text and optional HTML without a worksheet-sized HTML tree."""
     return _TableRowRenderer(
-        frame, header=opts.include_header, include_html=opts.infer_table_structure
+        frame,
+        header=opts.include_header if header is None else header,
+        include_html=opts.infer_table_structure,
     ).table_text_and_html()
 
 
@@ -410,6 +427,16 @@ class _ConnectedComponent:
     def min_x(self) -> int:
         """The left-most column index of the connected component."""
         return self._extents[0]
+
+    @cached_property
+    def min_y(self) -> int:
+        """The index of the first worksheet column the connected component spans."""
+        return self._extents[1]
+
+    @cached_property
+    def max_y(self) -> int:
+        """The index of the last worksheet column the connected component spans."""
+        return self._extents[3]
 
     @cached_property
     def subtable(self) -> pd.DataFrame:
