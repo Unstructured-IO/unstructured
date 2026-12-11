@@ -53,6 +53,7 @@ from unstructured.documents.elements import (
 from unstructured.partition.docx import (
     DocxPartitionerOptions,
     _DocxPartitioner,
+    _ListLabels,
     _row_grid_width,
     partition_docx,
     register_picture_partitioner,
@@ -1134,7 +1135,7 @@ def test_partition_docx_resolves_a_long_style_chain_in_linear_time(tmp_path, mon
     hops = 0
     in_lookup = False
     base_style = _CharacterStyle.base_style
-    outline_lookup = _DocxPartitioner._style_has_outline_level
+    outline_lookup = _DocxPartitioner._style_outline_level
 
     def counting_base_style(self):
         nonlocal hops
@@ -1150,7 +1151,7 @@ def test_partition_docx_resolves_a_long_style_chain_in_linear_time(tmp_path, mon
             in_lookup = False
 
     monkeypatch.setattr(_CharacterStyle, "base_style", property(counting_base_style))
-    monkeypatch.setattr(_DocxPartitioner, "_style_has_outline_level", tracked_outline_lookup)
+    monkeypatch.setattr(_DocxPartitioner, "_style_outline_level", tracked_outline_lookup)
 
     elements = partition_docx(path)
 
@@ -1158,7 +1159,7 @@ def test_partition_docx_resolves_a_long_style_chain_in_linear_time(tmp_path, mon
     assert hops <= 3 * style_count
 
 
-def test_partition_docx_labels_a_numbered_paragraph_that_is_classified_by_its_text(tmp_path):
+def test_partition_docx_labels_numbered_outline_headings_regardless_of_their_text(tmp_path):
     path = _numbered_docx(tmp_path, [])
     document = docx.Document(path)
     document.add_paragraph("Short heading", style="OutlinedStyle")
@@ -1171,9 +1172,9 @@ def test_partition_docx_labels_a_numbered_paragraph_that_is_classified_by_its_te
     elements = partition_docx(path)
 
     assert [(type(e), e.text) for e in elements] == [
-        (Text, "1. Short heading"),
+        (Title, "1. Short heading"),
         (
-            NarrativeText,
+            Title,
             "2. The committee reviewed the proposal and approved the budget for the coming year.",
         ),
     ]
@@ -1509,6 +1510,79 @@ def test_partition_docx_exposes_the_paragraph_style_name(tmp_path):
         ("Section", 1, "Heading 2"),
         ("Some narrative text.", 0, "Normal"),
     ]
+
+
+def test_partition_docx_uses_the_effective_outline_for_custom_section_hierarchy(tmp_path):
+    document = docx.Document()
+    document.add_heading("Services", level=1)
+    base = document.styles.add_style("Section", WD_STYLE_TYPE.PARAGRAPH)
+    base.element.get_or_add_pPr().append(parse_xml(f'<w:outlineLvl {_W_NS} w:val="2"/>'))
+    child = document.styles.add_style("Schedule section", WD_STYLE_TYPE.PARAGRAPH)
+    child.base_style = base
+    document.add_paragraph("Which services does this schedule cover?", style=child)
+    section = document.add_paragraph("Term", style=child)
+    section._p.get_or_add_pPr().append(parse_xml(f'<w:outlineLvl {_W_NS} w:val="1"/>'))
+    body = document.add_paragraph("The underlying agreement continues to apply.", style=child)
+    body._p.get_or_add_pPr().append(parse_xml(f'<w:outlineLvl {_W_NS} w:val="9"/>'))
+    path = tmp_path / "schedule.docx"
+    document.save(path)
+
+    heading, inherited, overridden, body_text = partition_docx(path)
+
+    assert [(type(e), e.metadata.category_depth) for e in (heading, inherited, overridden)] == [
+        (Title, 0),
+        (Title, 2),
+        (Title, 1),
+    ]
+    assert inherited.metadata.parent_id == overridden.metadata.parent_id == heading.id
+    assert isinstance(body_text, NarrativeText)
+    assert body_text.metadata.parent_id == overridden.id
+
+
+def test_partition_docx_keeps_paragraphs_when_style_numbering_cannot_be_read(tmp_path, monkeypatch):
+    document = docx.Document()
+    document.add_paragraph("Before")
+    style = document.styles["List Paragraph"]
+    style.element.get_or_add_pPr().append(parse_xml(f'<w:outlineLvl {_W_NS} w:val="2"/>'))
+    document.add_paragraph("Item", style=style)
+    document.add_paragraph("After")
+    path = tmp_path / "items.docx"
+    document.save(path)
+
+    resolve = _ListLabels._resolve_style_num_pr
+
+    def resolve_style_numbering(self, paragraph):
+        if paragraph.style.name == "List Paragraph":
+            raise ValueError("Could not read the list level")
+        return resolve(self, paragraph)
+
+    monkeypatch.setattr(_ListLabels, "_resolve_style_num_pr", resolve_style_numbering)
+    elements = partition_docx(path)
+
+    assert [e.text for e in elements] == ["Before", "Item", "After"]
+    assert isinstance(elements[1], ListItem)
+
+
+@pytest.mark.parametrize("inherited", [False, True])
+def test_partition_docx_keeps_outlined_bullets_at_their_list_depth(tmp_path, inherited):
+    document = docx.Document()
+    document.add_heading("Supplies", level=1)
+    document.add_paragraph("• Folders")
+    style = document.styles.add_style("Item outline", WD_STYLE_TYPE.PARAGRAPH)
+    bullet = document.add_paragraph("• Labels", style=style)
+    target = style.element if inherited else bullet._p
+    target.get_or_add_pPr().append(parse_xml(f'<w:outlineLvl {_W_NS} w:val="2"/>'))
+    _add_direct_num_pr(bullet, ilvl=0)
+    path = tmp_path / "supplies.docx"
+    document.save(path)
+
+    heading, first, second = partition_docx(path)
+
+    assert [(type(e), e.metadata.category_depth) for e in (first, second)] == [
+        (ListItem, 0),
+        (ListItem, 0),
+    ]
+    assert first.metadata.parent_id == second.metadata.parent_id == heading.id
 
 
 def test_partition_docx_keeps_the_heading_depth_of_a_directly_numbered_heading(tmp_path):
