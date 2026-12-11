@@ -336,11 +336,33 @@ jobs:
           echo "UNS_API_KEY=${{ secrets.UNS_API_KEY }}" > uns_test_env_file
           make docker-build
           make docker-test CI=true UNSTRUCTURED_INCLUDE_DEBUG_METADATA=true
-      - name: Scan image
-        uses: anchore/scan-action@v3
+      - name: Install Grype
+        if: github.event_name == 'merge_group'
+        id: grype
+        uses: anchore/scan-action/download-grype@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
         with:
-          image: "unstructured:dev"
-          severity-cutoff: critical
-          fail-build: false
-          only-fixed: true
-          output-format: table
+          grype-version: v0.122.1
+      - name: Scan image
+        if: github.event_name == 'merge_group'
+        env:
+          GRYPE: ${{ steps.grype.outputs.cmd }}
+          GRYPE_DB_VALIDATE_AGE: "true"
+          GRYPE_DB_MAX_ALLOWED_BUILT_AGE: 120h
+          GRYPE_DB_AUTO_UPDATE: "false"
+        run: |
+          if ! "$GRYPE" db update; then
+            sleep 5
+            "$GRYPE" db update
+          fi
+          "$GRYPE" db status
+          "$GRYPE" docker:unstructured:dev --only-fixed -o json > grype-report.json
+          test -s grype-report.json
+          jq -e '(.matches | type == "array") and .descriptor.name == "grype"' grype-report.json
+          jq '[.matches[] | .vulnerability.severity] | group_by(.) | map({severity: .[0], count: length})' grype-report.json
+      - name: Upload image scan report
+        if: github.event_name == 'merge_group'
+        uses: actions/upload-artifact@v4
+        with:
+          name: grype-report
+          path: grype-report.json
+          if-no-files-found: error
