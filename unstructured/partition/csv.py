@@ -20,6 +20,7 @@ from unstructured.chunking import add_chunking_strategy
 from unstructured.common.html_table import HtmlTable
 from unstructured.documents.elements import Element, ElementMetadata, Table
 from unstructured.errors import UnprocessableEntityError
+from unstructured.file_utils.encoding import detect_file_encoding
 from unstructured.file_utils.model import FileType
 from unstructured.partition.common.common import exactly_one
 from unstructured.partition.common.metadata import apply_metadata, get_last_modified_date
@@ -59,7 +60,8 @@ def partition_csv(
         because it would block raises `ValueError`, and a read that raises `BlockingIOError`
         propagates it.
     encoding
-        The encoding method used to decode the text input. If None, utf-8 will be used.
+        The encoding method used to decode the text input. If None, utf-8 is used for a file that
+        is valid UTF-8, and the encoding is detected for any other file.
     include_header
         Determines whether or not header info info is included in text and medatada.text_as_html.
     infer_table_structure
@@ -513,6 +515,36 @@ def check_cell_count(
 _ONE_COLUMN_DELIMITER = "\x1f"
 
 _CSV_CHUNK_CHARS = 1 << 16
+# -- bytes sampled to detect the encoding of a CSV file that is not UTF-8 --
+_ENCODING_SAMPLE_BYTES = 1024 * 1024
+
+
+def detect_delimited_text_encoding(file: IO[bytes]) -> str | None:
+    """The encoding of a CSV or TSV `file` read from its current position, `None` for UTF-8.
+
+    At most `_ENCODING_SAMPLE_BYTES` are read, so the work before the cell-count check stays
+    bounded however large (or compressed) the file is. A sample that is valid UTF-8 means UTF-8,
+    as before. Any other sample is decoded by `detect_file_encoding()`, as `partition_text()`
+    detects encodings, so a file saved in a legacy code page such as cp949 or cp1252, or in UTF-16
+    with a byte-order mark, is read instead of failing with `UnicodeDecodeError`. Unless the
+    sample reaches the end of the file, a character cut off at its end is not an error.
+    """
+    sample = bytearray()
+    at_eof = False
+    while len(sample) < _ENCODING_SAMPLE_BYTES:
+        chunk = file.read(min(_CSV_CHUNK_CHARS, _ENCODING_SAMPLE_BYTES - len(sample)))
+        if not chunk:
+            at_eof = True
+            break
+        sample += chunk
+    data = bytes(sample)
+    try:
+        codecs.getincrementaldecoder("utf-8")().decode(data, final=at_eof)
+        return None
+    except UnicodeDecodeError:
+        pass
+    encoding, _ = detect_file_encoding(file=data, final=at_eof)
+    return encoding
 
 
 class _LoneCarriageReturnReader(io.TextIOBase):
@@ -1061,9 +1093,12 @@ class _CsvPartitioningContext:
 
         with self.open() as file:
             # -- read whole lines, sniffer can be confused by a trailing partial line --
-            data = "\n".join(
-                ln.decode(self._encoding or "utf-8") for ln in _read_whole_lines(file, num_bytes)
-            )
+            # -- decode the lines as one text: a multi-byte encoding such as UTF-16 splits
+            # -- a "\n" code unit between two binary lines --
+            decoder = codecs.getincrementaldecoder(self.encoding or "utf-8")()
+            text = decoder.decode(b"".join(_read_whole_lines(file, num_bytes)))
+            lines = text.split("\n")
+            data = "\n".join([ln + "\n" for ln in lines[:-1]] + ([lines[-1]] if lines[-1] else []))
 
         try:
             sample = _delimiter_sample(_normalize_line_endings(data))
@@ -1079,8 +1114,16 @@ class _CsvPartitioningContext:
 
     @cached_property
     def encoding(self) -> str | None:
-        """The encoding to use for reading the file."""
-        return self._encoding
+        """The encoding to use for reading the file.
+
+        The `encoding` argument when one was given. Otherwise `None` (UTF-8) for a file that is
+        valid UTF-8, and for any other file the encoding detected from its first bytes (see
+        `detect_delimited_text_encoding()`).
+        """
+        if self._encoding:
+            return self._encoding
+        with self.open() as file:
+            return detect_delimited_text_encoding(file)
 
     @cached_property
     def last_modified(self) -> str | None:
