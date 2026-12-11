@@ -7,12 +7,13 @@ import csv
 import gzip
 import io
 import lzma
+import os
 import socket
 import sys
 import tarfile
 import zipfile
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import IO, Any, NoReturn, cast
 
 import pandas as pd
 import pytest
@@ -345,6 +346,69 @@ def test_partition_tsv_reads_a_stream_that_cannot_seek():
     (table,) = partition_tsv(file=io.BufferedReader(Pipe(b"a\tb\n1\t2\n")))
 
     assert table.text == "a b 1 2"
+
+
+class _ReaderRaisingWouldBlock(io.RawIOBase):
+    """A readable stream that cannot seek and whose every read raises `BlockingIOError`."""
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return False
+
+    def readinto(self, buffer: Any) -> int:
+        raise BlockingIOError
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a non-blocking pipe read is a POSIX behaviour")
+@pytest.mark.parametrize(
+    "prefix", [b"", b"a\tb\n1\t2\n"], ids=["before-any-bytes", "after-a-prefix"]
+)
+def test_partition_tsv_rejects_a_stream_whose_read_would_block(prefix: bytes):
+    """A non-blocking stream whose read would block is refused, not read as a prefix of itself."""
+    reader_fd, writer_fd = os.pipe()
+    os.set_blocking(reader_fd, False)
+    with (
+        os.fdopen(writer_fd, "wb", buffering=0) as writer,
+        os.fdopen(reader_fd, "rb", buffering=0) as reader,
+    ):
+        assert not reader.seekable()
+        writer.write(prefix)
+
+        with pytest.raises(ValueError, match="blocking"):
+            partition_tsv(file=reader)
+
+        writer.write(b"3\t4\n")
+        assert reader.read() == b"3\t4\n"
+        assert not reader.closed
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a non-blocking pipe read is a POSIX behaviour")
+def test_partition_tsv_reads_a_nonblocking_pipe_whose_writer_has_closed():
+    """A non-blocking stream with all its data readable through EOF partitions like any other."""
+    reader_fd, writer_fd = os.pipe()
+    os.set_blocking(reader_fd, False)
+    with os.fdopen(writer_fd, "wb") as writer:
+        writer.write(b"a\tb\n1\t2\n")
+    with os.fdopen(reader_fd, "rb", buffering=0) as reader:
+        assert not reader.seekable()
+
+        (table,) = partition_tsv(file=reader)
+
+        assert table.text == "a b 1 2"
+        assert reader.read() == b""
+        assert not reader.closed
+
+
+def test_partition_tsv_propagates_a_read_that_raises_would_block():
+    """A read that raises `BlockingIOError` rather than returning `None` propagates as it is."""
+    stream = _ReaderRaisingWouldBlock()
+
+    with pytest.raises(BlockingIOError):
+        partition_tsv(file=cast(IO[bytes], stream))
+
+    assert not stream.closed
 
 
 def test_partition_tsv_counts_every_implicit_index_column_before_pandas_reads(
