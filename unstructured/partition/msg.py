@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import re
 import tempfile
+from email.message import Message as EmailMessage
 from functools import cached_property
 from typing import IO, Any, Iterator, Optional
 
@@ -161,7 +162,13 @@ class MsgPartitionerOptions:
         #   - might be able to distinguish based on PID_MESSAGE_CLASS = 'IPM.Note.Signed'
         #   - Content-Type header might include "application/pkcs7-mime" for Microsoft S/MIME
         #     encryption.
-        return "encrypted" in self.msg.message_headers.get("Content-Type", "")
+        # -- header names are case-insensitive, so match on a lowered name --
+        headers = {name.lower(): value for name, value in self.msg.message_headers.items()}
+        # -- only the media type describes the content; a parameter that happens to contain
+        # -- "encrypted", like `boundary="encrypted-boundary"`, describes nothing --
+        content_type = EmailMessage()
+        content_type["Content-Type"] = headers.get("content-type", "")
+        return "encrypted" in content_type.get_content_type()
 
     @cached_property
     def metadata_file_path(self) -> str | None:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -268,6 +269,44 @@ def test_partition_msg_with_pgp_encrypted_message(caplog: LogCaptureFixture):
     assert elements == []
     assert "WARNING" in caplog.text
     assert "Encrypted email detected" in caplog.text
+
+
+def _write_msg_with_an_encrypted_boundary(tmp_path: Path) -> Path:
+    """A readable `multipart/mixed` message whose boundary parameter contains "encrypted".
+
+    The transport headers live in the MSG property stream as UTF-16LE, so swapping the
+    boundary for one of the same length leaves the rest of the file untouched.
+    """
+    original = "0000000000005d654405f082adb7"
+    boundary = "encrypted0005d654405f082adb7"
+    assert len(boundary) == len(original)
+    data = Path(example_doc_path("fake-email-attachment.msg")).read_bytes()
+    patched = data.replace(original.encode("utf-16-le"), boundary.encode("utf-16-le"))
+    assert patched != data
+    msg_path = tmp_path / "encrypted-boundary.msg"
+    msg_path.write_bytes(patched)
+    return msg_path
+
+
+def test_partition_msg_reads_a_message_whose_boundary_parameter_says_encrypted(tmp_path: Path):
+    msg_path = _write_msg_with_an_encrypted_boundary(tmp_path)
+
+    elements = partition_msg(str(msg_path), process_attachments=True)
+
+    assert [e.text for e in elements] == [
+        "Hello!",
+        "Here's the attachments!",
+        "It includes:",
+        "Lots of whitespace",
+        "Little to no content",
+        "and is a quick read",
+        "Best,",
+        "Mallori",
+        "Hey this is a fake attachment!",
+    ]
+    assert [e.metadata.filename for e in elements] == (
+        [msg_path.name] * 8 + ["fake-attachment.txt"]
+    )
 
 
 def test_add_chunking_strategy_by_title_on_partition_msg():
@@ -539,6 +578,37 @@ class DescribeMsgPartitionerOptions:
         opts = MsgPartitionerOptions(**opts_args)
 
         assert opts.is_encrypted is expected_value
+
+    def and_it_recognizes_an_encrypted_msg_whose_header_name_is_lowercase(
+        self, tmp_path: Path, opts_args: dict[str, Any]
+    ):
+        # -- a header name is case-insensitive, so `content-type:` names the same header as
+        # -- `Content-Type:`. Missing it partitions the ciphertext into elements instead of
+        # -- warning and returning nothing.
+        # -- the transport headers are stored as UTF-16LE in the MSG property stream, so the
+        # -- replacement keeps the file byte-for-byte the same apart from the header name --
+        lowered = (
+            Path(example_doc_path("fake-encrypted.msg"))
+            .read_bytes()
+            .replace("Content-Type".encode("utf-16-le"), "content-type".encode("utf-16-le"))
+        )
+        msg_path = tmp_path / "lowercase-content-type.msg"
+        msg_path.write_bytes(lowered)
+        opts_args["file_path"] = str(msg_path)
+        opts = MsgPartitionerOptions(**opts_args)
+
+        assert opts.is_encrypted is True
+
+    def but_not_when_only_a_content_type_parameter_mentions_encryption(
+        self, tmp_path: Path, opts_args: dict[str, Any]
+    ):
+        # -- a boundary is chosen by the sender and says nothing about the content, so
+        # -- `multipart/mixed; boundary="encrypted..."` is an ordinary readable message --
+        msg_path = _write_msg_with_an_encrypted_boundary(tmp_path)
+        opts_args["file_path"] = str(msg_path)
+        opts = MsgPartitionerOptions(**opts_args)
+
+        assert opts.is_encrypted is False
 
     # -- .metadata_file_path ---------------------
 
