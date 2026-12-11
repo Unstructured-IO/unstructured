@@ -283,10 +283,7 @@ jobs:
       run: |
         uv run --no-sync ./test_unstructured_ingest/test-ingest-src.sh
 
-  test_json_to_html:
-    strategy:
-      matrix:
-        python-version: ["3.12"]
+  test_json_conversion:
     runs-on: ubuntu-latest
     container:
       image: *ci-system-deps-image
@@ -294,36 +291,23 @@ jobs:
       run:
         shell: bash
     steps:
-    - uses: 'actions/checkout@v4'
-    - uses: ./.github/actions/container-cache
-      with:
-        python-version: ${{ matrix.python-version }}
+    - uses: actions/checkout@v4
+    - name: Install base dependencies
+      id: base-install
+      run: |
+        UV_PYTHON_DOWNLOADS=automatic uv python install 3.12
+        python_path=$(uv python find 3.12)
+        echo "UV_PYTHON=$python_path" >>"$GITHUB_ENV"
+        uv sync --locked --python "$python_path" --no-default-groups
     - name: Test HTML fixtures
       env:
         OVERWRITE_FIXTURES: "false"
-      run: |
-        uv run --no-sync ./test_unstructured_ingest/check-diff-expected-output-html.sh
-
-  test_json_to_markdown:
-    strategy:
-      matrix:
-        python-version: ["3.12"]
-    runs-on: ubuntu-latest
-    container:
-      image: *ci-system-deps-image
-    defaults:
-      run:
-        shell: bash
-    steps:
-    - uses: 'actions/checkout@v4'
-    - uses: ./.github/actions/container-cache
-      with:
-        python-version: ${{ matrix.python-version }}
+      run: uv run --no-sync ./test_unstructured_ingest/check-diff-expected-output-html.sh
     - name: Test markdown fixtures
+      if: ${{ !cancelled() && steps.base-install.outcome == 'success' }}
       env:
         OVERWRITE_FIXTURES: "false"
-      run: |
-        uv run --no-sync ./test_unstructured_ingest/check-diff-expected-output-markdown.sh
+      run: uv run --no-sync ./test_unstructured_ingest/check-diff-expected-output-markdown.sh
 
   # TODO - figure out best practice for caching docker images
   # (Using the virtualenv to get pytest)
