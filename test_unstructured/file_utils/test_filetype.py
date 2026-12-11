@@ -926,9 +926,10 @@ def test_file_and_type_from_url_prefers_the_callers_encoding():
         headers={"Content-Type": "text/csv; charset=utf-8"},
         encoding="utf-8",
     )
-    with patch("unstructured.partition.auto.safe_get", return_value=response), patch(
-        "unstructured.partition.auto.detect_filetype"
-    ) as detect_mock:
+    with (
+        patch("unstructured.partition.auto.safe_get", return_value=response),
+        patch("unstructured.partition.auto.detect_filetype") as detect_mock,
+    ):
         detect_mock.return_value = FileType.CSV
         file_and_type_from_url("https://example.test/data", encoding="cp1252")
 
@@ -944,9 +945,10 @@ def test_file_and_type_from_url_falls_back_to_the_response_charset():
         headers={"Content-Type": "text/csv; charset=utf-16"},
         encoding="utf-16",
     )
-    with patch("unstructured.partition.auto.safe_get", return_value=response), patch(
-        "unstructured.partition.auto.detect_filetype"
-    ) as detect_mock:
+    with (
+        patch("unstructured.partition.auto.safe_get", return_value=response),
+        patch("unstructured.partition.auto.detect_filetype") as detect_mock,
+    ):
         detect_mock.return_value = FileType.CSV
         file_and_type_from_url("https://example.test/data")
 
