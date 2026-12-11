@@ -1,6 +1,9 @@
-import pytest
+from types import SimpleNamespace
 
-from unstructured.partition.html import partition_html
+import pytest
+from lxml import etree
+
+from unstructured.partition.html import forms, partition_html
 
 
 @pytest.mark.parametrize("version", ["v1", "v2"])
@@ -118,3 +121,55 @@ def test_hidden_forms_and_controls_are_not_materialized():
     assert "Visible" in text
     assert "Secret" not in text
     assert "hidden" not in text
+
+
+@pytest.mark.parametrize("version", ["v1", "v2"])
+@pytest.mark.parametrize("setting", ["0", "1"])
+def test_form_materialization_uses_the_configured_parser_limits(version, setting, monkeypatch):
+    monkeypatch.setenv("UNSTRUCTURED_HTML_HUGE_TREE", setting)
+    original_factory = forms.create_html_parser
+    parser_settings = []
+
+    def record_parser_settings(*, huge_tree):
+        parser_settings.append(huge_tree)
+        return original_factory(huge_tree=huge_tree)
+
+    monkeypatch.setattr(forms, "create_html_parser", record_parser_settings)
+
+    elements = partition_html(
+        text=(
+            '<body class="Document"><div class="Page">'
+            '<p class="NarrativeText">Field: <input value="Ada"></p></div></body>'
+        ),
+        include_form_values=True,
+        html_parser_version=version,
+        languages=["eng"],
+    )
+
+    texts = [" ".join(element.text.split()) for element in elements if element.text]
+    assert texts == ["Field: Ada"]
+    assert parser_settings == [setting == "1"]
+
+
+@pytest.mark.parametrize("setting", ["0", "1"])
+def test_form_materialization_preserves_first_parse_diagnostics(setting, monkeypatch, caplog):
+    monkeypatch.setenv("UNSTRUCTURED_HTML_HUGE_TREE", setting)
+
+    class ParserWithDiagnostic(etree.HTMLParser):
+        @property
+        def error_log(self):
+            return [SimpleNamespace(message="Excessive depth in document (synthetic diagnostic)")]
+
+    monkeypatch.setattr(
+        forms, "create_html_parser", lambda **kwargs: ParserWithDiagnostic(**kwargs)
+    )
+
+    elements = partition_html(
+        text='<p>Field: <input value="Ada"></p>',
+        include_form_values=True,
+        languages=["eng"],
+    )
+
+    assert elements[0].text == "Field: Ada"
+    assert "Extracted content may be incomplete" in caplog.text
+    assert ("UNSTRUCTURED_HTML_HUGE_TREE=1" in caplog.text) == (setting == "0")

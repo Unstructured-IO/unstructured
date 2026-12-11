@@ -1,6 +1,11 @@
 """Opt-in materialization of authored form values for document extraction."""
 
+import os
+
 from lxml import etree
+
+from unstructured.logger import logger
+from unstructured.partition.html.parser import create_html_parser
 
 _TEXT_INPUT_TYPES = frozenset(
     (
@@ -50,11 +55,17 @@ def materialize_form_values(html: str) -> str:
     non-text controls are not extracted. The source HTML is unchanged. Reparse the serialized
     result with the chosen partitioner so replacement tags receive its normal element classes.
     """
-    parser = etree.HTMLParser(remove_comments=True)
+    huge_tree = os.environ.get("UNSTRUCTURED_HTML_HUGE_TREE", "").lower() in ("1", "true", "yes")
+    parser = create_html_parser(huge_tree=huge_tree)
     try:
         root = etree.fromstring(html, parser)
     except ValueError:
         root = etree.fromstring(html.encode("utf-8"), parser)
+    if any(entry.message.startswith("Excessive depth in document") for entry in parser.error_log):
+        message = "HTML exceeded the parser's depth limit. Extracted content may be incomplete."
+        if not huge_tree:
+            message += " For trusted inputs only, you can set UNSTRUCTURED_HTML_HUGE_TREE=1."
+        logger.warning(message)
     if root is None:
         return html
     for node in list(root.iter("form", "label", "input", "textarea", "select")):
