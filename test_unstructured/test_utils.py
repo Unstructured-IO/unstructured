@@ -102,7 +102,7 @@ def test_first_raises_if_empty(iterator):
 
 @pytest.mark.parametrize("iterator", [[0], (0,), range(1)])
 def test_only_gives_only(iterator):
-    assert utils.first(iterator) == 0
+    assert utils.only(iterator) == 0
 
 
 @pytest.mark.parametrize("iterator", [[0, 1], (0, 1), range(10)])
