@@ -16,7 +16,7 @@ from unstructured.file_utils.encoding import read_txt_file
 from unstructured.file_utils.model import FileType
 from unstructured.logger import logger
 from unstructured.partition.common.metadata import apply_metadata, get_last_modified_date
-from unstructured.partition.html.parser import Flow, Math, create_html_parser
+from unstructured.partition.html.parser import Flow, Form, Math, create_html_parser
 from unstructured.partition.html.transformations import (
     ontology_to_unstructured_elements,
     parse_html_to_ontology,
@@ -302,6 +302,8 @@ class _HtmlPartitioner:
 
         # -- remove <header> and <footer> tags if the caller doesn't want their contents --
         if self._opts.skip_headers_and_footers:
+            # -- a form whose only heading is in its `<header>` still holds document content --
+            Form.mark_forms_holding_document_content(root)
             etree.strip_elements(root, ["header", "footer"], with_tail=False)
 
         # -- jump to the core content if the document indicates where it is --

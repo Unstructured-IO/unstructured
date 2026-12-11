@@ -573,6 +573,9 @@ class TableBlock(Flow):
         # -- a cell within a table within a cell too.)
 
         html_parts = ["<table>"]
+        # -- a table reached by reading an enclosing form; not one inside a `<main>` the
+        # -- partitioner starts from, whose enclosing form is never read --
+        in_form = any(isinstance(e, Form) and e.is_being_read for e in self.iterancestors())
         caption_texts: list[str] = []
         row_texts: list[str] = []
 
@@ -583,6 +586,11 @@ class TableBlock(Flow):
             holds, so its alt text is the cell's text. A `<select>` with options marked `selected`
             contributes only those options, each by its `label` when set, as a browser shows it, so
             a seat picker set to 10 reads "10 seats".
+
+            A table read as part of a `<form>` is usually the form's layout, so there the content
+            of its controls, like labels, buttons, selects and textareas, and of any other element
+            whose content is discarded, like `<template>`, is skipped as it is elsewhere in the
+            form. Its tail is kept.
             """
             if node.text:
                 yield node.text
@@ -590,6 +598,10 @@ class TableBlock(Flow):
                 if child.tag == "img":
                     if alt := child.get("alt"):
                         yield alt
+                elif in_form and isinstance(child, (RemovedBlock, RemovedPhrasing)):
+                    # -- in a form, a control's label, value or options are not document text, nor
+                    # -- is the content of an element like `<template>` --
+                    pass
                 elif child.tag == "select" and (
                     selected := [o for o in child.iter("option") if o.get("selected") is not None]
                 ):
@@ -680,6 +692,77 @@ class RemovedBlock(Flow):
         """Don't generate any document-elements."""
         return
         yield
+
+
+class Form(Flow):
+    """A `<form>` element.
+
+    A form is usually user-interface, like a login box or a search field, and its text is skipped.
+    Some pages, though, place their whole document inside a `<form>`; an ASP.NET Web Forms page
+    wraps its entire `<body>` in one so its controls can post back. Skipping such a form would
+    leave no elements at all for the page.
+
+    So a form that holds document structure, like a heading, table or sectioning element, is read
+    like a `<div>`. The controls inside it (`<input>`, `<label>`, `<textarea>`, `<select>`,
+    `<button>`) and the content of elements like `<template>` are still skipped, including in a
+    table. Any other form is skipped whole.
+
+    Structure inside a subtree that is never extracted, like `<template>`, `<nav>` or `<dialog>`,
+    does not count.
+    """
+
+    _DOCUMENT_CONTENT_TAGS = frozenset(
+        ("article", "h1", "h2", "h3", "h4", "h5", "h6", "main", "section", "table")
+    )
+
+    _HOLDS_DOCUMENT_CONTENT_ATTR = "data-unstructured-form-holds-document-content"
+    """Marks a form found to hold document content before optional `<header>` removal."""
+
+    _BEING_READ_ATTR = "data-unstructured-form-being-read"
+    """Marks a form whose content is being read, so tables in it can leave out its controls."""
+
+    @property
+    def is_being_read(self) -> bool:
+        """True when this form was admitted and its content is being read.
+
+        False for a form the partitioner never reads, like one around the `<main>` it starts from.
+        """
+        return self.get(self._BEING_READ_ATTR) is not None
+
+    @classmethod
+    def mark_forms_holding_document_content(cls, root: etree._Element) -> None:
+        """Record which forms under `root` hold document content.
+
+        Called before `<header>` and `<footer>` elements are removed when the caller skips them,
+        so a form whose only heading is in its `<header>` still has its other content read.
+        """
+        for form in root.iter("form"):
+            if isinstance(form, Form) and form._holds_document_content:
+                form.set(cls._HOLDS_DOCUMENT_CONTENT_ATTR, "")
+
+    def iter_elements(self) -> Iterator[Element]:
+        """Generate elements for a form that wraps document content, otherwise none."""
+        if self.get(self._HOLDS_DOCUMENT_CONTENT_ATTR) is None and not self._holds_document_content:
+            return
+        self.set(self._BEING_READ_ATTR, "")
+        yield from super().iter_elements()
+
+    @property
+    def _holds_document_content(self) -> bool:
+        """True when a heading, table or sectioning element is in this form and would be read.
+
+        Structure under an element whose content is discarded, like `<template>` or `<nav>`, is
+        ignored.
+        """
+        stack: list[etree._Element] = list(self)
+        while stack:
+            e = stack.pop()
+            if isinstance(e, (RemovedBlock, RemovedPhrasing)) or not isinstance(e.tag, str):
+                continue
+            if e.tag in self._DOCUMENT_CONTENT_TAGS:
+                return True
+            stack.extend(e)
+        return False
 
 
 # -- PHRASING ELEMENTS ---------------------------------------------------------------------------
@@ -1264,7 +1347,7 @@ element_class_lookup.get_namespace(None).update(
         "nav": RemovedBlock,
         "template": RemovedBlock,
         # -- removed form-related --
-        "form": RemovedBlock,
+        "form": Form,
         "input": RemovedBlock,
         "summary": RemovedBlock,  # -- child of `details`
     }
