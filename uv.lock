@@ -6347,11 +6347,11 @@ wheels = [
 
 [[package]]
 name = "pypdf"
-version = "6.10.0"
+version = "7.2.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/b8/9f/ca96abf18683ca12602065e4ed2bec9050b672c87d317f1079abc7b6d993/pypdf-6.10.0.tar.gz", hash = "sha256:4c5a48ba258c37024ec2505f7e8fd858525f5502784a2e1c8d415604af29f6ef", size = 5314833, upload-time = "2026-04-10T09:34:57.102Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/89/7b/5dff016bef001c3556c5fdd7645ec80251b78bb496b049d2ab9ec497b087/pypdf-7.2.0.tar.gz", hash = "sha256:b2c637b6f0be3def1f762fd8be20118736bafdffc75badab80db003d7a9ed110", size = 7253070, upload-time = "2026-11-26T15:38:53.825Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/55/f2/7ebe366f633f30a6ad105f650f44f24f98cb1335c4157d21ae47138b3482/pypdf-6.10.0-py3-none-any.whl", hash = "sha256:90005e959e1596c6e6c84c8b0ad383285b3e17011751cedd17f2ce8fcdfc86de", size = 334459, upload-time = "2026-04-10T09:34:54.966Z" },
+    { url = "https://files.pythonhosted.org/packages/9d/b5/36b52010264f40f35fcd469f62586c0d88753c16682f2e156c42347f884b/pypdf-7.2.0-py3-none-any.whl", hash = "sha256:5edb9b033dd55cecead9303370e6854c1a3b979669bde1c46024cde0228405b1", size = 428449, upload-time = "2026-11-26T15:38:52.262Z" },
 ]
 
 [[package]]
@@ -8774,10 +8774,10 @@ requires-dist = [
     { name = "pypandoc-binary", marker = "sys_platform != 'win32' and extra == 'org'", specifier = ">=1.16.2,<2.0.0" },
     { name = "pypandoc-binary", marker = "sys_platform != 'win32' and extra == 'rst'", specifier = ">=1.16.2,<2.0.0" },
     { name = "pypandoc-binary", marker = "sys_platform != 'win32' and extra == 'rtf'", specifier = ">=1.16.2,<2.0.0" },
-    { name = "pypdf", marker = "extra == 'all-docs'", specifier = ">=6.9.1,<7.0.0" },
-    { name = "pypdf", marker = "extra == 'image'", specifier = ">=6.9.1,<7.0.0" },
-    { name = "pypdf", marker = "extra == 'local-inference'", specifier = ">=6.9.1,<7.0.0" },
-    { name = "pypdf", marker = "extra == 'pdf'", specifier = ">=6.9.1,<7.0.0" },
+    { name = "pypdf", marker = "extra == 'all-docs'", specifier = ">=6.21.4,<8.0.0" },
+    { name = "pypdf", marker = "extra == 'image'", specifier = ">=6.21.4,<8.0.0" },
+    { name = "pypdf", marker = "extra == 'local-inference'", specifier = ">=6.21.4,<8.0.0" },
+    { name = "pypdf", marker = "extra == 'pdf'", specifier = ">=6.21.4,<8.0.0" },
     { name = "python-docx", marker = "extra == 'all-docs'", specifier = ">=1.2.0,<2.0.0" },
     { name = "python-docx", marker = "extra == 'doc'", specifier = ">=1.2.0,<2.0.0" },
     { name = "python-docx", marker = "extra == 'docx'", specifier = ">=1.2.0,<2.0.0" },

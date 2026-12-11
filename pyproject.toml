@@ -71,7 +71,7 @@ image = [
     "pdfminer.six>=20251230, <20270000",
     "pi-heif>=1.2.0, <2.0.0",
     "pikepdf>=10.3.0, <11.0.0",
-    "pypdf>=6.9.1, <7.0.0",
+    "pypdf>=6.21.4, <8.0.0",
     "unstructured-inference>=1.6.12, <2.0.0; platform_system != 'Windows' and python_version < '3.14'",
     "unstructured-inference>=1.6.19, <2.0.0; platform_system != 'Windows' and python_version >= '3.14'",
     "unstructured-inference>=1.6.12, <2.0.0; platform_system == 'Windows' and python_version >= '3.12' and python_version < '3.13'",
