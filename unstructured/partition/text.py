@@ -53,10 +53,11 @@ def partition_text(
     languages: list[str] | None = None,
     **kwargs: Any,
 ) -> list[Element]:
-    """Partition a .txt documents into its constituent paragraph elements.
+    """Partition a plain-text document into elements.
 
-    If paragraphs are below "min_partition" or above "max_partition" boundaries,
-    they are combined or split.
+    To combine or split the resulting elements into chunks with a character limit, pass
+    `chunking_strategy="basic"` and `max_characters`.
+
     Parameters
     ----------
     filename
@@ -65,12 +66,13 @@ def partition_text(
         A file-like object using "rb" mode --> open(filename, "rb").
     encoding
         The encoding method used to decode the input bytes when drawn from `filename` or `file`.
-        Defaults to "utf-8".
+        When omitted, the encoding is detected from the input.
     text
         The string representation of the .txt document.
-    paragrapher_grouper
-        A str -> str function for fixing paragraphs that are interrupted by line breaks
-        for formatting purposes.
+    paragraph_grouper
+        A function that takes and returns the document text before it is split into elements.
+        By default, line breaks are grouped heuristically. Pass `False` to skip grouping and
+        split the input at its existing line breaks.
     languages
         The languages present in the document, for use in language-aware element classification
         and `metadata.languages`. Only explicit language codes affect classification: when
