@@ -6471,6 +6471,14 @@ class Describe_is_on_next_page:
         assert not pred(Text("abcd"))
         assert not pred(Text("efgh", metadata=ElementMetadata(page_number=1)))
 
+    def it_treats_page_zero_as_a_real_page_number(self):
+        """Page 0 is numbered. It must not be read as 'missing' and rewritten to 1."""
+        pred = is_on_next_page()
+
+        assert not pred(Text("abcd", metadata=ElementMetadata(page_number=0)))
+        assert not pred(Text("efgh", metadata=ElementMetadata(page_number=0)))
+        assert pred(Text("ijkl", metadata=ElementMetadata(page_number=1)))
+
     def it_is_true_for_an_element_with_an_explicit_different_page_number(self):
         pred = is_on_next_page()
         assert not pred(Text("abcd", metadata=ElementMetadata(page_number=1)))
