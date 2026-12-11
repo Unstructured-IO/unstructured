@@ -967,6 +967,139 @@ def test_partition_pptx_maps_point_origin_in_rotated_and_flipped_group(
     assert [e.text for e in partition_pptx(filename=filename)] == ["Point child on slide."]
 
 
+@pytest.mark.parametrize(
+    ("shape_size", "group_offset", "off_slide_origin"),
+    [
+        ((Inches(4), Inches(0)), (Inches(7), Inches(4)), (Inches(4), Inches(0))),
+        ((Inches(0), Inches(4)), (Inches(-1), Inches(4)), (Inches(0), Inches(4))),
+    ],
+    ids=["zero_height", "zero_width"],
+)
+def test_partition_pptx_uses_origin_rule_for_single_zero_dimension_leaf_in_rotated_group(
+    tmp_path: pathlib.Path,
+    shape_size: tuple[int, int],
+    group_offset: tuple[int, int],
+    off_slide_origin: tuple[int, int],
+):
+    """Zero-height and zero-width leaves keep the origin visibility check under oblique rotation.
+
+    Corner mapping through a 45-degree group rotation gives a 4x0 or 0x4 shape positive
+    axis-aligned bounds with ~35% slide overlap, which would fail the 50% area check even though
+    the mapped origin lies on the slide.
+    """
+    width, height = shape_size
+    off_left, off_top = off_slide_origin
+    filename = str(tmp_path / "test-group-single-zero-dim-rotated.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    on_slide = slide.shapes.add_textbox(Inches(0), Inches(0), width, height)
+    on_slide.text_frame.text = "Zero-area leaf with on-slide origin."
+    off_slide = slide.shapes.add_textbox(off_left, off_top, width, height)
+    off_slide.text_frame.text = "Zero-area leaf with off-slide origin."
+
+    _add_group(
+        slide.shapes._spTree,
+        [on_slide._element, off_slide._element],
+        offset=group_offset,
+        extent=(Inches(4), Inches(4)),
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=(Inches(4), Inches(4)),
+        shape_id=100,
+        rotation=45,
+    )
+
+    presentation.save(filename)
+    assert [e.text for e in partition_pptx(filename=filename)] == [
+        "Zero-area leaf with on-slide origin."
+    ]
+    assert [e.text for e in partition_pptx(filename=filename, include_off_slide_shapes=True)] == [
+        "Zero-area leaf with on-slide origin.",
+        "Zero-area leaf with off-slide origin.",
+    ]
+
+
+@pytest.mark.parametrize("outer_rotation", [0, 45])
+def test_partition_pptx_maps_rotated_leaf_under_reciprocal_ancestor_scales(
+    tmp_path: pathlib.Path,
+    outer_rotation: int,
+):
+    """Reciprocal ancestor scales with a uniform combined scale map rotated leaves accurately."""
+    filename = str(tmp_path / f"test-reciprocal-scales-outer-rot-{outer_rotation}.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    visible_box = slide.shapes.add_textbox(Inches(13), Inches(1), Inches(2), Inches(1))
+    visible_box.text_frame.text = "Visible rotated leaf under reciprocal scales."
+    visible_box.rotation = 30
+    off_slide_box = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(2), Inches(1))
+    off_slide_box.text_frame.text = "Off-slide rotated leaf under reciprocal scales."
+    off_slide_box.rotation = 30
+
+    inner_group = _add_group(
+        slide.shapes._spTree,
+        [visible_box._element, off_slide_box._element],
+        offset=(Inches(0), Inches(0)),
+        extent=(Inches(6), Inches(4)),
+        child_offset=(Inches(12), Inches(0)),
+        child_extent=(Inches(3), Inches(4)),
+        shape_id=101,
+    )
+    _add_group(
+        slide.shapes._spTree,
+        [inner_group],
+        offset=(Inches(2), Inches(2)),
+        extent=(Inches(3), Inches(4)),
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=(Inches(6), Inches(4)),
+        shape_id=100,
+        rotation=outer_rotation,
+    )
+
+    presentation.save(filename)
+    assert [e.text for e in partition_pptx(filename=filename)] == [
+        "Visible rotated leaf under reciprocal scales."
+    ]
+
+
+def test_partition_pptx_falls_back_when_rotation_separates_reciprocal_scales(
+    tmp_path: pathlib.Path,
+):
+    """A group rotation between reciprocal scales prevents them from cancelling out."""
+    filename = str(tmp_path / "test-rotated-between-reciprocal-scales.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    txBox = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(1), Inches(4))
+    txBox.text_frame.text = "Kept via fallback when rotation separates reciprocal scales."
+    txBox.rotation = 30
+
+    inner_group = _add_group(
+        slide.shapes._spTree,
+        [txBox._element],
+        offset=(Inches(0), Inches(0)),
+        extent=(Inches(2), Inches(4)),
+        child_offset=(Inches(1), Inches(1)),
+        child_extent=(Inches(1), Inches(4)),
+        shape_id=101,
+        rotation=20,
+    )
+    _add_group(
+        slide.shapes._spTree,
+        [inner_group],
+        offset=(Inches(20), Inches(1)),
+        extent=(Inches(1), Inches(4)),
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=(Inches(2), Inches(4)),
+        shape_id=100,
+    )
+
+    presentation.save(filename)
+    assert [e.text for e in partition_pptx(filename=filename)] == [
+        "Kept via fallback when rotation separates reciprocal scales."
+    ]
+
+
 def test_partition_pptx_include_off_slide_shapes_keeps_an_off_slide_group_child(
     tmp_path: pathlib.Path,
 ):

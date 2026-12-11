@@ -493,10 +493,11 @@ class _PptxPartitioner:
 
         A shape inside a group shape is positioned in the group's child coordinate system
         (`a:chOff`/`a:chExt`), which the group's own `a:off`/`a:ext`, `flipH`/`flipV`, and `rot`
-        map onto its parent. Walks up the group hierarchy and maps the shape's corners through each
-        group. Falls back to the shape's own coordinates when any ancestor group does not provide a
-        valid transform, or when nonuniform group scaling wraps a rotated leaf or rotated inner
-        group, preserving the previous behavior for those order-sensitive cases.
+        map onto its parent. Walks up the group hierarchy and maps zero-area/sizeless shapes by
+        their origin and positive-area shapes by their corners through each group. Falls back to
+        the shape's own coordinates when any ancestor group does not provide a valid transform, or
+        when net nonuniform scaling wraps a rotated leaf or rotated inner group, preserving the
+        previous behavior for those order-sensitive cases.
         """
         shape_left = cast("int | None", shape.left)
         shape_top = cast("int | None", shape.top)
@@ -517,26 +518,33 @@ class _PptxPartitioner:
         if not transforms:
             return shape_left, shape_top, shape_width, shape_height
 
-        rotation = 0.0 if shape_width is None or shape_height is None else shape.rotation
-        has_rotation = abs(math.sin(math.radians(rotation))) >= 1e-9
-        for transform in transforms:
-            scale_x = transform.ext_cx / transform.ch_ext_cx
-            scale_y = transform.ext_cy / transform.ch_ext_cy
-            if has_rotation and not math.isclose(scale_x, scale_y, rel_tol=1e-9):
-                # -- nonuniform scaling and an inner rotation do not commute; keep the leaf's own
-                # -- box instead of one computed in an order the group transform does not follow --
-                return shape_left, shape_top, shape_width, shape_height
-            if abs(math.sin(math.radians(transform.rotation))) >= 1e-9:
-                has_rotation = True
+        if (shape_width is not None and shape_width < 0) or (
+            shape_height is not None and shape_height < 0
+        ):
+            return shape_left, shape_top, shape_width, shape_height
 
-        if shape_width is None or shape_height is None:
+        rotation = 0.0 if not shape_width or not shape_height else shape.rotation
+        has_rotation = abs(math.sin(math.radians(rotation))) >= 1e-9
+        acc_scale_x, acc_scale_y = 1.0, 1.0
+        for transform in transforms:
+            acc_scale_x *= transform.ext_cx / transform.ch_ext_cx
+            acc_scale_y *= transform.ext_cy / transform.ch_ext_cy
+            if abs(math.sin(math.radians(transform.rotation))) >= 1e-9:
+                if has_rotation and not math.isclose(acc_scale_x, acc_scale_y, rel_tol=1e-9):
+                    # -- nonuniform scaling and an inner rotation do not commute; keep the leaf's
+                    # -- own box instead of one computed in an order the group transform does not
+                    # -- follow --
+                    return shape_left, shape_top, shape_width, shape_height
+                has_rotation = True
+                acc_scale_x, acc_scale_y = 1.0, 1.0
+        if has_rotation and not math.isclose(acc_scale_x, acc_scale_y, rel_tol=1e-9):
+            return shape_left, shape_top, shape_width, shape_height
+
+        if not shape_width or not shape_height:
             mapped_x, mapped_y = float(shape_left), float(shape_top)
             for transform in transforms:
                 mapped_x, mapped_y = _apply_group_transform(mapped_x, mapped_y, transform)
             return mapped_x, mapped_y, shape_width, shape_height
-
-        if shape_width < 0 or shape_height < 0:
-            return shape_left, shape_top, shape_width, shape_height
 
         if rotation:
             cos, sin = _QUARTER_TURN_COS_SIN.get(rotation % 360.0) or (
