@@ -600,6 +600,31 @@ def test_it_detects_MD_from_a_dot_markdown_extension(
     assert detect_filetype(file_path=str(file_path)) is FileType.MD
 
 
+@pytest.mark.parametrize("mime_type", ["text/plain", None])
+@pytest.mark.parametrize("extension", [".html", ".htm"])
+def test_it_detects_HTML_from_an_html_extension_when_libmagic_guesses_text_plain(
+    extension: str, mime_type: str | None, tmp_path: Path, ctx_mime_type_: Mock
+):
+    # -- `None` is the no-libmagic case --
+    ctx_mime_type_.return_value = mime_type
+    file_path = tmp_path / f"page{extension}"
+    file_path.write_text("<p>Quarterly revenue rose.</p>\n")
+
+    assert detect_filetype(file_path=str(file_path)) is FileType.HTML
+
+
+@pytest.mark.parametrize("mime_type", ["text/rtf", "message/rfc822"])
+@pytest.mark.parametrize("extension", [".html", ".htm"])
+def test_an_html_extension_takes_precedence_over_another_textual_mime_guess(
+    extension: str, mime_type: str, tmp_path: Path, ctx_mime_type_: Mock
+):
+    ctx_mime_type_.return_value = mime_type
+    file_path = tmp_path / f"page{extension}"
+    file_path.write_text("<p>Quarterly revenue rose.</p>\n")
+
+    assert detect_filetype(file_path=str(file_path)) is FileType.HTML
+
+
 def test_it_detect_CSV_from_path_and_file_when_content_contains_escaped_commas():
     file_path = example_doc_path("csv-with-escaped-commas.csv")
 
@@ -1541,6 +1566,15 @@ def test_it_identifies_json_with_a_leading_utf8_bom_and_no_extension():
     file_buffer.name = "filename.pdf"
     predicted_type = detect_filetype(file=file_buffer)
     assert predicted_type == FileType.JSON
+
+
+def test_it_does_not_crash_on_non_utf8_bracket_prefixed_text_with_no_extension():
+    non_utf8_bytes = b"{not json at all just braces \xe9 text} and more padding to fill the head"
+
+    file_buffer = io.BytesIO(non_utf8_bytes)
+    predicted_type = detect_filetype(file=file_buffer)
+
+    assert predicted_type == FileType.TXT
 
 
 def test_office_files_when_document_archive_has_non_standard_prefix():
