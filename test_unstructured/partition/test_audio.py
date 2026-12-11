@@ -287,6 +287,7 @@ def test_audio_file_types_are_partitionable(file_type: FileType):
         (None, "audio.flac", ".flac"),
         (None, None, ".wav"),  # fallback
         ("noext", None, ".wav"),  # no extension → fallback
+        (None, 3, ".wav"),  # int name, e.g. a rolled-over spool
     ],
 )
 def test_audio_suffix(metadata_filename, file_name, expected):

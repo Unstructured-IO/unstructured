@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import tempfile
 from pathlib import Path
@@ -83,7 +84,7 @@ def partition_audio(
     else:
         assert file is not None  # guaranteed by exactly_one()
         file.seek(0)
-        suffix = _audio_suffix(file, metadata_filename)
+        suffix = _audio_suffix(file, metadata_filename, kwargs.get("_detection_file_path"))
         with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
             shutil.copyfileobj(file, tmp)
             audio_path = tmp.name
@@ -135,16 +136,21 @@ def _audio_mime_type(
     return _AUDIO_MIME_TYPE_FALLBACK
 
 
-def _audio_suffix(file: IO[bytes], metadata_filename: str | None) -> str:
+def _audio_suffix(
+    file: IO[bytes],
+    metadata_filename: str | None,
+    detection_file_path: str | None = None,
+) -> str:
     """Return the file-extension suffix for a temp file that wraps `file`.
 
     Preference order:
     1. Extension of `metadata_filename` when provided (e.g. ".mp3" from "recording.mp3").
     2. Extension of `file.name` when the file object exposes a name (e.g. a real opened file).
-    3. ".wav" as a safe fallback recognised by all STT backends.
+    3. Extension of the original stream's name when a pipe was spooled (`detection_file_path`).
+    4. ".wav" as a safe fallback recognised by all STT backends.
     """
-    for name in (metadata_filename, getattr(file, "name", None)):
-        if name:
+    for name in (metadata_filename, getattr(file, "name", None), detection_file_path):
+        if isinstance(name, (str, os.PathLike)):
             suffix = Path(name).suffix
             if suffix:
                 return suffix
