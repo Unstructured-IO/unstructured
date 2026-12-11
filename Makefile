@@ -163,7 +163,9 @@ docker-test:
 	$(if $(wildcard uns_test_env_file),--env-file uns_test_env_file,) \
 	--env DO_NOT_TRACK=1 \
 	$(DOCKER_IMAGE) \
-	bash -c "uv sync --locked --all-extras --group test --no-install-project && \
+	bash -c "uv sync --locked --all-extras --group test --no-install-project --inexact \
+	--no-install-package opencv-python --no-install-package opencv-python-headless \
+	--no-install-package opencv-contrib-python --no-install-package opencv-contrib-python-headless && \
 	CI=$(CI) \
 	UNSTRUCTURED_INCLUDE_DEBUG_METADATA=$(UNSTRUCTURED_INCLUDE_DEBUG_METADATA) \
 	uv run --no-sync pytest -n auto $(if $(TEST_FILE),$(TEST_FILE),test_unstructured)"
