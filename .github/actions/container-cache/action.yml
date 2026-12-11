@@ -13,7 +13,18 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Restore Python and package downloads
+      if: github.event_name == 'merge_group'
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          ~/.cache/uv
+          ~/.local/share/uv/python
+        key: container-uv-${{ runner.arch }}-${{ inputs.python-version }}-${{ hashFiles('uv.lock', 'docker/system-deps.Dockerfile') }}
+        restore-keys: |
+          container-uv-${{ runner.arch }}-${{ inputs.python-version }}-
     - name: Cache Python and package downloads
+      if: github.event_name != 'merge_group'
       uses: actions/cache@v4
       with:
         path: |
