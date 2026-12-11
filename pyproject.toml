@@ -165,6 +165,8 @@ packages = ["/unstructured"]
 packages = ["/unstructured"]
 
 [dependency-groups]
+# Declare torchvision directly so uv can apply its CPU source to transitive inference dependencies.
+ci-cpu = ["torchvision>=0.25.0, <1.0.0"]
 test = [
     "networkx>=3.2.0, <4.0.0",
     "coverage>=7.13.3, <8.0.0",
@@ -216,6 +218,16 @@ constraint-dependencies = [
     "urllib3>=2.0.0",
     "weaviate-client>=4.20.1",
 ]
+
+# Use CPU builds for Linux development and CI. Published dependency metadata is unchanged.
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux' and platform_machine == 'x86_64'" }]
+torchvision = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux' and platform_machine == 'x86_64'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
 
 [tool.pyright]
 pythonPlatform = "Linux"
