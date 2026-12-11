@@ -10,7 +10,7 @@ from typing import IO, Any, Callable, Optional
 from typing_extensions import TypeAlias
 
 from unstructured.documents.elements import DataSourceMetadata, Element
-from unstructured.file_utils.filetype import detect_filetype
+from unstructured.file_utils.filetype import detect_filetype, normalize_content_type
 from unstructured.file_utils.model import FileType
 from unstructured.logger import logger
 from unstructured.partition.common import UnsupportedFileFormatError
@@ -148,6 +148,7 @@ def partition(
     """
     exactly_one(file=file, filename=filename, url=url)
 
+    content_type = normalize_content_type(content_type)
     kwargs.setdefault("metadata_filename", metadata_filename)
 
     if pdf_infer_table_structure:
@@ -317,8 +318,7 @@ def file_and_type_from_url(
     response = safe_get(url, headers=headers, verify=ssl_verify, timeout=request_timeout)
     file = io.BytesIO(response.content)
 
-    if content_type := content_type or response.headers.get("Content-Type", None):
-        content_type = content_type.split(";")[0].strip().lower()
+    content_type = normalize_content_type(content_type or response.headers.get("Content-Type"))
 
     # -- non-None when response is textual --
     encoding = response.encoding
