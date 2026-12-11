@@ -490,9 +490,22 @@ def test_partition_pdf_outputs_valid_amount_of_elements_and_metadata_values(
                 _test(result)
 
 
+@pytest.fixture
+def stub_model_name_test_ocr(monkeypatch):
+    """Keep model selection independent of downstream OCR and page rendering."""
+
+    def passthrough(source, out_layout, **kwargs):
+        return out_layout
+
+    monkeypatch.setattr(ocr, "process_file_with_ocr", passthrough)
+    monkeypatch.setattr(ocr, "process_data_with_ocr", passthrough)
+    monkeypatch.setattr(pdf_image_utils, "convert_pdf_to_image", lambda *args, **kwargs: [])
+
+
 @mock.patch.dict(os.environ, {"UNSTRUCTURED_HI_RES_MODEL_NAME": "checkbox"})
 def test_partition_pdf_with_model_name_env_var(
     monkeypatch,
+    stub_model_name_test_ocr,
 ):
     filename = example_doc_path("pdf/layout-parser-paper-fast.pdf")
     monkeypatch.setattr(pdf, "pdf_has_extractable_text", lambda *args, **kwargs: False)
@@ -575,6 +588,7 @@ def test_partition_pdf_render_too_large_error_is_unprocessable(monkeypatch):
 @pytest.mark.parametrize("model_name", ["checkbox", "yolox"])
 def test_partition_pdf_with_model_name(
     monkeypatch,
+    stub_model_name_test_ocr,
     model_name,
 ):
     filename = example_doc_path("pdf/layout-parser-paper-fast.pdf")
@@ -944,7 +958,11 @@ def test_partition_pdf_strategies_keep_languages_metadata(strategy):
     ],
 )
 def test_partition_pdf_detects_document_language(strategy):
-    filename = example_doc_path("language-docs/fr_olap.pdf")
+    filename = example_doc_path(
+        "language-docs/fr_olap.pdf"
+        if strategy == PartitionStrategy.FAST
+        else "language-docs/fr_olap-first-last.pdf"
+    )
     elements = pdf.partition_pdf(
         filename=filename,
         url=None,
@@ -965,7 +983,11 @@ def test_partition_pdf_detects_document_language(strategy):
     ],
 )
 def test_partition_pdf_detects_language_per_element(strategy):
-    filename = example_doc_path("language-docs/fr_olap.pdf")
+    filename = example_doc_path(
+        "language-docs/fr_olap.pdf"
+        if strategy == PartitionStrategy.FAST
+        else "language-docs/fr_olap-first-last.pdf"
+    )
     elements = pdf.partition_pdf(
         filename=filename,
         url=None,
@@ -986,7 +1008,7 @@ def test_partition_pdf_detects_language_per_element(strategy):
     ],
 )
 def test_partition_pdf_hi_res_ocr_mode_with_table_extraction(ocr_mode):
-    filename = example_doc_path("pdf/layout-parser-paper.pdf")
+    filename = example_doc_path("pdf/layout-parser-paper-tables.pdf")
     elements = pdf.partition_pdf(
         filename=filename,
         ocr_mode=ocr_mode,
