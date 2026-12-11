@@ -51,10 +51,11 @@ def partition_text(
     detection_origin: str | None = "text",
     **kwargs: Any,
 ) -> list[Element]:
-    """Partition a .txt documents into its constituent paragraph elements.
+    """Partition a plain-text document into elements.
 
-    If paragraphs are below "min_partition" or above "max_partition" boundaries,
-    they are combined or split.
+    To combine or split the resulting elements into chunks with a character limit, pass
+    `chunking_strategy="basic"` and `max_characters`.
+
     Parameters
     ----------
     filename
@@ -63,12 +64,13 @@ def partition_text(
         A file-like object using "rb" mode --> open(filename, "rb").
     encoding
         The encoding method used to decode the input bytes when drawn from `filename` or `file`.
-        Defaults to "utf-8".
+        When omitted, the encoding is detected from the input.
     text
         The string representation of the .txt document.
-    paragrapher_grouper
-        A str -> str function for fixing paragraphs that are interrupted by line breaks
-        for formatting purposes.
+    paragraph_grouper
+        A function that takes and returns the document text before it is split into elements.
+        By default, line breaks are grouped heuristically. Pass `False` to skip grouping and
+        split the input at its existing line breaks.
     """
     if text is not None and text.strip() == "" and not file and not filename:
         return []
@@ -83,6 +85,15 @@ def partition_text(
         encoding, file_text = read_txt_file(file=file, encoding=encoding)
     elif text is not None:
         file_text = str(text)
+
+    # The splitters recognize LF only. A CR-only file (classic Mac text, and
+    # some exporters) stayed one element and kept the CR characters. Convert
+    # those CRs once, before grouping. LF and CRLF are left alone: CRLF already
+    # breaks once, and a CR in text that also contains LF stays in the element.
+    # A caller-supplied paragraph_grouper, including a custom line_split, still
+    # sees the original characters.
+    if (paragraph_grouper is None or paragraph_grouper is False) and "\n" not in file_text:
+        file_text = file_text.replace("\r", "\n")
 
     if paragraph_grouper is False:
         pass
@@ -135,7 +146,11 @@ def element_from_text(
             coordinate_system=coordinate_system,
         )
     elif is_email_address(text):
-        return EmailAddress(text=text)
+        return EmailAddress(
+            text=text,
+            coordinates=coordinates,
+            coordinate_system=coordinate_system,
+        )
     elif is_us_city_state_zip(text):
         return Address(
             text=text,
