@@ -821,12 +821,19 @@ def merge_inferred_with_extracted_layout(
         # so that we can modify the text without worrying about hitting length limit
         merged_layout.texts = merged_layout.texts.astype(object)
         merged_layout.is_extracted_array = merged_layout.is_extracted_array.astype(object)
+        missing = [i for i, text in enumerate(merged_layout.texts) if text is None]
+        aggregated = dict(
+            zip(
+                missing,
+                aggregate_embedded_text_by_blocks(
+                    target_regions=merged_layout.slice(missing),
+                    source_regions=extracted_page_layout,
+                ),
+            )
+        )
         for i, text in enumerate(merged_layout.texts):
             if text is None:
-                text, is_extracted = aggregate_embedded_text_by_block(
-                    target_region=merged_layout.slice([i]),
-                    source_regions=extracted_page_layout,
-                )
+                text, is_extracted = aggregated[i]
                 if merged_layout.element_class_id_map[merged_layout.element_class_ids[i]] not in (
                     "Image",
                     "Picture",
@@ -902,12 +909,17 @@ def remove_duplicate_elements(
 
 
 def _aggregated_iou(box1s, box2):
-    intersection = 0.0
-    sum_areas = calculate_bbox_area(box2)
+    x1, y1, x2, y2 = box1s[:, 0], box1s[:, 1], box1s[:, 2], box1s[:, 3]
+    inter_w = np.minimum(x2, box2[2]) - np.maximum(x1, box2[0])
+    inter_h = np.minimum(y2, box2[3]) - np.maximum(y1, box2[1])
+    inter_areas = np.where((inter_w > 0) & (inter_h > 0), inter_w * inter_h, 0.0)
+    areas = (x2 - x1) * (y2 - y1)
 
-    for i in range(box1s.shape[0]):
-        intersection += calculate_intersection_area(box1s[i, :], box2)
-        sum_areas += calculate_bbox_area(box1s[i, :])
+    # -- cumsum accumulates left to right like the scalar loop this replaced, so the float
+    # -- result is bit-identical (np.sum's pairwise summation would not be). The seeds keep the
+    # -- coordinates' dtype so float32 input still accumulates in float32, as the loop did. --
+    intersection = np.cumsum(np.concatenate((np.zeros(1, inter_areas.dtype), inter_areas)))[-1]
+    sum_areas = np.cumsum(np.concatenate((np.atleast_1d(calculate_bbox_area(box2)), areas)))[-1]
 
     union = sum_areas - intersection
 
@@ -937,17 +949,77 @@ def aggregate_embedded_text_by_block(
         .sum(axis=1)
         .astype(bool)
     )
+    return _aggregate_selected_text(
+        np.flatnonzero(mask),
+        target_region.element_coords[0, :],
+        source_regions,
+        text_coverage_threshold,
+    )
 
-    text = " ".join([text for text in source_regions.slice(mask).texts if text])
 
-    if sum(mask):
-        source_bboxes = source_regions.slice(mask).element_coords
-        target_bboxes = target_region.element_coords
+# -- upper bound on the source-by-target cells `aggregate_embedded_text_by_blocks` tests at once;
+# -- `bboxes1_is_almost_subregion_of_bboxes2` makes about 20 bytes of temporaries per cell --
+_MAX_SUBREGION_MASK_CELLS = 1 << 18
 
-        iou = _aggregated_iou(source_bboxes, target_bboxes[0, :])
+
+def aggregate_embedded_text_by_blocks(
+    target_regions: TextRegions,
+    source_regions: TextRegions,
+    subregion_threshold: float = env_config.EMBEDDED_TEXT_AGGREGATION_SUBREGION_THRESHOLD,
+    text_coverage_threshold: float = env_config.TEXT_COVERAGE_THRESHOLD,
+    with_is_extracted: bool = True,
+) -> list[tuple[str, IsExtracted | None]]:
+    """`aggregate_embedded_text_by_block` for each region in `target_regions`.
+
+    The source-by-target subregion test runs on chunks of targets rather than once per target,
+    with each chunk capped at `_MAX_SUBREGION_MASK_CELLS` cells to bound memory. Each pair is
+    tested independently, so the result is identical to calling the single-target function per
+    region. Pass `with_is_extracted=False` when only the text is needed: the IoU is then skipped
+    and the second item of each tuple is None.
+    """
+
+    n_targets = len(target_regions)
+    if n_targets == 0:
+        return []
+    if len(source_regions) == 0:
+        return [("", None)] * n_targets
+
+    source_coords = source_regions.element_coords
+    target_coords = target_regions.element_coords
+    chunk = max(1, _MAX_SUBREGION_MASK_CELLS // len(source_regions))
+    results: list[tuple[str, IsExtracted | None]] = []
+    for lo in range(0, n_targets, chunk):
+        # -- transposed so each target's mask is a contiguous row --
+        masks = bboxes1_is_almost_subregion_of_bboxes2(
+            source_coords, target_coords[lo : lo + chunk], subregion_threshold
+        ).T
+        for j, row in enumerate(masks, start=lo):
+            indices = np.flatnonzero(row)
+            if with_is_extracted:
+                results.append(
+                    _aggregate_selected_text(
+                        indices, target_coords[j], source_regions, text_coverage_threshold
+                    )
+                )
+            else:
+                results.append((" ".join([t for t in source_regions.texts[indices] if t]), None))
+    return results
+
+
+def _aggregate_selected_text(
+    indices: np.ndarray,
+    target_coords: np.ndarray,
+    source_regions: TextRegions,
+    text_coverage_threshold: float,
+) -> tuple[str, IsExtracted]:
+    selected = source_regions.slice(indices)
+    text = " ".join([text for text in selected.texts if text])
+
+    if indices.size:
+        iou = _aggregated_iou(selected.element_coords, target_coords)
 
         fully_filled = (
-            all(flag == IsExtracted.TRUE for flag in source_regions.slice(mask).is_extracted_array)
+            all(flag == IsExtracted.TRUE for flag in selected.is_extracted_array)
             and iou > text_coverage_threshold
         )
         is_extracted = IsExtracted.TRUE if fully_filled else IsExtracted.PARTIAL
