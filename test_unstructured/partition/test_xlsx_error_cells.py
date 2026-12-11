@@ -57,3 +57,28 @@ def test_reader_preserves_error_text_without_changing_blank_numeric_or_boolean_c
     assert frame.iloc[0, 2] == 3.5
     assert bool(frame.iloc[0, 3]) is True
     assert frame.iloc[0, 4] == "NA"
+
+
+@pytest.mark.parametrize("compact", [False, True])
+@pytest.mark.parametrize("preserve_error_cells", [False, True])
+def test_error_preservation_keeps_display_conversion_and_empty_cells(compact, preserve_error_cells):
+    book = openpyxl.Workbook()
+    book.active.append(["#REF!", 1e23, True, 3.5, None, "NA"])
+    file = io.BytesIO()
+    book.save(file)
+
+    with open_excel_workbook(
+        file.getvalue(),
+        compact_empty_rows=compact,
+        for_display=True,
+        preserve_error_cells=preserve_error_cells,
+    ) as reader:
+        frame = reader.parse("Sheet")
+
+    if preserve_error_cells:
+        assert frame.iloc[0, 0] == "#REF!"
+    else:
+        assert pd.isna(frame.iloc[0, 0])
+    assert frame.iloc[0, 1:4].tolist() == ["1e+23", "True", "3.5"]
+    assert pd.isna(frame.iloc[0, 4])
+    assert frame.iloc[0, 5] == "NA"
