@@ -23,7 +23,7 @@ from pptx.slide import Slide
 from pptx.text.text import _Paragraph  # pyright: ignore [reportPrivateUsage]
 
 from unstructured.chunking import add_chunking_strategy
-from unstructured.common.html_table import HtmlTable, htmlify_matrix_of_cell_texts
+from unstructured.common.html_table import HtmlTable, htmlify_matrix_of_spanned_cell_texts
 from unstructured.documents.coordinates import PointSpace
 from unstructured.documents.elements import (
     CoordinatesMetadata,
@@ -136,6 +136,7 @@ def partition_pptx(
     file: IO[bytes] | None = None,
     include_page_breaks: bool = True,
     include_slide_notes: bool | None = None,
+    include_hidden_slides: bool = True,
     include_off_slide_shapes: bool = False,
     include_coordinates: bool = False,
     infer_table_structure: bool = True,
@@ -155,6 +156,10 @@ def partition_pptx(
         If True, includes a PageBreak element between slides
     include_slide_notes
         If True, includes the slide notes as element
+    include_hidden_slides
+        If False, skip slides marked hidden, including their notes and pictures. Page numbers
+        retain the original slide positions, including any starting_page_number offset.
+        Defaults to True to retain content from all slides.
     include_off_slide_shapes
         If True, also include text from shapes that are mostly outside the slide.
     include_coordinates
@@ -177,6 +182,7 @@ def partition_pptx(
         file_path=filename,
         include_page_breaks=include_page_breaks,
         include_slide_notes=include_slide_notes,
+        include_hidden_slides=include_hidden_slides,
         include_off_slide_shapes=include_off_slide_shapes,
         include_coordinates=include_coordinates,
         infer_table_structure=infer_table_structure,
@@ -212,8 +218,18 @@ class _PptxPartitioner:
         # -- functions like `._iter_shape_elements()` where the "just return when done"
         # -- characteristic of a generator avoids repeated code to form interim results into lists.
 
+        previous_page: int | None = None
         for slide in self._presentation.slides:
-            yield from self._opts.increment_page_number()
+            page_breaks = list(self._opts.increment_page_number())
+            if not self._opts.include_hidden_slides and slide._element.get("show", "true").strip(
+                " \t\r\n"
+            ) in ("0", "false"):
+                continue
+            if previous_page is not None:
+                for page_break in page_breaks:
+                    page_break.metadata.page_number = previous_page
+                    yield page_break
+            previous_page = self._opts.page_number
             yield from self._iter_maybe_slide_notes(slide)
 
             title_shape, shapes = self._order_shapes(slide)
@@ -238,9 +254,6 @@ class _PptxPartitioner:
                     if self._opts.include_coordinates and element.metadata.coordinates is None:
                         element.metadata.coordinates = self._shape_coordinates(shape)
                     yield element
-
-                # -- otherwise ditch it, this would include charts, connectors (lines),
-                # -- and free-form shapes (squiggly lines). Lines don't have text.
 
     def _shape_coordinates(self, shape: BaseShape) -> CoordinatesMetadata | None:
         """Map the shape's corners into slide points, including nested group scaling."""
@@ -358,22 +371,28 @@ class _PptxPartitioner:
 
         An empty table does not produce an element.
         """
-        if not (rows := list(graphfrm.table.rows)):
+        table = graphfrm.table
+        # Covered grid cells can retain their own text, even when the merge origin is empty.
+        # Read every cell in row order for plain text. Only visible cells belong in the HTML.
+        text = " ".join(" ".join(cell.text for cell in table.iter_cells()).split())
+        if not text:
             return
 
-        html_text = htmlify_matrix_of_cell_texts(
-            [[cell.text for cell in row.cells] for row in rows]
-        )
-        html_table = HtmlTable.from_html_text(html_text)
+        text_as_html = None
+        if self._opts.infer_table_structure:
+            rows = [
+                [
+                    (cell.text, cell.span_width, cell.span_height)
+                    for cell in row.cells
+                    if not cell.is_spanned
+                ]
+                for row in table.rows
+            ]
+            html_text = htmlify_matrix_of_spanned_cell_texts(rows)
+            text_as_html = HtmlTable.from_html_text(html_text).html
 
-        if not html_table.text:
-            return
-
-        metadata = self._opts.table_metadata(
-            html_table.html if self._opts.infer_table_structure else None
-        )
-
-        yield Table(text=html_table.text, metadata=metadata, detection_origin=DETECTION_ORIGIN)
+        metadata = self._opts.table_metadata(text_as_html)
+        yield Table(text=text, metadata=metadata, detection_origin=DETECTION_ORIGIN)
 
     def _iter_title_shape_element(self, shape: Shape) -> Iterator[Element]:
         """Generate Title element for each paragraph in title `shape`.
@@ -544,6 +563,7 @@ class PptxPartitionerOptions:
         file_path: str | None,
         include_page_breaks: bool,
         include_slide_notes: bool | None,
+        include_hidden_slides: bool = True,
         include_off_slide_shapes: bool = False,
         include_coordinates: bool = False,
         infer_table_structure: bool,
@@ -554,6 +574,7 @@ class PptxPartitionerOptions:
         self._file_path = file_path
         self._include_page_breaks = include_page_breaks
         self._include_slide_notes = include_slide_notes
+        self._include_hidden_slides = include_hidden_slides
         self._include_off_slide_shapes = include_off_slide_shapes
         self._include_coordinates = include_coordinates
         self._infer_table_structure = infer_table_structure
@@ -581,6 +602,11 @@ class PptxPartitionerOptions:
     def include_slide_notes(self) -> bool:
         """When True, also partition any text found in slide notes as part of each slide."""
         return False if self._include_slide_notes is None else self._include_slide_notes
+
+    @cached_property
+    def include_hidden_slides(self) -> bool:
+        """When True, include slides marked hidden in the presentation."""
+        return self._include_hidden_slides
 
     @cached_property
     def include_coordinates(self) -> bool:
@@ -684,6 +710,8 @@ class PptxPartitionerOptions:
         """ElementMetadata instance suitable for use with Table element."""
         element_metadata = ElementMetadata(
             filename=self.metadata_file_path,
+            # Chunking can run before the outer metadata decorator assigns the MIME type.
+            filetype=FileType.PPTX.mime_type,
             last_modified=self.last_modified,
             page_number=self.page_number,
             text_as_html=text_as_html,
