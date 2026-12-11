@@ -6,7 +6,6 @@ import numpy as np
 from unstructured_inference.constants import Source
 from unstructured_inference.inference.elements import TextRegion, TextRegions
 from unstructured_inference.inference.layoutelement import (
-    LayoutElement,
     LayoutElements,
     partition_groups_from_regions,
 )
@@ -14,7 +13,7 @@ from unstructured_inference.inference.layoutelement import (
 from unstructured.documents.elements import ElementType
 
 if TYPE_CHECKING:
-    from unstructured_inference.inference.elements import Rectangle
+    pass
 
 
 def build_text_region_from_coords(
@@ -27,17 +26,6 @@ def build_text_region_from_coords(
 ) -> TextRegion:
     """"""
     return TextRegion.from_coords(x1, y1, x2, y2, text=text, source=source)
-
-
-def build_layout_element(
-    bbox: "Rectangle",
-    text: Optional[str] = None,
-    source: Optional[Source] = None,
-    element_type: Optional[str] = None,
-) -> LayoutElement:
-    """"""
-
-    return LayoutElement(bbox=bbox, text=text, source=source, type=element_type)
 
 
 def build_layout_elements_from_ocr_regions(
