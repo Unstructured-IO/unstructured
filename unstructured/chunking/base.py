@@ -671,9 +671,7 @@ class PreChunkBuilder:
             and len(self._elements) == 0
             and _element_is_table_family(element)
         ):
-            self._overlap_prefix = ""
-            self._text_segments = []
-            self._text_len = 0
+            self.clear_overlap()
 
         if (
             not self._opts.include_orig_elements
@@ -694,6 +692,8 @@ class PreChunkBuilder:
     def clear_overlap(self) -> None:
         """Discard any pending overlap tail carried from the previous pre-chunk."""
         self._overlap_prefix = ""
+        self._text_segments = []
+        self._text_len = 0
 
     def flush(self) -> Iterator[PreChunk]:
         """Generate zero-or-one `PreChunk` object and clear the accumulator.
@@ -888,6 +888,18 @@ class PreChunk:
         """
         overlap = self._opts.inter_chunk_overlap
         return self._text[-overlap:].strip() if overlap else ""
+
+    @property
+    def last_page_number(self) -> int | None:
+        """Last explicit `page_number` among elements in this pre-chunk, if any."""
+        for e in reversed(self._elements):
+            if isinstance(e, _MetadataOnlyImage):
+                page_numbers = e.field_values.get("page_number")
+                if page_numbers:
+                    return cast("int", page_numbers[-1])
+            elif e.metadata.page_number is not None:
+                return e.metadata.page_number
+        return None
 
     def _iter_text_segments(self) -> Iterator[str]:
         """Generate overlap text and each element text segment in order.

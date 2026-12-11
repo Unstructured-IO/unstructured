@@ -41,11 +41,12 @@ def chunk_by_page(
 
     A single page can still produce multiple chunks when `max_characters` (or `max_tokens`),
     `new_after_n_chars` (or `new_after_n_tokens`), or `isolate_table=True` splits elements on
-    that page. Elements without a page number (`page_number=None`) continue the current page
-    and receive that known `page_number` in output metadata without mutating input elements
-    (including `Table` elements passed through unchanged under `skip_table_chunking=True`).
-    Documents with missing or incomplete initial page metadata cannot establish physical
-    page boundaries before the first numbered element.
+    that page. Elements without a page number (`page_number=None`) are best-effort assumed to
+    continue the current page (and receive that known `page_number` in output metadata without
+    mutating input elements, including `Table` elements passed through unchanged under
+    `skip_table_chunking=True`), so unnumbered continuations cannot establish a physical page
+    boundary on their own. Documents with missing or incomplete initial page metadata cannot
+    establish physical page boundaries before the first numbered element.
 
     Small pages are deliberately *not* combined: merging two pages into one chunk would
     break page isolation. There is therefore no `combine_text_under_n_chars` argument here,
@@ -199,10 +200,7 @@ def _iter_chunk_by_page(
     active_page_number: Optional[int] = None
 
     for pre_chunk in PreChunker.iter_pre_chunks(elements, opts):
-        chunk_page = next(
-            (e.metadata.page_number for e in reversed(pre_chunk._elements) if e.metadata.page_number is not None),
-            None,
-        )
+        chunk_page = pre_chunk.last_page_number
         if chunk_page is not None:
             active_page_number = chunk_page
 

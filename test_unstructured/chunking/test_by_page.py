@@ -4,12 +4,15 @@
 
 from __future__ import annotations
 
+import pytest
+
 from unstructured.chunking import add_chunking_strategy
 from unstructured.chunking.by_page import chunk_by_page, iter_chunk_by_page
 from unstructured.chunking.dispatch import chunk
 from unstructured.documents.elements import (
     CompositeElement,
     ElementMetadata,
+    Image,
     Table,
     TableChunk,
     Text,
@@ -183,7 +186,7 @@ def test_overlap_is_cleared_at_page_boundaries_but_kept_within_a_page():
             Text("bravo", metadata=ElementMetadata(page_number=1)),
         ],
         max_characters=15,
-        new_after_n_chars=5,
+        new_after_n_chars=4,
         overlap=3,
         overlap_all=True,
     )
@@ -208,9 +211,7 @@ def test_unnumbered_continuation_chunks_retain_page_without_mutating_inputs():
 
 def test_isolated_and_passthrough_unnumbered_tables_keep_page_without_mutating_inputs():
     table_chunked = Table("Header\nRow")
-    chunks = chunk_by_page(
-        [Text("Intro", metadata=ElementMetadata(page_number=7)), table_chunked]
-    )
+    chunks = chunk_by_page([Text("Intro", metadata=ElementMetadata(page_number=7)), table_chunked])
     assert len(chunks) == 2
     assert isinstance(chunks[1], (Table, TableChunk))
     assert [c.metadata.page_number for c in chunks] == [7, 7]
@@ -247,3 +248,77 @@ def test_zero_based_first_page_stays_separate_from_page_one():
     assert len(chunks_001) == 2
     assert chunks_001[0].text == "Cover part A.\n\nCover part B."
     assert [c.metadata.page_number for c in chunks_001] == [0, 1]
+
+
+@pytest.mark.parametrize("include_orig_elements", [True, False])
+def test_numbered_empty_image_updates_page_for_unnumbered_table_and_text(
+    include_orig_elements: bool,
+):
+    img = Image("", metadata=ElementMetadata(page_number=8))
+    table = Table("Header\nRow")
+    continuation = Text("Unnumbered continuation.")
+    elements = [
+        Text("Page seven.", metadata=ElementMetadata(page_number=7)),
+        img,
+        table,
+        continuation,
+    ]
+
+    chunks = chunk_by_page(elements, include_orig_elements=include_orig_elements)
+
+    assert [c.text for c in chunks] == ["Page seven.", "Header\nRow", "Unnumbered continuation."]
+    assert [c.metadata.page_number for c in chunks] == [7, 8, 8]
+    assert table.metadata.page_number is None
+    assert continuation.metadata.page_number is None
+
+
+@pytest.mark.parametrize("include_orig_elements", [True, False])
+def test_numbered_empty_image_followed_directly_by_unnumbered_text(
+    include_orig_elements: bool,
+):
+    continuation = Text("After empty image.")
+    elements = [
+        Text("Page seven.", metadata=ElementMetadata(page_number=7)),
+        Image("", metadata=ElementMetadata(page_number=8)),
+        continuation,
+    ]
+
+    chunks = chunk_by_page(elements, include_orig_elements=include_orig_elements)
+
+    assert [c.text for c in chunks] == ["Page seven.", "After empty image."]
+    assert [c.metadata.page_number for c in chunks] == [7, 8]
+    assert continuation.metadata.page_number is None
+
+
+def test_cleared_overlap_does_not_reduce_next_page_char_budget():
+    elements = [
+        Text("alpha", metadata=ElementMetadata(page_number=1)),
+        Text("bravo", metadata=ElementMetadata(page_number=2)),
+        Text("charlie", metadata=ElementMetadata(page_number=2)),
+    ]
+
+    chunks = chunk_by_page(elements, max_characters=15, overlap=3, overlap_all=True)
+
+    assert [c.text for c in chunks] == ["alpha", "bravo\n\ncharlie"]
+    assert [c.metadata.page_number for c in chunks] == [1, 2]
+
+
+def test_cleared_overlap_does_not_reduce_next_page_token_budget():
+    elements = [
+        Text("alpha gamma", metadata=ElementMetadata(page_number=1)),
+        Text("one two three", metadata=ElementMetadata(page_number=2)),
+        Text("four five", metadata=ElementMetadata(page_number=2)),
+    ]
+
+    # Page 2 alone is 6 tokens ("one two three\n\nfour five"); with stale overlap from page 1
+    # ("gamma\n\n...") it would be 8 tokens, exceed max_tokens=6, and split unnecessarily.
+    chunks = chunk_by_page(
+        elements,
+        max_tokens=6,
+        overlap=5,
+        overlap_all=True,
+        tokenizer="cl100k_base",
+    )
+
+    assert [c.text for c in chunks] == ["alpha gamma", "one two three\n\nfour five"]
+    assert [c.metadata.page_number for c in chunks] == [1, 2]
