@@ -438,6 +438,13 @@ def test_partition_md_tables_only_differs_from_default_for_code_fence():
         '---\ntitle: "Setup: part 1"\ndate: 2026-11-17T10:00:00Z\nurl: https://example.com/a\n---\n',
         "---\ntags:\n  - setup\n  - install\nauthors:\n- name: Ada\n  url: https://example.com\n---\n",
         "---\nseo:\n  title: Setup\ndescription: >-\n  How to: install\ndraft:\n---\n",
+        # -- a list of mappings, flow collections nested in flow collections, and a block scalar
+        # -- whose later lines are indented further than its first --
+        "---\nsteps:\n  - name: Install\n    run: pip install unstructured\n  - name: Test\n"
+        "    run: pytest\n---\n",
+        "---\nmatrix: {python: [3.10, 3.11], os: [linux, macos]}\ntags: [[a, b], [c]]\n---\n",
+        "---\nsummary: |\n  Install the package:\n    pip install unstructured\n"
+        "  Then run it.\n---\n",
     ],
 )
 def test_partition_md_skips_yaml_front_matter(front_matter: str):
@@ -475,6 +482,16 @@ def test_partition_md_skips_yaml_front_matter(front_matter: str):
         "note: [Read the installation guide][install]\n",
         'note: "Draft" and "Final"\n',
         "status: {open} {closed}\n",
+        "note: [[Read the installation guide][install]]\n",
+        # -- an indented entry under a list item that is a scalar, not a mapping --
+        "instructions:\n- Install the package.\n"
+        "  warning: Do not delete your existing configuration.\n",
+        # -- block scalar lines indented less than its first line --
+        "summary: |\n    Install the package.\n  ## Upgrading\n"
+        "  Do not delete your configuration.\n",
+        # -- nesting deeper than one level --
+        "seo:\n  title: Setup\n    note: kept\n",
+        "tags:\n  - setup\n    - install\n",
     ],
 )
 def test_partition_md_keeps_content_between_thematic_breaks(prefix: str):
@@ -500,6 +517,22 @@ def test_partition_md_keeps_a_reference_link_in_a_front_matter_like_block():
 
     assert [(e.category, e.text) for e in elements] == [
         (ElementType.TITLE, "note: Read the installation guide"),
+        (ElementType.UNCATEGORIZED_TEXT, "The body of the document."),
+    ]
+    assert elements[0].metadata.link_urls == ["https://example.com/install"]
+    assert elements[0].metadata.link_texts == ["Read the installation guide"]
+
+
+def test_partition_md_keeps_a_wrapped_reference_link_in_a_front_matter_like_block():
+    text = (
+        "---\nnote: [[Read the installation guide][install]]\n---\n\n"
+        "The body of the document.\n\n[install]: https://example.com/install\n"
+    )
+
+    elements = partition_md(text=text, skip_front_matter=True)
+
+    assert [(e.category, e.text) for e in elements] == [
+        (ElementType.TITLE, "note: [Read the installation guide]"),
         (ElementType.UNCATEGORIZED_TEXT, "The body of the document."),
     ]
     assert elements[0].metadata.link_urls == ["https://example.com/install"]
