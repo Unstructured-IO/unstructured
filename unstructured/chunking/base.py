@@ -892,7 +892,13 @@ class PreChunk:
         if (table_chunker := self._table_chunker) is not None:
             if self._opts.skip_table_chunking:
                 assert isinstance(self._elements[0], Table)
-                yield self._elements[0]
+                table = self._elements[0]
+                # -- chunking replaces the table's parent so `parent_id` can no longer resolve, like
+                # -- `_TableChunker` drops it. Use a copy because this `Table` doesn't belong to us.
+                if table.metadata.parent_id is not None:
+                    table = copy.deepcopy(table)
+                    table.metadata.parent_id = None
+                yield table
             else:
                 yield from table_chunker.chunks()
         else:
