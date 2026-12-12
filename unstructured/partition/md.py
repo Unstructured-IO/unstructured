@@ -279,15 +279,16 @@ def partition_md(
         best-effort detection and URLs use the HTTP response's encoding. An explicit
         encoding is decoded strictly and is never replaced by an automatic guess.
     skip_front_matter
-        When True, a YAML front-matter block at the start of the document (`---` ... `---`), as
-        used by Jekyll, Hugo, Docusaurus and similar tools, is removed before partitioning, so it
+        When True, a YAML front-matter block at the start of the document (`---` ... `---`), as used
+        by Jekyll, Hugo, Docusaurus and similar tools, is removed before partitioning, so it
         produces no elements: no `Title` or `NarrativeText` for its lines, nothing for the first
         `---`, and no text from it in the chunks built from the elements. Headings after the block
         keep their hierarchy. Because the elements change, so can their IDs and `parent_id`s, and
-        Markdown extensions in `extensions` no longer see the block. The block is removed only when all of it is YAML metadata; anything
-        else, such as a line of prose or a reference link, keeps the whole block. The default,
-        False, leaves the document unchanged, as before this option existed. `partition()`
-        forwards it too, e.g. `partition(filename="post.md", skip_front_matter=True)`.
+        Markdown extensions in `extensions` no longer see the block. The block is removed only when
+        all of it is YAML metadata; anything else, such as a line of prose or a reference link,
+        keeps the whole block. The default, False, leaves the document unchanged, as before this
+        option existed. `partition()` forwards it too, e.g. `partition(filename="post.md",
+        skip_front_matter=True)`.
 
     Other keyword arguments are forwarded to ``partition_html``. In addition, ``extensions`` may be
     passed to ``markdown.markdown()`` as a list of registered extension names (``str``) and/or
