@@ -1416,6 +1416,21 @@ class Describe_OleFileDetector:
 
         assert _OleFileDetector.file_type(ctx) is expected_value
 
+    @pytest.mark.parametrize("length", [8, 511, 512, 5000])
+    def it_returns_None_for_a_truncated_CFB_file_instead_of_raising(self, length: int):
+        # -- a cut-off upload keeps the CFB magic number but not the structure --
+        with open(example_doc_path("simple.doc"), "rb") as f:
+            file = io.BytesIO(f.read(length))
+        ctx = _FileTypeDetectionContext(file=file)
+
+        assert _OleFileDetector.file_type(ctx) is None
+
+    def and_it_lets_detect_filetype_fall_back_to_the_extension_for_a_truncated_CFB_file(self):
+        with open(example_doc_path("simple.doc"), "rb") as f:
+            file = io.BytesIO(f.read(5000))
+
+        assert detect_filetype(file=file, metadata_file_path="simple.doc") == FileType.DOC
+
 
 class Describe_TextFileDifferentiator:
     """Unit-test suite for `unstructured.file_utils.filetype._TextFileDifferentiator`."""

@@ -43,6 +43,7 @@ from typing import IO, Callable, Iterator, Optional, cast
 
 import filetype as ft
 from olefile import OleFileIO
+from olefile.olefile import OleFileError
 from oxmsg.storage import Storage
 from typing_extensions import ParamSpec
 
@@ -866,9 +867,14 @@ class _OleFileDetector:
 
     @cached_property
     def _ole_file_type(self) -> FileType | None:
-        with self._ctx.open() as f:
-            ole = OleFileIO(f)  # pyright: ignore[reportUnknownVariableType]
-            root_storage = Storage.from_ole(ole)  # pyright: ignore[reportUnknownMemberType]
+        # -- a cut-off or corrupt file can have the CFB magic number without a readable structure;
+        # -- it is then not one of these file-types and later strategies get a chance at it --
+        try:
+            with self._ctx.open() as f:
+                ole = OleFileIO(f)  # pyright: ignore[reportUnknownVariableType]
+                root_storage = Storage.from_ole(ole)  # pyright: ignore[reportUnknownMemberType]
+        except (OleFileError, ValueError):
+            return None
 
         for stream in root_storage.streams:
             if stream.name == "WordDocument":
