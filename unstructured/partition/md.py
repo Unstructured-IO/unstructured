@@ -283,7 +283,8 @@ def partition_md(
         used by Jekyll, Hugo, Docusaurus and similar tools, is removed before partitioning, so it
         produces no elements: no `Title` or `NarrativeText` for its lines, nothing for the first
         `---`, and no text from it in the chunks built from the elements. Headings after the block
-        keep their hierarchy. The block is removed only when all of it is YAML metadata; anything
+        keep their hierarchy. Because the elements change, so can their IDs and `parent_id`s, and
+        Markdown extensions in `extensions` no longer see the block. The block is removed only when all of it is YAML metadata; anything
         else, such as a line of prose or a reference link, keeps the whole block. The default,
         False, leaves the document unchanged, as before this option existed. `partition()`
         forwards it too, e.g. `partition(filename="post.md", skip_front_matter=True)`.
