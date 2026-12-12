@@ -31,6 +31,8 @@ jobs:
             runs-on: ubuntu-24.04-arm
     runs-on: ${{ matrix.runs-on }}
     needs: set-short-sha
+    # Publishing credentials live only in this environment, which admits only main.
+    environment: quay-publish
     env:
       SHORT_SHA: ${{ needs.set-short-sha.outputs.short_sha }}
     steps:
@@ -71,6 +73,8 @@ jobs:
   publish-images:
     runs-on: ubuntu-latest-m
     needs: [set-short-sha, build-images]
+    # Publishing credentials live only in this environment, which admits only main.
+    environment: quay-publish
     env:
       SHORT_SHA: ${{ needs.set-short-sha.outputs.short_sha }}
     steps:
@@ -98,10 +102,10 @@ jobs:
         docker push $DOCKER_BUILD_REPOSITORY:arm64
     - name: Push multiarch manifest
       run: |
-        docker manifest create ${DOCKER_REPOSITORY}:latest $DOCKER_BUILD_REPOSITORY:amd64 $DOCKER_BUILD_REPOSITORY:arm64
-        docker manifest push $DOCKER_REPOSITORY:latest
-        docker manifest create ${DOCKER_REPOSITORY}:$SHORT_SHA $DOCKER_BUILD_REPOSITORY:amd64 $DOCKER_BUILD_REPOSITORY:arm64
-        docker manifest push $DOCKER_REPOSITORY:$SHORT_SHA
         VERSION=$(grep -Po '(?<=__version__ = ")[^"]*' unstructured/__version__.py)
-        docker manifest create ${DOCKER_REPOSITORY}:$VERSION $DOCKER_BUILD_REPOSITORY:amd64 $DOCKER_BUILD_REPOSITORY:arm64
-        docker manifest push $DOCKER_REPOSITORY:$VERSION
+        # Per-architecture builds may be image indexes that carry attestations.
+        docker buildx imagetools create \
+          -t "$DOCKER_REPOSITORY:latest" \
+          -t "$DOCKER_REPOSITORY:$SHORT_SHA" \
+          -t "$DOCKER_REPOSITORY:$VERSION" \
+          "$DOCKER_BUILD_REPOSITORY:amd64" "$DOCKER_BUILD_REPOSITORY:arm64"

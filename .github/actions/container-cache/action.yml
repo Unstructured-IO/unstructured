@@ -1,0 +1,37 @@
+name: Container dependencies
+description: Install matrix Python and project dependencies in the pinned system image
+inputs:
+  python-version:
+    description: Python version for this job
+    required: true
+  uv-extras:
+    description: Extras selected for this test suite
+    default: --all-extras
+  groups:
+    description: Dependency groups selected for this test suite
+    default: --all-groups
+runs:
+  using: composite
+  steps:
+    - name: Cache Python and package downloads
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cache/uv
+          ~/.local/share/uv/python
+        key: container-uv-${{ runner.arch }}-${{ inputs.python-version }}-${{ hashFiles('uv.lock', 'docker/system-deps.Dockerfile') }}
+        restore-keys: |
+          container-uv-${{ runner.arch }}-${{ inputs.python-version }}-
+    - name: Install Python and dependencies
+      shell: bash
+      env:
+        MATRIX_PYTHON: ${{ inputs.python-version }}
+        UV_EXTRAS: ${{ inputs.uv-extras }}
+        UV_GROUPS: ${{ inputs.groups }}
+      run: |
+        UV_PYTHON_DOWNLOADS=automatic uv python install "$MATRIX_PYTHON"
+        python_path=$(uv python find "$MATRIX_PYTHON")
+        echo "UV_PYTHON=$python_path" >>"$GITHUB_ENV"
+        # Word splitting supplies separate uv flags from the selected suite.
+        # shellcheck disable=SC2086
+        uv sync --locked --python "$python_path" $UV_EXTRAS $UV_GROUPS
