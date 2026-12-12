@@ -15,9 +15,9 @@ from unstructured.partition import xlsx
 
 
 def _legacy_render(frame, opts):
-    table = HtmlTable.from_html_text(
-        frame.to_html(index=False, header=opts.include_header, na_rep="")
-    )
+    # -- Pandas ignores `na_rep` for a missing date; the renderer leaves that cell empty too --
+    html = frame.to_html(index=False, header=opts.include_header, na_rep="")
+    table = HtmlTable.from_html_text(html.replace("<td>NaT</td>", "<td></td>"))
     return table.text, table.html if opts.infer_table_structure else None
 
 
