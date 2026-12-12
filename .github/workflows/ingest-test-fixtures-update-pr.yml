@@ -11,25 +11,26 @@ permissions:
   contents: read
 
 jobs:
-  setup:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/base-cache
-        with:
-          python-version: ${{ env.PYTHON_VERSION }}
-
   update-fixtures-and-pr:
     runs-on: ubuntu-latest
-    needs: [setup]
+    container:
+      # Must match the CI test image in ci.yml.
+      image: quay.io/unstructured-io/unstructured@sha256:d20da815c7ae1b42c22ef925bd7dd95cd376eb099a6b07dea72c1232691407df
+      options: --add-host host.docker.internal:host-gateway
+      volumes:
+        - /var/run/docker.sock:/var/run/docker.sock
+    defaults:
+      run:
+        shell: bash
     steps:
       # actions/checkout MUST come before auth
       - uses: "actions/checkout@v4"
-      - uses: ./.github/actions/base-cache
+      # The container user differs from the runner user that owns the checkout.
+      - name: Trust the checkout for git
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: ./.github/actions/container-cache
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - name: Set up Docker Compose
-        uses: docker/setup-compose-action@v1
       - name: Update test fixtures
         env:
           AIRTABLE_PERSONAL_ACCESS_TOKEN: ${{ secrets.AIRTABLE_PERSONAL_ACCESS_TOKEN }}
@@ -74,17 +75,11 @@ jobs:
           ASTRA_DB_API_ENDPOINT: ${{secrets.ASTRA_DB_ENDPOINT}}
           PINECONE_API_KEY: ${{secrets.PINECONE_API_KEY}}
           MXBAI_API_KEY: ${{secrets.MXBAI_API_KEY}}
+          MINIO_ENDPOINT_URL: "http://host.docker.internal:9000"
           OCR_AGENT: "unstructured.partition.utils.ocr_models.tesseract_ocr.OCRAgentTesseract"
           OVERWRITE_FIXTURES: "true"
           CI: "true"
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libmagic-dev poppler-utils libreoffice
-          sudo add-apt-repository -y ppa:alex-p/tesseract-ocr5
-          sudo apt-get update
-          sudo apt-get install -y tesseract-ocr
-          sudo apt-get install -y tesseract-ocr-kor
-          sudo apt-get install diffstat
           tesseract --version
           uv run --no-sync ./test_unstructured_ingest/test-ingest-src.sh
       - name: Update HTML fixtures
@@ -98,7 +93,7 @@ jobs:
           original_branch=$(git rev-parse --abbrev-ref HEAD)
           suffix="|ingest-test-fixtures-update-$(git rev-parse --short HEAD)"
           branch_name="$original_branch$suffix"
-          echo "BRANCH_NAME=$branch_name" >> $GITHUB_ENV
+          echo "BRANCH_NAME=$branch_name" >>"$GITHUB_ENV"
 
       - name: Save PR name to environment file
         id: pr
@@ -107,10 +102,10 @@ jobs:
           prs=$(curl -s -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
             "https://api.github.com/repos/${{ github.repository }}/commits/${commit_sha}/pulls")
           pr_name=$(echo "$prs" | jq -r '.[0].title')
-          echo "PR_NAME=$pr_name" >> $GITHUB_ENV
+          echo "PR_NAME=$pr_name" >>"$GITHUB_ENV"
 
       - name: Create Pull Request
-        uses: peter-evans/create-pull-request@v5
+        uses: peter-evans/create-pull-request@v7
         with:
           token: ${{ secrets.GH_CREATE_PR_TOKEN }}
           add-paths: |

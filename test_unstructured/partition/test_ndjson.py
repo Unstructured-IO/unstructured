@@ -6,15 +6,20 @@ import io
 import json
 import os
 import pathlib
-import sys
 import tempfile
+from types import SimpleNamespace
 
 import pytest
 from pytest_mock import MockFixture
 
-from test_unstructured.unit_utils import example_doc_path
+from test_unstructured.unit_utils import (
+    default_recursion_limit,
+    example_doc_path,
+    json_parses_deeper_than_it_pretty_prints,
+)
 from unstructured.documents.elements import CompositeElement, TableChunk, Text, Title
 from unstructured.file_utils.model import FileType
+from unstructured.partition.common import json_partitioning
 from unstructured.partition.email import partition_email
 from unstructured.partition.html import partition_html
 from unstructured.partition.ndjson import partition_ndjson
@@ -437,17 +442,26 @@ def it_rejects_non_standard_json_constants_on_a_line(payload: str):
         partition_ndjson(text=payload + "\n")
 
 
-@pytest.mark.skipif(
-    sys.version_info >= (3, 14),
-    reason="Python 3.14+ json encoder no longer hits a RecursionError at this depth",
-)
 def and_it_raises_ValueError_when_a_valid_line_is_too_deep_to_pretty_print():
-    # -- json.loads() (C scanner) parses deeper than json.dumps() (pure Python) can serialize,
+    # -- some interpreters parse nesting deeper than json.dumps() can pretty-print,
     # -- so a valid line can still fail pretty-printing; that surfaces as ValueError too --
     text = "[" * 5000 + "1" + "]" * 5000
 
+    with default_recursion_limit():
+        if not json_parses_deeper_than_it_pretty_prints(text):
+            pytest.skip("this interpreter cannot parse deeper JSON than it can pretty-print")
+        with pytest.raises(ValueError, match="nested too deeply"):
+            partition_ndjson(text=text)
+
+
+def and_it_raises_ValueError_when_pretty_printing_a_valid_line_exceeds_the_recursion_limit(
+    mocker: MockFixture,
+):
+    json_module = SimpleNamespace(dumps=mocker.Mock(side_effect=RecursionError))
+    mocker.patch.object(json_partitioning, "json", json_module)
+
     with pytest.raises(ValueError, match="nested too deeply"):
-        partition_ndjson(text=text)
+        partition_ndjson(text='{"make": "Fabrikam", "specs": [1, 2]}\n')
 
 
 # -- file= routing --------------------------------------------------------------------------------

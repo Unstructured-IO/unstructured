@@ -132,6 +132,24 @@ class Describe_set_element_hierarchy:
         assert result[1].metadata.parent_id is None
         assert result[2].metadata.parent_id == "1"
 
+    def it_places_an_element_linked_to_an_element_of_the_hierarchy_in_that_hierarchy(self):
+        elements = [
+            Title(element_id="0", text="Heading"),
+            ListItem(
+                element_id="1", text="First item.", metadata=ElementMetadata(category_depth=1)
+            ),
+            Text(element_id="2", text="Continuation.", metadata=ElementMetadata(parent_id="1")),
+            ListItem(
+                element_id="3", text="Unrelated item.", metadata=ElementMetadata(category_depth=2)
+            ),
+        ]
+
+        result = set_element_hierarchy(elements)
+
+        # -- the continuation keeps its link and closes the list item it continues, as an unlinked
+        # -- continuation would, so the later item is not nested under that list item --
+        assert [e.metadata.parent_id for e in result] == [None, "0", "1", "0"]
+
     def it_sets_parent_id_for_each_element_in_elements(self):
         elements_to_set = [
             Title(text="Title"),  # 0

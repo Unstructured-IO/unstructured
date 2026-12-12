@@ -45,7 +45,7 @@ PYTHONPATH=${PYTHONPATH:-.} "$RUN_SCRIPT" \
   --reprocess \
   --verbose \
   --remote-url s3://utic-dev-tech-fixtures/ \
-  --endpoint-url http://localhost:9000 \
+  --endpoint-url "${MINIO_ENDPOINT_URL:-http://localhost:9000}" \
   --key "$access_key" \
   --secret "$secret_key" \
   --work-dir "$WORK_DIR" \
