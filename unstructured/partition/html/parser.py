@@ -150,6 +150,20 @@ def _consolidate_annotations(annotations: Iterable[Annotation]) -> Annotation:
     return MappingProxyType(dict(combined_annotations))
 
 
+def _emphasis_annotation(text: str, emphasis: str) -> Annotation:
+    """Emphasis annotation for one phrasing segment, or empty when it would not apply.
+
+    Whitespace-only text is not annotated. The stored contents are the normalized text, which is
+    what the document element will show, while the segment itself keeps its original characters.
+    """
+    normalized_text = _normalize_text(text)
+    if not normalized_text or not emphasis:
+        return MappingProxyType({})
+    return MappingProxyType(
+        {"emphasized_text_contents": normalized_text, "emphasized_text_tags": emphasis}
+    )
+
+
 def _normalize_text(text: str) -> str:
     """`text` with normalized whitespace.
 
@@ -636,6 +650,10 @@ class ListItemBlock(Flow):
             # -- around it here, so such an item gets the normal traversal.
             if self._starts_with_block_in_phrasing(q):
                 return False
+            # -- a source-less image with no alt text is not a blank paragraph. Skipping it would
+            # -- make the next block the list item's text, which the normal traversal does not do.
+            if self._starts_with_blank_image(text, q):
+                return False
 
             # -- use the accumulator of this list item to retain its list-nesting depth --
             list_item = next(self._element_from_text_or_tail(text, q, ListItem), None)
@@ -691,6 +709,29 @@ class ListItemBlock(Flow):
         )
 
     @staticmethod
+    def _starts_with_blank_image(text: str, q: deque[Flow | Phrasing]) -> bool:
+        """True when `text` is blank and an image with no alt text leads `q`.
+
+        A source-less image is phrasing so its alt can join the surrounding words. One with no alt
+        text contributes nothing, but it is still an image, not a blank paragraph that can be
+        skipped to reach a later block.
+        """
+        if text.strip():
+            return False
+        saw_image = False
+        for node in q:
+            if not node.is_phrasing:
+                break
+            if isinstance(node, ImageBlock):
+                if (node.get("alt") or "").strip():
+                    return False
+                saw_image = True
+                continue
+            if (getattr(node, "text", None) or "").strip() or (node.tail or "").strip():
+                return False
+        return saw_image
+
+    @staticmethod
     def _starts_with_block_in_phrasing(q: deque[Flow | Phrasing]) -> bool:
         """True when a phrasing element at the start of `q` contains a block element."""
         for node in q:
@@ -736,12 +777,18 @@ class ImageBlock(Flow):
         """`data-src` when set, otherwise `src`, with surrounding whitespace removed."""
         return (self.get("data-src") or "").strip() or (self.get("src") or "").strip()
 
-    def iter_text_segments(self, _enclosing_emphasis: str = "") -> Iterator[TextSegment]:
-        """Alt text and tail of a source-less image, in place of a separate element."""
-        if alt := (self.get("alt") or "").strip():
-            yield TextSegment(alt, {})
+    def iter_text_segments(self, enclosing_emphasis: str = "") -> Iterator[TextSegment]:
+        """Alt text and tail of a source-less image, in place of a separate element.
+
+        The alt value is passed through unchanged, including padding and a value that is only
+        whitespace, so the enclosing accumulator can keep the word boundaries. Emphasis follows
+        the same rule as other phrasing text: both the alt and the tail are annotated with the
+        emphasis that encloses this image.
+        """
+        if alt := self.get("alt"):
+            yield TextSegment(alt, _emphasis_annotation(alt, enclosing_emphasis))
         if tail := self.tail:
-            yield TextSegment(tail, {})
+            yield TextSegment(tail, _emphasis_annotation(tail, enclosing_emphasis))
 
     def iter_elements(self) -> Iterator[Element]:
         """Generate an Image element based on `src`, `data-src`, and `alt`."""
@@ -924,11 +971,7 @@ class Phrasing(etree.ElementBase):
         """
         # -- emphasis annotation is only added when there is both emphasis and non-whitespace text
         # -- to apply it to
-        return MappingProxyType(
-            {"emphasized_text_contents": normalized_text, "emphasized_text_tags": emphasis}
-            if (normalized_text := _normalize_text(text)) and emphasis
-            else {}
-        )
+        return _emphasis_annotation(text, emphasis)
 
     def _inside_emphasis(self, enclosing_emphasis: str) -> str:
         """By default, the inside emphasis is the same as the outside emphasis.
