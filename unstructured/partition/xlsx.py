@@ -317,6 +317,13 @@ _SPREADSHEET_NAMESPACES = frozenset(
 # -- plain-text log --
 _CONTROL_CHARACTER_ESCAPES = {c: f"\\x{c:02x}" for c in (*range(0x20), 0x7F)}
 
+# -- the one `id` attribute of a sheet record that names a relationship. A record may also
+# -- carry an `id` of an extension's own, and openpyxl reads this namespace alone, so matching
+# -- any namespaced `id` could take an extension's value for the worksheet's relationship --
+_RELATIONSHIP_ID_ATTRIBUTE = (
+    "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+)
+
 # -- content types a spreadsheet's main workbook part can carry: workbook and template, each
 # -- with and without macros --
 _WORKBOOK_CONTENT_TYPES = frozenset(
@@ -394,18 +401,30 @@ def _iter_part_elements(
     The parser resolves no entities, loads no DTD, and reaches no network: lxml resolves
     internal entities by default, and openpyxl disables that for the same parts, so a package
     carrying an internal DTD cannot make this expand text the ordinary reader never reads.
+    An unresolved entity reference still builds a node, and that node raises no end event, so
+    releasing it as the parse passes it is not possible either and a run of them after the
+    part's last element child would stay attached to the root until the parse ended. A part of
+    a spreadsheet package has no use for a document type declaration, so one is refused here
+    as the worksheet scan refuses it, before any content has been built.
     """
     with zip_file.open(member_name) as stream:
-        for _, element in etree.iterparse(
+        parse = etree.iterparse(
             stream,
-            events=("end",),
+            events=("start", "end"),
             resolve_entities=False,
             load_dtd=False,
             no_network=True,
             huge_tree=False,
             remove_comments=True,
             remove_pis=True,
-        ):
+        )
+        for event, element in parse:
+            if event == "start":
+                # -- the prolog is read by the time the root element starts, so the one check
+                # -- below runs before an entity reference can have been built --
+                if element.getparent() is None and element.getroottree().docinfo.doctype:
+                    raise ValueError(f"'{member_name}' carries a document type declaration")
+                continue
             if _element_is_the_record_wanted(element, name, namespaces, ancestry):
                 yield element
             element.clear()
@@ -448,7 +467,9 @@ def _worksheet_members(zip_file: zipfile.ZipFile) -> list[tuple[str, str]]:
     The mapping comes from the workbook part and its relationships alone, so no shared-string,
     style, or external-link parts are read. A worksheet is recognized by its relationship type
     rather than by the directory its part happens to sit in, and its target is resolved against
-    the workbook part, as a reader resolves it. The list is complete before it is returned, so
+    the workbook part, as a reader resolves it. A sheet record names its relationship in the
+    relationship namespace, and only that attribute is read, so an extension attribute of the
+    same local name cannot stand in for it. The list is complete before it is returned, so
     none of the manifest parsing is still resident while the worksheets are scanned.
     """
     workbook_name = _workbook_member_name(zip_file)
@@ -477,7 +498,7 @@ def _worksheet_members(zip_file: zipfile.ZipFile) -> list[tuple[str, str]]:
         namespaces=_SPREADSHEET_NAMESPACES,
         ancestry=("workbook", "sheets"),
     ):
-        rel_id = next((v for k, v in sheet.attrib.items() if k.endswith("}id")), "")
+        rel_id = sheet.get(_RELATIONSHIP_ID_ATTRIBUTE) or ""
         member = members_by_rel_id.get(rel_id, "")
         if member in member_names:
             worksheets.append((sheet.get("name") or "", member))

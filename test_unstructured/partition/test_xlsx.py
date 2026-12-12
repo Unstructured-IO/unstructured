@@ -1235,6 +1235,84 @@ def test_partition_xlsx_formula_warning_ignores_sheet_records_inside_an_extensio
     assert "Impostor" not in caplog.text
 
 
+def test_partition_xlsx_formula_warning_reads_the_relationship_id_not_an_extension_id(
+    caplog: pytest.LogCaptureFixture,
+):
+    # -- a sheet record's relationship was taken from the first attribute whose local name was
+    # -- `id`, whatever vocabulary it belonged to. An extension is free to put one of its own
+    # -- on a legitimate record, and where it came first the diagnostic scanned whatever part
+    # -- that named: here the second worksheet twice, under both titles, leaving the first
+    # -- worksheet's uncached formula unreported. Only the relationship namespace is read now --
+    workbook = openpyxl.Workbook()
+    worksheet = workbook.active
+    for row in (["Item", "Amount"], ["Rent", 1000], ["Power", 450], ["Total", "=SUM(B2:B3)"]):
+        worksheet.append(row)
+    workbook.create_sheet("Rates")["A1"] = "=1+1"
+    file = io.BytesIO()
+    workbook.save(file)
+    file.seek(0)
+
+    # -- rId2 is the second worksheet's own relationship, so the extension's id names a part
+    # -- that really is in the package: a wrong pick reads as a plausible result --
+    with_extension_id = _repackaged(
+        file,
+        {
+            "xl/workbook.xml": lambda content: (
+                "xl/workbook.xml",
+                content.replace(
+                    b'name="Sheet" sheetId="1" state="visible" r:id="rId1"',
+                    b'xmlns:ext="http://example.com/extension" name="Sheet" sheetId="1"'
+                    b' state="visible" ext:id="rId2" r:id="rId1"',
+                ),
+            )
+        },
+    )
+
+    with caplog.at_level(logging.WARNING, logger="unstructured"):
+        elements = partition_xlsx(file=with_extension_id)
+
+    assert elements == [Table("Item Amount Rent 1000 Power 450"), Title("Total")]
+    assert "worksheet 'Sheet': 1 formula cell(s) have no saved result" in caplog.text
+    assert "empty: B4" in caplog.text
+    assert "worksheet 'Rates': 1 formula cell(s) have no saved result" in caplog.text
+
+
+@pytest.mark.parametrize("before_the_sheet_list", [True, False])
+def test_partition_xlsx_formula_warning_refuses_a_workbook_declaring_a_dtd(
+    before_the_sheet_list: bool, caplog: pytest.LogCaptureFixture
+):
+    # -- the parser resolves no entity, but an unresolved reference is still built as a node,
+    # -- and a node that is not an element raises no end event for the loop that releases what
+    # -- the parse has passed. A run of them after the part's last element child therefore sat
+    # -- on the root until the parse ended, while the worksheet frames were already resident.
+    # -- A declaration is refused instead, which costs the diagnostic and nothing else --
+    entity = b'<!DOCTYPE workbook [<!ENTITY padding "' + b"A" * 1_000 + b'">]>'
+    references = b"&padding;" * 500
+    # -- a reference ahead of the sheet list is released when the list ends; one behind it has
+    # -- no element end event left to follow, which is the case the cleanup loop cannot reach --
+    if before_the_sheet_list:
+        anchor, padded = b"<sheets>", references + b"<sheets>"
+    else:
+        anchor, padded = b"</sheets>", b"</sheets>" + references
+    with_dtd = _repackaged(
+        _budget_workbook_file(),
+        {
+            "xl/workbook.xml": lambda content: (
+                "xl/workbook.xml",
+                entity + content.replace(anchor, padded, 1),
+            )
+        },
+    )
+
+    with caplog.at_level(logging.DEBUG, logger="unstructured"):
+        elements = partition_xlsx(file=with_dtd)
+
+    # -- the partitioned output is what the same workbook gives without the declaration --
+    assert elements == [Table("Item Amount Rent 1000 Power 450"), Title("Total")]
+    assert "formula cell(s) have no saved result" not in caplog.text
+    assert "formula-cell diagnostic failed" in caplog.text
+
+
 def test_partition_xlsx_formula_warning_reads_a_workbook_padded_after_its_sheet_list(
     caplog: pytest.LogCaptureFixture,
 ):
