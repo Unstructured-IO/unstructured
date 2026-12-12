@@ -166,8 +166,49 @@ def test_remove_punctuation(text, expected):
 def test_clean_extra_whitespace(text, expected):
     assert core.clean_extra_whitespace(text) == expected
     assert core.clean(text=text, extra_whitespace=True) == expected
-    cleaned, _moved = core.clean_extra_whitespace_with_index_run(text)
+    cleaned, moved = core.clean_extra_whitespace_with_index_run(text)
     assert cleaned == expected
+    assert len(moved) == len(text)
+    for index, char in enumerate(text):
+        adjusted = core.index_adjustment_after_clean_extra_whitespace(index, moved)
+        assert 0 <= adjusted <= len(cleaned)
+        if not char.isspace() and char != "\xa0":
+            assert cleaned[adjusted] == char
+
+
+def test_whitespace_index_adjustment_keeps_a_link_before_a_later_collapse():
+    """A link start is an original index, and a collapse after it must not move it.
+
+    ``B`` in ``A    B\\t\\tC`` is original index 5 and cleaned index 2. Storing the
+    shift at the cleaned position makes that lookup use the later tab collapse and
+    return 1, the space before ``B``.
+    """
+    text = "A    B\t\tC\n"
+    cleaned, moved = core.clean_extra_whitespace_with_index_run(text)
+
+    assert cleaned == "A B C"
+    assert core.index_adjustment_after_clean_extra_whitespace(0, moved) == 0
+    assert cleaned[0] == "A"
+    assert text.index("B") == 5
+    assert core.index_adjustment_after_clean_extra_whitespace(5, moved) == 2
+    assert cleaned[2] == "B"
+    assert core.index_adjustment_after_clean_extra_whitespace(text.index("C"), moved) == 4
+    assert cleaned[4] == "C"
+
+
+def test_whitespace_index_adjustment_is_not_negative_when_leading_whitespace_is_stripped():
+    """Leading tabs and a later collapse must not push a link at the start below 0."""
+    text = "\t\tLink\t\tmore"
+    cleaned, moved = core.clean_extra_whitespace_with_index_run(text)
+
+    assert cleaned == "Link more"
+    assert core.index_adjustment_after_clean_extra_whitespace(0, moved) == 0
+    link_at = text.index("Link")
+    assert core.index_adjustment_after_clean_extra_whitespace(link_at, moved) == 0
+    more_at = text.index("more")
+    more_adjusted = core.index_adjustment_after_clean_extra_whitespace(more_at, moved)
+    assert more_adjusted == cleaned.index("more")
+    assert more_adjusted >= 0
 
 
 @pytest.mark.parametrize(

@@ -523,51 +523,55 @@ def bytes_string_to_string(text: str, encoding: str = "utf-8"):
 
 
 def clean_extra_whitespace_with_index_run(text: str) -> Tuple[str, np.ndarray]:
-    """Cleans extra whitespace characters that appear between words.
-    Calculate distance between characters of original text and cleaned text.
+    """Clean extra whitespace and record the shift of each original index.
 
-    Returns cleaned text along with array of indices it has moved from original.
+    ``moved_indices`` is indexed by position in ``text``, the same positions
+    ``index_adjustment_after_clean_extra_whitespace()`` looks up. Subtracting
+    ``moved_indices[i]`` from original index ``i`` yields the corresponding index
+    in the cleaned text. A character removed by a collapse points at the cleaned
+    index of the space it was folded into. Leading whitespace that is stripped
+    points at the start of the cleaned text, and trailing whitespace points just
+    past the end, so a link offset cannot become negative because of a collapse
+    later in the string.
 
     Example
     -------
     ITEM 1.     BUSINESS -> ITEM 1. BUSINESS
-    array([0., 0., 0., 0., 0., 0., 0., 0., 4., 4., 4., 4., 4., 4., 4., 4., 4., 4., 4., 4.]))
     """
-
     # Same characters as clean_extra_whitespace(); link indexes are computed against that text.
-    translate_table = {ord(char): ord(" ") for char in _EXTRA_WHITESPACE_CHARS}
-    cleaned_text = text.translate(translate_table)
-    # Collapse multiple spaces into one (keeps only single runs)
-    cleaned_text = re.sub(r"([ ]{2,})", " ", cleaned_text)
+    translated = text.translate({ord(char): ord(" ") for char in _EXTRA_WHITESPACE_CHARS})
+    length = len(translated)
+    start = 0
+    while start < length and translated[start] == " ":
+        start += 1
+    end = length
+    while end > start and translated[end - 1] == " ":
+        end -= 1
 
-    cleaned_text = cleaned_text.strip()
-
-    moved_indices = np.zeros(len(text))
-
-    cleaned_len = len(cleaned_text)
-
-    ws_chars = _EXTRA_WHITESPACE_CHARS
-
-    distance = 0
-    original_index = 0
+    cleaned_chars: list[str] = []
+    cleaned_of_original = [0] * length
     cleaned_index = 0
-
-    while cleaned_index < cleaned_len:
-        c_orig = text[original_index]
-        c_clean = cleaned_text[cleaned_index]
-
-        if c_orig == c_clean or (c_orig in ws_chars and c_clean == " "):
-            moved_indices[cleaned_index] = distance
-            original_index += 1
-            cleaned_index += 1
+    previous_was_space = False
+    for original_index in range(start, end):
+        char = translated[original_index]
+        if char == " " and previous_was_space:
+            cleaned_of_original[original_index] = cleaned_index - 1
             continue
+        previous_was_space = char == " "
+        cleaned_chars.append(char)
+        cleaned_of_original[original_index] = cleaned_index
+        cleaned_index += 1
 
-        distance += 1
-        moved_indices[cleaned_index] = distance
-        original_index += 1
+    cleaned_text = "".join(cleaned_chars)
+    for original_index in range(start):
+        cleaned_of_original[original_index] = 0
+    for original_index in range(end, length):
+        cleaned_of_original[original_index] = len(cleaned_text)
 
-    moved_indices[cleaned_index:] = distance
-
+    moved_indices = np.array(
+        [original_index - cleaned_of_original[original_index] for original_index in range(length)],
+        dtype=float,
+    )
     return cleaned_text, moved_indices
 
 
