@@ -3344,16 +3344,25 @@ class _TextSplitter:
                 for pos in range(start, len(text))
                 if not text[pos].isspace() and (pos == 0 or text[pos - 1].isspace())
             ]
-            # -- measure the suffix that would actually be emitted, without surrounding
-            # -- whitespace. Token counts can still be nonmonotone, so the size is approximate.
+            # -- A word can cost more at the start of a suffix than inside it. For example,
+            # -- "wonderful" costs three cl100k_base tokens but "a wonderful" costs two. Don't
+            # -- discard earlier starts if the suffix fits with its preceding whitespace.
             low, high = 0, len(word_starts)
             while low < high:
                 mid = (low + high) // 2
-                if measure(text[word_starts[mid] :]) > target_tokens:
-                    low = mid + 1
-                else:
+                pos = word_starts[mid]
+                if measure(text[pos:]) <= target_tokens or (
+                    mid > 0 and measure(text[pos - 1 :]) <= target_tokens
+                ):
                     high = mid
-            return text[word_starts[low] :] if low < len(word_starts) else ""
+                else:
+                    low = mid + 1
+            # -- Only accept a tail that fits as emitted, without the leading whitespace. --
+            for index in range(low, len(word_starts)):
+                tail = text[word_starts[index] :]
+                if measure(tail) <= target_tokens:
+                    return tail
+            return ""
 
         # -- if the entire text has fewer tokens than target, return all of it --
         if measure(text) <= target_tokens:

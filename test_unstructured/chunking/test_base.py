@@ -973,6 +973,13 @@ class DescribeInterChunkOverlapInTokenMode:
         [
             (Text("one one hello"), 1, "hello"),
             (Text("one three b"), 2, "three b"),
+            # -- A word can cost more on its own than the whole phrase ending with it. --
+            (Text("a bureaucracy"), 3, "a bureaucracy"),
+            (Text("a bureaucracy a"), 3, "a bureaucracy a"),
+            (Text("one two three a wonderful"), 2, "a wonderful"),
+            (Text("a bureaucracy bureaucracy"), 3, "a bureaucracy bureaucracy"),
+            (Text("one bureaucracy a"), 2, "a"),
+            (Text("one two three a bureaucracy"), 1, ""),
             (Text("one one \U0001f44d"), 2, ""),
             (CodeSnippet("a b c          "), 2, "b c"),
         ],
