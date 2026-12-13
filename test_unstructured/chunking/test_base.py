@@ -1172,6 +1172,78 @@ class DescribeInterChunkOverlapInTokenMode:
         assert [c.metadata.page_number for c in chunks] == [1, 1]
 
     @pytest.mark.parametrize("chunker", [chunk_by_title, iter_chunks_by_title])
+    def it_breaks_before_an_element_that_would_overflow_even_with_the_original_prefix(
+        self, chunker: Callable[..., Iterable[Element]], _tiktoken_installed: None
+    ):
+        """Stripping a leading space can make the group too large with either prefix."""
+        elements = [
+            Title("one two three four five six"),
+            Title("x"),
+            Title("next", metadata=ElementMetadata(page_number=1)),
+            Text(" wonderful a b c d e", metadata=ElementMetadata(page_number=2)),
+        ]
+        chunks = list(
+            chunker(
+                elements,
+                max_tokens=10,
+                combine_text_under_n_chars=8,
+                tokenizer="cl100k_base",
+                overlap=4,
+                overlap_all=True,
+            )
+        )
+
+        assert [c.text for c in chunks] == [
+            "one two three four five six\n\nx",
+            "five six\n\nx\n\nnext",
+            "next\n\nwonderful a b c d e",
+        ]
+        assert [c.metadata.orig_elements for c in chunks] == [
+            elements[:2],
+            elements[2:3],
+            elements[3:],
+        ]
+        assert [c.metadata.page_number for c in chunks[1:]] == [1, 2]
+        assert not any(c.metadata.is_continuation for c in chunks)
+
+    @pytest.mark.parametrize(
+        "chunker", [chunk_elements, iter_chunk_elements, chunk_by_title, iter_chunks_by_title]
+    )
+    @pytest.mark.parametrize("element_type", [Text, CodeSnippet])
+    def it_sizes_a_prefixed_group_using_the_whitespace_it_emits(
+        self,
+        chunker: Callable[..., Iterable[Element]],
+        element_type: type[Text],
+        _tiktoken_installed: None,
+    ):
+        """' wonderful' is one token; 'wonderful' is three. Code retains the leading space."""
+        first = "one two three four five six seven eight nine ten"
+        elements = [
+            Text(first),
+            Title("next", metadata=ElementMetadata(page_number=1)),
+            element_type(" wonderful a b", metadata=ElementMetadata(page_number=2)),
+        ]
+        chunks = list(
+            chunker(elements, max_tokens=10, tokenizer="cl100k_base", overlap=4, overlap_all=True)
+        )
+
+        if element_type is CodeSnippet:
+            assert [c.text for c in chunks] == [
+                first,
+                "seven eight nine ten\n\nnext\n\n wonderful a b",
+            ]
+            assert chunks[1].metadata.orig_elements == elements[1:]
+        else:
+            assert [c.text for c in chunks] == [
+                first,
+                "seven eight nine ten\n\nnext",
+                "next\n\nwonderful a b",
+            ]
+            assert [c.metadata.orig_elements for c in chunks] == [[e] for e in elements]
+            assert [c.metadata.page_number for c in chunks[1:]] == [1, 2]
+        assert not any(c.metadata.is_continuation for c in chunks)
+
+    @pytest.mark.parametrize("chunker", [chunk_by_title, iter_chunks_by_title])
     def it_leaves_the_prefix_of_a_group_unchanged_in_character_mode(
         self, chunker: Callable[..., Iterable[Element]]
     ):
@@ -1182,18 +1254,18 @@ class DescribeInterChunkOverlapInTokenMode:
         """
         chunks = list(
             chunker(
-                [Title("ab"), Title("cde"), Text("fghi jklmn opqrs")],
+                [Title("ab"), Title("cde"), Title("next"), Text("fghi jklmn op")],
                 max_characters=24,
-                combine_text_under_n_chars=8,
+                combine_text_under_n_chars=7,
                 overlap=4,
                 overlap_all=True,
             )
         )
 
-        assert [chunk.text for chunk in chunks] == ["ab\n\ncde", "cde\n\nfghi jklmn opqrs"]
+        assert [chunk.text for chunk in chunks] == ["ab\n\ncde", "cde\n\nnext\n\nfghi jklmn op"]
         assert [[el.text for el in c.metadata.orig_elements] for c in chunks] == [
             ["ab", "cde"],
-            ["fghi jklmn opqrs"],
+            ["next", "fghi jklmn op"],
         ]
 
     @pytest.mark.parametrize("chunker", [chunk_by_title, iter_chunks_by_title])
@@ -1633,6 +1705,13 @@ class DescribePreChunker:
             next(pre_chunk_iter)
 
 
+@pytest.fixture
+def word_overlap_counter_(word_token_counter_: Mock, monkeypatch: pytest.MonkeyPatch) -> Mock:
+    """Bound the test words and their separators without loading a tiktoken vocabulary."""
+    monkeypatch.setattr(TokenCounter, "max_token_bytes", 32)
+    return word_token_counter_
+
+
 class DescribePreChunkBuilder:
     """Unit-test suite for `unstructured.chunking.base.PreChunkBuilder`."""
 
@@ -1798,7 +1877,7 @@ class DescribePreChunkBuilder:
         combine_under: int | None,
         expected_prefix: str,
         expected_reserve: int,
-        word_token_counter_: Mock,
+        word_overlap_counter_: Mock,
     ):
         """Under token counting, by-title chunking never sizes the tail of a table on its own.
 
@@ -2111,7 +2190,7 @@ class DescribePreChunk:
         assert pre_chunk.overlap_tail == expected_value
 
     def and_it_measures_that_overlap_tail_in_tokens_under_token_chunking(
-        self, word_token_counter_: Mock
+        self, word_overlap_counter_: Mock
     ):
         """Like every other size under `max_tokens`, the overlap is a token count.
 
@@ -2127,7 +2206,7 @@ class DescribePreChunk:
 
     @pytest.mark.parametrize(("overlap", "overlap_all"), [(0, True), (8, False)])
     def it_does_not_measure_a_token_overlap_tail_when_inter_chunk_overlap_is_disabled(
-        self, overlap: int, overlap_all: bool, word_token_counter_: Mock
+        self, overlap: int, overlap_all: bool, word_overlap_counter_: Mock
     ):
         """Zero overlap and split-only overlap both leave whole chunks without a carried tail."""
         opts = ChunkingOptions(
@@ -2136,7 +2215,7 @@ class DescribePreChunk:
         pre_chunk = PreChunk([Text("one two three")], overlap_prefix="", opts=opts)
 
         assert pre_chunk.overlap_tail == ""
-        word_token_counter_.assert_not_called()
+        word_overlap_counter_.assert_not_called()
 
     @pytest.mark.parametrize(
         ("elements", "expected_value"),
@@ -2147,7 +2226,7 @@ class DescribePreChunk:
         ],
     )
     def and_it_returns_its_whole_text_when_that_is_shorter_than_the_token_overlap(
-        self, elements: list[Element], expected_value: str, word_token_counter_: Mock
+        self, elements: list[Element], expected_value: str, word_overlap_counter_: Mock
     ):
         """Carry all available text when it fits, and nothing when there is no text."""
         opts = ChunkingOptions(max_tokens=200, tokenizer="cl100k_base", overlap=8, overlap_all=True)
@@ -2170,7 +2249,7 @@ class DescribePreChunk:
         ],
     )
     def and_it_draws_that_token_overlap_tail_only_from_its_own_text(
-        self, elements: list[Element], expected_value: str, word_token_counter_: Mock
+        self, elements: list[Element], expected_value: str, word_overlap_counter_: Mock
     ):
         """Text a pre-chunk received as overlap is not handed on to the next one a second time."""
         opts = ChunkingOptions(max_tokens=200, tokenizer="cl100k_base", overlap=8, overlap_all=True)
@@ -2229,7 +2308,7 @@ class DescribePreChunk:
         ],
     )
     def and_it_hands_on_the_text_its_chunks_contain(
-        self, elements: list[Element], expected_value: str, word_token_counter_: Mock
+        self, elements: list[Element], expected_value: str, word_overlap_counter_: Mock
     ):
         """A table on its own hands on the tail of the text its chunks contain."""
         opts = ChunkingOptions(max_tokens=200, tokenizer="cl100k_base", overlap=2, overlap_all=True)
@@ -2264,7 +2343,7 @@ class DescribePreChunk:
         table_kwargs: dict[str, Any],
         max_tokens: int,
         expected_value: str,
-        word_token_counter_: Mock,
+        word_overlap_counter_: Mock,
     ):
         """The tail source follows the chunking path: HTML-split chunks or the table's own text."""
         opts = ChunkingOptions(

@@ -781,7 +781,16 @@ class PreChunkBuilder:
             new_text = self._opts.text_separator.join(
                 self._text_segments + ([element.text] if element.text else [])
             )
-            return self._opts.measure(new_text) + self._overlap_reserve <= self._opts.hard_max
+            available = self._opts.hard_max - self._overlap_reserve
+            if self._opts.measure(new_text) > available:
+                return False
+            # -- Removing whitespace can increase the token count. Before accepting a group,
+            # -- check that it fits as emitted with its original prefix, the fallback used by
+            # -- `with_overlap_from`. An empty element cannot change an existing group's text.
+            if not self._opts.inter_chunk_overlap or (not element.text and len(self._elements) > 1):
+                return True
+            group = PreChunk([*self._elements, element], self._overlap_prefix, self._opts)
+            return group._text == new_text or self._opts.measure(group._text) <= available
         # -- for character counting, use the efficient incremental approach --
         return not self._remaining_space < len(element.text or "")
 
