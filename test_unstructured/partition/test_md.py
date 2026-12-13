@@ -398,8 +398,8 @@ def test_partition_md_extensions_not_list_raises():
 
 
 def test_partition_md_extensions_invalid_item_raises():
-    with pytest.raises(ValueError, match="Each entry in 'extensions'"):
-        partition_md(text="# Hi", extensions=[42])  # type: ignore[list-item]
+    with pytest.raises(ValueError, match="Each entry in 'extensions'.*got int: 42"):
+        partition_md(text="# Hi", extensions=["tables", 42])  # type: ignore[list-item]
 
 
 def test_partition_md_tables_only_differs_from_default_for_code_fence():
