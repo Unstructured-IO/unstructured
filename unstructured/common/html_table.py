@@ -374,7 +374,9 @@ class HtmlTable:
                 parts = e.text.split()
                 inline = e.tag not in _TEXT_BOUNDARY_TAGS
                 if not parts:
-                    e.text = " " if inline else None
+                    # -- Keep the existing explicit closing tag for whitespace-only blocks,
+                    # -- including the empty tables emitted by Pandas. --
+                    e.text = " " if inline else ""
                 else:
                     prefix = " " if inline and e.text[0].isspace() else ""
                     inline_child = len(e) > 0 and e[0].tag not in _TEXT_BOUNDARY_TAGS
@@ -495,11 +497,20 @@ class HtmlRow:
 
         A cell that is empty or contains only whitespace does not generate a string.
         """
-        for td in self._tr.iterchildren("td", "th"):
-            text = normalize_html_cell_text(td, add_img_alt_text=self._add_img_alt_text)
-            if not text:
-                continue
-            yield text
+        return iter(self._cell_texts)
+
+    @cached_property
+    def _cell_texts(self) -> tuple[str, ...]:
+        """Normalized text of each non-empty cell in this row.
+
+        Computed once because chunking reads a row's cell texts several times: to see whether the
+        row fits, to add it, and to form the chunk text.
+        """
+        return tuple(
+            text
+            for td in self._tr.iterchildren("td", "th")
+            if (text := normalize_html_cell_text(td, add_img_alt_text=self._add_img_alt_text))
+        )
 
     @cached_property
     def text_len(self) -> int:

@@ -63,6 +63,7 @@ def partition_xlsx(
     file: Optional[IO[bytes]] = None,
     find_subtable: bool = True,
     include_header: bool = False,
+    include_hidden_sheets: bool = True,
     infer_table_structure: bool = True,
     starting_page_number: int = 1,
     **kwargs: Any,
@@ -87,6 +88,9 @@ def partition_xlsx(
         and is the text content of the table (no structure).
     include_header
         Determines whether or not header info is included in text and medatada.text_as_html
+    include_hidden_sheets
+        Include hidden and very-hidden worksheets by default. When False, skip parsing
+        them into data frames. Page numbers still refer to the original workbook order.
 
     Notes
     -----
@@ -100,6 +104,7 @@ def partition_xlsx(
         file=file,
         find_subtable=find_subtable,
         include_header=include_header,
+        include_hidden_sheets=include_hidden_sheets,
         infer_table_structure=infer_table_structure,
     )
 
@@ -108,6 +113,8 @@ def partition_xlsx(
         opts._file_bytes, compact_empty_rows=opts.find_subtable, for_display=True
     ) as reader:
         for page_number, sheet_name in enumerate(reader.sheet_names, start=starting_page_number):
+            if not include_hidden_sheets and reader.is_sheet_hidden(sheet_name):
+                continue
             # The exhausted generator releases the frame and subtable views before the next
             # parse. Keeping them in this loop would retain the previous sheet during that read.
             elements.extend(
@@ -164,6 +171,18 @@ class _TableRowRenderer(HTMLFormatter):
         super().__init__(DataFrameFormatter(frame, index=False, header=header, na_rep=""))
         self._html = io.StringIO() if include_html else None
         self._text = io.StringIO()
+
+    def _get_formatted_values(self) -> dict[int, list[str]]:
+        # -- Pandas writes a missing date or duration as "NaT" whatever `na_rep` says. Leave it
+        # -- empty like any other missing cell, so a blank date cell stays blank. --
+        values = super()._get_formatted_values()
+        frame = self.fmt.tr_frame
+        for i, column_values in values.items():
+            column = frame.iloc[:, i]
+            if column.dtype.kind in "mM":
+                missing = column.isna().tolist()
+                values[i] = ["" if na else value for value, na in zip(column_values, missing)]
+        return values
 
     def write_tr(self, *args: Any, **kwargs: Any) -> None:
         self.elements.clear()
@@ -225,6 +244,13 @@ class ExcelWorkbookReader:
             # Pandas uses the default factory for each column without an explicit converter.
             converters=defaultdict(lambda: _cell_for_display) if self._for_display else None,
         )
+
+    def is_sheet_hidden(self, sheet_name: str) -> bool:
+        """Whether XLSX/XLS marks the worksheet hidden or very hidden."""
+        book = self._reader.book
+        if isinstance(book, xlrd.book.Book):
+            return book.sheet_by_name(sheet_name).visibility != 0
+        return book[sheet_name].sheet_state != "visible"
 
 
 @contextmanager
@@ -294,12 +320,14 @@ class _XlsxPartitionerOptions:
         find_subtable: bool,
         include_header: bool,
         infer_table_structure: bool,
+        include_hidden_sheets: bool = True,
     ):
         self._file_path = file_path
         self._file = file
         self._find_subtable = find_subtable
         self._include_header = include_header
         self._infer_table_structure = infer_table_structure
+        self._include_hidden_sheets = include_hidden_sheets
 
     @cached_property
     def find_subtable(self) -> bool:
@@ -335,13 +363,18 @@ class _XlsxPartitionerOptions:
         return self._file_path
 
     @cached_property
-    def sheets(self) -> dict[str, pd.DataFrame]:
-        """The spreadsheet worksheets, each as a data-frame mapped by sheet-name."""
+    def sheets(self) -> dict[str, pd.DataFrame | None]:
+        """Worksheets in workbook order; skipped hidden sheets retain a None placeholder."""
         with open_excel_workbook(
             self._file_bytes, compact_empty_rows=self.find_subtable, for_display=True
         ) as reader:
             return {
-                name: reader.parse(name, header=self.header_row_idx) for name in reader.sheet_names
+                name: (
+                    reader.parse(name, header=self.header_row_idx)
+                    if self._include_hidden_sheets or not reader.is_sheet_hidden(name)
+                    else None
+                )
+                for name in reader.sheet_names
             }
 
     @cached_property
