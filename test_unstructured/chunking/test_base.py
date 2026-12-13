@@ -982,6 +982,9 @@ class DescribeInterChunkOverlapInTokenMode:
             (Text("one two three a bureaucracy"), 1, ""),
             (Text("one one \U0001f44d"), 2, ""),
             (CodeSnippet("a b c          "), 2, "b c"),
+            # -- Both snippets cost two tokens before stripping, but three and five after. --
+            (CodeSnippet(" wonderful "), 3, "wonderful"),
+            (CodeSnippet(" bureaucracy "), 3, ""),
         ],
     )
     @pytest.mark.parametrize(
@@ -1586,6 +1589,34 @@ class DescribeInterChunkOverlapInTokenMode:
         assert tail
         assert handed_on.endswith(tail)
         assert all(word in " ".join(chunk.text for chunk in table_chunks) for word in tail.split())
+
+    @pytest.mark.parametrize(
+        ("previous_row", "expected_tail"),
+        [
+            ("nine ten red blue green yellow", "blue green yellow end"),
+            ("antidisestablishmentarianism", "end"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "chunker", [chunk_elements, iter_chunk_elements, chunk_by_title, iter_chunks_by_title]
+    )
+    def it_carries_earlier_table_words_only_when_the_whole_words_fit(
+        self,
+        chunker: Callable[..., Iterable[Element]],
+        previous_row: str,
+        expected_tail: str,
+        _tiktoken_installed: None,
+    ):
+        """A short final HTML split leaves space, but the preceding word may not fit."""
+        rows = ["one two three four", "five six seven eight", previous_row, "end"]
+        html = "<table>" + "".join(f"<tr><td>{row}</td></tr>" for row in rows) + "</table>"
+        table = Table(" ".join(rows), metadata=ElementMetadata(text_as_html=html))
+
+        texts = self._chunk_texts(chunker, [table, Text("next")], max_tokens=16, overlap=4)
+
+        assert " ".join(texts[:-1]) == table.text
+        assert texts[-2] == "end"
+        assert texts[-1] == f"{expected_tail}\n\nnext"
 
     @pytest.mark.parametrize(
         "chunker",

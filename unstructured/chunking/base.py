@@ -235,10 +235,10 @@ class ChunkingOptions:
     def pre_chunks_are_combined(self) -> bool:
         """Whether pre-chunks pass through `PreChunkCombiner` before they become chunks.
 
-        The combiner derives the overlap prefix of every pre-chunk after the first from the chunk
-        its predecessor was combined into, so a tail `PreChunkBuilder` hands on there is replaced
-        and never reaches a chunk. Default applied here is `False` (no combining). Must be
-        overridden by subclass where combining behavior is supported.
+        In token mode the combiner derives overlap from the preceding combined pre-chunk.
+        It can keep the builder's prefix if replacing it would split a group. For a singleton
+        table with isolation disabled, the builder reserves space instead of computing a tail.
+        Override this default (`False`) in strategies that use the combiner.
         """
         return False
 
@@ -734,9 +734,8 @@ class PreChunkBuilder:
             and len(elements) == 1
             and isinstance(elements[0], Table)
         ):
-            # -- `PreChunkCombiner` (by-title) prefixes every pre-chunk after the first from the
-            # -- chunk its predecessor was combined into, whatever `combine_text_under_n_chars`
-            # -- is, so the tail sized here never reaches a chunk. Under token counting a
+            # -- `PreChunkCombiner` (by-title) can derive the prefix from the finalized pre-chunk
+            # -- even when `combine_text_under_n_chars` is zero. Under token counting a
             # -- table's tail is measured on the text of the rows of its HTML when the table would
             # -- be split from that HTML, which means parsing the HTML of a table that the
             # -- combiner then emits as narrative and never parses otherwise. Size the next
@@ -930,11 +929,10 @@ class PreChunk:
         tail is measured in the configured chunking units: `overlap` characters in character-based
         chunking, or about `overlap` tokens in token-based chunking. In token-based chunking the
         tail is drawn only from the text of this chunk's own elements, never from the overlap it
-        received, so nothing is handed on that this chunk did not add itself. The token lookup
-        starts at a whitespace boundary when one fits; an inter-chunk tail is omitted when its final
-        word is too long for the requested overlap. A table on its own hands on the text its emitted
-        chunks contain: the tail of its own text, or of the text derived from its HTML when the
-        table is split from that HTML.
+        received. The token lookup measures whole-word suffixes without outer whitespace and
+        returns an empty string if it finds none that fit. A phrase can fit even when its final
+        word alone does not. For a standalone table the source is its own text, or the full row
+        text when the table is split from HTML. The suffix can span more than one table chunk.
         """
         overlap = self._opts.inter_chunk_overlap
         if not overlap:
