@@ -1305,6 +1305,101 @@ class DescribeInterChunkOverlapInTokenMode:
         assert [type(chunk) for chunk in chunks] == [CompositeElement, CompositeElement]
         assert [chunk.text for chunk in chunks] == [f"{title}\n\nshort", f"short\n\n{following}"]
 
+    @pytest.mark.parametrize("chunker", [chunk_by_title, iter_chunks_by_title])
+    @pytest.mark.parametrize(("window", "prefix"), [(5, "a &\n"), (4, "")])
+    def it_sizes_a_rebased_table_prefix_with_the_table_separator(
+        self,
+        chunker: Callable[..., Iterable[Element]],
+        window: int,
+        prefix: str,
+        _tiktoken_installed: None,
+    ):
+        """The table with its prefix costs five tokens, not six as with a blank line."""
+        tables = [Table("a &"), Table("one two three")]
+        chunks = list(
+            chunker(
+                tables,
+                max_tokens=window,
+                new_after_n_tokens=0,
+                tokenizer="cl100k_base",
+                overlap=2,
+                overlap_all=True,
+                isolate_table=False,
+            )
+        )
+
+        assert [type(c) for c in chunks] == [Table, Table]
+        assert [c.text for c in chunks] == [tables[0].text, prefix + tables[1].text]
+
+    @pytest.mark.parametrize("chunker", [chunk_by_title, iter_chunks_by_title])
+    @pytest.mark.parametrize(
+        ("text", "prefix"),
+        [
+            ("one two three four five", "five six\n\nx\n"),
+            ("one   two three four five", "x\n"),
+            ("one   two   three   four   five", ""),
+        ],
+    )
+    def it_chooses_between_table_prefixes_with_interior_whitespace_intact(
+        self,
+        chunker: Callable[..., Iterable[Element]],
+        text: str,
+        prefix: str,
+        _tiktoken_installed: None,
+    ):
+        """The combined tail, only the builder's tail, or neither fits the actual table."""
+        elements = [
+            Title("one two three four five six", metadata=ElementMetadata(page_number=1)),
+            Title("x", metadata=ElementMetadata(page_number=1)),
+            Table(text, metadata=ElementMetadata(page_number=2)),
+        ]
+        chunks = list(
+            chunker(
+                elements,
+                max_tokens=10,
+                combine_text_under_n_chars=8,
+                multipage_sections=False,
+                tokenizer="cl100k_base",
+                overlap=4,
+                overlap_all=True,
+                isolate_table=False,
+            )
+        )
+
+        assert [type(c) for c in chunks] == [CompositeElement, Table]
+        assert [c.text for c in chunks] == ["one two three four five six\n\nx", prefix + text]
+        assert chunks[1].metadata.orig_elements == elements[2:]
+
+    @pytest.mark.parametrize("chunker", [chunk_by_title, iter_chunks_by_title])
+    def it_sizes_a_table_combined_with_the_next_section_as_narrative(
+        self, chunker: Callable[..., Iterable[Element]], _tiktoken_installed: None
+    ):
+        """The combined prefix fits after normalization, but not on the standalone table."""
+        elements = [
+            Title("one two three four five six", metadata=ElementMetadata(page_number=1)),
+            Title("x", metadata=ElementMetadata(page_number=1)),
+            Table("one   two   three   four   five", metadata=ElementMetadata(page_number=2)),
+            Title("z", metadata=ElementMetadata(page_number=3)),
+        ]
+        chunks = list(
+            chunker(
+                elements,
+                max_tokens=12,
+                multipage_sections=False,
+                tokenizer="cl100k_base",
+                overlap=4,
+                overlap_all=True,
+                isolate_table=False,
+            )
+        )
+
+        assert [type(c) for c in chunks] == [CompositeElement, CompositeElement]
+        assert [c.text for c in chunks] == [
+            "one two three four five six\n\nx",
+            "five six\n\nx\n\none two three four five\n\nz",
+        ]
+        assert chunks[1].metadata.orig_elements == elements[2:]
+
     @pytest.mark.parametrize("chunker", [chunk_elements, iter_chunk_elements])
     def it_measures_the_text_a_whole_table_preserves(
         self, chunker: Callable[..., Iterable[Element]], _tiktoken_installed: None

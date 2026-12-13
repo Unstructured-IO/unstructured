@@ -852,6 +852,7 @@ class PreChunk:
         self._elements = list(elements)
         self._overlap_prefix = overlap_prefix
         self._opts = opts
+        self._table_prefixes: tuple[str, str] | None = None
 
     def __eq__(self, other: Any) -> bool:
         if not isinstance(other, PreChunk):
@@ -971,15 +972,38 @@ class PreChunk:
             self._opts.measure(rebased._text) > self._opts.hard_max
             and self._opts.measure(self._text) <= self._opts.hard_max
         ):
-            return self
+            if not self._is_single_table:
+                return self
+            rebased = PreChunk(self._elements, self._overlap_prefix, self._opts)
+        if self._is_single_table:
+            # -- The choice above applies if the table combines with the next section as
+            # -- narrative. Keep both candidates until we know it will stand alone. --
+            rebased._table_prefixes = (prefix, self._overlap_prefix)
         return rebased
+
+    @property
+    def _is_single_table(self) -> bool:
+        """Whether this pre-chunk would be emitted by the table chunker on its own."""
+        return len(self._elements) == 1 and isinstance(self._elements[0], Table)
 
     @cached_property
     def _table_chunker(self) -> _TableChunker | None:
         """The chunker for this pre-chunk's table, when the pre-chunk is a single `Table`."""
-        if len(self._elements) == 1 and isinstance(self._elements[0], Table):
-            return _TableChunker(self._elements[0], self._overlap_prefix, self._opts)
-        return None
+        if not self._is_single_table:
+            return None
+        table = self._elements[0]
+        assert isinstance(table, Table)
+        if self._table_prefixes is None:
+            return _TableChunker(table, self._overlap_prefix, self._opts)
+        # -- A standalone table uses one newline and retains interior whitespace. Compare
+        # -- prefixes on that text before the table chunker drops an oversized prefix. --
+        prefix, fallback = self._table_prefixes
+        proposed = _TableChunker(table, prefix, self._opts)
+        if proposed.prefixed_text_size > self._opts.hard_max:
+            original = _TableChunker(table, fallback, self._opts)
+            if original.prefixed_text_size <= self._opts.hard_max:
+                return original
+        return proposed
 
     def _iter_text_segments(self) -> Iterator[str]:
         """Generate overlap text and each element text segment in order.
@@ -1293,6 +1317,11 @@ class _TableChunker:
         yield from self._iter_text_and_html_table_chunks()
 
     @cached_property
+    def prefixed_text_size(self) -> int:
+        """Size of the table text including its proposed prefix, before any fallback."""
+        return self._opts.measure(self._text_with_overlap)
+
+    @cached_property
     def _sized_text(self) -> tuple[str, int]:
         """The table text to be chunked and its size, in configured chunking units.
 
@@ -1301,7 +1330,7 @@ class _TableChunker:
         prefix is dropped instead.
         """
         text = self._text_with_overlap
-        text_size = self._opts.measure(text)
+        text_size = self.prefixed_text_size
         maxlen = self._opts.hard_max
 
         if self._opts.use_token_counting and self._overlap_prefix and text_size > maxlen:
