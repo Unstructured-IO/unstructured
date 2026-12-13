@@ -954,7 +954,18 @@ class PreChunk:
             prefix = preceding.overlap_tail
         if prefix == self._overlap_prefix:
             return self
-        return PreChunk(self._elements, prefix, self._opts)
+        rebased = PreChunk(self._elements, prefix, self._opts)
+        # -- the builder grouped these elements against the prefix they already carry. A tail of
+        # -- the combined chunk is sized from a longer text and can be a few tokens longer, which
+        # -- would push the group over the window and split it mid-chunk. The prefix they carry is
+        # -- the tail of their predecessor, which is inside the combined chunk, so it is still an
+        # -- accurate (if shorter) overlap; keep it where the longer one would not fit. --
+        if (
+            self._opts.measure(rebased._text) > self._opts.hard_max
+            and self._opts.measure(self._text) <= self._opts.hard_max
+        ):
+            return self
+        return rebased
 
     @cached_property
     def _table_chunker(self) -> _TableChunker | None:

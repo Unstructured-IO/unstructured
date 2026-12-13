@@ -1134,6 +1134,69 @@ class DescribeInterChunkOverlapInTokenMode:
         assert [chunk.text for chunk in chunks] == [combined, expected]
 
     @pytest.mark.parametrize("chunker", [chunk_by_title, iter_chunks_by_title])
+    def it_keeps_the_prefix_a_group_was_sized_against_when_the_combined_tail_would_split_it(
+        self, chunker: Callable[..., Iterable[Element]], _tiktoken_installed: None
+    ):
+        """A group of whole elements is not split by a longer prefix substituted after grouping.
+
+        The tail of the combined chunk is 4 tokens where the 1-token tail the group was built
+        against would make it exactly fill the window.
+        """
+        elements = [
+            Title("one two three four five six", metadata=ElementMetadata(page_number=1)),
+            Title("x", metadata=ElementMetadata(page_number=1)),
+            Title("next", metadata=ElementMetadata(page_number=1)),
+            Text("a b c d e f", metadata=ElementMetadata(page_number=2)),
+        ]
+        chunks = list(
+            chunker(
+                elements,
+                max_tokens=10,
+                combine_text_under_n_chars=8,
+                tokenizer="cl100k_base",
+                overlap=4,
+                overlap_all=True,
+            )
+        )
+
+        assert [chunk.text for chunk in chunks] == [
+            "one two three four five six\n\nx",
+            "x\n\nnext\n\na b c d e f",
+        ]
+        assert [type(chunk) for chunk in chunks] == [CompositeElement, CompositeElement]
+        assert [[el.text for el in c.metadata.orig_elements] for c in chunks] == [
+            ["one two three four five six", "x"],
+            ["next", "a b c d e f"],
+        ]
+        # -- the page of the group is that of its first element, not of a later one --
+        assert [c.metadata.page_number for c in chunks] == [1, 1]
+
+    @pytest.mark.parametrize("chunker", [chunk_by_title, iter_chunks_by_title])
+    def it_leaves_the_prefix_of_a_group_unchanged_in_character_mode(
+        self, chunker: Callable[..., Iterable[Element]]
+    ):
+        """In character mode the combined chunk's tail is the prefix the group was sized against.
+
+        The predecessor is shorter than `overlap`, so the combined chunk has more text to draw a
+        tail from, but the group exactly fills the window and is not split.
+        """
+        chunks = list(
+            chunker(
+                [Title("ab"), Title("cde"), Text("fghi jklmn opqrs")],
+                max_characters=24,
+                combine_text_under_n_chars=8,
+                overlap=4,
+                overlap_all=True,
+            )
+        )
+
+        assert [chunk.text for chunk in chunks] == ["ab\n\ncde", "cde\n\nfghi jklmn opqrs"]
+        assert [[el.text for el in c.metadata.orig_elements] for c in chunks] == [
+            ["ab", "cde"],
+            ["fghi jklmn opqrs"],
+        ]
+
+    @pytest.mark.parametrize("chunker", [chunk_by_title, iter_chunks_by_title])
     def it_does_not_carry_html_from_a_table_combined_as_narrative(
         self, chunker: Callable[..., Iterable[Element]], _tiktoken_installed: None
     ):
