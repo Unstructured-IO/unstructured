@@ -1706,6 +1706,17 @@ class Describe_Chunker:
             "languages": ["lat", "eng"],
         }
 
+    def and_it_takes_no_metadata_from_a_page_break(self):
+        """A page-break that opens a pre-chunk does not give the chunk the page it ends."""
+        elements = [
+            PageBreak("", metadata=ElementMetadata(page_number=1)),
+            Title("Slide two", metadata=ElementMetadata(page_number=2)),
+            Text("Body of slide two.", metadata=ElementMetadata(page_number=2)),
+        ]
+        chunker = _Chunker(elements, text="Slide two\n\nBody of slide two.", opts=ChunkingOptions())
+
+        assert chunker._meta_kwargs["page_number"] == 2
+
     def and_it_merges_and_dedupes_enrichment_origins_across_elements(self):
         """enrichment_origins has DICT_LIST_UNIQUE: union keys, concat+dedupe per-key records."""
         shared = {"type": "enrichment_shared", "provider": "a", "model": "m"}

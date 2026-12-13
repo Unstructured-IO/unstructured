@@ -23,6 +23,7 @@ from unstructured.documents.elements import (
     Element,
     ElementMetadata,
     Image,
+    PageBreak,
     Table,
     TableChunk,
     Title,
@@ -1026,6 +1027,13 @@ class _Chunker:
 
         # -- collect all non-None field values in a list for each field, in element-order --
         for e in self._elements:
+            # -- A page-break only marks the end of a page, and a partitioner like
+            # -- `partition_pptx()` gives it the number of the page it ends. It has no content,
+            # -- so it must not supply metadata, like the first `page_number`, to the chunk. When
+            # -- it opens a pre-chunk, for example after a table that is isolated in its own
+            # -- chunk, the chunk would otherwise be labeled with the page before its text.
+            if isinstance(e, PageBreak):
+                continue
             if isinstance(e, _MetadataOnlyImage):
                 for field_name, values in e.field_values.items():
                     field_values[field_name].extend(values)

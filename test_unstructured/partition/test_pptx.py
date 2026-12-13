@@ -1579,6 +1579,29 @@ def test_partition_pptx_emits_breaks_only_between_slides_with_page_offset(
         assert not isinstance(elements[0], PageBreak)
 
 
+@pytest.mark.parametrize("chunking_strategy", ["basic", "by_title"])
+def test_partition_pptx_chunks_after_a_table_carry_their_own_slide_number(chunking_strategy: str):
+    presentation = pptx.Presentation()
+    for slide_number in range(1, 4):
+        slide = presentation.slides.add_slide(presentation.slide_layouts[5])
+        slide.shapes.title.text = f"Slide {slide_number} results"
+        table = slide.shapes.add_table(2, 2, Inches(1), Inches(3), Inches(6), Inches(1)).table
+        table.cell(0, 0).text = "Region"
+        table.cell(0, 1).text = "Revenue"
+        table.cell(1, 0).text = "EMEA"
+        table.cell(1, 1).text = str(slide_number)
+    file = io.BytesIO()
+    presentation.save(file)
+    file.seek(0)
+
+    chunks = partition_pptx(file=file, chunking_strategy=chunking_strategy, languages=["eng"])
+
+    # -- each slide's text ends with a table, which is isolated in its own chunk, so the
+    # -- `PageBreak` closing that slide opens the next chunk --
+    titles = [c for c in chunks if c.text.startswith("Slide ")]
+    assert [c.metadata.page_number for c in titles] == [1, 2, 3]
+
+
 @pytest.mark.parametrize("input_kind", ["filename", "file"])
 def test_partition_pptx_preserves_email_slide_and_depth_metadata(tmp_path, input_kind):
     presentation = pptx.Presentation()
