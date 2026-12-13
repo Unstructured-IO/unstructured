@@ -1780,14 +1780,14 @@ class _HtmlTableSplitter:
                 and group[0].row_group_key is not accum.last_row_group_key
                 and accum.crosses_a_row_group_unsafely_if_extended
             ):
-                for text, html in accum.flush():
+                for text, html in self._iter_nonblank(accum.flush()):
                     yield self._prepend_repeated_headers(text, html, is_first_chunk)
                     is_first_chunk = False
                 accum = _RowAccumulator(
                     maxlen=self._maxlen(is_first_chunk), measure=self._opts.measure
                 )
             if not accum.will_fit(group):
-                for text, html in accum.flush():
+                for text, html in self._iter_nonblank(accum.flush()):
                     yield self._prepend_repeated_headers(text, html, is_first_chunk)
                     is_first_chunk = False
                 accum = _RowAccumulator(
@@ -1800,11 +1800,13 @@ class _HtmlTableSplitter:
                 # -- chunks later (`reconstruct_table_from_chunks()`) would otherwise see it reach
                 # -- into whatever rows follow in the reassembled table --
                 bounded_row = group[0].row_clipped_to_rows(group_bounds[0])
-                for text, html in self._iter_row_splits(
-                    # -- this generator can yield multiple fragments; size every fragment for
-                    # -- the continuation case because all but its first yield carry headers --
-                    bounded_row,
-                    maxlen=self._maxlen(False),
+                for text, html in self._iter_nonblank(
+                    self._iter_row_splits(
+                        # -- this generator can yield multiple fragments; size every fragment for
+                        # -- the continuation case because all but its first yield carry headers --
+                        bounded_row,
+                        maxlen=self._maxlen(False),
+                    )
                 ):
                     yield self._prepend_repeated_headers(text, html, is_first_chunk)
                     is_first_chunk = False
@@ -1827,9 +1829,18 @@ class _HtmlTableSplitter:
                     maxlen=self._maxlen(is_first_chunk), measure=self._opts.measure
                 )
 
-        for text, html in accum.flush():
+        for text, html in self._iter_nonblank(accum.flush()):
             yield self._prepend_repeated_headers(text, html, is_first_chunk)
             is_first_chunk = False
+
+    @staticmethod
+    def _iter_nonblank(pairs: Iterable[TextAndHtml]) -> Iterator[TextAndHtml]:
+        """Skip (text, html) pairs whose cells are all empty.
+
+        A run of empty cells flushed ahead of an oversized cell, or trailing empty rows, has no
+        text to chunk and would otherwise become an empty `TableChunk`.
+        """
+        return ((text, html) for text, html in pairs if text.strip())
 
     def _iter_rowspan_bound_row_groups(
         self,
