@@ -1580,11 +1580,16 @@ def test_partition_pptx_emits_breaks_only_between_slides_with_page_offset(
 
 
 @pytest.mark.parametrize("chunking_strategy", ["basic", "by_title"])
-def test_partition_pptx_chunks_after_a_table_carry_their_own_slide_number(chunking_strategy: str):
+@pytest.mark.parametrize("with_table", [True, False], ids=["table", "soft-limit"])
+def test_partition_pptx_page_breaks_preserve_chunk_text_and_slide_numbers(
+    chunking_strategy: str, with_table: bool
+):
     presentation = pptx.Presentation()
     for slide_number in range(1, 4):
         slide = presentation.slides.add_slide(presentation.slide_layouts[5])
         slide.shapes.title.text = f"Slide {slide_number} results"
+        if not with_table:
+            continue
         table = slide.shapes.add_table(2, 2, Inches(1), Inches(3), Inches(6), Inches(1)).table
         table.cell(0, 0).text = "Region"
         table.cell(0, 1).text = "Revenue"
@@ -1592,14 +1597,29 @@ def test_partition_pptx_chunks_after_a_table_carry_their_own_slide_number(chunki
         table.cell(1, 1).text = str(slide_number)
     file = io.BytesIO()
     presentation.save(file)
-    file.seek(0)
 
-    chunks = partition_pptx(file=file, chunking_strategy=chunking_strategy, languages=["eng"])
+    def partition(include_page_breaks: bool) -> list[Element]:
+        # -- Either an isolated table or a title past the soft limit ends the preceding chunk. --
+        return partition_pptx(
+            file=io.BytesIO(file.getvalue()),
+            include_page_breaks=include_page_breaks,
+            chunking_strategy=chunking_strategy,
+            new_after_n_chars=None if with_table else 10,
+            languages=["eng"],
+        )
 
-    # -- each slide's text ends with a table, which is isolated in its own chunk, so the
-    # -- `PageBreak` closing that slide opens the next chunk --
+    chunks = partition(include_page_breaks=True)
     titles = [c for c in chunks if c.text.startswith("Slide ")]
     assert [c.metadata.page_number for c in titles] == [1, 2, 3]
+    for chunk in chunks:
+        assert chunk.metadata.orig_elements
+        first_text = next(e for e in chunk.metadata.orig_elements if e.text.strip())
+        assert chunk.metadata.page_number == first_text.metadata.page_number
+
+    without_breaks = partition(include_page_breaks=False)
+    assert [(c.text, c.metadata.page_number) for c in chunks] == [
+        (c.text, c.metadata.page_number) for c in without_breaks
+    ]
 
 
 @pytest.mark.parametrize("input_kind", ["filename", "file"])
