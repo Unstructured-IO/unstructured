@@ -550,7 +550,7 @@ def get_mean_grouping(
         if not os.path.exists(data_input):
             raise FileNotFoundError(f"File {data_input} not found.")
         if data_input.endswith(".csv"):
-            df = pd.read_csv(data_input, header=None)
+            df = pd.read_csv(data_input)
         elif data_input.endswith(".tsv"):
             df = pd.read_csv(data_input, sep="\t")
         elif data_input.endswith(".txt"):
@@ -618,7 +618,7 @@ def filter_metrics(
         if not os.path.exists(data_input):
             raise FileNotFoundError(f"File {data_input} not found.")
         if data_input.endswith(".csv"):
-            df = pd.read_csv(data_input, header=None)
+            df = pd.read_csv(data_input)
         elif data_input.endswith(".tsv"):
             df = pd.read_csv(data_input, sep="\t")
         elif data_input.endswith(".txt"):
