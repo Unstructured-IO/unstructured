@@ -1571,6 +1571,23 @@ class Describe_Chunker:
         with pytest.raises(StopIteration):
             next(chunk_iter)
 
+    @pytest.mark.parametrize("chunker", [chunk_elements, chunk_by_title])
+    @pytest.mark.parametrize(
+        "element_types",
+        [
+            pytest.param((Text, Text), id="empty-text"),
+            pytest.param((PageBreak, PageBreak), id="page-breaks"),
+            pytest.param((Text, PageBreak, Text), id="mixed"),
+        ],
+    )
+    def it_emits_no_chunks_for_empty_text_and_page_breaks(self, chunker, element_types):
+        elements = [
+            cls("", metadata=ElementMetadata(page_number=page))
+            for page, cls in enumerate(element_types, start=1)
+        ]
+
+        assert chunker(elements, include_orig_elements=True) == []
+
     def it_extracts_all_populated_metadata_values_from_the_elements_to_help(self):
         elements = [
             Title(
