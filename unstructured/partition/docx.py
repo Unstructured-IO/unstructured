@@ -14,6 +14,7 @@ from typing import IO, Any, Iterable, Iterator, Protocol, Type
 import docx
 from docx.document import Document
 from docx.enum.section import WD_SECTION_START
+from docx.oxml.exceptions import InvalidXmlError
 from docx.oxml.ns import nsmap, qn
 from docx.oxml.table import CT_Tbl
 from docx.oxml.text.paragraph import CT_P
@@ -810,7 +811,10 @@ class _DocxPartitioner:
             if level:
                 result = self._heading_depth(level[0])
                 break
-            style = getattr(style, "base_style", None)
+            try:
+                style = getattr(style, "base_style", None)
+            except InvalidXmlError:
+                break
         levels.update(dict.fromkeys(walked, result))
         return result
 

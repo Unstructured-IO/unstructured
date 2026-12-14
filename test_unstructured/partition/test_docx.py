@@ -1539,6 +1539,29 @@ def test_partition_docx_uses_the_effective_outline_for_custom_section_hierarchy(
     assert body_text.metadata.parent_id == overridden.id
 
 
+def test_partition_docx_keeps_paragraphs_and_nearer_outlines_with_a_broken_base_style(tmp_path):
+    document = docx.Document()
+    base = document.styles.add_style("Broken base", WD_STYLE_TYPE.PARAGRAPH)
+    base.element.append(parse_xml(f"<w:basedOn {_W_NS}/>"))
+    child = document.styles.add_style("Section", WD_STYLE_TYPE.PARAGRAPH)
+    child.base_style = base
+    child.element.get_or_add_pPr().append(parse_xml(f'<w:outlineLvl {_W_NS} w:val="2"/>'))
+    document.add_paragraph("Before")
+    document.add_paragraph("The underlying agreement continues to apply.", style=base)
+    document.add_paragraph("After", style=child)
+    path = tmp_path / "broken-base.docx"
+    document.save(path)
+
+    before, body, heading = partition_docx(path)
+
+    assert before.text == "Before"
+    assert isinstance(body, NarrativeText)
+    assert body.text == "The underlying agreement continues to apply."
+    assert isinstance(heading, Title)
+    assert heading.text == "After"
+    assert heading.metadata.category_depth == 2
+
+
 def test_partition_docx_keeps_paragraphs_when_style_numbering_cannot_be_read(tmp_path, monkeypatch):
     document = docx.Document()
     document.add_paragraph("Before")
