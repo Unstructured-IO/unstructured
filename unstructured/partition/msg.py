@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import re
 import tempfile
-from email.message import Message as EmailMessage
+from email.headerregistry import HeaderRegistry
 from functools import cached_property
 from typing import IO, Any, Iterator, Optional
 
@@ -22,6 +22,10 @@ from unstructured.partition.html import partition_html
 from unstructured.partition.text import partition_text
 from unstructured.telemetry import partition_runtime_telemetry
 from unstructured.utils import is_temp_file_path
+
+# -- parses a Content-Type value the way RFC 5322 reads one, comments and all, where
+# -- `Message.get_content_type()` reads it as text and counts slashes --
+_HEADER_REGISTRY = HeaderRegistry()
 
 
 @partition_runtime_telemetry("msg")
@@ -164,11 +168,12 @@ class MsgPartitionerOptions:
         #     encryption.
         # -- header names are case-insensitive, so match on a lowered name --
         headers = {name.lower(): value for name, value in self.msg.message_headers.items()}
-        # -- only the media type describes the content; a parameter that happens to contain
-        # -- "encrypted", like `boundary="encrypted-boundary"`, describes nothing --
-        content_type = EmailMessage()
-        content_type["Content-Type"] = headers.get("content-type", "")
-        return "encrypted" in content_type.get_content_type()
+        # -- only the media type describes the content. A parameter like
+        # -- `boundary="encrypted-boundary"` and a comment like `multipart/mixed (UNENCRYPTED)`
+        # -- are the sender's to write and describe nothing, so the value is parsed into its
+        # -- media type rather than searched --
+        content_type = _HEADER_REGISTRY("Content-Type", headers.get("content-type", ""))
+        return "encrypted" in content_type.content_type
 
     @cached_property
     def metadata_file_path(self) -> str | None:
