@@ -214,6 +214,39 @@ def test_partition_xlsx_gives_the_header_row_only_to_the_subtable_under_it():
     )
 
 
+def test_partition_xlsx_keeps_a_label_that_only_a_later_wider_subtable_reaches():
+    book = openpyxl.Workbook()
+    for row in [["Item", "Count", "Price"], ["Pen", 3], ["Ink", 4], []]:
+        book.active.append(row)
+    book.active.append(["Pad", 5, 2.5])
+    stream = io.BytesIO()
+    book.save(stream)
+
+    first, second = partition_xlsx(file=stream, include_header=True)
+
+    assert first.text == "Item Count Pen 3 Ink 4"
+    assert first.metadata.text_as_html == (
+        "<table><tr><td>Item</td><td>Count</td></tr>"
+        "<tr><td>Pen</td><td>3</td></tr><tr><td>Ink</td><td>4</td></tr></table>"
+    )
+    assert second.text == "Price Pad 5 2.5"
+    assert second.metadata.text_as_html == (
+        "<table><tr><td/><td/><td>Price</td></tr><tr><td>Pad</td><td>5</td><td>2.5</td></tr></table>"
+    )
+
+
+def test_partition_xlsx_does_not_label_a_widening_subtable_with_an_empty_header_cell():
+    book = openpyxl.Workbook()
+    for row in [["Item", "Count"], ["Pen", 3], [], ["Pad", 5, 2.5]]:
+        book.active.append(row)
+    stream = io.BytesIO()
+    book.save(stream)
+
+    _, second = partition_xlsx(file=stream, include_header=True)
+
+    assert second.text == "Pad 5 2.5"
+
+
 def test_partition_xlsx_keeps_the_header_row_when_a_text_cell_is_above_the_first_table():
     book = openpyxl.Workbook()
     for row in [["Report", None], ["Revenue"], [], ["Region", "Sales"], ["North", 10], []]:

@@ -133,21 +133,10 @@ def _partition_sheet(
         yield Table(text=text, metadata=metadata)
         return
 
-    parsed = [
-        (component, _SubtableParser(component.subtable))
-        for component in _ConnectedComponents.from_worksheet_df(sheet)
-    ]
-    tables = [component for component, parser in parsed if parser.core_table is not None]
+    header_columns = _HeaderColumns()
 
-    for component, subtable_parser in parsed:
-        # -- the header row labels the topmost table in its columns; a table below another one
-        # -- has its own first row and is not rendered under the labels of the one above --
-        header = opts.include_header and not any(
-            other.min_x < component.min_x
-            and other.min_y <= component.max_y
-            and component.min_y <= other.max_y
-            for other in tables
-        )
+    for component in _ConnectedComponents.from_worksheet_df(sheet):
+        subtable_parser = _SubtableParser(component.subtable)
 
         # -- emit each leading single-cell row as its own `Text`-subtype element --
         for content in subtable_parser.iter_leading_single_cell_rows_texts():
@@ -157,7 +146,12 @@ def _partition_sheet(
 
         core_table = subtable_parser.core_table
         if core_table is not None:
-            text, html = _render_table(core_table, opts, header=header)
+            labels = None
+            if opts.include_header:
+                labels = header_columns.claim(component, core_table)
+                if labels is not None:
+                    core_table = core_table.set_axis(labels, axis=1)
+            text, html = _render_table(core_table, opts, header=labels is not None)
             element = Table(text=text)
             element.metadata = _get_metadata(sheet_name, page_number, opts)
             element.metadata.text_as_html = html
@@ -208,6 +202,37 @@ class _TableRowRenderer(HTMLFormatter):
         if self._html is not None:
             html = "<table>" + self._html.getvalue() + "</table>"
         return self._text.getvalue(), html
+
+
+class _HeaderColumns:
+    """Tracks which worksheet columns have already shown their label from the header row.
+
+    The header row labels the columns of the topmost table in them. A table below another one has
+    its own first row, so it only shows a label for a column no earlier table has used.
+    """
+
+    def __init__(self) -> None:
+        self._claimed: set[int] = set()
+
+    def claim(self, component: _ConnectedComponent, table: pd.DataFrame) -> list[Any] | None:
+        """The column labels to render above `table`, or `None` when it gets no header.
+
+        A label that an earlier table already showed is blank, so a new label stays in its own
+        column. A column the header row left unlabeled has no label to show in a table that
+        widens an earlier one.
+        """
+        columns = range(component.min_y, component.max_y + 1)
+        shown = [column not in self._claimed for column in columns]
+        self._claimed.update(columns)
+        if all(shown):
+            return list(table.columns)
+        if not any(shown):
+            return None
+        labels = [
+            label if show and label != f"Unnamed: {column}" else ""
+            for column, label, show in zip(columns, table.columns, shown)
+        ]
+        return labels if any(label != "" for label in labels) else None
 
 
 def _render_table(
