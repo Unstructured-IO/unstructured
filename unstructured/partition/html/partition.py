@@ -17,7 +17,12 @@ from unstructured.file_utils.model import FileType
 from unstructured.logger import logger
 from unstructured.partition.common.metadata import apply_metadata, get_last_modified_date
 from unstructured.partition.html.forms import materialize_form_values
-from unstructured.partition.html.parser import Flow, Math, create_html_parser
+from unstructured.partition.html.parser import (
+    Flow,
+    Math,
+    create_html_parser,
+    iter_elements_with_list_item_depths,
+)
 from unstructured.partition.html.transformations import (
     ontology_to_unstructured_elements,
     parse_html_to_ontology,
@@ -249,7 +254,7 @@ class _HtmlPartitioner:
             return
 
         elements_iter = (
-            self._iter_v1_elements()
+            iter_elements_with_list_item_depths(self._iter_v1_elements())
             if self._opts.html_parser_version == "v1"
             else self._from_ontology
         )
