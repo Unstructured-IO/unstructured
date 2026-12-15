@@ -18,8 +18,10 @@ from unstructured.documents.elements import (
     ElementMetadata,
     FigureCaption,
     Header,
+    Image,
     ListItem,
     NarrativeText,
+    PageBreak,
     Text,
     Title,
 )
@@ -130,6 +132,24 @@ class Describe_set_element_hierarchy:
         assert result[1].metadata.parent_id is None
         assert result[2].metadata.parent_id == "1"
 
+    def it_places_an_element_linked_to_an_element_of_the_hierarchy_in_that_hierarchy(self):
+        elements = [
+            Title(element_id="0", text="Heading"),
+            ListItem(
+                element_id="1", text="First item.", metadata=ElementMetadata(category_depth=1)
+            ),
+            Text(element_id="2", text="Continuation.", metadata=ElementMetadata(parent_id="1")),
+            ListItem(
+                element_id="3", text="Unrelated item.", metadata=ElementMetadata(category_depth=2)
+            ),
+        ]
+
+        result = set_element_hierarchy(elements)
+
+        # -- the continuation keeps its link and closes the list item it continues, as an unlinked
+        # -- continuation would, so the later item is not nested under that list item --
+        assert [e.metadata.parent_id for e in result] == [None, "0", "1", "0"]
+
     def it_sets_parent_id_for_each_element_in_elements(self):
         elements_to_set = [
             Title(text="Title"),  # 0
@@ -170,6 +190,32 @@ class Describe_set_element_hierarchy:
             "ListItem should be child of Title 2"
         )
         assert elements[11].metadata.parent_id == elements[8].id, "Text should be child of Title 2"
+
+    @pytest.mark.parametrize("ElementCls", [Image, PageBreak])
+    def it_keeps_the_section_parent_across_a_non_text_element(self, ElementCls: type[Text]):
+        elements = [
+            Title(element_id="0", text="Intro"),
+            NarrativeText(element_id="1", text="First paragraph."),
+            ElementCls(element_id="2", text=""),
+            NarrativeText(element_id="3", text="Second paragraph."),
+            Title(element_id="4", text="Next"),
+            NarrativeText(element_id="5", text="Third paragraph."),
+        ]
+
+        result = set_element_hierarchy(elements)
+
+        assert [e.metadata.parent_id for e in result] == [None, "0", "0", "0", None, "4"]
+
+    def it_keeps_the_section_parent_across_an_image_under_a_header(self):
+        elements = [
+            Header(element_id="0", text="Header"),
+            Image(element_id="1", text=""),
+            Text(element_id="2", text="Text"),
+        ]
+
+        result = set_element_hierarchy(elements)
+
+        assert [e.metadata.parent_id for e in result] == [None, "0", "0"]
 
     def it_applies_custom_rule_set(self):
         elements_to_set = [
