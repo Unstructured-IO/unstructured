@@ -11,7 +11,7 @@
       "page_number": 1,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper-with-table.jpg"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper-with-table.jpg"
         },
         "permissions_data": [
           {
@@ -33,7 +33,7 @@
       "page_number": 1,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper-with-table.jpg"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper-with-table.jpg"
         },
         "permissions_data": [
           {
@@ -45,10 +45,10 @@
   },
   {
     "type": "Table",
-    "element_id": "dddac446da6c93dc1449ecb5d997c423",
-    "text": "Dataset | Base Model\" Large Model | Notes PubLayNet [38] P/M M Layouts of modern scientific documents PRImA [3) M - Layouts of scanned modern magazines and scientific reports Newspaper [17] P - Layouts of scanned US newspapers from the 20th century ‘TableBank (18) P P Table region on modern scientific and business document HJDataset (31) | F/M - Layouts of history Japanese documents",
+    "element_id": "0e8c6cf25fa93563f3bed7b5f4e930bb",
+    "text": "Dataset | Base Model'| Large Model | Notes PubLayNet [38] F/M M Layouts of modern scientific documents PRImA [3] M - Layouts of scanned modern magazines and scientific reports Newspaper [17] P - Layouts of scanned US newspapers from the 20th century TableBank [15) P P Table region on modern scientific and business document HlDataset (31) | P/ M - Layouts of history Japanese documents",
     "metadata": {
-      "text_as_html": "<table><thead><tr><th>Dataset</th><th>| Base Model!|</th><th>Large Model</th><th>| Notes</th></tr></thead><tbody><tr><td>PubLayNet [33]</td><td>P/M</td><td>M</td><td>Layouts of modern scientific documents</td></tr><tr><td>PRImA [3]</td><td>M</td><td></td><td>Layouts of scanned modern magazines and scientific reports</td></tr><tr><td>Newspaper [17]</td><td>P</td><td></td><td>Layouts of scanned US newspapers from the 20th century</td></tr><tr><td>TableBank [18]</td><td>P</td><td></td><td>Table region on modern scientific and business document</td></tr><tr><td>HIDataset (31)</td><td>P/M</td><td></td><td>Layouts of history Japanese documents</td></tr></tbody></table>",
+      "text_as_html": "<table><thead><tr><th>Dataset</th><th>| Base Model'|</th><th>Large Model</th><th>| Notes</th></tr></thead><tbody><tr><td>PubLayNet [38]</td><td>F/M</td><td>M</td><td>Layouts of modern scientific documents</td></tr><tr><td>PRImA [3)</td><td>M</td><td></td><td>Layouts of scanned modern magazines and scientific reports</td></tr><tr><td>Newspaper [17]</td><td>P</td><td></td><td>Layouts of scanned US newspapers from the 20th century</td></tr><tr><td>TableBank [13)</td><td>P</td><td>LI</td><td>Table region on modern scientific and business document</td></tr><tr><td>HIDataset (31)</td><td>F/M</td><td></td><td>Layouts of history Japanese documents</td></tr></tbody></table>",
       "filetype": "image/jpeg",
       "languages": [
         "eng"
@@ -56,7 +56,7 @@
       "page_number": 1,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper-with-table.jpg"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper-with-table.jpg"
         },
         "permissions_data": [
           {
@@ -68,8 +68,8 @@
   },
   {
     "type": "FigureCaption",
-    "element_id": "3d1c1bf1eb6a87a874d21d8f11b226b1",
-    "text": "2 For each dataset, we train several models of different sizes for different needs (the trade-off between accuracy vs. computational cost). For “base model” and “large model”, we refer to using the ResNet 50 or ResNet 101 backbones [13], respectively. One can train models of different architectures, like Fuster R-CNN [28] (P) and Mask R-CNN [12] (M). For example, an F in the Large Model column indicates it has m Faster R-CNN model trained using the ResNet 10] backbone. The platform is maintained and a number of additions will be made to the model zoo in coming months.",
+    "element_id": "13a98fef1815ad47de238aa22e262a27",
+    "text": "? For each datasst, we train several models of different sizes for different needs (the trade-off between accuracy vs. computational cost). For “base model” and “large model”, we refer to using the ResNet 50 or ResNet 101 backbones [13, respectively. One can train models of diffecent architectures, like Faster R-CNN (28] (F) and Mask R-CNN [12] (M). For example, an F in the Large Model column indicates it has & Faster R-CNN model trainad using the ResNet 101 backbone. The platfoem is maintained and a number of additicas will be made to the model 200 in coming months.",
     "metadata": {
       "filetype": "image/jpeg",
       "languages": [
@@ -78,7 +78,7 @@
       "page_number": 1,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper-with-table.jpg"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper-with-table.jpg"
         },
         "permissions_data": [
           {
@@ -90,8 +90,8 @@
   },
   {
     "type": "NarrativeText",
-    "element_id": "b68ca269882f83b03827b5edf0fec979",
-    "text": "layout data structures, which are optimized for efficiency and versatility. 3) When necessary, users can employ existing or customized OCR models via the unified API provided in the OCR module. 4) LayoutParser comes with a set of utility functions for the visualization and stomge of the layout data. 5) LayoutParser is also highly customizable, via its integration with functions for layout data annotation and model training. We now provide detailed descriptions for each component.",
+    "element_id": "28a6ecb0035d74ed0c63a30a52934671",
+    "text": "layout data structures, which are optimized for efficiency and versatility. 3) When necessary, users can employ existing or customized OCR models via the unified API provided in the OCR module. 4) LayoutParser comes with a set of utility functions for the visualization and storage of the layout data. 5) LayoutParser is also highly customizable, via its integration with functions for layout data annotation and model training. We now provide detailed descriptions for each component.",
     "metadata": {
       "filetype": "image/jpeg",
       "languages": [
@@ -100,7 +100,7 @@
       "page_number": 1,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper-with-table.jpg"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper-with-table.jpg"
         },
         "permissions_data": [
           {
@@ -122,7 +122,7 @@
       "page_number": 1,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper-with-table.jpg"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper-with-table.jpg"
         },
         "permissions_data": [
           {
@@ -144,7 +144,7 @@
       "page_number": 1,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper-with-table.jpg"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper-with-table.jpg"
         },
         "permissions_data": [
           {
@@ -156,8 +156,8 @@
   },
   {
     "type": "ListItem",
-    "element_id": "04d62ad595016d7b490dff67a00b9f35",
-    "text": "import layoutparser as lp",
+    "element_id": "325b49bd5b8655f11d27d908c6cd1e2a",
+    "text": "e import layoutparser as lp",
     "metadata": {
       "filetype": "image/jpeg",
       "languages": [
@@ -166,7 +166,7 @@
       "page_number": 1,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper-with-table.jpg"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper-with-table.jpg"
         },
         "permissions_data": [
           {
@@ -178,8 +178,8 @@
   },
   {
     "type": "UncategorizedText",
-    "element_id": "9d40bf1b2e2af1692f5689a1c44ab2ae",
-    "text": "wwe",
+    "element_id": "6ac950b709186af8077855516f53f7ec",
+    "text": "LR",
     "metadata": {
       "filetype": "image/jpeg",
       "languages": [
@@ -188,7 +188,7 @@
       "page_number": 1,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper-with-table.jpg"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper-with-table.jpg"
         },
         "permissions_data": [
           {
@@ -210,7 +210,7 @@
       "page_number": 1,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper-with-table.jpg"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper-with-table.jpg"
         },
         "permissions_data": [
           {
@@ -222,8 +222,8 @@
   },
   {
     "type": "ListItem",
-    "element_id": "e8455ed7a816cc15906468871b66a90a",
-    "text": "model = lp. Detectron2LayoutModel (",
+    "element_id": "f53113a16ff0fca4cd403f75521db7b3",
+    "text": "model = lp.Detectron2LayoutModel(",
     "metadata": {
       "filetype": "image/jpeg",
       "languages": [
@@ -232,7 +232,7 @@
       "page_number": 1,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper-with-table.jpg"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper-with-table.jpg"
         },
         "permissions_data": [
           {
@@ -244,8 +244,8 @@
   },
   {
     "type": "ListItem",
-    "element_id": "44fd87fd2c9870a523e3b8cc3483da53",
-    "text": "ea \"lp: //PubLayNet/faster_rcnn_R_50_FPN_3x/config\")",
+    "element_id": "2c696c5003e207ff2bb80b87fd3cb423",
+    "text": "\"lp://PubLaylNet/faster_rcan R_60_FPN_3x/config\")",
     "metadata": {
       "filetype": "image/jpeg",
       "languages": [
@@ -254,7 +254,7 @@
       "page_number": 1,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper-with-table.jpg"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper-with-table.jpg"
         },
         "permissions_data": [
           {
@@ -266,8 +266,8 @@
   },
   {
     "type": "ListItem",
-    "element_id": "f4db9091ab6b62feee72d2bde0ff9e87",
-    "text": "layout = model.detect (image)",
+    "element_id": "15d47386765582615bfd1e75ce3cd12c",
+    "text": "layout = model.detect(image)",
     "metadata": {
       "filetype": "image/jpeg",
       "languages": [
@@ -276,7 +276,7 @@
       "page_number": 1,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper-with-table.jpg"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper-with-table.jpg"
         },
         "permissions_data": [
           {
@@ -288,8 +288,8 @@
   },
   {
     "type": "NarrativeText",
-    "element_id": "e277edc46744590708425e453eea87c1",
-    "text": "LayoutParser provides a wealth of pre-trained model weights using various datasets covering different languages, time periods, and document types. Due to domain shift [7], the prediction performance can notably drop when models are ap- plied to target samples that are significantly different from the training dataset. As document structures and layouts vary greatly in different domains, it is important to select models trained on a dataset similar to the test samples. A semantic syntax is used for initializing the model weights in Layout Parser, using both the dataset name and model name 1p://<dataset-name>/<model-architecture-name>.",
+    "element_id": "cd041b34537c7fa3ea2c9de1b453b249",
+    "text": "LayoutParser provides a wealth of pre-trained model weights using various datasets covering different languages, time periods, and document types. Due to domain shift (7], the prediction performance can notably drop when models are ap- plied to target samples that are significantly different from the training dataset. As document structures and layouts vary greatly in different domains, it is important to select models trained on a dataset similar to the test samples. A semantic syntax is used for initializing the model weights in LayoutParser, using both the dataset name and model name 1p://<dataset-name>/<model-architecture-name>.",
     "metadata": {
       "filetype": "image/jpeg",
       "languages": [
@@ -298,7 +298,7 @@
       "page_number": 1,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper-with-table.jpg"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper-with-table.jpg"
         },
         "permissions_data": [
           {
