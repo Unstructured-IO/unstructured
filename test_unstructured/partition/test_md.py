@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pathlib
+import re
 from typing import Any
 from unittest.mock import patch
 
@@ -10,6 +12,7 @@ from pytest_mock import MockFixture
 from test_unstructured.unit_utils import assert_round_trips_through_JSON, example_doc_path
 from unstructured.chunking.title import chunk_by_title
 from unstructured.documents.elements import ElementType, Title
+from unstructured.partition.auto import partition
 from unstructured.partition.md import partition_md
 from unstructured.partition.utils.constants import UNSTRUCTURED_INCLUDE_DEBUG_METADATA
 
@@ -433,3 +436,154 @@ def test_partition_md_tables_only_differs_from_default_for_code_fence():
     tables_only_els = partition_md(text=text, extensions=["tables"])
     assert default_el.category == ElementType.CODE_SNIPPET
     assert any(e.category == ElementType.TITLE for e in tables_only_els)
+
+
+# -- YAML front matter --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "front_matter",
+    [
+        # -- one line: without stripping, this became a setext heading that parented the body --
+        "---\ntitle: Getting started\n---\n",
+        "---\ntitle: Getting started\nsidebar_position: 2\ntags: [setup, install]\n---\n",
+        "---\r\ntitle: Getting started\r\n---\r\n",
+        "﻿---\ntitle: Getting started\n---\n",
+        "---\nlayout: post\n...\n",
+        '---\ntitle: "Setup: part 1"\ndate: 2026-11-17T10:00:00Z\nurl: https://example.com/a\n---\n',
+        "---\ntags:\n  - setup\n  - install\nauthors:\n- name: Ada\n  url: https://example.com\n---\n",
+        "---\nseo:\n  title: Setup\ndescription: >-\n  How to: install\ndraft:\n---\n",
+        # -- a list of mappings, flow collections nested in flow collections, and a block scalar
+        # -- whose later lines are indented further than its first --
+        "---\nsteps:\n  - name: Install\n    run: pip install unstructured\n  - name: Test\n"
+        "    run: pytest\n---\n",
+        "---\nmatrix: {python: [3.10, 3.11], os: [linux, macos]}\ntags: [[a, b], [c]]\n---\n",
+        "---\nsummary: |\n  Install the package:\n    pip install unstructured\n"
+        "  Then run it.\n---\n",
+    ],
+)
+def test_partition_md_skips_yaml_front_matter(front_matter: str):
+    body = "\n## Install\n\nInstall the package and run the server.\n"
+
+    elements = partition_md(text=front_matter + body, skip_front_matter=True)
+
+    assert [(e.category, e.text) for e in elements] == [
+        (ElementType.TITLE, "Install"),
+        (ElementType.NARRATIVE_TEXT, "Install the package and run the server."),
+    ]
+    assert elements[1].metadata.parent_id == elements[0].id
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        # -- colon-bearing prose --
+        "Notice: This section describes an incident.\n",
+        "See also: the install guide.\n",
+        "note: the server restarts: save your work first.\n",
+        "summary: first line\nand the paragraph goes on.\n",
+        "warning: *do not* do this.\n\nlater: more prose.\n",
+        # -- headings, which look like YAML comments --
+        "# Incident report\n",
+        "# Incident report\nstatus: open\n",
+        "status: open\n## Impact\n",
+        # -- a heading and body text between two thematic breaks --
+        "Notice: An incident.\n\n## Impact\n\nThe service was down.\n\n",
+        "status: open\n\n## Impact\n\nThe service was down.\n\n",
+        # -- not a valid YAML mapping --
+        "title: one\ntitle: two\n",
+        "tags: [setup,\n",
+        # -- values that only start and end with a quote or bracket --
+        "note: [Read the installation guide][install]\n",
+        'note: "Draft" and "Final"\n',
+        "status: {open} {closed}\n",
+        "note: [[Read the installation guide][install]]\n",
+        # -- an indented entry under a list item that is a scalar, not a mapping --
+        "instructions:\n- Install the package.\n"
+        "  warning: Do not delete your existing configuration.\n",
+        # -- block scalar lines indented less than its first line --
+        "summary: |\n    Install the package.\n  ## Upgrading\n"
+        "  Do not delete your configuration.\n",
+        # -- nesting deeper than one level --
+        "seo:\n  title: Setup\n    note: kept\n",
+        "tags:\n  - setup\n    - install\n",
+    ],
+)
+def test_partition_md_keeps_content_between_thematic_breaks(prefix: str):
+    text = f"---\n{prefix}---\n\nThe body of the document.\n"
+
+    elements = partition_md(text=text, skip_front_matter=True)
+
+    unchanged = partition_md(text=text)
+    assert [(e.category, e.text) for e in elements] == [(e.category, e.text) for e in unchanged]
+    joined = " ".join(e.text for e in elements)
+    for word in re.findall(r"\w+", prefix):
+        assert word in joined
+    assert elements[-1].text == "The body of the document."
+
+
+def test_partition_md_keeps_a_reference_link_in_a_front_matter_like_block():
+    text = (
+        "---\nnote: [Read the installation guide][install]\n---\n\n"
+        "The body of the document.\n\n[install]: https://example.com/install\n"
+    )
+
+    elements = partition_md(text=text, skip_front_matter=True)
+
+    assert [(e.category, e.text) for e in elements] == [
+        (ElementType.TITLE, "note: Read the installation guide"),
+        (ElementType.UNCATEGORIZED_TEXT, "The body of the document."),
+    ]
+    assert elements[0].metadata.link_urls == ["https://example.com/install"]
+    assert elements[0].metadata.link_texts == ["Read the installation guide"]
+
+
+def test_partition_md_keeps_a_wrapped_reference_link_in_a_front_matter_like_block():
+    text = (
+        "---\nnote: [[Read the installation guide][install]]\n---\n\n"
+        "The body of the document.\n\n[install]: https://example.com/install\n"
+    )
+
+    elements = partition_md(text=text, skip_front_matter=True)
+
+    assert [(e.category, e.text) for e in elements] == [
+        (ElementType.TITLE, "note: [Read the installation guide]"),
+        (ElementType.UNCATEGORIZED_TEXT, "The body of the document."),
+    ]
+    assert elements[0].metadata.link_urls == ["https://example.com/install"]
+    assert elements[0].metadata.link_texts == ["Read the installation guide"]
+
+
+def test_partition_md_keeps_front_matter_by_default():
+    text = "---\ntitle: Getting started\n---\n\nInstall the package.\n"
+
+    elements = partition_md(text=text)
+
+    assert [e.text for e in elements] == ["title: Getting started", "Install the package."]
+    assert [e.text for e in elements] == [
+        e.text for e in partition_md(text=text, skip_front_matter=False)
+    ]
+
+
+def test_auto_partition_md_forwards_skip_front_matter(tmp_path: pathlib.Path):
+    path = tmp_path / "doc.md"
+    path.write_text("---\ntitle: Getting started\n---\n\nInstall the package.\n")
+
+    assert "title: Getting started" in [e.text for e in partition(str(path))]
+    assert [e.text for e in partition(str(path), skip_front_matter=True)] == [
+        "Install the package."
+    ]
+
+
+def test_partition_md_keeps_a_leading_thematic_break_that_is_not_front_matter():
+    elements = partition_md(
+        text="---\nIntroduction\n---\n\nThe body of the document.\n", skip_front_matter=True
+    )
+
+    assert [e.text for e in elements] == ["Introduction", "The body of the document."]
+
+
+def test_partition_md_keeps_a_front_matter_like_block_that_is_not_at_the_start():
+    elements = partition_md(text="# Notes\n\n---\ntitle: kept\n---\n", skip_front_matter=True)
+
+    assert "title: kept" in [e.text for e in elements]
