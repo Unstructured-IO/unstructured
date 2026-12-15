@@ -434,6 +434,7 @@ def detect_languages(
     """
     Detects the list of languages present in the text (in the default "auto" mode),
     or formats and passes through the user inputted document languages if provided.
+    An empty language list uses automatic detection, like the default None.
 
     For short ASCII text (fewer than 5 words), language detection is unreliable. By
     default such text is assigned English (["eng"]). Use ``language_fallback`` to
@@ -447,7 +448,7 @@ def detect_languages(
     caller passes explicit languages, those are returned for short text too, and
     ``language_fallback`` is not called.
     """
-    if languages is None:
+    if languages is None or languages == []:
         languages = ["auto"]
     if not isinstance(languages, list):
         raise TypeError(
@@ -560,16 +561,15 @@ def apply_lang_metadata(
     def detect(text: str) -> Optional[list[str]]:
         return detect_languages(text=text, languages=languages, language_fallback=language_fallback)
 
-    full_text = " ".join(str(e.text) for e in elements if hasattr(e, "text") and e.text)
-    detected_languages = detect(full_text)
-    if (
-        detected_languages is not None
-        and len(detected_languages) == 1
-        and detect_language_per_element is False
-    ):
+    detected_languages = None
+    if detect_language_per_element is False:
+        full_text = " ".join(str(e.text) for e in elements if hasattr(e, "text") and e.text)
+        detected_languages = detect(full_text)
+    if detected_languages is not None and len(detected_languages) == 1:
         # -- apply detected language to each element's metadata --
         for e in elements:
-            e.metadata.languages = detected_languages
+            # A later correction to one element must not change its neighbors.
+            e.metadata.languages = detected_languages.copy()
             yield e
     else:
         for e in elements:
