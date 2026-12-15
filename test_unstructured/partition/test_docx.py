@@ -3733,8 +3733,8 @@ def test_partition_docx_very_long_vertical_merge_keeps_every_row(tmp_path):
     n_rows = 1500
     document = docx.Document()
     table = document.add_table(rows=n_rows, cols=2)
-    for i in range(n_rows):
-        table.cell(i, 1).text = f"side-{i}"
+    for i, row in enumerate(table.rows):
+        row.cells[1].text = f"side-{i}"
     table.cell(0, 0).text = "MERGEDHEAD"
 
     # -- merge column 0 across all rows via raw XML; python-docx's own merge helpers walk the
