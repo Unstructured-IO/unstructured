@@ -1773,6 +1773,21 @@ class Describe_Chunker:
         # -- computation is only on first call, all chunks get exactly the same orig-elements --
         assert chunker._orig_elements is orig_elements
 
+    def it_does_not_mutate_the_callers_original_element_when_stripping_orig_elements(self):
+        """The elements passed in don't belong to `_Chunker`; it must not mutate them."""
+        opts = ChunkingOptions(include_orig_elements=True)
+        inner = Text("Porta volupat.")
+        element = CompositeElement(
+            "In rhoncus ipsum sed lectus porta volutpat.",
+            metadata=ElementMetadata(orig_elements=[inner]),
+        )
+        chunker = _Chunker([element], text=element.text, opts=opts)
+
+        chunker._orig_elements
+
+        # -- the caller's own element must still have its original `.orig_elements` value --
+        assert element.metadata.orig_elements == [inner]
+
 
 class Describe_TableChunker:
     """Unit-test suite for `unstructured.chunking.base._TableChunker` objects."""
@@ -5897,6 +5912,27 @@ class Describe_TextSplitter:
 
         assert s == "Lorem ipsum dolor amet consectetur adipiscing."
         assert remainder == "ipiscing. In rhoncus ipsum sed lectus."
+
+    def but_it_does_not_split_off_a_fragment_no_longer_than_the_overlap(self):
+        # -- an inter-chunk overlap prefix (overlap_all) is joined to the next element by a blank
+        # -- line; splitting on that blank line would emit a chunk holding only the overlap --
+        opts = ChunkingOptions(max_characters=50, overlap=10)
+        split = _TextSplitter(opts)
+        text = "nsectetur.\n\nIn rhoncus ipsum sed lectus porta volutpat, ut aliquet magna."
+
+        s, remainder = split(text, len("nsectetur.\n\n"))
+
+        assert s == "nsectetur.\n\nIn rhoncus ipsum sed lectus porta"
+        assert remainder == "tus porta volutpat, ut aliquet magna."
+
+    def it_keeps_a_short_genuine_fragment(self):
+        split = _TextSplitter(ChunkingOptions(max_characters=11, overlap=10))
+        text = "abcdefghij" + " " * 20 + "z"
+
+        fragment, remainder = split(text)
+
+        assert fragment == "abcdefghij"
+        assert remainder == "bcdefghij z"
 
 
 class Describe_CellAccumulator:
