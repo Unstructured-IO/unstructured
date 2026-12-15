@@ -160,10 +160,6 @@ def test_partition_xlsx_reads_each_cell_as_written(
         assert not trailing
         rows.append(("-1e+23", "", "", "", "", "", "", "", ""))
 
-    # A date column inferred by Pandas renders missing dates as NaT, as on main.
-    if include_header:
-        rows = [(*row[:7], "NaT", row[8]) if i > 1 else row for i, row in enumerate(rows)]
-
     assert table.text == " ".join(cell for row in rows for cell in row if cell)
     if infer_table_structure:
         html_rows = [
@@ -173,6 +169,25 @@ def test_partition_xlsx_reads_each_cell_as_written(
         assert table.metadata.text_as_html == "<table>" + "".join(html_rows) + "</table>"
     else:
         assert table.metadata.text_as_html is None
+
+
+@pytest.mark.parametrize("find_subtable", [True, False])
+def test_partition_xlsx_leaves_a_missing_date_empty_under_a_header(find_subtable: bool):
+    book = openpyxl.Workbook()
+    book.active.append(["Invoice", "Paid on", "Amount"])
+    book.active.append(["INV-1", datetime(2024, 1, 5), 1200])
+    book.active.append(["INV-2", None, 980])
+    stream = io.BytesIO()
+    book.save(stream)
+
+    (table,) = partition_xlsx(file=stream, find_subtable=find_subtable, include_header=True)
+
+    assert table.text == "Invoice Paid on Amount INV-1 2024-01-05 1200 INV-2 980"
+    assert table.metadata.text_as_html == (
+        "<table><tr><td>Invoice</td><td>Paid on</td><td>Amount</td></tr>"
+        "<tr><td>INV-1</td><td>2024-01-05</td><td>1200</td></tr>"
+        "<tr><td>INV-2</td><td/><td>980</td></tr></table>"
+    )
 
 
 @pytest.mark.parametrize("find_subtable", [False, True])
@@ -754,16 +769,17 @@ def test_partition_xlsx_reads_a_line_break_or_tab_in_a_cell_as_whitespace(
     assert "\\t" not in table.metadata.text_as_html
     assert "\\r" not in table.metadata.text_as_html
     assert "<td>first line second line</td>" in table.metadata.text_as_html
+    assert "<td>Gadget A</td>" in table.metadata.text_as_html
 
 
 @pytest.mark.parametrize(
     ("cells", "expected_text", "expected_html"),
     [
-        # -- a literal backslash sequence stays literal beside a real line break --
+        # -- literal backslash sequences stay literal beside real line breaks and tabs --
         (
-            {(1, 1): "A", (1, 2): "B", (2, 1): "a\nb", (2, 2): "path\\nfile"},
-            "A B a b path\\nfile",
-            "<tr><td>a b</td><td>path\\nfile</td></tr>",
+            {(1, 1): "A", (1, 2): "B", (2, 1): "a\nb\tc", (2, 2): r"path\nfile\tname"},
+            r"A B a b c path\nfile\tname",
+            r"<tr><td>a b c</td><td>path\nfile\tname</td></tr>",
         ),
         # -- a cell holding only a line break renders as an empty cell --
         (
