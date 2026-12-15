@@ -271,6 +271,8 @@ def calculate_largest_ngram_percentage(
         - A string representation of the size of the largest shared n-grams found.
     """
     first_length, second_length = len(first_string.split()), len(second_string.split())
+    if not first_length or not second_length:
+        return 0, set(), "0"
     if first_length >= second_length:
         first_string, second_string = second_string, first_string
     maximum = min(first_length, second_length) - 1

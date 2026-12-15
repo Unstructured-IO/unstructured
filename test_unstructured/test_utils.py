@@ -441,6 +441,7 @@ def test_calculate_shared_ngram_percentage_returns_null_vals_for_empty_str():
         ("a b c X d e f", "a b c Y d e f", (40.0, {("a", "b", "c"), ("d", "e", "f")}, "3")),
         ("a b c d e", "b c d", (100.0, {("b", "c"), ("c", "d")}, "2")),
         ("b d", "a b c d e", (100.0, {("b",), ("d",)}, "1")),
+        ("one two", " ", (0, set(), "0")),
         ("alpha", "alpha", (0, set(), "1")),
         ("one two", "三 四", (0, set(), "1")),
         ("α\tβ γ δ", "x β γ y", (33.33, {("β", "γ")}, "2")),
