@@ -2396,6 +2396,54 @@ def test_partition_docx_recovers_a_table_anchored_inside_an_inline_box(tmp_path)
     assert elements[2].metadata.text_as_html == "<table><tr><td>Nested table.</td></tr></table>"
 
 
+@pytest.mark.parametrize("placement", ["inline", "anchor"])
+@pytest.mark.parametrize("infer_table_structure", [True, False])
+def test_partition_docx_preserves_all_shapes_in_box_table_cells(
+    tmp_path, placement, infer_table_structure
+):
+    document = docx.Document()
+    first_shape = _drawingml_text_box_xml(_box_paragraph_xml(" First shape."), "inline")
+    second_shape = _drawingml_text_box_xml(_box_paragraph_xml(" Second shape."), "inline")
+    floating_shape = _text_box_xml(_box_paragraph_xml(" Floating shape."), "anchor")
+    vml_shape = _vml_text_box_xml(_box_paragraph_xml(" VML shape."))
+    deleted_shape = (
+        f"<w:del>{_drawingml_text_box_xml(_box_paragraph_xml(' Deleted shape.'), 'inline')}</w:del>"
+    )
+    table_xml = (
+        "<w:tbl><w:tr>"
+        f"<w:tc>{_box_paragraph_xml('Cell one.', shape_xml=first_shape)}</w:tc>"
+        f"<w:tc>{_box_paragraph_xml('Cell two.', shape_xml=second_shape + floating_shape)}</w:tc>"
+        f"<w:tc>{_box_paragraph_xml('Cell three.', shape_xml=vml_shape + deleted_shape)}</w:tc>"
+        "</w:tr></w:tbl>"
+    )
+    caption_shape = _drawingml_text_box_xml(_box_paragraph_xml(" Cap."), "inline")
+    box_content = (
+        _box_paragraph_xml("Before caption.", shape_xml=caption_shape)
+        + table_xml
+        + _box_paragraph_xml("After caption.")
+    )
+    _add_shape_run(document.add_paragraph("Anchor."), _text_box_xml(box_content, placement))
+    path = str(tmp_path / "box-table-cell-shapes.docx")
+    document.save(path)
+
+    elements = partition_docx(path, infer_table_structure=infer_table_structure)
+
+    assert [e.text for e in elements] == [
+        "Anchor. First shape. Second shape. Floating shape. VML shape.",
+        "Before caption. Cap.",
+        "Cell one. Cell two. Cell three.",
+        "After caption.",
+    ]
+    tables = [e for e in elements if isinstance(e, Table)]
+    assert len(tables) == 1
+    expected_html = (
+        "<table><tr><td>Cell one.</td><td>Cell two.</td><td>Cell three.</td></tr></table>"
+        if infer_table_structure
+        else None
+    )
+    assert tables[0].metadata.text_as_html == expected_html
+
+
 def test_partition_docx_excludes_deleted_and_moved_away_box_tables(tmp_path):
     document = docx.Document()
     anchor = document.add_paragraph("Anchor.")

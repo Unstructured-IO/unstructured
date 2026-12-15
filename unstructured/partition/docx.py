@@ -1418,9 +1418,9 @@ def _paragraph_text(paragraph: Paragraph) -> str:
     """The text of `paragraph` that becomes element text: its runs, hyperlinks and inline runs.
 
     The runs of an inline shape in a text box that `paragraph` anchors belong instead to the
-    paragraph of the text box that holds the shape in one of its runs. An inline shape no such
-    paragraph holds, for example in a table cell, stays part of the anchor text. Table text and
-    HTML use the ordinary cell serializer. It does not extract drawings anchored in cells.
+    paragraph of the text box that holds the shape in one of its runs. Drawings (inline or
+    floating) inside text-box table cells stay part of the anchor text, since the ordinary table
+    cell serializer reads `paragraph.text` and does not extract drawings anchored in cells.
     """
     p = paragraph._p
     return "".join(e.text for e in _PARAGRAPH_TEXT_XPATH(p, depth=_text_box_depth(p)))
@@ -1575,6 +1575,17 @@ _INLINE_TABLE_BOXES = (
 )
 _BOXES_IN_RUN = f"{_FLOATING_BOXES} | {_INLINE_TABLE_BOXES}"
 _INLINE_SHAPES = "descendant::wp:inline[ancestor::w:drawing]"
+_CELL_DRAWING_FILTER = (
+    "[ancestor::w:r][in-selected-box-branch()][not(ancestor::w:del | ancestor::w:moveFrom)]"
+)
+_CELL_RUN_FILTER = "[in-selected-box-branch()][not(ancestor::w:del | ancestor::w:moveFrom)]"
+# Drawings (inline or floating) inside a text-box table cell are skipped by the ordinary table
+# serializer, so every active drawing in those cells contributes its runs to the enclosing anchor.
+_BOX_TABLE_CELL_DRAWING_RUNS = " | ".join(
+    f"w:r/{boxes}/w:tbl//{shape}{_CELL_DRAWING_FILTER}//w:r{_CELL_RUN_FILTER}"
+    for boxes in (_FLOATING_BOXES, _INLINE_TABLE_BOXES)
+    for shape in ("w:drawing", "w:pict")
+)
 # A run without a separately emitted box keeps the original first-inline rule. Only a run
 # sharing text with a recovered box needs to exclude alternate copies and box-owned inline text.
 _PARAGRAPH_TEXT_XPATH = etree.XPath(
@@ -1585,7 +1596,8 @@ _PARAGRAPH_TEXT_XPATH = etree.XPath(
     "[not(ancestor::w:r/parent::w:p/parent::w:txbxContent"
     "[count(ancestor::w:txbxContent) = $depth]"
     "[not(ancestor::mc:Fallback)])]"
-    "[1]//w:r",
+    "[1]//w:r"
+    f" | {_BOX_TABLE_CELL_DRAWING_RUNS}",
     namespaces=_TEXT_BOX_NAMESPACES,
     extensions=_BOX_XPATH_EXTENSIONS,
 )
