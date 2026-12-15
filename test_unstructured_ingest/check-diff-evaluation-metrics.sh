@@ -52,7 +52,7 @@ if [ "$OVERWRITE_FIXTURES" != "false" ]; then
   # force copy (overwrite) files from metrics-tmp (new eval metrics) to metrics (old eval metrics)
   mkdir -p "$METRICS_DIR"
   check_output_folder
-  cp -rf "$TMP_METRICS_LATEST_RUN_DIR" "$OUTPUT_ROOT/metrics"
+  cp -Rf "$TMP_METRICS_LATEST_RUN_DIR" "$OUTPUT_ROOT/metrics"
 elif ! diff -ru "$METRICS_DIR" "$TMP_METRICS_LATEST_RUN_DIR"; then
   check_output_folder
   "$SCRIPT_DIR"/clean-permissions-files.sh "$TMP_METRICS_LATEST_RUN_DIR"
