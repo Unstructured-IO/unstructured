@@ -19,6 +19,31 @@ def test_get_indexed_match_raises_with_index_too_high():
         extract._get_indexed_match("BLAH BLAH BLAH", "BLAH", 4)
 
 
+def test_get_indexed_match_no_match_raises_clear_error():
+    with pytest.raises(ValueError, match="not found"):
+        extract._get_indexed_match("BLAH BLAH BLAH", "XYZ")
+
+
+def test_extract_text_before_no_match_raises_clear_error():
+    with pytest.raises(ValueError, match="not found"):
+        extract.extract_text_before("BLAH BLAH BLAH", "XYZ")
+
+
+def test_extract_text_after_no_match_raises_clear_error():
+    with pytest.raises(ValueError, match="not found"):
+        extract.extract_text_after("BLAH BLAH BLAH", "XYZ")
+
+
+def test_get_indexed_match_reports_no_matches():
+    with pytest.raises(ValueError, match="The largest index was -1"):
+        extract._get_indexed_match("BLAH BLAH BLAH", "XYZ")
+
+
+def test_get_indexed_match_reports_largest_index():
+    with pytest.raises(ValueError, match="The largest index was 2"):
+        extract._get_indexed_match("BLAH BLAH BLAH", "BLAH", 7)
+
+
 def test_extract_text_before():
     text = "Teacher: BLAH BLAH BLAH; Student: BLAH BLAH BLAH!"
     assert extract.extract_text_before(text, "BLAH", 1) == "Teacher: BLAH"
@@ -39,6 +64,20 @@ def test_extract_ip_address():
         "ba23::58b5:2236:45g2:88h2",
         "68.183.71.12",
     ]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("from 192.168.1.1.", ["192.168.1.1"]),
+        ("0.0.0.0 and 255.255.255.255", ["0.0.0.0", "255.255.255.255"]),
+        ("256.1.1.1", []),
+        ("1234.5.6.7", []),
+        ("1.2.3.4567", []),
+    ],
+)
+def test_extract_ip_address_does_not_cut_numbers_out_of_longer_ones(text, expected):
+    assert extract.extract_ip_address(text) == expected
 
 
 def test_extract_ip_address_name():
@@ -100,6 +139,9 @@ def test_extract_us_phone_number(text, expected):
         ("1..2.3 four", (None, None, None)),
         ("Fig. 2: The relationship", (None, None, None)),
         ("23 is everywhere", (None, None, None)),
+        ("", (None, None, None)),
+        ("   ", (None, None, None)),
+        ("\n", (None, None, None)),
     ],
 )
 def test_extract_ordered_bullets(text, expected):
