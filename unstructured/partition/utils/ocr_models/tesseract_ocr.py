@@ -26,7 +26,7 @@ if TYPE_CHECKING:
     from unstructured_inference.inference.elements import TextRegions
     from unstructured_inference.inference.layoutelement import LayoutElements
 
-_RE_X_CONF = re.compile(r"x_conf (\d+\.\d+)")
+_RE_X_CONF = re.compile(r"\bx_conf\s+(\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?=\s|;|$)")
 
 # -- force tesseract to be single threaded, otherwise we see major performance problems --
 if "OMP_THREAD_LIMIT" not in os.environ:
@@ -248,7 +248,7 @@ def zoom_image(image: PILImage.Image, zoom: float = 1) -> PILImage.Image:
         # no zoom but still does dilation and erosion
         zoom = 1
     new_image = cv2.resize(
-        cv2.cvtColor(np.array(image), cv2.COLOR_RGB2BGR),
+        np.array(image.convert("RGB")),
         None,
         fx=zoom,
         fy=zoom,
