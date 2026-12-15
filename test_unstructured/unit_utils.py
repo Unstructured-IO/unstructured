@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import difflib
+import json
 import pathlib
+import sys
 import types
-from typing import Any, List, Optional
+from typing import Any, Iterator, List, Optional
 from unittest.mock import (
     ANY,
     MagicMock,
@@ -81,6 +84,34 @@ def _diff(heading: str, actual: str, expected: str):
     actual_lines = actual.splitlines(keepends=True)
     heading = "diff: '+': unexpected lines in actual, '-': lines missing from actual\n"
     return heading + "".join(difflib.Differ().compare(actual_lines, expected_lines))
+
+
+@contextlib.contextmanager
+def default_recursion_limit() -> Iterator[None]:
+    """Run the block under CPython's default recursion limit, whatever earlier code set."""
+    original_limit = sys.getrecursionlimit()
+    sys.setrecursionlimit(1000)
+    try:
+        yield
+    finally:
+        sys.setrecursionlimit(original_limit)
+
+
+def json_parses_deeper_than_it_pretty_prints(text: str) -> bool:
+    """True when `json.loads()` accepts `text` but pretty-printing the result exceeds recursion.
+
+    Whether this happens depends on the interpreter's JSON scanner and encoder implementation,
+    which differs across Python versions and patch releases.
+    """
+    try:
+        value = json.loads(text)
+    except RecursionError:
+        return False
+    try:
+        json.dumps(value, indent=2, sort_keys=True)
+    except RecursionError:
+        return True
+    return False
 
 
 def example_doc_path(file_name: str) -> str:
