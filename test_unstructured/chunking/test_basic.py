@@ -9,9 +9,11 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from lxml.html import fragment_fromstring
 
 from test_unstructured.unit_utils import FixtureRequest, Mock, function_mock
 from unstructured.chunking.basic import chunk_elements
+from unstructured.chunking.dispatch import reconstruct_table_from_chunks
 from unstructured.documents.elements import (
     CodeSnippet,
     CompositeElement,
@@ -182,6 +184,25 @@ def test_it_repeats_table_headers_by_default_but_can_opt_out():
         "Header A Header B Subhead A Subhead B Body 1 Alpha",
         "Body 2 Bravo Body 3 Charlie Body 4 Delta",
     ]
+
+
+@pytest.mark.parametrize("body_len", [80, 200])
+def test_it_keeps_an_image_only_table_header_when_a_split_table_is_reconstructed(body_len: int):
+    body_text = " ".join(["Lorem ipsum dolor sit amet."] * 8)[:body_len].strip()
+    table_html = (
+        '<table><tr><th><img src="chart.png" alt="Chart"/></th></tr>'
+        f"<tr><td>{body_text}</td></tr></table>"
+    )
+    table = Table(body_text, metadata=ElementMetadata(text_as_html=table_html))
+
+    chunks = chunk_elements([table], max_characters=80)
+    [reconstructed] = reconstruct_table_from_chunks(chunks)
+
+    assert all(chunk.text.strip() for chunk in chunks)
+    assert reconstructed.text == body_text
+    assert reconstructed.metadata.text_as_html is not None
+    imgs = fragment_fromstring(reconstructed.metadata.text_as_html).xpath(".//img")
+    assert [dict(img.attrib) for img in imgs] == [{"src": "chart.png", "alt": "Chart"}]
 
 
 def test_skip_table_chunking_passes_oversized_table_through_unchanged():
