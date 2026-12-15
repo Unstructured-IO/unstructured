@@ -4,11 +4,15 @@
 
 from __future__ import annotations
 
+import base64
 import io
 import sys
 import tempfile
+import zlib
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+from zipfile import ZipFile
 
 import networkx as nx
 import numpy as np
@@ -55,6 +59,158 @@ EXCEPTED_PAGE_NAME = "Stanley Cups"
 # These test `partition_xlsx()` as a whole by calling `partition_xlsx()` and inspecting the
 # outputs.
 # ------------------------------------------------------------------------------------------------
+
+
+_MIXED_CELL_ROWS = (
+    ("Item", "Count", "Active", "Reading", "Mixed", "Number", "Mixed reading", "Date", "Error"),
+    ("pen", 12, True, 1e-7, 1, 1e23, "text", datetime(2024, 2, 3, 12, 34, 56), 9007199254740991),
+    ("ink", None, False, -2.75e-29, True, -1e23, None, None, "#N/A"),
+    ("pad", 9007199254740991, None, 0, 0, 6.02214076e23, 1e23),
+    ("007", 0, True, 1.23456789012345, False, 2**53, -1e23),
+    ("tape", -3, False, None, "001", 2**53 + 2, 6.02214076e23),
+    ("card", None, None, None, None, 1e300, 2**53),
+    ("clip", None, None, None, None, 1, 2**53 + 2),
+    ("box", None, None, None, None, -1, 1e300),
+    (-1e23,),
+)
+
+
+@pytest.fixture(params=["xlsx", "xls"])
+def mixed_cell_workbook(request: FixtureRequest) -> bytes:
+    if request.param == "xls":
+        # Generate with xlwt, which is only needed when updating this BIFF fixture:
+        # book = xlwt.Workbook()
+        # sheet = book.add_sheet("Stock")
+        # for r, row in enumerate(_MIXED_CELL_ROWS):
+        #     for c, v in enumerate(row):
+        #         if v == "#N/A": sheet.row(r).set_cell_error(c, 0x2A)
+        #         elif isinstance(v, datetime):
+        #             sheet.write(r, c, v, xlwt.easyxf(num_format_str="YYYY-MM-DD hh:mm:ss"))
+        #         elif v is not None: sheet.write(r, c, v)
+        # book.save(stream); encode stream.getvalue() with zlib and base64.
+        return zlib.decompress(
+            base64.b64decode(
+                "eJztWF1oFFcUPvfO767ZZDeNbbUgq6CtqQFtHyyi2cSsf4Wkah+sItRNdqhLzG4YNyX6YK02UGgLhT419UXQB1/8ebC2VUHB/i"
+                "AFS/sgCGK2lr70qX/SB832nHPvjBO7ggttijBnmTP3nHPv+b45d+7c2fnuWmbq6Jn5NXhAusGA6XoC7IhP4JEIjDRgvF6nZnB2"
+                "8ajH8lhJwsWJtC04n/rWoTmk+a6BhNPmZdQAP+KxE0ZhoFL2srMoa5lDQRCHNagFHEFPK8xjVu2sh1g/wfoU97zAuoc9H7Beg3"
+                "2nxA64lhvofEnfxa/JRRxrBcp7jsfcYM8KmAvf0F381odC9bWg1y8V9jxmgQVmCxwDnNANXtnzyX4ajmOlYDtKV39/Vz6f3b17"
+                "1cjIqr17p6ADZ/0Y/FnPAvwRLO9L2dg/u34B6P9rpt95iN/F2XzQ/5E0AQ5CfRevlglIwXsmRSx4tVoZGr4Lk3QD8IH+TVVvxA"
+                "Loq4yVq7jme4eqpTc9vGG2eoViqfwGhvpL414RQwNjI4Oen9KOrK86YIp8oephv3W+X/ENgFGvjM6qN15Fo1QeJlehiHr58pUU"
+                "KIx6bKxAY6jgF+m0pzSKvsHKeBJZqUdResajKMVLtAV1Edq4neGFmsYS3D3x6/f9g5tzr7PnIG8/apNaTKWAOrxNI3BwK0eSrG"
+                "kD6+QRz7M+xFmf4fZ81h1YMjwv2TxXN9Yf5j7vcHQJ4rzI8kPu2Uj7OWxP/LLlswUTt3NLsX1yQ21/x8nruaOwCDGLOJ5+h2GZ"
+                "WCYmPyb5PBechX6g3WQ97x8PN1emNfe6mm3RBvf09WRYK4uqI0JL6lopy0DLCC0TLTO0LLSs0LLRskPLQcsJLRctVzMSDRgJZk"
+                "Q1PiCTfMUZeIEQpIttyfwMnA/BfDaeujD52/X93aqvqXFVnDjdebn2tew6m1eZiVcyjDtYs+M7zn91euHPPcpD3NSmlusjfrIB"
+                "P8n85mhGkhmpjJIZ9X7S/srCsvhCRc2Qr4zyuaKihNcpCMngOs1EMhipRWc3uBIBu4vI3WA8xUfyjKh+hPPUl9uuTtRu5ZXHjl"
+                "SC0MwGaCbnSem6m+E6IaZmpO4mo97c/v7aq5d+z6moGdbAZHQlPX3KE0G/QuhWA3SL0Vs1usXod/BKKb+la6z6EVabRrMYTUTQ"
+                "LEYLrp7Q7AZoNqOldRabsxwZg3dX/7TygPLYkaugLE6DLA5nyWjODmcJ7j6HM4hIBrdBBpcztOsMLmegV2HK4HKGgBVlSPD6vJ"
+                "+BeiU4Q1DdbtkOn0rGhPuShFhiiSWWWGL514U2Odpz6HWFXiJoK1ebrvqucw+P6f/n00QssyBboYK/Kv6XXAdlPPuwr6n750mw"
+                "RJBLPOKY4HshyTZE92EYBpnHcFPYJPjHSUSv55EHppuGepg0jT/dDM//GP9vgFtgpA=="
+            )
+        )
+
+    workbook = openpyxl.Workbook()
+    for row in _MIXED_CELL_ROWS:
+        workbook.active.append(row)
+    stream = io.BytesIO()
+    workbook.save(stream)
+    return stream.getvalue()
+
+
+@pytest.mark.parametrize("find_subtable", [True, False])
+@pytest.mark.parametrize("include_header", [True, False])
+@pytest.mark.parametrize("infer_table_structure", [True, False])
+def test_partition_xlsx_reads_each_cell_as_written(
+    mixed_cell_workbook: bytes,
+    find_subtable: bool,
+    include_header: bool,
+    infer_table_structure: bool,
+):
+    table, *trailing = partition_xlsx(
+        file=io.BytesIO(mixed_cell_workbook),
+        find_subtable=find_subtable,
+        include_header=include_header,
+        infer_table_structure=infer_table_structure,
+    )
+
+    assert isinstance(table, Table)
+    rows = [
+        ("Item", "Count", "Active", "Reading", "Mixed", "Number", "Mixed reading", "Date", "Error"),
+        (
+            "pen",
+            "12",
+            "True",
+            "1e-07",
+            "1",
+            "1e+23",
+            "text",
+            "2024-02-03 12:34:56",
+            "9007199254740991",
+        ),
+        ("ink", "", "False", "-2.75e-29", "True", "-1e+23", "", "", ""),
+        ("pad", "9007199254740991", "", "0", "0", "6.02214076e+23", "1e+23", "", ""),
+        ("007", "0", "True", "1.23456789012345", "False", "9007199254740992", "-1e+23", "", ""),
+        ("tape", "-3", "False", "", "001", "9007199254740994", "6.02214076e+23", "", ""),
+        ("card", "", "", "", "", "1e+300", "9007199254740992", "", ""),
+        ("clip", "", "", "", "", "1", "9007199254740994", "", ""),
+        ("box", "", "", "", "", "-1", "1e+300", "", ""),
+    ]
+    if find_subtable:
+        assert [element.text for element in trailing] == ["-1e+23"]
+    else:
+        assert not trailing
+        rows.append(("-1e+23", "", "", "", "", "", "", "", ""))
+
+    assert table.text == " ".join(cell for row in rows for cell in row if cell)
+    if infer_table_structure:
+        html_rows = [
+            "<tr>" + "".join(f"<td>{cell}</td>" if cell else "<td/>" for cell in row) + "</tr>"
+            for row in rows
+        ]
+        assert table.metadata.text_as_html == "<table>" + "".join(html_rows) + "</table>"
+    else:
+        assert table.metadata.text_as_html is None
+
+
+@pytest.mark.parametrize("find_subtable", [True, False])
+def test_partition_xlsx_leaves_a_missing_date_empty_under_a_header(find_subtable: bool):
+    book = openpyxl.Workbook()
+    book.active.append(["Invoice", "Paid on", "Amount"])
+    book.active.append(["INV-1", datetime(2024, 1, 5), 1200])
+    book.active.append(["INV-2", None, 980])
+    stream = io.BytesIO()
+    book.save(stream)
+
+    (table,) = partition_xlsx(file=stream, find_subtable=find_subtable, include_header=True)
+
+    assert table.text == "Invoice Paid on Amount INV-1 2024-01-05 1200 INV-2 980"
+    assert table.metadata.text_as_html == (
+        "<table><tr><td>Invoice</td><td>Paid on</td><td>Amount</td></tr>"
+        "<tr><td>INV-1</td><td>2024-01-05</td><td>1200</td></tr>"
+        "<tr><td>INV-2</td><td/><td>980</td></tr></table>"
+    )
+
+
+@pytest.mark.parametrize("find_subtable", [False, True])
+def test_xlsx_keeps_exact_integer_tokens_distinct_from_scientific_numbers(find_subtable: bool):
+    # Both cells have the same nearest double. Only the first stores the full integer in XML.
+    book = openpyxl.Workbook()
+    book.active.append(["Integer", "Reading"])
+    book.active.append([12345, 1e23])
+    original, modified = io.BytesIO(), io.BytesIO()
+    book.save(original)
+    with ZipFile(original) as source, ZipFile(modified, "w") as target:
+        for entry in source.infolist():
+            data = source.read(entry)
+            if entry.filename == "xl/worksheets/sheet1.xml":
+                assert data.count(b"<v>12345</v>") == 1
+                data = data.replace(b"<v>12345</v>", b"<v>99999999999999991611392</v>")
+            target.writestr(entry, data)
+    (table,) = partition_xlsx(file=modified, find_subtable=find_subtable, include_header=True)
+    assert table.text == "Integer Reading 99999999999999991611392 1e+23"
+    assert table.metadata.text_as_html == (
+        "<table><tr><td>Integer</td><td>Reading</td></tr>"
+        "<tr><td>99999999999999991611392</td><td>1e+23</td></tr></table>"
+    )
 
 
 def test_partition_xlsx_from_filename():
@@ -138,6 +294,47 @@ def test_partition_xlsx_from_file():
     assert elements[1].metadata.filetype == EXPECTED_FILETYPE
     assert elements[1].metadata.page_name == EXCEPTED_PAGE_NAME
     assert elements[1].metadata.filename is None
+
+
+def test_partition_xlsx_reads_a_stream_that_cannot_seek():
+    # -- a pipe reports seekable() as false and raises UnsupportedOperation on seek --
+    class Pipe(io.RawIOBase):
+        def __init__(self, data: bytes):
+            self._data = io.BytesIO(data)
+
+        def readable(self) -> bool:
+            return True
+
+        def seekable(self) -> bool:
+            return False
+
+        def readinto(self, buffer: Any) -> int:
+            chunk = self._data.read(len(buffer))
+            buffer[: len(chunk)] = chunk
+            return len(chunk)
+
+    with open("example-docs/stanley-cups.xlsx", "rb") as f:
+        payload = f.read()
+
+    elements = partition_xlsx(file=io.BufferedReader(Pipe(payload)), include_header=False)
+
+    assert sum(isinstance(element, Table) for element in elements) == 2
+    assert len(elements) == 4
+    assert clean_extra_whitespace(elements[0].text) == EXPECTED_TITLE
+    assert clean_extra_whitespace(elements[1].text) == EXPECTED_TEXT_XLSX
+    assert elements[1].metadata.text_as_html == EXPECTED_TABLE_XLSX
+
+
+def test_partition_xlsx_rewinds_a_seekable_file_before_reading():
+    with open("example-docs/stanley-cups.xlsx", "rb") as f:
+        stream = io.BytesIO(f.read())
+    stream.seek(8)
+
+    elements = partition_xlsx(file=stream, include_header=False)
+
+    assert len(elements) == 4
+    assert clean_extra_whitespace(elements[0].text) == EXPECTED_TITLE
+    assert elements[1].metadata.text_as_html == EXPECTED_TABLE_XLSX
 
 
 def test_partition_xlsx_from_file_like_object_with_name():
@@ -865,10 +1062,9 @@ class Describe_RowCompactingOpenpyxlReader:
 
         actual = partition()
 
-        class StockReader(OpenpyxlReader):
-            pass
-
-        mocker.patch("unstructured.partition.xlsx._RowCompactingOpenpyxlReader", StockReader)
+        mocker.patch.object(
+            _RowCompactingOpenpyxlReader, "get_sheet_data", OpenpyxlReader.get_sheet_data
+        )
         assert actual == partition()
 
 
