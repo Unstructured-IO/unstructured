@@ -807,7 +807,7 @@ def test_partition_html_parses_table_without_tbody(tag: str, expected_text_as_ht
     assert elements[0].metadata.text_as_html == expected_text_as_html
 
 
-def test_partition_html_preserves_table_structure_in_source_order_without_attributes():
+def test_partition_html_preserves_table_structure_in_rendered_order_without_attributes():
     html_text = (
         '<table class="source-table">'
         '<tfoot id="foot"><tr><th scope="row">F</th></tr></tfoot>'
@@ -820,33 +820,33 @@ def test_partition_html_preserves_table_structure_in_source_order_without_attrib
 
     (element,) = partition_html(text=html_text)
 
-    assert element.text == "F D & <x> B1 B2 H"
+    assert element.text == "H D & <x> B1 B2 F"
     assert element.metadata.text_as_html == (
         "<table>"
-        "<tfoot><tr><th>F</th></tr></tfoot>"
+        "<thead><tr><td>H</td></tr></thead>"
         "<tr><td>D &amp; &lt;x&gt;</td></tr>"
         "<tbody><tr><td>B1</td></tr></tbody>"
         "<tbody><tr><th>B2</th></tr></tbody>"
-        "<thead><tr><td>H</td></tr></thead>"
+        "<tfoot><tr><th>F</th></tr></tfoot>"
         "</table>"
     )
     reconstructed = etree.fromstring(element.metadata.text_as_html)
     assert [node.tag for node in reconstructed.iter()] == [
         "table",
-        "tfoot",
-        "tr",
-        "th",
-        "tr",
-        "td",
-        "tbody",
-        "tr",
-        "td",
-        "tbody",
-        "tr",
-        "th",
         "thead",
         "tr",
         "td",
+        "tr",
+        "td",
+        "tbody",
+        "tr",
+        "td",
+        "tbody",
+        "tr",
+        "th",
+        "tfoot",
+        "tr",
+        "th",
     ]
     assert all(not node.attrib for node in reconstructed.iter())
 
