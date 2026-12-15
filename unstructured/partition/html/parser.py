@@ -76,6 +76,7 @@ Other background
 from __future__ import annotations
 
 import html
+import itertools
 import re
 from collections import defaultdict, deque
 from functools import cached_property
@@ -159,6 +160,64 @@ def _normalize_text(text: str) -> str:
     Produces the empty string when `text` contains only whitespace.
     """
     return " ".join(text.strip().split())
+
+
+def _list_item_depth(node: etree._Element) -> int:
+    """The number of list items `node` is in, counting `node` itself when it's a list item.
+
+    A list item is an `<li>` or a `<dd>`. Counting list items rather than the lists that contain
+    them gives an `<li>` outside any list depth 1, and gives a bulleted paragraph, like
+    `<p>• text</p>`, the depth of the list item it's in. Only content outside every list item has
+    depth 0.
+
+    Content of a list nested in a list item, outside that list's own items, is one level deeper
+    than the content of the list item itself. This includes a definition term, like the
+    `<dt>• term</dt>` of a nested `<dl>`, and text placed directly in a nested `<ul>`. So only the
+    list item's own content can be taken as one of its list items.
+    """
+    ancestors = list(node.iterancestors())
+    depth = sum(1 for e in ancestors if e.tag in _LIST_ITEM_TAGS)
+    if node.tag in _LIST_ITEM_TAGS:
+        return depth + 1
+    if depth:
+        for e in [node, *ancestors]:
+            if e.tag in _LIST_ITEM_TAGS:
+                break
+            if e.tag in _NESTED_LIST_TAGS:
+                return depth + 1
+    return depth
+
+
+_LIST_ITEM_TAGS = ("li", "dd")
+_NESTED_LIST_TAGS = ("dl", "dt", "menu", "ol", "ul")
+
+
+def iter_elements_with_list_item_depths(elements: Iterable[Element]) -> Iterator[Element]:
+    """Generate `elements` with the depth of each list item set from the list items containing it.
+
+    Each list item is linked to the list item containing it while parsing, so its depth is one
+    more than the depth of that list item, and a list item contained in no list item has depth 1.
+    The depth from parsing counts the list items enclosing it, including ones that formed no
+    `ListItem`, like an `<li>` with no text. The hierarchy rules, which can't tell where a list
+    ends, would then link a deeper item to an item of an earlier list.
+
+    A list item from bulleted text, like `<p>• text</p>`, is nested the same way, and outside
+    every list item it has depth 1 too. At depth 0 the hierarchy rules would take it as the parent
+    of the next list item, even of a separate list after it.
+
+    So every list item not contained in a list item has depth 1, and a list item is only ever
+    nested in a list item that contains it in the HTML.
+
+    `elements` must be in document order, so a list item comes before the elements linked to it.
+    """
+    depths: dict[str, int] = {}
+    for element in elements:
+        if isinstance(element, ListItem):
+            parent_id = element.metadata.parent_id
+            parent_depth = depths.get(parent_id) if parent_id is not None else None
+            depth = 1 if parent_depth is None else parent_depth + 1
+            element.metadata.category_depth = depths[element.id] = depth
+        yield element
 
 
 class TextSegment(NamedTuple):
@@ -294,13 +353,8 @@ class _ElementAccumulator:
         Delegates to the shared `category_depth_from_html_tag` helper so the v1 and v2 (ontology)
         HTML parsers compute `category_depth` identically.
         """
-        list_ancestor_count = (
-            len([e for e in self._element.iterancestors() if e.tag in ("dl", "ol", "ul")])
-            if self._element.tag in ("li", "dd")
-            else 0
-        )
         return category_depth_from_html_tag(
-            ElementCls, self._element.tag, list_ancestor_count=list_ancestor_count
+            ElementCls, self._element.tag, list_ancestor_count=_list_item_depth(self._element)
         )
 
     @property
@@ -384,6 +438,17 @@ class Flow(etree.ElementBase):
 
         yield from self._element_from_text_or_tail(self.text or "", q, self._ElementCls)
 
+        # -- the same loop as `._iter_block_items()`, repeated so each level of nesting adds one
+        # -- generator to the stack rather than two, which would halve the nesting depth that
+        # -- can be traversed before reaching Python's recursion limit --
+        while q:
+            assert not q[0].is_phrasing
+            block_item = cast(Flow, q.popleft())
+            yield from block_item.iter_elements()
+            yield from self._element_from_text_or_tail(block_item.tail or "", q)
+
+    def _iter_block_items(self, q: deque[Flow | Phrasing]) -> Iterator[Element]:
+        """Generate elements for each block in `q`, along with its tail and contiguous phrasing."""
         while q:
             assert not q[0].is_phrasing
             block_item = cast(Flow, q.popleft())
@@ -496,26 +561,144 @@ class ListItemBlock(Flow):
     _ElementCls = ListItem
 
     def iter_elements(self) -> Iterator[Element]:
-        """Adopt a sole text block, as produced by Markdown loose lists."""
-        if len(self) == 1 and not (self.text or "").strip():
-            child = self[0]
-            # Only unwrap ordinary text blocks, not tables, images, headings, or code.
-            # Multiple paragraphs (including those nested inside inline markup) retain
-            # normal traversal rather than being collapsed into a single list item.
-            if (
-                type(child) in (Flow, BlockItem)
-                and not (child.tail or "").strip()
-                and all(node.is_phrasing for node in child.iterdescendants())
-            ):
-                # Use the list item's accumulator to retain its list-nesting depth.
-                for element in self._element_from_text_or_tail(
-                    child.text or "", deque(child), ListItem
-                ):
-                    element.metadata.page_number = child._page_number
-                    yield element
-                return
+        """Generate a `ListItem` for leading text, then the item's other blocks as its children.
 
-        yield from super().iter_elements()
+        Blocks other than the leading text, like a continuation paragraph or an image, keep their
+        own type and are linked to the `ListItem` using `parent_id`. The hierarchy rules can't form
+        this link because they have no way to distinguish a block inside this list item from one
+        that follows the list.
+
+        An item led by anything other than text, like a heading or an image, gets the normal
+        traversal. It can still form a `ListItem` of its own later, like one from bulleted text
+        after an image, directly or in a block like `<p>`. The first one is linked to like a leading
+        `ListItem`: the blocks after it, including a nested list and any later `ListItem` of this
+        item, are linked to it before an enclosing list item can claim them. A `ListItem` of a list
+        nested in this item is deeper than this item, so it's never taken to be one of its own.
+
+        Both cases are traversed in this one generator, so each level of list nesting adds no more
+        generators to the stack than the normal traversal does.
+        """
+        found = self._find_leading_text(self)
+        own_item_depth: int | None = None
+        if isinstance(found, tuple):
+            list_item, continuations = found
+            yield list_item
+            elements: Iterator[Element] = itertools.chain.from_iterable(continuations)
+        else:
+            list_item = None
+            elements = super().iter_elements()
+            own_item_depth = _list_item_depth(self)
+
+        for element in elements:
+            if (
+                own_item_depth is not None
+                and list_item is None
+                and isinstance(element, ListItem)
+                and (element.metadata.category_depth or 0) <= own_item_depth
+                and element.metadata.parent_id is None
+            ):
+                list_item = element
+            elif list_item is None:
+                pass
+            # -- a heading starts a section, the hierarchy rules link it and what follows it --
+            elif isinstance(element, Title):
+                yield element
+                yield from elements
+                return
+            # -- a block inside a nested list item is already linked to that item --
+            elif element.metadata.parent_id is None:
+                element.metadata.parent_id = list_item.id
+            yield element
+
+    def _find_leading_text(self, block: Flow) -> tuple[Element, list[Iterator[Element]]] | bool:
+        """The `ListItem` for the text `block` starts with, and generators of the elements after it.
+
+        The generators, in order, generate the rest of `block`, including the rest of each wrapper
+        the text was found in. They are returned rather than run here so the caller runs them at
+        its own level of the stack.
+
+        Returns True instead when `block` is blank, and False when something other than text comes
+        first. Only removed blocks and blank blocks like an empty paragraph can be skipped to reach
+        the leading text, and wrappers like `<div>` are searched recursively. Blankness is decided
+        by this same search, so each block is examined once however deeply blank blocks are
+        nested. Any text, including text after an empty block, is not blank.
+
+        What leads is decided from the HTML tree, without generating the elements of a child that
+        doesn't lead. The caller falls back to the normal traversal when there's no leading text, so
+        generating them here would double the work at each level of list nesting.
+        """
+        q: deque[Flow | Phrasing] = deque(block)
+        text = block.text or ""
+        is_own_text = block is self
+
+        while True:
+            # -- a block nested in phrasing is not valid HTML; it can't be told apart from the text
+            # -- around it here, so such an item gets the normal traversal.
+            if self._starts_with_block_in_phrasing(q):
+                return False
+
+            # -- use the accumulator of this list item to retain its list-nesting depth --
+            list_item = next(self._element_from_text_or_tail(text, q, ListItem), None)
+
+            # -- the normal traversal removes a leading bullet, like "•", from text other than this
+            # -- item's own first text or the text of a sole block, so the text is the same here.
+            # -- A bullet alone is dropped, as there. --
+            if list_item is not None and not is_own_text and not self._is_sole_text_block:
+                list_item.text = clean_bullets(list_item.text)
+                if not list_item.text:
+                    list_item = None
+
+            if list_item is not None:
+                list_item.metadata.page_number = block._page_number
+                return list_item, [block._iter_block_items(q)]
+
+            # -- every text, phrasing and child so far was blank or removed --
+            if not q:
+                return True
+
+            child = cast(Flow, q.popleft())
+
+            # -- only an ordinary text block can provide the leading text, not a table, image,
+            # -- heading, code block, or nested list --
+            if type(child) in (Flow, BlockItem):
+                found = self._find_leading_text(child)
+                if isinstance(found, tuple):
+                    list_item, continuations = found
+                    continuations.append(block._element_from_text_or_tail(child.tail or "", q))
+                    continuations.append(block._iter_block_items(q))
+                    return list_item, continuations
+                if not found:
+                    return False
+            elif not isinstance(child, RemovedBlock):
+                return False
+
+            text = child.tail or ""
+            is_own_text = False
+
+    @cached_property
+    def _is_sole_text_block(self) -> bool:
+        """True when this item holds only one ordinary block of text, like `<li><p>text</p></li>`.
+
+        The normal traversal uses the text of such a block as this item's own text.
+        """
+        if len(self) != 1 or (self.text or "").strip():
+            return False
+        child = self[0]
+        return (
+            type(child) in (Flow, BlockItem)
+            and not (child.tail or "").strip()
+            and all(node.is_phrasing for node in child.iterdescendants())
+        )
+
+    @staticmethod
+    def _starts_with_block_in_phrasing(q: deque[Flow | Phrasing]) -> bool:
+        """True when a phrasing element at the start of `q` contains a block element."""
+        for node in q:
+            if not node.is_phrasing:
+                return False
+            if not all(descendant.is_phrasing for descendant in node.iterdescendants()):
+                return True
+        return False
 
 
 class Pre(BlockItem):
