@@ -5,6 +5,7 @@ Suitable for use with `.eml` files, which can be exported from many email client
 
 from __future__ import annotations
 
+import codecs
 import copy
 import datetime as dt
 import email
@@ -41,8 +42,31 @@ _SPECIALS_RE: Final[re.Pattern[str]] = re.compile(r'[][\\()<>@,:;".]')
 _ESCAPES_RE: Final[re.Pattern[str]] = re.compile(r'[\\"]')
 
 
+def _is_euc_kr(charset: str) -> bool:
+    """Whether Python reads the charset label `charset` as the strict EUC-KR codec."""
+    try:
+        return codecs.lookup(charset).name == "euc_kr"
+    except LookupError:
+        return False
+
+
 def _part_content(part: MIMEPart) -> str | bytes | Message:
-    """Read MIME content, detecting text encoding if its charset name is unknown."""
+    """Read MIME content, detecting text encoding if its charset name is unknown.
+
+    Korean mail clients label text written in code page 949 as `ks_c_5601-1987` or `euc-kr`.
+    Python reads those labels as strict EUC-KR (KS X 1001), which lacks most Hangul syllables
+    (8,822 of 11,172, such as "똠" or "뷁"), so each of them became U+FFFD. Such text is decoded
+    as EUC-KR when it is valid EUC-KR, as before, and otherwise as cp949, its superset, the way
+    browsers read these labels.
+    """
+    charset = part.get_content_charset()
+    if part.get_content_maintype() == "text" and charset and _is_euc_kr(charset):
+        payload = part.get_payload(decode=True)
+        if isinstance(payload, bytes):
+            try:
+                return payload.decode("euc_kr")
+            except UnicodeDecodeError:
+                return payload.decode("cp949", errors="replace")
     try:
         return part.get_content()
     except LookupError:
@@ -337,15 +361,14 @@ class EmailPartitioningContext:
     @cached_property
     def _sent_date(self) -> str | None:
         """ISO-8601 str representation of message sent-date, if available."""
-        date_str = self.msg.get("Date")
-        if not date_str:
-            return None
         try:
+            date_str = self.msg.get("Date")
+            if not date_str:
+                return None
             sent_date = parser.parse(date_str)
-        except (parser.ParserError, TypeError, ValueError):
+            return sent_date.astimezone(dt.timezone.utc).isoformat(timespec="seconds")
+        except (parser.ParserError, TypeError, ValueError, OverflowError):
             return None
-
-        return sent_date.astimezone(dt.timezone.utc).isoformat(timespec="seconds")
 
     def _validate(self) -> EmailPartitioningContext:
         """Raise on first invalid option, return self otherwise."""
