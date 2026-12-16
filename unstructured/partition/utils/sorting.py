@@ -74,7 +74,7 @@ def coord_has_valid_points(coordinates: CoordinatesMetadata) -> bool:
         try:
             if not all(isfinite(value) and value >= 0 for value in point):
                 return False
-        except TypeError:
+        except (TypeError, OverflowError):
             return False
     return True
 

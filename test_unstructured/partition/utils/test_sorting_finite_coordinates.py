@@ -20,6 +20,21 @@ def test_coordinate_validation_rejects_nonfinite_points(value):
     assert coord_has_valid_points(coordinates) is False
 
 
+@pytest.mark.parametrize("value", [-(10**400), 10**400])
+def test_xycut_rejects_coordinates_outside_float_range(value):
+    elements = [Text("first"), Text("second")]
+    elements[0].metadata.coordinates = CoordinatesMetadata(
+        [(10, 50), (10, 70), (30, 70), (30, 50)], PixelSpace(100, 100)
+    )
+    coordinates = CoordinatesMetadata(
+        [(10, 10), (10, 30), (30, value), (30, 10)], PixelSpace(100, 100)
+    )
+    elements[1].metadata.coordinates = coordinates
+
+    assert coord_has_valid_points(coordinates) is False
+    assert sort_page_elements(elements) is elements
+
+
 @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
 def test_xycut_preserves_page_elements_with_nonfinite_coordinates(value):
     elements = [Text("first"), Text("second")]
