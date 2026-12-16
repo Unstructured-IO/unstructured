@@ -619,7 +619,7 @@ def test_partition_pdf_with_model_name(
             assert mock_process.call_args[1]["model_name"] == model_name
 
 
-def test_partition_pdf_with_hi_res_model_name(monkeypatch):
+def test_partition_pdf_with_hi_res_model_name(monkeypatch, stub_model_name_test_ocr):
     filename = example_doc_path("pdf/layout-parser-paper-fast.pdf")
     monkeypatch.setattr(pdf, "pdf_has_extractable_text", lambda *args, **kwargs: False)
     with mock.patch.object(
@@ -634,7 +634,7 @@ def test_partition_pdf_with_hi_res_model_name(monkeypatch):
         assert mock_process.call_args[1]["model_name"] == "checkbox"
 
 
-def test_partition_pdf_or_image_with_hi_res_model_name(monkeypatch):
+def test_partition_pdf_or_image_with_hi_res_model_name(monkeypatch, stub_model_name_test_ocr):
     filename = example_doc_path("pdf/layout-parser-paper-fast.pdf")
     monkeypatch.setattr(pdf, "pdf_has_extractable_text", lambda *args, **kwargs: False)
     with mock.patch.object(
