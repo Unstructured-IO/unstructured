@@ -970,4 +970,4 @@ class DescribeElementMetadataFromDictSanitization:
 
         assert table.metadata.text_as_html is not None
         assert "onerror" not in table.metadata.text_as_html
-        assert '<img src="x">' in table.metadata.text_as_html
+        assert '<img src="x"/>' in table.metadata.text_as_html

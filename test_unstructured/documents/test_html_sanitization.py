@@ -366,7 +366,7 @@ class DescribeSanitizeHtmlMarkup:
             '<p onmouseover="a()">x<script>alert(1)</script>'
             '<a href="javascript:alert(1)">l</a><svg onload="alert(1)"></svg></p>'
         )
-        assert cleaned == "<p>x<a>l</a><svg></svg></p>"
+        assert cleaned == "<p>x<a>l</a><svg/></p>"
 
     def it_returns_blank_input_unchanged(self):
         assert sanitize_html_markup("  ") == "  "

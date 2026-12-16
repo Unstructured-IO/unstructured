@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING
 
 import nh3
 from lxml import etree
-from lxml.html import fragment_fromstring, tostring
+from lxml.html import fragment_fromstring
 
 if TYPE_CHECKING:
     from lxml.html import HtmlElement
@@ -407,8 +407,9 @@ def sanitize_html_tree(root: HtmlElement) -> None:
 def sanitize_html_markup(html_text: str) -> str:
     """Sanitize an HTML fragment with :func:`sanitize_html_tree` and serialize it with `lxml`.
 
-    Unlike :func:`sanitize_html_fragment` this keeps the `lxml` parse, so a clean table keeps its
-    markup (html5ever would insert `<tbody>`), and the result is stable when sanitized again.
+    Unlike :func:`sanitize_html_fragment` this keeps the `lxml` parse and the serialization
+    `HtmlTable` uses, so a clean table keeps its markup (html5ever would insert `<tbody>`), and the
+    result is stable when sanitized again.
     """
     if not html_text.strip():
         return html_text
@@ -419,7 +420,9 @@ def sanitize_html_markup(html_text: str) -> str:
         return html.escape(html_text, quote=False)
     sanitize_html_tree(container)
     text = html.escape(container.text or "", quote=False)
-    return text + "".join(tostring(child, encoding=str) for child in container)
+    # -- `etree.tostring` (XML method) is what `HtmlTable.html` emits, e.g. `<td/>`, so partitioner
+    # -- output round-trips through JSON unchanged --
+    return text + "".join(etree.tostring(child, encoding=str) for child in container)
 
 
 def _nh3_attribute_filter(tag: str, attribute: str, value: str) -> str | None:
