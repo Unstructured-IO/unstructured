@@ -194,6 +194,23 @@ class DescribeHtmlTable:
         with pytest.raises(ValueError, match="`html_text` contains no `<table>` element"):
             HtmlTable.from_html_text("<html><body><tr><td>foobar</td></tr></body></html>")
 
+    def it_sanitizes_the_source_row_html_it_captures_for_header_rows(self):
+        html_table = HtmlTable.from_html_text(
+            '<table><thead><tr><th scope="col"><img src="x" onerror="alert(1)">H'
+            '<a href="javascript:alert(1)">l</a><script>alert(1)</script></th></tr></thead>'
+            "<tr><td>b</td></tr></table>"
+        )
+
+        header_row = next(html_table.iter_rows())
+        assert header_row.is_header
+        assert header_row.source_html == '<tr><th scope="col"><img src="x"/>H<a>l</a></th></tr>'
+
+    def it_removes_script_elements_from_the_compact_html(self):
+        html_table = HtmlTable.from_html_text(
+            "<table><tr><td>a<script>alert(1)</script></td></tr></table>"
+        )
+        assert html_table.html == "<table><tr><td>a</td></tr></table>"
+
     def it_removes_any_attributes_present_on_the_table_element(self):
         html_table = HtmlTable.from_html_text(
             '<table border="1", class="foobar"><tr><td>foobar</td></tr></table>',

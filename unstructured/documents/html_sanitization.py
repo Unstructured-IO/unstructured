@@ -29,9 +29,16 @@ additionally runs the assembled document through :func:`sanitize_html_fragment`
 
 from __future__ import annotations
 
+import html
 import re
+from typing import TYPE_CHECKING
 
 import nh3
+from lxml import etree
+from lxml.html import fragment_fromstring, tostring
+
+if TYPE_CHECKING:
+    from lxml.html import HtmlElement
 
 # -- Tags the ontology / convert paths legitimately emit. Anything outside this
 # -- set (``<script>``, ``<iframe>``, ...) is dropped/neutralized. --
@@ -176,7 +183,7 @@ _TAG_ATTRIBUTES: dict[str, frozenset[str]] = {
     "video": frozenset({"src", "controls", "poster", "width", "height"}),
     "input": frozenset({"type", "checked", "value", "placeholder"}),
     "td": frozenset({"colspan", "rowspan", "headers", "scope"}),
-    "th": frozenset({"colspan", "rowspan", "headers", "scope"}),
+    "th": frozenset({"abbr", "colspan", "rowspan", "headers", "scope"}),
     "ol": frozenset({"start", "type"}),
     "label": frozenset({"for"}),
     "meta": frozenset({"charset", "content"}),
@@ -365,6 +372,54 @@ def sanitize_attributes(
 def is_safe_tag(tag_name: str | None) -> bool:
     """True if ``tag_name`` is in the emit allowlist."""
     return bool(tag_name) and tag_name.strip().lower() in ALLOWED_TAGS
+
+
+# -- Tags removed together with their content, as nh3 does by default. Other disallowed tags are
+# -- unwrapped: the tag goes and its text and children stay. --
+_CONTENT_DROPPED_TAGS: frozenset[str] = frozenset({"script", "style"})
+
+
+def sanitize_html_tree(root: HtmlElement) -> None:
+    """Apply the tag, attribute and URL-scheme allowlists to an `lxml` tree, in place.
+
+    For callers that already hold a parsed tree and serialize it themselves, where re-parsing with
+    :func:`sanitize_html_fragment` would change the parse (html5ever moves stray text out of a
+    `<table>`, and drops a bare `<tr>` fragment). Comments are removed. `root` must itself be an
+    allowed tag.
+    """
+    if not isinstance(root.tag, str) or not is_safe_tag(root.tag):
+        raise ValueError(f"cannot sanitize a tree rooted at a disallowed tag: {root.tag!r}")
+
+    for element in list(root.iter()):
+        tag = element.tag
+        if not isinstance(tag, str) or tag.lower() in _CONTENT_DROPPED_TAGS:
+            element.drop_tree()
+            continue
+        if element is not root and not is_safe_tag(tag):
+            element.drop_tag()
+            continue
+        safe = sanitize_attributes(dict(element.attrib), tag)
+        element.attrib.clear()
+        for name, value in safe.items():
+            element.attrib[name] = str(value)
+
+
+def sanitize_html_markup(html_text: str) -> str:
+    """Sanitize an HTML fragment with :func:`sanitize_html_tree` and serialize it with `lxml`.
+
+    Unlike :func:`sanitize_html_fragment` this keeps the `lxml` parse, so a clean table keeps its
+    markup (html5ever would insert `<tbody>`), and the result is stable when sanitized again.
+    """
+    if not html_text.strip():
+        return html_text
+    try:
+        container = fragment_fromstring(html_text, create_parent="div")
+    except (etree.ParserError, ValueError):
+        # -- fail closed: markup lxml cannot parse is emitted as inert text --
+        return html.escape(html_text, quote=False)
+    sanitize_html_tree(container)
+    text = html.escape(container.text or "", quote=False)
+    return text + "".join(tostring(child, encoding=str) for child in container)
 
 
 def _nh3_attribute_filter(tag: str, attribute: str, value: str) -> str | None:

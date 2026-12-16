@@ -913,3 +913,61 @@ def test_formskeysvalues_reads_saves():
     tmp_file.seek(0)
     as_read_2 = partition_json(file=tmp_file)  # type: ignore[arg-type]
     assert as_read == as_read_2
+
+
+class DescribeElementMetadataFromDictSanitization:
+    """`text_as_html` is an HTML sink, so rehydrating it from a dict sanitizes it."""
+
+    @pytest.mark.parametrize(
+        ("payload", "marker"),
+        [
+            ('<img src="x" onerror="alert(1)">', "onerror"),
+            ('<svg onload="alert(1)"></svg>', "onload"),
+            ('<a href="javascript:alert(1)">x</a>', "javascript:"),
+            ('<span onmouseover="alert(1)">x</span>', "onmouseover"),
+            ("<script>alert(1)</script>", "<script"),
+        ],
+    )
+    def it_sanitizes_text_as_html(self, payload: str, marker: str):
+        meta = ElementMetadata.from_dict(
+            {"text_as_html": f"<table><tr><th>{payload}H</th></tr><tr><td>b</td></tr></table>"}
+        )
+
+        assert meta.text_as_html is not None
+        assert marker not in meta.text_as_html
+        assert "<th>" in meta.text_as_html
+        assert "<td>b</td>" in meta.text_as_html
+
+    def it_keeps_the_structure_of_a_clean_table(self):
+        table = (
+            '<table><thead><tr><th colspan="2">H</th></tr></thead>'
+            '<tbody><tr><td rowspan="2">a</td><td>b</td></tr></tbody></table>'
+        )
+        assert ElementMetadata.from_dict({"text_as_html": table}).text_as_html == table
+
+    def it_leaves_a_text_as_html_of_None_alone(self):
+        assert ElementMetadata.from_dict({"text_as_html": None}).text_as_html is None
+
+    def it_sanitizes_text_as_html_when_partition_json_rehydrates_a_table(self):
+        payload = json.dumps(
+            [
+                {
+                    "type": "Table",
+                    "element_id": "a1",
+                    "text": "x b",
+                    "metadata": {
+                        "text_as_html": (
+                            "<table><thead><tr><th>"
+                            '<img src="x" onerror="alert(document.cookie)">'
+                            "</th></tr></thead><tr><td>b</td></tr></table>"
+                        )
+                    },
+                }
+            ]
+        )
+
+        (table,) = partition_json(text=payload)
+
+        assert table.metadata.text_as_html is not None
+        assert "onerror" not in table.metadata.text_as_html
+        assert '<img src="x">' in table.metadata.text_as_html
