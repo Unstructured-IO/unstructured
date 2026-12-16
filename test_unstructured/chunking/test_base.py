@@ -700,8 +700,8 @@ class DescribeTextSplitterTokenMode:
         # -- the words it would otherwise fuse -- #
         assert remainder == "a print(1)"
         assert opts.measure(fragment) <= 100
-        # -- the old scan sliced a prefix at every tab position (~5e9 characters); each -- #
-        # -- whitespace run now contributes one candidate evaluation -- #
+        # -- scanning every position in this 16,384-tab run would slice about 134 million -- #
+        # -- characters; evaluating the whitespace run as one candidate bounds the work -- #
         assert candidate_work[0] <= 64
         assert candidate_work[1] <= 64 * len(text)
 
