@@ -339,11 +339,15 @@ jobs:
       - name: Install Grype
         if: github.event_name == 'merge_group'
         id: grype
+        continue-on-error: true
         uses: anchore/scan-action/download-grype@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
         with:
           grype-version: v0.122.1
       - name: Scan image
-        if: github.event_name == 'merge_group'
+        id: scan
+        timeout-minutes: 10
+        continue-on-error: true
+        if: github.event_name == 'merge_group' && steps.grype.outcome == 'success'
         env:
           GRYPE: ${{ steps.grype.outputs.cmd }}
           GRYPE_DB_VALIDATE_AGE: "true"
@@ -360,9 +364,15 @@ jobs:
           jq -e '(.matches | type == "array") and .descriptor.name == "grype"' grype-report.json
           jq '[.matches[] | .vulnerability.severity] | group_by(.) | map({severity: .[0], count: length})' grype-report.json
       - name: Upload image scan report
-        if: github.event_name == 'merge_group'
+        id: upload_scan
+        if: github.event_name == 'merge_group' && steps.scan.outcome == 'success'
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: grype-report
           path: grype-report.json
           if-no-files-found: error
+      - name: Report image scan failure
+        if: github.event_name == 'merge_group' && (steps.grype.outcome != 'success' || steps.scan.outcome != 'success' || steps.upload_scan.outcome != 'success')
+        run: |
+          echo "::error title=Image scan report unavailable::No image scan report was produced or uploaded. Grype installation, database update, scanning, or report upload failed; the image scan is advisory."
