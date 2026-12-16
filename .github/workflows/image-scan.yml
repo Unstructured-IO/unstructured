@@ -15,10 +15,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: image-scan
-  cancel-in-progress: false
-
 jobs:
   scan:
     if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
@@ -56,3 +52,5 @@ jobs:
         with:
           sarif_file: ${{ steps.scan.outputs.sarif }}
           category: container-image
+          ref: ${{ github.event.workflow_run && format('refs/heads/{0}', github.event.workflow_run.head_branch) || '' }}
+          sha: ${{ github.event.workflow_run.head_sha }}
