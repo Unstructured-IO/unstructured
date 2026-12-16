@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import datetime as dt
 import difflib
 import json
@@ -24,6 +25,7 @@ from unittest.mock import (
 from pytest import CaptureFixture, FixtureRequest, LogCaptureFixture, MonkeyPatch  # noqa: PT013
 
 from unstructured.documents.elements import Element
+from unstructured.documents.html_sanitization import sanitize_html_markup
 from unstructured.staging.base import elements_from_json, elements_to_json
 
 __all__ = (
@@ -54,6 +56,8 @@ def assert_round_trips_through_JSON(elements: List[Element]) -> None:
         3. Serialize that `List[Element]` to JSON.
         3. Compare the original and round-tripped JSON, raise if they are different.
 
+    Deserializing sanitizes `metadata.text_as_html`, which can rewrite its markup (an entity such
+    as `&#x27;` comes back as `'`), so the original side is compared in its sanitized form.
     """
     original_json = elements_to_json(elements)
     assert original_json is not None
@@ -63,8 +67,15 @@ def assert_round_trips_through_JSON(elements: List[Element]) -> None:
     round_tripped_json = elements_to_json(round_tripped_elements)
     assert round_tripped_json is not None
 
-    assert round_tripped_json == original_json, _diff(
-        "JSON differs:", round_tripped_json, original_json
+    expected_elements = copy.deepcopy(elements)
+    for element in expected_elements:
+        if isinstance(element.metadata.text_as_html, str):
+            element.metadata.text_as_html = sanitize_html_markup(element.metadata.text_as_html)
+    expected_json = elements_to_json(expected_elements)
+    assert expected_json is not None
+
+    assert round_tripped_json == expected_json, _diff(
+        "JSON differs:", round_tripped_json, expected_json
     )
 
 
