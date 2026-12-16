@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import html
 import re
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Iterator, cast
 
 import nh3
 from lxml import etree
@@ -75,6 +75,13 @@ ALLOWED_TAGS: frozenset[str] = frozenset(
         "strong",
         "em",
         "u",
+        "small",
+        "abbr",
+        "q",
+        "kbd",
+        "var",
+        "samp",
+        "dfn",
         "code",
         # headings
         "h1",
@@ -88,12 +95,16 @@ ALLOWED_TAGS: frozenset[str] = frozenset(
         "ol",
         "li",
         "dl",
+        "dt",
+        "dd",
         # tables
         "table",
         "caption",
         "thead",
         "tbody",
         "tfoot",
+        "colgroup",
+        "col",
         "tr",
         "td",
         "th",
@@ -381,30 +392,92 @@ def is_safe_tag(tag_name: str | None) -> bool:
 # -- unwrapped: the tag goes and its text and children stay. --
 _CONTENT_DROPPED_TAGS: frozenset[str] = frozenset({"script", "style"})
 
+# -- An HTML parser honours a self-closing `/>` only on void and foreign (`svg`, `math`) elements;
+# -- on anything else it opens the element and wraps whatever follows. `tr`, `td` and `th` are kept
+# -- here because `HtmlTable` emits them that way and the next row or cell closes them. --
+_SELF_CLOSING_OK: frozenset[str] = frozenset(
+    {"br", "col", "hr", "img", "input", "meta", "math", "svg", "td", "th", "tr"}
+)
+
 
 def sanitize_html_tree(root: HtmlElement) -> None:
     """Apply the tag, attribute and URL-scheme allowlists to an `lxml` tree, in place.
 
     For callers that already hold a parsed tree and serialize it themselves, where re-parsing with
     :func:`sanitize_html_fragment` would change the parse (html5ever moves stray text out of a
-    `<table>`, and drops a bare `<tr>` fragment). Comments are removed. `root` must itself be an
-    allowed tag.
+    `<table>`, and drops a bare `<tr>` fragment). `script` and `style` go with their content,
+    comments and processing instructions go, and any other disallowed tag is unwrapped, keeping its
+    text and children. `root` must itself be an allowed tag.
+
+    The tree is rebuilt in one pass so the cost stays linear in the input; unwrapping element by
+    element with `drop_tag()` or `etree.strip_tags` is quadratic in the number of unwrapped tags.
     """
     if not isinstance(root.tag, str) or not is_safe_tag(root.tag):
         raise ValueError(f"cannot sanitize a tree rooted at a disallowed tag: {root.tag!r}")
 
-    for element in list(root.iter()):
-        tag = element.tag
+    def copy_allowed(source: HtmlElement) -> HtmlElement:
+        tag = cast(str, source.tag)
+        target = root.makeelement(tag, {})
+        for name, value in sanitize_attributes(dict(source.attrib), tag).items():
+            try:
+                target.attrib[name] = str(value)
+            except ValueError:
+                continue  # -- lxml refuses control characters in a value; drop the attribute --
+        return target
+
+    out_root = copy_allowed(root)
+    texts: dict[HtmlElement, list[str]] = {}
+    tails: dict[HtmlElement, list[str]] = {}
+    # -- the kept element that receives content at each open level --
+    parents: list[HtmlElement] = [out_root]
+
+    def append_text(value: str | None) -> None:
+        if not value:
+            return
+        parent = parents[-1]
+        if len(parent):
+            tails.setdefault(parent[-1], []).append(value)
+        else:
+            texts.setdefault(parent, []).append(value)
+
+    # -- a plain child walk: `etree.iterwalk` skips comments and processing instructions, and with
+    # -- them the tail text that follows each one --
+    append_text(root.text)
+    walk: list[tuple[Iterator[HtmlElement], HtmlElement, bool]] = [(iter(root), root, False)]
+    while walk:
+        children, source, unwrapped = walk[-1]
+        child = next(children, None)
+        if child is None:
+            walk.pop()
+            if source is not root:
+                parents.pop()
+                append_text(" " + (source.tail or "") if unwrapped else source.tail)
+            continue
+        tag = child.tag
         if not isinstance(tag, str) or tag.lower() in _CONTENT_DROPPED_TAGS:
-            element.drop_tree()
-            continue
-        if element is not root and not is_safe_tag(tag):
-            element.drop_tag()
-            continue
-        safe = sanitize_attributes(dict(element.attrib), tag)
-        element.attrib.clear()
-        for name, value in safe.items():
-            element.attrib[name] = str(value)
+            append_text(child.tail)
+        elif is_safe_tag(tag):
+            kept = copy_allowed(child)
+            parents[-1].append(kept)
+            parents.append(kept)
+            append_text(child.text)
+            walk.append((iter(child), child, False))
+        else:
+            # -- pad so unwrapped text stays apart from its neighbours, as separate nodes were
+            append_text(" " + (child.text or ""))
+            parents.append(parents[-1])
+            walk.append((iter(child), child, True))
+
+    for element in out_root.iter():
+        element.text = "".join(texts[element]) if element in texts else None
+        element.tail = "".join(tails[element]) if element in tails else None
+
+    tail = root.tail
+    root.clear()
+    root.tail = tail
+    root.attrib.update(out_root.attrib)
+    root.text = out_root.text
+    root.extend(list(out_root))
 
 
 def sanitize_html_markup(html_text: str) -> str:
@@ -412,20 +485,24 @@ def sanitize_html_markup(html_text: str) -> str:
 
     Unlike :func:`sanitize_html_fragment` this keeps the `lxml` parse and the serialization
     `HtmlTable` uses, so a clean table keeps its markup (html5ever would insert `<tbody>`), and the
-    result is stable when sanitized again.
+    result is stable when sanitized again. It never raises: markup it cannot process is returned
+    as escaped text.
     """
     if not html_text.strip():
         return html_text
     try:
         container = fragment_fromstring(html_text, create_parent="div")
-    except (etree.ParserError, ValueError):
-        # -- fail closed: markup lxml cannot parse is emitted as inert text --
+        sanitize_html_tree(container)
+        for element in container.iter():
+            if element.tag not in _SELF_CLOSING_OK and len(element) == 0 and not element.text:
+                element.text = ""  # -- serialize `<a></a>`, never `<a/>` --
+        text = html.escape(container.text or "", quote=False)
+        # -- `etree.tostring` (XML method) is what `HtmlTable.html` emits, e.g. `<td/>`, so
+        # -- partitioner output round-trips through JSON unchanged --
+        return text + "".join(etree.tostring(child, encoding=str) for child in container)
+    except (etree.ParserError, ValueError, AssertionError):
+        # -- fail closed: markup lxml cannot process is emitted as inert text --
         return html.escape(html_text, quote=False)
-    sanitize_html_tree(container)
-    text = html.escape(container.text or "", quote=False)
-    # -- `etree.tostring` (XML method) is what `HtmlTable.html` emits, e.g. `<td/>`, so partitioner
-    # -- output round-trips through JSON unchanged --
-    return text + "".join(etree.tostring(child, encoding=str) for child in container)
 
 
 def _nh3_attribute_filter(tag: str, attribute: str, value: str) -> str | None:

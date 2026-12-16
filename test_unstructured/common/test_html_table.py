@@ -205,6 +205,17 @@ class DescribeHtmlTable:
         assert header_row.is_header
         assert header_row.source_html == '<tr><th scope="col"><img src="x"/>H<a>l</a></th></tr>'
 
+    def it_keeps_the_text_of_definition_lists_and_unwrapped_tags_apart(self):
+        html_table = HtmlTable.from_html_text(
+            "<table><tr><td><dl><dt>Term</dt><dd>Definition</dd></dl></td>"
+            "<td><select><option>Yes</option><option>No</option></select></td></tr></table>"
+        )
+        assert html_table.text == "Term Definition Yes No"
+
+    def it_drops_an_attribute_value_lxml_cannot_store(self):
+        html_table = HtmlTable.from_html_text('<table><tr><td title="a\x01b">x</td></tr></table>')
+        assert html_table.html == "<table><tr><td>x</td></tr></table>"
+
     def it_removes_script_elements_from_the_compact_html(self):
         html_table = HtmlTable.from_html_text(
             "<table><tr><td>a<script>alert(1)</script></td></tr></table>"

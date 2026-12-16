@@ -945,6 +945,10 @@ class DescribeElementMetadataFromDictSanitization:
         )
         assert ElementMetadata.from_dict({"text_as_html": table}).text_as_html == table
 
+    @pytest.mark.parametrize("value", [["<img src=x onerror=alert(1)>"], {"x": "<script>"}, 7])
+    def it_does_not_keep_a_text_as_html_that_is_not_a_string(self, value: object):
+        assert ElementMetadata.from_dict({"text_as_html": value}).text_as_html is None
+
     def it_leaves_a_text_as_html_of_None_alone(self):
         assert ElementMetadata.from_dict({"text_as_html": None}).text_as_html is None
 

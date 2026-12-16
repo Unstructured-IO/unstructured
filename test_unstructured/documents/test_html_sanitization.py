@@ -328,11 +328,11 @@ class DescribeSanitizeHtmlTree:
         html = self._sanitized(
             "<table><tr><td><iframe>x</iframe><object><b>y</b></object></td></tr></table>"
         )
-        assert html == "<table><tr><td>x<b>y</b></td></tr></table>"
+        assert html == "<table><tr><td> x  <b>y</b> </td></tr></table>"
 
     def it_removes_comments(self):
-        html = self._sanitized("<table><tr><td>a<!-- c -->b</td></tr></table>")
-        assert html == "<table><tr><td>ab</td></tr></table>"
+        html = self._sanitized("<table><tr><td>a<!-- c -->b<?x y?>c</td></tr></table>")
+        assert html == "<table><tr><td>abc</td></tr></table>"
 
     def it_keeps_structural_table_attributes(self):
         table = (
@@ -373,6 +373,36 @@ class DescribeSanitizeHtmlMarkup:
             '<a href="javascript:alert(1)">l</a><svg onload="alert(1)"></svg></p>'
         )
         assert cleaned == "<p>x<a>l</a><svg/></p>"
+
+    def it_closes_empty_non_void_elements_explicitly(self):
+        # -- an HTML parser opens `<a .../>`, so the text after the fragment would join the link --
+        assert sanitize_html_markup('<a href="https://example.com"></a>x') == (
+            '<a href="https://example.com"></a>x'
+        )
+        assert sanitize_html_markup("<table><tr><td>a</td><td/></tr></table>") == (
+            "<table><tr><td>a</td><td/></tr></table>"
+        )
+
+    def it_keeps_unwrapped_text_apart_from_its_neighbours(self):
+        cleaned = sanitize_html_markup(
+            "<p><select><option>Yes</option><option>No</option></select></p>"
+        )
+        assert " ".join(cleaned.split()) == "<p> Yes No </p>"
+
+    @pytest.mark.parametrize("markup", ["<html></html>", '<p title="a\x01b">x</p>'])
+    def it_never_raises(self, markup: str):
+        assert "<html" not in sanitize_html_markup(markup)
+
+    def it_drops_an_attribute_lxml_cannot_store(self):
+        assert sanitize_html_markup('<td title="a\x01b">x</td>') == "<td>x</td>"
+
+    def it_stays_linear_in_the_number_of_unwrapped_tags(self):
+        import time
+
+        markup = "<x>a</x>" * 200_000
+        started = time.perf_counter()
+        sanitize_html_markup(markup)
+        assert time.perf_counter() - started < 5
 
     def it_returns_blank_input_unchanged(self):
         assert sanitize_html_markup("  ") == "  "

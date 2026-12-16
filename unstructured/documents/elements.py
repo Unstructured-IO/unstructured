@@ -399,9 +399,12 @@ class ElementMetadata:
                 self.orig_elements = elements_from_base64_gzipped_json(field_value)
             elif field_name == "key_value_pairs":
                 self.key_value_pairs = _kvform_rehydrate_internal_elements(field_value)
-            elif field_name == "text_as_html" and isinstance(field_value, str):
-                # -- serialized elements are untrusted input; this field is an HTML sink --
-                self.text_as_html = sanitize_html_markup(field_value)
+            elif field_name == "text_as_html":
+                # -- serialized elements are untrusted input and this field is an HTML sink, so a
+                # -- value that is not a string cannot be sanitized and is not kept --
+                self.text_as_html = (
+                    sanitize_html_markup(field_value) if isinstance(field_value, str) else None
+                )
             else:
                 setattr(self, field_name, field_value)
 
