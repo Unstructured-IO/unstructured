@@ -68,15 +68,27 @@ def assert_round_trips_through_JSON(elements: List[Element]) -> None:
     assert round_tripped_json is not None
 
     expected_elements = copy.deepcopy(elements)
-    for element in expected_elements:
-        if isinstance(element.metadata.text_as_html, str):
-            element.metadata.text_as_html = sanitize_html_markup(element.metadata.text_as_html)
+    _normalize_text_as_html(expected_elements)
     expected_json = elements_to_json(expected_elements)
     assert expected_json is not None
 
     assert round_tripped_json == expected_json, _diff(
         "JSON differs:", round_tripped_json, expected_json
     )
+
+
+def _normalize_text_as_html(elements: List[Element]) -> None:
+    """Rewrite `text_as_html` as rehydration does, including in nested `orig_elements`.
+
+    A value that is not a string is dropped on rehydration, so it is `None` here.
+    """
+    for element in elements:
+        value = element.metadata.text_as_html
+        element.metadata.text_as_html = (
+            sanitize_html_markup(value) if isinstance(value, str) else None
+        )
+        if element.metadata.orig_elements:
+            _normalize_text_as_html(element.metadata.orig_elements)
 
 
 def assign_hash_ids(elements: list[Element]) -> list[Element]:

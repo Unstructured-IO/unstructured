@@ -481,17 +481,21 @@ def sanitize_html_tree(root: HtmlElement) -> None:
 
 
 # -- libxml2 checks each attribute against the others on its tag, so parse time is quadratic in the
-# -- attribute count of one tag; real markup is far below this cap --
+# -- attribute count of one tag; real markup is far below this cap. A tag runs from `<` to the
+# -- first `>` outside a quoted value, so a `>` inside a value does not hide the attributes after
+# -- it. Quotes are matched one character at a time and an unterminated quote runs to the end of
+# -- the text, so the scan is linear. --
 _MAX_ATTRIBUTES_PER_TAG = 512
-_START_TAG = re.compile(r"<[^<>]*>")
-_ATTRIBUTE = re.compile(r"""[\s/]+[^\s"'>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]*))?""")
+_START_TAG = re.compile(r"""<(?:[^>"']|"[^"]*"?|'[^']*'?)*""")
+_ATTRIBUTE = re.compile(r"""[^\s"'<>/=]+(?:\s*=\s*(?:"[^"]*"?|'[^']*'?|[^\s"'>]*))?""")
 
 
 def _has_oversized_tag(html_text: str) -> bool:
+    # -- each attribute takes at least two characters, a separator and a name --
     return any(
-        len(_ATTRIBUTE.findall(tag)) > _MAX_ATTRIBUTES_PER_TAG
-        for tag in _START_TAG.findall(html_text)
-        if tag.count("=") > _MAX_ATTRIBUTES_PER_TAG or tag.count(" ") > _MAX_ATTRIBUTES_PER_TAG
+        len(tag) > 2 * _MAX_ATTRIBUTES_PER_TAG
+        and len(_ATTRIBUTE.findall(tag, 1)) > _MAX_ATTRIBUTES_PER_TAG
+        for tag in map(re.Match.group, _START_TAG.finditer(html_text))
     )
 
 

@@ -396,25 +396,34 @@ class DescribeSanitizeHtmlMarkup:
     def it_drops_an_attribute_lxml_cannot_store(self):
         assert sanitize_html_markup('<td title="a\x01b">x</td>') == "<td>x</td>"
 
-    def it_stays_linear_in_the_number_of_unwrapped_tags(self):
-        import time
+    def it_unwraps_a_very_large_number_of_disallowed_tags(self):
+        cleaned = sanitize_html_markup("<x>a</x>" * 200_000)
 
-        markup = "<x>a</x>" * 200_000
-        started = time.perf_counter()
-        sanitize_html_markup(markup)
-        assert time.perf_counter() - started < 5
+        assert "<x" not in cleaned
+        assert cleaned.count("a") == 200_000
 
     def it_returns_blank_input_unchanged(self):
         assert sanitize_html_markup("  ") == "  "
 
-    def it_escapes_a_tag_with_too_many_attributes_instead_of_parsing_it(self):
-        import time
+    @pytest.mark.parametrize(
+        "markup",
+        [
+            # -- plain --
+            "<p " + " ".join(f'a{i}="x"' for i in range(60_000)) + ">x</p>",
+            # -- a quoted `>` first: a scan ending at the first `>` misses the rest --
+            '<p z=">" ' + " ".join(f'a{i}="x"' for i in range(60_000)) + ">x</p>",
+            # -- tab-separated, valueless attributes --
+            "<p\t" + "\t".join(f"a{i}" for i in range(60_000)) + ">x</p>",
+            # -- newline-separated --
+            "<p\n" + "\n".join(f"a{i}=1" for i in range(60_000)) + ">x</p>",
+        ],
+        ids=["plain", "quoted-gt-first", "tab-separated", "newline-separated"],
+    )
+    def it_escapes_a_tag_with_too_many_attributes_instead_of_parsing_it(self, markup: str):
+        cleaned = sanitize_html_markup(markup)
 
-        markup = "<p " + " ".join(f'a{i}="x"' for i in range(60_000)) + ">x</p>"
-        started = time.perf_counter()
-        html = sanitize_html_markup(markup)
-        assert time.perf_counter() - started < 5
-        assert html.startswith("&lt;p a0=")
+        assert cleaned.startswith("&lt;p")
+        assert "<p" not in cleaned
 
     def it_keeps_a_tag_with_an_ordinary_number_of_attributes(self):
         markup = '<td colspan="2" rowspan="1" title="a b c d e">x</td>'

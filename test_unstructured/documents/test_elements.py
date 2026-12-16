@@ -13,7 +13,11 @@ from unittest.mock import patch
 
 import pytest
 
-from test_unstructured.unit_utils import assign_hash_ids, example_doc_path
+from test_unstructured.unit_utils import (
+    assert_round_trips_through_JSON,
+    assign_hash_ids,
+    example_doc_path,
+)
 from unstructured.cleaners.core import clean_bullets, clean_prefix
 from unstructured.documents.coordinates import (
     CoordinateSystem,
@@ -948,6 +952,13 @@ class DescribeElementMetadataFromDictSanitization:
     @pytest.mark.parametrize("value", [["<img src=x onerror=alert(1)>"], {"x": "<script>"}, 7])
     def it_does_not_keep_a_text_as_html_that_is_not_a_string(self, value: object):
         assert ElementMetadata.from_dict({"text_as_html": value}).text_as_html is None
+
+    def and_the_round_trip_helper_expects_the_same_rewrite_including_in_orig_elements(self):
+        nested = Text("n", metadata=ElementMetadata(text_as_html="<p>it&#x27;s</p>"))
+        outer = Text("o", metadata=ElementMetadata(orig_elements=[nested]))
+        outer.metadata.text_as_html = 7  # pyright: ignore[reportAttributeAccessIssue]
+
+        assert_round_trips_through_JSON([outer])
 
     def it_leaves_a_text_as_html_of_None_alone(self):
         assert ElementMetadata.from_dict({"text_as_html": None}).text_as_html is None
