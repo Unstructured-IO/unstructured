@@ -2137,6 +2137,77 @@ def test_partition_docx_detects_languages_for_element_classification(tmp_path):
     assert isinstance(elements[0], NarrativeText)
 
 
+@pytest.mark.parametrize(
+    "runs",
+    [["regional sales data overview"], ["regional sales data over", "view"]],
+)
+def test_partition_docx_classification_does_not_depend_on_run_layout(runs: list[str]):
+    """A word split across formatting runs is one word for language detection."""
+    document = docx.Document()
+    paragraph = document.add_paragraph()
+    for text in runs:
+        paragraph.add_run(text)
+    file = io.BytesIO()
+    document.save(file)
+
+    (element,) = partition_docx(file=file)
+
+    assert element.text == "regional sales data overview"
+    assert element.metadata.languages == ["eng"]
+    assert type(element) is Text
+
+
+@pytest.mark.parametrize(
+    ("languages", "fallback_languages", "expected_languages", "expected_type"),
+    [
+        (None, ["fra"], ["fra"], NarrativeText),
+        (None, None, None, Text),
+        (["eng"], ["fra"], ["eng"], Text),
+        (["fra"], ["eng"], ["fra"], NarrativeText),
+    ],
+)
+def test_partition_docx_applies_language_fallback_to_element_classification(
+    languages: list[str] | None,
+    fallback_languages: list[str] | None,
+    expected_languages: list[str] | None,
+    expected_type: type[Text],
+):
+    """Classification and `metadata.languages` pass the same text to `language_fallback`."""
+    document = docx.Document()
+    document.add_paragraph("annual report for shareholders")
+    document.add_paragraph(" ")
+    fallback = {"annual report for shareholders": fallback_languages}.get
+    file = io.BytesIO()
+    document.save(file)
+
+    (element,) = partition_docx(file=file, languages=languages, language_fallback=fallback)
+
+    assert element.metadata.languages == expected_languages
+    assert type(element) is expected_type
+
+
+def test_document_text_reads_table_and_text_box_paragraphs_once(opts_args: dict[str, Any]):
+    """The detection text has each table and text-box paragraph once, with words kept whole."""
+    document = docx.Document()
+    document.add_paragraph("body")
+    document.add_table(rows=1, cols=1).cell(0, 0).text = "cell"
+    runs = "<w:r><w:t>bo</w:t></w:r><w:r><w:t>x</w:t></w:r>"
+    box = f"<w:txbxContent><w:p>{runs}</w:p></w:txbxContent>"
+    document.add_paragraph("anchor").add_run()._r.append(
+        parse_xml(
+            f"<mc:AlternateContent {nsdecls('w', 'wp')}"
+            ' xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">'
+            f'<mc:Choice Requires="wps"><w:drawing><wp:anchor>{box}</wp:anchor></w:drawing>'
+            f"</mc:Choice><mc:Fallback><w:pict>{box}</w:pict></mc:Fallback></mc:AlternateContent>"
+        )
+    )
+    file = io.BytesIO()
+    document.save(file)
+    opts_args["file"] = file
+
+    assert DocxPartitionerOptions(**opts_args)._document_text == "body cell anchor box"
+
+
 # ------------------------------------------------------------------------------------------------
 
 
