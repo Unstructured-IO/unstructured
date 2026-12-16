@@ -1622,6 +1622,56 @@ def test_partition_pptx_page_breaks_preserve_chunk_text_and_slide_numbers(
     ]
 
 
+@pytest.mark.parametrize("chunking_strategy", ["basic", "by_title"])
+@pytest.mark.parametrize(
+    ("slide_titles", "expected"),
+    [
+        pytest.param(
+            ("Alpha beta gamma", None),
+            [("Alpha beta gamma", 1)],
+            id="trailing-blank-slide",
+        ),
+        pytest.param(
+            ("Alpha beta gamma", None, "Delta epsilon zeta", None),
+            [("Alpha beta gamma", 1), ("gamma\n\nDelta epsilon zeta", 3)],
+            id="blank-slides-preserve-overlap",
+        ),
+    ],
+)
+def test_partition_pptx_blank_slides_do_not_emit_overlap_only_chunks(
+    chunking_strategy: str,
+    slide_titles: tuple[str | None, ...],
+    expected: list[tuple[str, int]],
+):
+    presentation = pptx.Presentation()
+    for title in slide_titles:
+        if title is None:
+            presentation.slides.add_slide(presentation.slide_layouts[6])
+            continue
+        slide = presentation.slides.add_slide(presentation.slide_layouts[5])
+        slide.shapes.title.text = title
+    file = io.BytesIO()
+    presentation.save(file)
+
+    def partition(include_page_breaks: bool) -> list[Element]:
+        return partition_pptx(
+            file=io.BytesIO(file.getvalue()),
+            include_page_breaks=include_page_breaks,
+            chunking_strategy=chunking_strategy,
+            new_after_n_chars=10,
+            overlap=5,
+            overlap_all=True,
+            languages=["eng"],
+        )
+
+    chunks = partition(include_page_breaks=True)
+    assert [(c.text, c.metadata.page_number) for c in chunks] == expected
+    without_breaks = partition(include_page_breaks=False)
+    assert [(c.text, c.metadata.page_number) for c in chunks] == [
+        (c.text, c.metadata.page_number) for c in without_breaks
+    ]
+
+
 @pytest.mark.parametrize("input_kind", ["filename", "file"])
 def test_partition_pptx_preserves_email_slide_and_depth_metadata(tmp_path, input_kind):
     presentation = pptx.Presentation()

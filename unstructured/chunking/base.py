@@ -964,9 +964,9 @@ class _Chunker:
 
     def _iter_chunks(self) -> Iterator[CompositeElement]:
         """Form zero or more chunks from `elements`."""
-        # -- a pre-chunk containing no text (maybe only a PageBreak element for example) does not
-        # -- generate any chunks.
-        if not self._text:
+        # -- a pre-chunk containing no text of its own (maybe only a PageBreak element, even when
+        # -- carrying an overlap prefix from the preceding chunk) does not generate any chunks.
+        if not self._text or len(self._text) <= self._prefix_len:
             return
 
         # -- `split()` is the text-splitting function used to split an oversized element --

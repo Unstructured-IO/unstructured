@@ -1571,6 +1571,17 @@ class Describe_Chunker:
         with pytest.raises(StopIteration):
             next(chunk_iter)
 
+    def and_it_generates_no_chunks_when_text_is_only_carried_overlap(self):
+        chunk_iter = _Chunker.iter_chunks(
+            [PageBreak("", metadata=ElementMetadata(page_number=1))],
+            text="gamma",
+            opts=ChunkingOptions(overlap=5, overlap_all=True),
+            prefix_len=len("gamma\n\n"),
+        )
+
+        with pytest.raises(StopIteration):
+            next(chunk_iter)
+
     @pytest.mark.parametrize("chunker", [chunk_elements, chunk_by_title])
     @pytest.mark.parametrize(
         "element_types",
@@ -1587,6 +1598,53 @@ class Describe_Chunker:
         ]
 
         assert chunker(elements, include_orig_elements=True) == []
+
+    @pytest.mark.parametrize(
+        ("chunker", "extra_kwargs"),
+        [
+            pytest.param(chunk_elements, {}, id="basic"),
+            pytest.param(chunk_by_title, {}, id="by-title"),
+            pytest.param(
+                chunk_by_title,
+                {"combine_text_under_n_chars": 0, "multipage_sections": False},
+                id="by-title-uncombined-pages",
+            ),
+        ],
+    )
+    def it_suppresses_overlap_only_page_break_chunks_while_preserving_next_overlap(
+        self, chunker, extra_kwargs
+    ):
+        trailing = [
+            Title("Alpha beta gamma", metadata=ElementMetadata(page_number=1)),
+            PageBreak("", metadata=ElementMetadata(page_number=1)),
+        ]
+        trailing_chunks = chunker(
+            trailing,
+            new_after_n_chars=10,
+            overlap=5,
+            overlap_all=True,
+            **extra_kwargs,
+        )
+        assert [(c.text, c.metadata.page_number) for c in trailing_chunks] == [
+            ("Alpha beta gamma", 1)
+        ]
+
+        bridged = [
+            *trailing,
+            PageBreak("", metadata=ElementMetadata(page_number=2)),
+            Title("Delta epsilon", metadata=ElementMetadata(page_number=3)),
+        ]
+        bridged_chunks = chunker(
+            bridged,
+            new_after_n_chars=10,
+            overlap=5,
+            overlap_all=True,
+            **extra_kwargs,
+        )
+        assert [(c.text, c.metadata.page_number) for c in bridged_chunks] == [
+            ("Alpha beta gamma", 1),
+            ("gamma\n\nDelta epsilon", 3),
+        ]
 
     def it_extracts_all_populated_metadata_values_from_the_elements_to_help(self):
         elements = [
