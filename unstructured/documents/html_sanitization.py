@@ -72,6 +72,9 @@ ALLOWED_TAGS: frozenset[str] = frozenset(
         "b",
         "i",
         "s",
+        "strong",
+        "em",
+        "u",
         "code",
         # headings
         "h1",

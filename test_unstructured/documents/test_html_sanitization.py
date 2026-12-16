@@ -358,6 +358,12 @@ class DescribeSanitizeHtmlMarkup:
         once = sanitize_html_markup(dirty)
         assert sanitize_html_markup(once) == once
 
+    def it_keeps_inline_formatting_in_table_cells(self):
+        table = (
+            "<table><tr><td><strong>a</strong><em>b</em><u>c</u><b>d</b><i>e</i></td></tr></table>"
+        )
+        assert sanitize_html_markup(table) == table
+
     def it_keeps_leading_text_and_sibling_elements(self):
         assert sanitize_html_markup("a &lt; b<p>c</p>d<p>e</p>") == "a &lt; b<p>c</p>d<p>e</p>"
 
