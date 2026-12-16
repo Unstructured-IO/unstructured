@@ -1,0 +1,58 @@
+name: Scan Published Image
+
+# Scans the published image for known vulnerabilities and reports them as
+# code scanning alerts. Runs after each publish and weekly, so CVEs disclosed
+# after a release still surface. Findings never block a publish.
+
+on:
+  workflow_run:
+    workflows: ["Build And Push Docker Image"]
+    types: [completed]
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-scan
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Select image
+        id: image
+        env:
+          PUBLISHED_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          tag=latest
+          if [ -n "$PUBLISHED_SHA" ]; then
+            tag="${PUBLISHED_SHA:0:7}"
+          fi
+          echo "ref=quay.io/unstructured-io/unstructured:$tag" >>"$GITHUB_OUTPUT"
+      - name: Pull image
+        env:
+          IMAGE: ${{ steps.image.outputs.ref }}
+        run: docker pull --platform linux/amd64 "$IMAGE"
+      - name: Scan image
+        id: scan
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          image: ${{ steps.image.outputs.ref }}
+          grype-version: v0.122.1
+          only-fixed: true
+          fail-build: false
+          output-format: sarif
+      - name: Upload results to code scanning
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: ${{ steps.scan.outputs.sarif }}
+          category: container-image
