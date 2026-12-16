@@ -1015,7 +1015,10 @@ def test_partition_pdf_hi_res_ocr_mode_with_table_extraction(ocr_mode):
         strategy=PartitionStrategy.HI_RES,
         infer_table_structure=True,
     )
-    table = [el.metadata.text_as_html for el in elements if el.metadata.text_as_html]
+    assert {el.metadata.page_number for el in elements} == {1, 2, 3}
+    tables = [el for el in elements if el.category == ElementType.TABLE]
+    assert [el.metadata.page_number for el in tables] == [1, 3]
+    table = [el.metadata.text_as_html for el in tables]
     assert len(table) == 2
     assert "<table><thead><tr>" in table[0]
     assert "</thead><tbody><tr>" in table[0]
