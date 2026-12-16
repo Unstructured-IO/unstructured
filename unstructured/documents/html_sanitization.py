@@ -418,7 +418,7 @@ def sanitize_html_tree(root: HtmlElement) -> None:
     def copy_allowed(source: HtmlElement) -> HtmlElement:
         tag = cast(str, source.tag)
         target = root.makeelement(tag, {})
-        for name, value in sanitize_attributes(dict(source.attrib), tag).items():
+        for name, value in sanitize_attributes(dict(source.items()), tag).items():
             try:
                 target.attrib[name] = str(value)
             except ValueError:
@@ -480,6 +480,21 @@ def sanitize_html_tree(root: HtmlElement) -> None:
     root.extend(list(out_root))
 
 
+# -- libxml2 checks each attribute against the others on its tag, so parse time is quadratic in the
+# -- attribute count of one tag; real markup is far below this cap --
+_MAX_ATTRIBUTES_PER_TAG = 512
+_START_TAG = re.compile(r"<[^<>]*>")
+_ATTRIBUTE = re.compile(r"""[\s/]+[^\s"'>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]*))?""")
+
+
+def _has_oversized_tag(html_text: str) -> bool:
+    return any(
+        len(_ATTRIBUTE.findall(tag)) > _MAX_ATTRIBUTES_PER_TAG
+        for tag in _START_TAG.findall(html_text)
+        if tag.count("=") > _MAX_ATTRIBUTES_PER_TAG or tag.count(" ") > _MAX_ATTRIBUTES_PER_TAG
+    )
+
+
 def sanitize_html_markup(html_text: str) -> str:
     """Sanitize an HTML fragment with :func:`sanitize_html_tree` and serialize it with `lxml`.
 
@@ -490,6 +505,8 @@ def sanitize_html_markup(html_text: str) -> str:
     """
     if not html_text.strip():
         return html_text
+    if _has_oversized_tag(html_text):
+        return html.escape(html_text, quote=False)
     try:
         container = fragment_fromstring(html_text, create_parent="div")
         sanitize_html_tree(container)

@@ -406,3 +406,16 @@ class DescribeSanitizeHtmlMarkup:
 
     def it_returns_blank_input_unchanged(self):
         assert sanitize_html_markup("  ") == "  "
+
+    def it_escapes_a_tag_with_too_many_attributes_instead_of_parsing_it(self):
+        import time
+
+        markup = "<p " + " ".join(f'a{i}="x"' for i in range(60_000)) + ">x</p>"
+        started = time.perf_counter()
+        html = sanitize_html_markup(markup)
+        assert time.perf_counter() - started < 5
+        assert html.startswith("&lt;p a0=")
+
+    def it_keeps_a_tag_with_an_ordinary_number_of_attributes(self):
+        markup = '<td colspan="2" rowspan="1" title="a b c d e">x</td>'
+        assert sanitize_html_markup(markup) == markup
