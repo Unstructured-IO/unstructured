@@ -78,7 +78,7 @@ def assert_round_trips_through_JSON(elements: List[Element]) -> None:
 
 
 def _normalize_text_as_html(elements: List[Element]) -> None:
-    """Rewrite `text_as_html` as rehydration does, including in nested `orig_elements`.
+    """Rewrite `text_as_html` as rehydration does, including nested elements.
 
     A value that is not a string is dropped on rehydration, so it is `None` here.
     """
@@ -89,6 +89,10 @@ def _normalize_text_as_html(elements: List[Element]) -> None:
         )
         if element.metadata.orig_elements:
             _normalize_text_as_html(element.metadata.orig_elements)
+        for pair in element.metadata.key_value_pairs or []:
+            for part in (pair["key"], pair["value"]):
+                if part is not None and part["custom_element"] is not None:
+                    _normalize_text_as_html([part["custom_element"]])
 
 
 def assign_hash_ids(elements: list[Element]) -> list[Element]:

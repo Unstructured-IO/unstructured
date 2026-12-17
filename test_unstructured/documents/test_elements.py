@@ -960,6 +960,31 @@ class DescribeElementMetadataFromDictSanitization:
 
         assert_round_trips_through_JSON([outer])
 
+    def and_the_round_trip_helper_expects_the_same_rewrite_in_key_value_pair_custom_elements(self):
+        def kv_text(html: str) -> Text:
+            return Text(
+                "c", element_id=html[:3] + "id", metadata=ElementMetadata(text_as_html=html)
+            )
+
+        form = Text("f")
+        form.metadata.key_value_pairs = [
+            {
+                "key": {
+                    "text": "k",
+                    "layout_element_id": None,
+                    "custom_element": kv_text("<p>it&#x27;s</p>"),
+                },
+                "value": {
+                    "text": "v",
+                    "layout_element_id": None,
+                    "custom_element": kv_text("<p>a&#x27;b</p>"),
+                },
+                "confidence": 0.5,
+            }
+        ]
+
+        assert_round_trips_through_JSON([form])
+
     def it_leaves_a_text_as_html_of_None_alone(self):
         assert ElementMetadata.from_dict({"text_as_html": None}).text_as_html is None
 
