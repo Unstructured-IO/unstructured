@@ -594,7 +594,8 @@ class _UnevaluatedFormulaCellFinder:
         elif self._sheet_data_depth < 0:
             return
         elif name == "row" and self._depth == self._sheet_data_depth + 1:
-            self._row_num = int(attrib.get("r") or self._row_num + 1)
+            spelling = attrib.get("r")
+            self._row_num = _row_number(spelling) if spelling else self._row_num + 1
             self._column_idx = 0
             self._row_depth = self._depth
         elif name == "c" and self._depth == self._row_depth + 1:
@@ -658,6 +659,21 @@ class _UnevaluatedFormulaCellFinder:
         if self._result_has_text or self._result_tag == "is":
             return True
         return self._cell_type == _CALCULATED_STRING_CELL_TYPE
+
+
+def _row_number(spelling: str) -> int:
+    """The row number a worksheet's `r` attribute spells, as the workbook reader reads it.
+
+    openpyxl accepts an integer-valued float there, so a workbook that partitions cleanly must
+    not be a workbook the diagnostic gives up on.
+    """
+    try:
+        return int(spelling)
+    except ValueError:
+        value = float(spelling)
+        if not value.is_integer():
+            raise ValueError(f"{spelling} is not a valid row number")
+        return int(value)
 
 
 def _find_unevaluated_formula_cells(

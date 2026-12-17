@@ -1396,6 +1396,30 @@ def test_partition_xlsx_formula_warning_counts_no_cell_outside_a_row(
     assert "ZZ99" not in caplog.text
 
 
+def test_partition_xlsx_formula_warning_reads_a_row_numbered_as_a_float(
+    caplog: pytest.LogCaptureFixture,
+):
+    # -- openpyxl reads an integer-valued float as a row number, so a workbook spelled that way
+    # -- partitions; int() on the attribute raised instead, and the per-sheet handler then
+    # -- skipped the rest of the sheet, formula and all --
+    float_row = _repackaged(
+        _budget_workbook_file(),
+        {
+            "xl/worksheets/sheet1.xml": lambda content: (
+                "xl/worksheets/sheet1.xml",
+                content.replace(b'<row r="1">', b'<row r="1.0">'),
+            )
+        },
+    )
+
+    with caplog.at_level(logging.WARNING, logger="unstructured"):
+        elements = partition_xlsx(file=float_row)
+
+    assert elements == [Table("Item Amount Rent 1000 Power 450"), Title("Total")]
+    assert "worksheet 'Sheet': 1 formula cell(s) have no saved result" in caplog.text
+    assert "B4" in caplog.text
+
+
 def _cell_rewrite(replacement: bytes) -> io.BytesIO:
     """The budget workbook with its formula cell replaced by `replacement`."""
     return _repackaged(
