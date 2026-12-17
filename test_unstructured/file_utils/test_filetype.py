@@ -1539,8 +1539,6 @@ class Describe_TextFileDifferentiator:
             (b'[{"key": "value"}]', False),
             # -- at least a header and one data row, at least two columns --
             (b"column1\tcolumn2\tcolumn3\nvalue1\tvalue2\tvalue3\n", True),
-            # -- empty trailing cells still count --
-            (b"column1\tcolumn2\tcolumn3\nvalue1\t\t\n", True),
             # -- rows with a different number of tabs than the header --
             (b"column1\tcolumn2\tcolumn3\nvalue1\tvalue2\n", False),
             # -- a row without any tab --

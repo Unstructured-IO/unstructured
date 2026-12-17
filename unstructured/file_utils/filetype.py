@@ -1011,18 +1011,23 @@ class _TextFileDifferentiator:
     @cached_property
     def _is_tsv(self) -> bool:
         """True when file is plausibly in Tab Separated Values (TSV) format."""
-        # -- strip only line breaks so trailing tabs (empty trailing cells) on the first or last
-        # -- line are kept and counted --
-        lines = self._ctx.text_head.strip("\r\n").splitlines()
+
+        def count_tabs(text: str):
+            """Counts the number of tabs in a line, excluding tabs in quotes."""
+            pattern = r"(?=(?:[^\"]*\"[^\"]*\")*[^\"]*$)\t"
+            matches = re.findall(pattern, text)
+            return len(matches)
+
+        lines = self._ctx.text_head.strip().splitlines()
         if len(lines) < 2:
             return False
         # -- check at most the first 10 lines --
-        lines = lines[:10]
+        lines = lines[: len(lines)] if len(lines) < 10 else lines[:10]
         # -- any lines without at least one tab disqualifies the file --
         if any("\t" not in line for line in lines):
             return False
-        header_count = lines[0].count("\t")
-        return all(line.count("\t") == header_count for line in lines[1:])
+        header_count = count_tabs(lines[0])
+        return all(count_tabs(line) == header_count for line in lines[1:])
 
 
 class _ZipFileDetector:
