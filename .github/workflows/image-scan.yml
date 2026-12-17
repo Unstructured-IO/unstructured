@@ -17,30 +17,40 @@ permissions:
 
 jobs:
   scan:
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main')
+    # The image needs more disk than standard hosted runners guarantee.
+    runs-on: opensource-linux-8core
+    timeout-minutes: 30
     permissions:
+      actions: read
       contents: read
       security-events: write
     steps:
-      - name: Select image
+      - name: Select published commit
         id: image
         env:
+          GH_TOKEN: ${{ github.token }}
           PUBLISHED_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
-          tag=latest
-          if [ -n "$PUBLISHED_SHA" ]; then
-            tag="${PUBLISHED_SHA:0:7}"
+          # Scheduled and manual runs scan the image from main's latest successful publish.
+          sha="$PUBLISHED_SHA"
+          if [ -z "$sha" ]; then
+            sha=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow docker-publish.yml \
+              --branch main --status success --limit 1 --json headSha --jq '.[0].headSha')
           fi
-          echo "ref=quay.io/unstructured-io/unstructured:$tag" >>"$GITHUB_OUTPUT"
-      - name: Pull image
-        env:
-          IMAGE: ${{ steps.image.outputs.ref }}
-        run: docker pull --platform linux/amd64 "$IMAGE"
+          if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::No successful publish found to scan"
+            exit 1
+          fi
+          echo "sha=$sha" >>"$GITHUB_OUTPUT"
+          echo "ref=registry:quay.io/unstructured-io/unstructured:${sha:0:7}" >>"$GITHUB_OUTPUT"
       - name: Scan image
         id: scan
         uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        env:
+          GRYPE_PLATFORM: linux/amd64
         with:
           image: ${{ steps.image.outputs.ref }}
           grype-version: v0.122.1
@@ -48,9 +58,9 @@ jobs:
           fail-build: false
           output-format: sarif
       - name: Upload results to code scanning
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: ${{ steps.scan.outputs.sarif }}
           category: container-image
-          ref: ${{ github.event.workflow_run && format('refs/heads/{0}', github.event.workflow_run.head_branch) || '' }}
-          sha: ${{ github.event.workflow_run.head_sha }}
+          ref: refs/heads/main
+          sha: ${{ steps.image.outputs.sha }}
