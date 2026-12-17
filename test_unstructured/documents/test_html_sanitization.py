@@ -1,5 +1,7 @@
 """Unit tests for the shared HTML output-sanitization policy (GHSA-v5mq-3xhg-98m9)."""
 
+import html
+
 import pytest
 from lxml import etree
 from lxml.html import fragment_fromstring
@@ -419,11 +421,19 @@ class DescribeSanitizeHtmlMarkup:
         ],
         ids=["plain", "quoted-gt-first", "tab-separated", "newline-separated"],
     )
-    def it_escapes_a_tag_with_too_many_attributes_instead_of_parsing_it(self, markup: str):
+    def it_escapes_a_tag_with_too_many_attributes_instead_of_parsing_it(
+        self, markup: str, monkeypatch: pytest.MonkeyPatch
+    ):
+        def _parser_must_not_run(*args: object, **kwargs: object):
+            raise RuntimeError("an oversized tag must not reach the lxml parser")
+
+        monkeypatch.setattr(
+            "unstructured.documents.html_sanitization.fragment_fromstring", _parser_must_not_run
+        )
+
         cleaned = sanitize_html_markup(markup)
 
-        assert cleaned.startswith("&lt;p")
-        assert "<p" not in cleaned
+        assert cleaned == html.escape(markup, quote=False)
 
     def it_keeps_a_tag_with_an_ordinary_number_of_attributes(self):
         markup = '<td colspan="2" rowspan="1" title="a b c d e">x</td>'
