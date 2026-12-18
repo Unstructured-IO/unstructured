@@ -788,19 +788,41 @@ class TableBlock(Flow):
                 if child.tail:
                     yield child.tail
 
-        def sanitized_text_and_html(node: etree._Element) -> tuple[str, str]:
-            """Text of a cell or caption, and the bare tag wrapping that escaped text."""
+        def sanitized_text_and_html(node: etree._Element, attrs: str = "") -> tuple[str, str]:
+            """Text of a cell or caption, and the tag wrapping that escaped text.
+
+            `attrs` contains the validated span attributes for a cell.
+            """
             # -- a cell can contain other elements like spans etc. so we can't count on the
             # -- text being directly below the cell. `text_nodes()` gets all of it recursively.
             # -- Filter out whitespace text nodes resulting from HTML formatting.
             stripped_text_nodes = (t.strip() for t in text_nodes(node))
             text = " ".join(t for t in stripped_text_nodes if t)
 
-            # -- Reconstruct only the recognized tag and escaped text. Source attributes and
-            # -- nested markup are intentionally excluded from this sanitized representation.
+            # -- Reconstruct the recognized tag, validated attributes, and escaped text.
             escaped_text = html.escape(text)
             body = " ".join("<br/>".join(escaped_text.split("\n")).split())
-            return text, f"<{node.tag}>{body}</{node.tag}>" if body else f"<{node.tag}/>"
+            tag = f"{node.tag}{attrs}"
+            return text, f"<{tag}>{body}</{node.tag}>" if body else f"<{tag}/>"
+
+        def span_attrs(cell: etree._Element) -> str:
+            """`colspan`/`rowspan` attributes of `cell`, keeping only valid non-default values.
+
+            Keep merged cells aligned with their columns in `text_as_html` and cap spans at the
+            HTML limits.
+            """
+            attrs = ""
+            for name, minimum, maximum in (("colspan", 2, 1000), ("rowspan", 0, 65534)):
+                value = (cell.get(name) or "").strip()
+                if not value.isdigit():
+                    continue
+                try:
+                    span = min(int(value), maximum)
+                except ValueError:
+                    continue
+                if span >= minimum and span != 1:
+                    attrs += f' {name}="{span}"'
+            return attrs
 
         def append_row(tr: etree._Element) -> None:
             """Append the text and sanitized HTML for one recognized table row."""
@@ -811,7 +833,7 @@ class TableBlock(Flow):
                 if cell.tag not in ("th", "td"):
                     continue
 
-                cell_text, cell_html = sanitized_text_and_html(cell)
+                cell_text, cell_html = sanitized_text_and_html(cell, span_attrs(cell))
                 cell_texts.append(cell_text)
                 cell_htmls.append(cell_html)
 
