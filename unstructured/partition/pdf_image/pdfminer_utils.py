@@ -7,7 +7,17 @@ from typing import BinaryIO, List, Mapping, Optional, Tuple, Union
 from pdfminer import settings as pdfminer_settings
 from pdfminer.cmapdb import CMap, CMapDB
 from pdfminer.converter import PDFPageAggregator
-from pdfminer.layout import LAParams, LTChar, LTContainer, LTImage, LTItem, LTTextLine
+from pdfminer.layout import (
+    LAParams,
+    LTChar,
+    LTComponent,
+    LTContainer,
+    LTFigure,
+    LTImage,
+    LTItem,
+    LTPage,
+    LTTextLine,
+)
 from pdfminer.pdffont import PDFCIDFont, PDFFontError
 from pdfminer.pdfinterp import LITERAL_FONT, PDFPageInterpreter, PDFResourceManager
 from pdfminer.pdfpage import PDFPage
@@ -20,6 +30,7 @@ from pdfminer.pdftypes import (
 )
 from pdfminer.psexceptions import PSSyntaxError
 from pdfminer.psparser import literal_name
+from pdfminer.utils import Matrix, Rect, apply_matrix_rect
 from pydantic import BaseModel
 
 from unstructured.logger import logger
@@ -280,7 +291,23 @@ class CustomPDFResourceManager(PDFResourceManager):
 
 class CustomPDFPageInterpreter(PDFPageInterpreter):
     """a custom pdfminer page interpreter that adds character render mode information to LTChar
-    object as `rendermode` attribute. This is intended to be used to detect invisible text."""
+    object as `rendermode` attribute. This is intended to be used to detect invisible text.
+
+    It also interprets each page with its MediaBox endpoints ordered (lower-left first), see
+    `process_page`."""
+
+    def process_page(self, page: PDFPage) -> None:
+        """Interpret `page` after ordering its MediaBox endpoints.
+
+        A PDF rectangle may list its corners in any order, so `[612 792 0 0]` is the same box as
+        `[0 0 612 792]`. pdfminer derives the content transform from the endpoints as written
+        but builds the `LTPage` box from the absolute width and height at the origin, so
+        reversed endpoints would shift every item away from the page box. Ordering the endpoints
+        first keeps content and page box in the same frame.
+        """
+        x0, y0, x1, y1 = page.mediabox
+        page.mediabox = (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+        super().process_page(page)
 
     def _patch_current_chars_with_render_mode(self, start: int):
         """Add render_mode to LTChar objects added since index `start`."""
@@ -298,6 +325,24 @@ class CustomPDFPageInterpreter(PDFPageInterpreter):
         self._patch_current_chars_with_render_mode(start)
 
 
+class CustomPDFPageAggregator(PDFPageAggregator):
+    """A pdfminer page aggregator that gives each Form XObject figure its true page-space box.
+
+    pdfminer's `LTFigure` reads the rectangle it is given as an origin plus width and height, but
+    a Form XObject's `/BBox` lists two corners. The two readings agree only when the form's
+    origin is at (0, 0); otherwise the figure box misses the form's content. This aggregator
+    replaces that box with the form's `/BBox` corners transformed by the form and page matrices,
+    which is the area the form can draw in.
+    """
+
+    def begin_figure(self, name: str, bbox: Rect, matrix: Matrix) -> None:
+        super().begin_figure(name, bbox, matrix)
+        figure = self.cur_item
+        x0, y0, x1, y1 = bbox
+        corners = (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+        figure.set_bbox(apply_matrix_rect(figure.matrix, corners))
+
+
 class PDFMinerConfig(BaseModel):
     line_overlap: Optional[float] = None
     word_margin: Optional[float] = None
@@ -312,7 +357,7 @@ def init_pdfminer(pdfminer_config: Optional[PDFMinerConfig] = None):
     laparams_kwargs = pdfminer_config.model_dump(exclude_none=True) if pdfminer_config else {}
     laparams = LAParams(**laparams_kwargs)
 
-    device = PDFPageAggregator(rsrcmgr, laparams=laparams)
+    device = CustomPDFPageAggregator(rsrcmgr, laparams=laparams)
     interpreter = CustomPDFPageInterpreter(rsrcmgr, device)
 
     return device, interpreter
@@ -342,6 +387,31 @@ def extract_text_objects(parent_object: LTItem) -> List[LTTextLine]:
             objects.extend(extract_text_objects(child))
 
     return objects
+
+
+def overlaps_page(item: LTComponent, page_layout: LTPage) -> bool:
+    """Return whether a pdfminer layout item overlaps the visible area of its page.
+
+    pdfminer places every layout item in the same frame as the page's MediaBox, which
+    ``page_layout.bbox`` spans. A content stream can position text or images beyond those
+    bounds; such items are never rendered on the page. An item is on the page unless its box
+    lies entirely outside the page box: items that partially overlap the page count as on it,
+    and items that only touch a page edge from outside do not. Whether a box has a usable,
+    positive size is left to the caller.
+
+    A figure (a Form XObject or an image wrapper) is on the page when any of its contents is,
+    matching how text and images inside figures are judged on their own elsewhere. A form's box
+    is only the area it may draw in: it can overlap the page while everything the form draws
+    lies outside it.
+    """
+    if isinstance(item, LTFigure):
+        return any(overlaps_page(child, page_layout) for child in item)
+    return (
+        item.x0 < page_layout.x1
+        and item.x1 > page_layout.x0
+        and item.y0 < page_layout.y1
+        and item.y1 > page_layout.y0
+    )
 
 
 def rect_to_bbox(
