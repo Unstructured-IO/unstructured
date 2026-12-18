@@ -198,7 +198,8 @@ def read_txt_file(
                 if isinstance(file_content, bytes):
                     file_text = file_content.decode(formatted_encoding)
                 else:
-                    file_text = file_content
+                    # The caller already decoded this stream. Preserve its text as read.
+                    return formatted_encoding, file_content
             except (UnicodeDecodeError, UnicodeError) as error:
                 raise error
         else:
@@ -206,8 +207,7 @@ def read_txt_file(
     else:
         raise FileNotFoundError("No filename was specified")
 
-    # -- A UTF-8 BOM is a signature, not text. Detection already drops it (as `utf-8-sig`); do the
-    # -- same when the caller names UTF-8, so a heading on the first line is still recognized.
+    # Match the automatic UTF-8 BOM handling when decoding with an explicit UTF-8 alias.
     if encoding and codecs.lookup(formatted_encoding).name == "utf-8":
         file_text = file_text.removeprefix("\ufeff")
 

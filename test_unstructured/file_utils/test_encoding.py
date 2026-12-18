@@ -1,5 +1,6 @@
 """Test encoding detection error handling (PR #4071)."""
 
+import io
 import os
 import pickle
 import sys
@@ -85,3 +86,11 @@ def test_read_txt_file_drops_a_utf8_bom_when_utf8_is_given_explicitly(
         _, text = read_txt_file(filename=str(path), encoding=encoding)
 
     assert text == "First line\nSecond line\n"
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "unknown-codec"])
+def test_read_txt_file_leaves_already_decoded_text_alone(encoding: str):
+    stream = io.StringIO("first\ufeffsecond")
+    stream.read(5)
+
+    assert read_txt_file(file=stream, encoding=encoding) == (encoding, "\ufeffsecond")
