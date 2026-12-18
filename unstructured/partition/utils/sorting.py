@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -72,24 +72,6 @@ def coord_has_valid_points(coordinates: CoordinatesMetadata) -> bool:
             return False
         try:
             if point[0] < 0 or point[1] < 0:
-                return False
-        except TypeError:
-            return False
-    return True
-
-
-def bbox_is_valid(bbox: Any) -> bool:
-    """
-    Verifies all 4 values in a bounding box exist and are positive.
-    """
-
-    if not bbox:
-        return False
-    if len(bbox) != 4:
-        return False
-    for v in bbox:
-        try:
-            if v < 0:
                 return False
         except TypeError:
             return False

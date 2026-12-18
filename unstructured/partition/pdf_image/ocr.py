@@ -425,27 +425,6 @@ def merge_out_layout_with_ocr_layout(
     return final_layout
 
 
-def aggregate_ocr_text_by_block(
-    ocr_layout: List["TextRegion"],
-    region: "TextRegion",
-    subregion_threshold: float = env_config.OCR_LAYOUT_SUBREGION_THRESHOLD,
-) -> Optional[str]:
-    """Extracts the text aggregated from the regions of the ocr layout that lie within the given
-    block."""
-
-    extracted_texts = []
-
-    for ocr_region in ocr_layout:
-        ocr_region_is_subregion_of_given_region = ocr_region.bbox.is_almost_subregion_of(
-            region.bbox,
-            subregion_threshold,
-        )
-        if ocr_region_is_subregion_of_given_region and ocr_region.text:
-            extracted_texts.append(ocr_region.text)
-
-    return " ".join(extracted_texts) if extracted_texts else ""
-
-
 @requires_dependencies("unstructured_inference")
 def supplement_layout_with_ocr_elements(
     layout: LayoutElements,
