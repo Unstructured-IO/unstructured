@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import functools
 import json
+import re
 import uuid
 from typing import Optional, Type
 
@@ -117,6 +119,159 @@ def test_partition_text_from_filename_raises_econding_error(
         partition_text(filename=filename, encoding=encoding)
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "Shopping list:\n• milk\n• bread\n",
+            [Title("Shopping list:"), ListItem("milk"), ListItem("bread")],
+        ),
+        (
+            "Fruits:\n  \u25cf apple\n  \u25cf pear\nVegetables:\n  \u25cf carrot\n",
+            [
+                Title("Fruits:"),
+                ListItem("apple"),
+                ListItem("pear"),
+                Title("Vegetables:"),
+                ListItem("carrot"),
+            ],
+        ),
+        (
+            "We need a few things for the weekend.\nShopping list:\n• milk\n• bread\n",
+            [
+                NarrativeText("We need a few things for the weekend. Shopping list:"),
+                ListItem("milk"),
+                ListItem("bread"),
+            ],
+        ),
+        (
+            "Allowed temperature offsets for this process:\n• - 5 \u00b0C\n• 0 \u00b0C\n",
+            [
+                NarrativeText("Allowed temperature offsets for this process:"),
+                ListItem("- 5 \u00b0C"),
+                ListItem("0 \u00b0C"),
+            ],
+        ),
+        # -- a paragraph whose structure is ambiguous is grouped as before --
+        (
+            "Allowed temperature offsets for this process:\r\n•- 5 \u00b0C\r\n• 0 \u00b0C\r\n",
+            [
+                NarrativeText(
+                    "Allowed temperature offsets for this process: •- 5 \u00b0C • 0 \u00b0C"
+                )
+            ],
+        ),
+        (
+            "Requirements:\n• Tighten the bolt to 10 N\u00b7m of torque\n",
+            [NarrativeText("Requirements: • Tighten the bolt to 10 N\u00b7m of torque")],
+        ),
+        (
+            "Requirements:\r\n• This installation must always be *really* safe\r\n",
+            [NarrativeText("Requirements: • This installation must always be *really* safe")],
+        ),
+        (
+            "Fruits:\n• apple\nVegetables:\n• carrots, about 2 \u00b7 3 kg of them from the"
+            " farm market\n",
+            [
+                NarrativeText(
+                    "Fruits: • apple Vegetables: • carrots, about 2 \u00b7 3 kg of them from"
+                    " the farm market"
+                )
+            ],
+        ),
+        (
+            "Observations:\n• Ice formed on the lake\nThe temperature dropped overnight.\n",
+            [
+                NarrativeText(
+                    "Observations: • Ice formed on the lake The temperature dropped overnight."
+                )
+            ],
+        ),
+    ],
+)
+def test_partition_text_reads_a_bulleted_list_that_follows_its_lead_in_line(
+    text: str, expected: list
+):
+    assert partition_text(text=text) == expected
+
+
+def test_partition_text_treats_a_lone_carriage_return_as_a_line_break(tmp_path):
+    """A CR-only file splits like LF. LF, CRLF, and a CR inside LF text do not change."""
+    lf_paragraphs = "Hello world.\n\nSecond paragraph.\n"
+    lf_lines = "one\ntwo\nthree\n"
+    crlf_paragraphs = "Hello world.\r\n\r\nSecond paragraph.\r\n"
+    wrapped = (
+        "The big brown fox\nwas walking down the lane.\n\nAt the end of the lane,\n"
+        "the fox met a bear."
+    )
+
+    lone_cr = partition_text(text="Hello world.\r\rSecond paragraph.\r")
+    assert lone_cr == partition_text(text=lf_paragraphs)
+    assert all("\r" not in element.text for element in lone_cr)
+    assert partition_text(text="one\rtwo\rthree\r") == partition_text(text=lf_lines)
+    assert partition_text(text=wrapped.replace("\n", "\r")) == partition_text(text=wrapped)
+    assert partition_text(text=crlf_paragraphs) == partition_text(text=lf_paragraphs)
+    assert [
+        element.text for element in partition_text(text="Hello\rworld.\n\nSecond paragraph.\n")
+    ] == [
+        "Hello\rworld.",
+        "Second paragraph.",
+    ]
+    assert [
+        element.text
+        for element in partition_text(text="Keep\rthis\n\nNext", paragraph_grouper=False)
+    ] == ["Keep\rthis", "Next"]
+
+    path = tmp_path / "classic-mac.txt"
+    path.write_bytes(b"Hello world.\r\rSecond paragraph.\r")
+    from_file = partition_text(filename=str(path))
+    assert [(type(element), element.text) for element in from_file] == [
+        (type(element), element.text) for element in lone_cr
+    ]
+
+
+def test_partition_text_keeps_a_carriage_return_outside_a_custom_line_split():
+    """line_split decides which characters break. A CR outside that set stays in the text."""
+    line_split = re.compile(r"\s*[\n\f]\s*")
+
+    elements = partition_text(
+        text="Items:\n• first\rkept\f• second\n",
+        paragraph_grouper=functools.partial(group_broken_paragraphs, line_split=line_split),
+    )
+
+    assert [(type(element), element.text) for element in elements] == [
+        (Title, "Items:"),
+        (ListItem, "first\rkept"),
+        (ListItem, "second"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "Items:\n• first\f• second\n",
+            [Title("Items:"), ListItem("first"), ListItem("second")],
+        ),
+        (
+            "Items:\n• first\fNotes after the list\n",
+            [Title("Items:"), ListItem("first"), Title("Notes after the list")],
+        ),
+    ],
+)
+def test_partition_text_keeps_the_line_split_of_a_configured_paragraph_grouper(
+    text: str, expected: list
+):
+    line_split = re.compile(r"\s*[\n\f]\s*")
+
+    elements = partition_text(
+        text=text,
+        paragraph_grouper=functools.partial(group_broken_paragraphs, line_split=line_split),
+    )
+
+    assert elements == expected
+
+
 def test_partition_text_from_file():
     with open(example_doc_path("fake-text.txt"), "rb") as f:
         elements = partition_text(file=f)
@@ -223,6 +378,26 @@ def test_partition_text_captures_everything_even_with_linebreaks():
     ]
     for element in elements:
         assert element.metadata.filename is None
+
+
+def test_partition_text_recognizes_addresses_in_the_first_and_last_listed_states():
+    text = "Birmingham, AL 35203\n\nCheyenne, Wyoming 82001"
+
+    elements = partition_text(text=text)
+
+    assert elements == [
+        Address(text="Birmingham, AL 35203"),
+        Address(text="Cheyenne, Wyoming 82001"),
+    ]
+
+
+def test_partition_text_does_not_make_an_address_of_a_sentence_that_starts_with_one():
+    text = "Doylestown, PA 18901 is where the team met last spring."
+
+    elements = partition_text(text=text)
+
+    assert elements
+    assert not any(isinstance(element, Address) for element in elements)
 
 
 def test_partition_text_keeps_a_sentence_that_starts_with_an_email_address_narrative():
@@ -584,6 +759,11 @@ def test_partition_text_respects_languages_arg():
 def test_partition_text_element_metadata_raises_TypeError():
     with pytest.raises(TypeError):
         partition_text(example_doc_path("norwich-city.txt"), languages="eng")
+
+
+def test_partition_text_keeps_languages_arg_on_short_ascii_text():
+    elements = partition_text(text="Bonjour le monde", languages=["fra"])
+    assert [e.metadata.languages for e in elements] == [["fra"]]
 
 
 def test_partition_text_detects_more_than_3_languages():

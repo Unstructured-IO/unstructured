@@ -37,7 +37,7 @@ def partition(
     ssl_verify: bool = True,
     request_timeout: Optional[int] = None,
     strategy: str = PartitionStrategy.AUTO,
-    skip_infer_table_types: list[str] = ["pdf", "jpg", "png", "heic", "webp"],
+    skip_infer_table_types: Optional[list[str]] = None,
     ocr_languages: Optional[str] = None,  # changing to optional for deprecation
     languages: Optional[list[str]] = None,
     detect_language_per_element: bool = False,
@@ -63,15 +63,19 @@ def partition(
     Parameters
     ----------
     filename
-        A string defining the target filename path.
+        The path of a local file. It must name an existing file on the local filesystem, so a
+        value such as "https://host/x.csv" raises `FileNotFoundError` unless a local file has
+        that name. Use `url` for a remote document.
     file
         A file-like object using "rb" mode --> open(filename, "rb").
     encoding
         The character-encoding used to decode the input bytes when drawn from `filename` or `file`.
         Defaults to "utf-8".
     url
-        The url for a remote document. Pass in content_type if you want partition to treat
-        the document as a specific content_type.
+        The url for a remote document. It is fetched once, with the checks of
+        `unstructured.safe_http.safe_get()`, and the response is partitioned like `file`. Pass in
+        content_type if you want partition to treat the document as a specific content_type.
+        Exactly one of `filename`, `file`, and `url` must be provided.
     headers
         The headers to be used in conjunction with the HTTP request if URL is set.
     ssl_verify
@@ -89,7 +93,8 @@ def partition(
         to 'hi_res', otherwise partition simply extracts the text from the document
         and processes it.
     skip_infer_table_types
-        The document types that you want to skip table extraction with.
+        The document types that you want to skip table extraction with. When omitted, defaults to
+        `["pdf", "jpg", "png", "heic", "webp"]`.
     languages
         The languages present in the document, for use in partitioning and/or OCR. For partitioning
         image or pdf documents with Tesseract, you'll first need to install the appropriate
@@ -100,7 +105,8 @@ def partition(
     language_fallback
         Optional callable for short text (e.g. when detection defaults to English).
         Called with the text; return a list of ISO 639-3 codes or None to leave
-        language unspecified.
+        language unspecified. Called only when ``languages`` contains "auto";
+        explicit languages are kept for short text too.
     pdf_infer_table_structure
         Deprecated! Use `skip_infer_table_types` to opt out of table extraction for any document
         type.
@@ -175,6 +181,11 @@ def partition(
         )
 
     set_partition_document_type(file_type)
+
+    # `None` is the documented default; resolve it here rather than in the signature so that a
+    # mutable list is not shared between calls (issue #3063).
+    if skip_infer_table_types is None:
+        skip_infer_table_types = ["pdf", "jpg", "png", "heic", "webp"]
 
     if file is not None:
         file.seek(0)

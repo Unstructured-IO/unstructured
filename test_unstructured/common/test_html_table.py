@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import pytest
 from lxml.html import fragment_fromstring
+from pytest_mock import MockerFixture
 
 from unstructured.common.html_table import (
     HtmlCell,
@@ -192,6 +193,34 @@ class DescribeHtmlTable:
     def but_it_raises_when_no_table_element_is_present_in_the_html(self):
         with pytest.raises(ValueError, match="`html_text` contains no `<table>` element"):
             HtmlTable.from_html_text("<html><body><tr><td>foobar</td></tr></body></html>")
+
+    def it_sanitizes_the_source_row_html_it_captures_for_header_rows(self):
+        html_table = HtmlTable.from_html_text(
+            '<table><thead><tr><th scope="col"><img src="x" onerror="alert(1)">H'
+            '<a href="javascript:alert(1)">l</a><script>alert(1)</script></th></tr></thead>'
+            "<tr><td>b</td></tr></table>"
+        )
+
+        header_row = next(html_table.iter_rows())
+        assert header_row.is_header
+        assert header_row.source_html == '<tr><th scope="col"><img src="x"/>H<a>l</a></th></tr>'
+
+    def it_keeps_the_text_of_definition_lists_and_unwrapped_tags_apart(self):
+        html_table = HtmlTable.from_html_text(
+            "<table><tr><td><dl><dt>Term</dt><dd>Definition</dd></dl></td>"
+            "<td><select><option>Yes</option><option>No</option></select></td></tr></table>"
+        )
+        assert html_table.text == "Term Definition Yes No"
+
+    def it_drops_an_attribute_value_lxml_cannot_store(self):
+        html_table = HtmlTable.from_html_text('<table><tr><td title="a\x01b">x</td></tr></table>')
+        assert html_table.html == "<table><tr><td>x</td></tr></table>"
+
+    def it_removes_script_elements_from_the_compact_html(self):
+        html_table = HtmlTable.from_html_text(
+            "<table><tr><td>a<script>alert(1)</script></td></tr></table>"
+        )
+        assert html_table.html == "<table><tr><td>a</td></tr></table>"
 
     def it_removes_any_attributes_present_on_the_table_element(self):
         html_table = HtmlTable.from_html_text(
@@ -406,6 +435,20 @@ class DescribeHtmlRow:
 
         assert list(row.iter_cell_texts()) == ["ID", "Category Link", "Extra spacing"]
 
+    def and_it_normalizes_each_cell_only_once_across_repeated_iterations(
+        self, mocker: MockerFixture
+    ):
+        normalize_ = mocker.patch(
+            "unstructured.common.html_table.normalize_html_cell_text",
+            wraps=normalize_html_cell_text,
+        )
+        row = HtmlRow(fragment_fromstring("<tr><td>a</td><td> </td><td>b<br/>c</td></tr>"))
+
+        for _ in range(3):
+            assert list(row.iter_cell_texts()) == ["a", "b c"]
+
+        assert normalize_.call_count == 3
+
     def it_knows_when_it_represents_a_header_row(self):
         assert HtmlRow(fragment_fromstring("<tr><td>a</td></tr>")).is_header is False
         assert HtmlRow(fragment_fromstring("<tr><td>a</td></tr>"), is_header=True).is_header is True
@@ -425,6 +468,14 @@ class DescribeHtmlCell:
     def and_it_preserves_colspan_and_rowspan_on_an_empty_cell(self):
         cell = HtmlCell(fragment_fromstring('<td colspan="2" rowspan="3"></td>'))
         assert cell.html == '<td colspan="2" rowspan="3"/>'
+
+    def and_it_preserves_a_rowspan_of_zero_on_an_empty_cell(self):
+        # -- `rowspan="0"` means "span every remaining row in the row group" and
+        # -- `HtmlCell.rowspan` reports it as `None`; serializing it as a plain `<td/>` silently
+        # -- reports a one-row cell instead, so the declared geometry is lost whenever the cell
+        # -- happens to have no text.
+        cell = HtmlCell(fragment_fromstring('<td rowspan="0"></td>'))
+        assert cell.html == '<td rowspan="0"/>'
 
     @pytest.mark.parametrize(
         ("cell_html", "expected_value"),
