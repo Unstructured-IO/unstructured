@@ -474,6 +474,20 @@ def test_it_detects_HTML_from_guessed_mime_type_ending_with_xml_and_html_extensi
     assert file_type is FileType.HTML
 
 
+@pytest.mark.parametrize("mime_type", ["text/html", "text/plain"])
+def test_it_detects_XML_from_guessed_text_mime_type_and_xml_extension(
+    mime_type: str, ctx_mime_type_: Mock
+):
+    ctx_mime_type_.return_value = mime_type
+    file = io.BytesIO(b'<feed xmlns="http://www.w3.org/2005/Atom"><title>News</title></feed>')
+    file.name = "a/b/feed.xml"
+
+    file_type = detect_filetype(file=file)
+
+    ctx_mime_type_.assert_called_with()
+    assert file_type is FileType.XML
+
+
 @pytest.mark.parametrize(
     ("expected_value", "file_name"),
     [(FileType.NDJSON, "simple.ndjson"), (FileType.JSON, "spring-weather.html.json")],

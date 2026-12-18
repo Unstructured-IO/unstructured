@@ -923,6 +923,7 @@ class _TextFileDifferentiator:
             ".rtf",
             ".tab",
             ".tsv",
+            ".xml",
         ]:
             # -- a ".json"/".ndjson" source is trusted by extension here (as the other textual
             # -- formats are), so a valid scalar or scalar-per-line payload -- which the
