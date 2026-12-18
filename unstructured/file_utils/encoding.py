@@ -206,4 +206,9 @@ def read_txt_file(
     else:
         raise FileNotFoundError("No filename was specified")
 
+    # -- A UTF-8 BOM is a signature, not text. Detection already drops it (as `utf-8-sig`); do the
+    # -- same when the caller names UTF-8, so a heading on the first line is still recognized.
+    if encoding and codecs.lookup(formatted_encoding).name == "utf-8":
+        file_text = file_text.removeprefix("\ufeff")
+
     return formatted_encoding, file_text

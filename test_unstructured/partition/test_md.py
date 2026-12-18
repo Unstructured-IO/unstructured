@@ -469,3 +469,21 @@ def test_partition_md_still_detects_the_encoding_when_none_is_given(tmp_path: pa
     elements = partition_md(filename=str(path))
 
     assert _CP1252_TEXT in " ".join(e.text for e in elements)
+
+
+@pytest.mark.parametrize("from_file", [False, True])
+def test_partition_md_drops_a_utf8_bom_when_utf8_is_given_explicitly(
+    tmp_path: pathlib.Path, from_file: bool
+):
+    # Windows editors often save Markdown with a UTF-8 BOM. Left in place, it sits before the
+    # first `#` and the heading is read as plain text.
+    path = tmp_path / "bom.md"
+    path.write_bytes(b"\xef\xbb\xbf# Quarterly Report\n\nRevenue grew by twelve percent.\n")
+
+    if from_file:
+        with open(path, "rb") as f:
+            elements = partition_md(file=f, encoding="utf-8")
+    else:
+        elements = partition_md(filename=str(path), encoding="utf-8")
+
+    assert elements[0] == Title("Quarterly Report")
