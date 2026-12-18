@@ -4,11 +4,12 @@
 
 from __future__ import annotations
 
+import base64
 import email.policy
 import io
 import tempfile
 from email.message import EmailMessage
-from typing import Any
+from typing import IO, Any
 
 import pytest
 
@@ -23,6 +24,7 @@ from test_unstructured.unit_utils import (
 from unstructured.chunking.title import chunk_by_title
 from unstructured.documents.elements import (
     CompositeElement,
+    Element,
     ListItem,
     NarrativeText,
     Table,
@@ -31,7 +33,7 @@ from unstructured.documents.elements import (
     Title,
 )
 from unstructured.file_utils.model import FileType
-from unstructured.partition.auto import _PartitionerLoader
+from unstructured.partition.auto import _PartitionerLoader, partition
 from unstructured.partition.email import EmailPartitioningContext, partition_email
 
 EXPECTED_OUTPUT = [
@@ -121,6 +123,73 @@ def test_partition_email_partitions_a_text_plain_part_with_Base64_encoded_window
     assert elements[1].text.startswith("אני חושב שזה לא יהיה מקצועי והוגן שאני אראה לך היכן")
 
 
+@pytest.mark.parametrize("charset", ["ks_c_5601-1987", "euc-kr"])
+@pytest.mark.parametrize("subtype", ["plain", "html"])
+def test_partition_email_reads_cp949_hangul_in_a_part_labelled_as_euc_kr(
+    charset: str, subtype: str
+):
+    # -- "똠" and "뷁" are in code page 949 but not in KS X 1001, the strict EUC-KR set --
+    text = "똠방각하 뷁 회의 안내"
+    body = text if subtype == "plain" else f"<html><body><p>{text}</p></body></html>"
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content(body.encode("cp949"), maintype="text", subtype=subtype, cte="base64")
+    msg.set_param("charset", charset)
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()))
+
+    assert elements[0].text == text
+
+
+def test_partition_email_keeps_reading_valid_euc_kr_as_euc_kr():
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content("회의 안내".encode("euc_kr"), maintype="text", subtype="plain", cte="base64")
+    msg.set_param("charset", "euc-kr")
+
+    assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == "회의 안내"
+
+
+def test_partition_email_composes_a_euc_kr_makeup_sequence():
+    # -- Python's EUC-KR codec writes "똠" as a KS X 1001 makeup sequence; code page 949 would
+    # -- read those bytes as separate jamo, so strict EUC-KR must come first --
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content("똠 회의".encode("euc_kr"), maintype="text", subtype="plain", cte="base64")
+    msg.set_param("charset", "euc-kr")
+
+    assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == "똠 회의"
+
+
+def test_partition_email_replaces_only_the_undecodable_bytes_of_a_damaged_euc_kr_part():
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    payload = "똠방각하 ".encode("cp949") + b"\xff" + " 회의 안내".encode("cp949")
+    msg.set_content(payload, maintype="text", subtype="plain", cte="base64")
+    msg.set_param("charset", "ks_c_5601-1987")
+
+    assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == "똠방각하 \ufffd 회의 안내"
+
+
+def test_partition_email_reads_cp949_hangul_in_a_text_attachment_labelled_as_euc_kr():
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content("See the attached notes.")
+    msg.add_attachment(
+        "똠방각하 뷁 회의 안내".encode("cp949"),
+        maintype="text",
+        subtype="plain",
+        filename="notes.txt",
+    )
+    attachment = next(msg.iter_attachments())
+    attachment.set_param("charset", "ks_c_5601-1987")
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()), process_attachments=True)
+
+    attached = [e.text for e in elements if e.metadata.filename == "notes.txt"]
+    assert attached == ["똠방각하 뷁 회의 안내"]
+
+
 def test_partition_email_partitions_an_html_part_with_quoted_printable_encoded_ISO_8859_1_charset():
     elements = partition_email(
         example_doc_path("eml/email-no-utf8-2014-03-17.111517.eml"),
@@ -130,7 +199,10 @@ def test_partition_email_partitions_an_html_part_with_quoted_printable_encoded_I
 
     assert len(elements) == 1
     assert isinstance(elements[0], Table)
-    assert elements[0].text.startswith("Slava Gxyzxyz Hi Slava, The password for your Google")
+    # "Google Accounts" is the alt text of the logo in the first table cell
+    assert elements[0].text.startswith(
+        "Google Accounts Slava Gxyzxyz Hi Slava, The password for your Google"
+    )
 
 
 # -- edge-cases ----------------------------------------------------------------------------------
@@ -490,6 +562,91 @@ def test_partition_email_does_not_raise_on_multipart_attachment():
     assert elements[1].metadata.attached_to_filename == "mime-attach-multipart-signed.eml"
 
 
+def test_partition_email_partitions_the_messages_of_a_multipart_digest():
+    """Each part of a `multipart/digest` is a `message/rfc822` part, i.e. an email in its own right.
+
+    `get_content()` returns an `EmailMessage` for such a part, not `str` or `bytes`.
+    """
+    elements = partition_email(
+        example_doc_path("eml/mime-multipart-digest.eml"), process_attachments=True
+    )
+
+    assert elements == [
+        NarrativeText("This is the first message in the digest."),
+        NarrativeText("This is the second message in the digest."),
+        NarrativeText("This is the third message in the digest."),
+    ]
+    assert [e.metadata.subject for e in elements] == [
+        "First Message",
+        "Second Message",
+        "Third Message",
+    ]
+    assert all(e.metadata.attached_to_filename == "mime-multipart-digest.eml" for e in elements)
+
+
+def test_partition_email_partitions_a_message_forwarded_as_an_attachment():
+    forwarded = EmailMessage()
+    forwarded.set_content("Are we still on for lunch tomorrow at noon?")
+    # -- these headers follow "Content-Type:", so libmagic alone would take this for plain text --
+    forwarded["From"] = "alice@example.com"
+    forwarded["To"] = "bob@example.com"
+    forwarded["Subject"] = "Lunch"
+    msg = EmailMessage()
+    msg.set_content("See the message below.")
+    msg.add_attachment(forwarded)
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()), process_attachments=True)
+
+    assert elements == [
+        NarrativeText("See the message below."),
+        NarrativeText("Are we still on for lunch tomorrow at noon?"),
+    ]
+    assert elements[1].metadata.subject == "Lunch"
+    assert elements[1].metadata.sent_from == ["alice@example.com"]
+
+
+# -- a PNG signature, then a bare CR, a bare LF, a CRLF and non-ASCII bytes --
+ATTACHMENT_BYTES = b"\x89PNG\r\n\x1a\n" + b"a\rb\nc\r\nd" + "é".encode()
+
+
+@pytest.mark.parametrize(
+    "file_name",
+    [
+        # -- email > level-1.eml > attachment --
+        "binary-1.png",
+        "7bit-1.png",
+        "base64-1.png",
+        # -- email > level-1.eml > level-2.eml > attachment --
+        "binary-2.png",
+        "7bit-2.png",
+        "base64-2.png",
+    ],
+)
+def test_partition_email_passes_on_the_exact_bytes_of_an_attachment_of_an_attached_email(
+    request: FixtureRequest, nested_attached_emails: io.BytesIO, file_name: str
+):
+    """A non-Base64 attachment keeps its CR and LF bytes, whatever its Content-Transfer-Encoding.
+
+    They are data in such a part, not line breaks, as when its email is partitioned on its own.
+    The Base64-encoded attachments are the control.
+    """
+    received: dict[str | None, bytes] = {}
+
+    def partition_(file: IO[bytes], **kwargs: Any) -> list[Element]:
+        received[kwargs["metadata_filename"]] = file.read()
+        file.seek(0)
+        # -- partition an attached email for real, so its own attachments get here too --
+        if kwargs.get("content_type") == "message/rfc822":
+            return partition(file=file, **kwargs)
+        return []
+
+    function_mock(request, "unstructured.partition.auto.partition", side_effect=partition_)
+
+    partition_email(file=nested_attached_emails, process_attachments=True)
+
+    assert received[file_name] == ATTACHMENT_BYTES
+
+
 def test_partition_email_skips_a_WEBP_attachment_when_image_dependencies_are_not_installed(
     request: FixtureRequest, caplog: LogCaptureFixture, webp_attachment_email: io.BytesIO
 ):
@@ -785,6 +942,90 @@ class DescribeEmailPartitionerOptions:
 # ================================================================================================
 # MODULE-LEVEL FIXTURES
 # ================================================================================================
+
+
+@pytest.fixture()
+def nested_attached_emails() -> io.BytesIO:
+    """An email with an email attached, which in turn has an email attached.
+
+    Each attached email has `ATTACHMENT_BYTES` attached three times: sent with
+    Content-Transfer-Encoding "binary", with no Content-Transfer-Encoding header (which means
+    "7bit"; these bytes are not, but such parts are found in real mail) and in Base64. Built from
+    bytes, since `EmailMessage` would choose its own transfer-encoding.
+    """
+    attachment_base64 = base64.b64encode(ATTACHMENT_BYTES)
+    level_2 = (
+        b"From: carol@example.com\r\n"
+        b"Subject: Level 2\r\n"
+        b"MIME-Version: 1.0\r\n"
+        b'Content-Type: multipart/mixed; boundary="level-2"\r\n'
+        b"\r\n"
+        b"--level-2\r\n"
+        b"Content-Type: text/plain\r\n"
+        b"\r\n"
+        b"This is the level 2 email.\r\n"
+        b"--level-2\r\n"
+        b"Content-Type: image/png\r\n"
+        b'Content-Disposition: attachment; filename="binary-2.png"\r\n'
+        b"Content-Transfer-Encoding: binary\r\n"
+        b"\r\n" + ATTACHMENT_BYTES + b"\r\n"
+        b"--level-2\r\n"
+        b"Content-Type: image/png\r\n"
+        b'Content-Disposition: attachment; filename="7bit-2.png"\r\n'
+        b"\r\n" + ATTACHMENT_BYTES + b"\r\n"
+        b"--level-2\r\n"
+        b"Content-Type: image/png\r\n"
+        b'Content-Disposition: attachment; filename="base64-2.png"\r\n'
+        b"Content-Transfer-Encoding: base64\r\n"
+        b"\r\n" + attachment_base64 + b"\r\n"
+        b"--level-2--\r\n"
+    )
+    level_1 = (
+        b"From: bob@example.com\r\n"
+        b"Subject: Level 1\r\n"
+        b"MIME-Version: 1.0\r\n"
+        b'Content-Type: multipart/mixed; boundary="level-1"\r\n'
+        b"\r\n"
+        b"--level-1\r\n"
+        b"Content-Type: text/plain\r\n"
+        b"\r\n"
+        b"This is the level 1 email.\r\n"
+        b"--level-1\r\n"
+        b"Content-Type: image/png\r\n"
+        b'Content-Disposition: attachment; filename="binary-1.png"\r\n'
+        b"Content-Transfer-Encoding: binary\r\n"
+        b"\r\n" + ATTACHMENT_BYTES + b"\r\n"
+        b"--level-1\r\n"
+        b"Content-Type: image/png\r\n"
+        b'Content-Disposition: attachment; filename="7bit-1.png"\r\n'
+        b"\r\n" + ATTACHMENT_BYTES + b"\r\n"
+        b"--level-1\r\n"
+        b"Content-Type: image/png\r\n"
+        b'Content-Disposition: attachment; filename="base64-1.png"\r\n'
+        b"Content-Transfer-Encoding: base64\r\n"
+        b"\r\n" + attachment_base64 + b"\r\n"
+        b"--level-1\r\n"
+        b"Content-Type: message/rfc822\r\n"
+        b'Content-Disposition: attachment; filename="level-2.eml"\r\n'
+        b"\r\n" + level_2 + b"\r\n"
+        b"--level-1--\r\n"
+    )
+    return io.BytesIO(
+        b"From: alice@example.com\r\n"
+        b"Subject: Level 0\r\n"
+        b"MIME-Version: 1.0\r\n"
+        b'Content-Type: multipart/mixed; boundary="level-0"\r\n'
+        b"\r\n"
+        b"--level-0\r\n"
+        b"Content-Type: text/plain\r\n"
+        b"\r\n"
+        b"This is the email.\r\n"
+        b"--level-0\r\n"
+        b"Content-Type: message/rfc822\r\n"
+        b'Content-Disposition: attachment; filename="level-1.eml"\r\n'
+        b"\r\n" + level_1 + b"\r\n"
+        b"--level-0--\r\n"
+    )
 
 
 @pytest.fixture()

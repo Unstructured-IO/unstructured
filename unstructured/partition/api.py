@@ -50,7 +50,9 @@ def partition_via_api(
     filename
         A string defining the target filename path.
     content_type
-        A string defining the file content in MIME type
+        A MIME type sent as the API's multipart form hint. Gzip container types are not
+        sent as document hints. If a non-None gz_uncompressed_content_type is provided,
+        it takes precedence.
     file
         A file-like object using "rb" mode --> open(filename, "rb").
     metadata_filename
@@ -109,7 +111,12 @@ def partition_via_api(
     # -- MIME; forwarding the outer container MIME (e.g. `application/gzip`, which is not
     # -- partitionable) would therefore drop the explicit inner type. Suppress the outer hint
     # -- in that case so the inner MIME governs, matching pre-PR behavior.
-    suppress_outer_content_type = "gz_uncompressed_content_type" in request_kwargs
+    normalized_content_type = (
+        content_type.partition(";")[0].strip().lower() if content_type is not None else None
+    )
+    suppress_outer_content_type = request_kwargs.get(
+        "gz_uncompressed_content_type"
+    ) is not None or normalized_content_type in {"application/gzip", "application/x-gzip"}
     content_type_kwargs = (
         {}
         if suppress_outer_content_type or content_type is None

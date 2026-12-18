@@ -1773,6 +1773,21 @@ class Describe_Chunker:
         # -- computation is only on first call, all chunks get exactly the same orig-elements --
         assert chunker._orig_elements is orig_elements
 
+    def it_does_not_mutate_the_callers_original_element_when_stripping_orig_elements(self):
+        """The elements passed in don't belong to `_Chunker`; it must not mutate them."""
+        opts = ChunkingOptions(include_orig_elements=True)
+        inner = Text("Porta volupat.")
+        element = CompositeElement(
+            "In rhoncus ipsum sed lectus porta volutpat.",
+            metadata=ElementMetadata(orig_elements=[inner]),
+        )
+        chunker = _Chunker([element], text=element.text, opts=opts)
+
+        chunker._orig_elements
+
+        # -- the caller's own element must still have its original `.orig_elements` value --
+        assert element.metadata.orig_elements == [inner]
+
 
 class Describe_TableChunker:
     """Unit-test suite for `unstructured.chunking.base._TableChunker` objects."""
@@ -2035,6 +2050,39 @@ class Describe_TableChunker:
         assert continuation_table.xpath("./thead/tr[1]/td") == []
         assert continuation_table.xpath("./tr[1]/td/text()") == ["Southwest Territory", "Q2 FY2026"]
         assert continuation_table.xpath("./tr[1]/th") == []
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            '<img src="x" onerror="alert(1)">',
+            '<svg onload="alert(1)"></svg>',
+            '<a href="javascript:alert(1)">x</a>',
+            '<span onmouseover="alert(1)">x</span>',
+            "<script>alert(1)</script>",
+        ],
+    )
+    def it_never_emits_a_script_vector_from_the_header_into_any_chunk(self, payload: str):
+        table_html = (
+            f"<table><thead><tr><th>{payload}Region</th><th>Sales</th></tr></thead><tbody>"
+            + "".join(f"<tr><td>Territory {i}</td><td>Q{i} FY2026</td></tr>" for i in range(12))
+            + "</tbody></table>"
+        )
+        table_text = "Region Sales " + " ".join(f"Territory {i} Q{i} FY2026" for i in range(12))
+
+        chunks = self._table_chunks(
+            table_text=table_text,
+            table_html=table_html,
+            max_characters=80,
+            repeat_table_headers=True,
+        )
+
+        assert len(chunks) > 2
+        for chunk in chunks:
+            html = chunk.metadata.text_as_html
+            assert html is not None
+            assert "Region" in html
+            for marker in ("onerror", "onload", "onmouseover", "javascript:", "<script"):
+                assert marker not in html
 
     def and_it_preserves_source_header_row_html_for_carried_rows(self):
         table_html = (
@@ -5897,6 +5945,27 @@ class Describe_TextSplitter:
 
         assert s == "Lorem ipsum dolor amet consectetur adipiscing."
         assert remainder == "ipiscing. In rhoncus ipsum sed lectus."
+
+    def but_it_does_not_split_off_a_fragment_no_longer_than_the_overlap(self):
+        # -- an inter-chunk overlap prefix (overlap_all) is joined to the next element by a blank
+        # -- line; splitting on that blank line would emit a chunk holding only the overlap --
+        opts = ChunkingOptions(max_characters=50, overlap=10)
+        split = _TextSplitter(opts)
+        text = "nsectetur.\n\nIn rhoncus ipsum sed lectus porta volutpat, ut aliquet magna."
+
+        s, remainder = split(text, len("nsectetur.\n\n"))
+
+        assert s == "nsectetur.\n\nIn rhoncus ipsum sed lectus porta"
+        assert remainder == "tus porta volutpat, ut aliquet magna."
+
+    def it_keeps_a_short_genuine_fragment(self):
+        split = _TextSplitter(ChunkingOptions(max_characters=11, overlap=10))
+        text = "abcdefghij" + " " * 20 + "z"
+
+        fragment, remainder = split(text)
+
+        assert fragment == "abcdefghij"
+        assert remainder == "bcdefghij z"
 
 
 class Describe_CellAccumulator:
