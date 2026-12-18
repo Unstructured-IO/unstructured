@@ -524,6 +524,105 @@ def test_partition_pdf_fast_recovers_form_field_text():
     assert "123 Main Street" in blob
 
 
+def _show_text(text: str, x: float, y: float) -> str:
+    return f"BT /F1 12 Tf {x} {y} Td ({text}) Tj ET\n"
+
+
+def _build_text_pdf(path: str, pages: list[dict]) -> None:
+    """Write a PDF that draws Helvetica text from hand-written content streams.
+
+    Each page is a dict with a ``content`` stream and optionally a ``mediabox`` (written as given,
+    so its endpoints may be in any order), a ``rotate`` angle and ``forms``: Form XObjects keyed by
+    resource name, each a dict with ``bbox``, ``content`` and optionally ``matrix`` and its own
+    nested ``forms``.
+    """
+    from pypdf import PdfWriter
+    from pypdf.generic import (
+        ArrayObject,
+        DecodedStreamObject,
+        DictionaryObject,
+        FloatObject,
+        NameObject,
+        NumberObject,
+    )
+
+    writer = PdfWriter()
+    font = writer._add_object(
+        DictionaryObject(
+            {
+                NameObject("/Type"): NameObject("/Font"),
+                NameObject("/Subtype"): NameObject("/Type1"),
+                NameObject("/BaseFont"): NameObject("/Helvetica"),
+            }
+        )
+    )
+
+    def rect(values) -> ArrayObject:
+        return ArrayObject([FloatObject(v) for v in values])
+
+    def resources(forms: dict) -> DictionaryObject:
+        res = DictionaryObject({NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})})
+        if forms:
+            res[NameObject("/XObject")] = DictionaryObject(
+                {NameObject(f"/{name}"): form(spec) for name, spec in forms.items()}
+            )
+        return res
+
+    def form(spec: dict):
+        stream = DecodedStreamObject()
+        stream.set_data(spec["content"].encode())
+        stream[NameObject("/Type")] = NameObject("/XObject")
+        stream[NameObject("/Subtype")] = NameObject("/Form")
+        stream[NameObject("/BBox")] = rect(spec["bbox"])
+        if "matrix" in spec:
+            stream[NameObject("/Matrix")] = rect(spec["matrix"])
+        stream[NameObject("/Resources")] = resources(spec.get("forms", {}))
+        return writer._add_object(stream)
+
+    for spec in pages:
+        writer.add_blank_page(width=612, height=792)
+        page = writer.pages[-1]
+        page[NameObject("/MediaBox")] = rect(spec.get("mediabox", (0, 0, 612, 792)))
+        if "rotate" in spec:
+            page[NameObject("/Rotate")] = NumberObject(spec["rotate"])
+        page[NameObject("/Resources")] = resources(spec.get("forms", {}))
+        content = DecodedStreamObject()
+        content.set_data(spec["content"].encode())
+        page[NameObject("/Contents")] = writer._add_object(content)
+
+    with open(path, "wb") as f:
+        writer.write(f)
+
+
+def _hi_res_text_layer(pages: list[dict]) -> list[list[tuple[str, tuple[float, ...]]]]:
+    """Text regions and their coordinates that the hi_res text layer extracts, per page."""
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        pdf_path = os.path.join(tmp_dir, "test.pdf")
+        _build_text_pdf(pdf_path, pages)
+        layout, _ = process_file_with_pdfminer(pdf_path)
+    return [
+        [
+            (str(text).strip(), tuple(round(float(c), 2) for c in coords))
+            for text, coords in zip(page.texts, page.element_coords)
+            if text
+        ]
+        for page in layout
+    ]
+
+
+def _fast_elements(pages: list[dict]) -> list[tuple[int, str, tuple]]:
+    """Page number, text and coordinates of each element the fast strategy returns."""
+    from unstructured.partition.pdf import partition_pdf
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        pdf_path = os.path.join(tmp_dir, "test.pdf")
+        _build_text_pdf(pdf_path, pages)
+        elements = partition_pdf(filename=pdf_path, strategy="fast")
+    return [
+        (el.metadata.page_number, el.text, tuple(el.metadata.coordinates.points)) for el in elements
+    ]
+
+
 # Text a page content stream places relative to a 612x792 MediaBox: two lines inside the page,
 # one straddling the bottom edge, and four entirely outside it.
 ON_PAGE_TEXT = [("Visible heading", 72, 700), ("Visible body line", 72, 600)]
@@ -534,47 +633,17 @@ OFF_PAGE_TEXT = [
     ("Hidden left of page", -400, 500),
     ("Hidden right of page", 700, 500),
 ]
-
-
-def _build_off_page_text_pdf(path: str) -> None:
-    """Write a 1-page PDF whose content stream draws text both on and beyond its MediaBox."""
-    from pypdf import PdfWriter
-    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
-
-    writer = PdfWriter()
-    writer.add_blank_page(width=612, height=792)
-    page = writer.pages[0]
-
-    font = DictionaryObject(
-        {
-            NameObject("/Type"): NameObject("/Font"),
-            NameObject("/Subtype"): NameObject("/Type1"),
-            NameObject("/BaseFont"): NameObject("/Helvetica"),
-        }
+OFF_PAGE_TEXT_PAGE = {
+    "content": "".join(
+        _show_text(text, x, y) for text, x, y in ON_PAGE_TEXT + STRADDLING_TEXT + OFF_PAGE_TEXT
     )
-    page[NameObject("/Resources")] = DictionaryObject(
-        {NameObject("/Font"): DictionaryObject({NameObject("/F1"): writer._add_object(font)})}
-    )
-    content = DecodedStreamObject()
-    content.set_data(
-        "".join(
-            f"BT /F1 12 Tf {x} {y} Td ({text}) Tj ET\n"
-            for text, x, y in ON_PAGE_TEXT + STRADDLING_TEXT + OFF_PAGE_TEXT
-        ).encode()
-    )
-    page[NameObject("/Contents")] = writer._add_object(content)
-
-    with open(path, "wb") as f:
-        writer.write(f)
+}
 
 
 def test_process_file_with_pdfminer_drops_text_outside_the_page():
-    with tempfile.TemporaryDirectory() as tmp_dir:
-        pdf_path = os.path.join(tmp_dir, "off-page.pdf")
-        _build_off_page_text_pdf(pdf_path)
-        layout, _ = process_file_with_pdfminer(pdf_path)
+    [texts] = _hi_res_text_layer([OFF_PAGE_TEXT_PAGE])
 
-    texts = [str(t).strip() for t in layout[0].texts if t]
+    texts = [text for text, _ in texts]
     for text, _, _ in ON_PAGE_TEXT + STRADDLING_TEXT:
         assert text in texts
     for text, _, _ in OFF_PAGE_TEXT:
@@ -582,18 +651,143 @@ def test_process_file_with_pdfminer_drops_text_outside_the_page():
 
 
 def test_partition_pdf_fast_drops_text_outside_the_page():
-    from unstructured.partition.pdf import partition_pdf
+    blob = "\n".join(text for _, text, _ in _fast_elements([OFF_PAGE_TEXT_PAGE]))
 
-    with tempfile.TemporaryDirectory() as tmp_dir:
-        pdf_path = os.path.join(tmp_dir, "off-page.pdf")
-        _build_off_page_text_pdf(pdf_path)
-        elements = partition_pdf(filename=pdf_path, strategy="fast")
-
-    blob = "\n".join(el.text for el in elements)
     for text, _, _ in ON_PAGE_TEXT + STRADDLING_TEXT:
         assert text in blob
     for text, _, _ in OFF_PAGE_TEXT:
         assert text not in blob
+
+
+# A page whose visible text is mostly drawn through Form XObjects. pdfminer reads a form's
+# /BBox corners as origin, width and height, so every form below with a /BBox origin other than
+# (0, 0) gets a figure box that misses its own visible content; the first three get one that
+# lies entirely off the page.
+FORM_PAGE = {
+    "content": (
+        _show_text("Ordinary page heading", 72, 700)
+        + "q /NegativeOrigin Do Q\n"
+        + "q /Scaled Do Q\n"
+        + "q /Outer Do Q\n"
+        + "q 1 0 0 1 72 -20 cm /Straddling Do Q\n"
+        + "q 1 0 0 1 72 -1000 cm /BelowPage Do Q\n"
+        + "q /OffPageContent Do Q\n"
+    ),
+    "forms": {
+        "NegativeOrigin": {
+            "bbox": (-100, 0, 100, 100),
+            "content": _show_text("Negative origin form", 20, 20),
+        },
+        "Scaled": {
+            "bbox": (-100, -100, 100, 100),
+            "matrix": (2, 0, 0, 2, 0, 300),
+            "content": _show_text("Scaled form", 20, 20),
+        },
+        "Outer": {
+            "bbox": (-200, 0, 100, 400),
+            "content": "q 1 0 0 1 0 100 cm /Inner Do Q\n",
+            "forms": {
+                "Inner": {
+                    "bbox": (-100, 0, 100, 100),
+                    "content": _show_text("Nested form", 20, 20),
+                },
+            },
+        },
+        "Straddling": {
+            "bbox": (0, 0, 300, 50),
+            "content": _show_text("Straddling form", 0, 15),
+        },
+        "BelowPage": {
+            "bbox": (0, 0, 300, 50),
+            "content": _show_text("Form placed below the page", 0, 15),
+        },
+        "OffPageContent": {
+            "bbox": (-2000, -2000, 2000, 2000),
+            "content": _show_text("Form text above the page", 72, 1200),
+        },
+    },
+}
+VISIBLE_FORM_TEXT = [
+    "Ordinary page heading",
+    "Negative origin form",
+    "Scaled form",
+    "Nested form",
+    "Straddling form",
+]
+EXTERNAL_FORM_TEXT = ["Form placed below the page", "Form text above the page"]
+
+
+def test_partition_pdf_fast_keeps_visible_form_xobject_text():
+    blob = "\n".join(text for _, text, _ in _fast_elements([FORM_PAGE]))
+
+    for text in VISIBLE_FORM_TEXT:
+        assert blob.count(text) == 1
+    for text in EXTERNAL_FORM_TEXT:
+        assert text not in blob
+
+
+def test_process_file_with_pdfminer_keeps_visible_form_xobject_text():
+    [regions] = _hi_res_text_layer([FORM_PAGE])
+
+    blob = "\n".join(text for text, _ in regions)
+    for text in VISIBLE_FORM_TEXT:
+        assert blob.count(text) == 1
+    for text in EXTERNAL_FORM_TEXT:
+        assert text not in blob
+
+
+MEDIABOX_VISIBLE_TEXT = ["Visible heading", "Visible footer"]
+
+
+def _mediabox_page(mediabox: tuple[float, float, float, float], rotate: int = 0) -> dict:
+    """A page that draws text inside and outside `mediabox`, relative to its lower-left corner."""
+    x0, y0 = min(mediabox[0], mediabox[2]), min(mediabox[1], mediabox[3])
+    return {
+        "mediabox": mediabox,
+        "rotate": rotate,
+        "content": (
+            _show_text("Visible heading", x0 + 72, y0 + 700)
+            + _show_text("Visible footer", x0 + 300, y0 + 40)
+            + _show_text("Hidden below page", x0 + 72, y0 - 300)
+            + _show_text("Hidden right of page", x0 + 700, y0 + 400)
+        ),
+    }
+
+
+def _letters(texts) -> list[str]:
+    return sorted(char for text in texts for char in text if not char.isspace())
+
+
+@pytest.mark.parametrize(
+    ("mediabox", "ordered"),
+    [
+        ((612, 792, 0, 0), (0, 0, 612, 792)),
+        ((612, 0, 0, 792), (0, 0, 612, 792)),
+        ((0, 792, 612, 0), (0, 0, 612, 792)),
+        ((100, 200, 712, 992), (100, 200, 712, 992)),
+        ((712, 992, 100, 200), (100, 200, 712, 992)),
+        ((-300, 400, 312, -392), (-300, -392, 312, 400)),
+    ],
+)
+@pytest.mark.parametrize("rotate", [0, 90, 180, 270])
+def test_mediabox_endpoint_order_does_not_change_extracted_text(mediabox, ordered, rotate):
+    # -- a second, ordinary page keeps the document extractable even if the first loses its text --
+    pages = [_mediabox_page(mediabox, rotate), _mediabox_page((0, 0, 612, 792))]
+    ordered_pages = [_mediabox_page(ordered, rotate), _mediabox_page((0, 0, 612, 792))]
+
+    fast = _fast_elements(pages)
+    hi_res = _hi_res_text_layer(pages)
+    assert fast == _fast_elements(ordered_pages)
+    assert hi_res == _hi_res_text_layer(ordered_pages)
+
+    # -- exactly the visible text survives; rotated text may come out one glyph per element --
+    for page_number, regions in enumerate(hi_res, start=1):
+        assert _letters(text for number, text, _ in fast if number == page_number) == _letters(
+            MEDIABOX_VISIBLE_TEXT
+        )
+        assert _letters(text for text, _ in regions) == _letters(MEDIABOX_VISIBLE_TEXT)
+    if rotate == 0:
+        assert sorted(text for text, _ in hi_res[0]) == sorted(MEDIABOX_VISIBLE_TEXT)
 
 
 @patch("unstructured.partition.pdf_image.pdfminer_utils.LAParams", return_value=LAParams())

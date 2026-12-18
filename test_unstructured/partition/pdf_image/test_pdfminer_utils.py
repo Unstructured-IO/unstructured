@@ -819,3 +819,33 @@ endcmap"""
 def test_overlaps_page(bbox, expected):
     page_layout = LTPage(1, (0, 0, 612, 792))
     assert overlaps_page(LTComponent(bbox), page_layout) is expected
+
+
+@pytest.mark.parametrize(
+    ("child_bboxes", "expected"),
+    [
+        ([(20, 20, 80, 32)], True),  # content on the page, although the figure box is not
+        ([(-300, 20, -200, 32), (20, 20, 80, 32)], True),  # some content on the page
+        ([(-300, 20, -200, 32)], False),  # all content off the page
+        ([], False),  # nothing to show
+    ],
+)
+def test_overlaps_page_decides_figures_by_their_contents(child_bboxes, expected):
+    page_layout = LTPage(1, (0, 0, 612, 792))
+    # -- pdfminer reads this form /BBox as x=-100, y=0, width=100, height=100 --
+    figure = LTFigure("Fm1", (-100, 0, 100, 100), (1, 0, 0, 1, 0, 0))
+    assert figure.bbox == (-100, 0, 0, 100)
+    for bbox in child_bboxes:
+        figure.add(LTComponent(bbox))
+
+    assert overlaps_page(figure, page_layout) is expected
+
+
+def test_overlaps_page_decides_nested_figures_by_their_contents():
+    page_layout = LTPage(1, (0, 0, 612, 792))
+    outer = LTFigure("Outer", (-200, 0, 100, 100), (1, 0, 0, 1, 0, 0))
+    inner = LTFigure("Inner", (-100, 0, 100, 100), (1, 0, 0, 1, 0, 0))
+    inner.add(LTComponent((20, 20, 80, 32)))
+    outer.add(inner)
+
+    assert overlaps_page(outer, page_layout) is True

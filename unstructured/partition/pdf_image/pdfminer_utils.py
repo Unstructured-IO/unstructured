@@ -12,6 +12,7 @@ from pdfminer.layout import (
     LTChar,
     LTComponent,
     LTContainer,
+    LTFigure,
     LTImage,
     LTItem,
     LTPage,
@@ -289,7 +290,23 @@ class CustomPDFResourceManager(PDFResourceManager):
 
 class CustomPDFPageInterpreter(PDFPageInterpreter):
     """a custom pdfminer page interpreter that adds character render mode information to LTChar
-    object as `rendermode` attribute. This is intended to be used to detect invisible text."""
+    object as `rendermode` attribute. This is intended to be used to detect invisible text.
+
+    It also interprets each page with its MediaBox endpoints ordered (lower-left first), see
+    `process_page`."""
+
+    def process_page(self, page: PDFPage) -> None:
+        """Interpret `page` after ordering its MediaBox endpoints.
+
+        A PDF rectangle may list its corners in any order, so `[612 792 0 0]` is the same box as
+        `[0 0 612 792]`. pdfminer derives the content transform from the endpoints as written
+        but builds the `LTPage` box from the absolute width and height at the origin, so
+        reversed endpoints would shift every item away from the page box. Ordering the endpoints
+        first keeps content and page box in the same frame.
+        """
+        x0, y0, x1, y1 = page.mediabox
+        page.mediabox = (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+        super().process_page(page)
 
     def _patch_current_chars_with_render_mode(self, start: int):
         """Add render_mode to LTChar objects added since index `start`."""
@@ -358,10 +375,18 @@ def overlaps_page(item: LTComponent, page_layout: LTPage) -> bool:
 
     pdfminer places every layout item in the same frame as the page's MediaBox, which
     ``page_layout.bbox`` spans. A content stream can position text or images beyond those
-    bounds; such items are never rendered on the page. An item counts as on the page when its
-    box shares a positive area with the page box, so items that partially overlap the page are
-    kept unchanged and items that only touch a page edge from outside are not.
+    bounds; such items are never rendered on the page. An item is on the page unless its box
+    lies entirely outside the page box: items that partially overlap the page count as on it,
+    and items that only touch a page edge from outside do not. Whether a box has a usable,
+    positive size is left to the caller.
+
+    A figure (a Form XObject or an image wrapper) is on the page when any of its contents is.
+    pdfminer builds a Form XObject's figure box by reading the form's ``/BBox`` corners as an
+    origin plus width and height, so that box is wrong whenever the form's origin is not at
+    (0, 0) and cannot decide visibility on its own.
     """
+    if isinstance(item, LTFigure):
+        return any(overlaps_page(child, page_layout) for child in item)
     return (
         item.x0 < page_layout.x1
         and item.x1 > page_layout.x0
