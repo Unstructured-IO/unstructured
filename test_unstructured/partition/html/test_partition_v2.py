@@ -239,16 +239,29 @@ def test_html_comment_text_never_appears_in_text_or_text_as_html(body: str):
 def test_html_comment_inside_an_attribute_value_or_script_body_is_kept():
     html = (
         '<div class="Page">'
-        '<p class="NarrativeText" title="<!-- kept -->">t<!-- gone --></p>'
-        "<script>var s='<!-- kept -->';</script>"
+        '<p class="NarrativeText" title="<!-- kept in attribute -->">t<!-- gone --></p>'
+        "<script>var s='<!-- kept in script -->';</script>"
         "</div>"
     )
 
     elements = partition_html(text=html, html_parser_version="v2", unique_element_ids=False)
 
     text_as_html = " ".join(e.metadata.text_as_html or "" for e in elements)
-    assert "&lt;!-- kept --&gt;" in text_as_html
+    assert "&lt;!-- kept in attribute --&gt;" in text_as_html
+    assert "&lt;!-- kept in script --&gt;" in text_as_html
     assert "gone" not in text_as_html
+
+
+@pytest.mark.parametrize("extra", ["", "<!-- unrelated -->"])
+def test_bogus_html_comment_is_dropped_whether_or_not_the_page_has_a_regular_comment(extra: str):
+    html = f'<div class="Page"><p class="NarrativeText">Visible</p><!hidden note>{extra}</div>'
+
+    elements = partition_html(text=html, html_parser_version="v2", unique_element_ids=False)
+
+    assert [e.text for e in elements if e.text] == ["Visible"]
+    assert [e.metadata.text_as_html for e in elements if e.text] == [
+        '<p class="NarrativeText">Visible</p>'
+    ]
 
 
 def test_an_unclosed_html_comment_does_not_raise_and_keeps_the_text_before_it():

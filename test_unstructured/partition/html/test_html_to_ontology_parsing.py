@@ -13,11 +13,7 @@ from unstructured.documents.ontology import (
     RadioButton,
 )
 from unstructured.partition.html.html_utils import indent_html
-from unstructured.partition.html.transformations import (
-    RECURSION_LIMIT,
-    parse_html_to_ontology,
-    remove_html_comments_from_html_content,
-)
+from unstructured.partition.html.transformations import RECURSION_LIMIT, parse_html_to_ontology
 
 
 def _wrap_with_body(html: str) -> str:
@@ -547,27 +543,6 @@ def test_malformed_html():
     parsed_ontology = indent_html(remove_all_ids(ontology.to_html()))
 
     assert parsed_ontology == expected_html
-
-
-def test_remove_html_comments_returns_comment_free_input_unchanged():
-    html = "<p>a &amp; b</p>"
-
-    assert remove_html_comments_from_html_content(html) is html
-
-
-@pytest.mark.parametrize(
-    ("html", "expected"),
-    [
-        ("<p>item<!-- --></p>", "<p>item</p>"),
-        ("<p>a<!---->b</p>", "<p>ab</p>"),
-        ("<p>a<!--x--> b <!-- y --></p>", "<p>a b </p>"),
-        ("<!-- top --><p>a</p><!--z-->", "<p>a</p>"),
-        ("<div><!--1--><p>x<!--2--><b>y<!--3--></b></p></div>", "<div><p>x<b>y</b></p></div>"),
-        ("<p title='<!-- kept -->'>t<!-- gone --></p>", '<p title="&lt;!-- kept --&gt;">t</p>'),
-    ],
-)
-def test_remove_html_comments_drops_every_comment_and_nothing_else(html: str, expected: str):
-    assert remove_html_comments_from_html_content(html) == expected
 
 
 def test_text_is_wrapped_inside_layout_element():

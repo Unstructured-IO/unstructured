@@ -420,7 +420,6 @@ def parse_html_to_ontology(html_code: str) -> ontology.OntologyElement:
     Raises:
         ValueError: If no <body class="Document"> element is found in the HTML.
     """
-    html_code = remove_html_comments_from_html_content(html_code)
     html_code = remove_empty_divs_from_html_content(html_code)
     html_code = remove_empty_tags_from_html_content(html_code)
     soup = BeautifulSoup(html_code, "html.parser")
@@ -437,29 +436,20 @@ def parse_html_to_ontology(html_code: str) -> ontology.OntologyElement:
     return document_element
 
 
-def remove_html_comments_from_html_content(html_content: str) -> str:
-    if "<!--" not in html_content:
-        return html_content
-
-    soup = BeautifulSoup(html_content, "html.parser")
-    parents = {
-        id(comment.parent): comment.parent
-        for comment in soup.find_all(string=lambda text: isinstance(text, Comment))
-    }
-    for parent in parents.values():
-        kept = [child for child in parent.contents if not isinstance(child, Comment)]
-        parent.clear()
-        parent.extend(kept)
-    return str(soup)
-
-
 def remove_empty_divs_from_html_content(html_content: str) -> str:
+    """Unwrap `<div>` tags without attributes and drop HTML comments while re-serializing.
+
+    Comments are not page content. They are skipped when the tree is written back out rather
+    than extracted from it, which takes one pass and leaves the siblings untouched.
+    """
     soup = BeautifulSoup(html_content, "html.parser")
     divs = soup.find_all("div")
     for div in reversed(divs):
         if not div.attrs:
             div.unwrap()
-    return str(soup)
+    return soup.decode(
+        iterator=(node for node in soup.descendants if not isinstance(node, Comment))
+    )
 
 
 def remove_empty_tags_from_html_content(html_content: str) -> str:
