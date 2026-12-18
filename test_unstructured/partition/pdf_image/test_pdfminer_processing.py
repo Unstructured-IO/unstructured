@@ -529,12 +529,12 @@ def _show_text(text: str, x: float, y: float) -> str:
 
 
 def _build_text_pdf(path: str, pages: list[dict]) -> None:
-    """Write a PDF that draws Helvetica text from hand-written content streams.
+    """Write a PDF that draws Helvetica text (font ``/F1``) from hand-written content streams.
 
     Each page is a dict with a ``content`` stream and optionally a ``mediabox`` (written as given,
     so its endpoints may be in any order), a ``rotate`` angle and ``forms``: Form XObjects keyed by
     resource name, each a dict with ``bbox``, ``content`` and optionally ``matrix`` and its own
-    nested ``forms``.
+    nested ``forms``. Every content stream can also draw ``/Im1``, a 1x1 grey image.
     """
     from pypdf import PdfWriter
     from pypdf.generic import (
@@ -557,16 +557,32 @@ def _build_text_pdf(path: str, pages: list[dict]) -> None:
         )
     )
 
+    image = DecodedStreamObject()
+    image.set_data(b"\x80")
+    image.update(
+        {
+            NameObject("/Type"): NameObject("/XObject"),
+            NameObject("/Subtype"): NameObject("/Image"),
+            NameObject("/Width"): NumberObject(1),
+            NameObject("/Height"): NumberObject(1),
+            NameObject("/ColorSpace"): NameObject("/DeviceGray"),
+            NameObject("/BitsPerComponent"): NumberObject(8),
+        }
+    )
+    image = writer._add_object(image)
+
     def rect(values) -> ArrayObject:
         return ArrayObject([FloatObject(v) for v in values])
 
     def resources(forms: dict) -> DictionaryObject:
-        res = DictionaryObject({NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})})
-        if forms:
-            res[NameObject("/XObject")] = DictionaryObject(
-                {NameObject(f"/{name}"): form(spec) for name, spec in forms.items()}
-            )
-        return res
+        xobjects = {NameObject(f"/{name}"): form(spec) for name, spec in forms.items()}
+        xobjects[NameObject("/Im1")] = image
+        return DictionaryObject(
+            {
+                NameObject("/Font"): DictionaryObject({NameObject("/F1"): font}),
+                NameObject("/XObject"): DictionaryObject(xobjects),
+            }
+        )
 
     def form(spec: dict):
         stream = DecodedStreamObject()
@@ -659,10 +675,9 @@ def test_partition_pdf_fast_drops_text_outside_the_page():
         assert text not in blob
 
 
-# A page whose visible text is mostly drawn through Form XObjects. pdfminer reads a form's
-# /BBox corners as origin, width and height, so every form below with a /BBox origin other than
-# (0, 0) gets a figure box that misses its own visible content; the first three get one that
-# lies entirely off the page.
+# A page whose visible text is mostly drawn through Form XObjects. Read as origin, width and
+# height rather than as corners, the /BBox of each of the first three forms would put the form
+# entirely off the page. "OffPageContent" has a box covering the page but draws only above it.
 FORM_PAGE = {
     "content": (
         _show_text("Ordinary page heading", 72, 700)
@@ -707,13 +722,14 @@ FORM_PAGE = {
         },
     },
 }
-VISIBLE_FORM_TEXT = [
-    "Ordinary page heading",
-    "Negative origin form",
-    "Scaled form",
-    "Nested form",
-    "Straddling form",
-]
+# -- where each visible form starts drawing its text, in PDF page coordinates --
+VISIBLE_FORM_TEXT_ORIGINS = {
+    "Negative origin form": (20, 20),
+    "Scaled form": (40, 340),
+    "Nested form": (20, 120),
+    "Straddling form": (72, -5),
+}
+VISIBLE_FORM_TEXT = ["Ordinary page heading", *VISIBLE_FORM_TEXT_ORIGINS]
 EXTERNAL_FORM_TEXT = ["Form placed below the page", "Form text above the page"]
 
 
@@ -726,6 +742,17 @@ def test_partition_pdf_fast_keeps_visible_form_xobject_text():
         assert text not in blob
 
 
+def test_partition_pdf_fast_places_form_xobject_text_inside_its_element_box():
+    elements = {text: points for _, text, points in _fast_elements([FORM_PAGE])}
+
+    for text, (x, y) in VISIBLE_FORM_TEXT_ORIGINS.items():
+        [points] = [points for element_text, points in elements.items() if text in element_text]
+        xs, ys = [p[0] for p in points], [p[1] for p in points]
+        # -- element coordinates are measured from the top of the 792pt page --
+        assert min(xs) <= x < max(xs)
+        assert min(ys) <= 792 - y - 1 < max(ys)
+
+
 def test_process_file_with_pdfminer_keeps_visible_form_xobject_text():
     [regions] = _hi_res_text_layer([FORM_PAGE])
 
@@ -734,6 +761,29 @@ def test_process_file_with_pdfminer_keeps_visible_form_xobject_text():
         assert blob.count(text) == 1
     for text in EXTERNAL_FORM_TEXT:
         assert text not in blob
+
+
+def test_process_file_with_pdfminer_drops_images_outside_the_page():
+    page = {
+        "content": (
+            "q 100 0 0 100 100 500 cm /Im1 Do Q\n"  # inside the page
+            "q 100 0 0 100 -50 300 cm /Im1 Do Q\n"  # straddles the left edge
+            "q 100 0 0 100 -400 300 cm /Im1 Do Q\n"  # left of the page
+            "q 100 0 0 100 100 -500 cm /Im1 Do Q\n"  # below the page
+            "q 100 0 0 100 100 792 cm /Im1 Do Q\n"  # touches the top edge from outside
+        )
+    }
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        pdf_path = os.path.join(tmp_dir, "images.pdf")
+        _build_text_pdf(pdf_path, [page])
+        [layout], _ = process_file_with_pdfminer(pdf_path, dpi=72)
+
+    image_coords = [
+        tuple(float(c) for c in coords)
+        for coords, class_id in zip(layout.element_coords, layout.element_class_ids)
+        if class_id == 1
+    ]
+    assert image_coords == [(100.0, 192.0, 200.0, 292.0), (-50.0, 392.0, 50.0, 492.0)]
 
 
 MEDIABOX_VISIBLE_TEXT = ["Visible heading", "Visible footer"]

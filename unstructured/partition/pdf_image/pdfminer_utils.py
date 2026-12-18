@@ -30,6 +30,7 @@ from pdfminer.pdftypes import (
 )
 from pdfminer.psexceptions import PSSyntaxError
 from pdfminer.psparser import literal_name
+from pdfminer.utils import Matrix, Rect, apply_matrix_rect
 from pydantic import BaseModel
 
 from unstructured.logger import logger
@@ -324,6 +325,24 @@ class CustomPDFPageInterpreter(PDFPageInterpreter):
         self._patch_current_chars_with_render_mode(start)
 
 
+class CustomPDFPageAggregator(PDFPageAggregator):
+    """A pdfminer page aggregator that gives each Form XObject figure its true page-space box.
+
+    pdfminer's `LTFigure` reads the rectangle it is given as an origin plus width and height, but
+    a Form XObject's `/BBox` lists two corners. The two readings agree only when the form's
+    origin is at (0, 0); otherwise the figure box misses the form's content. This aggregator
+    replaces that box with the form's `/BBox` corners transformed by the form and page matrices,
+    which is the area the form can draw in.
+    """
+
+    def begin_figure(self, name: str, bbox: Rect, matrix: Matrix) -> None:
+        super().begin_figure(name, bbox, matrix)
+        figure = self.cur_item
+        x0, y0, x1, y1 = bbox
+        corners = (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+        figure.set_bbox(apply_matrix_rect(figure.matrix, corners))
+
+
 class PDFMinerConfig(BaseModel):
     line_overlap: Optional[float] = None
     word_margin: Optional[float] = None
@@ -338,7 +357,7 @@ def init_pdfminer(pdfminer_config: Optional[PDFMinerConfig] = None):
     laparams_kwargs = pdfminer_config.model_dump(exclude_none=True) if pdfminer_config else {}
     laparams = LAParams(**laparams_kwargs)
 
-    device = PDFPageAggregator(rsrcmgr, laparams=laparams)
+    device = CustomPDFPageAggregator(rsrcmgr, laparams=laparams)
     interpreter = CustomPDFPageInterpreter(rsrcmgr, device)
 
     return device, interpreter
@@ -380,10 +399,10 @@ def overlaps_page(item: LTComponent, page_layout: LTPage) -> bool:
     and items that only touch a page edge from outside do not. Whether a box has a usable,
     positive size is left to the caller.
 
-    A figure (a Form XObject or an image wrapper) is on the page when any of its contents is.
-    pdfminer builds a Form XObject's figure box by reading the form's ``/BBox`` corners as an
-    origin plus width and height, so that box is wrong whenever the form's origin is not at
-    (0, 0) and cannot decide visibility on its own.
+    A figure (a Form XObject or an image wrapper) is on the page when any of its contents is,
+    matching how text and images inside figures are judged on their own elsewhere. A form's box
+    is only the area it may draw in: it can overlap the page while everything the form draws
+    lies outside it.
     """
     if isinstance(item, LTFigure):
         return any(overlaps_page(child, page_layout) for child in item)
