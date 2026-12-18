@@ -2051,6 +2051,39 @@ class Describe_TableChunker:
         assert continuation_table.xpath("./tr[1]/td/text()") == ["Southwest Territory", "Q2 FY2026"]
         assert continuation_table.xpath("./tr[1]/th") == []
 
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            '<img src="x" onerror="alert(1)">',
+            '<svg onload="alert(1)"></svg>',
+            '<a href="javascript:alert(1)">x</a>',
+            '<span onmouseover="alert(1)">x</span>',
+            "<script>alert(1)</script>",
+        ],
+    )
+    def it_never_emits_a_script_vector_from_the_header_into_any_chunk(self, payload: str):
+        table_html = (
+            f"<table><thead><tr><th>{payload}Region</th><th>Sales</th></tr></thead><tbody>"
+            + "".join(f"<tr><td>Territory {i}</td><td>Q{i} FY2026</td></tr>" for i in range(12))
+            + "</tbody></table>"
+        )
+        table_text = "Region Sales " + " ".join(f"Territory {i} Q{i} FY2026" for i in range(12))
+
+        chunks = self._table_chunks(
+            table_text=table_text,
+            table_html=table_html,
+            max_characters=80,
+            repeat_table_headers=True,
+        )
+
+        assert len(chunks) > 2
+        for chunk in chunks:
+            html = chunk.metadata.text_as_html
+            assert html is not None
+            assert "Region" in html
+            for marker in ("onerror", "onload", "onmouseover", "javascript:", "<script"):
+                assert marker not in html
+
     def and_it_preserves_source_header_row_html_for_carried_rows(self):
         table_html = (
             "<table>"
