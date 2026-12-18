@@ -2817,16 +2817,31 @@ class _HtmlTableSplitter:
     def _caption_text(self) -> str:
         """Caption text carried by the first chunk, or the empty string when not carried.
 
-        The caption is carried only when the first chunk can still hold the leading row group as
-        whole rows, plus every header row repeated on later chunks, within the hard limit. A
-        caption that leaves less room is not carried at all: carrying it would either exceed the
-        hard limit, starve an oversized first row into tiny fragments, or split the header block
-        that continuation chunks repeat (which reconstruction relies on).
+        The caption is carried only when it fits beside the first rows: the first chunk must still
+        hold the leading rowspan-bound row group as whole rows, plus every header row repeated on
+        later chunks, within the hard limit. Otherwise the caption is omitted from every chunk,
+        for example when the first row is oversized, the caption itself is long, or the header
+        block is a `rowspan="0"` group clipped to its row-group. Carrying it would either exceed
+        the hard limit, starve an oversized first row into tiny fragments, or split the header
+        block that continuation chunks repeat (which reconstruction relies on).
         """
         caption_text = self._table_element.caption_text
-        maxlen = self._first_chunk_maxlen_with_caption
-        if not caption_text or maxlen < 1:
+        if not caption_text:
             return ""
+        if not self._caption_fits_with_first_rows:
+            logger.debug(
+                "Omitting the table caption from the chunks of a split table because it does not"
+                " fit beside the first rows within the chunk size limit."
+            )
+            return ""
+        return caption_text
+
+    @cached_property
+    def _caption_fits_with_first_rows(self) -> bool:
+        """True when the caption leaves room for the leading row group and the header block."""
+        maxlen = self._first_chunk_maxlen_with_caption
+        if maxlen < 1:
+            return False
 
         accum = _RowAccumulator(maxlen=maxlen, measure=self._opts.measure)
         row_count = 0
@@ -2836,12 +2851,12 @@ class _HtmlTableSplitter:
                 and group[0].row_group_key is not accum.last_row_group_key
                 and accum.crosses_a_row_group_unsafely_if_extended
             ):
-                return ""
+                return False
             accum.add_rows(group, group_bounds, is_clipped=group_is_clipped)
             row_count += len(group)
             if row_count >= self.carried_over_header_row_count:
                 break
-        return caption_text
+        return True
 
     def _prepend_caption(self, text: str, html: str) -> TextAndHtml:
         """Prepend the table caption, if carried, to the first chunk."""

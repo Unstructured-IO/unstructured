@@ -3087,7 +3087,7 @@ class Describe_TableChunker:
     ) -> list[TableChunk]:
         html_table = f"<table><caption>{caption}</caption>{body_html}</table>"
         table = HtmlTable.from_html_text(html_table)
-        text = f"{table.caption_text} {table.text}"
+        text = table.text
         opts = ChunkingOptions(
             max_characters=max_characters, repeat_table_headers=repeat_table_headers
         )
@@ -3148,6 +3148,7 @@ class Describe_TableChunker:
 
         assert all(len(c.text) <= 100 for c in chunks)
         assert len(chunks) > 1
+        assert "<caption>" not in chunks[0].metadata.text_as_html
         [table] = reconstruct_table_from_chunks(chunks)
         html = fragment_fromstring(table.metadata.text_as_html)
         assert [tr.xpath("string()") for tr in html.xpath("./thead/tr")] == [
@@ -3167,6 +3168,147 @@ class Describe_TableChunker:
         html = fragment_fromstring(table.metadata.text_as_html)
         assert html.xpath("./caption/text()") == ["X" * 20]
         assert len(html.xpath("./thead/tr")) == 2
+
+    def it_reserves_room_for_the_caption_in_the_configured_measurement_units(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        opts = ChunkingOptions(max_tokens=20, tokenizer="unused-by-fake-measure")
+        monkeypatch.setattr(opts, "measure", lambda text: len(text.split()))
+        rows = "".join(f"<tr><td>row{i}</td><td>{i}</td></tr>" for i in range(30))
+        html_table = f"<table><caption>Quarterly Revenue Summary</caption>{rows}</table>"
+        table = HtmlTable.from_html_text(html_table)
+        text = table.text
+
+        chunks = list(
+            _TableChunker.iter_chunks(
+                Table(text, metadata=ElementMetadata(text_as_html=html_table)),
+                overlap_prefix="",
+                opts=opts,
+            )
+        )
+
+        assert len(chunks) > 1
+        # -- the caption is 25 characters but only 3 tokens, so it fits a 20-token window --
+        assert chunks[0].text.startswith("Quarterly Revenue Summary row0 0 ")
+        assert "<caption>Quarterly Revenue Summary</caption>" in chunks[0].metadata.text_as_html
+        assert all(len(c.text.split()) <= 20 for c in chunks)
+        assert reconstruct_table_from_chunks(chunks)[0].text.split() == text.split()
+
+    def and_it_omits_a_caption_too_large_for_the_token_window(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        opts = ChunkingOptions(max_tokens=20, tokenizer="unused-by-fake-measure")
+        monkeypatch.setattr(opts, "measure", lambda text: len(text.split()))
+        rows = "".join(f"<tr><td>row{i}</td><td>{i}</td></tr>" for i in range(30))
+        caption = " ".join(["w"] * 18)
+        html_table = f"<table><caption>{caption}</caption>{rows}</table>"
+        table = HtmlTable.from_html_text(html_table)
+
+        chunks = list(
+            _TableChunker.iter_chunks(
+                Table(table.text, metadata=ElementMetadata(text_as_html=html_table)),
+                overlap_prefix="",
+                opts=opts,
+            )
+        )
+
+        # -- 18 caption tokens plus a separator leave 1 token, less than the 2-token first row --
+        assert chunks[0].text.startswith("row0 0 ")
+        assert all("<caption>" not in c.metadata.text_as_html for c in chunks)
+        assert all(len(c.text.split()) <= 20 for c in chunks)
+
+    @pytest.mark.parametrize(
+        ("first_header_cell", "caption_is_carried"),
+        [
+            # -- a plain header cell: the caption fits beside the two-row header block --
+            ("<th>Region</th>", True),
+            # -- `rowspan="0"` clips to its own `<thead>`, so the first row group cannot be
+            # -- extended into the `<tbody>` header row and the caption is not carried --
+            ('<th rowspan="0">Region</th>', False),
+        ],
+    )
+    def it_omits_the_caption_when_a_clipped_header_group_cannot_join_the_next_header_row(
+        self, first_header_cell: str, caption_is_carried: bool, caplog: pytest.LogCaptureFixture
+    ):
+        caplog.set_level(logging.DEBUG, logger="unstructured")
+        body_html = (
+            f"<thead><tr>{first_header_cell}<th>Quarter</th></tr></thead>"
+            "<tbody><tr><th>Sub</th><th>Units</th></tr>"
+            + "".join(f"<tr><td>r{i}</td><td>{i}</td></tr>" for i in range(30))
+            + "</tbody>"
+        )
+
+        chunks = self._chunk_captioned_table(
+            "Sales", body_html, max_characters=100, repeat_table_headers=True
+        )
+
+        assert len(chunks) > 1
+        assert all(len(c.text) <= 100 for c in chunks)
+        assert chunks[0].text.startswith("Sales Region") is caption_is_carried
+        assert ("<caption>Sales</caption>" in chunks[0].metadata.text_as_html) is caption_is_carried
+        assert all("<caption>" not in c.metadata.text_as_html for c in chunks[1:])
+        assert ("Omitting the table caption" in caplog.text) is not caption_is_carried
+        [table] = reconstruct_table_from_chunks(chunks)
+        assert table.text.split()[-1] == "29"
+
+    def it_reconstructs_a_split_table_that_has_no_caption(self):
+        rows = "".join(f"<tr><td>row{i}</td><td>{i}</td></tr>" for i in range(30))
+        html_table = f"<table><thead><tr><th>Name</th><th>Value</th></tr></thead>{rows}</table>"
+        table = HtmlTable.from_html_text(html_table)
+        opts = ChunkingOptions(max_characters=60, repeat_table_headers=True)
+
+        chunks = list(
+            _TableChunker.iter_chunks(
+                Table(table.text, metadata=ElementMetadata(text_as_html=html_table)),
+                overlap_prefix="",
+                opts=opts,
+            )
+        )
+
+        assert len(chunks) > 1
+        [reconstructed] = reconstruct_table_from_chunks(chunks)
+        assert reconstructed.text.split() == table.text.split()
+        html = fragment_fromstring(reconstructed.metadata.text_as_html)
+        assert html.xpath("./caption") == []
+        assert html.xpath("./thead/tr/th/text()") == ["Name", "Value"]
+        assert len(html.xpath("./tr")) == 30
+
+    def it_keeps_the_caption_of_a_captioned_table_that_needs_no_split(self):
+        html_table = (
+            "<table><caption>Lab Panel</caption>"
+            "<tr><th>Test</th><th>Value</th></tr><tr><td>Na</td><td>140</td></tr></table>"
+        )
+
+        chunks = list(
+            _TableChunker.iter_chunks(
+                Table(
+                    "Lab Panel Test Value Na 140", metadata=ElementMetadata(text_as_html=html_table)
+                ),
+                overlap_prefix="",
+                opts=ChunkingOptions(max_characters=500),
+            )
+        )
+
+        assert len(chunks) == 1
+        assert type(chunks[0]) is Table
+        assert chunks[0].text == "Lab Panel Test Value Na 140"
+        assert chunks[0].metadata.text_as_html.count("<caption>Lab Panel</caption>") == 1
+
+    @pytest.mark.parametrize("caption", ["", "   ", "\n\t "])
+    def it_carries_no_caption_when_the_caption_element_is_empty(
+        self, caption: str, caplog: pytest.LogCaptureFixture
+    ):
+        caplog.set_level(logging.DEBUG, logger="unstructured")
+        rows = "".join(f"<tr><td>row{i}</td><td>{i}</td></tr>" for i in range(30))
+
+        chunks = self._chunk_captioned_table(caption, rows, max_characters=60)
+
+        assert len(chunks) > 1
+        assert chunks[0].text.startswith("row0 0 ")
+        assert all("<caption" not in c.metadata.text_as_html for c in chunks)
+        assert "Omitting the table caption" not in caplog.text
+        [table] = reconstruct_table_from_chunks(chunks)
+        assert fragment_fromstring(table.metadata.text_as_html).xpath("./caption") == []
 
     @pytest.mark.parametrize(
         ("text", "overlap_prefix", "expected_value"),
