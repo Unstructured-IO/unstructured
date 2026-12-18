@@ -2,15 +2,20 @@ import io
 from importlib import reload
 from unittest.mock import MagicMock, patch
 
-from pdfminer.cmapdb import FileUnicodeMap
+import pytest
+from pdfminer.encodingdb import EncodingDB
 from pdfminer.layout import LTChar, LTContainer, LTFigure, LTLayoutContainer, LTTextBox, LTTextLine
 from pdfminer.pdftypes import PDFStream
+from pdfminer.psparser import LIT
 
 from test_unstructured.unit_utils import example_doc_path
 from unstructured.partition.pdf import partition_pdf
 from unstructured.partition.pdf_image.pdfminer_utils import (
     CustomPDFPageInterpreter,
+    CustomPDFResourceManager,
+    CustomPDFTrueTypeFont,
     CustomPDFType1Font,
+    CustomPDFType3Font,
     _is_duplicate_char,
     deduplicate_chars_in_text_line,
     extract_text_objects,
@@ -795,30 +800,169 @@ endcmap"""
         assert font1 is font2
 
 
-def _simple_font_with_tounicode(cid2unichr: dict[int, str], cid2unicode: dict[int, str]):
-    font = object.__new__(CustomPDFType1Font)
-    font.unicode_map = FileUnicodeMap()
-    font.unicode_map.cid2unichr = cid2unichr
-    font.cid2unicode = cid2unicode
-    return font
+def _tounicode_stream(mappings: dict[int, int]) -> PDFStream:
+    bfchar = b"".join(b"<%02X> <%04X>\n" % (code, unicode) for code, unicode in mappings.items())
+    return PDFStream(
+        {},
+        b"begincmap\n1 begincodespacerange <00> <FF> endcodespacerange\n"
+        + b"%d beginbfchar\n" % len(mappings)
+        + bfchar
+        + b"endbfchar\nendcmap",
+    )
 
 
-def test_to_unichr_recovers_glyph_the_tounicode_cmap_maps_to_nul():
-    font = _simple_font_with_tounicode({33: "\x00", 34: "A"}, {33: "\ufb03", 34: "B"})
+def _simple_font(
+    tounicode: dict[int, int],
+    encoding: object = None,
+    subtype: str = "Type1",
+    **extra_spec: object,
+):
+    spec: dict[str, object] = {
+        "Type": LIT("Font"),
+        "Subtype": LIT(subtype),
+        "BaseFont": LIT("Helvetica"),
+        "ToUnicode": _tounicode_stream(tounicode),
+        **extra_spec,
+    }
+    if encoding is not None:
+        spec["Encoding"] = encoding
+    return CustomPDFResourceManager().get_font(None, spec)
 
-    assert font.to_unichr(33) == "\ufb03"
-    assert font.to_unichr(34) == "A"
+
+def _differences(*items: object, base_encoding: str | None = "WinAnsiEncoding") -> dict:
+    encoding: dict[str, object] = {
+        "Type": LIT("Encoding"),
+        "Differences": [item if isinstance(item, int) else LIT(item) for item in items],
+    }
+    if base_encoding is not None:
+        encoding["BaseEncoding"] = LIT(base_encoding)
+    return encoding
 
 
-def test_to_unichr_keeps_nul_when_the_encoding_does_not_name_the_glyph():
-    font = _simple_font_with_tounicode({33: "\x00"}, {})
+class TestSimpleFontNulRecovery:
+    """Simple fonts whose ToUnicode CMap maps a character code to U+0000."""
 
-    assert font.to_unichr(33) == "\x00"
+    @pytest.mark.parametrize(
+        ("glyph_name", "expected"),
+        [
+            ("fi", "\ufb01"),
+            ("ff", "\ufb00"),
+            ("ffi", "\ufb03"),
+            ("uni0000", "\x00"),
+            ("g123", "\x00"),
+            (".notdef", "\x00"),
+        ],
+    )
+    def test_uses_the_character_of_the_differences_glyph_name(self, glyph_name, expected):
+        font = _simple_font({0x41: 0x0000}, _differences(0x41, glyph_name))
+
+        assert font.to_unichr(0x41) == expected
+
+    @pytest.mark.parametrize("glyph_name", ["g123", ".notdef"])
+    def test_unresolved_glyph_name_does_not_fall_back_to_the_base_encoding(self, glyph_name):
+        font = _simple_font({0x41: 0x0000}, _differences(0x41, glyph_name))
+
+        # -- pdfminer.six keeps the base encoding's "A" for a glyph name it cannot resolve --
+        assert font.cid2unicode[0x41] == "A"
+        assert font.to_unichr(0x41) == "\x00"
+
+    def test_differences_continue_from_the_last_code(self):
+        font = _simple_font(
+            {0x41: 0x0000, 0x42: 0x0000, 0x43: 0x0000},
+            _differences(0x41, "fi", "g123", "ffi"),
+        )
+
+        assert [font.to_unichr(code) for code in (0x41, 0x42, 0x43)] == ["\ufb01", "\x00", "\ufb03"]
+
+    def test_keeps_non_nul_tounicode_mappings(self):
+        font = _simple_font({0x41: 0x0042}, _differences(0x41, "fi"))
+
+        assert font.to_unichr(0x41) == "B"
+        assert font.to_unichr(0x43) == "C"
+
+    def test_uses_an_explicitly_named_encoding(self):
+        font = _simple_font({0x41: 0x0000}, LIT("WinAnsiEncoding"))
+
+        assert font.to_unichr(0x41) == "A"
+
+    def test_uses_an_explicit_base_encoding_under_differences(self):
+        font = _simple_font({0x41: 0x0000}, _differences(0x42, "fi"))
+
+        assert font.to_unichr(0x41) == "A"
+
+    def test_keeps_nul_when_the_encoding_is_implicit(self):
+        font = _simple_font({0x41: 0x0000})
+
+        assert font.to_unichr(0x41) == "\x00"
+
+    def test_keeps_nul_for_an_implicit_base_encoding_under_differences(self):
+        font = _simple_font(
+            {0x41: 0x0000, 0x42: 0x0000}, _differences(0x42, "fi", base_encoding=None)
+        )
+
+        assert font.to_unichr(0x41) == "\x00"
+        assert font.to_unichr(0x42) == "\ufb01"
+
+    def test_keeps_nul_for_an_unknown_encoding_name(self):
+        font = _simple_font({0x41: 0x0000}, LIT("NoSuchEncoding"))
+
+        assert font.to_unichr(0x41) == "\x00"
+
+    def test_uses_the_encoding_of_an_embedded_type1_font_program(self):
+        header = b"/Encoding 256 array\ndup 65 /fi put\ndup 66 /g123 put\nreadonly def\n"
+        descriptor = {
+            "Type": LIT("FontDescriptor"),
+            "FontName": LIT("EmbeddedType1"),
+            "Flags": 32,
+            "FontBBox": [0, -200, 1000, 800],
+            "FontFile": PDFStream({"Length1": len(header)}, header),
+        }
+        font = _simple_font(
+            {0x41: 0x0000, 0x42: 0x0000},
+            BaseFont=LIT("EmbeddedType1"),
+            FontDescriptor=descriptor,
+        )
+
+        assert font.to_unichr(0x41) == "\ufb01"
+        assert font.to_unichr(0x42) == "\x00"
+
+    @pytest.mark.parametrize(
+        ("subtype", "font_class", "extra_spec"),
+        [
+            ("Type1", CustomPDFType1Font, {}),
+            ("MMType1", CustomPDFType1Font, {}),
+            ("TrueType", CustomPDFTrueTypeFont, {}),
+            (
+                "Type3",
+                CustomPDFType3Font,
+                {"FontBBox": [0, 0, 1000, 1000], "FontMatrix": [0.001, 0, 0, 0.001, 0, 0]},
+            ),
+        ],
+    )
+    def test_applies_to_every_simple_font_subtype(self, subtype, font_class, extra_spec):
+        font = _simple_font(
+            {0x41: 0x0000, 0x42: 0x0000},
+            _differences(0x41, "ffi", ".notdef"),
+            subtype=subtype,
+            **extra_spec,
+        )
+
+        assert type(font) is font_class
+        assert font.to_unichr(0x41) == "\ufb03"
+        assert font.to_unichr(0x42) == "\x00"
+
+    def test_leaves_the_shared_encoding_tables_unchanged(self):
+        before = {name: dict(table) for name, table in EncodingDB.encodings.items()}
+
+        _simple_font({0x41: 0x0000}, _differences(0x41, "g123", "fi"))
+        _simple_font({0x41: 0x0000}, LIT("WinAnsiEncoding"))
+
+        assert EncodingDB.encodings == before
 
 
-def _pdf_with_nul_ligature_mapping() -> bytes:
-    """One page of Helvetica text where character code 33 is the "fi" ligature by its
-    encoding but is mapped to U+0000 by the ToUnicode CMap."""
+def _pdf_with_differences_glyph_mapped_to_nul(glyph_name: str) -> bytes:
+    """One page of Helvetica text, "eAcient", where the font's encoding names code 0x41
+    `glyph_name` on top of WinAnsiEncoding and its ToUnicode CMap maps 0x41 to U+0000."""
     from pypdf import PdfWriter
     from pypdf.generic import (
         ArrayObject,
@@ -835,14 +979,16 @@ def _pdf_with_nul_ligature_mapping() -> bytes:
     tounicode.set_data(
         b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n"
         b"1 begincodespacerange <00> <FF> endcodespacerange\n"
-        b"1 beginbfchar <21> <0000> endbfchar\n"
+        b"1 beginbfchar <41> <0000> endbfchar\n"
         b"endcmap CMapName currentdict /CMap defineresource pop end end"
     )
     encoding = DictionaryObject(
         {
             NameObject("/Type"): NameObject("/Encoding"),
             NameObject("/BaseEncoding"): NameObject("/WinAnsiEncoding"),
-            NameObject("/Differences"): ArrayObject([NumberObject(33), NameObject("/fi")]),
+            NameObject("/Differences"): ArrayObject(
+                [NumberObject(0x41), NameObject(f"/{glyph_name}")]
+            ),
         }
     )
     font = DictionaryObject(
@@ -858,7 +1004,7 @@ def _pdf_with_nul_ligature_mapping() -> bytes:
         {NameObject("/Font"): DictionaryObject({NameObject("/F1"): writer._add_object(font)})}
     )
     content = DecodedStreamObject()
-    content.set_data(b"BT /F1 24 Tf 20 40 Td (e!cient) Tj ET")
+    content.set_data(b"BT /F1 24 Tf 20 40 Td (eAcient) Tj ET")
     page[NameObject("/Contents")] = writer._add_object(content)
 
     buffer = io.BytesIO()
@@ -866,10 +1012,19 @@ def _pdf_with_nul_ligature_mapping() -> bytes:
     return buffer.getvalue()
 
 
-def test_open_pdfminer_pages_generator_extracts_ligature_mapped_to_nul():
-    pdf_bytes = io.BytesIO(_pdf_with_nul_ligature_mapping())
+@pytest.mark.parametrize(
+    ("glyph_name", "expected_text"),
+    [
+        ("fi", "e\ufb01cient"),
+        ("ff", "e\ufb00cient"),
+        ("ffi", "e\ufb03cient"),
+        ("g123", "e\x00cient"),
+        (".notdef", "e\x00cient"),
+    ],
+)
+def test_open_pdfminer_pages_generator_with_glyph_mapped_to_nul(glyph_name, expected_text):
+    pdf_bytes = io.BytesIO(_pdf_with_differences_glyph_mapped_to_nul(glyph_name))
     _, page_layout = next(open_pdfminer_pages_generator(pdf_bytes))
     text = "".join(obj.get_text() for obj in page_layout if isinstance(obj, LTTextBox))
 
-    assert "\x00" not in text
-    assert text.strip() == "e\ufb01cient"
+    assert text.strip() == expected_text

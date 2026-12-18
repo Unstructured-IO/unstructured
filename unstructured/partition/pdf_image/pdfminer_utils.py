@@ -7,10 +7,12 @@ from typing import BinaryIO, List, Mapping, Optional, Tuple, Union
 from pdfminer import settings as pdfminer_settings
 from pdfminer.cmapdb import CMap, CMapDB
 from pdfminer.converter import PDFPageAggregator
+from pdfminer.encodingdb import EncodingDB, name2unicode
 from pdfminer.layout import LAParams, LTChar, LTContainer, LTImage, LTItem, LTTextLine
 from pdfminer.pdffont import (
     PDFCIDFont,
     PDFFontError,
+    PDFSimpleFont,
     PDFTrueTypeFont,
     PDFType1Font,
     PDFType3Font,
@@ -22,10 +24,11 @@ from pdfminer.pdftypes import (
     LITERALS_ASCIIHEX_DECODE,
     LITERALS_FLATE_DECODE,
     PDFStream,
+    list_value,
     resolve1,
 )
 from pdfminer.psexceptions import PSSyntaxError
-from pdfminer.psparser import literal_name
+from pdfminer.psparser import PSLiteral, literal_name
 from pydantic import BaseModel
 
 from unstructured.logger import logger
@@ -261,6 +264,42 @@ class CustomPDFCIDFont(PDFCIDFont):
             return CMap()
 
 
+def _encoding_glyph_characters(font: PDFSimpleFont, spec: Mapping) -> Mapping[int, str]:
+    """Map each character code of a simple font to the character its glyph name denotes.
+
+    Only codes whose glyph is named by the font's explicit encoding are included: a
+    predefined encoding named by ``/Encoding`` or ``/BaseEncoding``, the resolvable names
+    in ``/Differences``, or the encoding read from an embedded Type 1 font program. A
+    ``/Differences`` name that does not denote a character, such as ``/.notdef`` or
+    ``/g123``, removes its code, because the base encoding's character for that code is
+    no longer the glyph being drawn. An implicit base encoding contributes nothing: the PDF
+    then takes it from the font program, which pdfminer.six does not read, so pdfminer.six's
+    default for it is only a guess.
+    """
+    if "Encoding" not in spec:
+        # -- PDFType1Font reads the encoding from an embedded font program into a dict of
+        # -- its own; every other font without /Encoding has only an implicit encoding.
+        return font.cid2unicode if hasattr(font, "fontfile") else {}
+
+    encoding = resolve1(spec["Encoding"])
+    if not isinstance(encoding, dict):
+        return EncodingDB.encodings.get(literal_name(encoding), {})
+
+    base_name = literal_name(encoding["BaseEncoding"]) if "BaseEncoding" in encoding else None
+    characters = dict(EncodingDB.encodings.get(base_name, {})) if base_name else {}
+    code = 0
+    for item in list_value(encoding.get("Differences", [])):
+        if isinstance(item, int):
+            code = item
+        elif isinstance(item, PSLiteral):
+            try:
+                characters[code] = name2unicode(item.name)
+            except (KeyError, ValueError):
+                characters.pop(code, None)
+            code += 1
+    return characters
+
+
 class GlyphNameFallbackMixin:
     """Recover characters that a simple font's ToUnicode CMap maps to U+0000.
 
@@ -269,14 +308,20 @@ class GlyphNameFallbackMixin:
     emits a NUL character in place of the glyph, so "efficient" comes out as "e\\x00cient".
     The font's encoding usually still names the glyph (``/Differences [... /ffi ...]``),
     and that name maps to the right character, so it is used whenever the CMap yields NUL.
+    When the encoding does not establish a character for the code, NUL is kept.
     """
 
-    cid2unicode: dict[int, str]
+    def __init__(self, rsrcmgr: PDFResourceManager, spec: Mapping) -> None:
+        super().__init__(rsrcmgr, spec)  # type: ignore[call-arg]
+        self._encoding_glyph_characters = _encoding_glyph_characters(
+            self,  # type: ignore[arg-type]
+            spec,
+        )
 
     def to_unichr(self, cid: int) -> str:
         text = super().to_unichr(cid)  # type: ignore[misc]
         if text == "\x00":
-            return self.cid2unicode.get(cid) or text
+            return self._encoding_glyph_characters.get(cid, text)
         return text
 
 
