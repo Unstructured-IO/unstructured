@@ -1,4 +1,3 @@
-from collections import namedtuple
 from typing import Optional
 from unittest.mock import MagicMock, patch
 
@@ -322,11 +321,11 @@ def google_vision_text_annotation():
 
 @pytest.fixture()
 def google_vision_client(google_vision_text_annotation):
-    Response = namedtuple("Response", "full_text_annotation")
+    from google.cloud.vision import AnnotateImageResponse
 
     class FakeGoogleVisionClient:
         def document_text_detection(self, image, image_context):
-            return Response(full_text_annotation=google_vision_text_annotation)
+            return AnnotateImageResponse(full_text_annotation=google_vision_text_annotation)
 
     class OCRAgentFakeGoogleVision(OCRAgentGoogleVision):
         def __init__(self, language: Optional[str] = None):
