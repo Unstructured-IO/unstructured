@@ -1,0 +1,66 @@
+name: Scan Published Image
+
+# Scans the published image for known vulnerabilities and reports them as
+# code scanning alerts. Runs after each publish and weekly, so CVEs disclosed
+# after a release still surface. Findings never block a publish.
+
+on:
+  workflow_run:
+    workflows: ["Build And Push Docker Image"]
+    types: [completed]
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main')
+    # The image needs more disk than standard hosted runners guarantee.
+    runs-on: opensource-linux-8core
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      - name: Select published commit
+        id: image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISHED_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          # Scheduled and manual runs scan the image from main's latest successful publish.
+          sha="$PUBLISHED_SHA"
+          if [ -z "$sha" ]; then
+            sha=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow docker-publish.yml \
+              --branch main --status success --limit 1 --json headSha --jq '.[0].headSha')
+          fi
+          if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::No successful publish found to scan"
+            exit 1
+          fi
+          echo "sha=$sha" >>"$GITHUB_OUTPUT"
+          echo "ref=registry:quay.io/unstructured-io/unstructured:${sha:0:7}" >>"$GITHUB_OUTPUT"
+      - name: Scan image
+        id: scan
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        env:
+          GRYPE_PLATFORM: linux/amd64
+        with:
+          image: ${{ steps.image.outputs.ref }}
+          grype-version: v0.122.1
+          only-fixed: true
+          fail-build: false
+          output-format: sarif
+      - name: Upload results to code scanning
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: ${{ steps.scan.outputs.sarif }}
+          category: container-image
+          ref: refs/heads/main
+          sha: ${{ steps.image.outputs.sha }}
