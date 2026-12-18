@@ -5,21 +5,24 @@ Suitable for use with `.eml` files, which can be exported from many email client
 
 from __future__ import annotations
 
+import codecs
 import copy
 import datetime as dt
 import email
+import email.encoders
 import email.policy
 import email.utils
 import io
 import os
 import re
-from email.message import EmailMessage, MIMEPart
+from email.message import EmailMessage, Message, MIMEPart
 from functools import cached_property
 from typing import IO, Any, Final, Iterator, cast
 
 from dateutil import parser
 
 from unstructured.documents.elements import Element, ElementMetadata
+from unstructured.file_utils.encoding import detect_file_encoding
 from unstructured.file_utils.model import FileType
 from unstructured.logger import logger
 from unstructured.partition.common import EXPECTED_ATTACHMENT_ERRORS
@@ -37,6 +40,45 @@ VALID_CONTENT_SOURCES: Final[tuple[str, ...]] = ("text/html", "text/plain")
 # -- escapes with a backslash --
 _SPECIALS_RE: Final[re.Pattern[str]] = re.compile(r'[][\\()<>@,:;".]')
 _ESCAPES_RE: Final[re.Pattern[str]] = re.compile(r'[\\"]')
+
+
+def _is_euc_kr(charset: str) -> bool:
+    """Whether Python reads the charset label `charset` as the strict EUC-KR codec."""
+    try:
+        return codecs.lookup(charset).name == "euc_kr"
+    except LookupError:
+        return False
+
+
+def _part_content(part: MIMEPart) -> str | bytes | Message:
+    """Read MIME content, detecting text encoding if its charset name is unknown.
+
+    Korean mail clients label text written in code page 949 as `ks_c_5601-1987` or `euc-kr`.
+    Python reads those labels as strict EUC-KR (KS X 1001), which lacks most Hangul syllables
+    (8,822 of 11,172, such as "똠" or "뷁"), so each of them became U+FFFD. Such text is decoded
+    as EUC-KR when it is valid EUC-KR, as before, and otherwise as cp949, its superset, the way
+    browsers read these labels.
+    """
+    charset = part.get_content_charset()
+    if part.get_content_maintype() == "text" and charset and _is_euc_kr(charset):
+        payload = part.get_payload(decode=True)
+        if isinstance(payload, bytes):
+            try:
+                return payload.decode("euc_kr")
+            except UnicodeDecodeError:
+                return payload.decode("cp949", errors="replace")
+    try:
+        return part.get_content()
+    except LookupError:
+        # A charset label is only meaningful for text. Keep errors from unsupported
+        # non-text content handlers visible rather than treating binary data as text.
+        if part.get_content_maintype() != "text":
+            raise
+        payload = part.get_payload(decode=True)
+        if not isinstance(payload, bytes):
+            raise
+        _, content = detect_file_encoding(file=payload)
+        return content
 
 
 def _format_address(name: str, address: str) -> str:
@@ -84,7 +126,9 @@ def partition_email(
         content_source: The preferred message body. Many emails contain both a plain-text and an
             HTML version of the message body. By default, the HTML version will be used when
             available. Specifying "text/plain" will cause the plain-text version to be preferred.
-            When the preferred version is not available, the other version will be used.
+            When the preferred version is not available or produces no elements after partitioning,
+            the other version will be tried. A nonempty preferred version is returned without
+            combining the MIME alternatives.
         metadata_filename: The file-path to use for metadata purposes. Useful when the target file
             is specified as a file-like object or when `filename` is a temporary file and the
             original file-path is known or a more meaningful file-path is desired.
@@ -100,6 +144,10 @@ def partition_email(
     `chunking_strategy` can be used and will be passed along to the decorators that implement
     those functions. Further, any keyword arguments applicable to HTML will be passed along to the
     HTML partitioner when processing an HTML message body.
+
+    HTML-only options, including `skip_headers_and_footers`, do not filter the plain-text rendition.
+    If HTML filtering leaves no elements, a plain-text fallback can return text that was present in
+    the removed HTML header or footer.
     """
     ctx = EmailPartitioningContext.load(
         file_path=filename,
@@ -313,15 +361,14 @@ class EmailPartitioningContext:
     @cached_property
     def _sent_date(self) -> str | None:
         """ISO-8601 str representation of message sent-date, if available."""
-        date_str = self.msg.get("Date")
-        if not date_str:
-            return None
         try:
+            date_str = self.msg.get("Date")
+            if not date_str:
+                return None
             sent_date = parser.parse(date_str)
-        except (parser.ParserError, TypeError, ValueError):
+            return sent_date.astimezone(dt.timezone.utc).isoformat(timespec="seconds")
+        except (parser.ParserError, TypeError, ValueError, OverflowError):
             return None
-
-        return sent_date.astimezone(dt.timezone.utc).isoformat(timespec="seconds")
 
     def _validate(self) -> EmailPartitioningContext:
         """Raise on first invalid option, return self otherwise."""
@@ -381,8 +428,24 @@ class _EmailPartitioner:
         if body_part is None:
             return
 
+        elements = self._iter_body_part_elements(body_part)
+        first_element = next(elements, None)
+        if first_element is not None:
+            yield first_element
+            yield from elements
+            return
+
+        # An empty preferred alternative must not hide a usable rendition of the message.
+        # get_body still excludes attachment parts when selecting the fallback.
+        other_type = "plain" if body_part.get_content_type() == "text/html" else "html"
+        alternative = self._ctx.msg.get_body(preferencelist=(other_type,))
+        if alternative is not None and alternative is not body_part:
+            yield from self._iter_body_part_elements(alternative)
+
+    def _iter_body_part_elements(self, body_part: MIMEPart) -> Iterator[Element]:
+        """Partition one selected text body without duplicating MIME alternatives."""
         content_type = body_part.get_content_type()
-        content = body_part.get_content()
+        content = _part_content(body_part)
         assert isinstance(content, str)
 
         if content_type == "text/html":
@@ -428,13 +491,19 @@ class _AttachmentPartitioner:
 
         file = io.BytesIO(self._file_bytes)
 
+        partitioning_kwargs = self._ctx.partitioning_kwargs
+        # -- a `message/rfc822` part is an email whatever its first header is; libmagic reports
+        # -- e.g. a message starting with "MIME-Version:" as "text/plain" --
+        if self._attachment.get_content_type() == "message/rfc822":
+            partitioning_kwargs = {**partitioning_kwargs, "content_type": "message/rfc822"}
+
         # -- partition the attachment --
         try:
             elements = partition(
                 file=file,
                 metadata_filename=self._attachment_file_name,
                 metadata_last_modified=self._ctx.metadata_last_modified,
-                **self._ctx.partitioning_kwargs,
+                **partitioning_kwargs,
             )
         except BaseException as e:
             if not isinstance(e, EXPECTED_ATTACHMENT_ERRORS):
@@ -477,13 +546,45 @@ class _AttachmentPartitioner:
         if self._attachment.get_content_type().startswith("multipart/"):
             return self._serialized_multipart_bytes
 
-        content = self._attachment.get_content()
+        content = _part_content(self._attachment)
 
         if isinstance(content, str):
             return content.encode("utf-8")
 
+        # -- a `message/rfc822` part (a message forwarded as an attachment, a returned message in a
+        # -- bounce, each part of a `multipart/digest`) gets the enclosed message, not bytes --
+        if isinstance(content, Message):
+            return self._serialize_message(content)
+
         assert isinstance(content, bytes)
         return content
+
+    @staticmethod
+    def _serialize_message(message: Message) -> bytes:
+        """Serialized bytes of `message`, the email enclosed in a `message/rfc822` attachment.
+
+        `as_bytes()` writes the body of each part as is, except that it rewrites each CR in it,
+        alone or in a CRLF, as LF. Unless the part is in Base64, which ignores line breaks, that
+        corrupts binary data such as a PNG image, whatever the Content-Transfer-Encoding says
+        ("binary", "8bit", or none, i.e. "7bit"). So re-encode each part whose decoded bytes hold a
+        CR in Base64, from those bytes, on a *copy* first; `message` belongs to the parsed email
+        and is left as is. Each part then reaches its partitioner with the same bytes as when the
+        enclosed email is partitioned on its own.
+        """
+        enclosed = copy.deepcopy(message)
+        for part in enclosed.walk():
+            if part.is_multipart():
+                continue
+            # -- the same test for Base64 that `get_payload(decode=True)` makes --
+            if str(part.get("Content-Transfer-Encoding", "")).lower() == "base64":
+                continue
+            data = part.get_payload(decode=True)
+            if not data or b"\r" not in data:
+                continue
+            del part["Content-Transfer-Encoding"]
+            part.set_payload(data)
+            email.encoders.encode_base64(part)
+        return enclosed.as_bytes()
 
     @cached_property
     def _serialized_multipart_bytes(self) -> bytes:
