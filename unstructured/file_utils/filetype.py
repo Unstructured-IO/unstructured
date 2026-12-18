@@ -65,6 +65,16 @@ except ImportError:
     LIBMAGIC_AVAILABLE = False  # pyright: ignore[reportConstantRedefinition]
 
 
+def normalize_content_type(content_type: str | None) -> str | None:
+    """Normalize an asserted media type, retaining explicitly registered parameterized types."""
+    if not content_type:
+        return content_type
+    value = content_type.strip().lower()
+    if ";" in value and FileType.from_mime_type(value) is not None:
+        return value
+    return value.partition(";")[0].rstrip()
+
+
 def detect_filetype(
     file_path: str | None = None,
     file: IO[bytes] | tempfile.SpooledTemporaryFile | None = None,
@@ -466,7 +476,7 @@ class _FileTypeDetectionContext:
         self._file_path_arg = file_path
         self._file_arg = file
         self._encoding_arg = encoding
-        self._content_type = content_type
+        self._content_type = normalize_content_type(content_type)
         self._metadata_file_path = metadata_file_path
 
     @classmethod
@@ -499,7 +509,7 @@ class _FileTypeDetectionContext:
         """
         # -- Note `._content_type` is mutable via `.invalidate_content_type()` so this cannot be a
         # -- `@cached_property`.
-        return self._content_type.lower() if self._content_type else None
+        return self._content_type or None
 
     @cached_property
     def encoding(self) -> str:
