@@ -371,6 +371,67 @@ def test_partition_from_url_includes_provided_headers_in_request(safe_get_: Mock
 # ================================================================================================
 
 
+def test_partition_html_keeps_alt_text_when_an_image_has_no_source():
+    """A source-less `<img>` is text, not a hole in the sentence.
+
+    Table cells already use the alt text when that is all a cell holds. The same image in a
+    paragraph was dropped, and the words before and after it became two elements.
+    """
+    elements = partition_html(
+        text='<p>See <img alt="the diagram"> please.</p><p>Hello<img> there.</p>',
+        languages=[""],
+    )
+
+    assert [element.text for element in elements] == [
+        "See the diagram please.",
+        "Hello there.",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("tag", "emphasis"),
+    [("b", "b"), ("strong", "b"), ("i", "i"), ("em", "i")],
+)
+def test_partition_html_annotates_sourceless_image_alt_and_tail_inside_emphasis(
+    tag: str, emphasis: str
+):
+    """Alt text and the text after a source-less image keep the emphasis that wraps them."""
+    elements = partition_html(
+        text=f'<p><{tag}>Total <img alt="USD"> 100</{tag}></p>',
+        languages=[""],
+    )
+
+    (element,) = elements
+    assert element.text == "Total USD 100"
+    assert element.metadata.emphasized_text_contents == ["Total", "USD", "100"]
+    assert element.metadata.emphasized_text_tags == [emphasis, emphasis, emphasis]
+
+
+def test_partition_html_keeps_alt_padding_as_a_word_boundary():
+    """Padding in the alt value is a space between the neighboring words, not part of them."""
+    elements = partition_html(text='<p>Total<img alt=" USD ">100</p>', languages=[""])
+
+    assert [element.text for element in elements] == ["Total USD 100"]
+
+
+def test_partition_html_keeps_spacing_from_a_whitespace_only_alt():
+    """An alt value that is only whitespace still separates the words around the image."""
+    elements = partition_html(text='<p>Total<img alt=" ">100</p>', languages=[""])
+
+    assert [element.text for element in elements] == ["Total 100"]
+
+
+def test_partition_html_preserves_alt_whitespace_inside_preformatted_text():
+    """`<pre>` keeps the alt characters, including a value that is only spaces."""
+    padded = partition_html(text='<pre>Total<img alt=" USD ">100</pre>', languages=[""])
+    spaces = partition_html(text='<pre>Total<img alt="  ">100</pre>', languages=[""])
+
+    assert [element.category for element in padded] == ["CodeSnippet"]
+    assert padded[0].text == "Total USD 100"
+    assert [element.category for element in spaces] == ["CodeSnippet"]
+    assert spaces[0].text == "Total  100"
+
+
 def test_partition_html_on_ideas_page():
     elements = partition_html(example_doc_path("ideas-page.html"))
 
