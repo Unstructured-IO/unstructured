@@ -9,9 +9,11 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from lxml.html import fragment_fromstring
 
 from test_unstructured.unit_utils import FixtureRequest, Mock, function_mock
 from unstructured.chunking.basic import chunk_elements
+from unstructured.chunking.dispatch import reconstruct_table_from_chunks
 from unstructured.documents.elements import (
     CodeSnippet,
     CompositeElement,
@@ -182,6 +184,93 @@ def test_it_repeats_table_headers_by_default_but_can_opt_out():
         "Header A Header B Subhead A Subhead B Body 1 Alpha",
         "Body 2 Bravo Body 3 Charlie Body 4 Delta",
     ]
+
+
+_CHART_TH = '<tr><th><img src="chart.png" alt="Chart"/></th></tr>'
+_LEGEND_TH = '<tr><th><img src="legend.png" alt="Legend"/></th></tr>'
+_LOREM = " ".join(["Lorem ipsum dolor sit amet."] * 8)
+_CHART = {"src": "chart.png", "alt": "Chart"}
+_LEGEND = {"src": "legend.png", "alt": "Legend"}
+
+
+@pytest.mark.parametrize(
+    ("table_html", "max_characters", "expected_imgs"),
+    [
+        pytest.param(
+            f"<table>{_CHART_TH}<tr><td>{_LOREM[:80]}</td></tr></table>",
+            80,
+            [_CHART],
+            id="body-fits-in-first-chunk",
+        ),
+        pytest.param(
+            f"<table>{_CHART_TH}<tr><td>{_LOREM[:200]}</td></tr></table>",
+            80,
+            [_CHART],
+            id="body-spans-chunks",
+        ),
+        pytest.param(
+            f"<table><thead>{_CHART_TH}{_LEGEND_TH}</thead><tr><td>{_LOREM[:200]}</td></tr></table>",
+            80,
+            [_CHART, _LEGEND],
+            id="two-header-rows",
+        ),
+        pytest.param(
+            f"<table>{_CHART_TH}"
+            f'<tr><td rowspan="2">{"A" * 29}.</td><td>{"B" * 39}.</td></tr>'
+            f"<tr><td>{'C' * 39}.</td></tr>"
+            "</table>",
+            100,
+            [_CHART],
+            id="oversized-rowspan-group",
+        ),
+    ],
+)
+def test_it_keeps_an_image_only_table_header_when_a_split_table_is_reconstructed(
+    table_html: str, max_characters: int, expected_imgs: list[dict[str, str]]
+):
+    table_text = " ".join(fragment_fromstring(table_html).itertext())
+    table = Table(table_text, metadata=ElementMetadata(text_as_html=table_html))
+
+    chunks = chunk_elements([table], max_characters=max_characters)
+    [reconstructed] = reconstruct_table_from_chunks(chunks)
+
+    assert all(chunk.text.strip() for chunk in chunks)
+    assert chunks[0].metadata.num_carried_over_header_rows == 0
+    assert reconstructed.metadata.text_as_html is not None
+    imgs = fragment_fromstring(reconstructed.metadata.text_as_html).xpath(".//img")
+    assert [dict(img.attrib) for img in imgs] == expected_imgs
+
+
+def test_it_keeps_each_text_less_header_row_once_when_they_span_more_than_one_fragment():
+    # -- with this many header rows, the row separators alone fill the window, so the header rows
+    # -- are flushed in more than one fragment --
+    header_rows = "".join(f'<tr><th><img src="h{i}.png"/></th></tr>' for i in range(52))
+    table_html = (
+        f"<table><thead>{header_rows}</thead>"
+        "<tr><td>Lorem ipsum dolor sit amet, consectetur.</td></tr>"
+        "<tr><td>Sed do eiusmod tempor incididunt ut labore.</td></tr>"
+        "</table>"
+    )
+    table_text = " ".join(fragment_fromstring(table_html).itertext())
+    table = Table(table_text, metadata=ElementMetadata(text_as_html=table_html))
+
+    chunks = chunk_elements([table], max_characters=50)
+    [reconstructed] = reconstruct_table_from_chunks(chunks)
+
+    assert all(chunk.text.strip() for chunk in chunks)
+    assert reconstructed.metadata.text_as_html is not None
+    rows = fragment_fromstring(reconstructed.metadata.text_as_html).xpath(".//tr")
+    assert len(rows) == 54
+    assert len(fragment_fromstring(reconstructed.metadata.text_as_html).xpath(".//img")) == 52
+
+
+def test_it_chunks_the_table_text_when_the_table_html_has_no_text():
+    table_html = "<table>" + "<tr><td></td><td></td></tr>" * 20 + "</table>"
+    table = Table("Quarterly revenue by region", metadata=ElementMetadata(text_as_html=table_html))
+
+    chunks = chunk_elements([table], max_characters=80)
+
+    assert [chunk.text for chunk in chunks] == ["Quarterly revenue by region"]
 
 
 def test_skip_table_chunking_passes_oversized_table_through_unchanged():
