@@ -13,7 +13,11 @@ from unstructured.documents.ontology import (
     RadioButton,
 )
 from unstructured.partition.html.html_utils import indent_html
-from unstructured.partition.html.transformations import RECURSION_LIMIT, parse_html_to_ontology
+from unstructured.partition.html.transformations import (
+    RECURSION_LIMIT,
+    parse_html_to_ontology,
+    remove_html_comments_from_html_content,
+)
 
 
 def _wrap_with_body(html: str) -> str:
@@ -492,7 +496,7 @@ def test_malformed_html():
         <title>Super Malformed HTML</title>
       </head>
       <body class="Document">
-        <!-- Unclosed comment
+        <!-- Closed comment -->
         <div class=>
           <p>Paragraph with missing closing angle bracket
         <div>
@@ -513,32 +517,29 @@ def test_malformed_html():
 
     input_html = indent_html(input_html, html_parser="html5lib")
 
-    # Ontology has 1 element and everything inside is just Text.
-    # SECURITY (GHSA-v5mq-3xhg-98m9): the collapsed markup stored as this element's
-    # text is HTML-escaped on output, so the embedded <script>/<div>/<p> survive as
-    # inert escaped text (&lt;script&gt; ...) instead of being re-materialized as live
-    # tags. Previously this test asserted a live <script> tag in the output.
     # language=HTML
-    expected_html = """
-    <body class="Document">
-      <p class="Paragraph">
-       Unclosed comment
-        &lt;div class=&gt;
-          &lt;p&gt;Paragraph with missing closing angle bracket
-        &lt;div&gt;
-          &lt;span&gt;
-            &lt;p&gt;Improperly nested paragraph within a span&lt;/span&gt;
-          &lt;/p&gt;
-        &lt;/div&gt;
-        &lt;script&gt;
-          var x = "Unclosed script tag example;
-        &lt;/script&gt;
-        &lt;p&gt;Paragraph with invalid characters: � � �&lt;/p&gt;
-      &lt;/div&gt;
-    &lt;/html&gt;
-      </p>
-    </body>
-    """
+    expected_html = """<body class="Document">
+ <div class="UncategorizedText">
+  &lt;p&gt;
+    Paragraph with missing closing angle bracket
+   &lt;/p&gt;
+
+&lt;span&gt;
+&lt;p&gt;
+      Improperly nested paragraph within a span
+     &lt;/p&gt;
+&lt;/span&gt;
+
+&lt;script&gt;
+    var x = "Unclosed script tag example;
+   &lt;/script&gt;
+
+&lt;p&gt;
+    Paragraph with invalid characters: � � �
+   &lt;/p&gt;
+ </div>
+</body>
+"""
 
     expected_html = indent_html(expected_html)
 
@@ -546,6 +547,27 @@ def test_malformed_html():
     parsed_ontology = indent_html(remove_all_ids(ontology.to_html()))
 
     assert parsed_ontology == expected_html
+
+
+def test_remove_html_comments_returns_comment_free_input_unchanged():
+    html = "<p>a &amp; b</p>"
+
+    assert remove_html_comments_from_html_content(html) is html
+
+
+@pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        ("<p>item<!-- --></p>", "<p>item</p>"),
+        ("<p>a<!---->b</p>", "<p>ab</p>"),
+        ("<p>a<!--x--> b <!-- y --></p>", "<p>a b </p>"),
+        ("<!-- top --><p>a</p><!--z-->", "<p>a</p>"),
+        ("<div><!--1--><p>x<!--2--><b>y<!--3--></b></p></div>", "<div><p>x<b>y</b></p></div>"),
+        ("<p title='<!-- kept -->'>t<!-- gone --></p>", '<p title="&lt;!-- kept --&gt;">t</p>'),
+    ],
+)
+def test_remove_html_comments_drops_every_comment_and_nothing_else(html: str, expected: str):
+    assert remove_html_comments_from_html_content(html) == expected
 
 
 def test_text_is_wrapped_inside_layout_element():

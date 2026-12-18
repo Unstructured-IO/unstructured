@@ -1,3 +1,5 @@
+import pytest
+
 from unstructured.partition.html import partition_html
 
 
@@ -162,3 +164,96 @@ def test_attr_and_html_inside_table_cell_is_kept():
         '<input checked="" class="Checkbox" type="checkbox"/>' in table.metadata.text_as_html
     )  # class is removed
     assert 'colspan="2"' in table.metadata.text_as_html
+
+
+def test_html_comment_only_page_emits_no_text():
+    html = '<div class="Page"><!-- hidden note --></div>'
+
+    elements = partition_html(text=html, html_parser_version="v2", unique_element_ids=False)
+
+    assert [e.text for e in elements if e.text] == []
+
+
+def test_html_comment_beside_a_paragraph_does_not_leak_into_the_page_text():
+    # language=HTML
+    html = """
+    <div class="Page">
+        <p class="NarrativeText">Visible</p>
+        <!-- hidden note -->
+        <p class="NarrativeText">Also visible</p>
+    </div>
+    """
+
+    elements = partition_html(text=html, html_parser_version="v2", unique_element_ids=False)
+
+    assert [e.text for e in elements if e.text] == ["Visible Also visible"]
+
+
+def test_html_comment_inside_a_text_leaf_does_not_leak_into_its_text():
+    html = '<div class="Page"><p class="NarrativeText">Visible<!-- hidden note --> text</p></div>'
+
+    elements = partition_html(text=html, html_parser_version="v2", unique_element_ids=False)
+
+    assert [e.text for e in elements if e.text] == ["Visible text"]
+
+
+def test_html_comment_between_text_pieces_does_not_split_a_word():
+    html = '<div class="Page"><p class="NarrativeText">item<!-- -->s</p></div>'
+
+    elements = partition_html(text=html, html_parser_version="v2", unique_element_ids=False)
+
+    assert [e.text for e in elements if e.text] == ["items"]
+
+
+def test_html_comment_nested_in_collapsed_markup_does_not_leak_into_text_as_html():
+    html = '<div class="Page"><span><b>Hi<!-- hidden note --></b></span></div>'
+
+    elements = partition_html(text=html, html_parser_version="v2", unique_element_ids=False)
+
+    text_as_html = [e.metadata.text_as_html for e in elements if e.text]
+    assert text_as_html == ['<span class="UncategorizedText">&lt;b&gt;Hi&lt;/b&gt;</span>']
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '<p class="NarrativeText">a<!--HIDDEN-->b</p><!--HIDDEN-->'
+        '<p class="NarrativeText">c<!--HIDDEN-->d</p>',
+        '<p class="NarrativeText">a<!--HIDDEN--><!--HIDDEN-->b</p>',
+        "<table><tr><!--HIDDEN--><td>a<!--HIDDEN-->b</td></tr><!--HIDDEN--></table>",
+        "<ul><!--HIDDEN--><li>one</li><!--HIDDEN--><li>two<!--HIDDEN--></li></ul>",
+        "<h1>Ti<!--HIDDEN-->tle</h1>",
+        "<pre>a<!--HIDDEN-->b</pre>",
+        '<!--[if IE]><p class="NarrativeText">HIDDEN</p><![endif]--><p class="NarrativeText">x</p>',
+    ],
+)
+def test_html_comment_text_never_appears_in_text_or_text_as_html(body: str):
+    html = f'<div class="Page">{body}</div>'
+
+    elements = partition_html(text=html, html_parser_version="v2", unique_element_ids=False)
+
+    emitted = [e.text or "" for e in elements] + [e.metadata.text_as_html or "" for e in elements]
+    assert not any("HIDDEN" in text for text in emitted)
+
+
+def test_html_comment_inside_an_attribute_value_or_script_body_is_kept():
+    html = (
+        '<div class="Page">'
+        '<p class="NarrativeText" title="<!-- kept -->">t<!-- gone --></p>'
+        "<script>var s='<!-- kept -->';</script>"
+        "</div>"
+    )
+
+    elements = partition_html(text=html, html_parser_version="v2", unique_element_ids=False)
+
+    text_as_html = " ".join(e.metadata.text_as_html or "" for e in elements)
+    assert "&lt;!-- kept --&gt;" in text_as_html
+    assert "gone" not in text_as_html
+
+
+def test_an_unclosed_html_comment_does_not_raise_and_keeps_the_text_before_it():
+    html = '<div class="Page"><p class="NarrativeText">Hi</p><!-- unclosed'
+
+    elements = partition_html(text=html, html_parser_version="v2", unique_element_ids=False)
+
+    assert any((e.text or "").startswith("Hi") for e in elements)

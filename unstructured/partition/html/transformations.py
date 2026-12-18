@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Sequence, Type
 
-from bs4 import BeautifulSoup, Tag
+from bs4 import BeautifulSoup, Comment, Tag
 
 from unstructured.documents import elements, ontology
 from unstructured.documents.html_sanitization import sanitize_attributes
@@ -413,12 +413,14 @@ def parse_html_to_ontology(html_code: str) -> ontology.OntologyElement:
     Args:
         html_code (str): The HTML code to be parsed.
             Parsing HTML will start from <div class="Page">.
+            HTML comments (`<!-- ... -->`) are not page content and are removed first.
     Returns:
         OntologyElement: The parsed Element object.
 
     Raises:
         ValueError: If no <body class="Document"> element is found in the HTML.
     """
+    html_code = remove_html_comments_from_html_content(html_code)
     html_code = remove_empty_divs_from_html_content(html_code)
     html_code = remove_empty_tags_from_html_content(html_code)
     soup = BeautifulSoup(html_code, "html.parser")
@@ -433,6 +435,22 @@ def parse_html_to_ontology(html_code: str) -> ontology.OntologyElement:
 
     document_element = parse_html_to_ontology_element(document)
     return document_element
+
+
+def remove_html_comments_from_html_content(html_content: str) -> str:
+    if "<!--" not in html_content:
+        return html_content
+
+    soup = BeautifulSoup(html_content, "html.parser")
+    parents = {
+        id(comment.parent): comment.parent
+        for comment in soup.find_all(string=lambda text: isinstance(text, Comment))
+    }
+    for parent in parents.values():
+        kept = [child for child in parent.contents if not isinstance(child, Comment)]
+        parent.clear()
+        parent.extend(kept)
+    return str(soup)
 
 
 def remove_empty_divs_from_html_content(html_content: str) -> str:
