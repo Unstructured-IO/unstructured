@@ -337,6 +337,7 @@ def test_partition_via_api_keeps_inner_mime_for_gzip_upload_stream(
     ("content_type", "inner_kwargs", "expected_content_type"),
     [
         ("text/markdown", {"gz_uncompressed_content_type": None}, "text/markdown"),
+        ("text/plain", {"gz_uncompressed_content_type": "text/markdown"}, None),
         ("application/gzip", {}, None),
         ("Application/X-Gzip; x-example=value", {}, None),
     ],
@@ -364,7 +365,11 @@ def test_partition_via_api_gzip_upload_content_type_hint(
         assert "content_type" not in data
     else:
         assert data["content_type"] == expected_content_type
-    assert "gz_uncompressed_content_type" not in data
+    expected_inner = inner_kwargs.get("gz_uncompressed_content_type")
+    if expected_inner is None:
+        assert "gz_uncompressed_content_type" not in data
+    else:
+        assert data["gz_uncompressed_content_type"] == expected_inner
     assert files
 
 

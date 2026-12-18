@@ -235,7 +235,7 @@ jobs:
   # One required check for every Python version and extra the unit-test matrices ran.
   test_unit_all:
     if: always()
-    needs: [test_unit, test_unit_no_extras, test_unit_dependency_extras]
+    needs: [test_unit, test_unit_no_extras, test_unit_dependency_extras, test_unit_sdk_floor]
     runs-on: ubuntu-latest
     steps:
       - name: Fail unless every unit-test job passed
