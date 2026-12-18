@@ -32,6 +32,7 @@ from unstructured.partition.utils.constants import (
     OCR_AGENT_TESSERACT,
     SORT_MODE_DONT,
     SORT_MODE_XY_CUT,
+    OCRMode,
     Source,
 )
 from unstructured.partition.utils.ocr_models.google_vision_ocr import OCRAgentGoogleVision
@@ -763,6 +764,81 @@ def test_pass_down_agents(mock_ocr_get_instance, mocker, mock_page):
     }
 
 
+# -- progress reporting (#2351) ---------------------------------------------------------------
+
+
+def _echo_page_layout(**kwargs):
+    return kwargs["page_layout"]
+
+
+def test_process_file_with_ocr_reports_one_ocr_event_per_pdf_page(mocker):
+    from unstructured.partition.pdf_image.ocr import PILImage
+    from unstructured.partition.utils.progress import STAGE_OCR
+
+    image_paths = ["page-1.png", "page-2.png", "page-3.png"]
+    mocker.patch.object(ocr, "convert_pdf_to_image", return_value=image_paths)
+    mocker.patch.object(PILImage, "open", return_value=Image.new("RGB", (10, 10)))
+    mocker.patch.object(ocr, "supplement_page_layout_with_ocr", side_effect=_echo_page_layout)
+    doc = MagicMock(DocumentLayout)
+    doc.pages = [MagicMock(PageLayout) for _ in image_paths]
+    events = []
+
+    ocr.process_file_with_ocr("foo.pdf", doc, [], is_image=False, progress_callback=events.append)
+
+    assert [(event.stage, event.pages_done, event.total_pages) for event in events] == [
+        (STAGE_OCR, 1, 3),
+        (STAGE_OCR, 2, 3),
+        (STAGE_OCR, 3, 3),
+    ]
+
+
+def test_process_file_with_ocr_reports_one_ocr_event_per_image(mocker):
+    from unstructured.partition.pdf_image.ocr import PILImage
+    from unstructured.partition.utils.progress import STAGE_OCR
+
+    mocker.patch.object(PILImage, "open", return_value=Image.new("RGB", (10, 10)))
+    mocker.patch.object(ocr, "supplement_page_layout_with_ocr", side_effect=_echo_page_layout)
+    doc = MagicMock(DocumentLayout)
+    doc.pages = [MagicMock(PageLayout)]
+    events = []
+
+    ocr.process_file_with_ocr("foo.png", doc, [], is_image=True, progress_callback=events.append)
+
+    assert [(event.stage, event.pages_done, event.total_pages) for event in events] == [
+        (STAGE_OCR, 1, 1)
+    ]
+
+
+def test_process_file_with_ocr_emits_nothing_by_default(mocker):
+    from unstructured.partition.pdf_image.ocr import PILImage
+
+    mocker.patch.object(PILImage, "open", return_value=Image.new("RGB", (10, 10)))
+    mocker.patch.object(ocr, "supplement_page_layout_with_ocr", side_effect=_echo_page_layout)
+    doc = MagicMock(DocumentLayout)
+    doc.pages = [MagicMock(PageLayout)]
+
+    with patch("tqdm.auto.tqdm") as tqdm_cls:
+        ocr.process_file_with_ocr("foo.png", doc, [], is_image=True)
+
+    tqdm_cls.assert_not_called()
+
+
+def test_process_data_with_ocr_forwards_progress_arguments(mocker):
+    callback = MagicMock()
+    process_file = mocker.patch.object(ocr, "process_file_with_ocr")
+
+    ocr.process_data_with_ocr(
+        b"not really a pdf",
+        MagicMock(DocumentLayout),
+        [],
+        progress_callback=callback,
+        show_progress=True,
+    )
+
+    assert process_file.call_args.kwargs["progress_callback"] is callback
+    assert process_file.call_args.kwargs["show_progress"] is True
+
+
 def test_process_file_with_ocr_uses_given_image_paths_without_rendering(mocker, tmp_path):
     from unstructured.partition.pdf_image.ocr import PILImage
 
@@ -785,9 +861,105 @@ def test_process_file_with_ocr_uses_given_image_paths_without_rendering(mocker, 
     doc = MagicMock(DocumentLayout)
     doc.pages = [MagicMock(), MagicMock()]
 
+    events = []
     result = ocr.process_file_with_ocr(
-        "foo.pdf", doc, [[], []], is_image=False, image_paths=page_paths
+        "foo.pdf",
+        doc,
+        [[], []],
+        is_image=False,
+        image_paths=page_paths,
+        progress_callback=events.append,
+    )
+
+    assert seen == [(doc.pages[0], (50, 50)), (doc.pages[1], (60, 70))]
+    assert [(e.stage, e.pages_done, e.total_pages) for e in events] == [
+        ("ocr", 1, 2),
+        ("ocr", 2, 2),
+    ]
+    assert result.pages == doc.pages
+
+
+# -- positional `image_paths` compatibility ---------------------------------------------------
+
+# -- `image_paths` is the 13th positional parameter of both OCR helpers (as before progress
+# -- reporting was added); `progress_callback` and `show_progress` must come after it.
+_POSITIONAL_ARGS_BEFORE_IMAGE_PATHS = (
+    False,  # is_image
+    False,  # infer_table_structure
+    OCR_AGENT_TESSERACT,  # ocr_agent
+    "eng",  # ocr_languages
+    OCRMode.FULL_PAGE.value,  # ocr_mode
+    72,  # pdf_image_dpi
+    None,  # ocr_layout_dumper
+    None,  # password
+    OCR_AGENT_TESSERACT,  # table_ocr_agent
+)
+
+
+@pytest.mark.parametrize("func_name", ["process_data_with_ocr", "process_file_with_ocr"])
+def test_ocr_helpers_keep_image_paths_as_thirteenth_positional_parameter(func_name):
+    import inspect
+
+    params = list(inspect.signature(getattr(ocr, func_name)).parameters)
+
+    assert params[12] == "image_paths"
+    assert params.index("progress_callback") > params.index("image_paths")
+    assert params.index("show_progress") > params.index("image_paths")
+
+
+def test_process_data_with_ocr_binds_positional_image_paths(mocker):
+    process_file = mocker.patch.object(ocr, "process_file_with_ocr")
+    page_paths = ["page-1.png", "page-2.png"]
+
+    ocr.process_data_with_ocr(
+        b"not really a pdf",
+        MagicMock(DocumentLayout),
+        [[], []],
+        *_POSITIONAL_ARGS_BEFORE_IMAGE_PATHS,
+        page_paths,
+    )
+
+    kwargs = process_file.call_args.kwargs
+    assert kwargs["image_paths"] is page_paths
+    assert kwargs["progress_callback"] is None
+    assert kwargs["show_progress"] is False
+
+
+def test_process_file_with_ocr_binds_positional_image_paths(mocker, tmp_path):
+    from unstructured.partition.pdf_image.ocr import PILImage
+
+    def fail_render(*args, **kwargs):
+        raise AssertionError("pdf must not be rendered when image_paths are given")
+
+    mocker.patch.object(ocr, "convert_pdf_to_image", side_effect=fail_render)
+    report = mocker.patch.object(ocr, "report_page_progress", wraps=ocr.report_page_progress)
+    seen = []
+
+    def record(page_layout, image, **kwargs):
+        seen.append((page_layout, image.size))
+        return page_layout
+
+    mocker.patch.object(ocr, "supplement_page_layout_with_ocr", side_effect=record)
+    page_paths = []
+    for i, size in enumerate(((50, 50), (60, 70))):
+        page_path = tmp_path / f"page-{i}.png"
+        PILImage.new("RGB", size).save(page_path)
+        page_paths.append(str(page_path))
+    doc = MagicMock(DocumentLayout)
+    doc.pages = [MagicMock(), MagicMock()]
+
+    result = ocr.process_file_with_ocr(
+        "foo.pdf",
+        doc,
+        [[], []],
+        *_POSITIONAL_ARGS_BEFORE_IMAGE_PATHS,
+        page_paths,
     )
 
     assert seen == [(doc.pages[0], (50, 50)), (doc.pages[1], (60, 70))]
     assert result.pages == doc.pages
+    # -- the page list must not have been bound to `progress_callback` --
+    (stage, total_pages, progress_callback, show_progress), _ = report.call_args
+    assert (stage, total_pages) == ("ocr", 2)
+    assert progress_callback is None
+    assert show_progress is False
