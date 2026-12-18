@@ -130,6 +130,24 @@ def test_partition_xml_does_not_apply_byte_encoding_to_text():
     assert [element.text for element in elements] == ["Café 中文"]
 
 
+@pytest.mark.parametrize(
+    "declaration",
+    ["ISO-8859-1", "windows-1252", "UTF-16", "UTF-8"],
+)
+def test_partition_xml_text_ignores_a_conflicting_encoding_declaration(declaration: str):
+    """An already-decoded `text` is Unicode. Its encoding declaration must not be reapplied.
+
+    The text path encodes the string as UTF-8 for the parser. Trusting a declaration of
+    ISO-8859-1 or windows-1252 then reads those UTF-8 bytes as Latin-1 (`café` -> `cafÃ©`).
+    A UTF-16 declaration does not match the UTF-8 bytes and used to raise XMLSyntaxError.
+    """
+    text = f'<?xml version="1.0" encoding="{declaration}"?><root><item>Café 中文</item></root>'
+
+    elements = partition_xml(text=text, languages=["eng"])
+
+    assert [element.text for element in elements] == ["Café 中文"]
+
+
 @pytest.mark.parametrize("filename", ["factbook.xml", "factbook-utf-16.xml"])
 def test_partition_xml_from_filename(filename: str):
     file_path = example_doc_path(filename)
