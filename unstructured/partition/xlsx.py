@@ -141,6 +141,8 @@ def _partition_sheet(
         yield Table(text=text, metadata=metadata)
         return
 
+    header_columns = _HeaderColumns()
+
     for component in _ConnectedComponents.from_worksheet_df(sheet):
         subtable_parser = _SubtableParser(component.subtable)
 
@@ -152,7 +154,12 @@ def _partition_sheet(
 
         core_table = subtable_parser.core_table
         if core_table is not None:
-            text, html = _render_table(core_table, opts)
+            labels = None
+            if opts.include_header:
+                labels = header_columns.claim(component, core_table)
+                if labels is not None:
+                    core_table = core_table.set_axis(labels, axis=1)
+            text, html = _render_table(core_table, opts, header=labels is not None)
             element = Table(text=text)
             element.metadata = _get_metadata(sheet_name, page_number, opts)
             element.metadata.text_as_html = html
@@ -220,10 +227,45 @@ class _TableRowRenderer(HTMLFormatter):
         return self._text.getvalue(), html
 
 
-def _render_table(frame: pd.DataFrame, opts: _XlsxPartitionerOptions) -> tuple[str, str | None]:
+class _HeaderColumns:
+    """Tracks which worksheet columns have already shown their label from the header row.
+
+    The header row labels the columns of the topmost table in them. A table below another one has
+    its own first row, so it only shows a label for a column no earlier table has used.
+    """
+
+    def __init__(self) -> None:
+        self._claimed: set[int] = set()
+
+    def claim(self, component: _ConnectedComponent, table: pd.DataFrame) -> list[Any] | None:
+        """The column labels to render above `table`, or `None` when it gets no header.
+
+        A label that an earlier table already showed is blank, so a new label stays in its own
+        column. A column the header row left unlabeled has no label to show in a table that
+        widens an earlier one.
+        """
+        columns = range(component.min_y, component.max_y + 1)
+        shown = [column not in self._claimed for column in columns]
+        self._claimed.update(columns)
+        if all(shown):
+            return list(table.columns)
+        if not any(shown):
+            return None
+        labels = [
+            label if show and label != f"Unnamed: {column}" else ""
+            for column, label, show in zip(columns, table.columns, shown)
+        ]
+        return labels if any(label != "" for label in labels) else None
+
+
+def _render_table(
+    frame: pd.DataFrame, opts: _XlsxPartitionerOptions, *, header: bool | None = None
+) -> tuple[str, str | None]:
     """Render normalized text and optional HTML without a worksheet-sized HTML tree."""
     return _TableRowRenderer(
-        frame, header=opts.include_header, include_html=opts.infer_table_structure
+        frame,
+        header=opts.include_header if header is None else header,
+        include_html=opts.infer_table_structure,
     ).table_text_and_html()
 
 
@@ -452,6 +494,16 @@ class _ConnectedComponent:
     def min_x(self) -> int:
         """The left-most column index of the connected component."""
         return self._extents[0]
+
+    @cached_property
+    def min_y(self) -> int:
+        """The index of the first worksheet column the connected component spans."""
+        return self._extents[1]
+
+    @cached_property
+    def max_y(self) -> int:
+        """The index of the last worksheet column the connected component spans."""
+        return self._extents[3]
 
     @cached_property
     def subtable(self) -> pd.DataFrame:
