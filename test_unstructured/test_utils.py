@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import inspect
 import json
 import os
 import tempfile
@@ -78,6 +80,26 @@ def test_requires_dependencies_decorator_import_error_multiple():
 
     with pytest.raises(ImportError):
         test_func()
+
+
+def test_requires_dependencies_decorator_async():
+    @utils.requires_dependencies(dependencies="numpy")
+    async def test_func():
+        import numpy  # noqa: F401
+
+        return "done"
+
+    assert inspect.iscoroutinefunction(test_func)
+    assert asyncio.run(test_func()) == "done"
+
+
+def test_requires_dependencies_decorator_async_import_error():
+    @utils.requires_dependencies(dependencies="not_a_package")
+    async def test_func():
+        import not_a_package  # noqa: F401
+
+    with pytest.raises(ImportError):
+        asyncio.run(test_func())
 
 
 def test_requires_dependencies_decorator_in_class():

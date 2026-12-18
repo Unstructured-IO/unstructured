@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import importlib
 import inspect
@@ -132,7 +131,7 @@ def requires_dependencies(
             run_check()
             return await func(*args, **kwargs)
 
-        if asyncio.iscoroutinefunction(func):
+        if inspect.iscoroutinefunction(func):
             return wrapper_async
         return wrapper
 
