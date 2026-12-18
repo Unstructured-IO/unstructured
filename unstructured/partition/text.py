@@ -26,6 +26,7 @@ from unstructured.file_utils.encoding import read_txt_file
 from unstructured.file_utils.model import FileType
 from unstructured.nlp.patterns import PARAGRAPH_PATTERN, UNICODE_BULLETS_RE
 from unstructured.partition.common.common import exactly_one
+from unstructured.partition.common.lang import detect_languages
 from unstructured.partition.common.metadata import apply_metadata, get_last_modified_date
 from unstructured.partition.text_type import (
     is_bulleted_text,
@@ -49,6 +50,7 @@ def partition_text(
     text: str | None = None,
     paragraph_grouper: Callable[[str], str] | Literal[False] | None = None,
     detection_origin: str | None = "text",
+    languages: list[str] | None = None,
     **kwargs: Any,
 ) -> list[Element]:
     """Partition a plain-text document into elements.
@@ -71,6 +73,13 @@ def partition_text(
         A function that takes and returns the document text before it is split into elements.
         By default, line breaks are grouped heuristically. Pass `False` to skip grouping and
         split the input at its existing line breaks.
+    languages
+        The languages present in the document, for use in language-aware element classification
+        and `metadata.languages`. Only explicit language codes affect classification: when
+        `languages` is omitted, empty or contains "auto" (which makes the other codes ignored, as
+        for `metadata.languages`), elements are classified as English text, because language
+        detection is unreliable on short text. `metadata.languages` is auto-detected in those
+        cases.
     """
     if text is not None and text.strip() == "" and not file and not filename:
         return []
@@ -104,6 +113,16 @@ def partition_text(
 
     file_content = _split_by_paragraph(file_text)
 
+    # -- classify with the caller's explicit language codes; without them (omitted, empty or any
+    # -- list containing "auto", whose other codes `detect_languages` ignores), keep the English
+    # -- default because detection is unreliable on short text, e.g. a heading and a short list --
+    classification_languages = ["eng"]
+    explicit_languages = [] if isinstance(languages, list) and "auto" in languages else languages
+    if explicit_languages:
+        detected_languages = detect_languages(text=file_text, languages=explicit_languages)
+        if detected_languages:
+            classification_languages = detected_languages
+
     elements: list[Element] = []
     metadata = ElementMetadata(
         last_modified=get_last_modified_date(filename) if filename else None,
@@ -114,7 +133,7 @@ def partition_text(
         ctext = ctext.strip()
 
         if ctext and not _is_empty_bullet(ctext):
-            element = element_from_text(ctext)
+            element = element_from_text(ctext, languages=classification_languages)
             element.metadata = copy.deepcopy(metadata)
             elements.append(element)
 
@@ -125,6 +144,7 @@ def element_from_text(
     text: str,
     coordinates: tuple[tuple[float, float], ...] | None = None,
     coordinate_system: CoordinateSystem | None = None,
+    languages: list[str] | None = None,
 ) -> Element:
     if _is_in_header_position(coordinates, coordinate_system):
         return Header(
@@ -163,7 +183,7 @@ def element_from_text(
             coordinates=coordinates,
             coordinate_system=coordinate_system,
         )
-    elif is_possible_narrative_text(text):
+    elif is_possible_narrative_text(text, languages=languages or ["eng"]):
         return NarrativeText(
             text=text,
             coordinates=coordinates,

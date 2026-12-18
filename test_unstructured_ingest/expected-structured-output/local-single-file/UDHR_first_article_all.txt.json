@@ -352,7 +352,7 @@
     }
   },
   {
-    "type": "UncategorizedText",
+    "type": "NarrativeText",
     "element_id": "f741e79073265d5678150ca96cd7732c",
     "text": "Achuar-Shiwiar (1) Penker inintimsamka mash aintsti ankan, metekrin nuya nii penkerin takakui nii akiniamunmaya tu ausamti arantukmau atinuitji mai metekrak.",
     "metadata": {
@@ -1584,7 +1584,7 @@
     }
   },
   {
-    "type": "UncategorizedText",
+    "type": "NarrativeText",
     "element_id": "eac4f1106c978b18c6a3d841381b5163",
     "text": "Chamorro Todo taotao siha man mafanago libertao yan pareho gi dignidad yan derecho siha, man manae siha hinaso yan consiencia yan debe de ufatinas contra uno yan otro gi un espiritun chumelo.",
     "metadata": {
@@ -1804,7 +1804,7 @@
     }
   },
   {
-    "type": "UncategorizedText",
+    "type": "NarrativeText",
     "element_id": "f682841425d390a977f1b4092ee76b14",
     "text": "Chinantec, Ojitlán La juu dsa lu siä –Dsa kö ñi ba dsa, nía kö ni' ba na lu' dsa e dsa tï é li jnia' roö'.",
     "metadata": {
@@ -2530,7 +2530,7 @@
     }
   },
   {
-    "type": "UncategorizedText",
+    "type": "NarrativeText",
     "element_id": "ef189a0bec1561e1151bf651053654a5",
     "text": "Colorado Piyanle tsa'chila, mankarijun, junshi manta tan, in tobi jaminlajoyoe, titi mi, tenka kano min, junshi, tsa'chila tala, sen jono min.",
     "metadata": {
@@ -2882,7 +2882,7 @@
     }
   },
   {
-    "type": "UncategorizedText",
+    "type": "NarrativeText",
     "element_id": "47168643d37e749bbbf61ac2d8f41b80",
     "text": "Dinka, Northeastern Raan thök eben aye dhëëth ka lau nhöm kua thöŋ nhiim eyithiic, kua thɛ̈kic, kua ci yëknhiethku puou, ku bik cëŋ ka ke ye mith etik.",
     "metadata": {
@@ -3036,7 +3036,7 @@
     }
   },
   {
-    "type": "UncategorizedText",
+    "type": "NarrativeText",
     "element_id": "a895a0ff9412a64e70ef2624af3a791f",
     "text": "Ese Ejja Ojjaña esejja ojjaña oyaja yojjaya cuayani quiapame oyajayojjaya quiapame ojjaña eseya quiapame quia tai jjashauabataiquiani ecueya epejji jayo jjaya ojjaña jajji ojjañajaassi eseyajayojja.",
     "metadata": {
@@ -3586,7 +3586,7 @@
     }
   },
   {
-    "type": "UncategorizedText",
+    "type": "NarrativeText",
     "element_id": "1269bffb4a98c358c7bcf7479a3937b2",
     "text": "Garifuna Sun gürigia nasíruati yuti lun, lidan úarani, lawiwanduní libágari kai le aubai labúsienra, gatu giñe lanagun lungua buidu hadan líbegu.",
     "metadata": {
@@ -3784,7 +3784,7 @@
     }
   },
   {
-    "type": "UncategorizedText",
+    "type": "NarrativeText",
     "element_id": "ecc96fa3352cd1ebd36d036133f39849",
     "text": "Guaraní, Paraguayan Mayma yvypóra ou ko yvy ári iñapytlʼyre ha eteĩcha dignidad ha derecho jeguerekópe; ha ikatu rupi oikuaa añetéva ha añeteʼyva, iporãva ha ivaíva, tekotevẽ pehenguéicha oiko oñondivekuéra.",
     "metadata": {
@@ -3806,7 +3806,7 @@
     }
   },
   {
-    "type": "UncategorizedText",
+    "type": "NarrativeText",
     "element_id": "93efbb45c8151e3d2497cbdba113ff19",
     "text": "Guarayu Opakatu ava yoro’a nda’ei tembigwaigwa oyoyatupri, sekotupri, vaëra, imboeteisara, oikatu ipi’a yemoñeta, imbaekua, ndiyai yurekorairai ñepëi pëi ambua rese.",
     "metadata": {
@@ -4488,7 +4488,7 @@
     }
   },
   {
-    "type": "UncategorizedText",
+    "type": "NarrativeText",
     "element_id": "394a6bed027c588eaea210221027e6b5",
     "text": "Inuktitut, Eastern Canadian ᐃᓅᔪᓕᒫᑦ ᐊᓂᖅᑎᕆᔪᓕᒫᑦ ᐃᓅᓚᐅᕐᒪᑕ ᐃᓱᒪᕐᓱᕐᖢᑎᒃ ᐊᒻᒪᓗ ᐊᔾᔨᐅᖃᑎᒌᒃᖢᑎᒃ ᓂᕐᓱᐊᖑᓂᒃᑯᑦ ᐊᒻᒪᓗ ᐱᔪᓐᓇᐃᑎᑎᒍᑦ. ᐃᓱᖃᖅᑐᖁᑎᖃᕐᑎᑕᐅᕙᓕᕐᐳᑦ ᐱᔾᔪᑎᖃᕐᓂᒃᑯᑦ ᖃᑕᙳᑎᒌᑦᑎᐊᕆᐊᖃᕐᓂᒃᑯᓪᓗ.",
     "metadata": {
@@ -4664,7 +4664,7 @@
     }
   },
   {
-    "type": "Title",
+    "type": "NarrativeText",
     "element_id": "06e798a9b4ed7f225b15fc0eeebfc496",
     "text": "全部の人間は、生まれながらにして自由であり、かつ、尊厳と権利と について平等である。人間は、理性と良心とを授けられており、互いに同 胞の精神をもって行動しなければならない。",
     "metadata": {
@@ -5544,7 +5544,7 @@
     }
   },
   {
-    "type": "Title",
+    "type": "NarrativeText",
     "element_id": "78883188dcc22868580debd6a14eaf64",
     "text": "Lao ມະນຸດເກີດມາມີສິດເສລີພາບ ແລະ ສະເໝີໜ້າກັນໃນທາງກຽດຕິສັກ ແລະ ທາງສິດດ້ວຍມະນຸດມີສະຕິສຳປັດຊັນຍະ(ຮູ້ດີຮູ້ຊົ່ວ)ແລະມີມະໂນທຳຈື່ງຕ້ອງປະພຶດຕົນຕໍ່ກັນໃນທາງພີ່ນ້ອງ.",
     "metadata": {
@@ -6270,7 +6270,7 @@
     }
   },
   {
-    "type": "UncategorizedText",
+    "type": "NarrativeText",
     "element_id": "254c732e881697af784bb3903ba59f8d",
     "text": "Mapudungun Kom pu mogence kisuzuam mvlekey, kom cegeygvn, logkogeygvn ka piwkegeygvn, nieygvn kimvn fey mew mvley tañi yamniewael ka epuñpvle kejuwael egvn.",
     "metadata": {
@@ -6402,7 +6402,7 @@
     }
   },
   {
-    "type": "UncategorizedText",
+    "type": "NarrativeText",
     "element_id": "0b475d7519b12ad38c3926d61da9b116",
     "text": "Mazatec, Ixcatlán Nga ndindie xuta ngatsen de’e ko ngondsejen ngatjin-kjua nga xchandinkon nt’a ngondsejen ngatjin kokjin-tokon,kotjinkjua nga takie engajan skuendinkon xkjin.",
     "metadata": {
@@ -6490,7 +6490,7 @@
     }
   },
   {
-    "type": "Title",
+    "type": "NarrativeText",
     "element_id": "c99bf2693ef9fe96d78e2009917162b4",
     "text": "Micmac Msit mimajulnu’k weskwijinu’ltijik alsumsultijik aqq newte’ tett wkpimte’tmut aqq koqwajo’taqnn wejkul’aqmititl.",
     "metadata": {
@@ -6710,7 +6710,7 @@
     }
   },
   {
-    "type": "UncategorizedText",
+    "type": "NarrativeText",
     "element_id": "5f8115ffd26b2e6b3bbc36420cc7b86a",
     "text": "ᠬᠦᠮᠦᠨ ᠪᠦᠷ ᠲᠥᠷᠥᠵᠦ ᠮᠡᠨᠳᠡᠯᠡᠬᠦ ᠡᠷᠬᠡ ᠴᠢᠯᠥᠭᠡ ᠲᠡᠢ᠂ ᠠᠳᠠᠯᠢᠬᠠᠨ ᠨᠡᠷ᠎ᠡ ᠲᠥᠷᠥ ᠲᠡᠢ᠂ ᠢᠵᠢᠯ ᠡᠷᠬᠡ ᠲᠡᠢ ᠪᠠᠢᠠᠭ᠃ ᠣᠶᠤᠨ ᠤᠬᠠᠭᠠᠨ᠂ ᠨᠠᠨᠳᠢᠨ ᠴᠢᠨᠠᠷ ᠵᠠᠶᠠᠭᠠᠰᠠᠨ ᠬᠦᠮᠦᠨ ᠬᠡᠭᠴᠢ ᠥᠭᠡᠷ᠎ᠡ ᠬᠣᠭᠣᠷᠣᠨᠳᠣ᠎ᠨ ᠠᠬᠠᠨ ᠳᠡᠭᠦᠦ ᠢᠨ ᠦᠵᠢᠯ ᠰᠠᠨᠠᠭᠠ ᠥᠠᠷ ᠬᠠᠷᠢᠴᠠᠬᠥ ᠤᠴᠢᠷ ᠲᠠᠢ᠃",
     "metadata": {
@@ -7216,7 +7216,7 @@
     }
   },
   {
-    "type": "UncategorizedText",
+    "type": "NarrativeText",
     "element_id": "80493ea13cf55bf14376aab2c8a913c3",
     "text": "Nyankore Abantu nibazaarwa baine obugabe nobushoborozi ebiri kwingana nibahangwa baine obwengye kandi barikubasa kwahura ekirungi nekibi, nahabwekyo abantu bashemereire kutuura kumwe nkabanya Uganda.",
     "metadata": {
@@ -7458,7 +7458,7 @@
     }
   },
   {
-    "type": "UncategorizedText",
+    "type": "NarrativeText",
     "element_id": "10204f52e3de58eea9d38bd2c4ef516c",
     "text": "Okiek Piik togol kosigotiik en katiagetapkei koguyet ak imandanyuwan koyuyosin togol kogigigochi ngomnotet ak koperuret en iyon konyolu koyochigei oteptop tupchondit.",
     "metadata": {
@@ -7744,7 +7744,7 @@
     }
   },
   {
-    "type": "UncategorizedText",
+    "type": "NarrativeText",
     "element_id": "d73d23fec77b0a4704e93cfe7fabcf62",
     "text": "Pashto, Northern د بشر ټول افراد ازاد نړۍ ته راځي او د حيثيت او د حقوقو له پلوه سره برابر دي۔ ټول د عقل او وجدان خاوندان دي او بايد يو له بل سره د ورورۍ په روحيه سره چلنند کړي۔",
     "metadata": {
@@ -8008,7 +8008,7 @@
     }
   },
   {
-    "type": "UncategorizedText",
+    "type": "NarrativeText",
     "element_id": "bd9320be2dc903d4ddc8ebee99d9816b",
     "text": "Purepecha Iamendu k'uiripuecha janguarhiparini ka majku jarhati ka jurhimbekuecha jingoni kueraaŋasondikso ka, juajtakuarhisïndiksï ambakiti eratsekua ka kaxumbikua, jatsistiksï eskaksï sesi arhijperaaka.",
     "metadata": {
@@ -8734,7 +8734,7 @@
     }
   },
   {
-    "type": "UncategorizedText",
+    "type": "NarrativeText",
     "element_id": "29bbfde057b7834575e0a5bb0ab0b807",
     "text": "Salar Heme kishler hür der, haysiyet ma haklarde adil der, mantik ma vicdan var, kardeshlikden davraneshge.",
     "metadata": {
@@ -8800,7 +8800,7 @@
     }
   },
   {
-    "type": "UncategorizedText",
+    "type": "NarrativeText",
     "element_id": "2c8ca3b9fae36e471bf8511fe5ad2e00",
     "text": "Sanskrit सर्वे मानवाः स्वतन्त्राः समुत्पन्नाः वर्तन्ते अपि च, गौरवदृशा अधिकारदृशा च समानाः एव वर्तन्ते। एते सर्वे चेतना-तर्क-शक्तिभ्यां सुसम्पन्नाः सन्ति। अपि च, सर्वेऽपि बन्धुत्व-भावनया परस्परं व्यवहरन्तु।",
     "metadata": {
@@ -10186,7 +10186,7 @@
     }
   },
   {
-    "type": "UncategorizedText",
+    "type": "NarrativeText",
     "element_id": "92c8a3915189a77ee5cf45e94af8e0bf",
     "text": "Tigrigna ብመንፅር ክብርን መሰልን ኩሎም ሰባት እንትውለዱ ነፃን ማዕሪን እዮም፡፡ ምስትውዓልን ሕልናን ዝተዓደሎም ብምዃኖም ንሕድሕዶም ብሕውነታዊ መንፈስ ክተሓላለዩ ኦለዎም፡፡",
     "metadata": {
@@ -10252,7 +10252,7 @@
     }
   },
   {
-    "type": "UncategorizedText",
+    "type": "NarrativeText",
     "element_id": "d34ec04fc945f959df0d35535d779bc1",
     "text": "Tojolabal Spetsanal ja swinkil ja lu’um k’inali junxta wax jul schonjel, sok ja sijpanub’ali, ja yuj ojni b’ob’ sk’u’luk ja jas sk’ana-i ja b’as lekilali, ja yuj ja ay sk’ujoli sok ay spensari t’ilan oj yilsb’aje lek sok ja smoj jumasa.",
     "metadata": {
@@ -11110,7 +11110,7 @@
     }
   },
   {
-    "type": "UncategorizedText",
+    "type": "NarrativeText",
     "element_id": "d1dd3b33621df1081c9e57dd7eac7922",
     "text": "Wayuu Naa wayuukana jemeishi süpüla taashi süma wanawa sülu'u nakua'ipa, aka müin yaa epijainjana sünain anajiranawaa a'in nama napüshi.",
     "metadata": {
@@ -11396,7 +11396,7 @@
     }
   },
   {
-    "type": "UncategorizedText",
+    "type": "NarrativeText",
     "element_id": "783d2e7747b83fb4789bd35e80dd247b",
     "text": "Záparo Kawiriaja kayapuina ichaukui ta nuka pucha panicha kupanimajicha cha nuka nishima ikicha kiniana panicha tamanuka kanata ikimajicha.",
     "metadata": {

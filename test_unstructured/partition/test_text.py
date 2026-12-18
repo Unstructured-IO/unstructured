@@ -773,3 +773,47 @@ def test_partition_text_detects_more_than_3_languages():
     )
     langs = [e.metadata.languages[0] for e in elements if e.metadata.languages]
     assert len(langs) > 10
+
+
+@pytest.mark.parametrize(
+    ("text", "languages"),
+    [
+        ("Dette er et eksempel på en kort sætning.", ["dan"]),
+        ("ٻئي گروپ ۾ شامل مريضن جي حالت ۾ ڪا خاص بهتري نظر نه آئي.", ["snd"]),
+    ],
+)
+def test_partition_text_classifies_non_english_sentence_as_narrative_text(
+    text: str, languages: list[str]
+):
+    """Non-English narrative text is NarrativeText when `languages` is specified."""
+    elements = partition_text(text=text, languages=languages)
+
+    assert isinstance(elements[0], NarrativeText)
+
+
+@pytest.mark.parametrize("languages", [["auto"], ["auto", "fra"]])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Shopping list:\n• milk\n• bread\n",
+        "Fakta\n\nDette er et eksempel på en kort sætning.\n\nMere tekst\n\nEn anden sætning.\n",
+        "ٻئي گروپ ۾ شامل مريضن جي حالت ۾ ڪا خاص بهتري نظر نه آئي.",
+    ],
+)
+def test_partition_text_classifies_auto_languages_like_omitted_languages(
+    text: str, languages: list[str]
+):
+    """`languages` containing "auto" keeps English classification, like omitted `languages`.
+
+    Language detection is unreliable on short text (it reads "Shopping list:" as Norwegian), so
+    only explicit language codes change element types and the chunk boundaries that follow them.
+    With "auto" present, the other codes are ignored, as they are for `metadata.languages`.
+    """
+    omitted = partition_text(text=text)
+    auto = partition_text(text=text, languages=languages)
+
+    assert [type(e) for e in auto] == [type(e) for e in omitted]
+    # -- no combining, so every title starts its own chunk --
+    assert [c.text for c in chunk_by_title(auto, combine_text_under_n_chars=0)] == [
+        c.text for c in chunk_by_title(omitted, combine_text_under_n_chars=0)
+    ]
