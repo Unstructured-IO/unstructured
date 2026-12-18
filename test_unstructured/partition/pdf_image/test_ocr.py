@@ -1,3 +1,4 @@
+import time
 from collections import namedtuple
 from typing import Optional
 from unittest.mock import MagicMock, patch
@@ -577,11 +578,24 @@ def test_table_text_in_row_order_joins_cells_and_rows_with_single_spaces():
     assert ocr.table_text_in_row_order(text, html) == "Name Amount due Alpha x 10"
 
 
-def test_table_text_in_row_order_keeps_text_already_in_row_order():
-    text = "Item 2022 2021 Revenue 100 90 Costs 40 35"
-    html_with_ocr_errors = TABLE_HTML.replace("Revenue", "Revenu3").replace("90", "9O")
+# -- cell text that differs from TABLE_HTML only in punctuation and case, so it holds the same
+# -- words and only their order decides whether it replaces the element text
+TABLE_HTML_WITH_OCR_PUNCTUATION = TABLE_HTML.replace("Item", "ITEM").replace("90", "90.")
 
-    assert ocr.table_text_in_row_order(text, html_with_ocr_errors) == text
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Item 2022 2021 Revenue 100 90 Costs 40 35",
+        "Item 2022 2021 Revenue 100 90 Costs 35 40",
+        "2022 Item 2021 Revenue 100 90 Costs 40 35",
+    ],
+)
+def test_table_text_in_row_order_keeps_text_already_in_row_order(text):
+    cells_text = "ITEM 2022 2021 Revenue 100 90. Costs 40 35"
+    assert sorted(ocr._words(text)) == sorted(ocr._words(cells_text))
+
+    assert ocr.table_text_in_row_order(text, TABLE_HTML_WITH_OCR_PUNCTUATION) == text
 
 
 def test_table_text_in_row_order_keeps_text_when_cells_miss_words():
@@ -601,11 +615,101 @@ def test_table_text_in_row_order_keeps_text_when_html_has_no_table():
     assert ocr.table_text_in_row_order(text, "<div>Item 2022 2021</div>") == text
 
 
-def test_table_text_in_row_order_thresholds_are_configurable(monkeypatch):
+def test_table_text_in_row_order_min_word_coverage_is_configurable(monkeypatch):
     text = "Item Revenue Costs 2022 100 40 2021 90 35"
+    assert ocr.table_text_in_row_order(text, TABLE_HTML) != text
+
     monkeypatch.setenv("TABLE_TEXT_MIN_WORD_COVERAGE", "1.01")
 
     assert ocr.table_text_in_row_order(text, TABLE_HTML) == text
+
+
+@pytest.mark.parametrize(
+    ("text", "max_order_similarity"),
+    [
+        # -- one pair of words swapped: order similarity 8/9
+        ("Item 2022 2021 Revenue 100 90 Costs 35 40", "0.95"),
+        # -- same words in the same order: order similarity 1.0
+        ("Item 2022 2021 Revenue 100 90 Costs 40 35", "1.01"),
+    ],
+)
+def test_table_text_in_row_order_max_order_similarity_is_configurable(
+    monkeypatch, text, max_order_similarity
+):
+    assert ocr.table_text_in_row_order(text, TABLE_HTML_WITH_OCR_PUNCTUATION) == text
+
+    monkeypatch.setenv("TABLE_TEXT_MAX_ORDER_SIMILARITY", max_order_similarity)
+
+    assert (
+        ocr.table_text_in_row_order(text, TABLE_HTML_WITH_OCR_PUNCTUATION)
+        == "ITEM 2022 2021 Revenue 100 90. Costs 40 35"
+    )
+
+
+def _grid_html(rows: list[list[str]]) -> str:
+    body = "".join("<tr>" + "".join(f"<td>{c}</td>" for c in row) + "</tr>" for row in rows)
+    return f"<table>{body}</table>"
+
+
+def test_table_text_in_row_order_is_fast_on_large_repetitive_tables():
+    # -- 50 x 50 cells of "0.0" are 5,000 words "0" on each side; one cell has an OCR error so
+    # -- the word sequences differ and the full order comparison runs
+    rows = [["0.0"] * 50 for _ in range(50)]
+    text = " ".join(" ".join(row) for row in rows)
+    rows[25][25] = "0.O"
+    html = _grid_html(rows)
+
+    start = time.perf_counter()
+    result = ocr.table_text_in_row_order(text, html)
+    elapsed = time.perf_counter() - start
+
+    assert result == text
+    assert elapsed < 0.5
+
+
+def test_table_text_in_row_order_is_fast_on_large_column_ordered_tables():
+    rows = [[f"r{r}c{c}" for c in range(50)] for r in range(100)]
+    text = " ".join(rows[r][c] for c in range(50) for r in range(100))
+    html = _grid_html(rows)
+
+    start = time.perf_counter()
+    result = ocr.table_text_in_row_order(text, html)
+    elapsed = time.perf_counter() - start
+
+    assert result == " ".join(" ".join(row) for row in rows)
+    assert elapsed < 0.5
+
+
+def test_table_text_in_row_order_keeps_text_of_tables_too_long_to_compare(monkeypatch):
+    monkeypatch.setattr(ocr, "_MAX_ORDER_COMPARISON_WORDS", 8)
+    word_order_similarity = MagicMock(side_effect=AssertionError("order comparison ran"))
+    monkeypatch.setattr(ocr, "_word_order_similarity", word_order_similarity)
+    column_ordered_text = "Item Revenue Costs 2022 100 40 2021 90 35"
+    row_ordered_text = "Item 2022 2021 Revenue 100 90 Costs 40 35"
+
+    assert ocr.table_text_in_row_order(column_ordered_text, TABLE_HTML) == column_ordered_text
+    assert (
+        ocr.table_text_in_row_order(row_ordered_text, TABLE_HTML_WITH_OCR_PUNCTUATION)
+        == row_ordered_text
+    )
+    word_order_similarity.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "expected"),
+    [
+        ("", "", 1.0),
+        ("a", "", 0.0),
+        ("a b c", "a b c", 1.0),
+        ("a b c", "c b a", 2 / 6),
+        ("a b a b", "b a b a", 6 / 8),
+        ("a b c d", "a x c d", 6 / 8),
+        ("label 1 2 other 3 4", "label other 1 3 2 4", 8 / 12),
+        ("0 0 0 0 0", "0 0 0 0 0 0", 10 / 11),
+    ],
+)
+def test_word_order_similarity(a, b, expected):
+    assert ocr._word_order_similarity(a.split(), b.split()) == pytest.approx(expected)
 
 
 def test_supplement_element_with_table_extraction_sets_row_ordered_text():

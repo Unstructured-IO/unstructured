@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import difflib
 import os
 import re
 import tempfile
@@ -376,13 +375,14 @@ def table_text_in_row_order(text: str | None, text_as_html: str) -> str | None:
 
     - The cells contain at least `TABLE_TEXT_MIN_WORD_COVERAGE` of the words of `text`. Below
       that the inferred structure dropped part of the table and `text` is more complete.
-    - The word-order similarity between `text` and the cells is below
-      `TABLE_TEXT_MAX_ORDER_SIMILARITY`. Cell text comes from a separate OCR pass over the table
-      image, so when `text` already lists its words in about the same order, replacing it would
-      only trade its characters for OCR characters.
+    - The word-order similarity between `text` and the cells (see `_word_order_similarity`) is
+      below `TABLE_TEXT_MAX_ORDER_SIMILARITY`. Cell text comes from a separate OCR pass over the
+      table image, so when `text` already lists its words in about the same order, replacing it
+      would only trade its characters for OCR characters.
 
-    Otherwise, and when `text` has no words or `text_as_html` cannot be parsed, `text` is
-    returned unchanged.
+    Otherwise `text` is returned unchanged. That includes `text` without words, `text_as_html`
+    that cannot be parsed, and tables with more than `_MAX_ORDER_COMPARISON_WORDS` words on
+    either side whose word sequences differ, for which the order comparison is not run.
     """
     words = _words(text or "")
     if not words:
@@ -398,11 +398,43 @@ def table_text_in_row_order(text: str | None, text_as_html: str) -> str | None:
     if coverage < env_config.TABLE_TEXT_MIN_WORD_COVERAGE:
         return text
 
-    order_similarity = difflib.SequenceMatcher(None, words, cell_words, autojunk=False).ratio()
+    if words == cell_words:
+        order_similarity = 1.0
+    elif max(len(words), len(cell_words)) > _MAX_ORDER_COMPARISON_WORDS:
+        return text
+    else:
+        order_similarity = _word_order_similarity(words, cell_words)
     if order_similarity >= env_config.TABLE_TEXT_MAX_ORDER_SIMILARITY:
         return text
 
     return cells_text
+
+
+# -- The order comparison costs about len(a) * len(b) / 30 machine-word operations, roughly 50ms
+# -- for two 20,000-word sequences. Real tables are far smaller.
+_MAX_ORDER_COMPARISON_WORDS = 20_000
+
+
+def _word_order_similarity(a: list[str], b: list[str]) -> float:
+    """Return 2 * LCS(a, b) / (len(a) + len(b)), where LCS is the longest common subsequence.
+
+    1.0 means both sequences hold the same words in the same order. The LCS length is computed
+    with the bit-parallel algorithm of Hyyrö (2004), which processes one word of `a` per step
+    against all of `b` held as bits of one integer. Its cost depends only on the two lengths, not
+    on how often words repeat.
+    """
+    if not a and not b:
+        return 1.0
+    positions_in_b: dict[str, int] = {}
+    for j, word in enumerate(b):
+        positions_in_b[word] = positions_in_b.get(word, 0) | (1 << j)
+    all_b = (1 << len(b)) - 1
+    v = all_b
+    for word in a:
+        u = v & positions_in_b.get(word, 0)
+        v = ((v + u) | (v - u)) & all_b
+    lcs_length = len(b) - v.bit_count()
+    return 2 * lcs_length / (len(a) + len(b))
 
 
 def _words(text: str) -> list[str]:
