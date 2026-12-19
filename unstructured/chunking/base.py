@@ -26,11 +26,13 @@ from unstructured.documents.elements import (
     Element,
     ElementMetadata,
     Image,
+    PageBreak,
     Point,
     Table,
     TableChunk,
     Title,
 )
+from unstructured.file_utils.model import FileType
 from unstructured.logger import logger
 
 # ================================================================================================
@@ -863,7 +865,13 @@ class PreChunk:
         # -- quite specialized.
         if len(self._elements) == 1 and isinstance(self._elements[0], Table):
             if self._opts.skip_table_chunking:
-                yield self._elements[0]
+                table = self._elements[0]
+                # -- chunking replaces the table's parent so `parent_id` can no longer resolve, like
+                # -- `_TableChunker` drops it. Use a copy because this `Table` doesn't belong to us.
+                if table.metadata.parent_id is not None:
+                    table = copy.deepcopy(table)
+                    table.metadata.parent_id = None
+                yield table
             else:
                 yield from _TableChunker.iter_chunks(
                     self._elements[0], self._overlap_prefix, self._opts
@@ -966,9 +974,9 @@ class _Chunker:
 
     def _iter_chunks(self) -> Iterator[CompositeElement]:
         """Form zero or more chunks from `elements`."""
-        # -- a pre-chunk containing no text (maybe only a PageBreak element for example) does not
-        # -- generate any chunks.
-        if not self._text:
+        # -- a pre-chunk containing no text of its own (maybe only a PageBreak element, even when
+        # -- carrying an overlap prefix from the preceding chunk) does not generate any chunks.
+        if not self._text or len(self._text) <= self._prefix_len:
             return
 
         # -- `split()` is the text-splitting function used to split an oversized element --
@@ -1083,6 +1091,13 @@ class _Chunker:
 
         # -- collect all non-None field values in a list for each field, in element-order --
         for e in self._elements:
+            # -- A page-break only marks the end of a page, and a partitioner like
+            # -- `partition_pptx()` gives it the number of the page it ends. It has no content,
+            # -- so it must not supply metadata, like the first `page_number`, to the chunk. When
+            # -- it opens a pre-chunk, for example after a table that is isolated in its own
+            # -- chunk, the chunk would otherwise be labeled with the page before its text.
+            if isinstance(e, PageBreak):
+                continue
             if isinstance(e, _MetadataOnlyImage):
                 for field_name, values in e.field_values.items():
                     field_values[field_name].extend(values)
@@ -1194,11 +1209,9 @@ class _Chunker:
                 if e.metadata.orig_elements is None:
                     yield e
                     continue
-                # -- make copy of any element we're going to mutate because these elements don't
-                # -- belong to us (the user may have downstream purposes for them).
+                # Detach the metadata so dropping nested ancestry preserves the caller's chunk.
                 orig_element = copy.copy(e)
-                # -- prevent recursive .orig_elements when element is a chunk (has orig-elements of
-                # -- its own)
+                orig_element.metadata = copy.copy(e.metadata)
                 orig_element.metadata.orig_elements = None
                 yield orig_element
 
@@ -1250,6 +1263,16 @@ class _TableChunker:
         # -- 33 characters of HTML overhead for each chunk would produce many very small chunks.
         min_html_threshold = 15 if self._opts.use_token_counting else 50
         if not self._html or self._opts.hard_max < min_html_threshold:
+            yield from self._iter_text_only_table_chunks()
+            return
+
+        # A merged PowerPoint cell can cover text that has no visible HTML cell.
+        # Splitting that table by HTML rows would discard part of its extracted text.
+        if (
+            self._table.metadata.filetype in (FileType.PPT.mime_type, FileType.PPTX.mime_type)
+            and self._html_table is not None
+            and self._html_table.text != self._table_text
+        ):
             yield from self._iter_text_only_table_chunks()
             return
 

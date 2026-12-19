@@ -14,6 +14,8 @@ from lxml import etree
 from lxml.html import fragment_fromstring
 from typing_extensions import TypeAlias
 
+from unstructured.documents.html_sanitization import sanitize_html_tree
+
 if TYPE_CHECKING:
     from lxml.html import HtmlElement
 
@@ -178,6 +180,9 @@ class HtmlTable:
         if not tables:
             raise ValueError("`html_text` contains no `<table>` element")
         table = tables[0]
+        # -- The source row HTML captured below is re-emitted as the repeated header of every
+        # -- continuation chunk, so the tree is sanitized before anything is captured. --
+        sanitize_html_tree(table)
 
         # -- capture header semantics, source row HTML, and row-group identity before
         # -- compactification strips those details --
@@ -327,11 +332,16 @@ class HtmlRow:
 
         A cell that is empty or contains only whitespace does not generate a string.
         """
-        for td in self._tr:
-            text = normalize_html_cell_text(td)
-            if not text:
-                continue
-            yield text
+        return iter(self._cell_texts)
+
+    @cached_property
+    def _cell_texts(self) -> tuple[str, ...]:
+        """Normalized text of each non-empty cell in this row.
+
+        Computed once because chunking reads a row's cell texts several times: to see whether the
+        row fits, to add it, and to form the chunk text.
+        """
+        return tuple(text for td in self._tr if (text := normalize_html_cell_text(td)))
 
     @cached_property
     def text_len(self) -> int:
