@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import importlib
 import logging
 import os
 import shutil
+import ssl
 import sys
 import sysconfig
 import tempfile
+import time
 import urllib.error
 import urllib.request
 from functools import lru_cache
@@ -53,16 +56,31 @@ def _install_lock_path() -> str:
 
 def _download_with_timeout(url: str, dest: str) -> None:
     """Download a URL to a local file with a socket-level timeout."""
-    try:
-        with urllib.request.urlopen(url, timeout=_DOWNLOAD_TIMEOUT_SECONDS) as resp:
-            with open(dest, "wb") as out:
-                shutil.copyfileobj(resp, out)
-    except urllib.error.URLError as exc:
-        raise RuntimeError(
-            f"Failed to download spaCy model from {url}: {exc}. "
-            "Check your network connection and try again, or pre-install the model with: "
-            f"python -m spacy download {_SPACY_MODEL_NAME}"
-        ) from exc
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(url, timeout=_DOWNLOAD_TIMEOUT_SECONDS) as resp:
+                # A full read raises IncompleteRead on a short Content-Length response.
+                data = resp.read()
+            break
+        except (
+            urllib.error.URLError,
+            TimeoutError,
+            ConnectionError,
+            http.client.IncompleteRead,
+            ssl.SSLError,
+        ) as exc:
+            if attempt < 2 and not (
+                isinstance(exc, urllib.error.HTTPError) and exc.code in (403, 404)
+            ):
+                time.sleep(2**attempt)
+                continue
+            raise RuntimeError(
+                f"Failed to download spaCy model from {url}: {exc}. "
+                "Check your network connection and try again, or pre-install the model with: "
+                f"python -m spacy download {_SPACY_MODEL_NAME}"
+            ) from exc
+    with open(dest, "wb") as out:
+        out.write(data)
 
 
 def _install_spacy_model() -> None:
@@ -72,7 +90,10 @@ def _install_spacy_model() -> None:
     from installer.sources import WheelFile
     from installer.utils import get_launcher_kind
 
-    with tempfile.TemporaryDirectory() as tmp:
+    paths = sysconfig.get_paths()
+    site_packages = paths["purelib"]
+    # Keep staging on the destination filesystem so rename never copies a partial tree.
+    with tempfile.TemporaryDirectory(dir=site_packages) as tmp:
         whl_path = os.path.join(tmp, f"{_SPACY_MODEL_NAME}-{_SPACY_MODEL_VERSION}-py3-none-any.whl")
         logger.info("Downloading spaCy model %s %s …", _SPACY_MODEL_NAME, _SPACY_MODEL_VERSION)
         _download_with_timeout(_SPACY_MODEL_URL, whl_path)
@@ -87,7 +108,6 @@ def _install_spacy_model() -> None:
 
         # Install into a staging directory to avoid races with other processes
         staging = os.path.join(tmp, "staging")
-        paths = sysconfig.get_paths()
         staged_paths = paths.copy()
         staged_paths["purelib"] = staging
         staged_paths["platlib"] = staging
@@ -100,27 +120,26 @@ def _install_spacy_model() -> None:
         with WheelFile.open(whl_path) as source:
             install(source=source, destination=destination, additional_metadata={})
 
-        # Move installed packages from staging into real site-packages.
-        # The caller holds the install lock so no other process races here.
-        # Any dst that already exists is a remnant of a previous failed install
-        # (spacy.load() just failed), so remove it before moving to avoid
-        # shutil.move placing src *inside* an existing directory.
-        site_packages = paths["purelib"]
-        for item in os.listdir(staging):
-            src = os.path.join(staging, item)
-            dst = os.path.join(site_packages, item)
-            try:
+        # Publish the package before its distribution metadata. The install lock
+        # serializes writers. Roll back earlier renames if a later one fails.
+        published = []
+        try:
+            for item in sorted(os.listdir(staging), key=lambda name: name.endswith(".dist-info")):
+                dst = os.path.join(site_packages, item)
                 if os.path.isdir(dst):
                     shutil.rmtree(dst)
                 elif os.path.exists(dst):
                     os.remove(dst)
-                shutil.move(src, dst)
-            except OSError as exc:
-                raise RuntimeError(
-                    f"Failed to install {_SPACY_MODEL_NAME} to {site_packages}: {exc}. "
-                    "Ensure the site-packages directory is writable, or pre-install the model "
-                    f"with: python -m spacy download {_SPACY_MODEL_NAME}"
-                ) from exc
+                os.rename(os.path.join(staging, item), dst)
+                published.append(dst)
+        except OSError as exc:
+            for dst in published:
+                shutil.rmtree(dst, ignore_errors=True)
+            raise RuntimeError(
+                f"Failed to install {_SPACY_MODEL_NAME} to {site_packages}: {exc}. "
+                "Ensure the site-packages directory is writable, or pre-install the model "
+                f"with: python -m spacy download {_SPACY_MODEL_NAME}"
+            ) from exc
 
     logger.info("Installed %s %s", _SPACY_MODEL_NAME, _SPACY_MODEL_VERSION)
 
@@ -131,9 +150,27 @@ def _install_spacy_model() -> None:
 _SPACY_EXCLUDE = ["ner", "lemmatizer", "attribute_ruler"]
 
 
-def _load_spacy_model() -> spacy.language.Language:
+def _try_load_model() -> spacy.language.Language:
     try:
         return spacy.load(_SPACY_MODEL_NAME, exclude=_SPACY_EXCLUDE)
+    except (OSError, AttributeError, ModuleNotFoundError) as exc:
+        # A partial install may have metadata but no package, or a namespace
+        # package without load(). Do not mask errors inside a working model.
+        if isinstance(exc, AttributeError) and (
+            exc.name != "load" or exc.obj is not sys.modules.get(_SPACY_MODEL_NAME)
+        ):
+            raise
+        if isinstance(exc, ModuleNotFoundError) and exc.name != _SPACY_MODEL_NAME:
+            raise
+        sys.modules.pop(_SPACY_MODEL_NAME, None)
+        if isinstance(exc, OSError):
+            raise
+        raise OSError("Incomplete spaCy model package") from exc
+
+
+def _load_spacy_model() -> spacy.language.Language:
+    try:
+        return _try_load_model()
     except OSError:
         pass
 
@@ -153,13 +190,17 @@ def _load_spacy_model() -> spacy.language.Language:
         # Double-check: another process may have installed while we waited.
         importlib.invalidate_caches()
         try:
-            return spacy.load(_SPACY_MODEL_NAME, exclude=_SPACY_EXCLUDE)
+            return _try_load_model()
         except OSError:
             pass
-        _install_spacy_model()
-        importlib.invalidate_caches()
         try:
-            return spacy.load(_SPACY_MODEL_NAME, exclude=_SPACY_EXCLUDE)
+            _install_spacy_model()
+        finally:
+            # Even a failed attempt must leave the next caller free to import again.
+            sys.modules.pop(_SPACY_MODEL_NAME, None)
+            importlib.invalidate_caches()
+        try:
+            return _try_load_model()
         except OSError as exc:
             raise RuntimeError(
                 f"Installed {_SPACY_MODEL_NAME} but spacy.load() still failed. "

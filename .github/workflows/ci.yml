@@ -124,6 +124,8 @@ jobs:
     - uses: ./.github/actions/container-cache
       with:
         python-version: ${{ matrix.python-version }}
+    - name: Install verified spaCy model
+      run: uv run --no-sync python -c "from unstructured.nlp.tokenize import _install_spacy_model; _install_spacy_model()"
     - name: Test
       env:
         UNS_API_KEY: ${{ secrets.UNS_API_KEY }}
@@ -160,6 +162,7 @@ jobs:
         UNS_API_KEY: ${{ secrets.UNS_API_KEY }}
       run: |
         uv sync --locked --group test
+        uv run --no-sync python -c "from unstructured.nlp.tokenize import _install_spacy_model; _install_spacy_model()"
         make test-no-extras CI=true
 
   test_unit_dependency_extras:
@@ -197,6 +200,8 @@ jobs:
         python-version: ${{ matrix.python-version }}
         uv-extras: ${{ matrix.uv-extras }}
         groups: --group test
+    - name: Install verified spaCy model
+      run: uv run --no-sync python -c "from unstructured.nlp.tokenize import _install_spacy_model; _install_spacy_model()"
     - name: Test
       env:
         UNS_API_KEY: ${{ secrets.UNS_API_KEY }}

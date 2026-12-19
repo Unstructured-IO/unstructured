@@ -359,3 +359,41 @@ def test_the_install_lock_serializes_separate_process_groups(tmp_path: Path):
     assert [worker.returncode for worker in workers] == [0, 0], output
     installs = list(logs.iterdir())
     assert len(installs) == 1, "exactly one worker may install, got " + repr(output)
+
+
+def test_failed_install_does_not_poison_next_load(monkeypatch):
+    from types import ModuleType
+    from unittest.mock import Mock
+
+    name = tokenize._SPACY_MODEL_NAME
+    monkeypatch.setitem(sys.modules, name, ModuleType(name))
+    monkeypatch.setattr(tokenize, "FileLock", lambda *args, **kwargs: contextlib.nullcontext())
+    monkeypatch.delenv("UNSTRUCTURED_SPACY_AUTO_INSTALL", raising=False)
+    install = Mock(side_effect=[RuntimeError("download failed"), None])
+    monkeypatch.setattr(tokenize, "_install_spacy_model", install)
+
+    def load(name, **kwargs):
+        if name in sys.modules:
+            return sys.modules[name].load()
+        if install.call_count < 2:
+            raise OSError("missing model")
+        return "model"
+
+    monkeypatch.setattr(tokenize.spacy, "load", load)
+    with pytest.raises(RuntimeError, match="download failed"):
+        tokenize._load_spacy_model()
+    assert name not in sys.modules
+    assert tokenize._load_spacy_model() == "model"
+
+
+def test_download_retries_are_bounded(monkeypatch, tmp_path):
+    from unittest.mock import Mock, call
+
+    download = Mock(side_effect=TimeoutError)
+    sleep = Mock()
+    monkeypatch.setattr(tokenize.urllib.request, "urlopen", download)
+    monkeypatch.setattr(tokenize.time, "sleep", sleep)
+    with pytest.raises(RuntimeError, match="Failed to download"):
+        tokenize._download_with_timeout("url", str(tmp_path / "model.whl"))
+    assert download.call_count == 3
+    assert sleep.call_args_list == [call(1), call(2)]
