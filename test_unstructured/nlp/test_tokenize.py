@@ -369,7 +369,13 @@ def test_failed_install_does_not_poison_next_load(monkeypatch):
     monkeypatch.setitem(sys.modules, name, ModuleType(name))
     monkeypatch.setattr(tokenize, "FileLock", lambda *args, **kwargs: contextlib.nullcontext())
     monkeypatch.delenv("UNSTRUCTURED_SPACY_AUTO_INSTALL", raising=False)
-    install = Mock(side_effect=[RuntimeError("download failed"), None])
+
+    def install_model():
+        if install.call_count == 1:
+            sys.modules[name] = ModuleType(name)
+            raise RuntimeError("download failed")
+
+    install = Mock(side_effect=install_model)
     monkeypatch.setattr(tokenize, "_install_spacy_model", install)
 
     def load(name, **kwargs):
@@ -397,3 +403,20 @@ def test_download_retries_are_bounded(monkeypatch, tmp_path):
         tokenize._download_with_timeout("url", str(tmp_path / "model.whl"))
     assert download.call_count == 3
     assert sleep.call_args_list == [call(1), call(2)]
+
+
+def test_download_recovers_after_timeout(monkeypatch, tmp_path):
+    from io import BytesIO
+    from unittest.mock import Mock
+
+    download = Mock(side_effect=[TimeoutError, BytesIO(b"wheel data")])
+    sleep = Mock()
+    monkeypatch.setattr(tokenize.urllib.request, "urlopen", download)
+    monkeypatch.setattr(tokenize.time, "sleep", sleep)
+    dest = tmp_path / "model.whl"
+
+    tokenize._download_with_timeout("url", str(dest))
+
+    assert dest.read_bytes() == b"wheel data"
+    assert download.call_count == 2
+    sleep.assert_called_once_with(1)
