@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Sequence, Type
 
-from bs4 import BeautifulSoup, NavigableString, Tag
+from bs4 import BeautifulSoup, Comment, NavigableString, Tag
 
 from unstructured.documents import elements, ontology
 from unstructured.documents.html_sanitization import sanitize_attributes
@@ -413,6 +413,7 @@ def parse_html_to_ontology(html_code: str) -> ontology.OntologyElement:
     Args:
         html_code (str): The HTML code to be parsed.
             Parsing HTML will start from <div class="Page">.
+            HTML comments (`<!-- ... -->`) are not page content and are removed first.
     Returns:
         OntologyElement: The parsed Element object.
 
@@ -436,12 +437,19 @@ def parse_html_to_ontology(html_code: str) -> ontology.OntologyElement:
 
 
 def remove_empty_divs_from_html_content(html_content: str) -> str:
+    """Unwrap `<div>` tags without attributes and drop HTML comments while re-serializing.
+
+    Comments are not page content. They are skipped when the tree is written back out rather
+    than extracted from it, which takes one pass and leaves the siblings untouched.
+    """
     soup = BeautifulSoup(html_content, "html.parser")
     divs = soup.find_all("div")
     for div in reversed(divs):
         if not div.attrs:
             div.unwrap()
-    return str(soup)
+    return soup.decode(
+        iterator=(node for node in soup.descendants if not isinstance(node, Comment))
+    )
 
 
 def remove_empty_tags_from_html_content(html_content: str) -> str:
