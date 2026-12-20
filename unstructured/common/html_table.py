@@ -14,6 +14,8 @@ from lxml import etree
 from lxml.html import fragment_fromstring
 from typing_extensions import TypeAlias
 
+from unstructured.documents.html_sanitization import sanitize_html_tree
+
 if TYPE_CHECKING:
     from lxml.html import HtmlElement
 
@@ -178,6 +180,9 @@ class HtmlTable:
         if not tables:
             raise ValueError("`html_text` contains no `<table>` element")
         table = tables[0]
+        # -- The source row HTML captured below is re-emitted as the repeated header of every
+        # -- continuation chunk, so the tree is sanitized before anything is captured. --
+        sanitize_html_tree(table)
 
         # -- capture header semantics, source row HTML, and row-group identity before
         # -- compactification strips those details --
