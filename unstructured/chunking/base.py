@@ -1844,15 +1844,13 @@ class _HtmlTableSplitter:
                 # -- A rowspan-bound group doesn't fit even in an empty chunking window; split it
                 # -- like an ordinary oversized row, re-materializing any covered column a
                 # -- fragment boundary separates from the row whose rowspan declares it.
-                yield from iter_nonblank_chunks(
-                    self._iter_oversized_group_splits(
-                        # -- this generator can yield multiple fragments; size every fragment for
-                        # -- the continuation case because all but its first yield carry headers --
-                        group,
-                        maxlen=self._maxlen(False),
-                    ),
-                    row_idx,
-                )
+                for text, html, first_row_offset in self._iter_oversized_group_splits(
+                    # -- this generator can yield multiple fragments; size every fragment for
+                    # -- the continuation case because all but its first yield carry headers --
+                    group,
+                    maxlen=self._maxlen(False),
+                ):
+                    yield from iter_nonblank_chunks(((text, html),), row_idx + first_row_offset)
                 accum = _RowAccumulator(
                     maxlen=self._maxlen(is_first_chunk), measure=self._opts.measure
                 )
@@ -1932,8 +1930,11 @@ class _HtmlTableSplitter:
 
     def _iter_oversized_group_splits(
         self, group: tuple[HtmlRow, ...], maxlen: int
-    ) -> Iterator[TextAndHtml]:
+    ) -> Iterator[tuple[str, str, int]]:
         """Split a rowspan-bound `group` too big to fit even an empty chunking window.
+
+        Generates (text, html, first_row_offset) triples, where `first_row_offset` is the index
+        within `group` of the first source row the fragment represents.
 
         Rows are packed in order like an ordinary sequence, falling back to `_iter_row_splits`
         for a single row still too big alone. A column covered only by an earlier row's
@@ -1958,6 +1959,7 @@ class _HtmlTableSplitter:
         fragment_blank_index = _GapIndex()
         fragment_text_expiry: list[tuple[int, int, int]] = []
         fragment_width = 0
+        fragment_first_idx = 0
         carry_measure_version = -1
         carry_measure_value = 0
         carry_probe_budget = 2 * max(maxlen, 256)
@@ -2278,7 +2280,7 @@ class _HtmlTableSplitter:
             candidate = f"{joined} {' '.join(texts)}" if joined else " ".join(texts)
             return self._opts.measure(candidate) <= maxlen
 
-        def flush_fragment() -> Iterator[TextAndHtml]:
+        def flush_fragment() -> Iterator[tuple[str, str, int]]:
             nonlocal fragment_cells, fragment_texts, fragment_text_count, fragment_char_len
             nonlocal fragment_blank_per_row
             nonlocal fragment_text_cover_per_row
@@ -2311,7 +2313,7 @@ class _HtmlTableSplitter:
             fragment_blank_index = _GapIndex()
             fragment_text_expiry = []
             fragment_width = 0
-            yield text, html
+            yield text, html, fragment_first_idx
 
         for idx, row in enumerate(group):
             for expired_col in active.expire(idx):
@@ -2347,6 +2349,8 @@ class _HtmlTableSplitter:
                 continue
 
             yield from flush_fragment()
+            # -- every path below starts a new fragment with this row --
+            fragment_first_idx = idx
 
             own_measure = self._opts.measure(" ".join(texts))
             own_fits = own_measure <= maxlen
@@ -2505,7 +2509,7 @@ class _HtmlTableSplitter:
                             pending_empty_cells += html[len("<table><tr>") : -len("</tr></table>")]
                             continue
                         if pending_output is not None:
-                            yield pending_output
+                            yield *pending_output, idx
                         if pending_empty_cells:
                             html = html.replace(
                                 "<table><tr>", f"<table><tr>{pending_empty_cells}", 1
@@ -2518,7 +2522,7 @@ class _HtmlTableSplitter:
                             html = html.replace(
                                 "</tr></table>", f"{pending_empty_cells}</tr></table>", 1
                             )
-                        yield text, html
+                        yield text, html, idx
             commit_spans(new_spans)
             if fragment_blank_per_row and not fragment_text_cover_per_row and new_spans:
                 yield from flush_fragment()

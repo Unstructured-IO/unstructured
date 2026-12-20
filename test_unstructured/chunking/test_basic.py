@@ -223,6 +223,13 @@ _LEGEND = {"src": "legend.png", "alt": "Legend"}
             [_CHART],
             id="oversized-rowspan-group",
         ),
+        pytest.param(
+            '<table><tr><th rowspan="2"><img src="chart.png" alt="Chart"/></th></tr>'
+            f"<tr><td>{_LOREM[:120]}</td></tr></table>",
+            80,
+            [_CHART],
+            id="header-spanning-into-oversized-body-row",
+        ),
     ],
 )
 def test_it_keeps_an_image_only_table_header_when_a_split_table_is_reconstructed(

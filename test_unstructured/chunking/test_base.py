@@ -5648,9 +5648,9 @@ class Describe_HtmlTableSplitter:
             )
         )
 
-        assert [text for text, _html in chunks] == ["anchor one two", "anchor three four"]
+        assert [text for text, _html, _row in chunks] == ["anchor one two", "anchor three four"]
         assert "anchor three four" in measured
-        assert all(len(text.split()) <= 3 for text, _html in chunks)
+        assert all(len(text.split()) <= 3 for text, _html, _row in chunks)
 
     def and_it_tolerates_seeded_malformed_span_combinations(self):
         """Overlapping source spans must not crash table chunking or emit broken HTML."""
