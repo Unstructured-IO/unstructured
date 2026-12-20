@@ -147,6 +147,37 @@ def test_partition_html_accepts_an_html_str():
     assert len(elements) > 0
 
 
+def test_partition_html_keeps_body_content_when_main_is_empty():
+    """An empty <main> must not hide the rest of the document."""
+    html = "<html><body><main></main><p>Important body text remains.</p></body></html>"
+
+    elements = partition_html(text=html)
+
+    assert [element.text for element in elements] == ["Important body text remains."]
+
+
+def test_partition_html_keeps_body_content_when_main_has_only_stripped_tags():
+    html = (
+        "<html><body><main><script>ignored()</script></main>"
+        "<p>Visible paragraph after an empty main.</p></body></html>"
+    )
+
+    elements = partition_html(text=html)
+
+    assert [element.text for element in elements] == ["Visible paragraph after an empty main."]
+
+
+def test_partition_html_still_prefers_a_main_that_has_content():
+    html = (
+        "<html><body><main><p>Inside the main region.</p></main>"
+        "<p>Outside the main region.</p></body></html>"
+    )
+
+    elements = partition_html(text=html)
+
+    assert [element.text for element in elements] == ["Inside the main region."]
+
+
 @pytest.mark.parametrize(
     ("setting", "enabled"),
     [(None, False), ("0", False), ("other", False), ("1", True), ("TRUE", True), ("yes", True)],
@@ -2327,6 +2358,18 @@ class Describe_HtmlPartitioner:
             "  <h2>A Wonderful Section!</h2>\n"
             "  <p>Look at this amazing section!</p>\n"
             "</body>\n"
+        )
+        opts = HtmlPartitionerOptions(**opts_args)
+
+        partitioner = _HtmlPartitioner(opts)
+
+        assert partitioner._main.tag == "body"
+
+    def and_it_falls_back_to_the_body_when_main_has_no_extractable_content(
+        self, opts_args: dict[str, Any]
+    ):
+        opts_args["text"] = (
+            "<body>\n  <main></main>\n  <p>Body content beside an empty main.</p>\n</body>\n"
         )
         opts = HtmlPartitionerOptions(**opts_args)
 

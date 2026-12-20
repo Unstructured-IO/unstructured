@@ -310,7 +310,7 @@ class _HtmlPartitioner:
             etree.strip_elements(root, ["header", "footer"], with_tail=False)
 
         # -- jump to the core content if the document indicates where it is --
-        if (main := root.find(".//main")) is not None:
+        if (main := root.find(".//main")) is not None and _flow_has_extractable_content(main):
             return cast(Flow, main)
         if (body := root.find(".//body")) is not None:
             return cast(Flow, body)
@@ -330,3 +330,10 @@ class _HtmlPartitioner:
             ontology, add_img_alt_text=self._opts.add_img_alt_text
         )
         return unstructured_elements
+
+
+def _flow_has_extractable_content(node: etree._Element) -> bool:
+    """True when `node` still holds text, an image, or a table after boilerplate is stripped."""
+    if "".join(node.itertext()).strip():
+        return True
+    return node.find(".//img") is not None or node.find(".//table") is not None
