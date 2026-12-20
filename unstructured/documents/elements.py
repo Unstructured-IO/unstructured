@@ -863,8 +863,6 @@ class CheckBox(Element):
         *,
         control_type: Literal["checkbox", "radio"] = "checkbox",
     ):
-        if control_type not in ("checkbox", "radio"):
-            raise ValueError("control_type must be 'checkbox' or 'radio'")
         metadata = metadata if metadata else ElementMetadata()
         super().__init__(
             element_id=element_id,
@@ -875,6 +873,18 @@ class CheckBox(Element):
         )
         self.checked: bool = checked
         self.control_type = control_type
+
+    _control_type: Literal["checkbox", "radio"] = "checkbox"
+
+    @property
+    def control_type(self) -> Literal["checkbox", "radio"]:
+        return self._control_type
+
+    @control_type.setter
+    def control_type(self, value: Literal["checkbox", "radio"]) -> None:
+        if value not in ("checkbox", "radio"):
+            raise ValueError("control_type must be 'checkbox' or 'radio'")
+        self._control_type = value
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, CheckBox):

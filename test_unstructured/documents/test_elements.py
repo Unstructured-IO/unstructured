@@ -174,7 +174,27 @@ def test_CheckBox_equality_distinguishes_radio_buttons(checked):
     assert radio == CheckBox(checked=checked, control_type="radio")
 
 
-@pytest.mark.parametrize("control_type", [None, "text", "Radio", True])
+def test_CheckBox_nullable_column_restores_legacy_checkbox():
+    row = {"type": "CheckBox", "checked": True, "control_type": None}
+    restored = elements_from_dicts([row])[0]
+    assert restored.control_type == "checkbox"
+    assert "control_type" not in restored.to_dict()
+    assert row["control_type"] is None
+    with pytest.raises(ValueError, match="control_type"):
+        CheckBox(control_type=None)
+
+
+def test_CheckBox_legacy_instance_and_reassignment():
+    control = CheckBox(checked=True)
+    del control._control_type
+    assert control.control_type == "checkbox"
+    control.control_type = "radio"
+    with pytest.raises(ValueError, match="control_type"):
+        control.control_type = "text"
+    assert control.to_dict()["control_type"] == "radio"
+
+
+@pytest.mark.parametrize("control_type", ["", "text", "Radio", True, False])
 @pytest.mark.parametrize("deserialize", [False, True])
 def test_CheckBox_rejects_unsupported_control_types(control_type, deserialize):
     with pytest.raises(ValueError, match="control_type must be 'checkbox' or 'radio'"):

@@ -225,7 +225,9 @@ def elements_from_dicts(element_dicts: Iterable[dict[str, Any]]) -> list[Element
                     checked=item["checked"],
                     element_id=element_id,
                     metadata=metadata,
-                    control_type=item.get("control_type", "checkbox"),
+                    control_type=(
+                        "checkbox" if item.get("control_type") is None else item["control_type"]
+                    ),
                 )
             )
 
