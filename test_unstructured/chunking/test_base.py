@@ -1571,6 +1571,81 @@ class Describe_Chunker:
         with pytest.raises(StopIteration):
             next(chunk_iter)
 
+    def and_it_generates_no_chunks_when_text_is_only_carried_overlap(self):
+        chunk_iter = _Chunker.iter_chunks(
+            [PageBreak("", metadata=ElementMetadata(page_number=1))],
+            text="gamma",
+            opts=ChunkingOptions(overlap=5, overlap_all=True),
+            prefix_len=len("gamma\n\n"),
+        )
+
+        with pytest.raises(StopIteration):
+            next(chunk_iter)
+
+    @pytest.mark.parametrize("chunker", [chunk_elements, chunk_by_title])
+    @pytest.mark.parametrize(
+        "element_types",
+        [
+            pytest.param((Text, Text), id="empty-text"),
+            pytest.param((PageBreak, PageBreak), id="page-breaks"),
+            pytest.param((Text, PageBreak, Text), id="mixed"),
+        ],
+    )
+    def it_emits_no_chunks_for_empty_text_and_page_breaks(self, chunker, element_types):
+        elements = [
+            cls("", metadata=ElementMetadata(page_number=page))
+            for page, cls in enumerate(element_types, start=1)
+        ]
+
+        assert chunker(elements, include_orig_elements=True) == []
+
+    @pytest.mark.parametrize(
+        ("chunker", "extra_kwargs"),
+        [
+            pytest.param(chunk_elements, {}, id="basic"),
+            pytest.param(chunk_by_title, {}, id="by-title"),
+            pytest.param(
+                chunk_by_title,
+                {"combine_text_under_n_chars": 0, "multipage_sections": False},
+                id="by-title-uncombined-pages",
+            ),
+        ],
+    )
+    def it_suppresses_overlap_only_page_break_chunks_while_preserving_next_overlap(
+        self, chunker, extra_kwargs
+    ):
+        trailing = [
+            Title("Alpha beta gamma", metadata=ElementMetadata(page_number=1)),
+            PageBreak("", metadata=ElementMetadata(page_number=1)),
+        ]
+        trailing_chunks = chunker(
+            trailing,
+            new_after_n_chars=10,
+            overlap=5,
+            overlap_all=True,
+            **extra_kwargs,
+        )
+        assert [(c.text, c.metadata.page_number) for c in trailing_chunks] == [
+            ("Alpha beta gamma", 1)
+        ]
+
+        bridged = [
+            *trailing,
+            PageBreak("", metadata=ElementMetadata(page_number=2)),
+            Title("Delta epsilon", metadata=ElementMetadata(page_number=3)),
+        ]
+        bridged_chunks = chunker(
+            bridged,
+            new_after_n_chars=10,
+            overlap=5,
+            overlap_all=True,
+            **extra_kwargs,
+        )
+        assert [(c.text, c.metadata.page_number) for c in bridged_chunks] == [
+            ("Alpha beta gamma", 1),
+            ("gamma\n\nDelta epsilon", 3),
+        ]
+
     def it_extracts_all_populated_metadata_values_from_the_elements_to_help(self):
         elements = [
             Title(
@@ -1706,6 +1781,17 @@ class Describe_Chunker:
             "languages": ["lat", "eng"],
         }
 
+    def and_it_takes_no_metadata_from_a_page_break(self):
+        """A page-break that opens a pre-chunk does not give the chunk the page it ends."""
+        elements = [
+            PageBreak("", metadata=ElementMetadata(page_number=1)),
+            Title("Slide two", metadata=ElementMetadata(page_number=2)),
+            Text("Body of slide two.", metadata=ElementMetadata(page_number=2)),
+        ]
+        chunker = _Chunker(elements, text="Slide two\n\nBody of slide two.", opts=ChunkingOptions())
+
+        assert chunker._meta_kwargs["page_number"] == 2
+
     def and_it_merges_and_dedupes_enrichment_origins_across_elements(self):
         """enrichment_origins has DICT_LIST_UNIQUE: union keys, concat+dedupe per-key records."""
         shared = {"type": "enrichment_shared", "provider": "a", "model": "m"}
@@ -1772,6 +1858,21 @@ class Describe_Chunker:
         assert orig_elements[2].metadata.orig_elements is None
         # -- computation is only on first call, all chunks get exactly the same orig-elements --
         assert chunker._orig_elements is orig_elements
+
+    def it_does_not_mutate_the_callers_original_element_when_stripping_orig_elements(self):
+        """The elements passed in don't belong to `_Chunker`; it must not mutate them."""
+        opts = ChunkingOptions(include_orig_elements=True)
+        inner = Text("Porta volupat.")
+        element = CompositeElement(
+            "In rhoncus ipsum sed lectus porta volutpat.",
+            metadata=ElementMetadata(orig_elements=[inner]),
+        )
+        chunker = _Chunker([element], text=element.text, opts=opts)
+
+        chunker._orig_elements
+
+        # -- the caller's own element must still have its original `.orig_elements` value --
+        assert element.metadata.orig_elements == [inner]
 
 
 class Describe_TableChunker:
@@ -2035,6 +2136,39 @@ class Describe_TableChunker:
         assert continuation_table.xpath("./thead/tr[1]/td") == []
         assert continuation_table.xpath("./tr[1]/td/text()") == ["Southwest Territory", "Q2 FY2026"]
         assert continuation_table.xpath("./tr[1]/th") == []
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            '<img src="x" onerror="alert(1)">',
+            '<svg onload="alert(1)"></svg>',
+            '<a href="javascript:alert(1)">x</a>',
+            '<span onmouseover="alert(1)">x</span>',
+            "<script>alert(1)</script>",
+        ],
+    )
+    def it_never_emits_a_script_vector_from_the_header_into_any_chunk(self, payload: str):
+        table_html = (
+            f"<table><thead><tr><th>{payload}Region</th><th>Sales</th></tr></thead><tbody>"
+            + "".join(f"<tr><td>Territory {i}</td><td>Q{i} FY2026</td></tr>" for i in range(12))
+            + "</tbody></table>"
+        )
+        table_text = "Region Sales " + " ".join(f"Territory {i} Q{i} FY2026" for i in range(12))
+
+        chunks = self._table_chunks(
+            table_text=table_text,
+            table_html=table_html,
+            max_characters=80,
+            repeat_table_headers=True,
+        )
+
+        assert len(chunks) > 2
+        for chunk in chunks:
+            html = chunk.metadata.text_as_html
+            assert html is not None
+            assert "Region" in html
+            for marker in ("onerror", "onload", "onmouseover", "javascript:", "<script"):
+                assert marker not in html
 
     def and_it_preserves_source_header_row_html_for_carried_rows(self):
         table_html = (

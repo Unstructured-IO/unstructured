@@ -13,7 +13,11 @@ from unittest.mock import patch
 
 import pytest
 
-from test_unstructured.unit_utils import assign_hash_ids, example_doc_path
+from test_unstructured.unit_utils import (
+    assert_round_trips_through_JSON,
+    assign_hash_ids,
+    example_doc_path,
+)
 from unstructured.cleaners.core import clean_bullets, clean_prefix
 from unstructured.documents.coordinates import (
     CoordinateSystem,
@@ -913,3 +917,97 @@ def test_formskeysvalues_reads_saves():
     tmp_file.seek(0)
     as_read_2 = partition_json(file=tmp_file)  # type: ignore[arg-type]
     assert as_read == as_read_2
+
+
+class DescribeElementMetadataFromDictSanitization:
+    """`text_as_html` is an HTML sink, so rehydrating it from a dict sanitizes it."""
+
+    @pytest.mark.parametrize(
+        ("payload", "marker"),
+        [
+            ('<img src="x" onerror="alert(1)">', "onerror"),
+            ('<svg onload="alert(1)"></svg>', "onload"),
+            ('<a href="javascript:alert(1)">x</a>', "javascript:"),
+            ('<span onmouseover="alert(1)">x</span>', "onmouseover"),
+            ("<script>alert(1)</script>", "<script"),
+        ],
+    )
+    def it_sanitizes_text_as_html(self, payload: str, marker: str):
+        meta = ElementMetadata.from_dict(
+            {"text_as_html": f"<table><tr><th>{payload}H</th></tr><tr><td>b</td></tr></table>"}
+        )
+
+        assert meta.text_as_html is not None
+        assert marker not in meta.text_as_html
+        assert "<th>" in meta.text_as_html
+        assert "<td>b</td>" in meta.text_as_html
+
+    def it_keeps_the_structure_of_a_clean_table(self):
+        table = (
+            '<table><thead><tr><th colspan="2">H</th></tr></thead>'
+            '<tbody><tr><td rowspan="2">a</td><td>b</td></tr></tbody></table>'
+        )
+        assert ElementMetadata.from_dict({"text_as_html": table}).text_as_html == table
+
+    @pytest.mark.parametrize("value", [["<img src=x onerror=alert(1)>"], {"x": "<script>"}, 7])
+    def it_does_not_keep_a_text_as_html_that_is_not_a_string(self, value: object):
+        assert ElementMetadata.from_dict({"text_as_html": value}).text_as_html is None
+
+    def and_the_round_trip_helper_expects_the_same_rewrite_including_in_orig_elements(self):
+        nested = Text("n", metadata=ElementMetadata(text_as_html="<p>it&#x27;s</p>"))
+        outer = Text("o", metadata=ElementMetadata(orig_elements=[nested]))
+        outer.metadata.text_as_html = 7  # pyright: ignore[reportAttributeAccessIssue]
+
+        assert_round_trips_through_JSON([outer])
+
+    def and_the_round_trip_helper_expects_the_same_rewrite_in_key_value_pair_custom_elements(self):
+        def kv_text(html: str) -> Text:
+            return Text(
+                "c", element_id=html[:3] + "id", metadata=ElementMetadata(text_as_html=html)
+            )
+
+        form = Text("f")
+        form.metadata.key_value_pairs = [
+            {
+                "key": {
+                    "text": "k",
+                    "layout_element_id": None,
+                    "custom_element": kv_text("<p>it&#x27;s</p>"),
+                },
+                "value": {
+                    "text": "v",
+                    "layout_element_id": None,
+                    "custom_element": kv_text("<p>a&#x27;b</p>"),
+                },
+                "confidence": 0.5,
+            }
+        ]
+
+        assert_round_trips_through_JSON([form])
+
+    def it_leaves_a_text_as_html_of_None_alone(self):
+        assert ElementMetadata.from_dict({"text_as_html": None}).text_as_html is None
+
+    def it_sanitizes_text_as_html_when_partition_json_rehydrates_a_table(self):
+        payload = json.dumps(
+            [
+                {
+                    "type": "Table",
+                    "element_id": "a1",
+                    "text": "x b",
+                    "metadata": {
+                        "text_as_html": (
+                            "<table><thead><tr><th>"
+                            '<img src="x" onerror="alert(document.cookie)">'
+                            "</th></tr></thead><tr><td>b</td></tr></table>"
+                        )
+                    },
+                }
+            ]
+        )
+
+        (table,) = partition_json(text=payload)
+
+        assert table.metadata.text_as_html is not None
+        assert "onerror" not in table.metadata.text_as_html
+        assert '<img src="x"/>' in table.metadata.text_as_html
