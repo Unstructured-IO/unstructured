@@ -94,6 +94,8 @@ def _copy_data_source_value(value: Any, state: _DataSourceCopyState) -> Any:
     this does not extend the supported nesting of custom objects. Mutable cycles are memoized as
     before, leaving rejection of non-JSON circular graphs to the serializer.
     """
+    if type(value) in (str, int, float, bool, type(None)):
+        return value
     result = [None]
     # Tasks carry (finish_tuple, source, destination, key); dictionaries/lists are allocated
     # before their children, while immutable tuples are assembled after their children.
@@ -109,6 +111,8 @@ def _copy_data_source_value(value: Any, state: _DataSourceCopyState) -> Any:
                     source if all(a is b for a, b in zip(source, items)) else tuple(items)
                 )
             destination[key] = state.memo[source_id]
+        elif type(source) in (str, int, float, bool, type(None)):
+            destination[key] = source
         elif source_id in state.memo:
             destination[key] = state.memo[source_id]
         elif type(source) is dict:
@@ -923,6 +927,10 @@ class Element(abc.ABC):
         return self._element_id
 
     def to_dict(self) -> dict[str, Any]:
+        """Export this element with its own copy of nested data-source values.
+
+        Use ``elements_to_dicts()`` to share one detached copy across a batch.
+        """
         return {
             "type": None,
             "element_id": self.id,

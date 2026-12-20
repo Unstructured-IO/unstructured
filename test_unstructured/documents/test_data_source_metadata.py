@@ -142,9 +142,11 @@ def test_deep_source_locators_preserve_supported_serialization(depth, leaf, path
         "text": "paragraph",
         "metadata": {"data_source": {"record_locator": {"extra": nested}}},
     }
-    # Establish that this depth is accepted by the pre-copy JSON path on this interpreter.
-    expected_json = json.dumps([expected], sort_keys=True)
     if path == "orig-elements":
+        try:
+            expected_json = json.dumps([expected], sort_keys=True)
+        except RecursionError:
+            pytest.skip("The standard JSON encoder cannot serialize this depth")
         encoded = ElementMetadata(orig_elements=[element]).to_dict()["orig_elements"]
         assert zlib.decompress(base64.b64decode(encoded)).decode() == expected_json
         return
@@ -248,6 +250,22 @@ def test_concurrent_bulk_exports_do_not_share_copy_scopes():
     assert a is not b
     assert a is not source.record_locator
     assert b is not source.record_locator
+
+
+def test_bulk_export_keeps_first_snapshot_when_input_mutates_between_yields():
+    path = ["first"]
+    source = DataSourceMetadata(record_locator={"path": path})
+
+    def elements():
+        yield Text("before", metadata=ElementMetadata(data_source=source))
+        path.append("second")
+        yield Text("after", metadata=ElementMetadata(data_source=source))
+
+    before, after = elements_to_dicts(elements())
+    first = before["metadata"]["data_source"]["record_locator"]["path"]
+    assert first == ["first"]
+    assert after["metadata"]["data_source"]["record_locator"]["path"] is first
+    assert path == ["first", "second"]
 
 
 def test_bulk_input_iteration_does_not_capture_unrelated_exports():

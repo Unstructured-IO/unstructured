@@ -428,7 +428,8 @@ def elements_to_dicts(elements: Iterable[Element]) -> list[dict[str, Any]]:
 
     Nested source values remain shared between siblings in this bulk export, but are detached
     from the input and from other exports. Element, metadata, and data-source field dictionaries
-    remain independent. The memo is limited to element serialization, not input iteration.
+    remain independent. If input iteration mutates a shared container between yields, later
+    elements reuse its first snapshot. The memo applies only during serialization.
     """
     state = _DataSourceCopyState()
     result = []
