@@ -72,7 +72,14 @@ def _install_spacy_model() -> None:
     from installer.sources import WheelFile
     from installer.utils import get_launcher_kind
 
-    with tempfile.TemporaryDirectory() as tmp:
+    paths = sysconfig.get_paths()
+    site_packages = paths["purelib"]
+    # Keep staging on the destination filesystem. A cross-device move copies files
+    # one by one, exposing an incomplete package to readers outside the install lock.
+    with (
+        tempfile.TemporaryDirectory() as tmp,
+        tempfile.TemporaryDirectory(dir=site_packages) as staging,
+    ):
         whl_path = os.path.join(tmp, f"{_SPACY_MODEL_NAME}-{_SPACY_MODEL_VERSION}-py3-none-any.whl")
         logger.info("Downloading spaCy model %s %s …", _SPACY_MODEL_NAME, _SPACY_MODEL_VERSION)
         _download_with_timeout(_SPACY_MODEL_URL, whl_path)
@@ -85,9 +92,6 @@ def _install_spacy_model() -> None:
                 f"expected {_SPACY_MODEL_SHA256}, got {sha256}"
             )
 
-        # Install into a staging directory to avoid races with other processes
-        staging = os.path.join(tmp, "staging")
-        paths = sysconfig.get_paths()
         staged_paths = paths.copy()
         staged_paths["purelib"] = staging
         staged_paths["platlib"] = staging
@@ -100,13 +104,9 @@ def _install_spacy_model() -> None:
         with WheelFile.open(whl_path) as source:
             install(source=source, destination=destination, additional_metadata={})
 
-        # Move installed packages from staging into real site-packages.
-        # The caller holds the install lock so no other process races here.
-        # Any dst that already exists is a remnant of a previous failed install
-        # (spacy.load() just failed), so remove it before moving to avoid
-        # shutil.move placing src *inside* an existing directory.
-        site_packages = paths["purelib"]
-        for item in os.listdir(staging):
+        # spaCy discovers the model via its distribution metadata. Publish that
+        # last, after the complete package can be imported by the unlocked first load.
+        for item in sorted(os.listdir(staging), key=lambda name: name.endswith(".dist-info")):
             src = os.path.join(staging, item)
             dst = os.path.join(site_packages, item)
             try:
@@ -114,7 +114,7 @@ def _install_spacy_model() -> None:
                     shutil.rmtree(dst)
                 elif os.path.exists(dst):
                     os.remove(dst)
-                shutil.move(src, dst)
+                os.rename(src, dst)
             except OSError as exc:
                 raise RuntimeError(
                     f"Failed to install {_SPACY_MODEL_NAME} to {site_packages}: {exc}. "
