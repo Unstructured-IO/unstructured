@@ -116,7 +116,9 @@ def test_partition_tsv_without_encoding_detects_a_legacy_code_page(
 
 
 @pytest.mark.parametrize("from_path", [True, False])
-def test_partition_tsv_detects_legacy_encoding_after_first_mib(tmp_path: Path, from_path: bool):
+def test_partition_tsv_detects_legacy_encoding_after_first_mib(
+    tmp_path: Path, from_path: bool, mocker: MockFixture
+):
     # Keep enough Korean text in the tail for the detector to identify the code page.
     prefix = b"name\tcity\n" + (b"ASCII\t" + b"x" * 4096 + b"\n") * 256
     city = "서울 똠방각하 뷁 건강검진 결과 통보"
@@ -128,12 +130,19 @@ def test_partition_tsv_detects_legacy_encoding_after_first_mib(tmp_path: Path, f
     stream = io.BytesIO(skipped + data)
     stream.seek(len(skipped))
     source: dict[str, Any] = {"filename": str(path)} if from_path else {"file": stream}
+    detect = mocker.spy(csv_module, "detect_file_encoding")
 
     with pytest.warns(EncodingDetectionWarning):
         (table,) = partition_tsv(**source, include_header=True)
 
     assert table.text.startswith("name city ASCII ")
     assert table.text.endswith(city)
+    detect.assert_called_once_with(file=data)
+
+    stream.seek(len(skipped))
+    with pytest.raises(UnicodeDecodeError):
+        partition_tsv(**source, include_header=True, encoding="utf-8")
+    assert detect.call_count == 1
 
 
 def test_partition_tsv_reads_with_the_given_encoding(tmp_path: Path):

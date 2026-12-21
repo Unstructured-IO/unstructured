@@ -97,7 +97,9 @@ def test_partition_csv_without_encoding_detects_a_legacy_code_page(
 
 
 @pytest.mark.parametrize("from_path", [True, False])
-def test_partition_csv_detects_legacy_encoding_after_first_mib(tmp_path: Path, from_path: bool):
+def test_partition_csv_detects_legacy_encoding_after_first_mib(
+    tmp_path: Path, from_path: bool, mocker: MockFixture
+):
     # Keep enough Korean text in the tail for the detector to identify the code page.
     prefix = b"name,city\n" + (b"ASCII," + b"x" * 4096 + b"\n") * 256
     city = "서울 똠방각하 뷁 건강검진 결과 통보"
@@ -106,17 +108,22 @@ def test_partition_csv_detects_legacy_encoding_after_first_mib(tmp_path: Path, f
     path = tmp_path / "legacy.csv"
     path.write_bytes(data)
     stream = io.BytesIO(data)
+    stream.seek(1)
     source: dict[str, Any] = {"filename": str(path)} if from_path else {"file": stream}
+    detect = mocker.spy(csv_module, "detect_file_encoding")
 
     with pytest.warns(EncodingDetectionWarning):
         (table,) = partition_csv(**source, include_header=True)
 
     assert table.text.startswith("name city ASCII ")
     assert table.text.endswith(city)
-    assert stream.tell() == 0
+    detect.assert_called_once_with(file=data)
+    if not from_path:
+        assert stream.tell() == 0
 
     with pytest.raises(UnicodeDecodeError):
         partition_csv(**source, include_header=True, encoding="utf-8")
+    assert detect.call_count == 1
 
 
 @pytest.mark.parametrize("codec", ["utf-16-le", "utf-16-be"])
