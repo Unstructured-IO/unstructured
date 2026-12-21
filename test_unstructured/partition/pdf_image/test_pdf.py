@@ -36,7 +36,11 @@ from unstructured_inference.inference.elements import Rectangle
 from unstructured_inference.inference.layout import DocumentLayout, PageLayout
 from unstructured_inference.inference.layoutelement import LayoutElement
 
-from test_unstructured.unit_utils import assert_round_trips_through_JSON, example_doc_path
+from test_unstructured.unit_utils import (
+    assert_round_trips_through_JSON,
+    example_doc_path,
+    pdf_language_doc_path,
+)
 from unstructured.chunking.title import chunk_by_title
 from unstructured.documents.coordinates import PixelSpace
 from unstructured.documents.elements import (
@@ -958,11 +962,7 @@ def test_partition_pdf_strategies_keep_languages_metadata(strategy):
     ],
 )
 def test_partition_pdf_detects_document_language(strategy):
-    filename = example_doc_path(
-        "language-docs/fr_olap.pdf"
-        if strategy == PartitionStrategy.FAST
-        else "language-docs/fr_olap-first-last.pdf"
-    )
+    filename = pdf_language_doc_path(strategy)
     elements = pdf.partition_pdf(
         filename=filename,
         url=None,
@@ -983,11 +983,7 @@ def test_partition_pdf_detects_document_language(strategy):
     ],
 )
 def test_partition_pdf_detects_language_per_element(strategy):
-    filename = example_doc_path(
-        "language-docs/fr_olap.pdf"
-        if strategy == PartitionStrategy.FAST
-        else "language-docs/fr_olap-first-last.pdf"
-    )
+    filename = pdf_language_doc_path(strategy)
     elements = pdf.partition_pdf(
         filename=filename,
         url=None,
@@ -1008,6 +1004,8 @@ def test_partition_pdf_detects_language_per_element(strategy):
     ],
 )
 def test_partition_pdf_hi_res_ocr_mode_with_table_extraction(ocr_mode):
+    # Fixture pages 1, 2, and 3 contain original paper pages 5, 6, and 8.
+    original_pages = dict(enumerate((5, 6, 8), start=1))
     filename = example_doc_path("pdf/layout-parser-paper-tables.pdf")
     elements = pdf.partition_pdf(
         filename=filename,
@@ -1015,9 +1013,9 @@ def test_partition_pdf_hi_res_ocr_mode_with_table_extraction(ocr_mode):
         strategy=PartitionStrategy.HI_RES,
         infer_table_structure=True,
     )
-    assert {el.metadata.page_number for el in elements} == {1, 2, 3}
+    assert {el.metadata.page_number for el in elements} == set(original_pages)
     tables = [el for el in elements if el.category == ElementType.TABLE]
-    assert [el.metadata.page_number for el in tables] == [1, 3]
+    assert [original_pages[el.metadata.page_number] for el in tables] == [5, 8]
     table = [el.metadata.text_as_html for el in tables]
     assert all(table)
     assert len([el for el in elements if el.metadata.text_as_html]) == 2

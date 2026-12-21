@@ -1,5 +1,4 @@
 # pyright: reportPrivateUsage=false
-
 from __future__ import annotations
 
 import json
@@ -30,6 +29,7 @@ from test_unstructured.unit_utils import (
     example_doc_path,
     function_mock,
     method_mock,
+    pdf_language_doc_path,
 )
 from unstructured.cleaners.core import clean_extra_whitespace
 from unstructured.documents.elements import (
@@ -1613,11 +1613,7 @@ def test_auto_partition_passes_user_provided_languages_arg_to_PDF():
     ],
 )
 def test_auto_partition_detects_pdf_language_per_element(strategy):
-    filename = example_doc_path(
-        "language-docs/fr_olap.pdf"
-        if strategy == PartitionStrategy.FAST
-        else "language-docs/fr_olap-first-last.pdf"
-    )
+    filename = pdf_language_doc_path(strategy)
 
     def _partition() -> list[Element]:
         return partition(
