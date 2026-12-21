@@ -20,6 +20,7 @@ from unstructured.documents.coordinates import (
     CoordinateSystem,
     RelativeCoordinateSystem,
 )
+from unstructured.documents.html_sanitization import sanitize_html_markup
 from unstructured.partition.utils.constants import UNSTRUCTURED_INCLUDE_DEBUG_METADATA
 from unstructured.utils import get_call_args_applying_defaults
 
@@ -398,6 +399,12 @@ class ElementMetadata:
                 self.orig_elements = elements_from_base64_gzipped_json(field_value)
             elif field_name == "key_value_pairs":
                 self.key_value_pairs = _kvform_rehydrate_internal_elements(field_value)
+            elif field_name == "text_as_html":
+                # -- serialized elements are untrusted input and this field is an HTML sink, so a
+                # -- value that is not a string cannot be sanitized and is not kept --
+                self.text_as_html = (
+                    sanitize_html_markup(field_value) if isinstance(field_value, str) else None
+                )
             else:
                 setattr(self, field_name, field_value)
 
