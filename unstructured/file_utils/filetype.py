@@ -911,6 +911,7 @@ class _TextFileDifferentiator:
         if extension in [
             ".csv",
             ".eml",
+            ".htm",
             ".html",
             ".json",
             ".markdown",

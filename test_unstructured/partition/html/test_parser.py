@@ -5,7 +5,9 @@
 
 from __future__ import annotations
 
+import sys
 from collections import deque
+from typing import Any
 
 import pytest
 from lxml import etree
@@ -14,8 +16,10 @@ from unstructured.documents.elements import (
     Address,
     CodeSnippet,
     Element,
+    Image,
     ListItem,
     NarrativeText,
+    Table,
     Text,
     Title,
 )
@@ -23,6 +27,7 @@ from unstructured.partition.html.parser import (
     Annotation,
     DefaultElement,
     Flow,
+    ListItemBlock,
     Math,
     Phrasing,
     RemovedPhrasing,
@@ -33,6 +38,7 @@ from unstructured.partition.html.parser import (
     _PhraseAccumulator,
     _PreElementAccumulator,
     html_parser,
+    iter_elements_with_list_item_depths,
 )
 
 # -- MODULE-LEVEL FUNCTIONS ----------------------------------------------------------------------
@@ -92,6 +98,60 @@ def it_consolidates_annotations_from_multiple_text_segments():
 )
 def test_normalize_text_produces_normalized_text(text: str, expected_value: str):
     assert _normalize_text(text) == expected_value
+
+
+# -- iter_elements_with_list_item_depths() ------
+
+
+@pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        ("<ul><li>item</li></ul>", [("item", 1)]),
+        (
+            "<ul><li>a<ul><li>b<ul><li>c</li></ul></li></ul></li></ul>",
+            [("a", 1), ("b", 2), ("c", 3)],
+        ),
+        # -- a list nested in an item with no text, or in a definition term, is not nested in a
+        # -- list item --
+        ("<ul><li><ul><li>x</li></ul></li></ul>", [("x", 1)]),
+        (
+            "<ul><li><ul><li><ul><li>x<ul><li>y</li></ul></li></ul></li></ul></li></ul>",
+            [("x", 1), ("y", 2)],
+        ),
+        ("<dl><dt><ul><li>x</li></ul></dt><dd>definition</dd></dl>", [("x", 1), ("definition", 1)]),
+        ("<ul><li>a<dl><dd>b</dd></dl></li></ul>", [("a", 1), ("b", 2)]),
+        ("<menu><li>a<menu><li>b</li></menu></li></menu>", [("a", 1), ("b", 2)]),
+        # -- bulleted text is a list item at depth 1 outside a list item, and is nested in one --
+        (
+            "<p>• bulleted</p><ul><li>a<p>• bulleted</p></li></ul>",
+            [("bulleted", 1), ("a", 1), ("bulleted", 2)],
+        ),
+        (
+            '<ul><li>a<ul><li><img src="i.png" alt=""><p>• b</p>'
+            "<ul><li>c</li></ul></li></ul></li></ul>",
+            [("a", 1), ("", None), ("b", 2), ("c", 3)],
+        ),
+        ("<p>• a</p><ul><li>b</li></ul>", [("a", 1), ("b", 1)]),
+        # -- a list item formed after an image contains the list nested after it --
+        (
+            '<ul><li><img src="i.png" alt="">• own<ul><li>nested</li></ul></li></ul>',
+            [("", None), ("own", 1), ("nested", 2)],
+        ),
+        # -- a list after a heading in a list item is left to the hierarchy rules --
+        (
+            "<ul><li>a<h2>heading</h2><ul><li>b</li></ul></li></ul>",
+            [("a", 1), ("heading", 1), ("b", 1)],
+        ),
+    ],
+)
+def test_iter_elements_with_list_item_depths_sets_depth_from_the_containing_list_items(
+    html: str, expected: list[tuple[str, int | None]]
+):
+    root = etree.fromstring(html, html_parser)
+
+    elements = list(iter_elements_with_list_item_depths(root.find("body").iter_elements()))
+
+    assert [(e.text, e.metadata.category_depth) for e in elements] == expected
 
 
 # -- PHRASING ACCUMULATORS -----------------------------------------------------------------------
@@ -294,7 +354,9 @@ class Describe_ElementAccumulator:
         [
             ("<p>Ford... you're turning into a penguin. Stop it.<p>", "p", Text, None),
             ("<p>* thanks for all the fish.</p>", "p", ListItem, 0),
-            ("<li>thanks for all the fish.</li>", "li", ListItem, 0),
+            # -- an `<li>` outside any list is still a list item --
+            ("<li>thanks for all the fish.</li>", "li", ListItem, 1),
+            ("<ul><li>a<p>* thanks for all the fish.</p></li></ul>", "p", ListItem, 1),
             ("<ul><li>So long</li><li>and thanks for all the fish.</li></ul>", "li", ListItem, 1),
             ("<dl><dd>So long<ol><li>and thanks for the fish.</li></ol></ul>", "li", ListItem, 2),
             ("<p>Examples</p>", "p", Title, 0),
@@ -422,17 +484,24 @@ class DescribeListItemBlock:
     @pytest.mark.parametrize(
         "content",
         [
-            "<p>first paragraph</p><p>second paragraph</p>",
-            "prefix<p>paragraph text</p>",
-            "<p>paragraph text</p>suffix",
-            "<b>prefix</b><p>paragraph text</p>",
-            "<div><p>first paragraph</p><p>second paragraph</p></div>",
+            "<span><p>first paragraph</p><p>second paragraph</p></span>",
             "<div><span><p>first paragraph</p><p>second paragraph</p></span></div>",
             "<ul><li>nested item</li></ul>",
+            "<ul><li>nested item</li></ul><p>following paragraph</p>",
             "<pre>  code\n  block</pre>",
+            "<pre>code</pre><p>following paragraph</p>",
             "<h2>heading text</h2>",
+            "<h2>heading text</h2><p>following paragraph</p>",
             "<table><tr><td>cell text</td></tr></table>",
+            "<table><tr><td>cell text</td></tr></table><p>following paragraph</p>",
             '<img src="https://example.com/image.png" alt="picture">',
+            '<img src="https://example.com/image.png" alt="picture"><p>following paragraph</p>',
+            '<div><img src="https://example.com/image.png" alt="picture"></div><p>following</p>',
+            "<div><h2>heading text</h2><p>inside wrapper</p></div><p>following paragraph</p>",
+            "<div><span><p>inside span</p></span></div><p>following paragraph</p>",
+            '<div><span><p></p></span><math alttext="x+y"></math></div><p>following paragraph</p>',
+            '<img src=""><p>following paragraph</p>',
+            "<ul></ul><p>following paragraph</p>",
             "<figure>ignored text</figure>",
             "<p> </p>",
             "plain list item",
@@ -447,6 +516,410 @@ class DescribeListItemBlock:
 
         assert actual == expected
         assert [e.metadata.to_dict() for e in actual] == [e.metadata.to_dict() for e in expected]
+
+    @pytest.mark.parametrize(
+        ("content", "expected_item_text", "expected_child_texts"),
+        [
+            ("<p>lead</p><p>second</p>", "lead", ["second"]),
+            ("<p>lead</p><p>second</p><p>third</p>", "lead", ["second", "third"]),
+            ("lead<p>second</p>", "lead", ["second"]),
+            ("<b>lead</b><p>second</p>", "lead", ["second"]),
+            ("<p>lead</p>tail", "lead", ["tail"]),
+            ("<p>lead</p>tail<p>second</p>", "lead", ["tail", "second"]),
+            ("<div>lead</div><div>second</div>", "lead", ["second"]),
+            ("<blockquote>lead</blockquote><p>second</p>", "lead", ["second"]),
+            ("<div><p>lead</p><p>second</p></div>", "lead", ["second"]),
+            (
+                "<div><div><p>lead</p></div><p>second</p></div><p>third</p>",
+                "lead",
+                ["second", "third"],
+            ),
+            ("<div><p>lead</p>inner tail</div>outer tail", "lead", ["inner tail", "outer tail"]),
+            ("<p> </p><p>lead</p><p>second</p>", "lead", ["second"]),
+            ("<div> </div><p>lead</p><p>second</p>", "lead", ["second"]),
+            ("<figure>ignored</figure><p>lead</p><p>second</p>", "lead", ["second"]),
+            ("<figure>ignored</figure>lead<p>second</p>", "lead", ["second"]),
+            ("<div><p> </p></div><p>lead</p><p>second</p>", "lead", ["second"]),
+            ("<p><span> </span><br></p><p>lead</p><p>second</p>", "lead", ["second"]),
+            ("<p>A</p><p>second</p>", "A", ["second"]),
+            # -- a leading bullet is removed from text in a block, as by the normal traversal --
+            ("<p>* lead</p><p>second</p>", "lead", ["second"]),
+            ("<p>• lead</p><p>second</p>", "lead", ["second"]),
+            ("<div></div>• lead<p>second</p>", "lead", ["second"]),
+        ],
+    )
+    def it_emits_leading_text_as_list_item_and_links_the_other_blocks_to_it(
+        self, content: str, expected_item_text: str, expected_child_texts: list[str]
+    ):
+        root = etree.fromstring(f"<ul><li>{content}</li></ul>", html_parser)
+
+        item, *children = root.find("body").iter_elements()
+
+        assert item == ListItem(expected_item_text)
+        assert item.metadata.category_depth == 1
+        assert item.metadata.parent_id is None
+        assert [e.text for e in children] == expected_child_texts
+        assert all(not isinstance(e, ListItem) for e in children)
+        assert all(e.metadata.parent_id == item.id for e in children)
+
+    def it_does_not_collapse_or_reclassify_continuation_blocks(self):
+        root = etree.fromstring(
+            "<ul><li><p>lead</p>"
+            '<img src="https://example.com/image.png" alt="picture">'
+            "<table><tr><td>cell text</td></tr></table>"
+            "<pre>  code\n  block</pre>"
+            "</li></ul>",
+            html_parser,
+        )
+
+        item, image, table, code = root.find("body").iter_elements()
+
+        assert item == ListItem("lead")
+        assert image == Image("picture")
+        assert image.metadata.image_url == "https://example.com/image.png"
+        assert table == Table("cell text")
+        assert table.metadata.text_as_html == "<table><tr><td>cell text</td></tr></table>"
+        assert code == CodeSnippet("  code\n  block")
+        assert [e.metadata.parent_id for e in (image, table, code)] == [item.id] * 3
+
+    def it_keeps_a_literal_bullet_in_a_continuation_block_as_a_list_item(self):
+        root = etree.fromstring("<ul><li><p>lead</p><p>* literal</p></li></ul>", html_parser)
+
+        item, continuation = root.find("body").iter_elements()
+
+        assert continuation == ListItem("literal")
+        assert continuation.metadata.parent_id == item.id
+
+    def it_links_each_block_to_the_list_item_that_contains_it(self):
+        root = etree.fromstring(
+            "<ul><li><p>outer</p>"
+            "<ul><li><p>inner</p><p>inner continuation</p>"
+            "<ul><li>innermost</li></ul></li></ul>"
+            "<p>outer continuation</p></li>"
+            "<li>next</li></ul>",
+            html_parser,
+        )
+
+        outer, inner, inner_continuation, innermost, outer_continuation, next_item = root.find(
+            "body"
+        ).iter_elements()
+
+        assert [e.metadata.category_depth for e in (outer, inner, innermost, next_item)] == [
+            1,
+            2,
+            3,
+            1,
+        ]
+        assert outer.metadata.parent_id is None
+        assert inner.metadata.parent_id == outer.id
+        assert inner_continuation.metadata.parent_id == inner.id
+        assert innermost.metadata.parent_id == inner.id
+        assert outer_continuation.metadata.parent_id == outer.id
+        assert next_item.metadata.parent_id is None
+
+    def it_leaves_a_heading_after_leading_text_and_its_section_to_the_hierarchy_rules(self):
+        root = etree.fromstring(
+            "<ul><li><p>lead</p><p>second</p><h2>heading</h2><p>section text</p></li></ul>",
+            html_parser,
+        )
+
+        item, second, heading, section_text = root.find("body").iter_elements()
+
+        assert item == ListItem("lead")
+        assert second.metadata.parent_id == item.id
+        assert heading == Title("heading")
+        assert heading.metadata.parent_id is None
+        assert section_text.metadata.parent_id is None
+
+    def it_retains_annotations_on_the_leading_text_and_on_continuation_blocks(self):
+        root = etree.fromstring(
+            '<ul><li><p><a href="https://example.com/1">link</a> <b>bold</b></p>'
+            '<p><a href="https://example.com/2">other</a> <i>italic</i></p></li></ul>',
+            html_parser,
+        )
+
+        item, continuation = root.find("body").iter_elements()
+
+        assert item == ListItem("link bold")
+        assert item.metadata.link_urls == ["https://example.com/1"]
+        assert item.metadata.emphasized_text_contents == ["bold"]
+        assert item.metadata.emphasized_text_tags == ["b"]
+        assert continuation.text == "other italic"
+        assert continuation.metadata.link_urls == ["https://example.com/2"]
+        assert continuation.metadata.emphasized_text_contents == ["italic"]
+        assert continuation.metadata.emphasized_text_tags == ["i"]
+
+    def it_records_the_page_number_of_each_block_when_an_item_crosses_a_page_boundary(self):
+        root = etree.fromstring(
+            '<ul data-page-number="1"><li><p data-page-number="2">lead</p>'
+            '<p data-page-number="3">second</p></li></ul>',
+            html_parser,
+        )
+
+        item, continuation = root.find("body").iter_elements()
+
+        assert item.metadata.page_number == 2
+        assert continuation.metadata.page_number == 3
+        assert continuation.metadata.parent_id == item.id
+
+    def it_does_not_link_text_following_the_list_to_the_last_item(self):
+        root = etree.fromstring(
+            "<div><ul><li><p>lead</p><p>second</p></li></ul>after list<p>following</p></div>",
+            html_parser,
+        )
+
+        item, second, after_list, following = root.find("body").iter_elements()
+
+        assert second.metadata.parent_id == item.id
+        assert after_list.metadata.parent_id is None
+        assert following.metadata.parent_id is None
+
+    @pytest.mark.parametrize(
+        "wrapper",
+        [
+            '<div><a href="#x"><p></p>KEEP THIS TEXT</a></div>',
+            '<div><div><a href="#x"><p></p>KEEP THIS TEXT</a></div></div>',
+        ],
+    )
+    def it_does_not_skip_a_wrapper_whose_only_text_follows_an_empty_block(self, wrapper: str):
+        root = etree.fromstring(f"<ul><li>{wrapper}<p>Next text</p></li></ul>", html_parser)
+
+        elements = list(root.find("body").iter_elements())
+
+        assert [e.text for e in elements] == ["KEEP THIS TEXT", "Next text"]
+        assert elements[0].metadata.link_texts == ["KEEP THIS TEXT"]
+        assert elements[0].metadata.link_urls == ["#x"]
+
+    def it_links_the_blocks_after_a_list_item_formed_after_an_image_to_that_list_item(self):
+        root = etree.fromstring(
+            '<ul><li><img src="https://example.com/i.png" alt="icon">• Own item.'
+            "<p>Continuation.</p><ul><li>Nested item.</li></ul></li></ul>",
+            html_parser,
+        )
+
+        image, item, continuation, nested = root.find("body").iter_elements()
+
+        assert image.metadata.parent_id is None
+        assert item == ListItem("Own item.")
+        assert continuation.metadata.parent_id == item.id
+        assert nested.metadata.parent_id == item.id
+
+    @pytest.mark.parametrize("inner_item", ["• Inner item.", "<p>• Inner item.</p>"])
+    def and_it_links_a_list_item_formed_after_an_image_to_the_list_item_containing_it(
+        self, inner_item: str
+    ):
+        root = etree.fromstring(
+            f'<ul><li>Outer item.<ul><li><img src="icon.png" alt="icon">{inner_item}'
+            "<ul><li>Deep item.</li></ul></li></ul></li></ul>",
+            html_parser,
+        )
+
+        outer, image, inner, deep = root.find("body").iter_elements()
+
+        assert image.metadata.parent_id == outer.id
+        assert inner.metadata.parent_id == outer.id
+        assert deep.metadata.parent_id == inner.id
+
+    @pytest.mark.parametrize(
+        ("opening", "closing", "frames_per_level"),
+        [
+            ("<div>", "</div>", 1),
+            ("<ul><li>text", "</li></ul>", 3),
+            ("<ul><li>", "</li></ul>", 3),
+            ("<ul><li><p>text</p>", "</li></ul>", 3),
+            ("<ul><li><div><p>text</p>", "</div></li></ul>", 3),
+            ('<ul><li><img src="i.png">', "</li></ul>", 3),
+        ],
+    )
+    def it_adds_no_more_stack_frames_per_level_of_nesting_than_the_normal_traversal(
+        self, monkeypatch: pytest.MonkeyPatch, opening: str, closing: str, frames_per_level: int
+    ):
+        # -- the normal traversal of a list adds three generators per level, `<ul>`, `<li>` and
+        # -- the `<li>`'s blocks; more would reach Python's recursion limit at a shallower depth --
+        flush = _ElementAccumulator.flush
+        stack_depths: list[int] = []
+
+        def recording_flush(self: _ElementAccumulator, ElementCls: type[Element] | None):
+            for element in flush(self, ElementCls):
+                if element.text == "leaf":
+                    frame, stack_depth = sys._getframe(), 0
+                    while frame:
+                        frame, stack_depth = frame.f_back, stack_depth + 1
+                    stack_depths.append(stack_depth)
+                yield element
+
+        monkeypatch.setattr(_ElementAccumulator, "flush", recording_flush)
+
+        for levels in (10, 20):
+            html = opening * levels + "<p>leaf</p>" + closing * levels
+            list(etree.fromstring(html, html_parser).find("body").iter_elements())
+
+        assert (stack_depths[1] - stack_depths[0]) / 10 == frames_per_level
+
+    @pytest.mark.parametrize(
+        ("content", "expected_text"),
+        [
+            # -- the normal traversal keeps the bullet of an item's own text and of a sole block --
+            ("• own text", "• own text"),
+            ("• own text<p>second</p>", "• own text"),
+            ("<p>• sole block</p>", "• sole block"),
+            ("<p><b>• sole block</b></p>", "• sole block"),
+        ],
+    )
+    def it_keeps_the_bullet_where_the_normal_traversal_does(self, content: str, expected_text: str):
+        root = etree.fromstring(f"<ul><li>{content}</li></ul>", html_parser)
+
+        item = next(root.find("body").iter_elements())
+
+        assert item == ListItem(expected_text)
+
+    def it_drops_a_bullet_alone_as_the_normal_traversal_does(self):
+        root = etree.fromstring("<ul><li><p>•</p><p>Second.</p></li></ul>", html_parser)
+
+        (item,) = root.find("body").iter_elements()
+
+        assert item == ListItem("Second.")
+
+    @pytest.mark.parametrize(
+        "nested_list",
+        [
+            "<dl><dt>• Inner term.</dt><dd>Definition.</dd></dl>",
+            "<dl><dt><p>• Inner term.</p></dt></dl>",
+            "<ul><p>• Inner term.</p></ul>",
+        ],
+    )
+    def it_does_not_take_a_list_item_of_a_nested_list_as_its_own(self, nested_list: str):
+        root = etree.fromstring(
+            f"<ul><li>{nested_list}<p>Outer continuation.</p></li></ul>", html_parser
+        )
+
+        elements = list(root.find("body").iter_elements())
+
+        assert elements[0] == ListItem("Inner term.")
+        assert elements[-1].text == "Outer continuation."
+        assert all(e.metadata.parent_id is None for e in elements)
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            # -- the same rule whether the item starts with its text or with something else --
+            'First.<img src="i.png">• Second.<p>Continuation.</p>',
+            '<img src="i.png">• First.<img src="i.png">• Second.<p>Continuation.</p>',
+            '<img src="i.png"><p>• First.</p><p>• Second.</p><p>Continuation.</p>',
+        ],
+    )
+    def it_links_everything_after_its_first_list_item_to_that_list_item(self, content: str):
+        root = etree.fromstring(f"<ul><li>{content}</li></ul>", html_parser)
+
+        elements = [e for e in root.find("body").iter_elements() if e.text]
+
+        first, second, continuation = elements
+        assert first == ListItem("First.")
+        assert first.metadata.parent_id is None
+        assert second == ListItem("Second.")
+        assert second.metadata.parent_id == first.id
+        assert continuation.metadata.parent_id == first.id
+
+    def it_does_not_take_a_list_item_of_a_nested_item_as_its_own(self):
+        root = etree.fromstring(
+            '<ul><li><ul><li><img src="icon.png"><p>• Inner item.</p></li></ul>'
+            "<p>Outer continuation.</p>"
+            '<img src="icon.png"><p>• Outer item.</p><p>Outer item continuation.</p></li></ul>',
+            html_parser,
+        )
+
+        (
+            image,
+            inner,
+            outer_continuation,
+            outer_image,
+            outer,
+            outer_item_continuation,
+        ) = root.find("body").iter_elements()
+
+        assert inner == ListItem("Inner item.")
+        assert outer == ListItem("Outer item.")
+        assert outer_continuation.metadata.parent_id is None
+        assert outer_image.metadata.parent_id is None
+        assert outer_item_continuation.metadata.parent_id == outer.id
+
+    def it_examines_a_deep_and_wide_blank_subtree_once(self, monkeypatch: pytest.MonkeyPatch):
+        depth, width = 30, 300
+        root = etree.fromstring(
+            "<ul><li>"
+            + "<div>" * depth
+            + "<p></p>" * width
+            + "</div>" * depth
+            + "<p>leading text</p></li></ul>",
+            html_parser,
+        )
+        visits = 0
+
+        def counting(name: str):
+            iterate = getattr(etree.ElementBase, name)
+
+            def counting_iterate(self: Flow, *args: Any, **kwargs: Any):
+                nonlocal visits
+                for node in iterate(self, *args, **kwargs):
+                    visits += 1
+                    yield node
+
+            return counting_iterate
+
+        for name in ("__iter__", "iter", "iterchildren", "iterdescendants", "itertext"):
+            monkeypatch.setattr(Flow, name, counting(name))
+
+        (item,) = root.find("body").iter_elements()
+
+        assert item == ListItem("leading text")
+        # -- each node is visited a small, fixed number of times, not once per enclosing wrapper --
+        assert visits <= 3 * (depth + width)
+
+    @pytest.mark.parametrize(
+        ("opening", "closing"),
+        [
+            # -- no text at any level, each item falls back to the normal traversal --
+            ("<ul><li>", "</li></ul>"),
+            ("<ul><li><div>", "</div></li></ul>"),
+            ("<ul><li><p> </p>", "</li></ul>"),
+            ("<ul><li><figure>ignored</figure>", "</li></ul>"),
+            # -- text at each level --
+            ("<ul><li>text", "</li></ul>"),
+            ("<ul><li><p>text</p>", "</li></ul>"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "leaf", ['<img src="https://example.com/image.png" alt="picture">', "leaf text", ""]
+    )
+    def it_visits_each_list_item_once_however_deeply_lists_are_nested(
+        self, monkeypatch: pytest.MonkeyPatch, opening: str, closing: str, leaf: str
+    ):
+        # -- deep enough to expose repeated traversal, shallow enough to fail fast if it happens --
+        depth = 10
+        root = etree.fromstring(opening * depth + leaf + closing * depth, html_parser)
+        iter_elements = ListItemBlock.iter_elements
+        visits: list[ListItemBlock] = []
+
+        def counting_iter_elements(self: ListItemBlock):
+            visits.append(self)
+            return iter_elements(self)
+
+        monkeypatch.setattr(ListItemBlock, "iter_elements", counting_iter_elements)
+
+        list(root.find("body").iter_elements())
+
+        assert len(visits) == depth
+
+    def it_generates_the_same_elements_on_repeated_traversal(self):
+        root = etree.fromstring("<ul><li><p>lead</p>tail<p>second</p></li></ul>", html_parser)
+        li = root.xpath(".//li")[0]
+
+        first = list(li.iter_elements())
+        second = list(li.iter_elements())
+
+        assert first == second
+        assert [e.text for e in second] == ["lead", "tail", "second"]
+        assert all(e.metadata.parent_id == second[0].id for e in second[1:])
 
 
 class DescribeFlow:
