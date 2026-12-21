@@ -44,6 +44,7 @@ from unstructured.chunking.title import chunk_by_title
 from unstructured.cleaners.core import clean_extra_whitespace
 from unstructured.documents.elements import Table
 from unstructured.errors import UnprocessableEntityError
+from unstructured.file_utils.encoding import EncodingDetectionWarning
 from unstructured.partition import csv as csv_module
 from unstructured.partition.csv import (
     _CsvPartitioningContext,
@@ -93,6 +94,29 @@ def test_partition_csv_without_encoding_detects_a_legacy_code_page(
 
     assert rows[1][2] in from_path[0].text
     assert from_file[0].text == from_path[0].text
+
+
+@pytest.mark.parametrize("from_path", [True, False])
+def test_partition_csv_detects_legacy_encoding_after_first_mib(tmp_path: Path, from_path: bool):
+    # Keep enough Korean text in the tail for the detector to identify the code page.
+    prefix = b"name,city\n" + (b"ASCII," + b"x" * 4096 + b"\n") * 256
+    city = "서울 똠방각하 뷁 건강검진 결과 통보"
+    tail = ("홍길동," + " ".join([city] * 130) + "\n") * 80
+    data = prefix + tail.encode("cp949")
+    path = tmp_path / "legacy.csv"
+    path.write_bytes(data)
+    stream = io.BytesIO(data)
+    source: dict[str, Any] = {"filename": str(path)} if from_path else {"file": stream}
+
+    with pytest.warns(EncodingDetectionWarning):
+        (table,) = partition_csv(**source, include_header=True)
+
+    assert table.text.startswith("name city ASCII ")
+    assert table.text.endswith(city)
+    assert stream.tell() == 0
+
+    with pytest.raises(UnicodeDecodeError):
+        partition_csv(**source, include_header=True, encoding="utf-8")
 
 
 @pytest.mark.parametrize("codec", ["utf-16-le", "utf-16-be"])
@@ -594,9 +618,7 @@ class Describe_CsvPartitioningContext:
         ctx = _CsvPartitioningContext.load(
             file_path=example_doc_path("stanley-cups.csv"),
             file=None,
-            encoding=None,
             include_header=True,
-            infer_table_structure=True,
         )
         assert isinstance(ctx, _CsvPartitioningContext)
 
@@ -605,12 +627,10 @@ class Describe_CsvPartitioningContext:
             _CsvPartitioningContext.load(
                 file_path=None,
                 file=None,
-                encoding=None,
                 include_header=True,
-                infer_table_structure=True,
             )
 
-    # -- .delimiter ---------------------------------------------
+    # -- .sniff_delimiter() --------------------------------------
 
     @pytest.mark.parametrize(
         "file_name",
@@ -623,15 +643,15 @@ class Describe_CsvPartitioningContext:
     )
     def it_auto_detects_the_delimiter_for_a_comma_delimited_CSV_file(self, file_name: str):
         ctx = _CsvPartitioningContext(example_doc_path(file_name))
-        assert ctx.delimiter == ","
+        assert ctx.sniff_delimiter("utf-8") == ","
 
     def and_it_auto_detects_the_delimiter_for_a_semicolon_delimited_CSV_file(self):
         ctx = _CsvPartitioningContext(example_doc_path("semicolon-delimited.csv"))
-        assert ctx.delimiter == ";"
+        assert ctx.sniff_delimiter("utf-8") == ";"
 
     def but_it_returns_None_as_the_delimiter_for_a_single_column_CSV_file(self):
         ctx = _CsvPartitioningContext(example_doc_path("single-column.csv"))
-        assert ctx.delimiter is None
+        assert ctx.sniff_delimiter("utf-8") is None
 
     # -- .header ------------------------------------------------
 

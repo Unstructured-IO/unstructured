@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import shutil
 import tempfile
+from functools import partial
 from typing import IO, Any, Iterator, Optional, cast
 
 from unstructured.chunking import add_chunking_strategy
@@ -14,13 +15,7 @@ from unstructured.partition.common.common import (
     rewind_if_spooled,
 )
 from unstructured.partition.common.metadata import apply_metadata, get_last_modified_date
-from unstructured.partition.csv import (
-    check_cell_count,
-    dataframe_to_html,
-    detect_delimited_text_encoding,
-    open_file_path,
-    read_delimited_text,
-)
+from unstructured.partition.csv import dataframe_to_html, open_file_path, read_delimited_table
 from unstructured.telemetry import partition_runtime_telemetry
 
 DETECTION_ORIGIN: str = "tsv"
@@ -51,8 +46,9 @@ def partition_tsv(
         A file-like object using "rb" mode --> open(filename, "rb"). Exactly one of `filename`
         and `file` must be provided.
     encoding
-        The encoding method used to decode the text input. If None, utf-8 is used for a file that
-        is valid UTF-8, and the encoding is detected for any other file.
+        An explicit encoding is used to decode the file. If omitted, detection is best-effort.
+        Malformed UTF-8 may decode as a legacy encoding with a warning. Pass `encoding="utf-8"`
+        for strict UTF-8 decoding.
     include_header
         Determines whether or not header info info is included in text and medatada.text_as_html.
     infer_table_structure
@@ -65,18 +61,13 @@ def partition_tsv(
     exactly_one(filename=filename, file=file)
 
     header = 0 if include_header else None
-
     if filename:
-        # -- the encoding detection, the size check and the read each open the local file afresh --
-        if encoding is None:
-            with open_file_path(filename) as f:
-                encoding = detect_delimited_text_encoding(f)
-        with open_file_path(filename) as f:
-            n_columns = check_cell_count(f, "\t", encoding, header=include_header)
-        with open_file_path(filename) as f:
-            dataframe = read_delimited_text(
-                f, sep="\t", header=header, encoding=encoding, n_columns=n_columns
-            )
+        dataframe = read_delimited_table(
+            partial(open_file_path, filename),
+            delimiter="\t",
+            header=header,
+            encoding=encoding,
+        )
     else:
         assert file is not None
         # -- Note(scanny): `SpooledTemporaryFile` on Python<3.11 does not implement `.readable()`
@@ -84,13 +75,14 @@ def partition_tsv(
         f = rewind_if_spooled(file)
         with _rereadable(f) as f:
             start = f.tell()
-            if encoding is None:
-                encoding = detect_delimited_text_encoding(f)
+
+            @contextlib.contextmanager
+            def open_stream() -> Iterator[IO[bytes]]:
                 f.seek(start)
-            n_columns = check_cell_count(f, "\t", encoding, header=include_header)
-            f.seek(start)
-            dataframe = read_delimited_text(
-                f, sep="\t", header=header, encoding=encoding, n_columns=n_columns
+                yield f
+
+            dataframe = read_delimited_table(
+                open_stream, delimiter="\t", header=header, encoding=encoding
             )
 
     if not len(dataframe.columns):
