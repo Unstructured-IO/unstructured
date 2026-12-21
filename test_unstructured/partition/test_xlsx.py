@@ -160,10 +160,6 @@ def test_partition_xlsx_reads_each_cell_as_written(
         assert not trailing
         rows.append(("-1e+23", "", "", "", "", "", "", "", ""))
 
-    # A date column inferred by Pandas renders missing dates as NaT, as on main.
-    if include_header:
-        rows = [(*row[:7], "NaT", row[8]) if i > 1 else row for i, row in enumerate(rows)]
-
     assert table.text == " ".join(cell for row in rows for cell in row if cell)
     if infer_table_structure:
         html_rows = [
@@ -173,6 +169,25 @@ def test_partition_xlsx_reads_each_cell_as_written(
         assert table.metadata.text_as_html == "<table>" + "".join(html_rows) + "</table>"
     else:
         assert table.metadata.text_as_html is None
+
+
+@pytest.mark.parametrize("find_subtable", [True, False])
+def test_partition_xlsx_leaves_a_missing_date_empty_under_a_header(find_subtable: bool):
+    book = openpyxl.Workbook()
+    book.active.append(["Invoice", "Paid on", "Amount"])
+    book.active.append(["INV-1", datetime(2024, 1, 5), 1200])
+    book.active.append(["INV-2", None, 980])
+    stream = io.BytesIO()
+    book.save(stream)
+
+    (table,) = partition_xlsx(file=stream, find_subtable=find_subtable, include_header=True)
+
+    assert table.text == "Invoice Paid on Amount INV-1 2024-01-05 1200 INV-2 980"
+    assert table.metadata.text_as_html == (
+        "<table><tr><td>Invoice</td><td>Paid on</td><td>Amount</td></tr>"
+        "<tr><td>INV-1</td><td>2024-01-05</td><td>1200</td></tr>"
+        "<tr><td>INV-2</td><td/><td>980</td></tr></table>"
+    )
 
 
 @pytest.mark.parametrize("find_subtable", [False, True])
@@ -725,6 +740,72 @@ def test_partition_xlsx_with_find_subtables_False_and_infer_table_structure_Fals
         ),
     ]
     assert all(e.metadata.text_as_html is None for e in elements)
+
+
+@pytest.mark.parametrize("find_subtable", [True, False])
+@pytest.mark.parametrize("include_header", [True, False])
+def test_partition_xlsx_reads_a_line_break_or_tab_in_a_cell_as_whitespace(
+    tmp_path: Path, find_subtable: bool, include_header: bool
+):
+    file_path = _write_xlsx(
+        tmp_path,
+        {
+            "Sheet": {
+                (1, 1): "Item",
+                (1, 2): "Notes",
+                (2, 1): "Widget",
+                (2, 2): "first line\nsecond line",
+                (3, 1): "Gadget\tA",
+                (3, 2): "a\r\nb",
+            }
+        },
+    )
+
+    (table,) = partition_xlsx(file_path, find_subtable=find_subtable, include_header=include_header)
+
+    assert table.text == "Item Notes Widget first line second line Gadget A a b"
+    assert table.metadata.text_as_html is not None
+    assert "\\n" not in table.metadata.text_as_html
+    assert "\\t" not in table.metadata.text_as_html
+    assert "\\r" not in table.metadata.text_as_html
+    assert "<td>first line second line</td>" in table.metadata.text_as_html
+    assert "<td>Gadget A</td>" in table.metadata.text_as_html
+
+
+@pytest.mark.parametrize(
+    ("cells", "expected_text", "expected_html"),
+    [
+        # -- literal backslash sequences stay literal beside real line breaks and tabs --
+        (
+            {(1, 1): "A", (1, 2): "B", (2, 1): "a\nb\tc", (2, 2): r"path\nfile\tname"},
+            r"A B a b c path\nfile\tname",
+            r"<tr><td>a b c</td><td>path\nfile\tname</td></tr>",
+        ),
+        # -- a cell holding only a line break renders as an empty cell --
+        (
+            {(1, 1): "A", (1, 2): "B", (2, 1): "x", (2, 2): "\n"},
+            "A B x",
+            "<tr><td>x</td><td/></tr>",
+        ),
+        # -- a wrapped header cell is joined with a space like a body cell --
+        (
+            {(1, 1): "Unit\nprice", (1, 2): "Qty", (2, 1): "3", (2, 2): "4"},
+            "Unit price Qty 3 4",
+            "<tr><td>Unit price</td><td>Qty</td></tr>",
+        ),
+    ],
+    ids=["literal-backslash", "control-only-cell", "wrapped-header"],
+)
+def test_partition_xlsx_cell_whitespace_edge_cases(
+    tmp_path: Path, cells: dict[tuple[int, int], Any], expected_text: str, expected_html: str
+):
+    file_path = _write_xlsx(tmp_path, {"Sheet": cells})
+
+    (table,) = partition_xlsx(file_path, include_header=True)
+
+    assert table.text == expected_text
+    assert table.metadata.text_as_html is not None
+    assert expected_html in table.metadata.text_as_html
 
 
 # ------------------------------------------------------------------------------------------------

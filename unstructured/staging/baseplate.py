@@ -1,7 +1,7 @@
 from typing import Dict, List, TypedDict
 
 from unstructured.documents.elements import Text
-from unstructured.staging.base import flatten_dict
+from unstructured.staging.base import elements_to_dicts, flatten_dict
 
 
 class BaseplateRow(TypedDict):
@@ -35,8 +35,7 @@ def stage_for_baseplate(elements: List[Text]) -> BaseplateRows:
     """
 
     rows: List[BaseplateRow] = []
-    for element in elements:
-        element_dict = element.to_dict()
+    for element_dict in elements_to_dicts(elements):
         metadata = element_dict.pop("metadata")
         row: BaseplateRow = {
             # Baseplate maps each key in the row's data object to a column in the dataset and
