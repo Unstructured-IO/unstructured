@@ -81,6 +81,12 @@ _QUARTER_TURN_COS_SIN: dict[float, tuple[float, float]] = {
     180.0: (-1.0, 0.0),
     270.0: (0.0, -1.0),
 }
+_UNIFORM_SCALE_REL_TOL = 1e-3
+
+
+def _is_uniform_scale(scale_x: float, scale_y: float) -> bool:
+    """True when `scale_x` and `scale_y` are close enough to treat scaling as uniform."""
+    return math.isclose(scale_x, scale_y, rel_tol=_UNIFORM_SCALE_REL_TOL)
 
 
 def _parse_xml_bool(value: str | None) -> bool | None:
@@ -494,10 +500,11 @@ class _PptxPartitioner:
         A shape inside a group shape is positioned in the group's child coordinate system
         (`a:chOff`/`a:chExt`), which the group's own `a:off`/`a:ext`, `flipH`/`flipV`, and `rot`
         map onto its parent. Walks up the group hierarchy and maps zero-area/sizeless shapes by
-        their origin and positive-area shapes by their corners through each group. Falls back to
-        the shape's own coordinates when any ancestor group does not provide a valid transform, or
-        when net nonuniform scaling wraps a rotated leaf or rotated inner group, preserving the
-        previous behavior for those order-sensitive cases.
+        their origin (using the minimum mapped endpoint for axis-aligned zero-width or zero-height
+        segments) and positive-area shapes by their corners through each group. Falls back to the
+        shape's own coordinates when any ancestor group does not provide a valid transform, or when
+        net nonuniform scaling wraps a rotated leaf or rotated inner group, preserving the previous
+        behavior for those order-sensitive cases.
         """
         shape_left = cast("int | None", shape.left)
         shape_top = cast("int | None", shape.top)
@@ -530,17 +537,35 @@ class _PptxPartitioner:
             acc_scale_x *= transform.ext_cx / transform.ch_ext_cx
             acc_scale_y *= transform.ext_cy / transform.ch_ext_cy
             if abs(math.sin(math.radians(transform.rotation))) >= 1e-9:
-                if has_rotation and not math.isclose(acc_scale_x, acc_scale_y, rel_tol=1e-9):
+                if has_rotation and not _is_uniform_scale(acc_scale_x, acc_scale_y):
                     # -- nonuniform scaling and an inner rotation do not commute; keep the leaf's
                     # -- own box instead of one computed in an order the group transform does not
                     # -- follow --
                     return shape_left, shape_top, shape_width, shape_height
                 has_rotation = True
                 acc_scale_x, acc_scale_y = 1.0, 1.0
-        if has_rotation and not math.isclose(acc_scale_x, acc_scale_y, rel_tol=1e-9):
+        if has_rotation and not _is_uniform_scale(acc_scale_x, acc_scale_y):
             return shape_left, shape_top, shape_width, shape_height
 
         if not shape_width or not shape_height:
+            if (
+                shape_width is not None
+                and shape_height is not None
+                and (shape_width or shape_height)
+                and all(transform.rotation in _QUARTER_TURN_COS_SIN for transform in transforms)
+            ):
+                endpoints = [
+                    (float(shape_left), float(shape_top)),
+                    (float(shape_left + shape_width), float(shape_top + shape_height)),
+                ]
+                for transform in transforms:
+                    endpoints = [_apply_group_transform(x, y, transform) for x, y in endpoints]
+                return (
+                    min(x for x, _ in endpoints),
+                    min(y for _, y in endpoints),
+                    shape_width,
+                    shape_height,
+                )
             mapped_x, mapped_y = float(shape_left), float(shape_top)
             for transform in transforms:
                 mapped_x, mapped_y = _apply_group_transform(mapped_x, mapped_y, transform)
