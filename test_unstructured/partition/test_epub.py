@@ -135,7 +135,10 @@ def test_partition_epub_from_file_prefers_metadata_last_modified():
 
 
 def test_partition_epub_with_json(winter_sports_elements):
-    assert winter_sports_elements
+    # The book's closing paragraph is present, so the whole document was partitioned.
+    assert winter_sports_elements[-1].text.startswith(
+        "This website includes information about Project Gutenberg"
+    )
     assert_round_trips_through_JSON(winter_sports_elements)
 
 
