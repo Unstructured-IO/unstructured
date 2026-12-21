@@ -9,6 +9,7 @@ import io
 import itertools
 import os
 import re
+import shutil
 import tempfile
 from functools import cached_property, partial
 from typing import IO, Any, Callable, Iterator, NoReturn, cast
@@ -60,8 +61,9 @@ def partition_csv(
         because it would block raises `ValueError`, and a read that raises `BlockingIOError`
         propagates it.
     encoding
-        The encoding method used to decode the text input. If None, utf-8 is used for a file that
-        is valid UTF-8, and the encoding is detected for any other file.
+        The encoding used to decode the file. If omitted, detection is best-effort. Malformed
+        UTF-8 may decode as a legacy encoding with a warning. Pass `encoding="utf-8"` for strict
+        UTF-8 decoding.
     include_header
         Determines whether or not header info info is included in text and medatada.text_as_html.
     infer_table_structure
@@ -73,26 +75,17 @@ def partition_csv(
     """
     exactly_one(filename=filename, file=file)
 
-    ctx = _CsvPartitioningContext.load(
-        file_path=filename,
-        file=file,
-        encoding=encoding,
-        include_header=include_header,
-        infer_table_structure=infer_table_structure,
-    )
+    ctx = _CsvPartitioningContext.load(file_path=filename, file=file, include_header=include_header)
 
     csv.field_size_limit(CSV_FIELD_LIMIT)
     try:
-        with ctx.open() as file:
-            n_columns = check_cell_count(file, ctx.delimiter, ctx.encoding, header=include_header)
-        with ctx.open() as file:
-            dataframe = read_delimited_text(
-                file,
-                sep=ctx.delimiter,
-                header=ctx.header,
-                encoding=ctx.encoding,
-                n_columns=n_columns,
-            )
+        # CSV historically treated an empty encoding string as a request for prefix detection.
+        if encoding == "":
+            with ctx.open() as file:
+                encoding = detect_delimited_text_encoding(file) or "utf-8"
+        dataframe = read_delimited_table(
+            ctx.open, delimiter=ctx.sniff_delimiter, header=ctx.header, encoding=encoding
+        )
     finally:
         # -- close the copy made of a `file` that cannot seek, when there is one --
         ctx.close()
@@ -161,6 +154,44 @@ def dataframe_to_html(dataframe: pd.DataFrame, *, header: bool) -> str:
         col: (lambda value: "" if pd.isna(value) else str(value)) for col in dataframe.columns
     }
     return dataframe.to_html(index=False, header=header, na_rep="", formatters=formatters)  # pyright: ignore
+
+
+def read_delimited_table(
+    open_source: Callable[[], contextlib.AbstractContextManager[IO[bytes]]],
+    *,
+    delimiter: str | Callable[[str | None], str | None],
+    header: int | None,
+    encoding: str | None,
+) -> pd.DataFrame:
+    """Check and read a table, with one full-source detection retry for an inferred encoding.
+
+    Each call to `open_source` starts at the same position in the decompressed input.
+    """
+
+    def read(codec: str | None) -> pd.DataFrame:
+        sep = delimiter(codec) if callable(delimiter) else delimiter
+        with open_source() as file:
+            n_columns = check_cell_count(file, sep, codec, header=header == 0)
+        with open_source() as file:
+            return read_delimited_text(
+                file, sep=sep, header=header, encoding=codec, n_columns=n_columns
+            )
+
+    codec = encoding
+    if codec is None:
+        with open_source() as file:
+            codec = detect_delimited_text_encoding(file)
+    try:
+        return read(codec)
+    except UnicodeDecodeError:
+        if encoding is not None:
+            raise
+
+    # Pass bytes so detection uses the source's logical start, including an offset in a stream.
+    with open_source() as file, io.BytesIO() as contents:
+        shutil.copyfileobj(file, contents, length=_CSV_CHUNK_CHARS)
+        codec = detect_file_encoding(file=contents.getvalue())[0]
+    return read(codec)
 
 
 def read_delimited_text(
@@ -1053,15 +1084,11 @@ class _CsvPartitioningContext:
         self,
         file_path: str | None = None,
         file: IO[bytes] | None = None,
-        encoding: str | None = None,
         include_header: bool = False,
-        infer_table_structure: bool = True,
     ):
         self._file_path = file_path
         self._file = file
-        self._encoding = encoding
         self._include_header = include_header
-        self._infer_table_structure = infer_table_structure
         self._copy_of_file: IO[bytes] | None = None
         self._copy_scope = contextlib.ExitStack()  # -- closes the copy, see `.close()` --
 
@@ -1070,20 +1097,11 @@ class _CsvPartitioningContext:
         cls,
         file_path: str | None,
         file: IO[bytes] | None,
-        encoding: str | None,
         include_header: bool,
-        infer_table_structure: bool,
     ) -> _CsvPartitioningContext:
-        return cls(
-            file_path=file_path,
-            file=file,
-            encoding=encoding,
-            include_header=include_header,
-            infer_table_structure=infer_table_structure,
-        )._validate()
+        return cls(file_path=file_path, file=file, include_header=include_header)._validate()
 
-    @cached_property
-    def delimiter(self) -> str | None:
+    def sniff_delimiter(self, encoding: str | None) -> str | None:
         """The CSV delimiter, nominally a comma ",".
 
         `None` for a single-column CSV file which naturally has no delimiter.
@@ -1095,7 +1113,7 @@ class _CsvPartitioningContext:
             # -- read whole lines, sniffer can be confused by a trailing partial line --
             # -- decode the lines as one text: a multi-byte encoding such as UTF-16 splits
             # -- a "\n" code unit between two binary lines --
-            decoder = codecs.getincrementaldecoder(self.encoding or "utf-8")()
+            decoder = codecs.getincrementaldecoder(encoding or "utf-8")()
             text = decoder.decode(b"".join(_read_whole_lines(file, num_bytes)))
             lines = text.split("\n")
             data = "\n".join([ln + "\n" for ln in lines[:-1]] + ([lines[-1]] if lines[-1] else []))
@@ -1111,19 +1129,6 @@ class _CsvPartitioningContext:
     def header(self) -> int | None:
         """Identifies the header row, if any, to Pandas, by idx."""
         return 0 if self._include_header else None
-
-    @cached_property
-    def encoding(self) -> str | None:
-        """The encoding to use for reading the file.
-
-        The `encoding` argument when one was given. Otherwise `None` (UTF-8) for a file that is
-        valid UTF-8, and for any other file the encoding detected from its first bytes (see
-        `detect_delimited_text_encoding()`).
-        """
-        if self._encoding:
-            return self._encoding
-        with self.open() as file:
-            return detect_delimited_text_encoding(file)
 
     @cached_property
     def last_modified(self) -> str | None:
@@ -1155,8 +1160,10 @@ class _CsvPartitioningContext:
             file = self._rereadable_file()
             # -- Be polite on principle. Reset file-pointer both before and after use --
             file.seek(0)
-            yield file
-            file.seek(0)
+            try:
+                yield file
+            finally:
+                file.seek(0)
 
     def _rereadable_file(self) -> IO[bytes]:
         """`self._file`, or the copy of it made for a stream that cannot seek back.
