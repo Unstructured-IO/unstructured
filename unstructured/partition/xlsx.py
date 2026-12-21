@@ -257,14 +257,29 @@ class ExcelWorkbookReader:
 
     def parse(self, sheet_name: str, *, header: int | None = None) -> pd.DataFrame:
         """Read one worksheet, optionally preserving individual cell values for table output."""
-        return self._reader.parse(
-            sheet_name=sheet_name,
-            header=header,
-            keep_default_na=False,
-            na_values=[""],
+        parse_kwargs = {
+            "sheet_name": sheet_name,
+            "keep_default_na": False,
+            "na_values": [""],
             # Pandas uses the default factory for each column without an explicit converter.
-            converters=defaultdict(lambda: _cell_for_display) if self._for_display else None,
-        )
+            "converters": defaultdict(lambda: _cell_for_display) if self._for_display else None,
+        }
+        frame = self._reader.parse(header=header, **parse_kwargs)
+        if header is None:
+            return frame
+
+        # -- restore header labels from the source row: Pandas appends ".1", ".2", etc. to
+        # -- repeated column names and replaces blank header cells with "Unnamed: N". --
+        header_frame = self._reader.parse(header=None, nrows=header + 1, **parse_kwargs)
+        if header >= len(header_frame) or not len(frame.columns):
+            return frame
+        labels = [
+            f"Unnamed: {i}" if pd.isna(value) else value
+            for i, value in enumerate(header_frame.iloc[header])
+        ]
+        labels.extend(f"Unnamed: {i}" for i in range(len(labels), len(frame.columns)))
+        frame.columns = labels[: len(frame.columns)]
+        return frame
 
     def is_sheet_hidden(self, sheet_name: str) -> bool:
         """Whether XLSX/XLS marks the worksheet hidden or very hidden."""
