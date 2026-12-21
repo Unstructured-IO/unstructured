@@ -314,6 +314,8 @@ def test_lazy_chunking_releases_each_pre_chunk_before_forming_the_next(
             element = NarrativeText(f"element {i:03d} " * 5)
             refs.append(weakref.ref(element))
             yield element
+            # Source elements are acyclic; collecting the youngest generation is sufficient
+            # for this lifetime check and avoids scanning unrelated long-lived objects.
             gc.collect(0)
             live.append(sum(1 for ref in refs if ref() is not None))
 
