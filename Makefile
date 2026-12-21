@@ -155,6 +155,11 @@ docker-start-dev:
 	-v ${CURRENT_DIR}:/mnt/local_unstructured \
 	-ti ${DOCKER_IMAGE}
 
+# Dockerfile supplies a source-built contrib-headless wheel without FFmpeg for all cv2 users.
+# Exclude every PyPI variant so test setup cannot overwrite it; --inexact also retains
+# the image's project and preloaded model packages while adding test dependencies.
+DOCKER_TEST_OPENCV_PACKAGES := opencv-python opencv-python-headless opencv-contrib-python opencv-contrib-python-headless
+
 .PHONY: docker-test
 docker-test:
 	docker run --rm \
@@ -164,8 +169,7 @@ docker-test:
 	--env DO_NOT_TRACK=1 \
 	$(DOCKER_IMAGE) \
 	bash -c "uv sync --locked --all-extras --group test --no-install-project --inexact \
-	--no-install-package opencv-python --no-install-package opencv-python-headless \
-	--no-install-package opencv-contrib-python --no-install-package opencv-contrib-python-headless && \
+	$(addprefix --no-install-package ,$(DOCKER_TEST_OPENCV_PACKAGES)) && \
 	CI=$(CI) \
 	UNSTRUCTURED_INCLUDE_DEBUG_METADATA=$(UNSTRUCTURED_INCLUDE_DEBUG_METADATA) \
 	uv run --no-sync pytest -n auto $(if $(TEST_FILE),$(TEST_FILE),test_unstructured)"
