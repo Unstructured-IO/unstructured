@@ -294,9 +294,11 @@ jobs:
     - uses: actions/checkout@v4
     - name: Install base dependencies
       id: base-install
+      env:
+        PYTHON_VERSION: "3.12"
       run: |
-        UV_PYTHON_DOWNLOADS=automatic uv python install 3.12
-        python_path=$(uv python find 3.12)
+        UV_PYTHON_DOWNLOADS=automatic uv python install "$PYTHON_VERSION"
+        python_path=$(uv python find "$PYTHON_VERSION")
         echo "UV_PYTHON=$python_path" >>"$GITHUB_ENV"
         uv sync --locked --python "$python_path" --no-default-groups
     - name: Test HTML fixtures
