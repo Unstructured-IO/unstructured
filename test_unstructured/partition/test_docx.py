@@ -353,6 +353,87 @@ def test_partition_docx_detects_lists():
 _W_NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
 
 
+def _add_legacy_checkbox(paragraph, properties, instruction="FORMCHECKBOX", result=""):
+    """Append the field runs Word uses for a legacy checkbox."""
+    xml = (
+        f'<w:p {_W_NS}><w:r><w:fldChar w:fldCharType="begin"><w:ffData>'
+        f"<w:checkBox>{properties}</w:checkBox></w:ffData></w:fldChar></w:r>"
+        f"<w:r><w:instrText> {instruction} </w:instrText></w:r>"
+        '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+        f'{result}<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>'
+    )
+    for run in parse_xml(xml):
+        paragraph._p.append(run)
+
+
+def test_partition_docx_keeps_legacy_checkbox_states_inline(tmp_path):
+    document = docx.Document()
+    paragraph = document.add_paragraph("Approved ")
+    _add_legacy_checkbox(paragraph, '<w:default w:val="0"/><w:checked/>')
+    paragraph.add_run("; return required ")
+    _add_legacy_checkbox(paragraph, '<w:default w:val="1"/><w:checked w:val="0"/>')
+    paragraph.add_run(".")
+    path = tmp_path / "form.docx"
+    document.save(path)
+
+    (element,) = partition_docx(path)
+
+    assert element.text == "Approved ☒; return required ☐."
+
+
+def test_partition_docx_uses_legacy_checkbox_defaults_in_table_text_and_html(tmp_path):
+    document = docx.Document()
+    table = document.add_table(rows=1, cols=2)
+    for cell, default in zip(table.rows[0].cells, ("<w:default/>", "")):
+        _add_legacy_checkbox(cell.paragraphs[0], default)
+    path = tmp_path / "form.docx"
+    document.save(path)
+
+    (element,) = partition_docx(path)
+
+    assert element.text == "☒ ☐"
+    assert element.metadata.text_as_html == "<table><tr><td>☒</td><td>☐</td></tr></table>"
+
+
+@pytest.mark.parametrize(("removed", "added"), [("del", "ins"), ("moveFrom", "moveTo")])
+def test_partition_docx_reads_only_the_accepted_checkbox_result(tmp_path, removed, added):
+    document = docx.Document()
+    paragraph = document.add_paragraph()
+    cell = document.add_table(rows=1, cols=1).cell(0, 0)
+    for p in (paragraph, cell.paragraphs[0]):
+        p.add_run("Status ")
+        _add_legacy_checkbox(
+            p,
+            '<w:checked w:val="0"/>',
+            result=(
+                f'<w:{removed} w:id="1" w:author="Editor">'
+                f'<w:r><w:fldChar w:fldCharType="end"/></w:r></w:{removed}>'
+                f'<w:{added} w:id="2" w:author="Editor"><w:r><w:t>☐</w:t></w:r></w:{added}>'
+            ),
+        )
+    path = tmp_path / "reviewed-form.docx"
+    document.save(path)
+
+    body, table = partition_docx(path)
+
+    assert body.text == table.text == "Status ☐"
+    assert table.metadata.text_as_html == "<table><tr><td>Status ☐</td></tr></table>"
+
+
+def test_partition_docx_keeps_cached_checkbox_text_and_ignores_other_fields(tmp_path):
+    document = docx.Document()
+    paragraph = document.add_paragraph("Status ")
+    _add_legacy_checkbox(paragraph, "<w:checked/>", result="<w:r><w:t>☒</w:t></w:r>")
+    _add_legacy_checkbox(paragraph, "<w:checked/>", instruction="FORMTEXT")
+    paragraph.add_run(".")
+    path = tmp_path / "form.docx"
+    document.save(path)
+
+    (element,) = partition_docx(path)
+
+    assert element.text == "Status ☒."
+
+
 _SEQ_COMPLEX = (
     '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
     '<w:r><w:instrText xml:space="preserve"> SEQ Table \\* ARABIC </w:instrText></w:r>'
