@@ -4346,6 +4346,26 @@ class Describe_HtmlTableSplitter:
             ),
         ]
 
+    def but_it_does_not_emit_a_subtable_of_only_empty_cells_or_rows(self):
+        opts = ChunkingOptions(max_characters=80)
+        html_table = HtmlTable.from_html_text(
+            "<table>"
+            f"<tr><td/><td/><td>{'Lorem ipsum dolor sit amet. ' * 3}</td></tr>"
+            "<tr><td/></tr><tr><td/></tr>"
+            "</table>"
+        )
+
+        assert list(_HtmlTableSplitter.iter_subtables(html_table, opts)) == [
+            (
+                "Lorem ipsum dolor sit amet. Lorem ipsum dolor",
+                "<table><tr><td>Lorem ipsum dolor sit amet. Lorem ipsum dolor</td></tr></table>",
+            ),
+            (
+                "sit amet. Lorem ipsum dolor sit amet.",
+                "<table><tr><td>sit amet. Lorem ipsum dolor sit amet.</td></tr></table>",
+            ),
+        ]
+
     def and_it_splits_an_oversized_cell_on_an_even_word_boundary(self):
         opts = ChunkingOptions(max_characters=(100))
         html_table = HtmlTable.from_html_text(
@@ -6011,9 +6031,9 @@ class Describe_HtmlTableSplitter:
             )
         )
 
-        assert [text for text, _html in chunks] == ["anchor one two", "anchor three four"]
+        assert [text for text, _html, _row in chunks] == ["anchor one two", "anchor three four"]
         assert "anchor three four" in measured
-        assert all(len(text.split()) <= 3 for text, _html in chunks)
+        assert all(len(text.split()) <= 3 for text, _html, _row in chunks)
 
     def and_it_tolerates_seeded_malformed_span_combinations(self):
         """Overlapping source spans must not crash table chunking or emit broken HTML."""
