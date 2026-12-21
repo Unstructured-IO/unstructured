@@ -181,7 +181,9 @@ class ChunkingOptions:
     overlap_all
         Default: `False`. When `True`, apply overlap between "normal" chunks formed from whole
         elements and not subject to text-splitting. Use this with caution as it entails a certain
-        level of "pollution" of otherwise clean semantic chunk boundaries.
+        level of "pollution" of otherwise clean semantic chunk boundaries. In token-based
+        chunking the tail starts on a word boundary, which for a script written without spaces
+        between words is any character, and is omitted when no such suffix fits.
     repeat_table_headers
         Default: `True`. When `True`, repeated table-header behavior is enabled for chunked table
         continuations. Specify `False` to opt out and preserve legacy table-chunk behavior.
@@ -933,7 +935,9 @@ class PreChunk:
         tail is drawn only from the text of this chunk's own elements, never from the overlap it
         received. The token lookup measures whole-word suffixes without outer whitespace and
         returns an empty string if it finds none that fit. A phrase can fit even when its final
-        word alone does not. For a standalone table the source is its own text, or the full row
+        word alone does not. A word starts after whitespace, or at any character of a script
+        that writes no spaces between words (Chinese, Japanese, Thai and similar). For a
+        standalone table the source is its own text, or the full row
         text when the table is split from HTML. The suffix can span more than one table chunk.
         """
         overlap = self._opts.inter_chunk_overlap
@@ -3050,6 +3054,15 @@ class _HtmlTableSplitter:
         return rows[0] if rows else None
 
 
+# -- Scripts written without spaces between words. A word of such a script begins at any -- #
+# -- character that is not a combining mark; a spaced script only offers positions after -- #
+# -- whitespace. -- #
+_UNSPACED_SCRIPT_RUN = regex.compile(
+    r"[\p{Han}\p{Hiragana}\p{Katakana}\p{Thai}\p{Lao}\p{Khmer}\p{Myanmar}\p{Tibetan}]+"
+)
+_COMBINING_MARK = regex.compile(r"\p{M}")
+
+
 class _TextSplitter:
     """Provides a text-splitting function configured on construction.
 
@@ -3092,6 +3105,11 @@ class _TextSplitter:
         if self._opts.use_token_counting:
             if self._fits_token_budget(s):
                 return s, ""
+            # A carried prefix that alone pushes the source over the window is dropped: the source
+            # goes out whole, like a table that fits the window on its own (`_TableChunker`).
+            # Under token counting the prefix is `overlap` tokens, not the few it was as characters.
+            if prefix_len and self._fits_token_budget(s[prefix_len:]):
+                return s[prefix_len:], ""
             fragment, remainder = self._split_by_tokens(s)
             # The synthetic inter-chunk prefix must not be the only text in the first split.
             # Retry with the source alone; split-only overlap still applies to that retry.
@@ -3350,6 +3368,28 @@ class _TextSplitter:
         """
         return _TextSplitter._trimmed_prefix(s, end) or s[:end]
 
+    @staticmethod
+    def _whole_word_starts(text: str, start: int) -> list[int]:
+        """Character positions from `start` where a whole-word tail of `text` may begin.
+
+        A word begins after whitespace. A script that writes no spaces between words (Chinese,
+        Japanese, Thai and similar) has no such position but the start of the text, which left
+        the overlap between chunks of such text empty. Tokenizers split those scripts at
+        character boundaries, so there every character that is not a combining mark is a start,
+        and so is the character after such a run. A spaced script keeps its whole words: an
+        unbroken identifier has no inner start and hands on nothing, as before.
+        """
+        starts = {
+            pos
+            for pos in range(start, len(text))
+            if not text[pos].isspace() and (pos == 0 or text[pos - 1].isspace())
+        }
+        for run in _UNSPACED_SCRIPT_RUN.finditer(text, start):
+            for pos in range(max(start, run.start()), min(len(text), run.end() + 1)):
+                if not text[pos].isspace() and not _COMBINING_MARK.fullmatch(text[pos]):
+                    starts.add(pos)
+        return sorted(starts)
+
     def _get_token_overlap_tail(
         self, text: str, target_tokens: int, *, allow_partial_word: bool = True
     ) -> str:
@@ -3357,8 +3397,9 @@ class _TextSplitter:
 
         Uses binary search to find the character position from which the tail contains
         approximately the specified number of tokens. Adjusts to word boundaries to avoid
-        splitting words. When `allow_partial_word` is false, returns an empty string rather than
-        slicing a final word that cannot fit the requested overlap.
+        splitting words: a word starts after whitespace, or at any character of a script that
+        writes no spaces between words. When `allow_partial_word` is false, returns an empty
+        string rather than slicing a final word that cannot fit the requested overlap.
         """
         measure = self._opts.measure
 
@@ -3370,11 +3411,7 @@ class _TextSplitter:
             assert token_counter is not None
             # -- a fitting suffix cannot extend beyond this character window --
             start = max(0, len(text) - target_tokens * token_counter.max_token_bytes)
-            word_starts = [
-                pos
-                for pos in range(start, len(text))
-                if not text[pos].isspace() and (pos == 0 or text[pos - 1].isspace())
-            ]
+            word_starts = self._whole_word_starts(text, start)
             # -- A word can cost more at the start of a suffix than inside it. For example,
             # -- "wonderful" costs three cl100k_base tokens but "a wonderful" costs two. Don't
             # -- discard earlier starts if the suffix fits with its preceding whitespace.

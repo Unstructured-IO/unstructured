@@ -8,6 +8,7 @@ import html as html_stdlib
 import io
 import logging
 import random
+import unicodedata
 from collections.abc import Callable, Iterable
 from typing import Any, Sequence
 
@@ -552,6 +553,62 @@ class DescribeTextSplitterTokenMode:
         # -- should return the entire text (stripped) --
         assert tail == "Hello"
 
+    @pytest.mark.parametrize(
+        ("text", "overlap", "expected_tail"),
+        [
+            # -- a spaced script keeps whole words; an unbroken identifier has no inner start -- #
+            ("one two three", 6, "three"),
+            ("abcdefghij", 3, ""),
+            # -- Chinese: every character is a start, so the tail is the longest that fits -- #
+            ("一二三四五六七八九十", 3, "八九十"),
+            ("一二三四五六七八九十", 30, "一二三四五六七八九十"),
+            # -- Thai: the combining vowel in `กั` is never a start; `ด` is -- #
+            ("abกัด", 3, "กัด"),
+            ("abกัด", 2, "ด"),
+            ("abกัด", 1, "ด"),
+        ],
+    )
+    def it_starts_a_whole_word_tail_at_any_character_of_an_unspaced_script(
+        self, text: str, overlap: int, expected_tail: str, monkeypatch: pytest.MonkeyPatch
+    ):
+        """Chinese, Japanese and Thai write no spaces; their only word start was the first one."""
+        opts = ChunkingOptions(max_tokens=100, tokenizer="cl100k_base", overlap=overlap)
+        monkeypatch.setattr(ChunkingOptions, "measure", lambda _self, s: len(s))
+        monkeypatch.setattr(TokenCounter, "max_token_bytes", 32)
+        split = _TextSplitter(opts)
+
+        tail = split._get_token_overlap_tail(text, overlap, allow_partial_word=False)
+
+        assert tail == expected_tail
+
+    def it_drops_a_prefix_that_alone_would_split_text_that_fits_the_window(
+        self, _tiktoken_installed: None
+    ):
+        """The synthetic prefix is not worth splitting an element that fits on its own."""
+        opts = ChunkingOptions(max_tokens=8, tokenizer="cl100k_base", overlap=3)
+        split = _TextSplitter(opts)
+        prefix, source = "alpha beta gamma", "one two three four five six"
+        prefix_len = len(prefix) + len(opts.text_separator)
+
+        assert opts.measure(prefix + opts.text_separator + source) > opts.hard_max
+
+        assert split(prefix + opts.text_separator + source, prefix_len) == (source, "")
+
+    def it_keeps_the_prefix_on_the_first_split_of_text_that_does_not_fit_alone(
+        self, _tiktoken_installed: None
+    ):
+        """Only a prefix that alone causes the split is dropped; an oversized element keeps it."""
+        opts = ChunkingOptions(max_tokens=8, tokenizer="cl100k_base", overlap=3)
+        split = _TextSplitter(opts)
+        prefix, source = "alpha beta gamma", "one two three four five six seven eight nine"
+        prefix_len = len(prefix) + len(opts.text_separator)
+
+        fragment, remainder = split(prefix + opts.text_separator + source, prefix_len)
+
+        assert fragment.startswith(prefix)
+        assert opts.measure(fragment) <= opts.hard_max
+        assert remainder
+
     def it_produces_correct_overlapping_splits(self, _tiktoken_installed: None):
         """Verify the complete split-with-overlap behavior works correctly."""
         opts = ChunkingOptions(max_tokens=8, tokenizer="cl100k_base", overlap=2)
@@ -1015,6 +1072,188 @@ class DescribeInterChunkOverlapInTokenMode:
         assert len(chunks) == 2
         assert chunks[0].text == first.text
         assert self._tail_carried_before(chunks[1].text, following) == expected_tail
+
+    # -- Han and Thai paragraphs with no whitespace inside (150 to 280 tokens with cl100k_base) -- #
+    HAN_PARAGRAPH = (
+        "人工智能正在改变软件工程的每一个环节从需求分析到代码生成再到测试与运维机器学习模型可以帮助工程师"
+        "更快地理解大型代码库自动生成单元测试并预测潜在缺陷然而这些工具也带来了新的挑战例如模型幻觉数据隐私"
+        "以及对生成代码质量的信任问题工程师需要建立新的审查流程以确保自动化产出符合安全标准和业务预期"
+    )
+    HAN_PARAGRAPH_TWO = (
+        "在分布式系统中一致性哈希被广泛用于减少节点增减时的数据迁移代价相比传统的取模哈希一致性哈希将键空间"
+        "和节点映射到同一个环上每个键顺时针找到第一个节点作为归属当节点加入或离开时只有相邻区间的数据需要"
+        "重新分配从而显著降低了迁移量不过虚拟节点的引入使得环的维护更加复杂需要在性能与均衡之间做出权衡"
+    )
+    THAI_PARAGRAPH = (
+        "ภาษาไทยไม่มีการเว้นวรรคระหว่างคำดังนั้นการหาตำแหน่งเริ่มต้นของคำจึงต้องอาศัยตัวอักษรแทนการค้นหาช่องว่าง"
+        "เครื่องมือที่แบ่งข้อความเป็นก้อยสามารถทำซ้ำส่วนท้ายของก้อยก่อนหน้าได้ในปริมาณเท่ากับจำนวนโทเคน"
+        "ที่ผู้ใช้กำหนดแม้ในข้อความที่ไม่มีช่องว่างเลยก็ตาม"
+    )
+    THAI_PARAGRAPH_TWO = (
+        "การคำนวณเชิงควอนตัมใช้ปรากฏการณ์ซ้อนทับและพัวพันเพื่อทำการคำนวณบางประเภทให้เร็วขึ้นอย่างมีนัยสำคัญ"
+        "แต่คอมพิวเตอร์เชิงควอนตัมในปัจจุบันยังมีข้อจำกัดด้านการสลายตัวของสถานะควอนตัมและความคลาดเคลื่อน"
+        "ของการประตูเชิงควอนตัมซึ่งทำให้ต้นทุนของการแก้ไขข้อผิดพลาดสูงมากและยังห่างไกลจากการใช้งานจริง"
+        "อย่างแพร่หลาย"
+    )
+    # -- words that are one token each with cl100k_base -- #
+    ONE_TOKEN_WORDS = [
+        "time",
+        "person",
+        "year",
+        "way",
+        "day",
+        "thing",
+        "man",
+        "world",
+        "life",
+        "hand",
+        "part",
+        "child",
+        "eye",
+        "woman",
+        "place",
+        "work",
+        "week",
+        "case",
+        "point",
+        "government",
+        "company",
+        "number",
+        "group",
+        "problem",
+        "fact",
+    ]
+
+    @classmethod
+    def _text_of_tokens(cls, n: int) -> str:
+        """A whitespace-delimited text of exactly `n` tokens with cl100k_base."""
+        import tiktoken
+
+        encode = tiktoken.get_encoding("cl100k_base").encode_ordinary
+        words: list[str] = []
+        while len(encode(" ".join(words))) < n:
+            words.append(cls.ONE_TOKEN_WORDS[len(words) % len(cls.ONE_TOKEN_WORDS)])
+        return " ".join(words)
+
+    @pytest.mark.parametrize(
+        ("first", "second", "max_tokens"),
+        [
+            (HAN_PARAGRAPH, HAN_PARAGRAPH_TWO, 300),
+            (THAI_PARAGRAPH, THAI_PARAGRAPH_TWO, 400),
+        ],
+        ids=["han", "thai"],
+    )
+    @pytest.mark.parametrize(
+        "chunker",
+        [chunk_elements, iter_chunk_elements, chunk_by_title, iter_chunks_by_title],
+    )
+    def it_carries_a_token_overlap_into_text_written_without_spaces(
+        self,
+        chunker: Callable[..., Iterable[Element]],
+        first: str,
+        second: str,
+        max_tokens: int,
+        _tiktoken_installed: None,
+    ):
+        """Chinese and Thai have no word start after whitespace; their overlap was always empty."""
+        import tiktoken
+
+        encode = tiktoken.get_encoding("cl100k_base").encode_ordinary
+        chunks = list(
+            chunker(
+                [Text(first), Text(second)],
+                max_tokens=max_tokens,
+                tokenizer="cl100k_base",
+                overlap=50,
+                overlap_all=True,
+            )
+        )
+
+        assert len(chunks) == 2
+        assert chunks[0].text == first
+        tail = self._tail_carried_before(chunks[1].text, second)
+        # -- the tail is the end of the first chunk, about the requested overlap, and starts -- #
+        # -- on a character, never on a combining vowel or tone mark -- #
+        assert first.endswith(tail)
+        assert 0 < len(encode(tail)) <= 50
+        assert not unicodedata.category(tail[0]).startswith("M")
+        assert len(encode(chunks[1].text)) <= max_tokens
+
+    @pytest.mark.parametrize(
+        "chunker",
+        [chunk_elements, iter_chunk_elements, chunk_by_title, iter_chunks_by_title],
+    )
+    def it_still_omits_the_overlap_after_an_unbroken_latin_identifier(
+        self, chunker: Callable[..., Iterable[Element]], _tiktoken_installed: None
+    ):
+        """A long URL has no inner start in a spaced script; it still hands on nothing."""
+        url = "https://example.com/" + "a" * 120
+
+        chunks = list(
+            chunker(
+                [Text(url), Text("omega")],
+                max_tokens=60,
+                new_after_n_tokens=1,
+                tokenizer="cl100k_base",
+                overlap=8,
+                overlap_all=True,
+            )
+        )
+
+        assert [chunk.text for chunk in chunks] == [url, "omega"]
+
+    @pytest.mark.parametrize(
+        "chunker",
+        [chunk_elements, iter_chunk_elements, chunk_by_title, iter_chunks_by_title],
+    )
+    def it_keeps_an_element_whole_when_only_the_overlap_prefix_would_split_it(
+        self, chunker: Callable[..., Iterable[Element]], _tiktoken_installed: None
+    ):
+        """A prefix of `overlap` tokens no longer splits an element that fits the window alone."""
+        elements = [Text(self._text_of_tokens(150)), Text(self._text_of_tokens(190))]
+
+        chunks = list(
+            chunker(
+                elements,
+                max_tokens=200,
+                tokenizer="cl100k_base",
+                overlap=20,
+                overlap_all=True,
+            )
+        )
+
+        assert [chunk.text for chunk in chunks] == [element.text for element in elements]
+        assert [chunk.metadata.is_continuation for chunk in chunks] == [None, None]
+        assert [chunk.metadata.orig_elements for chunk in chunks] == [[elements[0]], [elements[1]]]
+
+    @pytest.mark.parametrize(
+        "chunker",
+        [chunk_elements, iter_chunk_elements, chunk_by_title, iter_chunks_by_title],
+    )
+    def it_still_prefixes_the_split_of_an_element_that_does_not_fit_the_window_alone(
+        self, chunker: Callable[..., Iterable[Element]], _tiktoken_installed: None
+    ):
+        """Only the prefix that alone causes a split is dropped; an oversized element keeps it."""
+        first, second = self._text_of_tokens(150), self._text_of_tokens(230)
+
+        chunks = list(
+            chunker(
+                [Text(first), Text(second)],
+                max_tokens=200,
+                tokenizer="cl100k_base",
+                overlap=20,
+                overlap_all=True,
+            )
+        )
+
+        assert len(chunks) == 3
+        assert chunks[0].text == first
+        tail, separator, rest = chunks[1].text.partition("\n\n")
+        assert separator
+        assert first.endswith(tail)
+        assert tail
+        assert second.startswith(rest)
+        assert [chunk.metadata.is_continuation for chunk in chunks] == [None, None, True]
 
     @pytest.mark.parametrize("following", [Text("a new word"), Table("a new word")])
     @pytest.mark.parametrize(
