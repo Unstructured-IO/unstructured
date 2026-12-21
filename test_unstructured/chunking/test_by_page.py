@@ -98,6 +98,7 @@ def test_it_respects_new_after_n_chars_within_a_page():
 
 
 def test_it_supports_max_tokens_within_a_page():
+    pytest.importorskip("tiktoken")
     elements = [
         Text("word " * 50, metadata=ElementMetadata(page_number=1)),
         Text("Next page.", metadata=ElementMetadata(page_number=2)),
@@ -304,6 +305,7 @@ def test_cleared_overlap_does_not_reduce_next_page_char_budget():
 
 
 def test_cleared_overlap_does_not_reduce_next_page_token_budget():
+    pytest.importorskip("tiktoken")
     elements = [
         Text("alpha gamma", metadata=ElementMetadata(page_number=1)),
         Text("one two three", metadata=ElementMetadata(page_number=2)),
