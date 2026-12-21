@@ -23,6 +23,7 @@ from unstructured.documents.elements import (
     Element,
     ElementMetadata,
     Image,
+    PageBreak,
     Table,
     TableChunk,
     Title,
@@ -963,9 +964,9 @@ class _Chunker:
 
     def _iter_chunks(self) -> Iterator[CompositeElement]:
         """Form zero or more chunks from `elements`."""
-        # -- a pre-chunk containing no text (maybe only a PageBreak element for example) does not
-        # -- generate any chunks.
-        if not self._text:
+        # -- a pre-chunk containing no text of its own (maybe only a PageBreak element, even when
+        # -- carrying an overlap prefix from the preceding chunk) does not generate any chunks.
+        if not self._text or len(self._text) <= self._prefix_len:
             return
 
         # -- `split()` is the text-splitting function used to split an oversized element --
@@ -1026,6 +1027,13 @@ class _Chunker:
 
         # -- collect all non-None field values in a list for each field, in element-order --
         for e in self._elements:
+            # -- A page-break only marks the end of a page, and a partitioner like
+            # -- `partition_pptx()` gives it the number of the page it ends. It has no content,
+            # -- so it must not supply metadata, like the first `page_number`, to the chunk. When
+            # -- it opens a pre-chunk, for example after a table that is isolated in its own
+            # -- chunk, the chunk would otherwise be labeled with the page before its text.
+            if isinstance(e, PageBreak):
+                continue
             if isinstance(e, _MetadataOnlyImage):
                 for field_name, values in e.field_values.items():
                     field_values[field_name].extend(values)
@@ -2802,15 +2810,83 @@ class _HtmlTableSplitter:
 
     def _maxlen(self, is_first_chunk: bool) -> int:
         """Available size for non-header row content of the next chunk."""
-        if is_first_chunk or not self._should_repeat_headers:
+        if is_first_chunk:
+            if not self._caption_text:
+                return self._opts.hard_max
+            # -- the first chunk carries the table caption, plus one separator --
+            return self._first_chunk_maxlen_with_caption
+
+        if not self._should_repeat_headers:
             return self._opts.hard_max
 
         # -- reserve one separator between repeated header text and chunk body text --
         return max(1, self._opts.hard_max - self._header_text_len - 1)
 
+    @cached_property
+    def _first_chunk_maxlen_with_caption(self) -> int:
+        """Row budget of the first chunk once the caption and its separator are reserved."""
+        return self._opts.hard_max - self._opts.measure(self._table_element.caption_text) - 1
+
+    @cached_property
+    def _caption_text(self) -> str:
+        """Caption text carried by the first chunk, or the empty string when not carried.
+
+        The caption is carried only when it fits beside the first rows: the first chunk must still
+        hold the leading rowspan-bound row group as whole rows, plus every header row repeated on
+        later chunks, within the hard limit. Otherwise the caption is omitted from every chunk,
+        for example when the first row is oversized, the caption itself is long, or the header
+        block is a `rowspan="0"` group clipped to its row-group. Carrying it would either exceed
+        the hard limit, starve an oversized first row into tiny fragments, or split the header
+        block that continuation chunks repeat (which reconstruction relies on).
+        """
+        caption_text = self._table_element.caption_text
+        if not caption_text:
+            return ""
+        if not self._caption_fits_with_first_rows:
+            logger.debug(
+                "Omitting the table caption from the chunks of a split table because it does not"
+                " fit beside the first rows within the chunk size limit."
+            )
+            return ""
+        return caption_text
+
+    @cached_property
+    def _caption_fits_with_first_rows(self) -> bool:
+        """True when the caption leaves room for the leading row group and the header block."""
+        maxlen = self._first_chunk_maxlen_with_caption
+        if maxlen < 1:
+            return False
+
+        accum = _RowAccumulator(maxlen=maxlen, measure=self._opts.measure)
+        row_count = 0
+        for group, group_bounds, group_is_clipped in self._iter_rowspan_bound_row_groups():
+            if not accum.will_fit(group) or (
+                accum.last_row_group_key is not None
+                and group[0].row_group_key is not accum.last_row_group_key
+                and accum.crosses_a_row_group_unsafely_if_extended
+            ):
+                return False
+            accum.add_rows(group, group_bounds, is_clipped=group_is_clipped)
+            row_count += len(group)
+            if row_count >= self.carried_over_header_row_count:
+                break
+        return True
+
+    def _prepend_caption(self, text: str, html: str) -> TextAndHtml:
+        """Prepend the table caption, if carried, to the first chunk."""
+        caption_text = self._caption_text
+        if not caption_text:
+            return text, html
+
+        chunk_text = f"{caption_text} {text}" if text else caption_text
+        html_inner = html.removeprefix("<table>")
+        return chunk_text, f"<table>{self._table_element.caption_html}{html_inner}"
+
     def _prepend_repeated_headers(self, text: str, html: str, is_first_chunk: bool) -> TextAndHtml:
-        """Prepend repeated header rows to continuation chunk when enabled."""
-        if is_first_chunk or not self._should_repeat_headers:
+        """Prepend the caption to the first chunk and repeated header rows to the others."""
+        if is_first_chunk:
+            return self._prepend_caption(text, html)
+        if not self._should_repeat_headers:
             return text, html
 
         header_text = self._header_text
