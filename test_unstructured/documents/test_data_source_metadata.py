@@ -14,6 +14,8 @@ import pytest
 
 from unstructured.documents.elements import DataSourceMetadata, ElementMetadata, Text
 from unstructured.staging.base import elements_to_base64_gzipped_json, elements_to_dicts
+from unstructured.staging.baseplate import stage_for_baseplate
+from unstructured.staging.weaviate import stage_for_weaviate
 
 
 @pytest.mark.parametrize(
@@ -338,5 +340,52 @@ def test_source_copy_preserves_container_types_aliases_and_cycle_errors(containe
         assert exported["value"][0] is exported["value"][1]
         cycle = exported["value"][2] if container == "list" else exported["value"][2][2]
         assert cycle is exported["value"]
-    with pytest.raises(ValueError, match="^Circular reference detected$"):
+    with pytest.raises(ValueError) as exc:
         json.dumps(exported)
+    assert str(exc.value) == "Circular reference detected"
+
+
+@pytest.mark.parametrize("stage", [stage_for_baseplate, stage_for_weaviate])
+def test_staging_copies_a_shared_graph_once_per_batch(stage, monkeypatch):
+    source = DataSourceMetadata(record_locator={"path": ["team", "document"]})
+    elements = [Text(str(i), metadata=ElementMetadata(data_source=source)) for i in range(3)]
+    copies = []
+    original = DataSourceMetadata.to_dict
+
+    def capture(self):
+        result = original(self)
+        copies.append(result["record_locator"])
+        return result
+
+    monkeypatch.setattr(DataSourceMetadata, "to_dict", capture)
+    for _ in range(2):
+        rows = stage(elements)
+        if stage is stage_for_weaviate:
+            assert [row["text"] for row in rows] == ["0", "1", "2"]
+            assert all("data_source" not in row for row in rows)
+        else:
+            assert len(rows["rows"]) == 3
+    assert len(copies) == 6
+    assert all(item is copies[0] for item in copies[:3])
+    assert all(item is copies[3] for item in copies[3:])
+    assert copies[0] is not copies[3]
+    assert all(item is not source.record_locator for item in copies)
+
+
+@pytest.mark.parametrize("stage", [stage_for_baseplate, stage_for_weaviate])
+def test_staging_restores_copy_scope_after_failure(stage):
+    source = DataSourceMetadata(record_locator={"path": ["team"]})
+
+    class BrokenMetadata(ElementMetadata):
+        def to_dict(self):
+            raise ValueError("staging failed")
+
+    good = Text("first", metadata=ElementMetadata(data_source=source))
+    bad = Text("second", metadata=BrokenMetadata(data_source=source))
+    with pytest.raises(ValueError, match="staging failed"):
+        stage([good, bad])
+
+    first = source.to_dict()["record_locator"]
+    second = source.to_dict()["record_locator"]
+    assert first is not second
+    assert first["path"] is not second["path"]
