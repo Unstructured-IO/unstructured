@@ -141,6 +141,20 @@ def test_partition_email_reads_cp949_hangul_in_a_part_labelled_as_euc_kr(
     assert elements[0].text == text
 
 
+def test_partition_email_classifies_a_plain_text_body_with_languages():
+    """A plain-text body is classified with the caller's `languages`, headings included."""
+    msg = EmailMessage()
+    msg["Subject"] = "Møde"
+    msg.set_content("Vigtige punkter\n\nDette er et eksempel på en kort sætning.\n")
+
+    elements = partition_email(
+        file=io.BytesIO(msg.as_bytes()), content_source="text/plain", languages=["dan"]
+    )
+
+    assert [type(e) for e in elements] == [Title, NarrativeText]
+    assert all(e.metadata.languages == ["dan"] for e in elements)
+
+
 def test_partition_email_keeps_reading_valid_euc_kr_as_euc_kr():
     msg = EmailMessage()
     msg["Subject"] = "Meeting"

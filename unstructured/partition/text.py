@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import copy
+import os
 import re
 from typing import IO, Any, Callable, Literal
+
+import regex
 
 from unstructured.chunking import add_chunking_strategy
 from unstructured.cleaners.core import (
@@ -37,6 +40,10 @@ from unstructured.partition.text_type import (
     is_us_city_state_zip,
 )
 from unstructured.telemetry import partition_runtime_telemetry
+
+# -- a sentence-final mark (Unicode Sentence_Terminal: ".", "!", "?", "۔", "؟", "।", "。", ...)
+# -- optionally followed by closing brackets, quotes or whitespace --
+SENTENCE_END_RE = regex.compile(r"\p{Sentence_Terminal}[\p{Pe}\p{Pf}\p{Pi}\"'\s]*\Z")
 
 
 @partition_runtime_telemetry("txt")
@@ -79,7 +86,9 @@ def partition_text(
         `languages` is omitted, empty or contains "auto" (which makes the other codes ignored, as
         for `metadata.languages`), elements are classified as English text, because language
         detection is unreliable on short text. `metadata.languages` is auto-detected in those
-        cases.
+        cases. With explicit codes that don't include "eng", text of at most 12 words that does
+        not end in a sentence-final mark is classified as a heading (`Title`) candidate rather
+        than `NarrativeText`.
     """
     if text is not None and text.strip() == "" and not file and not filename:
         return []
@@ -183,7 +192,9 @@ def element_from_text(
             coordinates=coordinates,
             coordinate_system=coordinate_system,
         )
-    elif is_possible_narrative_text(text, languages=languages or ["eng"]):
+    elif is_possible_narrative_text(
+        text, languages=languages or ["eng"]
+    ) and not _is_heading_without_english_checks(text, languages or ["eng"]):
         return NarrativeText(
             text=text,
             coordinates=coordinates,
@@ -214,6 +225,21 @@ def _get_height_percentage(
 ) -> float:
     avg_y = sum(coordinate[1] for coordinate in coordinates) / len(coordinates)
     return avg_y / coordinate_system.height
+
+
+def _is_heading_without_english_checks(text: str, languages: list[str]) -> bool:
+    """True when `text` looks like a heading and the English heading check does not run.
+
+    `is_possible_narrative_text` tells a heading from a sentence with an English-only check
+    (sentence count and verb), which runs only when "eng" is in `languages`. Without it, short
+    headings such as "Table des matières" pass as narrative text. So for non-English
+    classification, text of at most the title word limit that does not end in a sentence-final
+    mark is treated as a heading candidate rather than narrative text.
+    """
+    if "eng" in languages:
+        return False
+    title_max_word_length = int(os.environ.get("UNSTRUCTURED_TITLE_MAX_WORD_LENGTH", 12))
+    return len(text.split()) <= title_max_word_length and SENTENCE_END_RE.search(text) is None
 
 
 def _is_empty_bullet(text: str) -> bool:
