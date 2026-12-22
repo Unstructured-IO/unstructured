@@ -83,9 +83,8 @@ def _chart_cache_extent(cache: Any, limit: int) -> int:
     extent = 0
     for count in cache.iter(qn("c:ptCount")):
         size = int(count.get("val"))
-        if size < 0 or size > limit:
+        if size < 0 or size > _MAX_CHART_CELLS:
             raise ValueError("chart cache exceeds the output cell limit")
-        extent = max(extent, size)
     for point in cache.iter(qn("c:pt")):
         index = int(point.get("idx"))
         if index < 0 or index >= limit:
@@ -118,18 +117,19 @@ def _chart_cached_text(source: Any) -> str:
 
 def _chart_plot_rows(plot: Any, cell_limit: int) -> list[list[str]]:
     """Build a bounded category table with index-aligned cached series values."""
-    series = plot._element.findall(qn("c:ser"))
+    series = plot.findall(qn("c:ser"))
     if not series:
         return []
     categories = _chart_cache(series[0].find(qn("c:cat")))
     category_count = _chart_cache_extent(categories, cell_limit)
-    if not category_count:
-        return []
-    levels = categories.findall(qn("c:lvl")) or [categories]
+    levels = categories.findall(qn("c:lvl")) if categories is not None else []
+    levels = levels or [categories]
     value_caches = [_chart_cache(item.find(qn("c:val"))) for item in series]
     row_count = max(
         category_count, *(_chart_cache_extent(cache, cell_limit) for cache in value_caches)
     )
+    if not row_count:
+        return []
     depth = len(levels)
     if (row_count + 1) * (depth + len(series)) > cell_limit:
         raise ValueError("chart table exceeds the output cell limit")
@@ -145,8 +145,7 @@ def _chart_plot_rows(plot: Any, cell_limit: int) -> list[list[str]]:
                 parents[level] = points[index]
         row = [*parents, labels[-1].get(index, "")]
         for points in values:
-            value = points.get(index, "")
-            row.append(str(float(value)) if value.strip() else "")
+            row.append(points.get(index, ""))
         rows.append(row)
     return rows
 
@@ -290,6 +289,7 @@ class _PptxPartitioner:
 
     def __init__(self, opts: PptxPartitionerOptions):
         self._opts = opts
+        self._remaining_chart_cells = _MAX_CHART_CELLS
 
     @classmethod
     def iter_presentation_elements(cls, opts: PptxPartitionerOptions) -> Iterator[Element]:
@@ -349,31 +349,46 @@ class _PptxPartitioner:
         """Read chart titles and category data from the chart's local cache."""
         if not self._opts.include_chart_data or self._shape_is_off_slide(shape):
             return
-        chart = shape.chart
-        if chart.has_title:
-            chart_title = chart.chart_title
-            title = (
-                _break_lines(chart_title.text_frame.text)
-                if chart_title.has_text_frame
-                else _chart_cached_text(chart_title._element.find(qn("c:tx")))
-            ).strip()
-            if title:
-                yield Title(
-                    text=title,
-                    metadata=self._opts.text_metadata(category_depth=1),
-                    detection_origin=DETECTION_ORIGIN,
-                )
-        remaining_cells = _MAX_CHART_CELLS
-        for index in range(len(chart.plots)):
+        try:
+            chart = shape.chart
+            if chart.has_title:
+                chart_title = chart.chart_title
+                title = (
+                    _break_lines(chart_title.text_frame.text)
+                    if chart_title.has_text_frame
+                    else _chart_cached_text(chart_title._element.find(qn("c:tx")))
+                ).strip()
+                if title:
+                    yield Title(
+                        text=title,
+                        metadata=self._opts.text_metadata(category_depth=1),
+                        detection_origin=DETECTION_ORIGIN,
+                    )
+            area = chart._chartSpace.find(f"{qn('c:chart')}/{qn('c:plotArea')}")
+            if area is None:
+                raise ValueError("missing plot area")
+        except (AttributeError, KeyError, IndexError, TypeError, ValueError):
+            logger.warning("Skipping malformed PPTX chart")
+            return
+
+        for plot in area:
+            if self._remaining_chart_cells <= 0:
+                return
+            if not isinstance(plot.tag, str) or not plot.tag.endswith("Chart"):
+                continue
+            if plot.tag in (qn("c:scatterChart"), qn("c:bubbleChart")):
+                continue
+            if plot.tag in (qn("c:surfaceChart"), qn("c:surface3DChart")):
+                logger.warning("Skipping unsupported PPTX chart plot")
+                continue
             try:
-                plot = chart.plots[index]
-                rows = _chart_plot_rows(plot, remaining_cells)
-            except (TypeError, ValueError, NotImplementedError) as error:
-                logger.warning("Skipping unsupported PPTX chart plot: %s", error)
+                rows = _chart_plot_rows(plot, self._remaining_chart_cells)
+            except (TypeError, ValueError, NotImplementedError):
+                logger.warning("Skipping unsupported PPTX chart plot")
                 continue
             if not rows:
                 continue
-            remaining_cells -= len(rows) * len(rows[0])
+            self._remaining_chart_cells -= len(rows) * len(rows[0])
             html_table = HtmlTable.from_html_text(htmlify_matrix_of_cell_texts(rows))
             metadata = self._opts.table_metadata(
                 html_table.html if self._opts.infer_table_structure else None

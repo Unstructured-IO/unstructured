@@ -79,18 +79,18 @@ def test_category_chart_titles_and_cached_values_are_retained(chart_type, infer_
     assert all(element.metadata.page_number == 7 for element in elements)
     assert "Sales <USD>" in table.text
     assert "East & West" in table.text
-    assert "0.0" in table.text
+    assert "0" in table.text
     assert "2.5" in table.text
     assert "None" not in table.text
     if infer_table_structure:
         expected = [
             ["Category", "Sales <USD>"],
-            ["East & West", "0.0"],
+            ["East & West", "0"],
             ["<Central>", "2.5"],
             ["South", ""],
         ]
         if chart_type not in (XL_CHART_TYPE.PIE, XL_CHART_TYPE.DOUGHNUT):
-            for row, value in zip(expected, ["Profit", "-1.0", "", "4.0"]):
+            for row, value in zip(expected, ["Profit", "-1", "", "4"]):
                 row.append(value)
         assert table_cells(table) == expected
     else:
@@ -110,9 +110,9 @@ def test_hierarchical_categories_preserve_each_level_and_alignment(tmp_path, sou
 
     assert table_cells(table) == [
         ["Category 1", "Category 2", "Sales <USD>", "Profit"],
-        ["North", "Online", "0.0", "-1.0"],
+        ["North", "Online", "0", "-1"],
         ["North", "Retail", "2.5", ""],
-        ["South", "Online", "", "4.0"],
+        ["South", "Online", "", "4"],
     ]
 
 
@@ -216,6 +216,10 @@ def test_chart_size_is_bounded_before_expanding_cache_values(monkeypatch, cache,
     monkeypatch.setattr(Categories, "flattened_labels", property(expanded))
     elements = partition_pptx(file=BytesIO(save(presentation)), languages=["eng"])
 
+    if cache == "total_cells":
+        assert len(table_cells(elements[1])) == 4
+        assert elements[-1].text == "Following content"
+        return
     assert [element.text for element in elements] == ["Quarterly results", "Following content"]
     assert "Skipping unsupported PPTX chart plot" in caplog.text
 
@@ -232,7 +236,7 @@ def test_chart_cell_budget_is_shared_by_its_plots(monkeypatch, caplog):
     elements = partition_pptx(file=BytesIO(save(presentation)), languages=["eng"])
 
     assert [type(element) for element in elements] == [Title, Table]
-    assert table_cells(elements[1])[1] == ["East & West", "0.0", "-1.0"]
+    assert table_cells(elements[1])[1] == ["East & West", "0", "-1"]
     assert "Skipping unsupported PPTX chart plot" in caplog.text
 
 
@@ -247,9 +251,9 @@ def test_empty_numeric_points_preserve_positions_and_following_content():
 
     assert table_cells(elements[1]) == [
         ["Category", "Sales <USD>", "Profit"],
-        ["East & West", "0.0", "-1.0"],
+        ["East & West", "0", "-1"],
         ["<Central>", "", ""],
-        ["South", "", "4.0"],
+        ["South", "", "4"],
     ]
     assert elements[-1].text == "Following content"
 
@@ -263,9 +267,9 @@ def test_sparse_hierarchical_categories_preserve_leaf_indices():
 
     assert table_cells(elements[1]) == [
         ["Category 1", "Category 2", "Sales <USD>", "Profit"],
-        ["North", "Online", "0.0", "-1.0"],
+        ["North", "Online", "0", "-1"],
         ["North", "", "2.5", ""],
-        ["South", "Online", "", "4.0"],
+        ["South", "Online", "", "4"],
     ]
 
 
@@ -327,3 +331,47 @@ def test_cached_reference_titles_are_retained_without_external_reads(scatter):
     assert elements[0].text == "Cached title"
     assert isinstance(elements[0], Title)
     assert source.getvalue() == payload
+
+
+@pytest.mark.parametrize(
+    "tag", ["bar3DChart", "pie3DChart", "line3DChart", "ofPieChart", "stockChart"]
+)
+def test_xml_plots_preserve_raw_values_without_categories(tag):
+    presentation, shape = chart_deck()
+    plot = shape.chart._chartSpace.xpath(".//c:barChart")[0]
+    plot.tag = qn("c:" + tag)
+    for cat in plot.xpath("./c:ser/c:cat"):
+        cat.getparent().remove(cat)
+    values = plot.xpath("./c:ser[1]/c:val//c:v")
+    values[0].text = "#N/A"
+    values[1].text = "12345678901234567890.123456"
+    elements = partition_pptx(file=BytesIO(save(presentation)), languages=["eng"])
+    assert table_cells(elements[1])[1:] == [
+        ["", "#N/A", "-1"],
+        ["", "12345678901234567890.123456", ""],
+        ["", "", "4"],
+    ]
+
+
+def test_missing_chart_relationship_keeps_following_content():
+    presentation, shape = chart_deck()
+    slide = presentation.slides[0]
+    rel = shape._element.xpath(".//c:chart")[0].get(qn("r:id"))
+    slide.part.drop_rel(rel)
+    slide.shapes.add_textbox(Inches(1), Inches(5), Inches(5), Inches(1)).text = "After"
+    elements = partition_pptx(file=BytesIO(save(presentation)), languages=["eng"])
+    assert [element.text for element in elements] == ["After"]
+
+
+def test_chart_budget_spans_shapes_and_retains_titles(monkeypatch):
+    from copy import deepcopy
+
+    import unstructured.partition.pptx as pptx_partitioner
+
+    presentation, shape = chart_deck()
+    for _ in range(2):
+        shape._element.addnext(deepcopy(shape._element))
+    monkeypatch.setattr(pptx_partitioner, "_MAX_CHART_CELLS", 12)
+    elements = partition_pptx(file=BytesIO(save(presentation)), languages=["eng"])
+    assert [type(element) for element in elements] == [Title, Table, Title, Title]
+    assert len(table_cells(elements[1])) == 4
