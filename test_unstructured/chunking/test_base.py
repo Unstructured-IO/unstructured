@@ -566,6 +566,11 @@ class DescribeTextSplitterTokenMode:
             ("abกัด", 3, "กัด"),
             ("abกัด", 2, "ด"),
             ("abกัด", 1, "ด"),
+            # -- a Myanmar consonant after a virama belongs to the same grapheme -- #
+            ("က္က", 1, ""),
+            ("က္က", 3, "က္က"),
+            # -- do not start at a joiner attached to a preceding character -- #
+            ("中\u200d文", 2, "文"),
         ],
     )
     def it_starts_a_whole_word_tail_at_any_character_of_an_unspaced_script(
@@ -1178,6 +1183,25 @@ class DescribeInterChunkOverlapInTokenMode:
         assert 0 < len(encode(tail)) <= 50
         assert not unicodedata.category(tail[0]).startswith("M")
         assert len(encode(chunks[1].text)) <= max_tokens
+
+    @pytest.mark.parametrize(
+        "chunker", [chunk_elements, iter_chunk_elements, chunk_by_title, iter_chunks_by_title]
+    )
+    def it_does_not_start_overlap_inside_a_myanmar_grapheme(
+        self, chunker: Callable[..., Iterable[Element]], _tiktoken_installed: None
+    ):
+        """A consonant following a virama cannot be detached from its grapheme."""
+        chunks = list(
+            chunker(
+                [Text("က္က"), Text("hello world")],
+                max_tokens=20,
+                new_after_n_tokens=0,
+                tokenizer="cl100k_base",
+                overlap=2,
+                overlap_all=True,
+            )
+        )
+        assert [chunk.text for chunk in chunks] == ["က္က", "hello world"]
 
     @pytest.mark.parametrize(
         "chunker",
@@ -1984,6 +2008,50 @@ class DescribeInterChunkOverlapInTokenMode:
         assert text.endswith(tail)
         emitted = " ".join(chunk.text for chunk in chunks[1:-1]).split()
         assert all(word in emitted for word in tail.split())
+
+    @pytest.mark.parametrize(
+        "html",
+        [
+            "<table><caption>" + " ".join(["beta"] * 200) + "</caption></table>",
+            "<table>" + "<tr><td> </td></tr>" * 30 + "</table>",
+        ],
+    )
+    @pytest.mark.parametrize(
+        "chunker",
+        [chunk_elements, iter_chunk_elements, chunk_by_title, iter_chunks_by_title],
+    )
+    def it_hands_on_a_table_s_own_text_when_its_html_has_none_of_it(
+        self,
+        chunker: Callable[..., Iterable[Element]],
+        html: str,
+        _tiktoken_installed: None,
+    ):
+        """A table whose HTML has no cell text is chunked from its own text, and hands that on."""
+        # -- every HTML split of this table is blank, so the table is chunked like a text-only one;
+        # -- the tail must come from that text, not from the (empty) row text --#
+        text = " ".join(["alpha"] * 32)
+        table = Table(text, metadata=ElementMetadata(text_as_html=html))
+        chunks = list(
+            chunker(
+                [table, Text("omega zeta")],
+                max_tokens=20,
+                new_after_n_tokens=1,
+                tokenizer="cl100k_base",
+                overlap=2,
+                overlap_all=True,
+                isolate_table=False,
+            )
+        )
+
+        assert [type(chunk) for chunk in chunks] == [TableChunk, TableChunk, CompositeElement]
+        # -- the table's own text is split like a text-only table's: 20 tokens, then the 2-token
+        # -- split-boundary overlap and the remaining 12 --#
+        assert [chunk.text for chunk in chunks[:-1]] == [
+            " ".join(["alpha"] * 20),
+            " ".join(["alpha"] * 14),
+        ]
+        # -- the narrative chunk starts with the 2-token tail of the text the table emitted --#
+        assert chunks[-1].text == "alpha alpha\n\nomega zeta"
 
     @pytest.mark.parametrize(
         "chunker",

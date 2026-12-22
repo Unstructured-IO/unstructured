@@ -1385,14 +1385,21 @@ class _TableChunker:
 
     @cached_property
     def overlap_text(self) -> str:
-        """Use the table's text as emitted, or the row-cell text on the HTML split path."""
+        """The table's text as emitted: its own text, or the row-cell text when split from HTML."""
         if not self._own_text or not self.splits_html_rows:
             return self._own_text
         html_table = self._html_table
         assert html_table is not None
         # -- HTML-split chunks are formed from rows and their cells. Text elsewhere in the table,
         # -- such as a caption or bare text in a table having no rows, is not emitted on this path.
-        return " ".join(text for row in html_table.iter_rows() for text in row.iter_cell_texts())
+        row_text = " ".join(
+            text for row in html_table.iter_rows() for text in row.iter_cell_texts()
+        )
+        # -- a table whose HTML has no cell text is chunked from its own text instead (see
+        # -- `._iter_text_and_html_table_chunks`), so its overlap is drawn from that text --
+        if not row_text.strip():
+            return self._own_text
+        return row_text
 
     @cached_property
     def _html(self) -> str:
@@ -3507,7 +3514,12 @@ class _TextSplitter:
             for pos in range(max(start, run.start()), min(len(text), run.end() + 1)):
                 if not text[pos].isspace() and not _COMBINING_MARK.fullmatch(text[pos]):
                     starts.add(pos)
-        return sorted(starts)
+        # A non-mark character can still be inside a grapheme, for example after a Myanmar
+        # virama. Never carry a suffix that begins in the middle of a displayed character.
+        grapheme_starts = {
+            match.start() for match in regex.finditer(r"\X", text) if match.start() in starts
+        }
+        return sorted(grapheme_starts)
 
     def _get_token_overlap_tail(
         self, text: str, target_tokens: int, *, allow_partial_word: bool = True
