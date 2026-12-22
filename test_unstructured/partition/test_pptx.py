@@ -1270,6 +1270,60 @@ def test_partition_pptx_uses_rotated_origin_for_oblique_single_zero_dimension_le
     ]
 
 
+def test_partition_pptx_keeps_diagonal_zero_area_leaf_crossing_slide_with_both_ends_off_slide(
+    tmp_path: pathlib.Path,
+):
+    """A diagonal zero-area segment with both ends off-slide is kept if >=50% of its bbox overlaps.
+
+    For `(-0.6, 0.4)` `6x0` rotated `345°`, the endpoints `(-0.50, 1.18)` and `(5.30, -0.38)` are
+    both off the 10x7.5 slide, while ~69% of its bounding box (~67% of the line) lies on the slide.
+    """
+    filename = str(tmp_path / "test-group-diagonal-crossing-zero-dim-leaf.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    crossing_zero_width = slide.shapes.add_textbox(Inches(0.4), Inches(-0.6), Inches(0), Inches(6))
+    crossing_zero_width.text_frame.text = "Crossing 0x6 diagonal with both ends off slide."
+    crossing_zero_width.rotation = 15
+
+    crossing_zero_height = slide.shapes.add_textbox(Inches(-0.6), Inches(0.4), Inches(6), Inches(0))
+    crossing_zero_height.text_frame.text = "Crossing 6x0 diagonal with both ends off slide."
+    crossing_zero_height.rotation = 345
+
+    # Both endpoints (11.91, 5.09) and (9.09, 7.91) are off-slide and only ~27.6% of its bbox
+    # overlaps the slide, so it stays excluded.
+    mostly_outside_crossing = slide.shapes.add_textbox(
+        Inches(8.5), Inches(6.5), Inches(4), Inches(0)
+    )
+    mostly_outside_crossing.text_frame.text = "Diagonal crossing mostly outside slide."
+    mostly_outside_crossing.rotation = 135
+
+    _add_group(
+        slide.shapes._spTree,
+        [
+            crossing_zero_width._element,
+            crossing_zero_height._element,
+            mostly_outside_crossing._element,
+        ],
+        offset=(Inches(0), Inches(0)),
+        extent=(Inches(10), Inches(7.5)),
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=(Inches(10), Inches(7.5)),
+        shape_id=100,
+    )
+
+    presentation.save(filename)
+    assert [e.text for e in partition_pptx(filename=filename)] == [
+        "Crossing 0x6 diagonal with both ends off slide.",
+        "Crossing 6x0 diagonal with both ends off slide.",
+    ]
+    assert [e.text for e in partition_pptx(filename=filename, include_off_slide_shapes=True)] == [
+        "Crossing 0x6 diagonal with both ends off slide.",
+        "Crossing 6x0 diagonal with both ends off slide.",
+        "Diagonal crossing mostly outside slide.",
+    ]
+
+
 def test_partition_pptx_maps_single_zero_dim_leaf_when_leaf_and_group_rotations_sum_to_half_turn(
     tmp_path: pathlib.Path,
 ):

@@ -482,6 +482,16 @@ class _PptxPartitioner:
             return x >= 0 and y >= 0
         return 0 <= x <= slide_width and 0 <= y <= slide_height
 
+    def _box_is_mostly_on_slide(self, left: float, top: float, width: float, height: float) -> bool:
+        """True when at least half of `(left, top, width, height)` overlaps the slide."""
+        slide_width = self._presentation.slide_width
+        slide_height = self._presentation.slide_height
+        if slide_width is None or slide_height is None:
+            return left >= 0 and top >= 0
+        visible_width = max(0.0, min(left + width, slide_width) - max(left, 0.0))
+        visible_height = max(0.0, min(top + height, slide_height) - max(top, 0.0))
+        return visible_width * visible_height >= 0.5 * width * height
+
     def _shape_is_off_slide(self, shape: Shape) -> bool:
         # NOTE(robinson) - avoid processing shapes that are not on the actual slide
         if self._opts.include_off_slide_shapes:
@@ -490,16 +500,10 @@ class _PptxPartitioner:
         # -- a shape with no position is placed at the top-left of the slide, so it is on-slide --
         if left is None or top is None:
             return False
-        slide_width = self._presentation.slide_width
-        slide_height = self._presentation.slide_height
-        if slide_width is None or slide_height is None:
-            return left < 0 or top < 0
         # -- a zero-area shape is on-slide when its origin is --
         if not width or not height:
             return not self._point_is_on_slide(left, top)
-        visible_width = max(0, min(left + width, slide_width) - max(left, 0))
-        visible_height = max(0, min(top + height, slide_height) - max(top, 0))
-        return visible_width * visible_height < 0.5 * width * height
+        return not self._box_is_mostly_on_slide(left, top, width, height)
 
     def _shape_slide_box(
         self, shape: Shape
@@ -510,11 +514,12 @@ class _PptxPartitioner:
         (`a:chOff`/`a:chExt`), which the group's own `a:off`/`a:ext`, `flipH`/`flipV`, and `rot`
         map onto its parent. Walks up the group hierarchy and maps point/sizeless shapes by their
         origin, single-zero-dimension segments by both rotated endpoints (taking the minimum
-        mapped corner when the result is horizontal or vertical, else an on-slide endpoint when
-        either end lands on the slide), and positive-area shapes by their corners through each
-        group. Falls back to the shape's own coordinates when any ancestor group does not provide
-        a valid transform, or when net nonuniform scaling wraps a rotated leaf or rotated inner
-        group, preserving the previous behavior for those order-sensitive cases.
+        mapped corner when the result is horizontal or vertical, else an on-slide endpoint or a
+        clamped on-slide point when the segment's bounding box is mostly on-slide), and
+        positive-area shapes by their corners through each group. Falls back to the shape's own
+        coordinates when any ancestor group does not provide a valid transform, or when net
+        nonuniform scaling wraps a rotated leaf or rotated inner group, preserving the previous
+        behavior for those order-sensitive cases.
         """
         shape_left = cast("int | None", shape.left)
         shape_top = cast("int | None", shape.top)
@@ -600,6 +605,10 @@ class _PptxPartitioner:
             for x, y in endpoints:
                 if self._point_is_on_slide(x, y):
                     return x, y, shape_width, shape_height
+            left, top = min(x1, x2), min(y1, y2)
+            width, height = max(x1, x2) - left, max(y1, y2) - top
+            if self._box_is_mostly_on_slide(left, top, width, height):
+                return max(left, 0.0), max(top, 0.0), shape_width, shape_height
             return x1, y1, shape_width, shape_height
 
         if normalized_rotation:
