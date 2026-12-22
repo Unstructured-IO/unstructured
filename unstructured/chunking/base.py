@@ -225,6 +225,11 @@ class ChunkingOptions:
         """When True, drop carried overlap_prefix whenever a semantic boundary triggers a flush."""
         return False
 
+    @property
+    def combine_across_pages(self) -> bool:
+        """When False, `PreChunkCombiner` never combines pre-chunks from different pages."""
+        return True
+
     @cached_property
     def combine_text_under_n_chars(self) -> int:
         """Combine two consecutive text pre-chunks if first is smaller than this and both will fit.
@@ -3571,19 +3576,39 @@ class PreChunkCombiner:
     def __init__(self, pre_chunks: Iterable[PreChunk], opts: ChunkingOptions):
         self._pre_chunks = pre_chunks
         self._opts = opts
+        self._current_page_number: int | None = None
 
     def iter_combined_pre_chunks(self) -> Iterator[PreChunk]:
         """Generate pre-chunk objects, combining `PreChunk` objects when they'll fit in window."""
         accum = _PreChunkAccumulator(self._opts)
 
         for pre_chunk in self._pre_chunks:
-            # -- finish accumulating pre-chunk when it's full --
-            if not accum.will_fit(pre_chunk):
+            # -- finish accumulating pre-chunk when it's full or the next one is on a new page --
+            if self._is_on_new_page(pre_chunk) or not accum.will_fit(pre_chunk):
                 yield from accum.flush()
 
             accum.add_pre_chunk(pre_chunk)
 
         yield from accum.flush()
+
+    def _is_on_new_page(self, pre_chunk: PreChunk) -> bool:
+        """True when `pre_chunk` starts a page that must not be combined with the prior page.
+
+        Must be called exactly once for each pre-chunk because it tracks the current page. Pages are
+        tracked like `is_on_next_page()` does, such that the page-boundaries respected here are the
+        ones the pre-chunker broke on: a document that starts without a page-number starts on page 1
+        and a pre-chunk without a page-number continues the current page.
+        """
+        if self._opts.combine_across_pages:
+            return False
+
+        prior_page_number = self._current_page_number
+        page_number = pre_chunk.last_page_number
+        if page_number is None:
+            page_number = 1 if prior_page_number is None else prior_page_number
+        self._current_page_number = page_number
+
+        return prior_page_number is not None and page_number != prior_page_number
 
 
 class _PreChunkAccumulator:
