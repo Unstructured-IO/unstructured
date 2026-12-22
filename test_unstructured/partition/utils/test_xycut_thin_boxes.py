@@ -37,9 +37,9 @@ def test_thin_boxes_remain_in_the_sorted_permutation(direction, size, order):
         ((20.2, 30.2, 20.8, 40.2), [0, 1, 2]),
         ((20.2, 30.2, 30.2, 30.8), [0, 1, 2]),
         ((20.2, 30.2, 20.8, 30.8), [0, 1, 2]),
-        ((20.2, 30.2, 20.2, 40.2), [0, 2]),
-        ((20.2, 30.2, 30.2, 30.2), [0, 2]),
-        ((20.2, 30.2, 20.2, 30.2), [0, 2]),
+        ((20.2, 30.2, 20.2, 40.2), [0, 2, 1]),
+        ((20.2, 30.2, 30.2, 30.2), [0, 2, 1]),
+        ((20.2, 30.2, 20.2, 30.2), [0, 2, 1]),
     ],
 )
 def test_sorting_real_page_elements_preserves_positive_extents_only(
@@ -98,3 +98,18 @@ def test_truncation_gap_still_separates_touching_fractional_boxes():
     result = sort_page_elements(elements[::-1])
 
     assert [element.text for element in result] == ["left", "right"]
+
+
+def test_zero_height_text_survives_a_split_created_by_a_thin_rule():
+    boxes = [(0, 0, 100, 50), (0, 60, 100, 60), (0, 80, 100, 81)]
+    elements = []
+    for text, (left, top, right, bottom) in zip(["A", "Z", "rule"], boxes):
+        element = Text(text=text)
+        element.metadata.coordinates = CoordinatesMetadata(
+            points=((left, top), (left, bottom), (right, bottom), (right, top)),
+            system=PixelSpace(width=100, height=100),
+        )
+        elements.append(element)
+
+    assert sort_bboxes_by_xy_cut(np.array(boxes)) == [0, 2, 1]
+    assert [element.text for element in sort_page_elements(elements)] == ["A", "rule", "Z"]

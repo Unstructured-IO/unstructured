@@ -184,6 +184,9 @@ def sort_page_elements(
             np.arange(len(shrunken_bboxes)),
             res,
         )
+        # Zero-area boxes may not intersect any XY-cut partition.
+        placed = set(res)
+        res.extend(i for i in range(len(page_elements)) if i not in placed)
         sorted_page_elements = [page_elements[i] for i in res]
     elif sort_mode == SORT_MODE_BASIC:
         if not _coords_ok(strict_points=False):
@@ -222,6 +225,9 @@ def sort_bboxes_by_xy_cut(
         np.arange(len(shrunken_bboxes)),
         res,
     )
+    # Zero-area boxes may not intersect any XY-cut partition.
+    placed = set(res)
+    res.extend(i for i in range(len(bboxes)) if i not in placed)
     return res
 
 
