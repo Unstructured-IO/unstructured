@@ -1716,6 +1716,31 @@ def test_partition_docx_shifts_link_offsets_past_the_generated_label(tmp_path):
     assert element.text[link["start_index"] :][: len(link["text"])] == "example"
 
 
+def test_partition_docx_shifts_link_offsets_past_a_removed_bullet(tmp_path):
+    path = str(tmp_path / "bullet-link.docx")
+    document = docx.Document()
+    paragraph = document.add_paragraph("\u2022 Read the ", style="List Bullet")
+    url_id = document.part.relate_to(
+        "https://example.com/",
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink",
+        is_external=True,
+    )
+    paragraph._p.append(
+        parse_xml(
+            f'<w:hyperlink {_W_NS} xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/'
+            f'relationships" r:id="{url_id}"><w:r><w:t>guide</w:t></w:r></w:hyperlink>'
+        )
+    )
+    document.save(path)
+
+    (element,) = partition_docx(path)
+
+    (link,) = element.metadata.links
+    assert isinstance(element, ListItem)
+    assert element.text == "Read the guide"
+    assert element.text[link["start_index"] :][: len(link["text"])] == "guide"
+
+
 def test_partition_docx_ignores_a_list_level_outside_the_range_word_defines(tmp_path):
     numbering_xml = _single_definition_numbering(
         _lvl_xml(0, "decimal", "%1."), _lvl_xml(10_000_000, "decimal", "%1.")
