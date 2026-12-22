@@ -270,3 +270,29 @@ def test_an_unclosed_html_comment_does_not_raise_and_keeps_the_text_before_it():
     elements = partition_html(text=html, html_parser_version="v2", unique_element_ids=False)
 
     assert any((e.text or "").startswith("Hi") for e in elements)
+
+
+@pytest.mark.parametrize("skip_headers_and_footers", [True, False])
+def test_v2_parser_can_skip_headers_and_footers(skip_headers_and_footers: bool):
+    html = (
+        '<body class="Document"><div class="Page">'
+        "<header><p>Acme Corp intranet</p></header>"
+        "<p>The quarterly results are in.</p>"
+        "<footer>Page 1 of 3</footer>"
+        "</div></body>"
+    )
+
+    elements = partition_html(
+        text=html,
+        html_parser_version="v2",
+        skip_headers_and_footers=skip_headers_and_footers,
+        unique_element_ids=False,
+    )
+
+    texts = [element.text for element in elements if element.text]
+    if skip_headers_and_footers:
+        assert texts == ["The quarterly results are in."]
+        assert not any(element.category in ("Header", "Footer") for element in elements)
+    else:
+        assert "Acme Corp intranet" in texts
+        assert "Page 1 of 3" in texts
