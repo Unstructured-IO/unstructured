@@ -1217,17 +1217,27 @@ def test_partition_pptx_maps_rotated_single_zero_dimension_leaf_in_group(
 def test_partition_pptx_uses_rotated_origin_for_oblique_single_zero_dimension_leaf_in_group(
     tmp_path: pathlib.Path,
 ):
-    """An obliquely rotated zero-area leaf maps its rotated first endpoint, not the bbox corner."""
+    """An obliquely rotated zero-area leaf is kept when either rotated end lies on the slide."""
     filename = str(tmp_path / "test-group-oblique-single-zero-dim-leaf.pptx")
     presentation = pptx.Presentation()
     slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    # Runs from (1.59, -0.41) to (4.41, 2.41): first endpoint is off-slide while second is on-slide.
+    on_slide_second_end = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(4), Inches(0))
+    on_slide_second_end.text_frame.text = "Oblique 45-degree leaf with second end on slide."
+    on_slide_second_end.rotation = 45
+
+    # Same rendered line with endpoints swapped (first endpoint on-slide, second off-slide).
+    on_slide_225 = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(4), Inches(0))
+    on_slide_225.text_frame.text = "Oblique 225-degree leaf with first end on slide."
+    on_slide_225.rotation = 225
 
     on_slide = slide.shapes.add_textbox(Inches(-0.5), Inches(3), Inches(4), Inches(0))
     on_slide.text_frame.text = "Oblique zero-area leaf with rotated origin on slide."
     on_slide.rotation = 45
 
     off_slide = slide.shapes.add_textbox(Inches(9.5), Inches(3), Inches(4), Inches(0))
-    off_slide.text_frame.text = "Oblique zero-area leaf with rotated origin off slide."
+    off_slide.text_frame.text = "Oblique zero-area leaf with both ends off slide."
     off_slide.rotation = 45
 
     # Both rotated endpoints (11.91, 5.09) and (9.09, 7.91) lie outside the 10x7.5 slide, whereas
@@ -1238,7 +1248,13 @@ def test_partition_pptx_uses_rotated_origin_for_oblique_single_zero_dimension_le
 
     _add_group(
         slide.shapes._spTree,
-        [on_slide._element, off_slide._element, off_slide_135._element],
+        [
+            on_slide_second_end._element,
+            on_slide_225._element,
+            on_slide._element,
+            off_slide._element,
+            off_slide_135._element,
+        ],
         offset=(Inches(0), Inches(0)),
         extent=(Inches(10), Inches(7.5)),
         child_offset=(Inches(0), Inches(0)),
@@ -1248,7 +1264,146 @@ def test_partition_pptx_uses_rotated_origin_for_oblique_single_zero_dimension_le
 
     presentation.save(filename)
     assert [e.text for e in partition_pptx(filename=filename)] == [
-        "Oblique zero-area leaf with rotated origin on slide."
+        "Oblique 45-degree leaf with second end on slide.",
+        "Oblique 225-degree leaf with first end on slide.",
+        "Oblique zero-area leaf with rotated origin on slide.",
+    ]
+
+
+def test_partition_pptx_maps_single_zero_dim_leaf_when_leaf_and_group_rotations_sum_to_half_turn(
+    tmp_path: pathlib.Path,
+):
+    """A 45-degree leaf inside a 135-degree group renders horizontally and uses its left end."""
+    filename = str(tmp_path / "test-group-135-leaf-45-zero-dim.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    # Maps to a horizontal line x=6.36..10.36 at y=2.87: right end (first) is off-slide, left is on.
+    on_slide = slide.shapes.add_textbox(Inches(0), Inches(2), Inches(4), Inches(0))
+    on_slide.text_frame.text = "Combined 180-degree horizontal line on slide."
+    on_slide.rotation = 45
+
+    # Raw (0, 7) is on-slide, but maps to a horizontal line x=2.82..6.82 at y=-0.67 (off-slide).
+    off_slide = slide.shapes.add_textbox(Inches(0), Inches(7), Inches(4), Inches(0))
+    off_slide.text_frame.text = "Combined 180-degree horizontal line off slide."
+    off_slide.rotation = 45
+
+    _add_group(
+        slide.shapes._spTree,
+        [on_slide._element, off_slide._element],
+        offset=(Inches(0), Inches(0)),
+        extent=(Inches(10), Inches(7.5)),
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=(Inches(10), Inches(7.5)),
+        shape_id=100,
+        rotation=135,
+    )
+
+    presentation.save(filename)
+    assert [e.text for e in partition_pptx(filename=filename)] == [
+        "Combined 180-degree horizontal line on slide."
+    ]
+    assert [e.text for e in partition_pptx(filename=filename, include_off_slide_shapes=True)] == [
+        "Combined 180-degree horizontal line on slide.",
+        "Combined 180-degree horizontal line off slide.",
+    ]
+
+
+@pytest.mark.parametrize(
+    (
+        "group_offset",
+        "group_extent",
+        "group_rotation",
+        "flip_h",
+        "flip_v",
+        "leaf_rotation",
+        "on_slide_pos",
+        "off_slide_pos",
+    ),
+    [
+        (
+            (Inches(7), Inches(1)),
+            (Inches(8), Inches(2)),
+            179,
+            False,
+            False,
+            0,
+            (Inches(1.5), Inches(1)),
+            (Inches(0.5), Inches(1)),
+        ),
+        (
+            (Inches(0), Inches(3)),
+            (Inches(10), Inches(8)),
+            None,
+            False,
+            True,
+            90,
+            (Inches(-1), Inches(2)),
+            (Inches(1), Inches(0.5)),
+        ),
+        (
+            (Inches(6), Inches(1)),
+            (Inches(8), Inches(4)),
+            None,
+            True,
+            False,
+            45,
+            (Inches(2), Inches(1)),
+            (Inches(0), Inches(1)),
+        ),
+    ],
+    ids=[
+        "group_rot_179",
+        "leaf_rot_90_in_flip_v_group",
+        "leaf_rot_45_in_flip_h_group",
+    ],
+)
+def test_partition_pptx_maps_single_zero_dim_leaf_with_combined_group_rotation_or_flip(
+    tmp_path: pathlib.Path,
+    group_offset: tuple[int, int],
+    group_extent: tuple[int, int],
+    group_rotation: int | None,
+    flip_h: bool,
+    flip_v: bool,
+    leaf_rotation: int,
+    on_slide_pos: tuple[int, int],
+    off_slide_pos: tuple[int, int],
+):
+    """Single-zero-dimension leaves compose leaf rotation with near-half-turn and flipped groups."""
+    on_left, on_top = on_slide_pos
+    off_left, off_top = off_slide_pos
+    filename = str(tmp_path / "test-group-zero-dim-combined-transforms.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    on_slide = slide.shapes.add_textbox(on_left, on_top, Inches(4), Inches(0))
+    on_slide.text_frame.text = "Visible under combined leaf and group transform."
+    on_slide.rotation = leaf_rotation
+
+    off_slide = slide.shapes.add_textbox(off_left, off_top, Inches(4), Inches(0))
+    off_slide.text_frame.text = "Off-slide under combined leaf and group transform."
+    off_slide.rotation = leaf_rotation
+
+    _add_group(
+        slide.shapes._spTree,
+        [on_slide._element, off_slide._element],
+        offset=group_offset,
+        extent=group_extent,
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=group_extent,
+        shape_id=100,
+        rotation=group_rotation,
+        flip_h=flip_h,
+        flip_v=flip_v,
+    )
+
+    presentation.save(filename)
+    assert [e.text for e in partition_pptx(filename=filename)] == [
+        "Visible under combined leaf and group transform."
+    ]
+    assert [e.text for e in partition_pptx(filename=filename, include_off_slide_shapes=True)] == [
+        "Off-slide under combined leaf and group transform.",
+        "Visible under combined leaf and group transform.",
     ]
 
 

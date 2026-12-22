@@ -81,6 +81,7 @@ _QUARTER_TURN_COS_SIN: dict[float, tuple[float, float]] = {
     180.0: (-1.0, 0.0),
     270.0: (0.0, -1.0),
 }
+_AXIS_ALIGNED_EMU_TOL = 1.0
 _UNIFORM_SCALE_REL_TOL = 1e-3
 
 
@@ -473,6 +474,14 @@ class _PptxPartitioner:
         """The python-pptx `Presentation` object loaded from the provided source file."""
         return pptx.Presentation(self._opts.pptx_file)
 
+    def _point_is_on_slide(self, x: float, y: float) -> bool:
+        """True when `(x, y)` lies on the slide (or in the non-negative quadrant if unsized)."""
+        slide_width = self._presentation.slide_width
+        slide_height = self._presentation.slide_height
+        if slide_width is None or slide_height is None:
+            return x >= 0 and y >= 0
+        return 0 <= x <= slide_width and 0 <= y <= slide_height
+
     def _shape_is_off_slide(self, shape: Shape) -> bool:
         # NOTE(robinson) - avoid processing shapes that are not on the actual slide
         if self._opts.include_off_slide_shapes:
@@ -487,7 +496,7 @@ class _PptxPartitioner:
             return left < 0 or top < 0
         # -- a zero-area shape is on-slide when its origin is --
         if not width or not height:
-            return not (0 <= left <= slide_width and 0 <= top <= slide_height)
+            return not self._point_is_on_slide(left, top)
         visible_width = max(0, min(left + width, slide_width) - max(left, 0))
         visible_height = max(0, min(top + height, slide_height) - max(top, 0))
         return visible_width * visible_height < 0.5 * width * height
@@ -500,12 +509,12 @@ class _PptxPartitioner:
         A shape inside a group shape is positioned in the group's child coordinate system
         (`a:chOff`/`a:chExt`), which the group's own `a:off`/`a:ext`, `flipH`/`flipV`, and `rot`
         map onto its parent. Walks up the group hierarchy and maps point/sizeless shapes by their
-        origin, single-zero-dimension segments by their rotated endpoints (taking the minimum
-        mapped endpoint when leaf and group rotations are all quarter turns, else the mapped first
-        endpoint), and positive-area shapes by their corners through each group. Falls back to the
-        shape's own coordinates when any ancestor group does not provide a valid transform, or when
-        net nonuniform scaling wraps a rotated leaf or rotated inner group, preserving the previous
-        behavior for those order-sensitive cases.
+        origin, single-zero-dimension segments by both rotated endpoints (taking the minimum
+        mapped corner when the result is horizontal or vertical, else an on-slide endpoint when
+        either end lands on the slide), and positive-area shapes by their corners through each
+        group. Falls back to the shape's own coordinates when any ancestor group does not provide
+        a valid transform, or when net nonuniform scaling wraps a rotated leaf or rotated inner
+        group, preserving the previous behavior for those order-sensitive cases.
         """
         shape_left = cast("int | None", shape.left)
         shape_top = cast("int | None", shape.top)
@@ -583,22 +592,15 @@ class _PptxPartitioner:
                     (float(shape_left + shape_width), float(shape_top + shape_height)),
                 ]
 
-            if normalized_rotation in _QUARTER_TURN_COS_SIN and all(
-                transform.rotation in _QUARTER_TURN_COS_SIN for transform in transforms
-            ):
-                for transform in transforms:
-                    endpoints = [_apply_group_transform(x, y, transform) for x, y in endpoints]
-                return (
-                    min(x for x, _ in endpoints),
-                    min(y for _, y in endpoints),
-                    shape_width,
-                    shape_height,
-                )
-
-            mapped_x, mapped_y = endpoints[0]
             for transform in transforms:
-                mapped_x, mapped_y = _apply_group_transform(mapped_x, mapped_y, transform)
-            return mapped_x, mapped_y, shape_width, shape_height
+                endpoints = [_apply_group_transform(x, y, transform) for x, y in endpoints]
+            (x1, y1), (x2, y2) = endpoints
+            if abs(x1 - x2) <= _AXIS_ALIGNED_EMU_TOL or abs(y1 - y2) <= _AXIS_ALIGNED_EMU_TOL:
+                return min(x1, x2), min(y1, y2), shape_width, shape_height
+            for x, y in endpoints:
+                if self._point_is_on_slide(x, y):
+                    return x, y, shape_width, shape_height
+            return x1, y1, shape_width, shape_height
 
         if normalized_rotation:
             cos, sin = _QUARTER_TURN_COS_SIN.get(normalized_rotation) or (
