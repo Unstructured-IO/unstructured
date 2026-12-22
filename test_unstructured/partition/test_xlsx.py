@@ -281,6 +281,42 @@ def test_partition_xlsx_from_filename_with_header():
     assert e.metadata.text_as_html is not None
 
 
+@pytest.mark.parametrize("find_subtable", [False, True])
+def test_partition_xlsx_preserves_repeated_headers_when_include_header_is_true(
+    tmp_path: Path, find_subtable: bool
+):
+    file_path = _write_xlsx(
+        tmp_path,
+        {
+            "Sheet": {
+                (1, 1): "Code",
+                (1, 2): "Amount",
+                (1, 3): "Amount",
+                (2, 1): "فاتورة 0012",
+                (2, 2): "12.30",
+                (2, 3): "14.10",
+                (3, 1): "NA",
+                (3, 2): "00001",
+                (3, 3): "12.00",
+            }
+        },
+    )
+
+    (table,) = partition_xlsx(
+        file_path,
+        include_header=True,
+        infer_table_structure=True,
+        find_subtable=find_subtable,
+    )
+
+    assert table.text == "Code Amount Amount فاتورة 0012 12.30 14.10 NA 00001 12.00"
+    assert table.metadata.text_as_html == (
+        "<table><tr><td>Code</td><td>Amount</td><td>Amount</td></tr>"
+        "<tr><td>فاتورة 0012</td><td>12.30</td><td>14.10</td></tr>"
+        "<tr><td>NA</td><td>00001</td><td>12.00</td></tr></table>"
+    )
+
+
 def test_partition_xlsx_from_file():
     with open("example-docs/stanley-cups.xlsx", "rb") as f:
         elements = partition_xlsx(file=f, include_header=False)
