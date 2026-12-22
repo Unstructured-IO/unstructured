@@ -11,6 +11,7 @@ from typing import IO, Any, Callable, Iterator, List, Literal, Optional, cast
 from lxml import etree
 
 from unstructured.chunking import add_chunking_strategy
+from unstructured.documents import ontology
 from unstructured.documents.elements import Element, ElementType
 from unstructured.file_utils.encoding import read_txt_file
 from unstructured.file_utils.model import FileType
@@ -325,8 +326,24 @@ class _HtmlPartitioner:
         if not html_text or html_text.strip() == "":
             return []
 
-        ontology = parse_html_to_ontology(html_text)
+        ontology_root = parse_html_to_ontology(html_text)
+        # -- remove <header> and <footer> tags if the caller doesn't want their contents --
+        if self._opts.skip_headers_and_footers:
+            _remove_headers_and_footers(ontology_root)
         unstructured_elements = ontology_to_unstructured_elements(
-            ontology, add_img_alt_text=self._opts.add_img_alt_text
+            ontology_root, add_img_alt_text=self._opts.add_img_alt_text
         )
         return unstructured_elements
+
+
+def _remove_headers_and_footers(root: ontology.OntologyElement) -> None:
+    """Remove each `Header` and `Footer` element, with its content, from the ontology tree."""
+    stack = [root]
+    while stack:
+        element = stack.pop()
+        element.children = [
+            child
+            for child in element.children
+            if not isinstance(child, (ontology.Header, ontology.Footer))
+        ]
+        stack.extend(element.children)
