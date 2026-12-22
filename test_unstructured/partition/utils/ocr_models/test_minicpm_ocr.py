@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 import requests
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from unstructured.partition.utils.constants import OCR_AGENT_MINICPM
 from unstructured.partition.utils.ocr_models.minicpm_ocr import OCRAgentMiniCPM
@@ -208,6 +208,35 @@ def test_full_page_ocr_routes_multi_block_to_individual_crops(agent):
     assert post.call_count == 2
 
 
+def test_minicpm_skips_text_outside_detected_blocks(agent, monkeypatch):
+    pytest.importorskip("unstructured_inference")
+    from unstructured.partition.pdf_image.ocr import supplement_page_layout_with_ocr
+    from unstructured.partition.utils.ocr_models.ocr_interface import OCRAgent
+
+    monkeypatch.setenv("IMAGE_CROP_PAD", "0")
+    image = Image.new("RGB", (120, 60), "white")
+    draw = ImageDraw.Draw(image)
+    draw.text((4, 4), "first line", fill="black")
+    draw.text((4, 34), "missed line", fill="black")
+
+    # The layout detector found only the first line.
+    page_layout = MagicMock()
+    page_layout.elements_array.texts = [""]
+    page_layout.elements_array.x1 = [0]
+    page_layout.elements_array.y1 = [0]
+    page_layout.elements_array.x2 = [120]
+    page_layout.elements_array.y2 = [30]
+
+    with (
+        patch.object(OCRAgent, "get_instance", return_value=agent),
+        patch.object(agent, "get_text_from_image", return_value="first line") as recognize,
+    ):
+        supplement_page_layout_with_ocr(page_layout, image, ocr_agent=OCR_AGENT_MINICPM)
+
+    recognize.assert_called_once_with(image.crop((0, 0, 120, 30)))
+    assert page_layout.elements_array.texts == ["first line"]
+
+
 def test_block_ocr_reexamines_invalid_extracted_text(agent):
     pytest.importorskip("unstructured_inference")
     from unstructured.partition.pdf_image.ocr import supplement_page_layout_with_ocr
@@ -240,15 +269,22 @@ def test_block_ocr_reexamines_invalid_extracted_text(agent):
     assert post.call_count == 2
 
 
-def test_table_ocr_rejects_agent_without_spatial_regions(agent):
+def test_invalid_table_agent_is_rejected_before_primary_ocr(agent):
     pytest.importorskip("unstructured_inference")
     from unstructured.partition.pdf_image.ocr import supplement_page_layout_with_ocr
     from unstructured.partition.utils.ocr_models.ocr_interface import OCRAgent
 
     page_layout = MagicMock()
-    page_layout.elements_array.texts = []
+    page_layout.elements_array.texts = [""]
+    page_layout.elements_array.x1 = [0]
+    page_layout.elements_array.y1 = [0]
+    page_layout.elements_array.x2 = [20]
+    page_layout.elements_array.y2 = [10]
 
-    with patch.object(OCRAgent, "get_instance", return_value=agent):
+    with (
+        patch.object(OCRAgent, "get_instance", return_value=agent),
+        patch(POST, return_value=_response("page text")) as post,
+    ):
         with pytest.raises(ValueError, match="cannot be used for table OCR"):
             supplement_page_layout_with_ocr(
                 page_layout=page_layout,
@@ -258,3 +294,6 @@ def test_table_ocr_rejects_agent_without_spatial_regions(agent):
                 infer_table_structure=True,
                 table_ocr_agent=OCR_AGENT_MINICPM,
             )
+
+    post.assert_not_called()
+    assert page_layout.elements_array.texts == [""]

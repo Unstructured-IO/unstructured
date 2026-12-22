@@ -241,6 +241,24 @@ def supplement_page_layout_with_ocr(
     if ocr_agent == OCR_AGENT_PADDLE:
         language = tesseract_to_paddle_language(ocr_languages)
     _ocr_agent = OCRAgent.get_instance(ocr_agent_module=ocr_agent, language=language)
+
+    # Reject an incompatible table agent before sending OCR requests or changing the page.
+    _table_ocr_agent = None
+    if infer_table_structure:
+        table_language = ocr_languages
+        if table_ocr_agent == OCR_AGENT_PADDLE:
+            table_language = tesseract_to_paddle_language(ocr_languages)
+        _table_ocr_agent = OCRAgent.get_instance(
+            ocr_agent_module=table_ocr_agent, language=table_language
+        )
+        if not _table_ocr_agent.page_layout_supported:
+            raise ValueError(
+                f"OCR agent {table_ocr_agent} cannot be used for table OCR: it does not "
+                "return text regions with coordinates, so table tokens would lose the "
+                "locations needed to assign text to cells. Use a spatial OCR agent such "
+                "as tesseract or paddle for `table_ocr_agent`."
+            )
+
     if ocr_mode == OCRMode.FULL_PAGE.value and not _ocr_agent.page_layout_supported:
         logger.warning(
             "OCR agent %s does not return page layout; using individual-block OCR",
@@ -284,21 +302,7 @@ def supplement_page_layout_with_ocr(
             "must be set to `entire_page` or `individual_blocks`.",
         )
 
-    # Note(yuming): use the OCR data from entire page OCR for table extraction
-    if infer_table_structure:
-        language = ocr_languages
-        if table_ocr_agent == OCR_AGENT_PADDLE:
-            language = tesseract_to_paddle_language(ocr_languages)
-        _table_ocr_agent = OCRAgent.get_instance(
-            ocr_agent_module=table_ocr_agent, language=language
-        )
-        if not _table_ocr_agent.page_layout_supported:
-            raise ValueError(
-                f"OCR agent {table_ocr_agent} cannot be used for table OCR: it does not "
-                "return text regions with coordinates, so table tokens would lose the "
-                "locations needed to assign text to cells. Use a spatial OCR agent such "
-                "as tesseract or paddle for `table_ocr_agent`."
-            )
+    if _table_ocr_agent is not None:
         from unstructured_inference.models import tables
 
         tables.load_agent()

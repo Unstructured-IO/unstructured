@@ -20,9 +20,9 @@ if TYPE_CHECKING:
 class OCRAgentMiniCPM(OCRAgent):
     """OCR service implementation for a MiniCPM-OCR OpenAI-compatible endpoint.
 
-    MiniCPM-OCR is a block-level recognition model: the ``hi_res`` strategy crops
-    each layout element and calls ``get_text_from_image`` on the crop, which is
-    the shape this service expects.
+    With ``hi_res``, MiniCPM receives only crops of detected layout blocks that
+    need OCR. If the layout detector misses a line and it falls outside every
+    crop, MiniCPM never sees it and the line can be missing from the output.
 
     ``hi_res`` takes the agent explicitly, so the ``OCR_AGENT`` environment
     variable alone does not select it:
