@@ -23,7 +23,11 @@ from pptx.slide import Slide
 from pptx.text.text import _Paragraph  # pyright: ignore [reportPrivateUsage]
 
 from unstructured.chunking import add_chunking_strategy
-from unstructured.common.html_table import HtmlTable, htmlify_matrix_of_spanned_cell_texts
+from unstructured.common.html_table import (
+    HtmlTable,
+    htmlify_matrix_of_cell_texts,
+    htmlify_matrix_of_spanned_cell_texts,
+)
 from unstructured.documents.elements import (
     Element,
     ElementMetadata,
