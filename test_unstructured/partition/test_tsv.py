@@ -412,6 +412,19 @@ def test_partition_tsv_reads_a_stream_that_cannot_seek():
     assert table.text == "a b 1 2"
 
 
+@pytest.mark.parametrize("prefix", [b"", b"a\tb\n1\t2\n"])
+def test_partition_tsv_rejects_a_read_that_would_block(prefix: bytes):
+    class NonBlockingStream(io.RawIOBase):
+        def read(self, size: int = -1) -> bytes | None:
+            return next(chunks)
+
+    chunks = iter([prefix, None] if prefix else [None])
+    with NonBlockingStream() as stream:
+        with pytest.raises(ValueError, match="read would block"):
+            partition_tsv(file=stream)
+        assert not stream.closed
+
+
 def test_partition_tsv_counts_every_implicit_index_column_before_pandas_reads(
     tmp_path: Path, mocker: MockFixture, monkeypatch: pytest.MonkeyPatch
 ):
