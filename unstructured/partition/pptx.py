@@ -499,9 +499,10 @@ class _PptxPartitioner:
 
         A shape inside a group shape is positioned in the group's child coordinate system
         (`a:chOff`/`a:chExt`), which the group's own `a:off`/`a:ext`, `flipH`/`flipV`, and `rot`
-        map onto its parent. Walks up the group hierarchy and maps zero-area/sizeless shapes by
-        their origin (using the minimum mapped endpoint for axis-aligned zero-width or zero-height
-        segments) and positive-area shapes by their corners through each group. Falls back to the
+        map onto its parent. Walks up the group hierarchy and maps point/sizeless shapes by their
+        origin, single-zero-dimension segments by their rotated endpoints (taking the minimum
+        mapped endpoint when leaf and group rotations are all quarter turns, else the mapped first
+        endpoint), and positive-area shapes by their corners through each group. Falls back to the
         shape's own coordinates when any ancestor group does not provide a valid transform, or when
         net nonuniform scaling wraps a rotated leaf or rotated inner group, preserving the previous
         behavior for those order-sensitive cases.
@@ -530,7 +531,11 @@ class _PptxPartitioner:
         ):
             return shape_left, shape_top, shape_width, shape_height
 
-        rotation = 0.0 if not shape_width or not shape_height else shape.rotation
+        is_point = (
+            shape_width is None or shape_height is None or (shape_width == 0 and shape_height == 0)
+        )
+        rotation = 0.0 if is_point else shape.rotation
+        normalized_rotation = rotation % 360.0
         has_rotation = abs(math.sin(math.radians(rotation))) >= 1e-9
         acc_scale_x, acc_scale_y = 1.0, 1.0
         for transform in transforms:
@@ -549,15 +554,38 @@ class _PptxPartitioner:
 
         if not shape_width or not shape_height:
             if (
-                shape_width is not None
-                and shape_height is not None
-                and (shape_width or shape_height)
-                and all(transform.rotation in _QUARTER_TURN_COS_SIN for transform in transforms)
+                shape_width is None
+                or shape_height is None
+                or (shape_width == 0 and shape_height == 0)
             ):
+                mapped_x, mapped_y = float(shape_left), float(shape_top)
+                for transform in transforms:
+                    mapped_x, mapped_y = _apply_group_transform(mapped_x, mapped_y, transform)
+                return mapped_x, mapped_y, shape_width, shape_height
+
+            if normalized_rotation:
+                cos, sin = _QUARTER_TURN_COS_SIN.get(normalized_rotation) or (
+                    math.cos(math.radians(normalized_rotation)),
+                    math.sin(math.radians(normalized_rotation)),
+                )
+                center_x = shape_left + shape_width / 2
+                center_y = shape_top + shape_height / 2
+                half_width, half_height = shape_width / 2, shape_height / 2
+                half_dx = half_width * cos - half_height * sin
+                half_dy = half_width * sin + half_height * cos
+                endpoints = [
+                    (center_x - half_dx, center_y - half_dy),
+                    (center_x + half_dx, center_y + half_dy),
+                ]
+            else:
                 endpoints = [
                     (float(shape_left), float(shape_top)),
                     (float(shape_left + shape_width), float(shape_top + shape_height)),
                 ]
+
+            if normalized_rotation in _QUARTER_TURN_COS_SIN and all(
+                transform.rotation in _QUARTER_TURN_COS_SIN for transform in transforms
+            ):
                 for transform in transforms:
                     endpoints = [_apply_group_transform(x, y, transform) for x, y in endpoints]
                 return (
@@ -566,15 +594,16 @@ class _PptxPartitioner:
                     shape_width,
                     shape_height,
                 )
-            mapped_x, mapped_y = float(shape_left), float(shape_top)
+
+            mapped_x, mapped_y = endpoints[0]
             for transform in transforms:
                 mapped_x, mapped_y = _apply_group_transform(mapped_x, mapped_y, transform)
             return mapped_x, mapped_y, shape_width, shape_height
 
-        if rotation:
-            cos, sin = _QUARTER_TURN_COS_SIN.get(rotation % 360.0) or (
-                math.cos(math.radians(rotation)),
-                math.sin(math.radians(rotation)),
+        if normalized_rotation:
+            cos, sin = _QUARTER_TURN_COS_SIN.get(normalized_rotation) or (
+                math.cos(math.radians(normalized_rotation)),
+                math.sin(math.radians(normalized_rotation)),
             )
             center_x = shape_left + shape_width / 2
             center_y = shape_top + shape_height / 2

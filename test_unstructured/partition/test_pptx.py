@@ -1152,6 +1152,134 @@ def test_partition_pptx_maps_single_zero_dimension_leaf_top_left_in_axis_aligned
     ]
 
 
+@pytest.mark.parametrize(
+    ("shape_size", "leaf_rotation", "on_slide_pos", "off_slide_pos"),
+    [
+        ((Inches(4), Inches(0)), 90, (Inches(-1), Inches(3)), (Inches(8.5), Inches(3))),
+        ((Inches(4), Inches(0)), 270, (Inches(-1), Inches(6)), (Inches(8.5), Inches(6))),
+        ((Inches(0), Inches(4)), 90, (Inches(8.5), Inches(-1)), (Inches(3), Inches(6.5))),
+        ((Inches(0), Inches(4)), 270, (Inches(3), Inches(-1)), (Inches(3), Inches(6.5))),
+    ],
+    ids=[
+        "zero_height_rot_90",
+        "zero_height_rot_270",
+        "zero_width_rot_90",
+        "zero_width_rot_270",
+    ],
+)
+def test_partition_pptx_maps_rotated_single_zero_dimension_leaf_in_group(
+    tmp_path: pathlib.Path,
+    shape_size: tuple[int, int],
+    leaf_rotation: int,
+    on_slide_pos: tuple[int, int],
+    off_slide_pos: tuple[int, int],
+):
+    """Quarter-turn leaf rotation on a zero-width/zero-height grouped shape maps its rendered ends.
+
+    For `on_slide`, the unrotated origin is off-slide (and for 270 deg zero-height / 90 deg
+    zero-width, the rotated first endpoint is also off-slide), while the rendered top-left is on
+    the slide. For `off_slide`, the unrotated origin is on-slide while the rendered line is off it.
+    """
+    width, height = shape_size
+    on_left, on_top = on_slide_pos
+    off_left, off_top = off_slide_pos
+    filename = str(tmp_path / "test-group-rotated-single-zero-dim-leaf.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    on_slide = slide.shapes.add_textbox(on_left, on_top, width, height)
+    on_slide.text_frame.text = "Rotated zero-area leaf on slide."
+    on_slide.rotation = leaf_rotation
+    off_slide = slide.shapes.add_textbox(off_left, off_top, width, height)
+    off_slide.text_frame.text = "Rotated zero-area leaf off slide."
+    off_slide.rotation = leaf_rotation
+
+    _add_group(
+        slide.shapes._spTree,
+        [on_slide._element, off_slide._element],
+        offset=(Inches(0), Inches(0)),
+        extent=(Inches(10), Inches(7.5)),
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=(Inches(10), Inches(7.5)),
+        shape_id=100,
+    )
+
+    presentation.save(filename)
+    assert [e.text for e in partition_pptx(filename=filename)] == [
+        "Rotated zero-area leaf on slide."
+    ]
+    assert [e.text for e in partition_pptx(filename=filename, include_off_slide_shapes=True)] == [
+        "Rotated zero-area leaf on slide.",
+        "Rotated zero-area leaf off slide.",
+    ]
+
+
+def test_partition_pptx_uses_rotated_origin_for_oblique_single_zero_dimension_leaf_in_group(
+    tmp_path: pathlib.Path,
+):
+    """An obliquely rotated zero-area leaf maps its rotated first endpoint, not the bbox corner."""
+    filename = str(tmp_path / "test-group-oblique-single-zero-dim-leaf.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    on_slide = slide.shapes.add_textbox(Inches(-0.5), Inches(3), Inches(4), Inches(0))
+    on_slide.text_frame.text = "Oblique zero-area leaf with rotated origin on slide."
+    on_slide.rotation = 45
+
+    off_slide = slide.shapes.add_textbox(Inches(9.5), Inches(3), Inches(4), Inches(0))
+    off_slide.text_frame.text = "Oblique zero-area leaf with rotated origin off slide."
+    off_slide.rotation = 45
+
+    # Both rotated endpoints (11.91, 5.09) and (9.09, 7.91) lie outside the 10x7.5 slide, whereas
+    # their bounding-box minimum corner (9.09, 5.09) would falsely land on the slide.
+    off_slide_135 = slide.shapes.add_textbox(Inches(8.5), Inches(6.5), Inches(4), Inches(0))
+    off_slide_135.text_frame.text = "Oblique 135-degree zero-area leaf off slide."
+    off_slide_135.rotation = 135
+
+    _add_group(
+        slide.shapes._spTree,
+        [on_slide._element, off_slide._element, off_slide_135._element],
+        offset=(Inches(0), Inches(0)),
+        extent=(Inches(10), Inches(7.5)),
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=(Inches(10), Inches(7.5)),
+        shape_id=100,
+    )
+
+    presentation.save(filename)
+    assert [e.text for e in partition_pptx(filename=filename)] == [
+        "Oblique zero-area leaf with rotated origin on slide."
+    ]
+
+
+def test_partition_pptx_keeps_rotated_single_zero_dimension_leaf_under_nonuniform_group_scaling(
+    tmp_path: pathlib.Path,
+):
+    """Nonuniform group scaling wrapping a rotated single-zero-dimension leaf falls back safely."""
+    filename = str(tmp_path / "test-group-nonuniform-rotated-zero-dim-leaf.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    txBox = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(4), Inches(0))
+    txBox.text_frame.text = "Kept via fallback under nonuniform scaling."
+    txBox.rotation = 90
+
+    _add_group(
+        slide.shapes._spTree,
+        [txBox._element],
+        offset=(Inches(20), Inches(1)),
+        extent=(Inches(8), Inches(4)),
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=(Inches(1), Inches(4)),
+        shape_id=100,
+    )
+
+    presentation.save(filename)
+    assert [e.text for e in partition_pptx(filename=filename)] == [
+        "Kept via fallback under nonuniform scaling."
+    ]
+
+
 @pytest.mark.parametrize("rotated_target", ["rotated_leaf", "rotated_inner_group"])
 def test_partition_pptx_maps_rotated_shape_under_emu_rounded_proportional_group_scaling(
     tmp_path: pathlib.Path,
@@ -1340,8 +1468,12 @@ def test_partition_pptx_maps_children_in_zero_extent_rotated_group(tmp_path: pat
     ]
 
 
-def test_partition_pptx_maps_title_shape_inside_rotated_group(tmp_path: pathlib.Path):
-    """A title placeholder moved into a rotated group respects mapped on-slide visibility."""
+def test_partition_pptx_maps_grouped_title_placeholder_in_rotated_group(tmp_path: pathlib.Path):
+    """A title placeholder moved into a rotated group respects mapped on-slide visibility.
+
+    `slide.shapes.title` only checks top-level shapes, so a grouped title placeholder runs through
+    the ordinary shape path (including when it carries no local `a:xfrm`).
+    """
     filename = str(tmp_path / "test-title-shape-in-rotated-group.pptx")
     presentation = pptx.Presentation()
 
