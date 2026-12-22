@@ -9,6 +9,7 @@ from unstructured.nlp.patterns import (
     IP_ADDRESS_NAME_PATTERN,
     IP_ADDRESS_PATTERN_RE,
     MAPI_ID_PATTERN,
+    US_PHONE_NUMBERS_IN_TEXT_RE,
     US_PHONE_NUMBERS_RE,
 )
 
@@ -93,11 +94,15 @@ def extract_us_phone_number(text: str):
     """Extracts a US phone number from a section of text that includes a phone number. If there
     is no phone number present, the result will be an empty string.
 
+    A number at the end of the text is preferred. Elsewhere in the text, a number is found when
+    it has an area code and its digit groups are separated.
+
     Example
     -------
-    extract_phone_number("Phone Number: 215-867-5309") -> "215-867-5309"
+    extract_us_phone_number("Phone Number: 215-867-5309") -> "215-867-5309"
+    extract_us_phone_number("Call 215-867-5309 today.") -> "215-867-5309"
     """
-    regex_match = US_PHONE_NUMBERS_RE.search(text)
+    regex_match = US_PHONE_NUMBERS_RE.search(text) or US_PHONE_NUMBERS_IN_TEXT_RE.search(text)
     if regex_match is None:
         return ""
 

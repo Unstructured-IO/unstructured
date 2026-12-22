@@ -8,6 +8,12 @@ US_PHONE_NUMBERS_PATTERN = (
     r"(?:\+?(\d{1,3}))?[-. (]*(\d{3})?[-. )]*(\d{3})[-. ]*(\d{4})(?: *x(\d+))?\s*$"
 )
 US_PHONE_NUMBERS_RE = re.compile(US_PHONE_NUMBERS_PATTERN)
+# A number with its area code and separators, anywhere in a section of text. The pattern above
+# only matches at the end of the text. The lookarounds skip parts of longer IDs.
+US_PHONE_NUMBERS_IN_TEXT_RE = re.compile(
+    r"(?<![\w+.-])(?:\+?1[-. ]?)?(?:\(\d{3}\)[-. ]?|\d{3}[-. ])\d{3}[-. ]\d{4}(?: *x\d+)?"
+    r"(?![\w-]|\.\d)"
+)
 
 # NOTE(robinson) - Based on this regex from regex101. Regex was updated to run fast
 # and avoid catastrophic backtracking

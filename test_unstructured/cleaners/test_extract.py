@@ -123,6 +123,23 @@ def test_extract_us_phone_number(text, expected):
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
+        ("Call 215-867-5309 today.", "215-867-5309"),
+        ("Reach us at (215) 867-5309.", "(215) 867-5309"),
+        ("+1 215.867.5309 is our main line", "+1 215.867.5309"),
+        ("Dial 215-867-5309 x12, then wait", "215-867-5309 x12"),
+        ("Order 2158675309 shipped on Monday", ""),
+        ("Invoice 215-867-5309-22 is overdue", ""),
+        ("Serial AB215-867-5309 was recalled", ""),
+        ("Read pages 100 to 200 of the manual", ""),
+    ],
+)
+def test_extract_us_phone_number_inside_text(text, expected):
+    assert extract.extract_us_phone_number(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
         ("1. Introduction:", ("1", None, None)),
         ("a. Introduction:", ("a", None, None)),
         ("20.3 Morse code ●●●", ("20", "3", None)),
