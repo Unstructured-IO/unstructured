@@ -22,6 +22,7 @@ from unstructured.chunking import register_chunking_strategy
 from unstructured.chunking.dispatch import reconstruct_table_from_chunks
 from unstructured.chunking.title import chunk_by_title
 from unstructured.documents.elements import (
+    CheckBox,
     CompositeElement,
     Element,
     ElementMetadata,
@@ -981,3 +982,20 @@ def test_empty_json_custom_chunker_receives_final_metadata_and_ids(route, unique
 @pytest.mark.parametrize("text", ["", " \n"])
 def test_blank_json_text_with_empty_filename_is_empty(text):
     assert partition_json(filename="", text=text) == []
+
+
+@pytest.mark.parametrize(
+    "extra", [{}, {"control_type": None}, {"control_type": "checkbox"}, {"control_type": "radio"}]
+)
+def test_partition_json_rehydrates_supported_controls(extra):
+    row = {"type": "CheckBox", "checked": True, **extra}
+    (element,) = partition_json(text=json.dumps([row]))
+    assert isinstance(element, CheckBox)
+    assert element.control_type == (extra.get("control_type") or "checkbox")
+
+
+def test_partition_json_treats_unknown_controls_as_arbitrary_json():
+    row = {"type": "CheckBox", "checked": True, "control_type": "switch"}
+    elements = partition_json(text=json.dumps([row]))
+    assert elements and all(isinstance(element, Text) for element in elements)
+    assert "switch" in " ".join(element.text for element in elements)

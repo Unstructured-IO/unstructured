@@ -98,3 +98,9 @@ def it_rejects_non_standard_json_constants(payload: str):
     # -- json.loads accepts these by default; loads_strict_json must reject them as malformed --
     with pytest.raises(json.JSONDecodeError):
         loads_strict_json(payload)
+
+
+@pytest.mark.parametrize("control_type", [None, "checkbox", "radio", "switch", False, []])
+def test_checkbox_shape_checks_control_type(control_type):
+    row = {"type": "CheckBox", "checked": True, "control_type": control_type}
+    assert is_element_shaped_dict(row) is (control_type in (None, "checkbox", "radio"))

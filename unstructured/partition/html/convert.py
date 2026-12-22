@@ -197,7 +197,7 @@ class CheckboxElementHtml(InputElementHtml):
             element_html["class"] = (
                 "RadioButton" if self.element.control_type == "radio" else "Checkbox"
             )
-            if self.element.checked:
+            if self.element.checked is True:
                 element_html["checked"] = "true"
             else:
                 element_html.attrs.pop("checked", None)

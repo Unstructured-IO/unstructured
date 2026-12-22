@@ -13,7 +13,7 @@ from unstructured.staging.base import create_file_from_elements, elements_from_d
 
 
 @pytest.mark.parametrize("exporter", ["elements_to_html", "create_file_from_elements"])
-@pytest.mark.parametrize("checked", [False, True])
+@pytest.mark.parametrize("checked", [False, True, "False", "false", "0", None])
 @pytest.mark.parametrize("rehydrate", [False, True])
 def test_checkbox_export_preserves_checked_state(exporter, checked, rehydrate, tmp_path):
     checkbox = CheckBox(
@@ -34,7 +34,7 @@ def test_checkbox_export_preserves_checked_state(exporter, checked, rehydrate, t
     tag = BeautifulSoup(result, "html.parser").find(id="answer-1")
     assert tag.name == "input"
     assert tag["type"] == "checkbox"
-    assert tag.has_attr("checked") is checked
+    assert tag.has_attr("checked") is (checked is True)
     assert checkbox.to_dict() == before
 
 
