@@ -417,12 +417,12 @@ class Flow(etree.ElementBase):
 
     @cached_property
     def _page_number(self) -> int | None:
-        """Page number from nearest ancestor (or self) with a valid `data-page-number` attribute."""
+        """Read the nearest page number, including `data-page_number` from `elements_to_html`."""
         # -- iterative, not recursive, because this can be called from deep inside nested
         # -- unrecognized elements (which are Flow) where the call stack is already deep --
         element: etree._Element | None = self
         while isinstance(element, Flow):
-            page_attr = element.get("data-page-number")
+            page_attr = element.get("data-page-number", element.get("data-page_number"))
             if page_attr is not None:
                 try:
                     return int(page_attr)
@@ -1017,7 +1017,7 @@ class Math(Flow, Phrasing):
         """Page number from the nearest valid ancestor, including phrasing wrappers."""
         element: etree._Element | None = self
         while element is not None:
-            page_attr = element.get("data-page-number")
+            page_attr = element.get("data-page-number", element.get("data-page_number"))
             if page_attr is not None:
                 try:
                     return int(page_attr)
