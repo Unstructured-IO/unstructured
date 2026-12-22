@@ -533,6 +533,7 @@ class _DocxPartitioner:
         if self._is_list_item(paragraph):
             clean_text = clean_bullets(text).strip()
             if clean_text:
+                self._shift_links(metadata, -text.find(clean_text))
                 yield ListItem(
                     text=self._prefix_label(label, clean_text, metadata),
                     metadata=metadata,
@@ -564,12 +565,16 @@ class _DocxPartitioner:
         """`text` with `label` in front, and the link offsets in `metadata` moved to match."""
         if not label:
             return text
-        if metadata.links:
-            shift = len(label) + 1
+        _DocxPartitioner._shift_links(metadata, len(label) + 1)
+        return f"{label} {text}"
+
+    @staticmethod
+    def _shift_links(metadata: ElementMetadata, shift: int) -> None:
+        """Move the link offsets in `metadata` by `shift` characters to match changed text."""
+        if metadata.links and shift:
             metadata.links = [
                 {**link, "start_index": link["start_index"] + shift} for link in metadata.links
             ]
-        return f"{label} {text}"
 
     def _convert_table_to_html(self, table: DocxTable) -> str | None:
         """HTML string version of `table`, or `None` when its layout-grid is too large.
