@@ -310,7 +310,9 @@ class _HtmlPartitioner:
             etree.strip_elements(root, ["header", "footer"], with_tail=False)
 
         # -- jump to the core content if the document indicates where it is --
-        if (main := root.find(".//main")) is not None and _flow_has_extractable_content(main):
+        if (main := root.find(".//main")) is not None and _flow_has_extractable_content(
+            cast(Flow, main)
+        ):
             return cast(Flow, main)
         if (body := root.find(".//body")) is not None:
             return cast(Flow, body)
@@ -332,8 +334,10 @@ class _HtmlPartitioner:
         return unstructured_elements
 
 
-def _flow_has_extractable_content(node: etree._Element) -> bool:
-    """True when `node` still holds text, an image, or a table after boilerplate is stripped."""
-    if "".join(node.itertext()).strip():
-        return True
-    return node.find(".//img") is not None or node.find(".//table") is not None
+def _flow_has_extractable_content(node: Flow) -> bool:
+    """True when parsing `node` would emit at least one document element.
+
+    Raw text is not enough: tags such as `<nav>` and `<form>` are dropped by the HTML parser, so a
+    `<main>` that holds only that text would otherwise hide the rest of the body.
+    """
+    return next(node.iter_elements(), None) is not None

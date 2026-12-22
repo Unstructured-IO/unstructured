@@ -167,6 +167,17 @@ def test_partition_html_keeps_body_content_when_main_has_only_stripped_tags():
     assert [element.text for element in elements] == ["Visible paragraph after an empty main."]
 
 
+def test_partition_html_keeps_body_content_when_main_has_only_nav():
+    html = (
+        "<html><body><main><nav>Home About</nav></main>"
+        "<p>Body text beside a nav-only main.</p></body></html>"
+    )
+
+    elements = partition_html(text=html)
+
+    assert [element.text for element in elements] == ["Body text beside a nav-only main."]
+
+
 def test_partition_html_still_prefers_a_main_that_has_content():
     html = (
         "<html><body><main><p>Inside the main region.</p></main>"
@@ -2370,6 +2381,19 @@ class Describe_HtmlPartitioner:
     ):
         opts_args["text"] = (
             "<body>\n  <main></main>\n  <p>Body content beside an empty main.</p>\n</body>\n"
+        )
+        opts = HtmlPartitionerOptions(**opts_args)
+
+        partitioner = _HtmlPartitioner(opts)
+
+        assert partitioner._main.tag == "body"
+
+    def and_it_falls_back_to_the_body_when_main_holds_only_nav(self, opts_args: dict[str, Any]):
+        opts_args["text"] = (
+            "<body>\n"
+            "  <main><nav>Home About</nav></main>\n"
+            "  <p>Body content beside a nav-only main.</p>\n"
+            "</body>\n"
         )
         opts = HtmlPartitionerOptions(**opts_args)
 
