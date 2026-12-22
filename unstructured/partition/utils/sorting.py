@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from math import isfinite
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -14,22 +15,28 @@ if TYPE_CHECKING:
     from unstructured_inference.inference.elements import TextRegions
 
 
-def coordinates_to_bbox(coordinates: CoordinatesMetadata) -> tuple[float, float, float, float]:
+def coordinates_to_bbox(coordinates: CoordinatesMetadata) -> tuple[int, int, int, int]:
     """
-    Convert coordinates to a bounding box without rounding fractional extents.
+    Convert coordinates to an integer bounding box, keeping positive extents at least one pixel.
 
     Parameters:
         coordinates (CoordinatesMetadata): Metadata containing points to represent the bounding box.
 
     Returns:
-        tuple[float, float, float, float]: A tuple representing the bounding box in the format
+        tuple[int, int, int, int]: A tuple representing the bounding box in the format
         (left, top, right, bottom).
     """
 
     points = coordinates.points
     left, top = points[0]
     right, bottom = points[2]
-    return left, top, right, bottom
+    new_left, new_top, new_right, new_bottom = int(left), int(top), int(right), int(bottom)
+    # Truncation can collapse a thin fractional box, so restore one pixel where it had an extent.
+    if right > left:
+        new_right = max(new_left + 1, new_right)
+    if bottom > top:
+        new_bottom = max(new_top + 1, new_bottom)
+    return new_left, new_top, new_right, new_bottom
 
 
 def shrink_bbox(
@@ -68,7 +75,7 @@ def shrink_bbox(
 
 def coord_has_valid_points(coordinates: CoordinatesMetadata) -> bool:
     """
-    Verifies all 4 points in a coordinate exist and are positive.
+    Verifies all 4 points in a coordinate exist and are finite and nonnegative.
     """
     if not coordinates:
         return False
@@ -78,9 +85,9 @@ def coord_has_valid_points(coordinates: CoordinatesMetadata) -> bool:
         if len(point) != 2:
             return False
         try:
-            if point[0] < 0 or point[1] < 0:
+            if not all(isfinite(value) and value >= 0 for value in point):
                 return False
-        except TypeError:
+        except (TypeError, OverflowError):
             return False
     return True
 
@@ -232,9 +239,9 @@ def sort_text_regions(
     bboxes = elements.element_coords
 
     def _bboxes_ok(strict_points: bool):
-        if np.isnan(bboxes).any():
+        if not np.isfinite(bboxes).all():
             trace_logger.detail(  # type: ignore
-                "some or all elements are missing bboxes, skipping sort",
+                "some or all elements have nonfinite bboxes, skipping sort",
             )
             return False
 

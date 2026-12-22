@@ -80,3 +80,21 @@ def test_sorting_real_page_elements_preserves_positive_extents_only(
 )
 def test_integer_shrinking_preserves_positive_extents_only(box, factor, expected):
     assert shrink_bbox(box, factor) == expected
+
+
+def test_truncation_gap_still_separates_touching_fractional_boxes():
+    elements = []
+    for text, (left, top, right, bottom) in [
+        ("left", (72.9, 101.0, 80.9, 111.0)),
+        ("right", (80.9, 100.0, 200.0, 110.0)),
+    ]:
+        element = Text(text=text)
+        element.metadata.coordinates = CoordinatesMetadata(
+            points=((left, top), (left, bottom), (right, bottom), (right, top)),
+            system=PixelSpace(width=300, height=300),
+        )
+        elements.append(element)
+
+    result = sort_page_elements(elements[::-1])
+
+    assert [element.text for element in result] == ["left", "right"]
