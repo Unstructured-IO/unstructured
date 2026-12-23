@@ -670,6 +670,9 @@ class PreChunkBuilder:
     def __init__(self, opts: ChunkingOptions) -> None:
         self._opts = opts
         self._separator_len = len(opts.text_separator)
+        # The last trial prefix becomes the current prefix after admission. Reuse its exact
+        # count without assuming token counts are additive; retain only one entry per builder.
+        self._measure_token_text = lru_cache(maxsize=1)(opts.measure)
         self._elements: list[Element] = []
         self._contains_table = False
 
@@ -795,7 +798,7 @@ class PreChunkBuilder:
                 self._text_segments + ([element.text] if element.text else [])
             )
             available = self._opts.hard_max - self._overlap_reserve
-            if self._opts.measure(new_text) > available:
+            if self._measure_token_text(new_text) > available:
                 return False
             # -- Removing whitespace can increase the token count. Before accepting a group,
             # -- check that it fits as emitted with its original prefix, the fallback used by
@@ -816,6 +819,7 @@ class PreChunkBuilder:
 
     def _reset_state(self, overlap_prefix: str, overlap_reserve: int = 0) -> None:
         """Set working-state values back to "empty", ready to accumulate next pre-chunk."""
+        self._measure_token_text.cache_clear()
         self._overlap_prefix = overlap_prefix
         self._overlap_reserve = overlap_reserve
         self._elements.clear()
@@ -838,7 +842,7 @@ class PreChunkBuilder:
             if not self._text_segments:
                 return 0
             text = self._opts.text_separator.join(self._text_segments)
-            return self._opts.measure(text)
+            return self._measure_token_text(text)
 
         # -- for character counting, use the efficient incremental approach --
         # -- number of text separators present in joined text of elements. This includes only

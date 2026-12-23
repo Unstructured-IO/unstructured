@@ -92,7 +92,7 @@ def clean_ligatures(text) -> str:
         "ﬂ": "fl",
         "ﬃ": "ffi",
         "ﬄ": "ffl",
-        "ﬅ": "ft",
+        "ﬅ": "st",  # U+FB05 LATIN SMALL LIGATURE LONG S T -> "st" (per Unicode NFKC)
         "ʪ": "ls",
         "œ": "oe",
         "Œ": "OE",
@@ -393,7 +393,7 @@ def remove_sentence_punctuation(s: str, exclude_punctuation: Optional[list]) -> 
     tbl_new = tbl.copy()
     if exclude_punctuation:
         for punct in exclude_punctuation:
-            del tbl_new[ord(punct)]
+            tbl_new.pop(ord(punct), None)
     s = s.translate(tbl_new)
     return s
 

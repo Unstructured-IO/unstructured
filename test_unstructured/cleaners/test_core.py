@@ -86,7 +86,7 @@ def test_clean_ordered_bullets(text, expected):
         ("She had a ﬂower in her hair.", "She had a flower in her hair."),
         ("The coﬃn was placed in the grave.", "The coffin was placed in the grave."),
         ("The buﬄe zone was clearly marked.", "The buffle zone was clearly marked."),
-        ("The craﬅsman worked with dedication.", "The craftsman worked with dedication."),
+        ("The laﬅ chapter was the best.", "The last chapter was the best."),
         ("The symbol ʪ is very rare.", "The symbol ls is very rare."),
         ("The word 'cœur' means 'heart' in French.", "The word 'coeur' means 'heart' in French."),
         ("The word 'Œuvre' refers to the works", "The word 'OEuvre' refers to the works"),
@@ -148,6 +148,19 @@ def test_replace_mime_encodings_works_with_right_to_left_encodings():
 )
 def test_remove_punctuation(text, expected):
     assert core.remove_punctuation(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("exclude_punctuation", "expected"),
+    [
+        (["!"], "Hello world! 3 + 4 ~ 7"),
+        (["~", "+"], "Hello world 3 + 4 ~ 7"),
+        (["!", "!"], "Hello world! 3 + 4 ~ 7"),
+    ],
+)
+def test_remove_sentence_punctuation_excludes(exclude_punctuation, expected):
+    text = "Hello, world! 3 + 4 ~ 7."
+    assert core.remove_sentence_punctuation(text, exclude_punctuation) == expected
 
 
 @pytest.mark.parametrize(
