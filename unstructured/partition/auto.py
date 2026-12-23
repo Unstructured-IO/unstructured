@@ -10,7 +10,7 @@ import inspect
 import io
 import os
 import tempfile
-from typing import IO, Any, Callable, Optional
+from typing import IO, Any, Callable, Optional, ParamSpec, cast
 
 from typing_extensions import TypeAlias
 
@@ -28,6 +28,7 @@ from unstructured.telemetry import partition_runtime_telemetry, set_partition_do
 from unstructured.utils import dependency_exists
 
 Partitioner: TypeAlias = Callable[..., list[Element]]
+_P = ParamSpec("_P")
 
 # -- same threshold as `_SPOOL_MAX_MEMORY_BYTES` in `partition/tsv.py`, which is not imported here
 # -- because it pulls in pandas
@@ -35,7 +36,7 @@ _SPOOL_MAX_MEMORY_BYTES = 64 * 1024 * 1024
 _COPY_CHUNK_BYTES = 1024 * 1024
 
 
-def _spool_nonseekable_file(func: Callable[..., list[Element]]) -> Callable[..., list[Element]]:
+def _spool_nonseekable_file(func: Callable[_P, list[Element]]) -> Callable[_P, list[Element]]:
     """Copy a non-seekable `file` into a spooled temp file before calling `func`.
 
     A pipe or socket can't be rewound between file-type detection and partitioning. The copy is
@@ -46,9 +47,9 @@ def _spool_nonseekable_file(func: Callable[..., list[Element]]) -> Callable[...,
     signature = inspect.signature(func)
 
     @functools.wraps(func)
-    def wrapper(*args: Any, **kwargs: Any) -> list[Element]:
+    def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> list[Element]:
         """Spool the stream when it is non-seekable, then call the wrapped function."""
-        file = kwargs.get("file")
+        file: Any = kwargs.get("file")
         if file is None or not hasattr(file, "seekable") or file.seekable():
             return func(*args, **kwargs)
 
@@ -80,7 +81,11 @@ def _spool_nonseekable_file(func: Callable[..., list[Element]]) -> Callable[...,
                     break
                 spool.write(chunk)
             spool.seek(0)
-            return func(*args, **{**kwargs, "file": spool, "_detection_file_path": hint})
+            # -- the private detection kwarg is not in func's static signature (it is absorbed by
+            # -- **kwargs)
+            return cast(Partitioner, func)(
+                *args, **{**kwargs, "file": spool, "_detection_file_path": hint}
+            )
 
     return wrapper
 
