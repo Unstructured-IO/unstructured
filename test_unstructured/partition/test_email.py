@@ -281,6 +281,19 @@ def test_partition_email_can_partition_an_empty_email():
     )
 
 
+def test_partition_email_falls_back_to_plain_text_when_the_html_part_is_only_a_comment():
+    msg = EmailMessage()
+    msg["Subject"] = "Hi"
+    msg["From"] = "a@example.com"
+    msg["To"] = "b@example.com"
+    msg.set_content("Hello there, the plain-text body is fine.")
+    msg.add_alternative("<!-- tracking pixel removed -->", subtype="html")
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()))
+
+    assert [e.text for e in elements] == ["Hello there, the plain-text body is fine."]
+
+
 def test_partition_email_does_not_break_on_an_encrypted_message():
     assert (
         partition_email(example_doc_path("eml/fake-encrypted.eml"), process_attachments=False) == []
