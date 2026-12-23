@@ -40,7 +40,8 @@ def coordinates_to_bbox(coordinates: CoordinatesMetadata) -> tuple[int, int, int
 
 
 def shrink_bbox(
-    bbox: tuple[float, float, float, float], shrink_factor
+    bbox: tuple[float, float, float, float],
+    shrink_factor,
 ) -> tuple[int, int, int, int]:
     """
     Shrink a bounding box by a given shrink factor while maintaining its top and left.
@@ -111,7 +112,8 @@ def bbox_is_valid(bbox: Any) -> bool:
 
 
 def _place_skipped(
-    order: list[int], boxes: list[tuple[int, int, int, int]]
+    order: list[int],
+    boxes: list[tuple[int, int, int, int]],
 ) -> list[int]:
     """Anchor zero-area boxes to nearby predecessors without moving the XY-cut results."""
     if len(order) == len(boxes):
