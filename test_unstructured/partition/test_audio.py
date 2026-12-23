@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import io
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
@@ -397,6 +398,31 @@ def test_partition_audio_keeps_name_of_non_seekable_file(mock_get_agent, name):
 
     assert Path(stt_paths[0]).suffix == ".mp3"
     assert elements[0].metadata.filetype == "audio/mpeg"
+
+
+@pytest.mark.parametrize("seekable", [True, False])
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("clip.mp3", "audio/mpeg"),  # -- stream name wins over `metadata_filename` --
+        (Path("clip.mp3"), "audio/mpeg"),
+        ("clip", "audio/flac"),  # -- no extension on the stream name, so `metadata_filename` --
+        (7, "audio/flac"),  # -- a file descriptor, as `os.fdopen()` streams have --
+    ],
+)
+@patch("unstructured.partition.audio.SpeechToTextAgent.get_agent")
+def test_partition_audio_uses_same_mime_type_hint_for_seekable_and_non_seekable_files(
+    mock_get_agent, name, expected, seekable
+):
+    """Undetectable content falls back to the same filename extension for both kinds of stream."""
+    payload = b"\x00\x01\x02\x03" * 16
+    stream = io.BytesIO(payload) if seekable else _NonSeekableStream([payload])
+    stream.name = name
+    mock_get_agent.return_value.transcribe_segments.return_value = _ONE_SEGMENT
+
+    elements = partition_audio(file=stream, metadata_filename="recording.flac")
+
+    assert elements[0].metadata.filetype == expected
 
 
 @patch("unstructured.partition.audio.SpeechToTextAgent.get_agent")

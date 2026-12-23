@@ -97,7 +97,9 @@ def partition_audio(
         audio_path = _copy_to_temp_file(file, _audio_suffix(file, metadata_filename))
         if not seekable:
             try:
-                mime_type = _audio_mime_type(audio_path, None, metadata_filename)
+                # -- opened by descriptor so the copy has no name of its own to be detected from --
+                with open(os.open(audio_path, os.O_RDONLY), "rb") as copy:
+                    mime_type = _audio_mime_type(None, copy, _name_hint(file, metadata_filename))
             except BaseException:
                 Path(audio_path).unlink(missing_ok=True)
                 raise
@@ -149,6 +151,18 @@ def _audio_mime_type(
     if detected is not None and detected not in (FileType.UNK, FileType.EMPTY):
         return detected.mime_type
     return _AUDIO_MIME_TYPE_FALLBACK
+
+
+def _name_hint(file: IO[bytes], metadata_filename: str | None) -> str | None:
+    """Return the filename whose extension `detect_filetype()` would fall back to for `file`.
+
+    That is `file.name` when it has an extension and `metadata_filename` otherwise, so a copy of a
+    non-seekable stream gets the same MIME type as a seekable stream with the same names.
+    """
+    name = getattr(file, "name", None)
+    if isinstance(name, (str, os.PathLike)) and Path(name).suffix:
+        return str(name)
+    return metadata_filename
 
 
 def _audio_suffix(file: IO[bytes], metadata_filename: str | None) -> str:
