@@ -192,7 +192,7 @@ def test_unsupported_plot_does_not_discard_the_chart_title_or_following_text(cap
     assert "Skipping unsupported PPTX chart plot" in caplog.text
 
 
-@pytest.mark.parametrize("index, expected", [(2, True), (3, False)])
+@pytest.mark.parametrize(("index", "expected"), [(2, True), (3, False)])
 def test_chart_size_is_bounded_before_expanding_cache_values(monkeypatch, index, expected, caplog):
     import unstructured.partition.pptx as pptx_partitioner
 
