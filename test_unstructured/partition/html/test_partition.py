@@ -826,7 +826,7 @@ def test_partition_html_preserves_table_structure_in_source_order_without_other_
         "<tfoot><tr><th>F</th></tr></tfoot>"
         "<tr><td>D &amp; &lt;x&gt;</td></tr>"
         '<tbody><tr><td colspan="2">B1</td></tr></tbody>'
-        '<tbody><tr><th rowspan="2">B2</th></tr></tbody>'
+        '<tbody><tr></tr><tr><th rowspan="2">B2</th></tr></tbody>'
         "<thead><tr><td>H</td></tr></thead>"
         "</table>"
     )
@@ -843,12 +843,34 @@ def test_partition_html_preserves_table_structure_in_source_order_without_other_
         "td",
         "tbody",
         "tr",
+        "tr",
         "th",
         "thead",
         "tr",
         "td",
     ]
     assert all(set(node.attrib) <= {"colspan", "rowspan"} for node in reconstructed.iter())
+
+
+def test_partition_html_keeps_empty_rows_covered_by_rowspans_in_text_as_html():
+    html_text = (
+        "<table>"
+        '<tr><td rowspan="2">A</td><td rowspan="2">B</td></tr>'
+        "<tr></tr>"
+        "<tr><td>C</td><td>D</td></tr>"
+        "</table>"
+    )
+
+    (element,) = partition_html(text=html_text)
+
+    assert element.text == "A B  C D"
+    assert element.metadata.text_as_html == (
+        "<table>"
+        '<tr><td rowspan="2">A</td><td rowspan="2">B</td></tr>'
+        "<tr></tr>"
+        "<tr><td>C</td><td>D</td></tr>"
+        "</table>"
+    )
 
 
 def test_partition_html_keeps_colspan_and_rowspan_of_merged_cells_in_text_as_html():
@@ -858,6 +880,8 @@ def test_partition_html_keeps_colspan_and_rowspan_of_merged_cells_in_text_as_htm
         "<tr><th>First</th><th>Last</th></tr>"
         '<tr><td colspan="1">Ada</td><td rowspan="0">Lovelace</td><td colspan="x">10</td></tr>'
         '<tr><td colspan="-3">Alan</td><td colspan="99999">20</td></tr>'
+        '<tr><td colspan="+2">Grace</td><td rowspan="3px">Hopper</td></tr>'
+        '<tr><td colspan="\t2.5">Katherine</td><td rowspan="004abc">Johnson</td></tr>'
         "</table>"
     )
 
@@ -869,14 +893,21 @@ def test_partition_html_keeps_colspan_and_rowspan_of_merged_cells_in_text_as_htm
         "<tr><th>First</th><th>Last</th></tr>"
         '<tr><td>Ada</td><td rowspan="0">Lovelace</td><td>10</td></tr>'
         '<tr><td>Alan</td><td colspan="1000">20</td></tr>'
+        '<tr><td colspan="2">Grace</td><td rowspan="3">Hopper</td></tr>'
+        '<tr><td colspan="2">Katherine</td><td rowspan="4">Johnson</td></tr>'
         "</table>"
     )
 
 
-def test_partition_html_ignores_invalid_unicode_digit_in_table_spans():
-    (element,) = partition_html(
-        text='<table><tr><td colspan="²" rowspan="²">Name</td><td>Value</td></tr></table>'
+def test_partition_html_ignores_non_ascii_and_invalid_table_spans():
+    html_text = (
+        "<table>"
+        '<tr><td colspan="٢" rowspan="²">Name</td>'
+        '<td colspan="\u00a02" rowspan="+ 2">Value</td></tr>'
+        "</table>"
     )
+
+    (element,) = partition_html(text=html_text)
 
     assert element.text == "Name Value"
     assert element.metadata.text_as_html == "<table><tr><td>Name</td><td>Value</td></tr></table>"

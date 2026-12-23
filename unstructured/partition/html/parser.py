@@ -805,21 +805,24 @@ class TableBlock(Flow):
             tag = f"{node.tag}{attrs}"
             return text, f"<{tag}>{body}</{node.tag}>" if body else f"<{tag}/>"
 
+        span_pattern = re.compile(r"^[ \t\n\f\r]*\+?([0-9]+)")
+
         def span_attrs(cell: etree._Element) -> str:
             """`colspan`/`rowspan` attributes of `cell`, keeping only valid non-default values.
 
-            Keep merged cells aligned with their columns in `text_as_html` and cap spans at the
-            HTML limits.
+            Follows HTML's non-negative integer parsing rules (leading ASCII whitespace, optional
+            `+`, and an ASCII digit prefix) and caps spans at the HTML limits.
             """
             attrs = ""
             for name, minimum, maximum in (("colspan", 2, 1000), ("rowspan", 0, 65534)):
-                value = (cell.get(name) or "").strip()
-                if not value.isdigit():
+                raw = cell.get(name)
+                if not raw:
                     continue
-                try:
-                    span = min(int(value), maximum)
-                except ValueError:
+                match = span_pattern.match(raw)
+                if match is None:
                     continue
+                digits = match.group(1).lstrip("0") or "0"
+                span = maximum if len(digits) > 5 else min(int(digits), maximum)
                 if span >= minimum and span != 1:
                     attrs += f' {name}="{span}"'
             return attrs
@@ -837,10 +840,10 @@ class TableBlock(Flow):
                 cell_texts.append(cell_text)
                 cell_htmls.append(cell_html)
 
-            # -- Retain an entry for empty rows to preserve the existing plain-text join behavior.
+            # -- Retain empty rows in both plain text and HTML so rowspans spanning across
+            # -- an empty `<tr>` keep subsequent rows aligned.
             row_texts.append(" ".join(t for t in cell_texts if t))
-            if cell_htmls:
-                html_parts.extend(("<tr>", "".join(cell_htmls), "</tr>"))
+            html_parts.extend(("<tr>", "".join(cell_htmls), "</tr>"))
 
         for child in self:
             if child.tag == "caption":
