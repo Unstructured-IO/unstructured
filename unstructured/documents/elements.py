@@ -203,12 +203,20 @@ class CoordinatesMetadata:
         elif system_name == "RelativeCoordinateSystem":
             system = RelativeCoordinateSystem()
         elif system_name not in TYPE_TO_COORDINATE_SYSTEM_MAP:
+            if points is None:
+                # -- no points: preserve the previous empty-metadata behavior --
+                system = None
+                return cls(points=points, system=system)
             raise ValueError(
                 f"Unknown coordinate system: {system_name!r}. Expected "
                 f"'RelativeCoordinateSystem' or one of "
                 f"{sorted(TYPE_TO_COORDINATE_SYSTEM_MAP)}.",
             )
         elif width is None or height is None:
+            if points is None:
+                # -- no points: preserve the previous empty-metadata behavior --
+                system = None
+                return cls(points=points, system=system)
             missing = [
                 name
                 for name, value in (("layout_width", width), ("layout_height", height))
