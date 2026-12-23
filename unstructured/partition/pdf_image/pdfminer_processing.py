@@ -112,7 +112,7 @@ def _merge_extracted_into_inferred_when_almost_the_same(
     extracted_layout: LayoutElements,
     inferred_layout: LayoutElements,
     same_region_threshold: float,
-) -> tuple[np.ndarray]:
+) -> np.ndarray:
     """merge exstracted elements that have almost the same bounding box as an inferrred element into
     that inferred element: a) the inferred element bounding box is updated, if needed, to be able to
     bound the merged extracted element; b) the inferred element uses the extracted element's text as
@@ -188,7 +188,7 @@ def _mark_non_table_inferred_for_removal_if_has_subregion_relationship(
     inferred_layout: LayoutElements,
     inferred_to_keep: np.ndarray,
     subregion_threshold: float,
-) -> np.ndaray:
+) -> np.ndarray:
     """
     Marking elements in inferred layout to remove after merging when:
     - if the inferred element is subregion of an extracted element
