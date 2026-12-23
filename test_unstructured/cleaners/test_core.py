@@ -592,6 +592,18 @@ def test_clean_extra_whitespace_with_index_run_treats_carriage_return_as_whitesp
     ) == cleaned.index("https://example.com")
 
 
+def test_clean_extra_whitespace_with_index_run_maps_offsets_across_crlf():
+    # Collapses before and just after the target: the mapping must be read at the original
+    # position, or the offset lands on the space before "GO".
+    text = "a\r\nb\r\nc\r\nGO\r\nd"
+    cleaned, moved_indices = core.clean_extra_whitespace_with_index_run(text)
+
+    assert cleaned == "a b c GO d"
+    assert core.index_adjustment_after_clean_extra_whitespace(
+        text.index("GO"), moved_indices
+    ) == cleaned.index("GO")
+
+
 def test_bytes_string_to_string():
     text = "\xe6\xaf\x8f\xe6\x97\xa5\xe6\x96\xb0\xe9\x97\xbb"
     assert core.bytes_string_to_string(text, "utf-8") == "每日新闻"

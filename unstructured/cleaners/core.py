@@ -520,7 +520,8 @@ def clean_extra_whitespace_with_index_run(text: str) -> Tuple[str, np.ndarray]:
     Example
     -------
     ITEM 1.     BUSINESS -> ITEM 1. BUSINESS
-    array([0., 0., 0., 0., 0., 0., 0., 0., 4., 4., 4., 4., 4., 4., 4., 4., 4., 4., 4., 4.]))
+    array([0., 0., 0., 0., 0., 0., 0., 0., 1., 2., 3., 4., 4., 4., 4., 4., 4.,
+           4., 4., 4.]))
     """
 
     # Replace non-breaking space and line breaks with a space (using translation table for speed)
@@ -546,16 +547,16 @@ def clean_extra_whitespace_with_index_run(text: str) -> Tuple[str, np.ndarray]:
         c_clean = cleaned_text[cleaned_index]
 
         if c_orig == c_clean or (c_orig in ws_chars and c_clean == " "):
-            moved_indices[cleaned_index] = distance
+            moved_indices[original_index] = distance
             original_index += 1
             cleaned_index += 1
             continue
 
         distance += 1
-        moved_indices[cleaned_index] = distance
+        moved_indices[original_index] = distance
         original_index += 1
 
-    moved_indices[cleaned_index:] = distance
+    moved_indices[original_index:] = distance
 
     return cleaned_text, moved_indices
 
