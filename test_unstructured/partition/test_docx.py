@@ -1719,14 +1719,16 @@ def test_partition_docx_shifts_link_offsets_past_the_generated_label(tmp_path):
 @pytest.mark.parametrize(
     ("before", "link_texts", "expected_text", "expected_links"),
     [
-        ("\u2022 Read the ", ["guide"], "Read the guide", [("guide", 9)]),
+        ("\u2022 Read the ", ["guide"], "Read the guide", [("guide", 9, 0)]),
         # -- the link itself contains the removed bullet --
-        ("", ["\u2022 guide"], "guide", [("guide", 0)]),
-        ("\u2022", [" guide", " two"], "guide two", [("guide", 0), (" two", 5)]),
+        ("", ["\u2022 guide"], "guide", [("guide", 0, 0)]),
+        ("\u2022", [" guide", " two"], "guide two", [("guide", 0, 0), (" two", 5, 1)]),
         # -- nothing is left of a link on only the bullet --
-        ("", ["\u2022 ", "guide"], "guide", [("guide", 0)]),
+        ("", ["\u2022 ", "guide"], "guide", [("guide", 0, 1)]),
+        # -- the text that is left repeats the removed bullet --
+        ("", ["\u2022", " \u2022"], "\u2022", [("\u2022", 0, 1)]),
         # -- trailing whitespace is removed from the text too --
-        ("\u2022 Read the ", ["guide  "], "Read the guide", [("guide", 9)]),
+        ("\u2022 Read the ", ["guide  "], "Read the guide", [("guide", 9, 0)]),
     ],
 )
 def test_partition_docx_fits_links_to_the_text_left_after_removing_a_bullet(
@@ -1735,12 +1737,12 @@ def test_partition_docx_fits_links_to_the_text_left_after_removing_a_bullet(
     path = str(tmp_path / "bullet-link.docx")
     document = docx.Document()
     paragraph = document.add_paragraph(before, style="List Bullet")
-    url_id = document.part.relate_to(
-        "https://example.com/",
-        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink",
-        is_external=True,
-    )
-    for link_text in link_texts:
+    for i, link_text in enumerate(link_texts):
+        url_id = document.part.relate_to(
+            f"https://example.com/{i}",
+            "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink",
+            is_external=True,
+        )
         paragraph._p.append(
             parse_xml(
                 f'<w:hyperlink {_W_NS} xmlns:r="http://schemas.openxmlformats.org/officeDocument/'
@@ -1755,10 +1757,13 @@ def test_partition_docx_fits_links_to_the_text_left_after_removing_a_bullet(
     metadata = element.metadata
     assert isinstance(element, ListItem)
     assert element.text == expected_text
-    assert [(link["text"], link["start_index"]) for link in metadata.links] == expected_links
-    assert metadata.link_texts == [text for text, _ in expected_links]
-    assert metadata.link_urls == ["https://example.com/"] * len(expected_links)
-    for text, start_index in expected_links:
+    assert metadata.links == [
+        {"text": text, "url": f"https://example.com/{i}", "start_index": start_index}
+        for text, start_index, i in expected_links
+    ]
+    assert metadata.link_texts == [link["text"] for link in metadata.links]
+    assert metadata.link_urls == [link["url"] for link in metadata.links]
+    for text, start_index, _ in expected_links:
         assert element.text[start_index:].startswith(text)
 
 

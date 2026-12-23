@@ -533,7 +533,9 @@ class _DocxPartitioner:
         if self._is_list_item(paragraph):
             clean_text = clean_bullets(text).strip()
             if clean_text:
-                self._clip_links(metadata, text.find(clean_text), len(clean_text))
+                # -- measured from the end because the text can repeat the removed bullet --
+                start = len(text.rstrip()) - len(clean_text)
+                self._clip_links(metadata, start, len(clean_text))
                 yield ListItem(
                     text=self._prefix_label(label, clean_text, metadata),
                     metadata=metadata,
