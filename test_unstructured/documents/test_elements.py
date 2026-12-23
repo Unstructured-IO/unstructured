@@ -243,6 +243,33 @@ def test_coordinate_metadata_serdes():
     assert CoordinatesMetadata.from_dict(coordinates_metadata_dict) == coordinates_metadata
 
 
+@pytest.mark.parametrize(
+    ("input_dict", "expected_message"),
+    [
+        (
+            {
+                "points": [[1.0, 2.0]],
+                "system": "WeirdSpace",
+                "layout_width": 10,
+                "layout_height": 10,
+            },
+            "Unknown coordinate system: 'WeirdSpace'",
+        ),
+        (
+            {"points": [[1.0, 2.0]], "system": "PixelSpace"},
+            "requires layout_width and layout_height",
+        ),
+        (
+            {"points": [[1.0, 2.0]], "system": "PixelSpace", "layout_width": 10},
+            "requires layout_height",
+        ),
+    ],
+)
+def test_coordinate_metadata_from_dict_reports_the_actual_cause(input_dict, expected_message):
+    with pytest.raises(ValueError, match=expected_message):
+        CoordinatesMetadata.from_dict(input_dict)
+
+
 def test_element_to_dict():
     coordinates = ((1, 2), (1, 4), (3, 4), (3, 2))
     coordinate_system = RelativeCoordinateSystem()
