@@ -552,9 +552,13 @@ class PreChunker:
         is subject to mid-text splitting in the second phase of the chunking process.
         """
         pre_chunk_builder = PreChunkBuilder(self._opts)
+        is_in_next_document = is_in_next_source_document()
 
         for element in self._elements:
-            is_semantic_boundary = self._is_in_new_semantic_unit(element)
+            # -- an attachment, or an element of another file, starts a new source document. Its
+            # -- text never shares a chunk with, or takes overlap from, the document before it --
+            is_document_boundary = is_in_next_document(element)
+            is_semantic_boundary = self._is_in_new_semantic_unit(element) or is_document_boundary
             # -- start new pre-chunk when necessary to uphold segregation guarantees --
             if (
                 is_semantic_boundary
@@ -562,7 +566,9 @@ class PreChunker:
                 or not pre_chunk_builder.will_fit(element)
             ):
                 yield from pre_chunk_builder.flush()
-                if is_semantic_boundary and self._opts.clear_overlap_on_semantic_boundary:
+                if is_document_boundary or (
+                    is_semantic_boundary and self._opts.clear_overlap_on_semantic_boundary
+                ):
                     pre_chunk_builder.clear_overlap()
 
             # -- add this element to the work-in-progress (WIP) pre-chunk --
@@ -834,6 +840,12 @@ class PreChunk:
         if self._opts.isolate_table and _table_isolation_forbids_side_by_side_merge(
             self._elements, pre_chunk._elements
         ):
+            return False
+        # -- pre-chunks from different source documents, like an email and its attachment, are
+        # -- never combined; the chunk's metadata would attribute both to the first document --
+        last_document = next(filter(None, map(_source_document, reversed(self._elements))), None)
+        next_document = next(filter(None, map(_source_document, pre_chunk._elements)), None)
+        if last_document and next_document and last_document != next_document:
             return False
         # -- both thresholds below are expressed in the configured units, so the text has to be
         # -- sized in those units too; `measure()` is `len()` in character mode --
@@ -3664,6 +3676,58 @@ class _PreChunkAccumulator:
 # is limited to a single element-stream because these retain state (e.g. current page number) to
 # determine when a semantic boundary has been crossed.
 # ================================================================================================
+
+
+def _source_document(element: Element) -> tuple[str | None, str | None, str | None] | None:
+    """Identify the document `element` was partitioned from, None when it carries no file metadata.
+
+    An attachment of an email (or MSG) message has its own `filename` and is marked with the
+    `attached_to_filename` of the message, so its elements differ from those of the message body.
+    An element without `filename` or `attached_to_filename`, like a `PageBreak` a partitioner adds
+    before its metadata is applied, is taken to continue the document of the elements around it.
+    """
+    if isinstance(element, _MetadataOnlyImage):
+        # -- stands in for empty images whose own metadata is held in `field_values`; these
+        # -- fields are consolidated FIRST, so the first value is the one each image had --
+        values = element.field_values
+        file_directory, filename, attached_to_filename = (
+            values.get(name, [None])[0]
+            for name in ("file_directory", "filename", "attached_to_filename")
+        )
+    else:
+        metadata = element.metadata
+        file_directory, filename, attached_to_filename = (
+            metadata.file_directory,
+            metadata.filename,
+            metadata.attached_to_filename,
+        )
+    if filename is None and attached_to_filename is None:
+        return None
+    return (file_directory, filename, attached_to_filename)
+
+
+def is_in_next_source_document() -> BoundaryPredicate:
+    """Not a predicate itself, calling this returns a predicate that triggers on each new document.
+
+    The returned predicate is True for an element whose source document, as given by its
+    `file_directory`, `filename` and `attached_to_filename` metadata, differs from that of the
+    element before it, as when an email's attachment follows the message body. The first element
+    never triggers, and neither does an element without file metadata, which continues the current
+    document. Like `is_on_next_page()`, it keeps state for a single element-stream.
+    """
+    current_document: tuple[str | None, str | None, str | None] | None = None
+
+    def source_document_changed(element: Element) -> bool:
+        nonlocal current_document
+
+        document = _source_document(element)
+        if document is None:
+            return False
+        changed = current_document is not None and document != current_document
+        current_document = document
+        return changed
+
+    return source_document_changed
 
 
 def is_on_next_page() -> BoundaryPredicate:
