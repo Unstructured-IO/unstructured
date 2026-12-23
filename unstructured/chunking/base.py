@@ -3560,9 +3560,19 @@ class _TextSplitter:
                     starts.add(pos)
         # A non-mark character can still be inside a grapheme, for example after a Myanmar
         # virama. Never carry a suffix that begins in the middle of a displayed character.
-        grapheme_starts = {
-            match.start() for match in regex.finditer(r"\X", text) if match.start() in starts
-        }
+        grapheme_starts = set()
+        # A combining mark can extend an unspaced-script run to the end of its grapheme.
+        # Offer the position after that grapheme, not the mark inside it.
+        for match in regex.finditer(r"\X", text):
+            if match.start() in starts:
+                grapheme_starts.add(match.start())
+            end = match.end()
+            if (
+                start <= end < len(text)
+                and not text[end].isspace()
+                and _UNSPACED_SCRIPT_RUN.search(match.group())
+            ):
+                grapheme_starts.add(end)
         return sorted(grapheme_starts)
 
     def _get_token_overlap_tail(

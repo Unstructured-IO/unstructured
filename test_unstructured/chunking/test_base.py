@@ -571,6 +571,9 @@ class DescribeTextSplitterTokenMode:
             ("က္က", 3, "က္က"),
             # -- do not start at a joiner attached to a preceding character -- #
             ("中\u200d文", 2, "文"),
+            # -- a Latin word following a marked unspaced grapheme can start after it -- #
+            ("中\u0301hello", 5, "hello"),
+            ("中\ufe0fhello", 5, "hello"),
         ],
     )
     def it_starts_a_whole_word_tail_at_any_character_of_an_unspaced_script(
@@ -1183,6 +1186,26 @@ class DescribeInterChunkOverlapInTokenMode:
         assert 0 < len(encode(tail)) <= 50
         assert not unicodedata.category(tail[0]).startswith("M")
         assert len(encode(chunks[1].text)) <= max_tokens
+
+    @pytest.mark.parametrize("first", ["中\u0301hello", "中\ufe0fhello"])
+    @pytest.mark.parametrize(
+        "chunker", [chunk_elements, iter_chunk_elements, chunk_by_title, iter_chunks_by_title]
+    )
+    def it_carries_the_word_after_a_marked_unspaced_grapheme(
+        self, chunker: Callable[..., Iterable[Element]], first: str, _tiktoken_installed: None
+    ):
+        """A combining mark must not hide the boundary before the following Latin word."""
+        chunks = list(
+            chunker(
+                [Text(first), Text("omega")],
+                max_tokens=20,
+                new_after_n_tokens=0,
+                tokenizer="cl100k_base",
+                overlap=1,
+                overlap_all=True,
+            )
+        )
+        assert [chunk.text for chunk in chunks] == [first, "hello\n\nomega"]
 
     @pytest.mark.parametrize(
         "chunker", [chunk_elements, iter_chunk_elements, chunk_by_title, iter_chunks_by_title]
