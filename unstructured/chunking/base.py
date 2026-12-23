@@ -225,6 +225,11 @@ class ChunkingOptions:
         """When True, drop carried overlap_prefix whenever a semantic boundary triggers a flush."""
         return False
 
+    @property
+    def combine_across_pages(self) -> bool:
+        """When False, `PreChunkCombiner` never combines pre-chunks from different pages."""
+        return True
+
     @cached_property
     def combine_text_under_n_chars(self) -> int:
         """Combine two consecutive text pre-chunks if first is smaller than this and both will fit.
@@ -653,6 +658,9 @@ class PreChunkBuilder:
     def __init__(self, opts: ChunkingOptions) -> None:
         self._opts = opts
         self._separator_len = len(opts.text_separator)
+        # The last trial prefix becomes the current prefix after admission. Reuse its exact
+        # count without assuming token counts are additive; retain only one entry per builder.
+        self._measure_token_text = lru_cache(maxsize=1)(opts.measure)
         self._elements: list[Element] = []
         self._contains_table = False
 
@@ -757,7 +765,7 @@ class PreChunkBuilder:
             new_text = self._opts.text_separator.join(
                 self._text_segments + ([element.text] if element.text else [])
             )
-            return self._opts.measure(new_text) <= self._opts.hard_max
+            return self._measure_token_text(new_text) <= self._opts.hard_max
         # -- for character counting, use the efficient incremental approach --
         return not self._remaining_space < len(element.text or "")
 
@@ -770,6 +778,7 @@ class PreChunkBuilder:
 
     def _reset_state(self, overlap_prefix: str) -> None:
         """Set working-state values back to "empty", ready to accumulate next pre-chunk."""
+        self._measure_token_text.cache_clear()
         self._overlap_prefix = overlap_prefix
         self._elements.clear()
         self._contains_table = False
@@ -791,7 +800,7 @@ class PreChunkBuilder:
             if not self._text_segments:
                 return 0
             text = self._opts.text_separator.join(self._text_segments)
-            return self._opts.measure(text)
+            return self._measure_token_text(text)
 
         # -- for character counting, use the efficient incremental approach --
         # -- number of text separators present in joined text of elements. This includes only
@@ -998,14 +1007,14 @@ class _Chunker:
         # -- emit first chunk --
         if self._prefix_len and not self._opts.use_token_counting:
             s, remainder = split(self._text, self._prefix_len)
-            # A retry without the synthetic prefix can expose a whitespace-only split.
-            # Keep first-chunk metadata for the first fragment actually emitted.
-            while not s and remainder:
-                s, remainder = split(remainder)
-            if not s:
-                return
         else:
             s, remainder = split(self._text)
+        # -- Leading code indentation can fill a whole window, with or without overlap.
+        # -- Keep first-chunk metadata for the first fragment actually emitted.
+        while not s and remainder:
+            s, remainder = split(remainder)
+        if not s:
+            return
         # -- each chunk split from a very large element would repeat it in `.orig_elements` --
         if remainder and self._opts.include_orig_elements and len(self._elements) == 1:
             size = _payload_size(self._elements[0])
@@ -3571,19 +3580,39 @@ class PreChunkCombiner:
     def __init__(self, pre_chunks: Iterable[PreChunk], opts: ChunkingOptions):
         self._pre_chunks = pre_chunks
         self._opts = opts
+        self._current_page_number: int | None = None
 
     def iter_combined_pre_chunks(self) -> Iterator[PreChunk]:
         """Generate pre-chunk objects, combining `PreChunk` objects when they'll fit in window."""
         accum = _PreChunkAccumulator(self._opts)
 
         for pre_chunk in self._pre_chunks:
-            # -- finish accumulating pre-chunk when it's full --
-            if not accum.will_fit(pre_chunk):
+            # -- finish accumulating pre-chunk when it's full or the next one is on a new page --
+            if self._is_on_new_page(pre_chunk) or not accum.will_fit(pre_chunk):
                 yield from accum.flush()
 
             accum.add_pre_chunk(pre_chunk)
 
         yield from accum.flush()
+
+    def _is_on_new_page(self, pre_chunk: PreChunk) -> bool:
+        """True when `pre_chunk` starts a page that must not be combined with the prior page.
+
+        Must be called exactly once for each pre-chunk because it tracks the current page. Pages are
+        tracked like `is_on_next_page()` does, such that the page-boundaries respected here are the
+        ones the pre-chunker broke on: a document that starts without a page-number starts on page 1
+        and a pre-chunk without a page-number continues the current page.
+        """
+        if self._opts.combine_across_pages:
+            return False
+
+        prior_page_number = self._current_page_number
+        page_number = pre_chunk.last_page_number
+        if page_number is None:
+            page_number = 1 if prior_page_number is None else prior_page_number
+        self._current_page_number = page_number
+
+        return prior_page_number is not None and page_number != prior_page_number
 
 
 class _PreChunkAccumulator:

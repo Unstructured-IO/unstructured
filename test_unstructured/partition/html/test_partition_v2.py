@@ -296,3 +296,50 @@ def test_v2_parser_can_skip_headers_and_footers(skip_headers_and_footers: bool):
     else:
         assert "Acme Corp intranet" in texts
         assert "Page 1 of 3" in texts
+
+
+def test_multivalued_html_attributes_are_space_joined_in_text_as_html():
+    # language=HTML
+    html = """
+    <body class="Document">
+        <div class="Page" data-page-number="1">
+            <a class="Hyperlink" href="https://example.com" rel="noopener noreferrer">docs</a>
+            <a
+                class="Hyperlink"
+                href="https://example.com/ext"
+                target="_blank"
+                rel="nofollow"
+            >ext</a>
+            <table class="Table">
+                <tr class="TableRow"><th id="c1">Col 1</th><th id="c2">Col 2</th></tr>
+                <tr class="TableRow"><td headers="c1 c2">Val</td></tr>
+            </table>
+        </div>
+    </body>
+    """
+
+    elements = partition_html(text=html, html_parser_version="v2", unique_element_ids=False)
+    html_output = " ".join(e.metadata.text_as_html or "" for e in elements)
+
+    assert 'rel="noopener noreferrer"' in html_output
+    assert 'rel="nofollow noopener noreferrer"' in html_output
+    assert 'headers="c1 c2"' in html_output
+    assert "&#x27;" not in html_output
+    assert "['" not in html_output
+
+
+def test_ontology_element_to_html_joins_list_attributes_and_escapes_values():
+    from unstructured.documents.ontology import Hyperlink
+
+    link = Hyperlink(
+        text="docs",
+        additional_attributes={
+            "href": "https://example.com",
+            "rel": ['noopener"bad', "noreferrer"],
+        },
+    )
+
+    assert link.to_html() == (
+        '<a class="Hyperlink" href="https://example.com" rel="noopener&quot;bad noreferrer">'
+        "docs</a>"
+    )

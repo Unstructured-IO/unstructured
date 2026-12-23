@@ -183,7 +183,8 @@ VALID_JSON_CHARACTERS = r"[,:{}\[\]0-9.\-+Eaeflnr-u \n\r\t]"
 IMAGE_URL_PATTERN = (
     r"(?i)https?://"
     r"(?:[a-z0-9$_@.&+!*\\(\\),%-])+"
-    r"(?:/[a-z0-9$_@.&+!*\\(\\),%-]*)*"
+    r"(?::\d+)?"  # optional port
+    r"(?:/[a-z0-9$_@.&+!*\\(\\),%~-]*)*"
     r"\.(?:jpg|jpeg|png|gif|bmp|heic)"
 )
 
