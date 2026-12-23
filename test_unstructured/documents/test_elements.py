@@ -270,6 +270,22 @@ def test_coordinate_metadata_from_dict_reports_the_actual_cause(input_dict, expe
         CoordinatesMetadata.from_dict(input_dict)
 
 
+@pytest.mark.parametrize(
+    "input_dict",
+    [
+        {"points": None, "system": "WeirdSpace"},
+        {"system": "WeirdSpace"},
+        {"points": None, "system": "PixelSpace"},
+        {"system": "PixelSpace", "layout_width": 10},
+    ],
+)
+def test_coordinate_metadata_from_dict_without_points_preserves_empty_metadata(input_dict):
+    coordinates_metadata = CoordinatesMetadata.from_dict(input_dict)
+
+    assert coordinates_metadata.points is None
+    assert coordinates_metadata.system is None
+
+
 def test_element_to_dict():
     coordinates = ((1, 2), (1, 4), (3, 4), (3, 2))
     coordinate_system = RelativeCoordinateSystem()
