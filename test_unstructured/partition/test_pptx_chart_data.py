@@ -8,7 +8,7 @@ from pptx.enum.chart import XL_CHART_TYPE
 from pptx.oxml.ns import qn
 from pptx.util import Inches
 
-from unstructured.documents.elements import Table, Title
+from unstructured.documents.elements import PageBreak, Table, Title
 from unstructured.partition.pptx import partition_pptx
 
 
@@ -409,7 +409,7 @@ def test_duplicate_points_still_consume_scan_budget(monkeypatch, caplog):
     count = len(space.xpath(".//c:plotArea//c:pt"))
     monkeypatch.setattr(pptx_partitioner, "_MAX_CHART_POINTS", count)
     elements = partition_pptx(file=BytesIO(save(presentation)), languages=["eng"])
-    assert [type(element) for element in elements] == [Title]
+    assert [type(element) for element in elements] == [Title, PageBreak]
     assert "Skipping unsupported PPTX chart plot" in caplog.text
     assert "presentation budget" in caplog.text
 
@@ -430,8 +430,8 @@ def test_rejected_plot_preserves_output_for_later_charts(monkeypatch, failure):
 
     elements = partition_pptx(file=BytesIO(save(presentation)), languages=["eng"])
 
-    assert [type(element) for element in elements] == [Title, Table]
-    assert table_cells(elements[1])[-1] == ["A", "1"]
+    assert [type(element) for element in elements] == [Title, PageBreak, Table]
+    assert table_cells(elements[2])[-1] == ["A", "1"]
 
 
 @pytest.mark.parametrize("case", ["empty", "long-title"])
