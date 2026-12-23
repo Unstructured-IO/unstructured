@@ -443,10 +443,14 @@ def sanitize_html_tree(root: HtmlElement) -> None:
         if not value:
             return
         parent = parents[-1]
-        if len(parent):
-            tails.setdefault(parent[-1], []).append(value)
-        else:
+        # -- `len()` of an lxml element counts its children one by one, which made this pass
+        # -- quadratic in the rows of a large table; `[-1]` reaches the last child directly --
+        try:
+            last_child = parent[-1]
+        except IndexError:
             texts.setdefault(parent, []).append(value)
+        else:
+            tails.setdefault(last_child, []).append(value)
 
     # -- a plain child walk: `etree.iterwalk` skips comments and processing instructions, and with
     # -- them the tail text that follows each one --
