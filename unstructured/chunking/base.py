@@ -785,6 +785,16 @@ class PreChunkBuilder:
             if self._contains_table:
                 return False
 
+        # -- Do not turn adjacent tables into narrative under token overlap: doing so can
+        # -- suppress their row text and the TableChunks needed for reconstruction. --
+        if (
+            self._opts.use_token_counting
+            and self._opts.inter_chunk_overlap
+            and self._contains_table
+            and _element_is_table_family(element)
+        ):
+            return False
+
         # -- an empty pre-chunk will accept any element (including an oversized-element) --
         if len(self._elements) == 0:
             return True
@@ -881,6 +891,13 @@ class PreChunk:
         """True when `pre_chunk` can be combined with this one without exceeding size limits."""
         if self._opts.isolate_table and _table_isolation_forbids_side_by_side_merge(
             self._elements, pre_chunk._elements
+        ):
+            return False
+        if (
+            self._opts.use_token_counting
+            and self._opts.inter_chunk_overlap
+            and any(_element_is_table_family(element) for element in self._elements)
+            and any(_element_is_table_family(element) for element in pre_chunk._elements)
         ):
             return False
         # -- both thresholds below are expressed in the configured units, so the text has to be

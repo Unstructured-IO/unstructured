@@ -1380,6 +1380,39 @@ class DescribeInterChunkOverlapInTokenMode:
             reconstructed.extend(words[overlap:])
         assert reconstructed == source.split()
 
+    @pytest.mark.parametrize(
+        "chunker", [chunk_elements, iter_chunk_elements, chunk_by_title, iter_chunks_by_title]
+    )
+    def it_preserves_html_rows_for_adjacent_tables_after_an_empty_element(
+        self, chunker: Callable[..., Iterable[Element]], _tiktoken_installed: None
+    ):
+        """A textless element must not cause adjacent table rows to disappear from chunk text."""
+
+        def table(prefix: str) -> Table:
+            rows = "".join(f"<tr><td>{prefix}{i}</td></tr>" for i in range(20))
+            return Table("short", metadata=ElementMetadata(text_as_html=f"<table>{rows}</table>"))
+
+        chunks = list(
+            chunker(
+                [
+                    Text("one two three four five six seven eight nine ten"),
+                    Image(None),
+                    table("first"),
+                    table("second"),
+                ],
+                max_tokens=30,
+                new_after_n_tokens=1,
+                tokenizer="cl100k_base",
+                overlap=4,
+                overlap_all=True,
+                isolate_table=False,
+            )
+        )
+        text = " ".join(chunk.text for chunk in chunks)
+        assert "first19" in text
+        assert "second19" in text
+        assert len(reconstruct_table_from_chunks(chunks)) == 2
+
     @pytest.mark.parametrize("chunker", [chunk_by_title, iter_chunks_by_title])
     @pytest.mark.parametrize(("overlap", "overlap_all"), [(8, True), (0, True), (8, False)])
     def it_sizes_the_tail_after_combining_sections(
@@ -2357,6 +2390,26 @@ class DescribePreChunkBuilder:
         five_words = Text("ten eleven twelve thirteen fourteen")
         assert builder.will_fit(five_words) is (expected_reserve == 0)
 
+    @pytest.mark.parametrize(
+        ("overlap", "overlap_all", "expected"),
+        [(2, True, False), (0, True, True), (2, False, True)],
+    )
+    def it_only_separates_adjacent_tables_under_token_overlap(
+        self, overlap: int, overlap_all: bool, expected: bool, word_overlap_counter_: Mock
+    ):
+        """Keep the existing admission behavior when inter-chunk overlap is disabled."""
+        opts = ChunkingOptions(
+            max_tokens=20,
+            tokenizer="cl100k_base",
+            overlap=overlap,
+            overlap_all=overlap_all,
+            isolate_table=False,
+        )
+        builder = PreChunkBuilder(opts=opts)
+        builder.add_element(Table("short"))
+        assert builder.will_fit(Table("second")) is expected
+        assert builder.will_fit(Text("second"))
+
     def it_considers_separator_length_when_computing_text_length_and_remaining_space(self):
         builder = PreChunkBuilder(opts=ChunkingOptions(max_characters=50))
         builder.add_element(Text("abcde"))
@@ -2387,6 +2440,27 @@ DIFFERING_HTML = (
 
 class DescribePreChunk:
     """Unit-test suite for `unstructured.chunking.base.PreChunk` objects."""
+
+    @pytest.mark.parametrize(
+        ("overlap", "overlap_all", "expected"),
+        [(2, True, False), (0, True, True), (2, False, True)],
+    )
+    def it_does_not_recombine_two_table_prechunks_under_token_overlap(
+        self, overlap: int, overlap_all: bool, expected: bool, word_overlap_counter_: Mock
+    ):
+        """The title combiner must not undo table separation with inter-chunk token overlap."""
+        opts = _ByTitleChunkingOptions(
+            max_tokens=20,
+            tokenizer="cl100k_base",
+            overlap=overlap,
+            overlap_all=overlap_all,
+            isolate_table=False,
+        )
+        first = PreChunk([Table("first")], "", opts)
+        second = PreChunk([Table("second")], "", opts)
+        narrative = PreChunk([Text("second")], "", opts)
+        assert first.can_combine(second) is expected
+        assert first.can_combine(narrative)
 
     @pytest.mark.parametrize(
         ("overlap_pfx", "texts", "other_overlap_pfx", "other_texts", "expected_value"),
