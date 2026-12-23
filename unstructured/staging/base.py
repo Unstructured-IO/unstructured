@@ -227,7 +227,7 @@ def elements_from_dicts(element_dicts: Iterable[dict[str, Any]]) -> list[Element
                     checked=item["checked"],
                     element_id=element_id,
                     metadata=metadata,
-                    text=item.get("text") or "",
+                    text=item.get("text") if isinstance(item.get("text"), str) else "",
                 )
             )
 
