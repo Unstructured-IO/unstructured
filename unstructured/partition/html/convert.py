@@ -5,7 +5,7 @@ from typing import Any, Optional, Union
 
 from bs4 import BeautifulSoup, Tag
 
-from unstructured.documents.elements import Element, ElementType
+from unstructured.documents.elements import Element, ElementType, TableChunk
 from unstructured.documents.html_sanitization import is_data_url, sanitize_html_fragment
 
 logger = logging.getLogger(__name__)
@@ -203,6 +203,7 @@ TYPE_TO_HTML_MAP = {
     ElementType.TITLE: TitleElementHtml,
     ElementType.IMAGE: ImageElementHtml,
     ElementType.TABLE: TableElementHtml,
+    TableChunk.category: TableElementHtml,
     ElementType.LINK: LinkElementHtml,
     ElementType.TEXT: TextElementHtml,
     ElementType.PARAGRAPH: TextElementHtml,
