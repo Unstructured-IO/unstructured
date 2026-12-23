@@ -198,23 +198,19 @@ class CoordinatesMetadata:
         system_name = input_dict.get("system")
         width = input_dict.get("layout_width")
         height = input_dict.get("layout_height")
-        system = (
-            None
-            if system_name is None
-            else (
-                RelativeCoordinateSystem()
-                if system_name == "RelativeCoordinateSystem"
-                else (
-                    TYPE_TO_COORDINATE_SYSTEM_MAP[system_name](width, height)
-                    if (
-                        width is not None
-                        and height is not None
-                        and system_name in TYPE_TO_COORDINATE_SYSTEM_MAP
-                    )
-                    else None
-                )
+        if system_name is None:
+            system: Optional[CoordinateSystem] = None
+        elif system_name == "RelativeCoordinateSystem":
+            system = RelativeCoordinateSystem()
+        elif system_name not in TYPE_TO_COORDINATE_SYSTEM_MAP:
+            raise ValueError(f"Unknown coordinate system: {system_name!r}.")
+        elif width is None or height is None:
+            raise ValueError(
+                f"Coordinate system {system_name!r} requires both 'layout_width' and "
+                "'layout_height'."
             )
-        )
+        else:
+            system = TYPE_TO_COORDINATE_SYSTEM_MAP[system_name](width, height)
 
         return cls(points=points, system=system)
 

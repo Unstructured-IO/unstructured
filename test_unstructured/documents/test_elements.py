@@ -243,6 +243,34 @@ def test_coordinate_metadata_serdes():
     assert CoordinatesMetadata.from_dict(coordinates_metadata_dict) == coordinates_metadata
 
 
+def test_coordinate_metadata_from_dict_unknown_system_raises_clear_error():
+    with pytest.raises(ValueError, match="Unknown coordinate system: 'WeirdSpace'"):
+        CoordinatesMetadata.from_dict(
+            {
+                "points": [[1.0, 2.0]],
+                "system": "WeirdSpace",
+                "layout_width": 10,
+                "layout_height": 10,
+            }
+        )
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"points": [[1.0, 2.0]], "system": "PixelSpace"},
+        {"points": [[1.0, 2.0]], "system": "PixelSpace", "layout_width": 10},
+        {"points": [[1.0, 2.0]], "system": "PixelSpace", "layout_height": 10},
+    ],
+)
+def test_coordinate_metadata_from_dict_missing_dimensions_raises_clear_error(payload):
+    with pytest.raises(
+        ValueError,
+        match="Coordinate system 'PixelSpace' requires both 'layout_width' and 'layout_height'",
+    ):
+        CoordinatesMetadata.from_dict(payload)
+
+
 def test_element_to_dict():
     coordinates = ((1, 2), (1, 4), (3, 4), (3, 2))
     coordinate_system = RelativeCoordinateSystem()
