@@ -14,10 +14,10 @@ from __future__ import annotations
 import json
 from typing import IO, Any, Optional
 
-from unstructured.chunking import add_chunking_strategy
-from unstructured.documents.elements import Element, Text, process_metadata
-from unstructured.file_utils.filetype import FileType, add_metadata_with_filetype
-from unstructured.partition.common.common import exactly_one
+from unstructured.chunking.dispatch import chunk
+from unstructured.documents.elements import Element, Text, assign_and_map_hash_ids
+from unstructured.file_utils.model import FileType
+from unstructured.partition.common.common import add_element_metadata, exactly_one
 from unstructured.partition.common.json_partitioning import (
     is_element_shaped_dict,
     loads_strict_json,
@@ -25,14 +25,11 @@ from unstructured.partition.common.json_partitioning import (
     read_json_text,
     rehydrate_elements,
 )
-from unstructured.partition.common.metadata import get_last_modified_date
+from unstructured.partition.common.metadata import get_last_modified_date, set_element_hierarchy
 from unstructured.telemetry import partition_runtime_telemetry
 
 
 @partition_runtime_telemetry("ndjson")
-@process_metadata()
-@add_metadata_with_filetype(FileType.NDJSON)
-@add_chunking_strategy
 def partition_ndjson(
     filename: Optional[str] = None,
     file: Optional[IO[bytes]] = None,
@@ -103,7 +100,8 @@ def partition_ndjson(
     if not values:
         return []
 
-    if all(is_element_shaped_dict(value) for value in values):
+    is_rehydration = all(is_element_shaped_dict(value) for value in values)
+    if is_rehydration:
         # -- Branch A: rehydrate serialized Unstructured elements --
         elements = rehydrate_elements(values)
     else:
@@ -113,4 +111,70 @@ def partition_ndjson(
     for element in elements:
         element.metadata.last_modified = metadata_last_modified or last_modified
 
+    elements = _apply_chunking(
+        elements,
+        filename=filename,
+        file=file,
+        text=text,
+        metadata_last_modified=metadata_last_modified,
+        encoding=encoding,
+        kwargs=kwargs,
+    )
+    unique_element_ids = kwargs.get("unique_element_ids", False)
+
+    if is_rehydration:
+        # -- rehydrated elements keep the identity and source metadata they were serialized with,
+        # -- like `partition_json()`: their ids, `filename` and `filetype` describe the source
+        # -- document, not this NDJSON container. An explicit `metadata_filename` still applies.
+        for element in elements:
+            if element.metadata.attached_to_filename is None:
+                add_element_metadata(
+                    element,
+                    filename=kwargs.get("metadata_filename"),
+                    url=kwargs.get("url"),
+                    text_as_html=kwargs.get("text_as_html"),
+                )
+        # -- chunks are new elements, so they get deterministic ids like any other chunks --
+        if kwargs.get("chunking_strategy") is not None and unique_element_ids is False:
+            elements = assign_and_map_hash_ids(elements)
+        return elements
+
+    elements = set_element_hierarchy(elements)
+    for element in elements:
+        if element.metadata.attached_to_filename is None:
+            add_element_metadata(
+                element,
+                filename=kwargs.get("metadata_filename") or filename,
+                filetype=FileType.NDJSON.mime_type,
+                url=kwargs.get("url"),
+                text_as_html=kwargs.get("text_as_html"),
+            )
+    if unique_element_ids is False:
+        elements = assign_and_map_hash_ids(elements)
     return elements
+
+
+def _apply_chunking(
+    elements: list[Element],
+    *,
+    filename: Optional[str],
+    file: Optional[IO[bytes]],
+    text: Optional[str],
+    metadata_last_modified: Optional[str],
+    encoding: Optional[str],
+    kwargs: dict[str, Any],
+) -> list[Element]:
+    """Apply the requested chunking strategy before final metadata processing."""
+    call_args = {
+        "filename": filename,
+        "file": file,
+        "text": text,
+        "metadata_last_modified": metadata_last_modified,
+        "encoding": encoding,
+        **kwargs,
+    }
+    chunking_strategy = call_args.pop("chunking_strategy", None)
+    if chunking_strategy is None:
+        return elements
+
+    return chunk(elements, chunking_strategy, **call_args)
