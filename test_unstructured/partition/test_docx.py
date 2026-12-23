@@ -1716,10 +1716,56 @@ def test_partition_docx_shifts_link_offsets_past_the_generated_label(tmp_path):
     assert element.text[link["start_index"] :][: len(link["text"])] == "example"
 
 
-def test_partition_docx_shifts_link_offsets_past_a_removed_bullet(tmp_path):
+@pytest.mark.parametrize(
+    ("before", "link_texts", "expected_text", "expected_links"),
+    [
+        ("\u2022 Read the ", ["guide"], "Read the guide", [("guide", 9)]),
+        # -- the link itself contains the removed bullet --
+        ("", ["\u2022 guide"], "guide", [("guide", 0)]),
+        ("\u2022", [" guide", " two"], "guide two", [("guide", 0), (" two", 5)]),
+        # -- nothing is left of a link on only the bullet --
+        ("", ["\u2022 ", "guide"], "guide", [("guide", 0)]),
+        # -- trailing whitespace is removed from the text too --
+        ("\u2022 Read the ", ["guide  "], "Read the guide", [("guide", 9)]),
+    ],
+)
+def test_partition_docx_fits_links_to_the_text_left_after_removing_a_bullet(
+    tmp_path, before, link_texts, expected_text, expected_links
+):
     path = str(tmp_path / "bullet-link.docx")
     document = docx.Document()
-    paragraph = document.add_paragraph("\u2022 Read the ", style="List Bullet")
+    paragraph = document.add_paragraph(before, style="List Bullet")
+    url_id = document.part.relate_to(
+        "https://example.com/",
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink",
+        is_external=True,
+    )
+    for link_text in link_texts:
+        paragraph._p.append(
+            parse_xml(
+                f'<w:hyperlink {_W_NS} xmlns:r="http://schemas.openxmlformats.org/officeDocument/'
+                f'2006/relationships" r:id="{url_id}"><w:r><w:t xml:space="preserve">{link_text}'
+                "</w:t></w:r></w:hyperlink>"
+            )
+        )
+    document.save(path)
+
+    (element,) = partition_docx(path)
+
+    metadata = element.metadata
+    assert isinstance(element, ListItem)
+    assert element.text == expected_text
+    assert [(link["text"], link["start_index"]) for link in metadata.links] == expected_links
+    assert metadata.link_texts == [text for text, _ in expected_links]
+    assert metadata.link_urls == ["https://example.com/"] * len(expected_links)
+    for text, start_index in expected_links:
+        assert element.text[start_index:].startswith(text)
+
+
+def test_partition_docx_drops_the_link_metadata_of_a_link_on_only_the_removed_bullet(tmp_path):
+    path = str(tmp_path / "bullet-only-link.docx")
+    document = docx.Document()
+    paragraph = document.add_paragraph(style="List Bullet")
     url_id = document.part.relate_to(
         "https://example.com/",
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink",
@@ -1728,17 +1774,18 @@ def test_partition_docx_shifts_link_offsets_past_a_removed_bullet(tmp_path):
     paragraph._p.append(
         parse_xml(
             f'<w:hyperlink {_W_NS} xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/'
-            f'relationships" r:id="{url_id}"><w:r><w:t>guide</w:t></w:r></w:hyperlink>'
+            f'relationships" r:id="{url_id}"><w:r><w:t>\u2022</w:t></w:r></w:hyperlink>'
         )
     )
+    paragraph.add_run(" guide")
     document.save(path)
 
     (element,) = partition_docx(path)
 
-    (link,) = element.metadata.links
-    assert isinstance(element, ListItem)
-    assert element.text == "Read the guide"
-    assert element.text[link["start_index"] :][: len(link["text"])] == "guide"
+    assert element.text == "guide"
+    assert element.metadata.links is None
+    assert element.metadata.link_texts is None
+    assert element.metadata.link_urls is None
 
 
 def test_partition_docx_ignores_a_list_level_outside_the_range_word_defines(tmp_path):

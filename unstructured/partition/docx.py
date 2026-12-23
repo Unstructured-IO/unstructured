@@ -533,7 +533,7 @@ class _DocxPartitioner:
         if self._is_list_item(paragraph):
             clean_text = clean_bullets(text).strip()
             if clean_text:
-                self._shift_links(metadata, -text.find(clean_text))
+                self._clip_links(metadata, text.find(clean_text), len(clean_text))
                 yield ListItem(
                     text=self._prefix_label(label, clean_text, metadata),
                     metadata=metadata,
@@ -565,16 +565,31 @@ class _DocxPartitioner:
         """`text` with `label` in front, and the link offsets in `metadata` moved to match."""
         if not label:
             return text
-        _DocxPartitioner._shift_links(metadata, len(label) + 1)
-        return f"{label} {text}"
-
-    @staticmethod
-    def _shift_links(metadata: ElementMetadata, shift: int) -> None:
-        """Move the link offsets in `metadata` by `shift` characters to match changed text."""
-        if metadata.links and shift:
+        if metadata.links:
+            shift = len(label) + 1
             metadata.links = [
                 {**link, "start_index": link["start_index"] + shift} for link in metadata.links
             ]
+        return f"{label} {text}"
+
+    @staticmethod
+    def _clip_links(metadata: ElementMetadata, start: int, length: int) -> None:
+        """Make the links in `metadata` match text reduced to `length` characters from `start`.
+
+        A link that reaches outside the kept text loses those characters, and is removed when none
+        of its text is left.
+        """
+        if not metadata.links:
+            return
+        links: list[Link] = []
+        for link in metadata.links:
+            link_text, link_start = link["text"] or "", link["start_index"] - start
+            kept_text = link_text[max(0, -link_start) : max(0, length - link_start)]
+            if kept_text:
+                links.append(Link(text=kept_text, url=link["url"], start_index=max(0, link_start)))
+        metadata.links = links or None
+        metadata.link_texts = [link["text"] or "" for link in links] or None
+        metadata.link_urls = [link["url"] for link in links] or None
 
     def _convert_table_to_html(self, table: DocxTable) -> str | None:
         """HTML string version of `table`, or `None` when its layout-grid is too large.
