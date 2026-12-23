@@ -298,6 +298,63 @@ def test_v2_parser_can_skip_headers_and_footers(skip_headers_and_footers: bool):
         assert "Page 1 of 3" in texts
 
 
+@pytest.mark.parametrize(
+    ("page_content", "expected_when_skipping"),
+    [
+        pytest.param(
+            '<div id="wrap"><header>SKIP</header><p>Main</p><footer>SKIP</footer></div>',
+            "Main",
+            id="inside a wrapper that becomes one text element",
+        ),
+        pytest.param(
+            '<header class="Letterhead">SKIP</header><p>Main</p>',
+            "Main",
+            id="header tag with another ontology class",
+        ),
+        pytest.param(
+            '<footer class="Paragraph">SKIP</footer><p>Main</p>',
+            "Main",
+            id="footer tag with another ontology class",
+        ),
+        pytest.param(
+            '<p class="Header">Kept</p><p class="Footer">Main</p>',
+            "Kept Main",
+            id="Header and Footer classes on other tags",
+        ),
+        pytest.param(
+            "<header><p>SKIP</p><footer>SKIP</footer></header>Tail<p>Main</p>",
+            "Tail Main",
+            id="nested tags and text after a header",
+        ),
+        pytest.param(
+            '<section class="Section"><HEADER>SKIP</HEADER><p>Main</p></section>',
+            "Main",
+            id="inside a layout element",
+        ),
+        pytest.param(
+            "<table><tr><td><header>SKIP</header>Main</td></tr></table>",
+            "Main",
+            id="inside a table cell",
+        ),
+    ],
+)
+@pytest.mark.parametrize("skip_headers_and_footers", [True, False])
+def test_v2_parser_skips_headers_and_footers_by_html_tag(
+    page_content: str, expected_when_skipping: str, skip_headers_and_footers: bool
+):
+    elements = partition_html(
+        text=f'<div class="Page">{page_content}</div>',
+        html_parser_version="v2",
+        skip_headers_and_footers=skip_headers_and_footers,
+    )
+
+    words = " ".join(e.text for e in elements).split()
+    html = "".join(e.metadata.text_as_html or "" for e in elements)
+    assert [w for w in words if w != "SKIP"] == expected_when_skipping.split()
+    assert ("SKIP" in words) is (not skip_headers_and_footers and "SKIP" in page_content)
+    assert ("SKIP" in html) is ("SKIP" in words)
+
+
 def test_multivalued_html_attributes_are_space_joined_in_text_as_html():
     # language=HTML
     html = """

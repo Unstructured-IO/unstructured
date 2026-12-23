@@ -406,7 +406,9 @@ def unstructured_elements_to_ontology(
     return root_element
 
 
-def parse_html_to_ontology(html_code: str) -> ontology.OntologyElement:
+def parse_html_to_ontology(
+    html_code: str, *, skip_headers_and_footers: bool = False
+) -> ontology.OntologyElement:
     """
     Parses the given HTML code and converts it into an Element object.
 
@@ -414,12 +416,16 @@ def parse_html_to_ontology(html_code: str) -> ontology.OntologyElement:
         html_code (str): The HTML code to be parsed.
             Parsing HTML will start from <div class="Page">.
             HTML comments (`<!-- ... -->`) are not page content and are removed first.
+        skip_headers_and_footers (bool): Whether to remove `<header>` and `<footer>` tags, with
+            their contents, before parsing. Defaults to False.
     Returns:
         OntologyElement: The parsed Element object.
 
     Raises:
         ValueError: If no <body class="Document"> element is found in the HTML.
     """
+    if skip_headers_and_footers:
+        html_code = remove_headers_and_footers_from_html_content(html_code)
     html_code = remove_empty_divs_from_html_content(html_code)
     html_code = remove_empty_tags_from_html_content(html_code)
     soup = BeautifulSoup(html_code, "html.parser")
@@ -434,6 +440,21 @@ def parse_html_to_ontology(html_code: str) -> ontology.OntologyElement:
 
     document_element = parse_html_to_ontology_element(document)
     return document_element
+
+
+def remove_headers_and_footers_from_html_content(html_content: str) -> str:
+    """Remove `<header>` and `<footer>` tags with their contents.
+
+    This goes by the HTML tag. The ontology class can differ from it, as in
+    `<header class="Letterhead">` or `<p class="Header">`, and a wrapper can be collapsed into a
+    single text element that no longer shows which tags it held.
+    """
+    soup = BeautifulSoup(html_content, "html.parser")
+    for tag in soup.find_all(["header", "footer"]):
+        # -- a nested one is already gone with the tag that contained it --
+        if not tag.decomposed:
+            tag.decompose()
+    return str(soup)
 
 
 def remove_empty_divs_from_html_content(html_content: str) -> str:
