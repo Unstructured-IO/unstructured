@@ -5,6 +5,7 @@ import inspect
 import json
 import os
 import tempfile
+import warnings
 
 import pytest
 
@@ -100,6 +101,32 @@ def test_requires_dependencies_decorator_async_import_error():
 
     with pytest.raises(ImportError):
         asyncio.run(test_func())
+
+
+def test_requires_dependencies_decorator_emits_no_deprecation_warning():
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+
+        @utils.requires_dependencies(dependencies="numpy")
+        async def test_func():
+            pass
+
+    assert inspect.iscoroutinefunction(test_func)
+
+
+def test_requires_dependencies_decorator_keeps_legacy_marked_callables_async():
+    async def implementation():
+        return "done"
+
+    def handler():
+        return implementation()
+
+    handler._is_coroutine = asyncio.coroutines._is_coroutine  # pyright: ignore
+
+    decorated = utils.requires_dependencies(dependencies="json")(handler)
+
+    assert inspect.iscoroutinefunction(decorated)
+    assert asyncio.run(decorated()) == "done"
 
 
 def test_requires_dependencies_decorator_in_class():
