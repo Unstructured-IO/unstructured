@@ -18,13 +18,17 @@ def _get_indexed_match(text: str, pattern: str, index: int = 0) -> re.Match:
         raise ValueError(f"The index is {index}. Index must be a non-negative integer.")
 
     regex_match = None
+    largest_index = -1
     for i, result in enumerate(re.finditer(pattern, text)):
+        largest_index = i
         if i == index:
             regex_match = result
             break
 
     if regex_match is None:
-        raise ValueError(f"Result with index {index} was not found. The largest index was {i}.")
+        raise ValueError(
+            f"Result with index {index} was not found. The largest index was {largest_index}."
+        )
 
     return regex_match
 
@@ -119,7 +123,7 @@ def extract_ordered_bullets(text) -> tuple:
     """
     a, b, c, temp = None, None, None, None
     text_sp = text.split()
-    if any(["." not in text_sp[0], ".." in text_sp[0]]):
+    if not text_sp or any(["." not in text_sp[0], ".." in text_sp[0]]):
         return a, b, c
 
     bullet = re.split(pattern=r"[\.]", string=text_sp[0])
