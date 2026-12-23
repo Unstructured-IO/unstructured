@@ -22,7 +22,7 @@ from unstructured.documents.elements import (
     Title,
 )
 from unstructured.file_utils.model import FileType
-from unstructured.partition.text import partition_text
+from unstructured.partition.text import SENTENCE_END_RE, partition_text
 from unstructured.partition.utils.constants import UNSTRUCTURED_INCLUDE_DEBUG_METADATA
 
 EXPECTED_OUTPUT = [
@@ -773,3 +773,158 @@ def test_partition_text_detects_more_than_3_languages():
     )
     langs = [e.metadata.languages[0] for e in elements if e.metadata.languages]
     assert len(langs) > 10
+
+
+@pytest.mark.parametrize(
+    ("text", "languages"),
+    [
+        ("Dette er et eksempel på en kort sætning.", ["dan"]),
+        ("ٻئي گروپ ۾ شامل مريضن جي حالت ۾ ڪا خاص بهتري نظر نه آئي.", ["snd"]),
+    ],
+)
+def test_partition_text_classifies_non_english_sentence_as_narrative_text(
+    text: str, languages: list[str]
+):
+    """Non-English narrative text is NarrativeText when `languages` is specified."""
+    elements = partition_text(text=text, languages=languages)
+
+    assert isinstance(elements[0], NarrativeText)
+
+
+@pytest.mark.parametrize("languages", [["auto"], ["auto", "fra"]])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Shopping list:\n• milk\n• bread\n",
+        "Fakta\n\nDette er et eksempel på en kort sætning.\n\nMere tekst\n\nEn anden sætning.\n",
+        "ٻئي گروپ ۾ شامل مريضن جي حالت ۾ ڪا خاص بهتري نظر نه آئي.",
+    ],
+)
+def test_partition_text_classifies_auto_languages_like_omitted_languages(
+    text: str, languages: list[str]
+):
+    """`languages` containing "auto" keeps English classification, like omitted `languages`.
+
+    Language detection is unreliable on short text (it reads "Shopping list:" as Norwegian), so
+    only explicit language codes change element types and the chunk boundaries that follow them.
+    With "auto" present, the other codes are ignored, as they are for `metadata.languages`.
+    """
+    omitted = partition_text(text=text)
+    auto = partition_text(text=text, languages=languages)
+
+    assert [type(e) for e in auto] == [type(e) for e in omitted]
+    # -- no combining, so every title starts its own chunk --
+    assert [c.text for c in chunk_by_title(auto, combine_text_under_n_chars=0)] == [
+        c.text for c in chunk_by_title(omitted, combine_text_under_n_chars=0)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("languages", "paragraphs"),
+    [
+        (
+            ["dan"],
+            [
+                "Vigtige punkter",
+                "Dette er et eksempel på en kort sætning.",
+                "Mere tekst",
+                "En anden sætning om noget helt andet.",
+            ],
+        ),
+        (
+            ["fra"],
+            [
+                "Table des matières",
+                "Ce document décrit les règles de base pour tous les membres.",
+                "Dispositions générales",
+                "Chaque membre doit respecter ces règles en tout temps.",
+            ],
+        ),
+        (
+            ["rus"],
+            [
+                "Общие положения",
+                "Этот документ описывает основные правила для всех участников.",
+                "Права и обязанности",
+                "Каждый участник должен соблюдать эти правила.",
+            ],
+        ),
+        (
+            ["ara"],
+            [
+                "مقدمة",
+                "يصف هذا المستند القواعد الأساسية لجميع الأعضاء.",
+                "الأحكام العامة",
+                "يجب على كل عضو احترام هذه القواعد في جميع الأوقات.",
+            ],
+        ),
+    ],
+)
+def test_partition_text_keeps_non_english_headings_as_titles(
+    languages: list[str], paragraphs: list[str]
+):
+    """Short unpunctuated text stays Title with explicit non-English `languages`.
+
+    The English verb check that separates headings from sentences doesn't run for other
+    languages, so headings must not become NarrativeText, or `chunk_by_title` and the element
+    hierarchy lose their section boundaries.
+    """
+    elements = partition_text(text="\n\n".join(paragraphs), languages=languages)
+
+    assert [type(e) for e in elements] == [Title, NarrativeText, Title, NarrativeText]
+    assert elements[1].metadata.parent_id == elements[0].id
+    assert elements[3].metadata.parent_id == elements[2].id
+    chunks = chunk_by_title(elements, combine_text_under_n_chars=0)
+    assert [c.text for c in chunks] == [
+        f"{paragraphs[0]}\n\n{paragraphs[1]}",
+        f"{paragraphs[2]}\n\n{paragraphs[3]}",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("text", "languages", "expected_type"),
+    [
+        # -- headings: at most 12 words and no sentence-final mark --
+        ("Vigtige punkter:", ["dan"], Title),
+        ("Indledning (del 1)", ["dan"], Title),
+        # -- a long paragraph is narrative even without a final mark --
+        (
+            "dette er en lang tekst uden punktum som fortsætter og fortsætter med mange flere ord",
+            ["dan"],
+            NarrativeText,
+        ),
+        # -- sentence-final marks of other scripts, and a mark inside closing quotes --
+        ("ٻئي گروپ ۾ شامل مريضن جي حالت ۾ ڪا خاص بهتري نظر نه آئي۔", ["snd"], NarrativeText),
+        ("यह दस्तावेज़ सभी सदस्यों के लिए बुनियादी नियमों का वर्णन करता है।", ["hin"], NarrativeText),
+        ('Han sagde: "Vi ses i morgen."', ["dan"], NarrativeText),
+    ],
+)
+def test_partition_text_separates_headings_from_sentences_with_non_english_languages(
+    text: str, languages: list[str], expected_type: type
+):
+    elements = partition_text(text=text, languages=languages)
+
+    assert [type(e) for e in elements] == [expected_type]
+
+
+@pytest.mark.parametrize("text", ["今日は良い天気です。", "Hello.", "Fin !", "¿Qué? »Ja.«"])
+def test_sentence_end_re_matches_sentence_final_marks(text: str):
+    assert SENTENCE_END_RE.search(text) is not None
+
+
+@pytest.mark.parametrize("text", ["Vigtige punkter:", "Indledning (del 1)", "Kapitel 3", "Ja,"])
+def test_sentence_end_re_does_not_match_heading_endings(text: str):
+    assert SENTENCE_END_RE.search(text) is None
+
+
+@pytest.mark.parametrize("languages", [None, [], ["auto"], ["eng", "dan"], ["xx"]])
+def test_partition_text_classifies_as_english_without_explicit_non_english_languages(
+    languages: list[str] | None,
+):
+    """Omitted, empty, "auto", English-including and invalid `languages` all classify alike."""
+    text = "Vigtige punkter\n\nDette er et eksempel på en kort sætning.\n\nMere tekst\n"
+    omitted = partition_text(text=text)
+
+    elements = partition_text(text=text, languages=languages)
+
+    assert [type(e) for e in elements] == [type(e) for e in omitted]

@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import copy
+import os
 import re
 from typing import IO, Any, Callable, Literal
+
+import regex
 
 from unstructured.chunking import add_chunking_strategy
 from unstructured.cleaners.core import (
@@ -26,6 +29,7 @@ from unstructured.file_utils.encoding import read_txt_file
 from unstructured.file_utils.model import FileType
 from unstructured.nlp.patterns import PARAGRAPH_PATTERN, UNICODE_BULLETS_RE
 from unstructured.partition.common.common import exactly_one
+from unstructured.partition.common.lang import detect_languages
 from unstructured.partition.common.metadata import apply_metadata, get_last_modified_date
 from unstructured.partition.text_type import (
     is_bulleted_text,
@@ -36,6 +40,10 @@ from unstructured.partition.text_type import (
     is_us_city_state_zip,
 )
 from unstructured.telemetry import partition_runtime_telemetry
+
+# -- a sentence-final mark (Unicode Sentence_Terminal: ".", "!", "?", "۔", "؟", "।", "。", ...)
+# -- optionally followed by closing brackets, quotes or whitespace --
+SENTENCE_END_RE = regex.compile(r"\p{Sentence_Terminal}[\p{Pe}\p{Pf}\p{Pi}\"'\s]*\Z")
 
 
 @partition_runtime_telemetry("txt")
@@ -49,6 +57,7 @@ def partition_text(
     text: str | None = None,
     paragraph_grouper: Callable[[str], str] | Literal[False] | None = None,
     detection_origin: str | None = "text",
+    languages: list[str] | None = None,
     **kwargs: Any,
 ) -> list[Element]:
     """Partition a plain-text document into elements.
@@ -71,6 +80,15 @@ def partition_text(
         A function that takes and returns the document text before it is split into elements.
         By default, line breaks are grouped heuristically. Pass `False` to skip grouping and
         split the input at its existing line breaks.
+    languages
+        The languages present in the document, for use in language-aware element classification
+        and `metadata.languages`. Only explicit language codes affect classification: when
+        `languages` is omitted, empty or contains "auto" (which makes the other codes ignored, as
+        for `metadata.languages`), elements are classified as English text, because language
+        detection is unreliable on short text. `metadata.languages` is auto-detected in those
+        cases. With explicit codes that don't include "eng", text of at most 12 words that does
+        not end in a sentence-final mark is classified as a heading (`Title`) candidate rather
+        than `NarrativeText`.
     """
     if text is not None and text.strip() == "" and not file and not filename:
         return []
@@ -104,6 +122,16 @@ def partition_text(
 
     file_content = _split_by_paragraph(file_text)
 
+    # -- classify with the caller's explicit language codes; without them (omitted, empty or any
+    # -- list containing "auto", whose other codes `detect_languages` ignores), keep the English
+    # -- default because detection is unreliable on short text, e.g. a heading and a short list --
+    classification_languages = ["eng"]
+    explicit_languages = [] if isinstance(languages, list) and "auto" in languages else languages
+    if explicit_languages:
+        detected_languages = detect_languages(text=file_text, languages=explicit_languages)
+        if detected_languages:
+            classification_languages = detected_languages
+
     elements: list[Element] = []
     metadata = ElementMetadata(
         last_modified=get_last_modified_date(filename) if filename else None,
@@ -114,7 +142,7 @@ def partition_text(
         ctext = ctext.strip()
 
         if ctext and not _is_empty_bullet(ctext):
-            element = element_from_text(ctext)
+            element = element_from_text(ctext, languages=classification_languages)
             element.metadata = copy.deepcopy(metadata)
             elements.append(element)
 
@@ -125,6 +153,7 @@ def element_from_text(
     text: str,
     coordinates: tuple[tuple[float, float], ...] | None = None,
     coordinate_system: CoordinateSystem | None = None,
+    languages: list[str] | None = None,
 ) -> Element:
     if _is_in_header_position(coordinates, coordinate_system):
         return Header(
@@ -163,7 +192,9 @@ def element_from_text(
             coordinates=coordinates,
             coordinate_system=coordinate_system,
         )
-    elif is_possible_narrative_text(text):
+    elif is_possible_narrative_text(
+        text, languages=languages or ["eng"]
+    ) and not _is_heading_without_english_checks(text, languages or ["eng"]):
         return NarrativeText(
             text=text,
             coordinates=coordinates,
@@ -194,6 +225,21 @@ def _get_height_percentage(
 ) -> float:
     avg_y = sum(coordinate[1] for coordinate in coordinates) / len(coordinates)
     return avg_y / coordinate_system.height
+
+
+def _is_heading_without_english_checks(text: str, languages: list[str]) -> bool:
+    """True when `text` looks like a heading and the English heading check does not run.
+
+    `is_possible_narrative_text` tells a heading from a sentence with an English-only check
+    (sentence count and verb), which runs only when "eng" is in `languages`. Without it, short
+    headings such as "Table des matières" pass as narrative text. So for non-English
+    classification, text of at most the title word limit that does not end in a sentence-final
+    mark is treated as a heading candidate rather than narrative text.
+    """
+    if "eng" in languages:
+        return False
+    title_max_word_length = int(os.environ.get("UNSTRUCTURED_TITLE_MAX_WORD_LENGTH", 12))
+    return len(text.split()) <= title_max_word_length and SENTENCE_END_RE.search(text) is None
 
 
 def _is_empty_bullet(text: str) -> bool:
