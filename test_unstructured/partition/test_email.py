@@ -196,19 +196,20 @@ def test_partition_email_reads_a_UTF_8_attachment_that_does_not_declare_its_char
 ):
     msg = EmailMessage()
     msg["Subject"] = "Report"
+    msg.set_content("See the attached notes.")
     msg.add_attachment(
-        "Ville,Responsable\nOrléans,Zoë Müller\n".encode(),
+        "Réunion à Orléans avec Zoë".encode(),
         maintype="text",
-        subtype="csv",
-        filename="villes.csv",
+        subtype="plain",
+        filename="notes.txt",
     )
     if charset:
         next(msg.iter_attachments()).set_param("charset", charset)
 
-    (table,) = partition_email(file=io.BytesIO(msg.as_bytes()), process_attachments=True)
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()), process_attachments=True)
 
-    assert table.metadata.filename == "villes.csv"
-    assert table.text == "Ville Responsable Orléans Zoë Müller"
+    attached = [e.text for e in elements if e.metadata.filename == "notes.txt"]
+    assert attached == ["Réunion à Orléans avec Zoë"]
 
 
 @pytest.mark.parametrize("cte", ["base64", "8bit"])
