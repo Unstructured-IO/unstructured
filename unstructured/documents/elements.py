@@ -202,7 +202,7 @@ class CoordinatesMetadata:
             system = None
         elif system_name == "RelativeCoordinateSystem":
             system = RelativeCoordinateSystem()
-        elif system_name not in TYPE_TO_COORDINATE_SYSTEM_MAP:
+        elif not isinstance(system_name, str) or system_name not in TYPE_TO_COORDINATE_SYSTEM_MAP:
             if points is None:
                 # -- no points: preserve the previous empty-metadata behavior --
                 system = None
