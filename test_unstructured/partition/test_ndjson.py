@@ -347,6 +347,12 @@ def and_it_keeps_a_string_holding_a_unicode_line_break_in_its_record(separator: 
     ]
 
 
+def and_it_reads_CRLF_line_endings():
+    elements = partition_ndjson(text='{"sku": "A-100"}\r\n{"sku": "B-200"}\r\n')
+
+    assert [json.loads(e.text) for e in elements] == [{"sku": "A-100"}, {"sku": "B-200"}]
+
+
 def and_it_skips_blank_lines():
     text = '{"sku": "A-100"}\n\n   \n{"sku": "B-200"}\n'
 

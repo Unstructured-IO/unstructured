@@ -733,6 +733,13 @@ def and_it_falls_back_to_JSON_when_multiple_lines_are_not_all_JSON_values():
     assert filetype == FileType.JSON
 
 
+def and_it_classifies_NDJSON_with_a_unicode_line_separator_in_a_string_as_NDJSON():
+    # -- JSON allows U+2028 unescaped inside a string; only "\n" ends an NDJSON record --
+    payload = '{"note": "a\u2028b"}\n{"n": 2}\n'.encode()
+    filetype = detect_filetype(file=io.BytesIO(payload), content_type="application/json")
+    assert filetype == FileType.NDJSON
+
+
 def it_classifies_multiple_json_object_lines_as_NDJSON():
     payload = b'{"sku": "GRD-8842"}\n{"sku": "GRD-1290"}\n{"sku": "GRD-3317"}\n'
     assert detect_filetype(file=io.BytesIO(payload)) == FileType.NDJSON
