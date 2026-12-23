@@ -823,6 +823,42 @@ def test_partition_html_keeps_the_text_of_font_elements():
     assert elements[0].metadata.emphasized_text_contents == ["From:"]
 
 
+@pytest.mark.parametrize(
+    ("html", "expected_text"),
+    [
+        (
+            "<p>首都は<ruby>東京<rp>(</rp><rt>とうきょう</rt><rp>)</rp></ruby>です。"
+            "<ruby>漢<rt>かん</rt>字<rt>じ</rt></ruby></p>",
+            "首都は東京です。漢字",
+        ),
+        # -- `</rt>` and `</rp>` may be omitted before another ruby part or `</ruby>` --
+        (
+            "<p>首都は<ruby>東<rp>(<rt>とう<rp>)</rp>京<rp>(<rt>きょう<rp>)</rp></ruby>です</p>",
+            "首都は東京です",
+        ),
+        ("<p>前<ruby>漢<rp>(<rt>かん</rt>字<rt>じ</rt></ruby>後ろの文</p>", "前漢字後ろの文"),
+        ("<p><ruby>漢<rp>(<rt>かん<rp>)</rp>字<rp>(<rt>じ<rp>)</ruby></p>", "漢字"),
+        ("<p><ruby>東<rt>とう<rb>京<rt>きょう</ruby>です</p>", "東京です"),
+    ],
+)
+def test_partition_html_leaves_ruby_text_out_but_keeps_the_base_text(html: str, expected_text: str):
+    assert [e.text for e in partition_html(text=html)] == [expected_text]
+
+
+def test_partition_html_leaves_ruby_text_out_of_table_cells():
+    (table,) = partition_html(
+        text=(
+            "<table><tr><td><ruby>東京<rp>(</rp><rt>とうきょう</rt><rp>)</rp></ruby></td>"
+            "<td><ruby>大阪<rp>(<rt>おおさか<rp>)</ruby></td></tr></table>"
+        )
+    )
+
+    assert table.text == "東京 大阪"
+    assert table.metadata.text_as_html is not None
+    assert "とうきょう" not in table.metadata.text_as_html
+    assert "おおさか" not in table.metadata.text_as_html
+
+
 def test_partition_html_keeps_inline_xbrl_facts_but_not_the_hidden_xbrl_header():
     """SEC filings are Inline XBRL; a fact can wrap a number or a whole note, tables included."""
     html_text = (

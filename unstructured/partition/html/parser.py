@@ -1090,6 +1090,32 @@ class DefaultElement(Flow, Phrasing):
 
 
 # ------------------------------------------------------------------------------------------------
+# RUBY NORMALIZER
+# ------------------------------------------------------------------------------------------------
+
+
+def close_implied_ruby_ends(root: etree._Element) -> None:
+    """Close each `<rb>`, `<rp>` and `<rt>` where a browser would when its end tag is omitted.
+
+    HTML allows those end tags to be left out when another ruby part follows, but `lxml` nests the
+    following part, and the base text after it, inside the open element. Move them back out so
+    removing an `<rt>` or `<rp>` removes only its own content.
+    """
+    for e in list(root.iter("rb", "rp", "rt")):
+        first = next((c for c in e if c.tag in ("rb", "rp", "rt", "rtc")), None)
+        if first is None:
+            continue
+        moved = [first, *first.itersiblings()]
+        tail, e.tail = e.tail, None
+        anchor = e
+        for m in moved:
+            anchor.addnext(m)
+            anchor = m
+        if tail:
+            anchor.tail = (anchor.tail or "") + tail
+
+
+# ------------------------------------------------------------------------------------------------
 # TEXT-ELEMENT CLASSIFIER
 # ------------------------------------------------------------------------------------------------
 
@@ -1218,8 +1244,6 @@ element_class_lookup.get_namespace(None).update(
         "noembed": RemovedPhrasing,  # -- obsolete; fallback content for `<embed>` --
         "noframes": RemovedPhrasing,  # -- obsolete; fallback content for frames --
         "object": RemovedPhrasing,  # -- content is fallback for when the object can't be shown --
-        "rp": RemovedPhrasing,  # -- parentheses shown around `<rt>` only without ruby support --
-        "rt": RemovedPhrasing,  # -- ruby text, a reading aid like furigana for the base text --
         "select": RemovedPhrasing,  # -- form control; its option list is not document text --
         "svg": RemovedPhrasing,  # -- graphics; `<title>` and `<desc>` inside it are metadata --
         "textarea": RemovedPhrasing,  # -- form control; its content is the editable value --
