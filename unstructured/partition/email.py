@@ -493,8 +493,13 @@ class _AttachmentPartitioner:
 
         partitioning_kwargs = self._ctx.partitioning_kwargs
         # -- a `message/rfc822` part is an email whatever its first header is; libmagic reports
-        # -- e.g. a message starting with "MIME-Version:" as "text/plain" --
-        if self._attachment.get_content_type() == "message/rfc822":
+        # -- e.g. a message starting with "MIME-Version:" as "text/plain". A parsed `multipart/*`
+        # -- part is read as an email too: its serialized bytes are a MIME message, but libmagic
+        # -- and its file name (often none) rarely say so, and `_serialize_message()` may have
+        # -- Base64-encoded its parts --
+        content_type = self._attachment.get_content_type()
+        is_bundle = content_type.startswith("multipart/") and self._attachment.is_multipart()
+        if content_type == "message/rfc822" or is_bundle:
             partitioning_kwargs = {**partitioning_kwargs, "content_type": "message/rfc822"}
 
         # -- partition the attachment --
@@ -573,7 +578,8 @@ class _AttachmentPartitioner:
         """
         enclosed = copy.deepcopy(message)
         for part in enclosed.walk():
-            if part.is_multipart():
+            # -- a malformed multipart (no matching boundary) has a str payload; leave it as is --
+            if part.is_multipart() or part.get_content_maintype() == "multipart":
                 continue
             # -- the same test for Base64 that `get_payload(decode=True)` makes --
             if str(part.get("Content-Transfer-Encoding", "")).lower() == "base64":

@@ -670,6 +670,78 @@ def test_partition_email_passes_on_the_exact_bytes_of_an_attachment_of_a_multipa
     assert leaf.get_payload(decode=True) == ATTACHMENT_BYTES
 
 
+@pytest.mark.parametrize("subtype", ["signed", "mixed"])
+def test_partition_email_partitions_a_nameless_multipart_attachment_as_an_email(subtype: str):
+    """A `multipart/*` attachment with no file name is read as an email, not as plain text."""
+    file = _email_with_a_nameless_part(
+        b"Content-Type: multipart/" + subtype.encode() + b'; boundary="inner"\r\n'
+        b"\r\n"
+        b"--inner\r\n"
+        b"Content-Type: text/plain\r\n"
+        b"\r\n"
+        b"This is the signed forwarded message body.\r\n"
+        b"--inner\r\n"
+        b"Content-Type: application/pgp-signature\r\n"
+        b"\r\n"
+        b"-----BEGIN PGP SIGNATURE-----\r\n"
+        b"\r\n"
+        b"iQEcBAEBAgAGBQJ\r\n"
+        b"-----END PGP SIGNATURE-----\r\n"
+        b"--inner--\r\n"
+    )
+
+    elements = partition_email(file=file, process_attachments=True)
+
+    assert elements[:2] == [
+        NarrativeText("This is the main email body."),
+        NarrativeText("This is the signed forwarded message body."),
+    ]
+    assert not any(e.text.startswith(base64.b64encode(b"This is the ").decode()) for e in elements)
+
+
+def test_partition_email_partitions_a_DOCX_file_in_a_nameless_multipart_attachment():
+    pytest.importorskip("docx")
+    with open(example_doc_path("simple.docx"), "rb") as f:
+        docx_bytes = f.read()
+    file = _email_with_a_nameless_part(
+        b'Content-Type: multipart/mixed; boundary="inner"\r\n'
+        b"\r\n"
+        b"--inner\r\n"
+        b"Content-Type: application/vnd.openxmlformats-officedocument.wordprocessingml.document\r\n"
+        b'Content-Disposition: attachment; filename="simple.docx"\r\n'
+        b"Content-Transfer-Encoding: binary\r\n"
+        b"\r\n" + docx_bytes + b"\r\n"
+        b"--inner--\r\n"
+    )
+
+    elements = partition_email(file=file, process_attachments=True)
+
+    assert elements[1] == Title("These are a few of my favorite things:")
+    assert all(e.metadata.filename == "simple.docx" for e in elements[1:])
+    assert not any(e.text.startswith("UEsDB") for e in elements)
+
+
+def test_partition_email_does_not_Base64_encode_a_malformed_multipart_attachment(
+    request: FixtureRequest,
+):
+    """A multipart whose boundary never matches has a `str` payload; its text is left as is."""
+    received: dict[str | None, bytes] = {}
+
+    def partition_(file: IO[bytes], **kwargs: Any) -> list[Element]:
+        received[kwargs["metadata_filename"]] = file.read()
+        return []
+
+    function_mock(request, "unstructured.partition.auto.partition", side_effect=partition_)
+    file = _email_with_a_nameless_part(
+        b'Content-Type: multipart/mixed; boundary="missing"\r\n\r\nThis is the bundled text.\r\n'
+    )
+
+    partition_email(file=file, process_attachments=True)
+
+    assert b"This is the bundled text." in received[None]
+    assert b"base64" not in received[None].lower()
+
+
 def test_partition_email_skips_a_WEBP_attachment_when_image_dependencies_are_not_installed(
     request: FixtureRequest, caplog: LogCaptureFixture, webp_attachment_email: io.BytesIO
 ):
@@ -1090,6 +1162,25 @@ def multipart_attachment_email() -> io.BytesIO:
         b"--inner--\r\n"
         b"\r\n"
         b"--outer--\r\n"
+    )
+
+
+def _email_with_a_nameless_part(part: bytes) -> io.BytesIO:
+    """A CRLF `multipart/mixed` email with a plain-text body, followed by `part`.
+
+    `part` is a whole MIME part, headers included, that ends in CRLF.
+    """
+    return io.BytesIO(
+        b"From: alice@example.com\r\n"
+        b"Subject: Nameless part\r\n"
+        b"MIME-Version: 1.0\r\n"
+        b'Content-Type: multipart/mixed; boundary="outer"\r\n'
+        b"\r\n"
+        b"--outer\r\n"
+        b"Content-Type: text/plain\r\n"
+        b"\r\n"
+        b"This is the main email body.\r\n"
+        b"--outer\r\n" + part + b"--outer--\r\n"
     )
 
 
