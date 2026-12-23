@@ -7,8 +7,9 @@ unlike the `.ppt` format which was binary and proprietary.
 from __future__ import annotations
 
 import math
+from copy import copy
 from functools import cached_property
-from typing import IO, Any, Iterator, Protocol, Sequence, cast
+from typing import IO, Any, Iterator, NamedTuple, Protocol, Sequence, cast
 
 import pptx
 from pptx.exc import PythonPptxError
@@ -61,6 +62,13 @@ _MAX_CHART_POINTS = 300_000
 
 class _ChartLimit(Exception):
     """A chart would exceed the presentation's remaining extraction budget."""
+
+
+class _ChartOutput(NamedTuple):
+    text: str
+    html: str | None
+    cells: int
+    chars: int
 
 
 class _ChartBudget:
@@ -340,6 +348,7 @@ class _PptxPartitioner:
     def __init__(self, opts: PptxPartitionerOptions):
         self._opts = opts
         self._chart_budget = _ChartBudget()
+        self._chart_parts: dict[object, list[_ChartOutput]] = {}
 
     @classmethod
     def iter_presentation_elements(cls, opts: PptxPartitionerOptions) -> Iterator[Element]:
@@ -401,6 +410,45 @@ class _PptxPartitioner:
             return
         try:
             chart = shape.chart
+            part = chart.part
+        except (AttributeError, KeyError, IndexError, TypeError, ValueError, PythonPptxError):
+            logger.warning("Skipping malformed PPTX chart")
+            return
+
+        # Cache content only. Each frame needs its own slide metadata and output charge.
+        if part not in self._chart_parts:
+            self._chart_parts[part] = list(self._read_chart_part(chart))
+        for item in self._chart_parts[part]:
+            budget = self._chart_budget
+            if item.cells > budget.cells or item.chars > budget.chars:
+                budget.warn()
+                continue
+            try:
+                element: Element
+                if item.cells:
+                    metadata = self._opts.table_metadata(
+                        item.html if self._opts.infer_table_structure else None
+                    )
+                    element = Table(
+                        text=item.text, metadata=metadata, detection_origin=DETECTION_ORIGIN
+                    )
+                else:
+                    element = Title(
+                        text=item.text,
+                        metadata=self._opts.text_metadata(category_depth=1),
+                        detection_origin=DETECTION_ORIGIN,
+                    )
+            except (TypeError, ValueError, NotImplementedError, PythonPptxError, IndexError):
+                logger.warning("Skipping unsupported PPTX chart plot")
+                continue
+            budget.cells -= item.cells
+            budget.chars -= item.chars
+            yield element
+
+    def _read_chart_part(self, chart: Any) -> Iterator[_ChartOutput]:
+        """Bound cached output by available space without charging rejected plots."""
+        remaining = copy(self._chart_budget)
+        try:
             if chart.has_title:
                 chart_title = chart.chart_title
                 title = (
@@ -410,15 +458,12 @@ class _PptxPartitioner:
                 ).strip()
                 if title:
                     try:
-                        self._chart_budget.charge(title)
+                        remaining.charge(title)
                     except _ChartLimit:
                         self._chart_budget.warn()
                     else:
-                        yield Title(
-                            text=title,
-                            metadata=self._opts.text_metadata(category_depth=1),
-                            detection_origin=DETECTION_ORIGIN,
-                        )
+                        cost = self._chart_budget.chars - remaining.chars
+                        yield _ChartOutput(title, None, 0, cost)
             area = chart._chartSpace.find(f"{qn('c:chart')}/{qn('c:plotArea')}")
             if area is None:
                 raise ValueError("missing plot area")
@@ -434,16 +479,17 @@ class _PptxPartitioner:
             if plot.tag in (qn("c:surfaceChart"), qn("c:surface3DChart")):
                 logger.warning("Skipping unsupported PPTX chart plot")
                 continue
+            trial = copy(remaining)
             try:
-                rows = _chart_plot_rows(plot, self._chart_budget)
+                rows = _chart_plot_rows(plot, trial)
                 if not rows:
                     continue
                 html_table = HtmlTable.from_html_text(htmlify_matrix_of_cell_texts(rows))
-                metadata = self._opts.table_metadata(
-                    html_table.html if self._opts.infer_table_structure else None
-                )
-                table = Table(
-                    text=html_table.text, metadata=metadata, detection_origin=DETECTION_ORIGIN
+                item = _ChartOutput(
+                    html_table.text,
+                    html_table.html if self._opts.infer_table_structure else None,
+                    remaining.cells - trial.cells,
+                    remaining.chars - trial.chars,
                 )
             except _ChartLimit:
                 self._chart_budget.warn()
@@ -451,7 +497,11 @@ class _PptxPartitioner:
             except (TypeError, ValueError, NotImplementedError, PythonPptxError, IndexError):
                 logger.warning("Skipping unsupported PPTX chart plot")
                 continue
-            yield table
+            finally:
+                # A rejected plot still required a scan, but produced no cells or text.
+                self._chart_budget.points = remaining.points = trial.points
+            remaining = trial
+            yield item
 
     def _is_bulleted_paragraph(self, paragraph: _Paragraph) -> bool:
         """True when `paragraph` has a bullet-charcter prefix.

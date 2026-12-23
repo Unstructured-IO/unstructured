@@ -391,21 +391,79 @@ def test_repeated_frames_share_title_budget(monkeypatch, caplog):
     assert "presentation budget" in caplog.text
 
 
-def test_duplicate_points_still_consume_scan_budget(monkeypatch, caplog):
-    from copy import deepcopy
+def _add_small_chart(presentation):
+    data = CategoryChartData()
+    data.categories = ["A"]
+    data.add_series("B", [1])
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    slide.shapes.add_chart(XL_CHART_TYPE.PIE, Inches(1), Inches(1), Inches(4), Inches(3), data)
 
+
+def test_duplicate_points_still_consume_scan_budget(monkeypatch, caplog):
     import unstructured.partition.pptx as pptx_partitioner
 
     presentation, shape = chart_deck()
     space = shape.chart._chartSpace
     space.xpath(".//c:cat//c:pt")[1].set("idx", "0")
-    shape._element.addnext(deepcopy(shape._element))
+    _add_small_chart(presentation)
     count = len(space.xpath(".//c:plotArea//c:pt"))
     monkeypatch.setattr(pptx_partitioner, "_MAX_CHART_POINTS", count)
     elements = partition_pptx(file=BytesIO(save(presentation)), languages=["eng"])
-    assert [type(element) for element in elements] == [Title, Title]
+    assert [type(element) for element in elements] == [Title]
     assert "Skipping unsupported PPTX chart plot" in caplog.text
     assert "presentation budget" in caplog.text
+
+
+@pytest.mark.parametrize("failure", ["duplicate", "text"])
+def test_rejected_plot_preserves_output_for_later_charts(monkeypatch, failure):
+    import unstructured.partition.pptx as pptx_partitioner
+
+    presentation, shape = chart_deck()
+    space = shape.chart._chartSpace
+    if failure == "duplicate":
+        space.xpath(".//c:cat//c:pt")[1].set("idx", "0")
+    else:
+        space.xpath(".//c:cat//c:pt/c:v")[0].text = "x" * 500
+    _add_small_chart(presentation)
+    monkeypatch.setattr(pptx_partitioner, "_MAX_CHART_CELLS", 12)
+    monkeypatch.setattr(pptx_partitioner, "_MAX_CHART_CHARS", 6 * 60)
+
+    elements = partition_pptx(file=BytesIO(save(presentation)), languages=["eng"])
+
+    assert [type(element) for element in elements] == [Title, Table]
+    assert table_cells(elements[1])[-1] == ["A", "1"]
+
+
+@pytest.mark.parametrize("case", ["empty", "long-title"])
+def test_shared_chart_part_is_read_once(monkeypatch, case):
+    from copy import deepcopy
+
+    import unstructured.partition.pptx as pptx_partitioner
+
+    presentation, shape = chart_deck()
+    if case == "empty":
+        for point in shape.chart._chartSpace.xpath(".//c:pt"):
+            point.getparent().remove(point)
+    else:
+        shape.chart.chart_title.text_frame.text = "x" * 500
+        monkeypatch.setattr(pptx_partitioner, "_MAX_CHART_CHARS", 6 * 100)
+    for _ in range(40):
+        shape._element.addnext(deepcopy(shape._element))
+    partitioner = pptx_partitioner._PptxPartitioner
+    original = partitioner._read_chart_part
+    reads = []
+
+    def count_reads(self, chart):
+        reads.append(chart.part)
+        return original(self, chart)
+
+    monkeypatch.setattr(partitioner, "_read_chart_part", count_reads)
+    elements = partition_pptx(file=BytesIO(save(presentation)), languages=["eng"])
+    assert len(reads) == 1
+    if case == "empty":
+        assert [type(element) for element in elements] == [Title] * 41
+    else:
+        assert not any(isinstance(element, Title) for element in elements)
 
 
 def test_missing_chart_preserves_following_text():
