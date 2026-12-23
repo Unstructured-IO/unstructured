@@ -569,6 +569,17 @@ class _AttachmentPartitioner:
         if self._attachment.get_content_type().startswith("multipart/"):
             return self._serialized_multipart_bytes
 
+        # -- a text file is often attached without a `charset`, which makes it US-ASCII by default,
+        # -- and `get_content()` replaces each byte that is not ASCII with U+FFFD. Pass the bytes on
+        # -- as they were sent, so the encoding is detected as for the same file on its own. --
+        if (
+            self._attachment.get_content_maintype() == "text"
+            and self._attachment.get_content_charset("us-ascii") == "us-ascii"
+        ):
+            payload = self._attachment.get_payload(decode=True)
+            if isinstance(payload, bytes):
+                return payload
+
         content = _part_content(self._attachment)
 
         if isinstance(content, str):

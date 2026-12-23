@@ -234,6 +234,46 @@ def test_partition_email_does_not_guess_the_encoding_of_undeclared_text_that_is_
     assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == "Caf\ufffd at noon"
 
 
+@pytest.mark.parametrize("charset", [None, "us-ascii"])
+@pytest.mark.parametrize(
+    ("subtype", "filename", "content", "expected_value"),
+    [
+        (
+            "csv",
+            "members.csv",
+            "이름,부서\n홍길동,개인정보보호팀\n김철수,정보보안팀\n".encode("cp949"),
+            "이름 부서 홍길동 개인정보보호팀 김철수 정보보안팀",
+        ),
+        (
+            "plain",
+            "notes.txt",
+            "個人情報の取り扱いについてご案内します。".encode("shift_jis"),
+            "個人情報の取り扱いについてご案内します。",
+        ),
+        (
+            "html",
+            "notice.html",
+            '<html><meta charset="euc-kr"><p>개인정보 처리방침</p></html>'.encode("euc_kr"),
+            "개인정보 처리방침",
+        ),
+    ],
+)
+def test_partition_email_passes_on_the_bytes_of_a_text_attachment_that_does_not_declare_its_charset(
+    subtype: str, filename: str, content: bytes, expected_value: str, charset: str | None
+):
+    msg = EmailMessage()
+    msg["Subject"] = "Report"
+    msg.set_content("See the attached file.")
+    msg.add_attachment(content, maintype="text", subtype=subtype, filename=filename)
+    if charset:
+        next(msg.iter_attachments()).set_param("charset", charset)
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()), process_attachments=True)
+
+    attached = [e.text for e in elements if e.metadata.filename == filename]
+    assert attached == [expected_value]
+
+
 def test_partition_email_partitions_an_html_part_with_quoted_printable_encoded_ISO_8859_1_charset():
     elements = partition_email(
         example_doc_path("eml/email-no-utf8-2014-03-17.111517.eml"),
