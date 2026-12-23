@@ -507,6 +507,73 @@ def _r(text: str) -> str:
     return f"<w:r><w:t>{text}</w:t></w:r>"
 
 
+def _paged_p(text: str) -> str:
+    """`w:p` with one run containing `text`, where each "|" is a rendered page-break."""
+    content = "<w:lastRenderedPageBreak/>".join(
+        f"<w:t>{t}</w:t>" * bool(t) for t in text.split("|")
+    )
+    return _p(f"<w:r>{content}</w:r>")
+
+
+def _paged_table(*rows: list[str]) -> str:
+    """`w:tbl` with a cell for each item in `rows`, either cell text or the XML of its content."""
+    trs = (
+        "".join(f"<w:tc>{c if c.startswith('<') else _paged_p(c)}</w:tc>" for c in row)
+        for row in rows
+    )
+    return f"<w:tbl {_W_NS}>{''.join(f'<w:tr>{tr}</w:tr>' for tr in trs)}</w:tbl>"
+
+
+# -- the page-breaks follow the pattern Word writes, see `_table_page_breaks()` --
+@pytest.mark.parametrize(
+    ("body_xml", "expected"),
+    [
+        pytest.param(
+            [_paged_table(["a", "b"], ["|c", "d"], ["e", "f"], ["|g", "h"]), _paged_p("After.")],
+            [("a b c d e f g h", 1), ("", None), ("", None), ("After.", 3)],
+            id="rows-that-start-a-page",
+        ),
+        pytest.param(
+            [_paged_table(["|a", "b"]), _paged_p("After.")],
+            [("", None), ("a b", 2), ("After.", 2)],
+            id="table-that-starts-a-page",
+        ),
+        pytest.param(
+            [_paged_table(["a|a", "|b|b", "|c"], ["|d", "e", "f"]), _paged_p("After.")],
+            [("aa bb c d e f", 1), ("", None), ("After.", 2)],
+            id="row-split-across-pages",
+        ),
+        pytest.param(
+            [_paged_table(["a", "b|b|b"]), _paged_p("|After."), _paged_p("|Next.")],
+            [("a bbb", 1), ("", None), ("", None), ("After.", 3), ("", None), ("Next.", 4)],
+            id="last-row-split-across-pages",
+        ),
+        pytest.param(
+            [_paged_table(["a", "b|b"]), _p(""), _paged_p("|After.")],
+            [("a bb", 1), ("", None), ("", None), ("After.", 3)],
+            id="empty-paragraph-after-a-split-row",
+        ),
+        pytest.param(
+            [
+                _paged_table(
+                    ["a", _paged_p("b") + _paged_table(["c"], ["|d"]) + _p("")],
+                    ["|e", _paged_table(["f"], ["|g|g"]) + _paged_p("|h")],
+                ),
+                _paged_p("|After."),
+            ],
+            [("a b c d e f gg h", 1), *[("", None)] * 3, ("After.", 4)],
+            id="nested-tables",
+        ),
+    ],
+)
+def test_partition_docx_counts_the_pages_a_table_goes_on_for(
+    tmp_path: pathlib.Path, body_xml: list[str], expected: list[tuple[str, int | None]]
+):
+    elements = partition_docx(_docx_with_body_xml(tmp_path, *body_xml))
+
+    assert [(e.text, e.metadata.page_number) for e in elements] == expected
+
+
 @pytest.mark.parametrize(
     ("body_xml", "expected"),
     [

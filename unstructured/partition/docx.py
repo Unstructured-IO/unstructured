@@ -15,7 +15,7 @@ import docx
 from docx.document import Document
 from docx.enum.section import WD_SECTION_START
 from docx.oxml.ns import nsmap, qn
-from docx.oxml.table import CT_Tbl
+from docx.oxml.table import CT_Tbl, CT_Tc
 from docx.oxml.text.paragraph import CT_P
 from docx.oxml.xmlchemy import BaseOxmlElement
 from docx.parts.document import DocumentPart
@@ -393,8 +393,8 @@ class DocxPartitionerOptions:
             # document body
             "./w:body/w:p/w:r/w:lastRenderedPageBreak"
             " | ./w:body/w:p/w:hyperlink/w:r/w:lastRenderedPageBreak"
-            " | ./w:body/w:tbl/w:tr/w:tc/w:p/w:r/w:lastRenderedPageBreak"
-            " | ./w:body/w:tbl/w:tr/w:tc/w:p/w:hyperlink/w:r/w:lastRenderedPageBreak"
+            " | ./w:body/w:tbl//w:tc/w:p/w:r/w:lastRenderedPageBreak"
+            " | ./w:body/w:tbl//w:tc/w:p/w:hyperlink/w:r/w:lastRenderedPageBreak"
         )
 
         return bool(self.document.element.xpath(xpath))
@@ -440,6 +440,9 @@ class _DocxPartitioner:
         self._table_grid_cells_remaining = env_config.DOCX_TABLE_MAX_CELLS
         # -- paragraph-style name by style-id, see `._style_name()` --
         self._style_names: dict[str | None, str] = {}
+        # -- True right after a table whose last row is split across pages, see
+        # -- `_table_page_breaks()` --
+        self._follows_split_row = False
 
     @classmethod
     def iter_document_elements(cls, opts: DocxPartitionerOptions) -> Iterator[Element]:
@@ -938,7 +941,9 @@ class _DocxPartitioner:
         # -- the text boxes anchored before the first rendered page-break, then those anchored
         # -- between it and the next one, and so on --
         text_boxes_by_page = iter(_text_boxes_by_page(paragraph._p))
-        for item in iter_paragraph_items(paragraph):
+        # -- a page-break at the start of the text after a split table row is not a new page --
+        ignore_leading_page_break, self._follows_split_row = self._follows_split_row, False
+        for idx, item in enumerate(iter_paragraph_items(paragraph)):
             if isinstance(item, Paragraph):
                 yield from self._classify_paragraph_to_element(item, label)
                 yield from self._iter_paragraph_images(item)
@@ -946,7 +951,8 @@ class _DocxPartitioner:
                     label = ""
             else:
                 yield from self._iter_text_box_elements(paragraph, next(text_boxes_by_page, ()))
-                yield from self._opts.increment_page_number()
+                if idx > 0 or not ignore_leading_page_break:
+                    yield from self._opts.increment_page_number()
 
         yield from self._iter_text_box_elements(
             paragraph, itertools.chain.from_iterable(text_boxes_by_page)
@@ -1106,8 +1112,8 @@ class _DocxPartitioner:
         # -- which need our help to get the page-breaks right.
         return
 
-    def _iter_table_element(self, table: DocxTable) -> Iterator[Table]:
-        """Generate zero-or-one Table element for a DOCX `w:tbl` XML element."""
+    def _iter_table_element(self, table: DocxTable) -> Iterator[Table | PageBreak]:
+        """Generate a Table element for `table`, and a PageBreak for each page it starts."""
         self._advance_table_numbering(table, self._list_labels)
         # -- at present, we always generate exactly one Table element, but we might want
         # -- to skip, for example, an empty table.
@@ -1116,6 +1122,12 @@ class _DocxPartitioner:
         )
         text_table = " ".join(self._iter_table_texts(table))
         emphasized_text_contents, emphasized_text_tags = self._table_emphasis(table)
+        starts_new_page, page_break_count, self._follows_split_row = _table_page_breaks(
+            table._tbl, self._follows_split_row
+        )
+
+        if starts_new_page:
+            yield from self._opts.increment_page_number()
 
         yield Table(
             text_table,
@@ -1129,6 +1141,10 @@ class _DocxPartitioner:
                 emphasized_text_tags=emphasized_text_tags or None,
             ),
         )
+
+        # -- a table has the number of the page it starts on, what follows it is on the last one --
+        for _ in range(page_break_count):
+            yield from self._opts.increment_page_number()
 
     def _advance_table_numbering(self, table: DocxTable, list_labels: _ListLabels) -> None:
         """Advance `list_labels` for each numbered paragraph in `table`, in document order.
@@ -1921,3 +1937,57 @@ class _NullPicturePartitioner:
         """No-op picture partitioner."""
         return
         yield
+
+
+def _table_page_breaks(tbl: CT_Tbl, follows_split_row: bool = False) -> tuple[bool, int, bool]:
+    """(starts_new_page, page_break_count, ends_with_split_row) for `tbl`.
+
+    `page_break_count` is the number of pages that start after the first content of the table.
+
+    Word writes a `w:lastRenderedPageBreak` where text is on another page than the text before it,
+    which in a table is not always a new page. The cells of a row are side by side, so when a row is
+    split across pages, each cell can have a break for the same new page, and the next cell starts
+    with a break because its text is back on the page the row started on. The text right after a
+    split row starts with a break too, even on the page the row ended on.
+
+    So only the first cell of a row says whether the row starts a new page, unless it follows a
+    split row, and the cell with the most breaks inside it says how many pages the row goes on for.
+    """
+    starts_new_page, page_break_count = False, 0
+    for row_idx, tr in enumerate(tbl.tr_lst):
+        cells = [_cell_page_breaks(tc) for tc in tr.tc_lst]
+        if cells and cells[0][0] and not follows_split_row:
+            if row_idx == 0:
+                starts_new_page = True
+            else:
+                page_break_count += 1
+        row_page_break_count = max((count for _, count in cells), default=0)
+        page_break_count += row_page_break_count
+        follows_split_row = row_page_break_count > 0
+    return starts_new_page, page_break_count, follows_split_row
+
+
+def _cell_page_breaks(tc: CT_Tc) -> tuple[bool, int]:
+    """(starts_with_page_break, count of rendered page-breaks after the first content) for `tc`."""
+    starts_with_page_break, page_break_count = False, 0
+    has_content = follows_split_row = False
+    for block in tc.iterchildren(qn("w:p"), qn("w:tbl")):
+        if isinstance(block, CT_Tbl):
+            starts_new_page, count, follows_split_row = _table_page_breaks(block, follows_split_row)
+            if starts_new_page and has_content:
+                page_break_count += 1
+            elif starts_new_page:
+                starts_with_page_break = True
+            page_break_count += count
+            has_content = True
+            continue
+        for item in block.xpath("(./w:r | ./w:hyperlink/w:r)/*[not(self::w:rPr)]"):
+            if item.tag != qn("w:lastRenderedPageBreak"):
+                has_content = True
+            elif not has_content:
+                starts_with_page_break = True
+            elif not follows_split_row:
+                page_break_count += 1
+            follows_split_row = False
+        follows_split_row = False
+    return starts_with_page_break, page_break_count
