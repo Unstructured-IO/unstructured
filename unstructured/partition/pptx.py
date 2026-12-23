@@ -11,6 +11,7 @@ from functools import cached_property
 from typing import IO, Any, Iterator, Protocol, Sequence, cast
 
 import pptx
+from pptx.exc import PythonPptxError
 from pptx.oxml.ns import qn
 from pptx.presentation import Presentation
 from pptx.shapes.autoshape import Shape
@@ -54,6 +55,32 @@ from unstructured.utils import is_temp_file_path
 
 DETECTION_ORIGIN = "pptx"
 _MAX_CHART_CELLS = 100_000
+_MAX_CHART_CHARS = 12_000_000
+_MAX_CHART_POINTS = 300_000
+
+
+class _ChartLimit(Exception):
+    """A chart would exceed the presentation's remaining extraction budget."""
+
+
+class _ChartBudget:
+    def __init__(self) -> None:
+        self.cells = _MAX_CHART_CELLS
+        self.chars = _MAX_CHART_CHARS
+        self.points = _MAX_CHART_POINTS
+        self.warned = False
+
+    def warn(self) -> None:
+        if not self.warned:
+            logger.warning("Skipping PPTX chart content exceeding presentation budget")
+            self.warned = True
+
+    def charge(self, text: str, copies: int = 1) -> None:
+        # Reserve room for HTML escaping, including six-character numeric entities.
+        cost = 6 * len(text) * copies
+        if cost > self.chars:
+            raise _ChartLimit
+        self.chars -= cost
 
 
 def _break_lines(text: str) -> str:
@@ -87,7 +114,9 @@ def _chart_cache_extent(cache: Any, limit: int) -> int:
             raise ValueError("chart cache exceeds the output cell limit")
     for point in cache.iter(qn("c:pt")):
         index = int(point.get("idx"))
-        if index < 0 or index >= limit:
+        if index >= limit:
+            raise _ChartLimit
+        if index < 0:
             raise ValueError("chart point index exceeds the output cell limit")
         extent = max(extent, index + 1)
     return extent
@@ -115,8 +144,16 @@ def _chart_cached_text(source: Any) -> str:
     return _break_lines(values[0].text or "") if values else ""
 
 
-def _chart_plot_rows(plot: Any, cell_limit: int) -> list[list[str]]:
+def _chart_plot_rows(plot: Any, budget: _ChartBudget) -> list[list[str]]:
     """Build a bounded category table with index-aligned cached series values."""
+    cell_limit = budget.cells
+    if not cell_limit or not budget.points:
+        raise _ChartLimit
+    # Charge the scan even when a duplicate index or invalid cache later rejects the plot.
+    for _ in plot.iter(qn("c:pt")):
+        if not budget.points:
+            raise _ChartLimit
+        budget.points -= 1
     series = plot.findall(qn("c:ser"))
     if not series:
         return []
@@ -132,12 +169,24 @@ def _chart_plot_rows(plot: Any, cell_limit: int) -> list[list[str]]:
         return []
     depth = len(levels)
     if (row_count + 1) * (depth + len(series)) > cell_limit:
-        raise ValueError("chart table exceeds the output cell limit")
+        raise _ChartLimit
+    budget.cells -= (row_count + 1) * (depth + len(series))
 
     labels = [_chart_cache_points(level) for level in reversed(levels)]
     values = [_chart_cache_points(cache) for cache in value_caches]
     headers = ["Category"] if depth == 1 else [f"Category {i + 1}" for i in range(depth)]
-    rows = [headers + [_chart_cached_text(item.find(qn("c:tx"))) for item in series]]
+    headers.extend(_chart_cached_text(item.find(qn("c:tx"))) for item in series)
+    for header in headers:
+        budget.charge(header)
+    for points in labels[:-1]:
+        end = row_count
+        for start in sorted(points, reverse=True):
+            budget.charge(points[start], end - start)
+            end = start
+    for points in [labels[-1], *values]:
+        for value in points.values():
+            budget.charge(value)
+    rows = [headers]
     parents = [""] * (depth - 1)
     for index in range(row_count):
         for level, points in enumerate(labels[:-1]):
@@ -251,8 +300,9 @@ def partition_pptx(
         Defaults to True to retain content from all slides.
     include_chart_data
         If True, include chart titles and cached category-chart data as tables. Chart output is
-        limited to 100,000 table cells per chart; oversized or malformed plots are skipped with a
-        warning while titles and other slide content are retained. Category labels,
+        limited per presentation to 100,000 cells, 300,000 scanned points and 2 million text
+        characters including titles and repeated labels. Oversized or malformed chart content
+        is skipped with a warning while other slide content is retained. Category labels,
         series names and raw numeric values are read from the presentation; external workbooks
         are not opened. XY/scatter and bubble data are not interpreted as category tables.
     include_off_slide_shapes
@@ -289,7 +339,7 @@ class _PptxPartitioner:
 
     def __init__(self, opts: PptxPartitionerOptions):
         self._opts = opts
-        self._remaining_chart_cells = _MAX_CHART_CELLS
+        self._chart_budget = _ChartBudget()
 
     @classmethod
     def iter_presentation_elements(cls, opts: PptxPartitionerOptions) -> Iterator[Element]:
@@ -359,21 +409,24 @@ class _PptxPartitioner:
                     else _chart_cached_text(chart_title._element.find(qn("c:tx")))
                 ).strip()
                 if title:
-                    yield Title(
-                        text=title,
-                        metadata=self._opts.text_metadata(category_depth=1),
-                        detection_origin=DETECTION_ORIGIN,
-                    )
+                    try:
+                        self._chart_budget.charge(title)
+                    except _ChartLimit:
+                        self._chart_budget.warn()
+                    else:
+                        yield Title(
+                            text=title,
+                            metadata=self._opts.text_metadata(category_depth=1),
+                            detection_origin=DETECTION_ORIGIN,
+                        )
             area = chart._chartSpace.find(f"{qn('c:chart')}/{qn('c:plotArea')}")
             if area is None:
                 raise ValueError("missing plot area")
-        except (AttributeError, KeyError, IndexError, TypeError, ValueError):
+        except (AttributeError, KeyError, IndexError, TypeError, ValueError, PythonPptxError):
             logger.warning("Skipping malformed PPTX chart")
             return
 
         for plot in area:
-            if self._remaining_chart_cells <= 0:
-                return
             if not isinstance(plot.tag, str) or not plot.tag.endswith("Chart"):
                 continue
             if plot.tag in (qn("c:scatterChart"), qn("c:bubbleChart")):
@@ -382,18 +435,23 @@ class _PptxPartitioner:
                 logger.warning("Skipping unsupported PPTX chart plot")
                 continue
             try:
-                rows = _chart_plot_rows(plot, self._remaining_chart_cells)
-            except (TypeError, ValueError, NotImplementedError):
+                rows = _chart_plot_rows(plot, self._chart_budget)
+                if not rows:
+                    continue
+                html_table = HtmlTable.from_html_text(htmlify_matrix_of_cell_texts(rows))
+                metadata = self._opts.table_metadata(
+                    html_table.html if self._opts.infer_table_structure else None
+                )
+                table = Table(
+                    text=html_table.text, metadata=metadata, detection_origin=DETECTION_ORIGIN
+                )
+            except _ChartLimit:
+                self._chart_budget.warn()
+                continue
+            except (TypeError, ValueError, NotImplementedError, PythonPptxError, IndexError):
                 logger.warning("Skipping unsupported PPTX chart plot")
                 continue
-            if not rows:
-                continue
-            self._remaining_chart_cells -= len(rows) * len(rows[0])
-            html_table = HtmlTable.from_html_text(htmlify_matrix_of_cell_texts(rows))
-            metadata = self._opts.table_metadata(
-                html_table.html if self._opts.infer_table_structure else None
-            )
-            yield Table(text=html_table.text, metadata=metadata, detection_origin=DETECTION_ORIGIN)
+            yield table
 
     def _is_bulleted_paragraph(self, paragraph: _Paragraph) -> bool:
         """True when `paragraph` has a bullet-charcter prefix.

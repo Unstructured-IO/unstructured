@@ -3,7 +3,6 @@ from io import BytesIO
 import pytest
 from lxml import etree
 from pptx import Presentation
-from pptx.chart.category import Categories
 from pptx.chart.data import CategoryChartData, XyChartData
 from pptx.enum.chart import XL_CHART_TYPE
 from pptx.oxml.ns import qn
@@ -193,35 +192,24 @@ def test_unsupported_plot_does_not_discard_the_chart_title_or_following_text(cap
     assert "Skipping unsupported PPTX chart plot" in caplog.text
 
 
-@pytest.mark.parametrize("cache", ["category", "series", "total_cells", "sparse_index"])
-def test_chart_size_is_bounded_before_expanding_cache_values(monkeypatch, cache, caplog):
+@pytest.mark.parametrize("index, expected", [(2, True), (3, False)])
+def test_chart_size_is_bounded_before_expanding_cache_values(monkeypatch, index, expected, caplog):
+    import unstructured.partition.pptx as pptx_partitioner
+
     presentation, shape = chart_deck()
-    space = shape.chart._chartSpace
-    if cache == "category":
-        space.xpath(".//c:cat//c:ptCount")[0].set("val", "1000000000")
-    elif cache == "series":
-        space.xpath(".//c:val//c:ptCount")[0].set("val", "1000000000")
-    elif cache == "sparse_index":
-        space.xpath(".//c:cat//c:pt")[0].set("idx", "1000000000")
-    else:
-        for count in space.xpath(".//c:cat//c:ptCount | .//c:val//c:ptCount"):
-            count.set("val", "40000")
-    presentation.slides[0].shapes.add_textbox(
-        Inches(1), Inches(6), Inches(5), Inches(1)
-    ).text = "Following content"
-
-    def expanded(_):
-        pytest.fail("an oversized cache reached dense category expansion")
-
-    monkeypatch.setattr(Categories, "flattened_labels", property(expanded))
+    shape.chart._chartSpace.xpath(".//c:cat//c:pt")[2].set("idx", str(index))
+    monkeypatch.setattr(pptx_partitioner, "_MAX_CHART_CELLS", 12)
     elements = partition_pptx(file=BytesIO(save(presentation)), languages=["eng"])
+    assert any(isinstance(element, Table) for element in elements) == expected
+    assert ("presentation budget" in caplog.text) != expected
 
-    if cache == "total_cells":
-        assert len(table_cells(elements[1])) == 4
-        assert elements[-1].text == "Following content"
-        return
-    assert [element.text for element in elements] == ["Quarterly results", "Following content"]
-    assert "Skipping unsupported PPTX chart plot" in caplog.text
+
+@pytest.mark.parametrize("source", ["cat", "val"])
+def test_excessive_declared_cache_size_is_skipped(source):
+    presentation, shape = chart_deck()
+    shape.chart._chartSpace.xpath(f".//c:{source}//c:ptCount")[0].set("val", "1000000000")
+    elements = partition_pptx(file=BytesIO(save(presentation)), languages=["eng"])
+    assert [element.text for element in elements] == ["Quarterly results"]
 
 
 def test_chart_cell_budget_is_shared_by_its_plots(monkeypatch, caplog):
@@ -237,7 +225,7 @@ def test_chart_cell_budget_is_shared_by_its_plots(monkeypatch, caplog):
 
     assert [type(element) for element in elements] == [Title, Table]
     assert table_cells(elements[1])[1] == ["East & West", "0", "-1"]
-    assert "Skipping unsupported PPTX chart plot" in caplog.text
+    assert "presentation budget" in caplog.text
 
 
 def test_empty_numeric_points_preserve_positions_and_following_content():
@@ -375,3 +363,57 @@ def test_chart_budget_spans_shapes_and_retains_titles(monkeypatch):
     elements = partition_pptx(file=BytesIO(save(presentation)), languages=["eng"])
     assert [type(element) for element in elements] == [Title, Table, Title, Title]
     assert len(table_cells(elements[1])) == 4
+
+
+def test_repeated_outer_labels_are_charged_before_expansion(monkeypatch, caplog):
+    import unstructured.partition.pptx as pptx_partitioner
+
+    presentation, shape = chart_deck(hierarchical=True)
+    space = shape.chart._chartSpace
+    space.xpath(".//c:cat//c:lvl[2]/c:pt/c:v")[0].text = "x" * 200
+    monkeypatch.setattr(pptx_partitioner, "_MAX_CHART_CHARS", 6 * 350)
+    elements = partition_pptx(file=BytesIO(save(presentation)), languages=["eng"])
+    assert [element.text for element in elements] == ["Quarterly results"]
+    assert "presentation budget" in caplog.text
+
+
+def test_repeated_frames_share_title_budget(monkeypatch, caplog):
+    from copy import deepcopy
+
+    import unstructured.partition.pptx as pptx_partitioner
+
+    presentation, shape = chart_deck()
+    shape.chart.chart_title.text_frame.text = "x" * 200
+    shape._element.addnext(deepcopy(shape._element))
+    monkeypatch.setattr(pptx_partitioner, "_MAX_CHART_CHARS", 6 * 350)
+    elements = partition_pptx(file=BytesIO(save(presentation)), languages=["eng"])
+    assert sum(isinstance(element, Title) for element in elements) == 1
+    assert "presentation budget" in caplog.text
+
+
+def test_duplicate_points_still_consume_scan_budget(monkeypatch, caplog):
+    from copy import deepcopy
+
+    import unstructured.partition.pptx as pptx_partitioner
+
+    presentation, shape = chart_deck()
+    space = shape.chart._chartSpace
+    space.xpath(".//c:cat//c:pt")[1].set("idx", "0")
+    shape._element.addnext(deepcopy(shape._element))
+    count = len(space.xpath(".//c:plotArea//c:pt"))
+    monkeypatch.setattr(pptx_partitioner, "_MAX_CHART_POINTS", count)
+    elements = partition_pptx(file=BytesIO(save(presentation)), languages=["eng"])
+    assert [type(element) for element in elements] == [Title, Title]
+    assert "Skipping unsupported PPTX chart plot" in caplog.text
+    assert "presentation budget" in caplog.text
+
+
+def test_missing_chart_preserves_following_text():
+    presentation, shape = chart_deck()
+    space = shape.chart._chartSpace
+    space.remove(space.xpath("./c:chart")[0])
+    presentation.slides[0].shapes.add_textbox(
+        Inches(1), Inches(6), Inches(5), Inches(1)
+    ).text = "Following content"
+    elements = partition_pptx(file=BytesIO(save(presentation)), languages=["eng"])
+    assert [element.text for element in elements] == ["Following content"]
