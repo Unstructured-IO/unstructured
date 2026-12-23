@@ -150,6 +150,19 @@ def test_elements_from_dicts_checkbox_without_text_defaults_to_empty():
     assert checkbox.text == ""
 
 
+def test_elements_from_dicts_checkbox_non_string_text_defaults_to_empty():
+    element_dicts = json.loads(
+        json.dumps([{"type": "CheckBox", "checked": True, "text": {"label": "x"}}])
+    )
+
+    (checkbox,) = base.elements_from_dicts(element_dicts)
+
+    assert isinstance(checkbox, CheckBox)
+    assert checkbox.checked is True
+    assert checkbox.text == ""
+    assert base.elements_to_text([checkbox]) == ""
+
+
 def test_convert_to_csv(tmp_path: str):
     output_csv_path = os.path.join(tmp_path, "isd_data.csv")
     elements = [Title(text="Title 1"), NarrativeText(text="Narrative 1")]
