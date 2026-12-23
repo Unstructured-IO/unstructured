@@ -692,6 +692,21 @@ def test_elements_to_html_group_by_page(
     mock_elements_to_html_tags.assert_not_called()
 
 
+def test_elements_to_html_preserves_page_numbers_when_repartitioned() -> None:
+    """Reading a grouped export should recover its original page numbers."""
+    elements = [
+        Title("First topic", metadata=ElementMetadata(page_number=3)),
+        Title("Second topic", metadata=ElementMetadata(page_number=5)),
+    ]
+
+    result = partition_html(text=elements_to_html(elements), languages=["eng"])
+
+    assert [(e.text, e.metadata.page_number) for e in result] == [
+        ("First topic", 3),
+        ("Second topic", 5),
+    ]
+
+
 def test_elements_to_html_invalid_html_template(
     mocker: MockerFixture, elements: list[Element]
 ) -> None:
