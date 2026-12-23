@@ -8,13 +8,15 @@ import gzip
 import io
 import itertools
 import lzma
+import os
 import random
 import socket
 import sys
 import tarfile
+import tempfile
 import zipfile
 from pathlib import Path
-from typing import NoReturn
+from typing import IO, Any, NoReturn, cast
 
 import pandas as pd
 import pytest
@@ -42,6 +44,7 @@ from unstructured.chunking.title import chunk_by_title
 from unstructured.cleaners.core import clean_extra_whitespace
 from unstructured.documents.elements import Table
 from unstructured.errors import UnprocessableEntityError
+from unstructured.file_utils.encoding import EncodingDetectionWarning
 from unstructured.partition import csv as csv_module
 from unstructured.partition.csv import (
     _CsvPartitioningContext,
@@ -55,6 +58,151 @@ from unstructured.partition.tsv import partition_tsv
 from unstructured.partition.utils.constants import UNSTRUCTURED_INCLUDE_DEBUG_METADATA
 
 EXPECTED_FILETYPE = "text/csv"
+
+
+def test_partition_csv_without_encoding_reads_the_utf_16_file_by_its_byte_order_mark():
+    elements = partition_csv(example_doc_path("stanley-cups-utf-16.csv"))
+
+    assert clean_extra_whitespace(elements[0].text) == EXPECTED_TEXT
+
+
+@pytest.mark.parametrize(
+    ("encoding", "rows"),
+    [
+        (
+            "cp949",
+            [
+                ["이름", "기관", "내용"],
+                ["홍길동", "국민건강보험공단", "건강검진 결과를 통보했습니다"],
+            ],
+        ),
+        (
+            "shift_jis",
+            [["名前", "都市", "備考"], ["山田太郎", "東京都", "健康診断の結果を通知しました"]],
+        ),
+    ],
+)
+def test_partition_csv_without_encoding_detects_a_legacy_code_page(
+    encoding: str, rows: list[list[str]], tmp_path: Path
+):
+    data = "".join(",".join(row) + "\r\n" for row in rows * 20).encode(encoding)
+    path = tmp_path / "legacy.csv"
+    path.write_bytes(data)
+
+    from_path = partition_csv(str(path), include_header=True)
+    from_file = partition_csv(file=io.BytesIO(data), include_header=True)
+
+    assert rows[1][2] in from_path[0].text
+    assert from_file[0].text == from_path[0].text
+
+
+@pytest.mark.parametrize("from_path", [True, False])
+def test_partition_csv_detects_legacy_encoding_after_first_mib(
+    tmp_path: Path, from_path: bool, mocker: MockFixture
+):
+    # Keep enough Korean text in the tail for the detector to identify the code page.
+    prefix = b"name,city\n" + (b"ASCII," + b"x" * 4096 + b"\n") * 256
+    city = "서울 똠방각하 뷁 건강검진 결과 통보"
+    tail = ("홍길동," + " ".join([city] * 130) + "\n") * 80
+    data = prefix + tail.encode("cp949")
+    path = tmp_path / "legacy.csv"
+    path.write_bytes(data)
+    stream = io.BytesIO(data)
+    stream.seek(1)
+    source: dict[str, Any] = {"filename": str(path)} if from_path else {"file": stream}
+    detect = mocker.spy(csv_module, "detect_file_encoding")
+
+    with pytest.warns(EncodingDetectionWarning):
+        (table,) = partition_csv(**source, include_header=True)
+
+    assert table.text.startswith("name city ASCII ")
+    assert table.text.endswith(city)
+    detect.assert_called_once_with(file=data)
+    if not from_path:
+        assert stream.tell() == 0
+
+    with pytest.raises(UnicodeDecodeError):
+        partition_csv(**source, include_header=True, encoding="utf-8")
+    assert detect.call_count == 1
+
+
+@pytest.mark.parametrize("codec", ["utf-16-le", "utf-16-be"])
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_partition_csv_without_encoding_reads_utf_16_records(codec: str, newline: str):
+    # -- binary lines split a UTF-16 "\n" between its two bytes, so the sniffer has to decode the
+    # -- sample as one text --
+    data = ("\ufeff" + newline.join(["a,b", "1,2", "3,4", "가,😀"]) + newline).encode(codec)
+
+    (table,) = partition_csv(file=io.BytesIO(data))
+
+    assert table.text == "a b 1 2 3 4 가 😀"
+
+
+def test_partition_csv_detects_encoding_from_a_sample_that_splits_a_surrogate_pair(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # -- BOM, "a", "," then the first half of the surrogate pair of "😀": the sample ends mid
+    # -- character but the file goes on, so the cut is not an error --
+    monkeypatch.setattr(csv_module, "_ENCODING_SAMPLE_BYTES", 8)
+    data = "\ufeffa,😀\n1,2\n".encode("utf-16-le")
+
+    assert csv_module.detect_delimited_text_encoding(io.BytesIO(data)) == "utf-16"
+    assert partition_csv(file=io.BytesIO(data))[0].text == "a 😀 1 2"
+
+
+def test_partition_csv_detects_encoding_through_short_reads():
+    class OneByteReads(io.BytesIO):
+        def read(self, size: int | None = -1) -> bytes:
+            return super().read(1 if size is None or size < 0 else min(size, 1))
+
+    data = "이름,내용\r\n홍길동,똠방각하 뷁\r\n".encode("cp949")
+
+    assert (csv_module.detect_delimited_text_encoding(OneByteReads(data)) or "").lower() == "cp949"
+    assert partition_csv(file=OneByteReads(data))[0].text == "이름 내용 홍길동 똠방각하 뷁"
+
+
+def test_partition_csv_rejects_an_oversized_file_without_reading_it_all(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setenv("CSV_MAX_CELLS", "50")
+    data = b"a,b\n" + b"1,2\n" * 1_000_000
+    n_bytes_read = 0
+
+    class CountingBytesIO(io.BytesIO):
+        def read(self, size: int | None = -1) -> bytes:
+            nonlocal n_bytes_read
+            chunk = super().read(size)
+            n_bytes_read += len(chunk)
+            return chunk
+
+    with pytest.raises(UnprocessableEntityError, match="CSV_MAX_CELLS"):
+        partition_csv(file=CountingBytesIO(data))
+
+    assert n_bytes_read <= csv_module._ENCODING_SAMPLE_BYTES + 4 * csv_module._CSV_CHUNK_CHARS
+
+
+def test_partition_csv_rejects_an_oversized_compressed_file_without_decompressing_it_all(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("CSV_MAX_CELLS", "50")
+    file_path = tmp_path / "table.csv.gz"
+    with gzip.open(file_path, "wb") as f:
+        f.write(b"a,b\n" + b"1,2\n" * 1_000_000)
+    n_bytes_read = 0
+    gzip_read = gzip.GzipFile.read
+
+    def counting_read(self: gzip.GzipFile, size: int | None = -1) -> bytes:
+        nonlocal n_bytes_read
+        chunk = gzip_read(self, size)
+        n_bytes_read += len(chunk)
+        return chunk
+
+    monkeypatch.setattr(gzip.GzipFile, "read", counting_read)
+
+    with pytest.raises(UnprocessableEntityError, match="CSV_MAX_CELLS"):
+        partition_csv(str(file_path))
+
+    assert n_bytes_read <= csv_module._ENCODING_SAMPLE_BYTES + 4 * csv_module._CSV_CHUNK_CHARS
 
 
 @pytest.mark.parametrize(
@@ -477,9 +625,7 @@ class Describe_CsvPartitioningContext:
         ctx = _CsvPartitioningContext.load(
             file_path=example_doc_path("stanley-cups.csv"),
             file=None,
-            encoding=None,
             include_header=True,
-            infer_table_structure=True,
         )
         assert isinstance(ctx, _CsvPartitioningContext)
 
@@ -488,12 +634,10 @@ class Describe_CsvPartitioningContext:
             _CsvPartitioningContext.load(
                 file_path=None,
                 file=None,
-                encoding=None,
                 include_header=True,
-                infer_table_structure=True,
             )
 
-    # -- .delimiter ---------------------------------------------
+    # -- .sniff_delimiter() --------------------------------------
 
     @pytest.mark.parametrize(
         "file_name",
@@ -506,15 +650,15 @@ class Describe_CsvPartitioningContext:
     )
     def it_auto_detects_the_delimiter_for_a_comma_delimited_CSV_file(self, file_name: str):
         ctx = _CsvPartitioningContext(example_doc_path(file_name))
-        assert ctx.delimiter == ","
+        assert ctx.sniff_delimiter("utf-8") == ","
 
     def and_it_auto_detects_the_delimiter_for_a_semicolon_delimited_CSV_file(self):
         ctx = _CsvPartitioningContext(example_doc_path("semicolon-delimited.csv"))
-        assert ctx.delimiter == ";"
+        assert ctx.sniff_delimiter("utf-8") == ";"
 
     def but_it_returns_None_as_the_delimiter_for_a_single_column_CSV_file(self):
         ctx = _CsvPartitioningContext(example_doc_path("single-column.csv"))
-        assert ctx.delimiter is None
+        assert ctx.sniff_delimiter("utf-8") is None
 
     # -- .header ------------------------------------------------
 
@@ -1371,3 +1515,229 @@ def test_wider_logical_records_match_explicit_padding_at_the_cell_limit(
     monkeypatch.setenv("CSV_MAX_CELLS", "11")
     with pytest.raises(UnprocessableEntityError, match="4 rows x 3 columns"):
         partitioner(file=io.BytesIO(data), include_header=include_header)
+
+
+class _Pipe(io.RawIOBase):
+    """A readable stream that cannot seek, like the read end of a pipe."""
+
+    def __init__(self, data: bytes) -> None:
+        """Hold `data` as the bytes the stream yields."""
+        self._data = io.BytesIO(data)
+
+    def readable(self) -> bool:
+        """Report the stream as readable, as a pipe's read end is."""
+        return True
+
+    def seekable(self) -> bool:
+        """Report the stream as not seekable, as a pipe's read end is."""
+        return False
+
+    def readinto(self, buffer: Any) -> int:
+        """Fill `buffer` from the held bytes; 0 once they are exhausted."""
+        chunk = self._data.read(len(buffer))
+        buffer[: len(chunk)] = chunk
+        return len(chunk)
+
+
+class _ReaderWithoutSeekable:
+    """A readable, rewinding adapter that does not provide the optional `seekable()` query."""
+
+    def __init__(self, stream: io.BytesIO) -> None:
+        """Wrap `stream`, exposing its reads and seeks and nothing else."""
+        self._stream = stream
+
+    def read(self, size: int = -1) -> bytes:
+        """Read up to `size` bytes of the wrapped stream."""
+        return self._stream.read(size)
+
+    def readline(self, size: int = -1) -> bytes:
+        """Read one line of up to `size` bytes of the wrapped stream."""
+        return self._stream.readline(size)
+
+    def readlines(self, hint: int = -1) -> list[bytes]:
+        """Read the lines of the wrapped stream, at least until `hint` bytes."""
+        return self._stream.readlines(hint)
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
+        """Move the wrapped stream's position; the new position."""
+        return self._stream.seek(offset, whence)
+
+    def tell(self) -> int:
+        """The wrapped stream's position."""
+        return self._stream.tell()
+
+
+class _ReaderRaisingWouldBlock(io.RawIOBase):
+    """A readable stream that cannot seek and whose every read raises `BlockingIOError`."""
+
+    def readable(self) -> bool:
+        """Report the stream as readable."""
+        return True
+
+    def seekable(self) -> bool:
+        """Report the stream as not seekable."""
+        return False
+
+    def readinto(self, buffer: Any) -> int:
+        """Raise, as a non-blocking stream set to raise on a would-block read does."""
+        raise BlockingIOError
+
+
+@pytest.fixture
+def spooled_copies(monkeypatch: pytest.MonkeyPatch) -> list[IO[bytes]]:
+    """Every temporary file `partition_csv()` copies a `file` that cannot seek to."""
+    copies: list[IO[bytes]] = []
+    spooled_temporary_file = tempfile.SpooledTemporaryFile
+
+    def recording_spooled_temporary_file(*args: Any, **kwargs: Any) -> IO[bytes]:
+        """Make the spooled temporary file as `tempfile` would, and record it in `copies`."""
+        copy = spooled_temporary_file(*args, **kwargs)
+        copies.append(copy)
+        return copy
+
+    monkeypatch.setattr(tempfile, "SpooledTemporaryFile", recording_spooled_temporary_file)
+    return copies
+
+
+@pytest.mark.parametrize("include_header", [False, True])
+@pytest.mark.parametrize("text", ["a,b\n1,2\n", "a;b\n1;2\n"])
+def test_partition_csv_reads_a_stream_that_cannot_seek(text: str, include_header: bool):
+    """A stream that cannot seek partitions into the table the same bytes give from a `BytesIO`."""
+    (expected,) = partition_csv(file=io.BytesIO(text.encode()), include_header=include_header)
+    (actual,) = partition_csv(
+        file=io.BufferedReader(_Pipe(text.encode())), include_header=include_header
+    )
+
+    assert actual.text == expected.text == "a b 1 2"
+    assert actual.metadata.text_as_html == expected.metadata.text_as_html
+
+
+@pytest.mark.parametrize("include_header", [False, True])
+def test_partition_csv_keeps_a_wider_row_from_a_stream_that_cannot_seek(include_header: bool):
+    """The width the size check measures on the copy is the width the read gets from it (#4683)."""
+    data = b"a,b\n1,2,3\n"
+
+    (expected,) = partition_csv(file=io.BytesIO(data), include_header=include_header)
+    (actual,) = partition_csv(file=io.BufferedReader(_Pipe(data)), include_header=include_header)
+
+    assert actual.text == expected.text
+    assert actual.text == ("a b Unnamed: 2 1 2 3" if include_header else "a b 1 2 3")
+    assert actual.metadata.text_as_html == expected.metadata.text_as_html
+
+
+def test_partition_csv_from_a_real_pipe(spooled_copies: list[IO[bytes]]):
+    """A real pipe's read end is consumed once, left open, and its copy is closed."""
+    reader_fd, writer_fd = os.pipe()
+    with os.fdopen(writer_fd, "wb") as writer:
+        writer.write(b"a,b\n1,2\n")
+    with os.fdopen(reader_fd, "rb") as reader:
+        assert not reader.seekable()
+
+        (table,) = partition_csv(file=reader)
+
+        assert table.text == "a b 1 2"
+        # -- the stream is consumed and left open for its caller, and its copy is gone --
+        assert reader.read() == b""
+        assert not reader.closed
+    assert len(spooled_copies) == 1
+    assert spooled_copies[0].closed
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a non-blocking pipe read is a POSIX behaviour")
+@pytest.mark.parametrize("prefix", [b"", b"a,b\n1,2\n"], ids=["before-any-bytes", "after-a-prefix"])
+def test_partition_csv_rejects_a_stream_whose_read_would_block(
+    prefix: bytes, spooled_copies: list[IO[bytes]]
+):
+    """A non-blocking stream whose read would block is refused, not read as a prefix of itself."""
+    reader_fd, writer_fd = os.pipe()
+    os.set_blocking(reader_fd, False)
+    with (
+        os.fdopen(writer_fd, "wb", buffering=0) as writer,
+        os.fdopen(reader_fd, "rb", buffering=0) as reader,
+    ):
+        assert not reader.seekable()
+        writer.write(prefix)
+
+        # -- a read with nothing to return gives `None` here, which must not pass for end-of-file --
+        with pytest.raises(ValueError, match="blocking"):
+            partition_csv(file=reader)
+
+        # -- the stream is left open, and a later write is still there for its caller to read --
+        writer.write(b"3,4\n")
+        assert reader.read() == b"3,4\n"
+        assert not reader.closed
+    assert len(spooled_copies) == 1
+    assert spooled_copies[0].closed
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a non-blocking pipe read is a POSIX behaviour")
+def test_partition_csv_reads_a_nonblocking_pipe_whose_writer_has_closed():
+    """A non-blocking stream with all its data readable through EOF partitions like any other."""
+    reader_fd, writer_fd = os.pipe()
+    os.set_blocking(reader_fd, False)
+    with os.fdopen(writer_fd, "wb") as writer:
+        writer.write(b"a,b\n1,2\n")
+    with os.fdopen(reader_fd, "rb", buffering=0) as reader:
+        assert not reader.seekable()
+
+        (table,) = partition_csv(file=reader)
+
+        assert table.text == "a b 1 2"
+        assert reader.read() == b""
+        assert not reader.closed
+
+
+def test_partition_csv_propagates_a_read_that_raises_would_block(spooled_copies: list[IO[bytes]]):
+    """A read that raises `BlockingIOError` rather than returning `None` propagates as it is."""
+    stream = _ReaderRaisingWouldBlock()
+
+    with pytest.raises(BlockingIOError):
+        partition_csv(file=cast(IO[bytes], stream))
+
+    assert not stream.closed
+    assert len(spooled_copies) == 1
+    assert spooled_copies[0].closed
+
+
+def test_partition_csv_closes_the_copy_it_made_when_the_size_check_rejects_the_stream(
+    monkeypatch: pytest.MonkeyPatch, spooled_copies: list[IO[bytes]]
+):
+    """The size check reads the copy before Pandas does, and the copy is closed when it raises."""
+    monkeypatch.setenv("CSV_MAX_CELLS", "3")
+
+    with pytest.raises(UnprocessableEntityError, match="CSV_MAX_CELLS"):
+        partition_csv(file=io.BufferedReader(_Pipe(b"a,b\n1,2\n")))
+
+    assert len(spooled_copies) == 1
+    assert spooled_copies[0].closed
+
+
+def test_partition_csv_rewinds_a_file_that_can_seek_and_copies_none_of_it(
+    spooled_copies: list[IO[bytes]],
+):
+    """A seekable `file` is read from its start wherever it was left, then rewound; no copy."""
+    stream = io.BytesIO(b"a,b\n1,2\n")
+    stream.seek(3)  # -- left partway through the first record by an earlier reader --
+
+    (table,) = partition_csv(file=stream)
+
+    assert table.text == "a b 1 2"
+    assert stream.tell() == 0
+    assert not stream.closed
+    assert spooled_copies == []
+
+
+def test_partition_csv_rewinds_a_reader_without_a_seekable_query(
+    spooled_copies: list[IO[bytes]],
+):
+    """A reader with no `seekable()` query is rewound exactly as a seekable one is."""
+    stream = io.BytesIO(b"a,b\n1,2\n")
+    reader = _ReaderWithoutSeekable(stream)
+    reader.seek(3)  # -- left partway through the first record by an earlier reader --
+
+    (table,) = partition_csv(file=cast(IO[bytes], reader))
+
+    assert table.text == "a b 1 2"
+    assert stream.tell() == 0
+    assert not stream.closed
+    assert spooled_copies == []

@@ -9,6 +9,8 @@ import io
 import itertools
 import os
 import re
+import shutil
+import tempfile
 from functools import cached_property, partial
 from typing import IO, Any, Callable, Iterator, NoReturn, cast
 
@@ -19,6 +21,7 @@ from unstructured.chunking import add_chunking_strategy
 from unstructured.common.html_table import HtmlTable
 from unstructured.documents.elements import Element, ElementMetadata, Table
 from unstructured.errors import UnprocessableEntityError
+from unstructured.file_utils.encoding import detect_file_encoding
 from unstructured.file_utils.model import FileType
 from unstructured.partition.common.common import exactly_one
 from unstructured.partition.common.metadata import apply_metadata, get_last_modified_date
@@ -53,9 +56,14 @@ def partition_csv(
         its address as `url` to `partition()`.
     file
         A file-like object using "rb" mode --> open(filename, "rb"). Exactly one of `filename`
-        and `file` must be provided.
+        and `file` must be provided. A stream whose `seekable()` query returns `False`, such as the
+        read end of a pipe, is read once into a temporary file. A read of it that returns `None`
+        because it would block raises `ValueError`, and a read that raises `BlockingIOError`
+        propagates it.
     encoding
-        The encoding method used to decode the text input. If None, utf-8 will be used.
+        The encoding used to decode the file. If omitted, detection is best-effort. Malformed
+        UTF-8 may decode as a legacy encoding with a warning. Pass `encoding="utf-8"` for strict
+        UTF-8 decoding.
     include_header
         Determines whether or not header info info is included in text and medatada.text_as_html.
     infer_table_structure
@@ -67,25 +75,20 @@ def partition_csv(
     """
     exactly_one(filename=filename, file=file)
 
-    ctx = _CsvPartitioningContext.load(
-        file_path=filename,
-        file=file,
-        encoding=encoding,
-        include_header=include_header,
-        infer_table_structure=infer_table_structure,
-    )
+    ctx = _CsvPartitioningContext.load(file_path=filename, file=file, include_header=include_header)
 
     csv.field_size_limit(CSV_FIELD_LIMIT)
-    with ctx.open() as file:
-        n_columns = check_cell_count(file, ctx.delimiter, ctx.encoding, header=include_header)
-    with ctx.open() as file:
-        dataframe = read_delimited_text(
-            file,
-            sep=ctx.delimiter,
-            header=ctx.header,
-            encoding=ctx.encoding,
-            n_columns=n_columns,
+    try:
+        # CSV historically treated an empty encoding string as a request for prefix detection.
+        if encoding == "":
+            with ctx.open() as file:
+                encoding = detect_delimited_text_encoding(file) or "utf-8"
+        dataframe = read_delimited_table(
+            ctx.open, delimiter=ctx.sniff_delimiter, header=ctx.header, encoding=encoding
         )
+    finally:
+        # -- close the copy made of a `file` that cannot seek, when there is one --
+        ctx.close()
 
     if not len(dataframe.columns):
         # -- an empty file holds no table --
@@ -151,6 +154,44 @@ def dataframe_to_html(dataframe: pd.DataFrame, *, header: bool) -> str:
         col: (lambda value: "" if pd.isna(value) else str(value)) for col in dataframe.columns
     }
     return dataframe.to_html(index=False, header=header, na_rep="", formatters=formatters)  # pyright: ignore
+
+
+def read_delimited_table(
+    open_source: Callable[[], contextlib.AbstractContextManager[IO[bytes]]],
+    *,
+    delimiter: str | Callable[[str | None], str | None],
+    header: int | None,
+    encoding: str | None,
+) -> pd.DataFrame:
+    """Check and read a table, with one full-source detection retry for an inferred encoding.
+
+    Each call to `open_source` starts at the same position in the decompressed input.
+    """
+
+    def read(codec: str | None) -> pd.DataFrame:
+        sep = delimiter(codec) if callable(delimiter) else delimiter
+        with open_source() as file:
+            n_columns = check_cell_count(file, sep, codec, header=header == 0)
+        with open_source() as file:
+            return read_delimited_text(
+                file, sep=sep, header=header, encoding=codec, n_columns=n_columns
+            )
+
+    codec = encoding
+    if codec is None:
+        with open_source() as file:
+            codec = detect_delimited_text_encoding(file)
+    try:
+        return read(codec)
+    except UnicodeDecodeError:
+        if encoding is not None:
+            raise
+
+    # Pass bytes so detection uses the source's logical start, including an offset in a stream.
+    with open_source() as file, io.BytesIO() as contents:
+        shutil.copyfileobj(file, contents, length=_CSV_CHUNK_CHARS)
+        codec = detect_file_encoding(file=contents.getvalue())[0]
+    return read(codec)
 
 
 def read_delimited_text(
@@ -505,6 +546,36 @@ def check_cell_count(
 _ONE_COLUMN_DELIMITER = "\x1f"
 
 _CSV_CHUNK_CHARS = 1 << 16
+# -- bytes sampled to detect the encoding of a CSV file that is not UTF-8 --
+_ENCODING_SAMPLE_BYTES = 1024 * 1024
+
+
+def detect_delimited_text_encoding(file: IO[bytes]) -> str | None:
+    """The encoding of a CSV or TSV `file` read from its current position, `None` for UTF-8.
+
+    At most `_ENCODING_SAMPLE_BYTES` are read, so the work before the cell-count check stays
+    bounded however large (or compressed) the file is. A sample that is valid UTF-8 means UTF-8,
+    as before. Any other sample is decoded by `detect_file_encoding()`, as `partition_text()`
+    detects encodings, so a file saved in a legacy code page such as cp949 or cp1252, or in UTF-16
+    with a byte-order mark, is read instead of failing with `UnicodeDecodeError`. Unless the
+    sample reaches the end of the file, a character cut off at its end is not an error.
+    """
+    sample = bytearray()
+    at_eof = False
+    while len(sample) < _ENCODING_SAMPLE_BYTES:
+        chunk = file.read(min(_CSV_CHUNK_CHARS, _ENCODING_SAMPLE_BYTES - len(sample)))
+        if not chunk:
+            at_eof = True
+            break
+        sample += chunk
+    data = bytes(sample)
+    try:
+        codecs.getincrementaldecoder("utf-8")().decode(data, final=at_eof)
+        return None
+    except UnicodeDecodeError:
+        pass
+    encoding, _ = detect_file_encoding(file=data, final=at_eof)
+    return encoding
 
 
 class _LoneCarriageReturnReader(io.TextIOBase):
@@ -969,6 +1040,39 @@ class _RecordWidths:
         return max(widest, n_delimiters + 1)
 
 
+# -- the most a copy of a stream that cannot seek holds in memory before it spills to a temporary
+# -- file, the same bound `partition_tsv()` gives the copy it makes of such a stream --
+_SPOOL_MAX_MEMORY_BYTES = 64 * 1024 * 1024
+# -- how much of `file` one read of the copy asks for --
+_SPOOL_COPY_CHUNK_BYTES = 1024 * 1024
+
+
+@contextlib.contextmanager
+def _spooled_copy(file: IO[bytes]) -> Iterator[IO[bytes]]:
+    """The rest of `file`, from where it stands, copied once to a temporary file.
+
+    `file` is read to its end, one chunk at a time. A non-blocking raw stream whose read would
+    block returns `None` rather than bytes, which `shutil.copyfileobj()` takes for end-of-file, so
+    the partitioners would be handed a prefix of the stream as if it were the whole file. Such a
+    read raises `ValueError` instead, and the copy is closed with nothing partitioned; a read that
+    raises `BlockingIOError` propagates it, closing the copy the same way. A non-blocking stream
+    whose data is all readable and whose writer has closed is read like any other.
+    """
+    with tempfile.SpooledTemporaryFile(max_size=_SPOOL_MAX_MEMORY_BYTES) as copy:
+        while True:
+            # -- a non-blocking raw stream gives `None` where a blocking one would wait --
+            chunk = cast("bytes | None", file.read(_SPOOL_COPY_CHUNK_BYTES))
+            if chunk is None:
+                raise ValueError(
+                    "file cannot be read to its end: a read would block (the stream is non-blocking"
+                    " and has nothing to give right now)"
+                )
+            if not chunk:
+                break
+            copy.write(chunk)
+        yield cast(IO[bytes], copy)
+
+
 class _CsvPartitioningContext:
     """Encapsulates the partitioning-run details.
 
@@ -980,35 +1084,24 @@ class _CsvPartitioningContext:
         self,
         file_path: str | None = None,
         file: IO[bytes] | None = None,
-        encoding: str | None = None,
         include_header: bool = False,
-        infer_table_structure: bool = True,
     ):
         self._file_path = file_path
         self._file = file
-        self._encoding = encoding
         self._include_header = include_header
-        self._infer_table_structure = infer_table_structure
+        self._copy_of_file: IO[bytes] | None = None
+        self._copy_scope = contextlib.ExitStack()  # -- closes the copy, see `.close()` --
 
     @classmethod
     def load(
         cls,
         file_path: str | None,
         file: IO[bytes] | None,
-        encoding: str | None,
         include_header: bool,
-        infer_table_structure: bool,
     ) -> _CsvPartitioningContext:
-        return cls(
-            file_path=file_path,
-            file=file,
-            encoding=encoding,
-            include_header=include_header,
-            infer_table_structure=infer_table_structure,
-        )._validate()
+        return cls(file_path=file_path, file=file, include_header=include_header)._validate()
 
-    @cached_property
-    def delimiter(self) -> str | None:
+    def sniff_delimiter(self, encoding: str | None) -> str | None:
         """The CSV delimiter, nominally a comma ",".
 
         `None` for a single-column CSV file which naturally has no delimiter.
@@ -1018,9 +1111,12 @@ class _CsvPartitioningContext:
 
         with self.open() as file:
             # -- read whole lines, sniffer can be confused by a trailing partial line --
-            data = "\n".join(
-                ln.decode(self._encoding or "utf-8") for ln in _read_whole_lines(file, num_bytes)
-            )
+            # -- decode the lines as one text: a multi-byte encoding such as UTF-16 splits
+            # -- a "\n" code unit between two binary lines --
+            decoder = codecs.getincrementaldecoder(encoding or "utf-8")()
+            text = decoder.decode(b"".join(_read_whole_lines(file, num_bytes)))
+            lines = text.split("\n")
+            data = "\n".join([ln + "\n" for ln in lines[:-1]] + ([lines[-1]] if lines[-1] else []))
 
         try:
             sample = _delimiter_sample(_normalize_line_endings(data))
@@ -1033,11 +1129,6 @@ class _CsvPartitioningContext:
     def header(self) -> int | None:
         """Identifies the header row, if any, to Pandas, by idx."""
         return 0 if self._include_header else None
-
-    @cached_property
-    def encoding(self) -> str | None:
-        """The encoding to use for reading the file."""
-        return self._encoding
 
     @cached_property
     def last_modified(self) -> str | None:
@@ -1066,12 +1157,38 @@ class _CsvPartitioningContext:
             with open_file_path(self._file_path) as file:
                 yield file
         else:
-            file = self._file
-            assert file is not None  # -- guaranteed by `._validate()` --
+            file = self._rereadable_file()
             # -- Be polite on principle. Reset file-pointer both before and after use --
             file.seek(0)
-            yield file
-            file.seek(0)
+            try:
+                yield file
+            finally:
+                file.seek(0)
+
+    def _rereadable_file(self) -> IO[bytes]:
+        """`self._file`, or the copy of it made for a stream that cannot seek back.
+
+        The delimiter sniff, the size check and the read each read `self._file` from its start.
+        A stream that cannot seek back, such as the read end of a pipe, can be read only once, so
+        the rest of it is copied once to a temporary file, which spills to disk when large, and
+        every read then takes the copy; `close()` removes it. A read that returns `None` because
+        it would block raises `ValueError` rather than end the copy early, and one that raises
+        `BlockingIOError` propagates it. A reader without the optional `seekable()` query is
+        rewound as it always has been.
+        """
+        if self._copy_of_file is not None:
+            return self._copy_of_file
+        file = cast(IO[bytes], self._file)  # -- guaranteed by `._validate()` --
+        seekable = getattr(file, "seekable", None)
+        if not callable(seekable) or seekable():
+            return file
+        self._copy_of_file = self._copy_scope.enter_context(_spooled_copy(file))
+        return self._copy_of_file
+
+    def close(self) -> None:
+        """Close the copy made of a `file` that cannot seek, when there is one."""
+        self._copy_scope.close()
+        self._copy_of_file = None
 
     def _validate(self) -> _CsvPartitioningContext:
         """Raise on invalid argument values."""

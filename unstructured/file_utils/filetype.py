@@ -911,6 +911,7 @@ class _TextFileDifferentiator:
         if extension in [
             ".csv",
             ".eml",
+            ".htm",
             ".html",
             ".json",
             ".markdown",
@@ -1004,7 +1005,7 @@ class _TextFileDifferentiator:
             with self._ctx.open() as file:
                 json.load(file)
             return True
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, UnicodeDecodeError):
             return False
 
 
