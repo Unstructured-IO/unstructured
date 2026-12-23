@@ -6,6 +6,7 @@ import pytest
 from unstructured.documents.coordinates import PixelSpace
 from unstructured.documents.elements import CoordinatesMetadata, Text
 from unstructured.partition.utils.sorting import (
+    coordinates_to_bbox,
     shrink_bbox,
     sort_bboxes_by_xy_cut,
     sort_page_elements,
@@ -37,9 +38,9 @@ def test_thin_boxes_remain_in_the_sorted_permutation(direction, size, order):
         ((20.2, 30.2, 20.8, 40.2), [0, 1, 2]),
         ((20.2, 30.2, 30.2, 30.8), [0, 1, 2]),
         ((20.2, 30.2, 20.8, 30.8), [0, 1, 2]),
-        ((20.2, 30.2, 20.2, 40.2), [0, 2, 1]),
-        ((20.2, 30.2, 30.2, 30.2), [0, 2, 1]),
-        ((20.2, 30.2, 20.2, 30.2), [0, 2, 1]),
+        ((20.2, 30.2, 20.2, 40.2), [0, 1, 2]),
+        ((20.2, 30.2, 30.2, 30.2), [0, 1, 2]),
+        ((20.2, 30.2, 20.2, 30.2), [0, 1, 2]),
     ],
 )
 def test_sorting_real_page_elements_preserves_positive_extents_only(
@@ -100,7 +101,16 @@ def test_truncation_gap_still_separates_touching_fractional_boxes():
     assert [element.text for element in result] == ["left", "right"]
 
 
-def test_zero_height_text_survives_a_split_created_by_a_thin_rule():
+def test_fractional_box_retains_both_extents_before_shrinking():
+    coordinates = CoordinatesMetadata(
+        points=((20.2, 30.2), (20.2, 30.8), (20.8, 30.8), (20.8, 30.2)),
+        system=PixelSpace(width=100, height=100),
+    )
+    assert coordinates_to_bbox(coordinates) == (20, 30, 21, 31)
+
+
+@pytest.mark.parametrize("direction", ["x", "y"])
+def test_zero_height_text_survives_a_split_created_by_a_thin_rule(direction):
     boxes = [(0, 0, 100, 50), (0, 60, 100, 60), (0, 80, 100, 81)]
     elements = []
     for text, (left, top, right, bottom) in zip(["A", "Z", "rule"], boxes):
@@ -111,5 +121,7 @@ def test_zero_height_text_survives_a_split_created_by_a_thin_rule():
         )
         elements.append(element)
 
-    assert sort_bboxes_by_xy_cut(np.array(boxes)) == [0, 2, 1]
-    assert [element.text for element in sort_page_elements(elements)] == ["A", "rule", "Z"]
+    indexes = sort_bboxes_by_xy_cut(np.array(boxes), xy_cut_primary_direction=direction)
+    result = sort_page_elements(elements, xy_cut_primary_direction=direction)
+    assert indexes == [0, 1, 2]
+    assert [element.text for element in result] == ["A", "Z", "rule"]
