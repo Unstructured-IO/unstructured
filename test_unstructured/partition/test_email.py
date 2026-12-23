@@ -190,6 +190,49 @@ def test_partition_email_reads_cp949_hangul_in_a_text_attachment_labelled_as_euc
     assert attached == ["똠방각하 뷁 회의 안내"]
 
 
+@pytest.mark.parametrize("charset", [None, "us-ascii"])
+def test_partition_email_reads_a_UTF_8_attachment_that_does_not_declare_its_charset(
+    charset: str | None,
+):
+    msg = EmailMessage()
+    msg["Subject"] = "Report"
+    msg.add_attachment(
+        "Ville,Responsable\nOrléans,Zoë Müller\n".encode(),
+        maintype="text",
+        subtype="csv",
+        filename="villes.csv",
+    )
+    if charset:
+        next(msg.iter_attachments()).set_param("charset", charset)
+
+    (table,) = partition_email(file=io.BytesIO(msg.as_bytes()), process_attachments=True)
+
+    assert table.metadata.filename == "villes.csv"
+    assert table.text == "Ville Responsable Orléans Zoë Müller"
+
+
+@pytest.mark.parametrize("cte", ["base64", "8bit"])
+@pytest.mark.parametrize("subtype", ["plain", "html"])
+def test_partition_email_reads_a_UTF_8_body_that_does_not_declare_its_charset(
+    subtype: str, cte: str
+):
+    text = "Réunion à Orléans avec Zoë"
+    body = text if subtype == "plain" else f"<html><body><p>{text}</p></body></html>"
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content(body.encode(), maintype="text", subtype=subtype, cte=cte)
+
+    assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == text
+
+
+def test_partition_email_does_not_guess_the_encoding_of_undeclared_text_that_is_not_UTF_8():
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content("Café at noon".encode("cp1252"), maintype="text", subtype="plain", cte="base64")
+
+    assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == "Caf\ufffd at noon"
+
+
 def test_partition_email_partitions_an_html_part_with_quoted_printable_encoded_ISO_8859_1_charset():
     elements = partition_email(
         example_doc_path("eml/email-no-utf8-2014-03-17.111517.eml"),
