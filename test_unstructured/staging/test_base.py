@@ -128,6 +128,28 @@ def test_elements_from_dicts_form():
     assert elements == [Form(text="Applicant Name: Jane Doe")]
 
 
+def test_elements_from_dicts_checkbox_preserves_text():
+    checkbox = CheckBox(checked=True, text="agree to terms", element_id="cb-1")
+
+    element_dicts = base.elements_to_dicts([checkbox])
+    assert element_dicts[0]["text"] == "agree to terms"
+
+    (roundtripped,) = base.elements_from_dicts(json.loads(json.dumps(element_dicts)))
+
+    assert isinstance(roundtripped, CheckBox)
+    assert roundtripped.checked is True
+    assert roundtripped.text == "agree to terms"
+    assert roundtripped.id == "cb-1"
+
+
+def test_elements_from_dicts_checkbox_without_text_defaults_to_empty():
+    (checkbox,) = base.elements_from_dicts([{"type": "CheckBox", "checked": False}])
+
+    assert isinstance(checkbox, CheckBox)
+    assert checkbox.checked is False
+    assert checkbox.text == ""
+
+
 def test_convert_to_csv(tmp_path: str):
     output_csv_path = os.path.join(tmp_path, "isd_data.csv")
     elements = [Title(text="Title 1"), NarrativeText(text="Narrative 1")]
