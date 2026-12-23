@@ -60,6 +60,8 @@ def clean_ordered_bullets(text) -> str:
     a.b This is a very important point -> This is a very important point
     """
     text_sp = text.split()
+    if not text_sp:
+        return text
     text_cl = " ".join(text_sp[1:])
     if any(["." not in text_sp[0], ".." in text_sp[0]]):
         return text
@@ -90,7 +92,7 @@ def clean_ligatures(text) -> str:
         "ﬂ": "fl",
         "ﬃ": "ffi",
         "ﬄ": "ffl",
-        "ﬅ": "ft",
+        "ﬅ": "st",  # U+FB05 LATIN SMALL LIGATURE LONG S T -> "st" (per Unicode NFKC)
         "ʪ": "ls",
         "œ": "oe",
         "Œ": "OE",
@@ -391,7 +393,7 @@ def remove_sentence_punctuation(s: str, exclude_punctuation: Optional[list]) -> 
     tbl_new = tbl.copy()
     if exclude_punctuation:
         for punct in exclude_punctuation:
-            del tbl_new[ord(punct)]
+            tbl_new.pop(ord(punct), None)
     s = s.translate(tbl_new)
     return s
 
@@ -403,7 +405,7 @@ def clean_extra_whitespace(text: str) -> str:
     -------
     ITEM 1.     BUSINESS -> ITEM 1. BUSINESS
     """
-    cleaned_text = re.sub(r"[\xa0\n]", " ", text)
+    cleaned_text = re.sub(r"[\xa0\r\n]", " ", text)
     cleaned_text = re.sub(r"([ ]{2,})", " ", cleaned_text)
     return cleaned_text.strip()
 
@@ -520,11 +522,12 @@ def clean_extra_whitespace_with_index_run(text: str) -> Tuple[str, np.ndarray]:
     Example
     -------
     ITEM 1.     BUSINESS -> ITEM 1. BUSINESS
-    array([0., 0., 0., 0., 0., 0., 0., 0., 4., 4., 4., 4., 4., 4., 4., 4., 4., 4., 4., 4.]))
+    array([0., 0., 0., 0., 0., 0., 0., 0., 1., 2., 3., 4., 4., 4., 4., 4., 4.,
+           4., 4., 4.]))
     """
 
-    # Replace non-breaking space and newlines with a space (using translation table for speed)
-    translate_table = {ord("\xa0"): ord(" "), ord("\n"): ord(" ")}
+    # Replace non-breaking space and line breaks with a space (using translation table for speed)
+    translate_table = {ord("\xa0"): ord(" "), ord("\r"): ord(" "), ord("\n"): ord(" ")}
     cleaned_text = text.translate(translate_table)
     # Collapse multiple spaces into one (keeps only single runs)
     cleaned_text = re.sub(r"([ ]{2,})", " ", cleaned_text)
@@ -535,7 +538,7 @@ def clean_extra_whitespace_with_index_run(text: str) -> Tuple[str, np.ndarray]:
 
     cleaned_len = len(cleaned_text)
 
-    ws_chars = {"\xa0", "\n"}  # For a quick lookup
+    ws_chars = {"\xa0", "\r", "\n"}  # For a quick lookup
 
     distance = 0
     original_index = 0
@@ -546,16 +549,16 @@ def clean_extra_whitespace_with_index_run(text: str) -> Tuple[str, np.ndarray]:
         c_clean = cleaned_text[cleaned_index]
 
         if c_orig == c_clean or (c_orig in ws_chars and c_clean == " "):
-            moved_indices[cleaned_index] = distance
+            moved_indices[original_index] = distance
             original_index += 1
             cleaned_index += 1
             continue
 
         distance += 1
-        moved_indices[cleaned_index] = distance
+        moved_indices[original_index] = distance
         original_index += 1
 
-    moved_indices[cleaned_index:] = distance
+    moved_indices[original_index:] = distance
 
     return cleaned_text, moved_indices
 

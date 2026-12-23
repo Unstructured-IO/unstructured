@@ -411,6 +411,37 @@ def test_catch_overlapping_and_nested_bboxes_handles_pages_that_are_not_in_ascen
     assert overlapping_cases == []
 
 
+def test_catch_overlapping_and_nested_bboxes_skips_elements_without_coordinates():
+    elements = [
+        NarrativeText(
+            text="no coordinates on page 1",
+            metadata=ElementMetadata(page_number=1),
+        ),
+        Title(
+            text="outer title",
+            coordinates=((0, 0), (0, 10), (10, 10), (10, 0)),
+            coordinate_system=PixelSpace(width=20, height=20),
+            metadata=ElementMetadata(page_number=1),
+        ),
+        Table(
+            text="inner table",
+            coordinates=((2, 2), (2, 8), (8, 8), (8, 2)),
+            coordinate_system=PixelSpace(width=20, height=20),
+            metadata=ElementMetadata(page_number=1),
+        ),
+    ]
+
+    overlapping_flag, overlapping_cases = utils.catch_overlapping_and_nested_bboxes(elements)
+
+    assert overlapping_flag is True
+    assert overlapping_cases[0]["overlapping_elements"] == [
+        "Title(ix=1)",
+        "Table(ix=2)",
+    ]
+    assert overlapping_cases[0]["parent_element"] == "Title(ix=1)"
+    assert overlapping_cases[0]["overlapping_case"] == "nested Table in Title"
+
+
 def test_only_returns_singleton_iterable():
     singleton_iterable = [42]
     result = utils.only(singleton_iterable)

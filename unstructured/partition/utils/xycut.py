@@ -133,7 +133,7 @@ def recursive_xy_cut(boxes: np.ndarray, indices: np.ndarray, res: List[int]):
     # project to the y-axis
     assert len(boxes) == len(indices)
 
-    _indices = boxes[:, 1].argsort()
+    _indices = boxes[:, 1].argsort(kind="stable")
     y_sorted_boxes = boxes[_indices]
     y_sorted_indices = indices[_indices]
 
@@ -153,7 +153,7 @@ def recursive_xy_cut(boxes: np.ndarray, indices: np.ndarray, res: List[int]):
         y_sorted_boxes_chunk = y_sorted_boxes[_indices]
         y_sorted_indices_chunk = y_sorted_indices[_indices]
 
-        _indices = y_sorted_boxes_chunk[:, 0].argsort()
+        _indices = y_sorted_boxes_chunk[:, 0].argsort(kind="stable")
         x_sorted_boxes_chunk = y_sorted_boxes_chunk[_indices]
         x_sorted_indices_chunk = y_sorted_indices_chunk[_indices]
 
@@ -190,7 +190,7 @@ def recursive_xy_cut_swapped(boxes: np.ndarray, indices: np.ndarray, res: List[i
 
     # Sort the bounding boxes based on x-coordinates (flipped)
     assert len(boxes) == len(indices)
-    _indices = boxes[:, 0].argsort()
+    _indices = boxes[:, 0].argsort(kind="stable")
     x_sorted_boxes = boxes[_indices]
     x_sorted_indices = indices[_indices]
 
@@ -211,7 +211,7 @@ def recursive_xy_cut_swapped(boxes: np.ndarray, indices: np.ndarray, res: List[i
         x_sorted_indices_chunk = x_sorted_indices[_indices]
 
         # Sort the sub-boxes based on y-coordinates (flipped)
-        _indices = x_sorted_boxes_chunk[:, 1].argsort()
+        _indices = x_sorted_boxes_chunk[:, 1].argsort(kind="stable")
         y_sorted_boxes_chunk = x_sorted_boxes_chunk[_indices]
         y_sorted_indices_chunk = x_sorted_indices_chunk[_indices]
 

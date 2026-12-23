@@ -115,7 +115,7 @@ def _minimum_containing_coords(*regions: TextRegions) -> np.ndarray:
 
 def _inferred_is_elementtype(
     inferred_layout: LayoutElements, etypes: Iterable[ElementType]
-) -> np.ndarry:
+) -> np.ndarray:
     inferred_text_idx = [
         idx
         for idx, class_name in inferred_layout.element_class_id_map.items()
@@ -129,7 +129,7 @@ def _inferred_is_elementtype(
     return inferred_is_etypes
 
 
-def _inferred_is_text(inferred_layout: LayoutElements) -> np.ndarry:
+def _inferred_is_text(inferred_layout: LayoutElements) -> np.ndarray:
     """return a boolean array masking for each element if it is non-image type (True) or image like
     type (False); image types are ElementType.FIGURE/IMAGE/PAGE_BREAK/TABLE"""
     return ~_inferred_is_elementtype(
@@ -149,7 +149,7 @@ def _merge_extracted_into_inferred_when_almost_the_same(
     extracted_layout: LayoutElements,
     inferred_layout: LayoutElements,
     same_region_threshold: float,
-) -> tuple[np.ndarray]:
+) -> np.ndarray:
     """merge exstracted elements that have almost the same bounding box as an inferrred element into
     that inferred element: a) the inferred element bounding box is updated, if needed, to be able to
     bound the merged extracted element; b) the inferred element uses the extracted element's text as
@@ -225,7 +225,7 @@ def _mark_non_table_inferred_for_removal_if_has_subregion_relationship(
     inferred_layout: LayoutElements,
     inferred_to_keep: np.ndarray,
     subregion_threshold: float,
-) -> np.ndaray:
+) -> np.ndarray:
     """
     Marking elements in inferred layout to remove after merging when:
     - if the inferred element is subregion of an extracted element
@@ -501,9 +501,10 @@ def process_page_layout_from_pdfminer(
                 page_number,
                 annotation_threshold,
             )
-            _, words = get_words_from_obj(obj, page_height)
-            for annot in annotations_within_element:
-                urls_metadata.append(map_bbox_and_index(words, annot))
+            if annotations_within_element:
+                _, words = get_words_from_obj(obj, page_height)
+                for annot in annotations_within_element:
+                    urls_metadata.append(map_bbox_and_index(words, annot))
 
         if hasattr(obj, "get_text"):
             inner_text_objects = extract_text_objects(obj)
@@ -1269,7 +1270,7 @@ def get_words_from_obj(
         start_index = 0
         last_char: LTChar | None = None  # Track last character for deduplication
 
-        for index, character in enumerate(text_line):
+        for character in text_line:
             if isinstance(character, LTChar):
                 # Skip duplicate characters (fake bold fix)
                 if (
@@ -1282,6 +1283,10 @@ def get_words_from_obj(
                 last_char = character
                 characters.append(character)
                 char = character.get_text()
+                # Link offsets address emitted Unicode text: duplicate glyphs add
+                # nothing, while one retained glyph can expand to several characters.
+                char_start = text_len
+                text_len += len(char)
 
                 if word and not char.strip():
                     words.append(
@@ -1302,7 +1307,7 @@ def get_words_from_obj(
                     word = ""
 
                 if len(word) == 0:
-                    start_index = text_len + index
+                    start_index = char_start
                     x1 = character.x0
                     y2 = height - character.y0
                     x2 = character.x1
@@ -1314,11 +1319,12 @@ def get_words_from_obj(
                 word += char
             else:
                 # Non-LTChar items (e.g., LTAnno) act as word boundaries
+                if hasattr(character, "get_text"):
+                    text_len += len(character.get_text())
                 words.append(
                     {"text": word, "bbox": (x1, y1, x2, y2), "start_index": start_index},
                 )
                 word = ""
-        text_len += len(text_line)
     return characters, words
 
 
