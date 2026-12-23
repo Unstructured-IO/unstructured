@@ -59,6 +59,18 @@ def test_extract_email_address():
     assert extract.extract_email_address(text) == ["im.rabn@npf.gov.nr"]
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Sinead O'Connor <Sinead.O'Connor@example.ie>", ["sinead.o'connor@example.ie"]),
+        ("miles.o'brien@example.com", ["miles.o'brien@example.com"]),
+        ("write to 'jane@example.com' today", ["jane@example.com"]),
+    ],
+)
+def test_extract_email_address_with_apostrophe(text, expected):
+    assert extract.extract_email_address(text) == expected
+
+
 def test_extract_ip_address():
     assert extract.extract_ip_address(EMAIL_META_DATA_INPUT) == [
         "ba23::58b5:2236:45g2:88h2",

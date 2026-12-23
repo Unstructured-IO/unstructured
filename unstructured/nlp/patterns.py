@@ -154,7 +154,9 @@ EMAIL_DATETIMETZ_PATTERN = (
 )
 EMAIL_DATETIMETZ_PATTERN_RE = re.compile(EMAIL_DATETIMETZ_PATTERN)
 
-EMAIL_ADDRESS_PATTERN = r"[a-z0-9\.\-+_]+@[a-z0-9\.\-+_]+\.[a-z]+"
+# NOTE - an apostrophe is part of the local part only between other characters ("o'brien"),
+# so the quotes around 'someone@example.com' are still left out.
+EMAIL_ADDRESS_PATTERN = r"[a-z0-9\.\-+_]++(?:'[a-z0-9\.\-+_]++)*+@[a-z0-9\.\-+_]+\.[a-z]+"
 EMAIL_ADDRESS_PATTERN_RE = re.compile(EMAIL_ADDRESS_PATTERN)
 
 ENDS_IN_PUNCT_PATTERN = r"[^\w\s]\Z"
