@@ -16,6 +16,7 @@ from docx.document import Document
 from docx.enum.section import WD_SECTION_START
 from docx.oxml.ns import nsmap, qn
 from docx.oxml.table import CT_Tbl
+from docx.oxml.text.hyperlink import CT_Hyperlink
 from docx.oxml.text.paragraph import CT_P
 from docx.oxml.xmlchemy import BaseOxmlElement
 from docx.parts.document import DocumentPart
@@ -26,7 +27,6 @@ from docx.table import _Cell, _Row
 from docx.text.hyperlink import Hyperlink
 from docx.text.pagebreak import RenderedPageBreak
 from docx.text.paragraph import Paragraph
-from docx.text.run import Run
 from lxml import etree
 from typing_extensions import TypeAlias
 
@@ -1236,15 +1236,15 @@ class _DocxPartitioner:
             Word uses hyperlinks for internal "jumps" within the document, as well as for web and
             other external locations. Only generate the external ones.
             """
+            p = paragraph._p
             offset = 0
-            for item in paragraph.iter_inner_content():
-                if isinstance(item, Run):
-                    offset += len(item.text)
-                elif isinstance(item, Hyperlink):  # pyright: ignore[reportUnnecessaryIsInstance]
-                    text = item.text
-                    url = item.url
-                    start_index = offset
-                    offset += len(text)
+            # -- the items that make up `_paragraph_text()`, so the offsets fit that text --
+            for e in _PARAGRAPH_TEXT_XPATH(p, depth=_text_box_depth(p)):
+                text = e.text
+                start_index = offset
+                offset += len(text)
+                if isinstance(e, CT_Hyperlink):
+                    url = Hyperlink(e, paragraph).url
                     # -- docx hyperlinks include "internal" links, like a table-of-contents
                     # -- (TOC) entry has a jump to the named heading in the document (e.g.
                     # -- '#_Toc147925734'. Such links have a fragment but not an address

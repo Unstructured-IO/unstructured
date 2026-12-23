@@ -2880,6 +2880,45 @@ def test_partition_docx_partitions_each_paragraph_of_nested_text_boxes_once(
 _INLINE_TEXT_BOX_XML = _drawingml_text_box_xml(_box_paragraph_xml("Inner."), placement="inline")
 
 
+@pytest.mark.parametrize(
+    ("style", "shape_text", "expected_text", "start_index"),
+    [
+        ("List Bullet", "\u2022 ", "guide", 0),
+        ("List Bullet", "\u2022 Read the ", "Read the guide", 9),
+        ("Normal", "Read the ", "Read the guide", 9),
+    ],
+)
+def test_partition_docx_counts_the_text_of_an_inline_shape_in_the_offset_of_a_link(
+    tmp_path: pathlib.Path, style: str, shape_text: str, expected_text: str, start_index: int
+):
+    path = str(tmp_path / "link-after-inline-shape.docx")
+    document = docx.Document()
+    paragraph = document.add_paragraph(style=style)
+    _add_shape_run(
+        paragraph, _drawingml_text_box_xml(_box_paragraph_xml(shape_text), placement="inline")
+    )
+    url_id = document.part.relate_to(
+        "https://example.com/",
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink",
+        is_external=True,
+    )
+    paragraph._p.append(
+        parse_xml(
+            f'<w:hyperlink {_W_NS} xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/'
+            f'relationships" r:id="{url_id}"><w:r><w:t>guide</w:t></w:r></w:hyperlink>'
+        )
+    )
+    document.save(path)
+
+    (element,) = partition_docx(path)
+
+    assert element.text == expected_text
+    assert element.metadata.links == [
+        {"text": "guide", "url": "https://example.com/", "start_index": start_index}
+    ]
+    assert element.text[start_index:] == "guide"
+
+
 @pytest.mark.parametrize("nested", [False, True], ids=["body", "nested-box"])
 def test_partition_docx_reads_one_representation_of_a_floating_text_box(
     tmp_path: pathlib.Path,
