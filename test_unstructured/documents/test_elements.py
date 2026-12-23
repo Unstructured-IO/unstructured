@@ -263,6 +263,10 @@ def test_coordinate_metadata_serdes():
             {"points": [[1.0, 2.0]], "system": "PixelSpace", "layout_width": 10},
             "requires layout_height",
         ),
+        (
+            {"points": [[1.0, 2.0]], "system": []},
+            r"Unknown coordinate system: \[\]",
+        ),
     ],
 )
 def test_coordinate_metadata_from_dict_reports_the_actual_cause(input_dict, expected_message):
@@ -277,6 +281,8 @@ def test_coordinate_metadata_from_dict_reports_the_actual_cause(input_dict, expe
         {"system": "WeirdSpace"},
         {"points": None, "system": "PixelSpace"},
         {"system": "PixelSpace", "layout_width": 10},
+        {"points": None, "system": []},
+        {"points": None, "system": {"name": "PixelSpace"}},
     ],
 )
 def test_coordinate_metadata_from_dict_without_points_preserves_empty_metadata(input_dict):
