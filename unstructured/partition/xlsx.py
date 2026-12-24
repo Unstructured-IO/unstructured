@@ -141,7 +141,11 @@ def _partition_sheet(
     )
     if header_only:
         first = next(
-            (i for i, name in enumerate(sheet.columns) if name != f"Unnamed: {i}"),
+            (
+                i
+                for i, name in enumerate(sheet.columns)
+                if pd.notna(name) and str(name).strip() and name != f"Unnamed: {i}"
+            ),
             len(sheet.columns),
         )
         if first == len(sheet.columns):
