@@ -400,12 +400,40 @@ def test_partition_audio_keeps_name_of_non_seekable_file(mock_get_agent, name):
     assert elements[0].metadata.filetype == "audio/mpeg"
 
 
+@pytest.mark.parametrize(
+    ("header", "expected"),
+    [
+        (b"fLaC", "audio/flac"),
+        (b"OggS\x00\x02" + b"\x00" * 20 + b"\x01\x1e\x01vorbis", "audio/ogg"),
+    ],
+)
+@patch("unstructured.partition.audio.SpeechToTextAgent.get_agent")
+def test_partition_audio_detects_type_of_non_seekable_file_from_its_content(
+    mock_get_agent, header, expected
+):
+    """With no name to go by, the type comes from the copied bytes, not from the WAV fallback."""
+    stream = _NonSeekableStream([header + b"\x00" * 60])
+    mock_get_agent.return_value.transcribe_segments.return_value = _ONE_SEGMENT
+
+    elements = partition_audio(file=stream)
+
+    assert elements[0].metadata.filetype == expected
+
+
+class _ClipPathLike:
+    """`PathLike` whose `str()` is its repr, like `os.DirEntry`."""
+
+    def __fspath__(self) -> str:
+        return "clip.mp3"
+
+
 @pytest.mark.parametrize("seekable", [True, False])
 @pytest.mark.parametrize(
     ("name", "expected"),
     [
         ("clip.mp3", "audio/mpeg"),  # -- stream name wins over `metadata_filename` --
         (Path("clip.mp3"), "audio/mpeg"),
+        (_ClipPathLike(), "audio/mpeg"),
         ("clip", "audio/flac"),  # -- no extension on the stream name, so `metadata_filename` --
         (7, "audio/flac"),  # -- a file descriptor, as `os.fdopen()` streams have --
     ],

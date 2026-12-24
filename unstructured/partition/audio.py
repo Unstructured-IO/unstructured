@@ -65,7 +65,12 @@ def partition_audio(
     filename
         Path to the audio file.
     file
-        File-like object opened in binary mode (e.g. ``open("audio.mp3", "rb")``).
+        File-like object opened in binary mode (e.g. ``open("audio.mp3", "rb")``). It is copied to
+        a temporary file with no limit on recording size, temporary storage or read time; callers
+        that need those limits must enforce them. A read that would block during the copy raises
+        ``ValueError``, whether or not the stream is seekable. A non-seekable stream, such as a
+        pipe or a streamed HTTP body, is read once, from its current position to EOF. The generic
+        ``partition()`` still needs a seekable input.
     language
         Optional ISO 639-1 language code for the spoken language (e.g. ``"en"``).
         When ``None``, the speech-to-text agent may auto-detect.
@@ -85,6 +90,7 @@ def partition_audio(
     audio_path: str
     if filename is not None:
         mime_type = _audio_mime_type(filename, None, metadata_filename)
+        set_partition_document_type_from_mime(mime_type)
         audio_path = filename
     else:
         assert file is not None  # guaranteed by exactly_one()
@@ -93,6 +99,8 @@ def partition_audio(
         seekable = not hasattr(file, "seekable") or file.seekable()
         if seekable:
             mime_type = _audio_mime_type(None, file, metadata_filename)
+            # -- recorded before the copy, so a failed copy still reports its document type --
+            set_partition_document_type_from_mime(mime_type)
             file.seek(0)
         audio_path = _copy_to_temp_file(file, _audio_suffix(file, metadata_filename))
         if not seekable:
@@ -103,8 +111,7 @@ def partition_audio(
             except BaseException:
                 Path(audio_path).unlink(missing_ok=True)
                 raise
-
-    set_partition_document_type_from_mime(mime_type)
+            set_partition_document_type_from_mime(mime_type)
 
     try:
         agent = SpeechToTextAgent.get_agent(stt_agent)
@@ -160,8 +167,10 @@ def _name_hint(file: IO[bytes], metadata_filename: str | None) -> str | None:
     non-seekable stream gets the same MIME type as a seekable stream with the same names.
     """
     name = getattr(file, "name", None)
-    if isinstance(name, (str, os.PathLike)) and Path(name).suffix:
-        return str(name)
+    if isinstance(name, os.PathLike):
+        name = os.fspath(name)  # -- `str()` of a `PathLike` can be its repr, e.g. `os.DirEntry` --
+    if isinstance(name, str) and Path(name).suffix:
+        return name
     return metadata_filename
 
 
