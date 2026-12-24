@@ -7,7 +7,7 @@ import pytest
 from unstructured.chunking.base import ChunkingOptions, PreChunkBuilder, TokenCounter
 from unstructured.chunking.basic import chunk_elements, iter_chunk_elements
 from unstructured.chunking.title import chunk_by_title, iter_chunks_by_title
-from unstructured.documents.elements import Element, ElementMetadata, Image, Text
+from unstructured.documents.elements import CodeSnippet, Element, ElementMetadata, Image, Text
 
 pytest.importorskip("tiktoken")
 
@@ -52,6 +52,28 @@ def test_token_chunking_bounds_repeated_prefix_encoding(
     assert all(chunk.metadata.filename == "source.pdf" for chunk in chunks)
     assert all(chunk.metadata.languages == ["eng"] for chunk in chunks)
     assert all(chunk.metadata.orig_elements is None for chunk in chunks)
+
+
+def test_token_split_skips_impossible_prefixes_after_long_whitespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Neither window probes nor nearby separators should encode the entire internal tab run."""
+    count = TokenCounter.count
+    max_tokens = 20
+    char_limit = max_tokens * TokenCounter("cl100k_base").max_token_bytes
+
+    def counted(self: TokenCounter, text: str) -> int:
+        """Fail before encoding a prefix that cannot possibly fit."""
+        assert len(text) <= char_limit
+        return count(self, text)
+
+    monkeypatch.setattr(TokenCounter, "count", counted)
+    text = "a" + "\t" * 4096 + "print(1) # done"
+    chunks = chunk_elements(
+        [CodeSnippet(text)], max_tokens=max_tokens, tokenizer="cl100k_base", overlap=2
+    )
+
+    assert [chunk.text for chunk in chunks] == ["a", "a print(1) # done"]
 
 
 def test_rejected_trial_does_not_change_the_current_prefix_count() -> None:

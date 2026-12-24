@@ -3042,6 +3042,7 @@ class _TextSplitter:
 
     def __init__(self, opts: ChunkingOptions):
         self._opts = opts
+        self._max_token_chars: int | None = None
 
     def __call__(self, s: str, prefix_len: int = 0) -> tuple[str, str]:
         """Return pair of strings split from `s` on the best match of configured patterns.
@@ -3126,13 +3127,24 @@ class _TextSplitter:
                 # -- without encoding it (a text-only table re-splits a barely shorter -- #
                 # -- suffix per chunk, so encoding the suffix here is quadratic) -- #
                 assert token_counter is not None  # token mode is the only caller
-                token_floor = -(-n // token_counter.max_token_bytes)
-                if token_floor > maxlen:
+                self._max_token_chars = maxlen * token_counter.max_token_bytes
+                if n > self._max_token_chars:
                     return False
                 return measure(s) <= maxlen
             if end == n:
                 return True
             end = min(n, 2 * end)
+
+    def _measure_token_candidate(self, text: str) -> int:
+        """Count a split candidate, returning an over-budget value for impossible fits.
+
+        A probe just past a long whitespace run can turn previously trimmed whitespace into
+        internal text. Reuse the bound from `_fits_token_budget` on the actual candidate,
+        without forcing a vocabulary scan for small inputs.
+        """
+        if self._max_token_chars is not None and len(text) > self._max_token_chars:
+            return self._opts.hard_max + 1
+        return self._opts.measure(text)
 
     def _split_by_tokens(self, s: str) -> tuple[str, str]:
         """Split text `s` on a separator boundary while respecting token limits.
@@ -3144,13 +3156,15 @@ class _TextSplitter:
         maxlen = self._opts.hard_max
         overlap = self._opts.overlap
         measure = self._opts.measure
+        if self._max_token_chars is not None and len(s) > self._max_token_chars:
+            measure = self._measure_token_candidate
 
         # -- bound the prospective chunk window: the last prefix position probed as fitting,
         # -- padded by a short margin so partial-token effects cannot hide a fitting candidate
         # -- just beyond it. The separator search is restricted to this window; without it a
         # -- separator-dense string makes the search quadratic in its length (a text-only table
         # -- routes its whole flattened text through here when HTML is disabled).
-        window_end = self._token_window_end(s, maxlen)
+        window_end = self._token_window_end(s, maxlen, measure)
         search_end = min(len(s), window_end + 16)
 
         # -- try each separator in order of preference --
@@ -3260,7 +3274,7 @@ class _TextSplitter:
 
         return fragment, remainder
 
-    def _token_window_end(self, s: str, maxlen: int) -> int:
+    def _token_window_end(self, s: str, maxlen: int, measure: Callable[[str], int]) -> int:
         """Last prefix length probed as fitting within `maxlen` tokens, at least 1.
 
         1 is the minimum so position zero cannot cause a non-progressing split; when even
@@ -3277,7 +3291,6 @@ class _TextSplitter:
         not the raw slice. Measuring a raw leading-whitespace prefix as `""` would let the window
         grow across a long indentation run and make the fallback scan quadratic.
         """
-        measure = self._opts.measure
         n = len(s)
         low, high = 1, 1
 
