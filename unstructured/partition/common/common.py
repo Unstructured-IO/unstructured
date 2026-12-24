@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import numbers
 import os
 import shutil
@@ -154,7 +155,9 @@ def layout_list_to_list_items(
                 text=text_segment.strip(),
                 coordinates=coordinates,
                 coordinate_system=coordinate_system,
-                metadata=metadata,
+                # -- each item mutates metadata later (page number, filename, parent_id), so they
+                # -- cannot share one ElementMetadata instance --
+                metadata=copy.deepcopy(metadata) if metadata is not None else None,
                 detection_origin=detection_origin,
             )
             list_items.append(item)
