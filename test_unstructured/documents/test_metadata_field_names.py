@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import copy
 import gc
 import weakref
@@ -17,9 +19,11 @@ def test_subclass_without_annotations_inherits_known_metadata_fields(copy_first:
         metadata = copy.deepcopy(metadata)
 
     assert metadata.page_number is None
+    assert "_known_field_names" not in vars(metadata)
     assert metadata.text_as_html is None
     assert dict(metadata.known_fields) == {"filename": "document.pdf"}
     assert metadata.to_dict() == {"filename": "document.pdf"}
+    assert "_known_field_names" not in vars(metadata)
 
 
 def test_subclasses_with_distinct_annotations_keep_their_own_field_definitions():
