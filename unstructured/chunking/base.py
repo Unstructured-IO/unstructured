@@ -1117,7 +1117,9 @@ class _Chunker:
             if field_name == "orig_elements":
                 continue
             if isinstance(value, DataSourceMetadata):
-                value = DataSourceMetadata.from_dict(value.to_dict())
+                copied = copy.copy(value)
+                copied.__dict__.update(value.to_dict())
+                value = copied
             else:
                 value = copy.deepcopy(value)
             setattr(metadata, field_name, value)

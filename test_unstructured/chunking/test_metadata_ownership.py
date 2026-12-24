@@ -1,4 +1,5 @@
 from copy import deepcopy
+from dataclasses import dataclass
 
 import pytest
 
@@ -102,3 +103,17 @@ def test_deep_record_locator_remains_independent(chunker):
     for _ in range(600):
         first = first[0]
     assert first == []
+
+
+@pytest.mark.parametrize("chunker", [chunk_elements, chunk_by_title])
+def test_chunk_keeps_data_source_subclass_and_detaches_extra_fields(chunker):
+    @dataclass
+    class FileSource(DataSourceMetadata):
+        filesize_bytes: int = 42
+
+    source = FileSource(record_locator={"path": ["a"]})
+    text = Text("example", metadata=ElementMetadata(data_source=source))
+    result = chunker([text])[0].metadata.data_source
+    assert isinstance(result, FileSource)
+    assert result.to_dict()["filesize_bytes"] == 42
+    assert result.record_locator is not source.record_locator
