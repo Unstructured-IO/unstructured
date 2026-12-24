@@ -642,13 +642,22 @@ def elements_to_ndjson(
 ) -> str:
     """Serialize `elements` to newline-delimited JSON.
 
+    Elements are serialized as consumed. Later mutations do not change earlier lines.
+
     Also writes the JSON to `filename` if it is provided, encoded using `encoding`.
 
     The JSON is returned as a string.
     """
-    # -- round and serialize one element at a time, without retaining the whole copied graph --
-    element_dicts = (_fix_metadata_field_precision((element,))[0].to_dict() for element in elements)
-    ndjson_str = ndjson_dumps(element_dicts, sort_keys=True)
+
+    def iter_dicts() -> Iterator[dict[str, Any]]:
+        state = _DataSourceCopyState()
+        for element in elements:
+            adjusted = _fix_metadata_field_precision((element,))[0]
+            with _data_source_copy_scope(state):
+                item = adjusted.to_dict()
+            yield item
+
+    ndjson_str = ndjson_dumps(iter_dicts(), sort_keys=True)
 
     if filename is not None:
         with open(filename, "w", encoding=encoding) as f:

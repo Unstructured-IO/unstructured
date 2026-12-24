@@ -1,10 +1,18 @@
+import gc
 import json
+import weakref
 from copy import deepcopy
 
 import pytest
 
 from unstructured.documents.coordinates import PixelSpace
-from unstructured.documents.elements import CheckBox, CoordinatesMetadata, ElementMetadata, Text
+from unstructured.documents.elements import (
+    CheckBox,
+    CoordinatesMetadata,
+    DataSourceMetadata,
+    ElementMetadata,
+    Text,
+)
 from unstructured.staging.base import elements_to_ndjson
 
 
@@ -60,3 +68,28 @@ def test_empty_element_iterator_serializes_to_an_empty_file(tmp_path):
 
     assert result == ""
     assert output.read_bytes() == b""
+
+
+def test_ndjson_releases_consumed_elements():
+    def source():
+        first = Text("first")
+        ref = weakref.ref(first)
+        yield first
+        del first
+        yield Text("second")
+        gc.collect()
+        assert ref() is None
+
+    assert len(elements_to_ndjson(source()).splitlines()) == 2
+
+
+def test_shared_locator_is_snapshotted_once_per_export():
+    data = DataSourceMetadata(record_locator={"path": ["original"]})
+
+    def source():
+        yield Text("first", metadata=ElementMetadata(data_source=data))
+        data.record_locator["path"].append("later")
+        yield Text("second", metadata=ElementMetadata(data_source=data))
+
+    for line in elements_to_ndjson(source()).splitlines():
+        assert json.loads(line)["metadata"]["data_source"]["record_locator"]["path"] == ["original"]
