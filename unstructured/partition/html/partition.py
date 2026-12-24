@@ -173,14 +173,30 @@ class HtmlPartitionerOptions:
         text = self._raw_html_text
         if not self._resolve_relative_urls or not text.strip():
             return text
-        root = etree.HTML(text)
+        huge_tree = os.environ.get("UNSTRUCTURED_HTML_HUGE_TREE", "").lower() in (
+            "1",
+            "true",
+            "yes",
+        )
+        parser = create_html_parser(huge_tree=huge_tree)
+        try:
+            root = etree.fromstring(text, parser)
+        except ValueError:
+            root = etree.fromstring(text.encode("utf-8"), parser)
         if root is None:
+            return text
+        if any(e.message.startswith("Excessive depth in document") for e in parser.error_log):
+            # Let the normal parser report the limit against the original, untruncated source.
             return text
         bases = root.xpath("//base[@href]")
         base_url = self._document_url or ""
-        if bases:
-            base_url = urljoin(base_url, bases[0].get("href", ""))
-        if urlsplit(base_url).scheme.lower() not in ("http", "https"):
+        try:
+            if bases:
+                base_url = urljoin(base_url, bases[0].get("href", ""))
+            base = urlsplit(base_url)
+            if base.scheme.lower() not in ("http", "https") or not base.hostname:
+                return text
+        except ValueError:
             return text
         for element in root.iter():
             if element.tag == "base":
@@ -188,7 +204,11 @@ class HtmlPartitionerOptions:
             for attribute in ("href", "src", "data-src"):
                 value = element.get(attribute)
                 if value:
-                    element.set(attribute, urljoin(base_url, value))
+                    try:
+                        resolved = urljoin(base_url, value)
+                    except ValueError:
+                        continue
+                    element.set(attribute, resolved)
         return etree.tostring(root, encoding="unicode", method="html")
 
     @cached_property
@@ -322,6 +342,11 @@ class _HtmlPartitioner:
             root = etree.fromstring(html_text, parser)
         except ValueError:
             root = etree.fromstring(html_text.encode("utf-8"), parser)
+
+        # -- a document of only comments or processing instructions parses to no root; treat it
+        # -- like an empty document so it partitions to no elements
+        if root is None:
+            root = etree.fromstring("<html><body></body></html>", parser)
 
         if any(
             entry.message.startswith("Excessive depth in document") for entry in parser.error_log

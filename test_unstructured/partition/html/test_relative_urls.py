@@ -73,3 +73,26 @@ def test_existing_default_keeps_relative_link_values():
         languages=["eng"],
     )[0]
     assert element.metadata.link_urls == ["source"]
+
+
+def test_bad_reference_does_not_prevent_resolution_of_other_links():
+    html = (
+        '<?xml version="1.0" encoding="UTF-8"?><html><head><base href="https://example.com/">'
+        '</head><body><p><a href="http://[foo">Bad</a> <a href="good">Good</a></p></body></html>'
+    )
+    element = partition_html(text=html, resolve_relative_urls=True, languages=["eng"])[0]
+    assert element.metadata.link_urls == ["http://[foo", "https://example.com/good"]
+
+
+def test_invalid_base_leaves_relative_link_intact():
+    html = '<base href="http://[foo"><p><a href="source">Source</a></p>'
+    element = partition_html(text=html, resolve_relative_urls=True, languages=["eng"])[0]
+    assert element.metadata.link_urls == ["source"]
+
+
+def test_resolution_honors_the_configured_parse_depth(monkeypatch):
+    monkeypatch.setenv("UNSTRUCTURED_HTML_HUGE_TREE", "1")
+    html = '<base href="https://example.com/">' + "<div>" * 300
+    html += '<p><a href="source">Source</a></p>' + "</div>" * 300
+    element = partition_html(text=html, resolve_relative_urls=True, languages=["eng"])[0]
+    assert element.metadata.link_urls == ["https://example.com/source"]
