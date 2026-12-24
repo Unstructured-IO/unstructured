@@ -98,7 +98,8 @@ def test_partition_msg_attachment_content_matches_the_standalone_document(
     assert all(e.metadata.filename == filename for e in attachment_elements)
 
 
-def test_extensionless_long_csv_matches_path_and_stream_detection(monkeypatch):
+def test_extensionless_long_csv_matches_path_and_stream_detection(monkeypatch, tmp_path):
+    pytest.importorskip("pandas")
     pytest.importorskip("magic")
     with open(example_doc_path("csv-with-long-lines.csv"), "rb") as source:
         payload = source.read()
@@ -108,7 +109,10 @@ def test_extensionless_long_csv_matches_path_and_stream_detection(monkeypatch):
     elements = partition_msg(example_doc_path("fake-email-attachment.msg"))
     attached = [e for e in elements if e.metadata.attached_to_filename]
     standalone = partition(file=io.BytesIO(payload), metadata_filename="unknown")
-    for result in (attached, standalone):
+    path = tmp_path / "unknown"
+    path.write_bytes(payload)
+    by_path = partition(filename=str(path))
+    for result in (attached, standalone, by_path):
         assert len(result) == 1
         assert result[0].category == "Table"
         assert result[0].metadata.filetype == "text/csv"
