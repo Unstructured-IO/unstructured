@@ -985,7 +985,9 @@ class _NullPicturePartitioner:
         for properties in picture._element.xpath("./p:nvPicPr/p:cNvPr"):
             parts = [properties.get(attr, "").strip() for attr in ("title", "descr")]
             # python-pptx defaults the description to the image basename.
-            if re.fullmatch(r"[^/\\]+\.(?:png|jpe?g|gif|bmp|tiff?|emf|wmf|svg|webp)", parts[1], re.I):
+            if re.fullmatch(
+                r"[^/\\]+\.(?:png|jpe?g|gif|bmp|tiff?|emf|wmf|svg|webp)", parts[1], re.I
+            ):
                 parts[1] = ""
             text = "\n".join(dict.fromkeys(part for part in parts if part))
             if text:
