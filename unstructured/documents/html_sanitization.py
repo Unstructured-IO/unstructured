@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import re
 
+import html5lib
 import nh3
 
 # -- Tags the ontology / convert paths legitimately emit. Anything outside this
@@ -201,16 +202,8 @@ _SCHEME_RE = re.compile(r"^([a-zA-Z][a-zA-Z0-9+.\-]*):")
 
 _REQUIRED_BLANK_TARGET_REL_VALUES: frozenset[str] = frozenset({"noopener", "noreferrer"})
 
-# -- Match an anchor start tag and detect `target="_blank"` / an existing `rel`
-# -- so we can add reverse-tabnabbing protection to new-tab links only. nh3's
-# -- output is well-formed (attribute values are escaped, so `>` never appears
-# -- inside one), which makes matching whole start tags with a regex safe. --
-_ANCHOR_START_TAG_RE = re.compile(r"<a\b[^>]*>", flags=re.IGNORECASE)
-_BLANK_TARGET_RE = re.compile(r"""\btarget\s*=\s*["']?_blank\b""", flags=re.IGNORECASE)
-_REL_ATTRIBUTE_RE = re.compile(
-    r"""\brel\s*=\s*(?P<quote>["'])(?P<value>.*?)(?P=quote)""",
-    flags=re.IGNORECASE,
-)
+_ANCHOR_START_RE = re.compile(r"<a(?=[\t\n\f\r />])", flags=re.IGNORECASE | re.ASCII)
+_HTML_NAMESPACE = "{http://www.w3.org/1999/xhtml}"
 
 _CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", flags=re.DOTALL)
 _CSS_UNSAFE_VALUE_RE = re.compile(
@@ -295,12 +288,12 @@ def _is_allowed_attribute_for_tag(name: str, tag_name: str | None) -> bool:
 
 
 def _link_rel_with_required_values(value: object | None) -> str:
-    existing_values = str(value or "").split()
+    existing_values = re.findall(r"[^\t\n\f\r ]+", str(value or ""))
     existing_lowered = {rel.lower() for rel in existing_values}
     missing_values = [
         rel for rel in sorted(_REQUIRED_BLANK_TARGET_REL_VALUES) if rel not in existing_lowered
     ]
-    return " ".join([*existing_values, *missing_values]).strip()
+    return " ".join([*existing_values, *missing_values])
 
 
 def sanitize_style_attribute(value: object) -> str:
@@ -394,19 +387,29 @@ def _add_rel_to_blank_target_links(html_fragment: str) -> str:
     actually open a new browsing context and leave same-tab links untouched.
     """
 
-    def add_rel(match: re.Match[str]) -> str:
-        tag = match.group(0)
-        if not _BLANK_TARGET_RE.search(tag):
-            return tag
+    if not _ANCHOR_START_RE.search(html_fragment):
+        return html_fragment
 
-        if rel_match := _REL_ATTRIBUTE_RE.search(tag):
-            rel = _link_rel_with_required_values(rel_match.group("value"))
-            return f"{tag[: rel_match.start('value')]}{rel}{tag[rel_match.end('value') :]}"
+    fragment = html5lib.parseFragment(html_fragment)
+    changed = False
+    for anchor in fragment.iter(f"{_HTML_NAMESPACE}a"):
+        if anchor.get("target", "").lower() != "_blank":
+            continue
+        existing_rel = anchor.get("rel")
+        rel = _link_rel_with_required_values(existing_rel)
+        if rel != existing_rel:
+            anchor.set("rel", rel)
+            changed = True
 
-        rel = " ".join(sorted(_REQUIRED_BLANK_TARGET_REL_VALUES))
-        return f'{tag[:-1].rstrip()} rel="{rel}">'
-
-    return _ANCHOR_START_TAG_RE.sub(add_rel, html_fragment)
+    if not changed:
+        return html_fragment
+    # The final HTML parser discards one leading newline inside a <pre>.
+    for pre in fragment.iter(f"{_HTML_NAMESPACE}pre"):
+        if pre.text and pre.text.startswith("\n"):
+            pre.text = "\n" + pre.text
+    return html5lib.serialize(
+        fragment, quote_attr_values="always", omit_optional_tags=False, escape_lt_in_attrs=True
+    )
 
 
 def sanitize_html_fragment(html_fragment: str) -> str:
@@ -420,8 +423,9 @@ def sanitize_html_fragment(html_fragment: str) -> str:
     attributes: dict[str, set[str]] = {"*": set(_GLOBAL_ATTRIBUTES)}
     for tag, attrs in _TAG_ATTRIBUTES.items():
         attributes[tag] = set(attrs)
-    cleaned = nh3.clean(
-        html_fragment,
+    # Keep the sanitizer as the final step after parsing and serializing the rel update.
+    return nh3.clean(
+        _add_rel_to_blank_target_links(html_fragment),
         tags=set(ALLOWED_TAGS),
         attributes=attributes,
         url_schemes=set(ALLOWED_URL_SCHEMES),
@@ -434,4 +438,3 @@ def sanitize_html_fragment(html_fragment: str) -> str:
         link_rel=None,
         strip_comments=True,
     )
-    return _add_rel_to_blank_target_links(cleaned)
