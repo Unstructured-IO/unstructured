@@ -84,3 +84,20 @@ def test_chunk_metadata_copy_keeps_original_elements_as_references(chunker):
     assert all(chunk.metadata.orig_elements is chunks[0].metadata.orig_elements for chunk in chunks)
     without_originals = chunker([source], max_characters=14, include_orig_elements=False)
     assert all(chunk.metadata.orig_elements is None for chunk in without_originals)
+
+
+@pytest.mark.parametrize("chunker", [chunk_elements, chunk_by_title])
+def test_deep_record_locator_remains_independent(chunker):
+    nested = []
+    for _ in range(600):
+        nested = [nested]
+    data = DataSourceMetadata(record_locator={"path": nested})
+    source = Text("alpha bravo charlie delta", metadata=ElementMetadata(data_source=data))
+    chunks = chunker([source], max_characters=12)
+    assert len(chunks) > 1
+    first = chunks[0].metadata.data_source.record_locator["path"]
+    second = chunks[1].metadata.data_source.record_locator["path"]
+    assert first is not nested and first is not second
+    for _ in range(600):
+        first = first[0]
+    assert first == []
