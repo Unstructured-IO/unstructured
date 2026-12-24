@@ -68,14 +68,15 @@ def partition_ndjson(
         The encoding method used to decode the input bytes when drawn from `filename` or `file`.
         Defaults to detecting the encoding when not specified.
     metadata_last_modified
-        The last modified date for the document.
+        Override the modification date for every element. By default, serialized elements
+        retain their individual source timestamps (including missing values). Arbitrary
+        records use the NDJSON file's modification time when a filename is supplied.
     """
     if text is not None and text.strip() == "" and not file and not filename:
         return []
 
     exactly_one(filename=filename, file=file, text=text)
 
-    last_modified = get_last_modified_date(filename) if filename else None
     file_text = ""
     if filename is not None:
         file_text = read_json_text(filename=filename, encoding=encoding)
@@ -104,12 +105,18 @@ def partition_ndjson(
     if is_rehydration:
         # -- Branch A: rehydrate serialized Unstructured elements --
         elements = rehydrate_elements(values)
+        # -- a rehydrated element keeps its serialized `last_modified` unless overridden --
+        if metadata_last_modified:
+            for element in elements:
+                element.metadata.last_modified = metadata_last_modified
     else:
         # -- Branch B: arbitrary NDJSON, strictly one Text element per line value --
         elements = [Text(text=pretty_json_text(value)) for value in values]
-
-    for element in elements:
-        element.metadata.last_modified = metadata_last_modified or last_modified
+        last_modified = metadata_last_modified or (
+            get_last_modified_date(filename) if filename else None
+        )
+        for element in elements:
+            element.metadata.last_modified = last_modified
 
     unique_element_ids = kwargs.get("unique_element_ids", False)
     if is_rehydration:
