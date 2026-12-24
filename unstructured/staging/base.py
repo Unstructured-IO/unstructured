@@ -7,6 +7,7 @@ import json
 import re
 import tempfile
 import zlib
+from collections import Counter
 from copy import copy
 from datetime import datetime
 from typing import Any, Iterable, Iterator, Optional, Sequence, cast
@@ -28,6 +29,7 @@ from unstructured.documents.elements import (
 )
 from unstructured.errors import DecompressedSizeExceededError
 from unstructured.file_utils.ndjson import dumps as ndjson_dumps
+from unstructured.logger import logger
 from unstructured.partition.common.common import exactly_one
 from unstructured.utils import Point, dependency_exists, requires_dependencies
 
@@ -202,8 +204,12 @@ def elements_from_base64_gzipped_json(b64_encoded_elements: str) -> list[Element
 
 
 def elements_from_dicts(element_dicts: Iterable[dict[str, Any]]) -> list[Element]:
-    """Convert a list of element-dicts to a list of elements."""
+    """Convert a list of element-dicts to a list of elements.
+
+    An element-dict whose `type` is missing or not recognized is skipped, with a warning.
+    """
     elements: list[Element] = []
+    skipped: Counter[str] = Counter()
 
     for item in element_dicts:
         element_id: str = item.get("element_id", None)
@@ -225,6 +231,16 @@ def elements_from_dicts(element_dicts: Iterable[dict[str, Any]]) -> list[Element
             elements.append(
                 CheckBox(checked=item["checked"], element_id=element_id, metadata=metadata)
             )
+        else:
+            skipped[repr(item["type"]) if item.get("type") is not None else "missing"] += 1
+
+    if skipped:
+        # -- one warning per call, not per element: a version skew can affect thousands of them --
+        logger.warning(
+            "Skipped %d element(s) with a missing or unrecognized type: %s",
+            sum(skipped.values()),
+            ", ".join(f"{type_} ({n})" for type_, n in skipped.most_common(10)),
+        )
 
     return elements
 

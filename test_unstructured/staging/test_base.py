@@ -1,5 +1,6 @@
 import csv
 import json
+import logging
 import os
 import pathlib
 import platform
@@ -116,6 +117,34 @@ def test_elements_from_dicts():
         ListItem(text="Blurb3"),
         ListItem(text="Blurb4"),
     ]
+
+
+def test_elements_from_dicts_warns_once_about_skipped_types(caplog: pytest.LogCaptureFixture):
+    element_dicts = [
+        {"text": "Blurb1", "type": "NarrativeText"},
+        {"text": "secret text", "type": "FromTheFuture"},
+        {"text": "secret text", "type": "FromTheFuture"},
+        {"text": "secret text"},
+    ]
+
+    with caplog.at_level(logging.WARNING, logger="unstructured"):
+        elements = base.elements_from_dicts(element_dicts)
+
+    assert elements == [NarrativeText(text="Blurb1")]
+    assert [r.getMessage() for r in caplog.records] == [
+        "Skipped 3 element(s) with a missing or unrecognized type: 'FromTheFuture' (2), missing (1)"
+    ]
+
+
+def test_elements_from_dicts_does_not_warn_when_nothing_is_skipped(
+    caplog: pytest.LogCaptureFixture,
+):
+    with caplog.at_level(logging.WARNING, logger="unstructured"):
+        base.elements_from_dicts(
+            [{"text": "Blurb1", "type": "Title"}, {"type": "CheckBox", "checked": True}]
+        )
+
+    assert caplog.records == []
 
 
 def test_elements_from_dicts_form():
