@@ -38,3 +38,26 @@ def test_service_errors_are_not_silently_treated_as_empty_documents(method):
         getattr(agent, method)(Image.new("RGB", (4, 4)))
 
     assert agent.client.document_text_detection.call_count == 1
+
+
+def test_populated_annotation_supplies_both_text_and_regions(mocker):
+    paragraph = {
+        "bounding_box": {"vertices": [{"x": 1, "y": 2}, {"x": 7, "y": 9}]},
+        "words": [{"symbols": [{"text": "A"}]}],
+    }
+    annotation = TextAnnotation(
+        text="A", pages=[{"blocks": [{"paragraphs": [paragraph]}]}]
+    )
+    agent = _agent(AnnotateImageResponse(full_text_annotation=annotation))
+    build = mocker.patch(
+        "unstructured.partition.pdf_image.inference_utils.build_layout_elements_from_ocr_regions"
+    )
+
+    agent.get_layout_elements_from_image(Image.new("RGB", (10, 10)))
+
+    agent.client.document_text_detection.assert_called_once()
+    build.assert_called_once()
+    assert build.call_args.kwargs["ocr_text"] == "A"
+    regions = build.call_args.kwargs["ocr_regions"]
+    assert list(regions.texts) == ["A"]
+    assert regions.element_coords.tolist() == [[1, 2, 7, 9]]

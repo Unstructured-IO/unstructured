@@ -3,10 +3,13 @@ from __future__ import annotations
 import contextlib
 import copy
 import enum
+import functools
+import inspect
 import io
 import os
 import re
 import struct
+import tempfile
 import warnings
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any, Generator, Iterator, NoReturn, Optional, Union, cast
@@ -85,8 +88,14 @@ from unstructured.partition.utils.constants import (
     OCRMode,
     PartitionStrategy,
 )
+from unstructured.partition.utils.progress import (
+    STAGE_OCR,
+    STAGE_TEXT,
+    ProgressCallback,
+    progress_requested,
+    report_page_progress,
+)
 from unstructured.partition.utils.sorting import coord_has_valid_points, sort_page_elements
-from unstructured.patches.pdfminer import patch_psparser
 from unstructured.telemetry import (
     mark_partition_ocr_used,
     partition_runtime_telemetry,
@@ -98,12 +107,6 @@ from unstructured.utils import first, requires_dependencies
 if TYPE_CHECKING:
     from unstructured_inference.inference.layout import DocumentLayout
     from unstructured_inference.inference.layoutelement import LayoutElement
-
-
-# Correct a bug that was introduced by a previous patch to
-# pdfminer.six, causing needless and unsuccessful repairing of PDFs
-# which were not actually broken.
-patch_psparser()
 
 
 RE_MULTISPACE_INCLUDING_NEWLINES = re.compile(pattern=r"\s+", flags=re.DOTALL)
@@ -184,6 +187,8 @@ def partition_pdf(
     pdfminer_char_margin: Optional[float] = None,
     pdfminer_line_overlap: Optional[float] = None,
     pdfminer_word_margin: Optional[float] = 0.185,
+    progress_callback: Optional[ProgressCallback] = None,
+    show_progress: bool = False,
     **kwargs: Any,
 ) -> list[Element]:
     """Parses a pdf document into a list of interpreted elements.
@@ -255,6 +260,16 @@ def partition_pdf(
         If two characters on the same line are further apart than this margin then they are
         considered to be two separate words, and an intermediate space will be added for
         readability. The margin is specified relative to the width of the character.
+    progress_callback
+        Called with a `PartitionProgress` each time a page finishes, so a caller can show
+        its own progress indicator for a long document. The `stage` is "text" while the text
+        layer is read and "ocr" while rendered pages are run through OCR; `pages_done` counts
+        from 1 within the stage and `total_pages` is the page count when it is known. Off by
+        default. Callback failures are logged and disable that callback for the stage;
+        extraction continues.
+    show_progress
+        If True, a `tqdm` progress bar is drawn on stderr for each stage. Off by default.
+        Progress-bar failures are logged and do not interrupt extraction.
     """
 
     exactly_one(filename=filename, file=file)
@@ -282,6 +297,8 @@ def partition_pdf(
         pdfminer_char_margin=pdfminer_char_margin,
         pdfminer_line_overlap=pdfminer_line_overlap,
         pdfminer_word_margin=pdfminer_word_margin,
+        progress_callback=progress_callback,
+        show_progress=show_progress,
         **kwargs,
     )
 
@@ -311,6 +328,8 @@ def partition_pdf_or_image(
     pdfminer_word_margin: Optional[float] = 0.185,
     ocr_agent: str = OCR_AGENT_TESSERACT,
     table_ocr_agent: str = OCR_AGENT_TESSERACT,
+    progress_callback: Optional[ProgressCallback] = None,
+    show_progress: bool = False,
     **kwargs: Any,
 ) -> list[Element]:
     """Parses a pdf or image document into a list of interpreted elements."""
@@ -334,6 +353,12 @@ def partition_pdf_or_image(
 
     extracted_elements: list[list[Element]] = []
     pdf_text_extractable = False
+
+    # -- the page count is only read when someone is listening for progress, so the default
+    # -- path does not pay for a second parse of the document.
+    progress_total_pages: Optional[int] = None
+    if not is_image and progress_requested(progress_callback, show_progress):
+        progress_total_pages = _count_pdf_pages_for_progress(filename=filename, file=file)
 
     if not is_image:
         # -- fast reads text only through PDFMiner, so a vector-heavy PDF is still extracted
@@ -360,6 +385,9 @@ def partition_pdf_or_image(
                     starting_page_number=starting_page_number,
                     password=password,
                     pdfminer_config=pdfminer_config,
+                    progress_callback=progress_callback,
+                    show_progress=show_progress,
+                    progress_total_pages=progress_total_pages,
                     **kwargs,
                 )
                 pdf_text_extractable = any(
@@ -430,6 +458,8 @@ def partition_pdf_or_image(
                 pdfminer_config=pdfminer_config,
                 ocr_agent=ocr_agent,
                 table_ocr_agent=table_ocr_agent,
+                progress_callback=progress_callback,
+                show_progress=show_progress,
                 **kwargs,
             )
             # NOTE(crag): do not call _process_uncategorized_text_elements here, because
@@ -456,6 +486,9 @@ def partition_pdf_or_image(
                 metadata_last_modified=metadata_last_modified or last_modified,
                 starting_page_number=starting_page_number,
                 password=password,
+                progress_callback=progress_callback,
+                show_progress=show_progress,
+                progress_total_pages=progress_total_pages,
                 **kwargs,
             )
             return _process_uncategorized_text_elements(elements)
@@ -577,25 +610,35 @@ def _process_pdfminer_pages(
     starting_page_number: int = 1,
     password: Optional[str] = None,
     pdfminer_config: Optional[PDFMinerConfig] = None,
+    progress_callback: Optional[ProgressCallback] = None,
+    show_progress: bool = False,
+    progress_total_pages: Optional[int] = None,
     **kwargs,
 ) -> list[list[Element]]:
     """Uses PDFMiner to split a document into pages and process them."""
 
-    return [
-        _pdfminer_page_elements(
-            page,
-            page_layout,
-            page_number=page_number,
-            filename=filename,
-            metadata_last_modified=metadata_last_modified,
-            languages=languages,
-            annotation_threshold=annotation_threshold,
-        )
+    elements: list[list[Element]] = []
+    with report_page_progress(
+        STAGE_TEXT, progress_total_pages, progress_callback, show_progress
+    ) as reporter:
         for page_number, (page, page_layout) in enumerate(
             open_pdfminer_pages_generator(fp, password=password, pdfminer_config=pdfminer_config),
             start=starting_page_number,
-        )
-    ]
+        ):
+            elements.append(
+                _pdfminer_page_elements(
+                    page,
+                    page_layout,
+                    page_number=page_number,
+                    filename=filename,
+                    metadata_last_modified=metadata_last_modified,
+                    languages=languages,
+                    annotation_threshold=annotation_threshold,
+                )
+            )
+            if reporter:
+                reporter.page_done()
+    return elements
 
 
 @requires_dependencies("pdfminer")
@@ -673,9 +716,10 @@ def _pdfminer_page_elements(
                 page_number,
                 annotation_threshold,
             )
-            _, words = get_words_from_obj(obj, height)
-            for annot in annotations_within_element:
-                urls_metadata.append(map_bbox_and_index(words, annot))
+            if annotations_within_element:
+                _, words = get_words_from_obj(obj, height)
+                for annot in annotations_within_element:
+                    urls_metadata.append(map_bbox_and_index(words, annot))
 
         if hasattr(obj, "get_text"):
             # Use deduplication to handle fake bold text (characters rendered twice)
@@ -748,6 +792,24 @@ def _get_pdf_page_number(
     else:
         raise ValueError("Either 'file' or 'filename' must be provided.")
     return number_of_pages
+
+
+def _count_pdf_pages_for_progress(
+    filename: str = "",
+    file: Optional[bytes | IO[bytes]] = None,
+) -> Optional[int]:
+    """The document's page count for progress totals, or None when it cannot be read.
+
+    Progress reporting must never make partitioning fail, so a document pypdf cannot open
+    simply reports without a total.
+    """
+    try:
+        if isinstance(file, bytes):
+            return PdfReader(io.BytesIO(file)).get_num_pages()
+        return _get_pdf_page_number(filename=filename, file=file)
+    except Exception as e:
+        logger.debug("Could not count PDF pages for progress reporting: %s", e)
+        return None
 
 
 def check_pdf_hi_res_max_pages_exceeded(
@@ -1214,6 +1276,14 @@ def _enable_detect_vertical_if_rotated(
     return pdfminer_config
 
 
+@functools.lru_cache(maxsize=1)
+def _inference_reuses_page_images() -> bool:
+    """Whether the installed unstructured-inference accepts pre-rendered page images."""
+    from unstructured_inference.inference.layout import DocumentLayout
+
+    return "image_paths" in inspect.signature(DocumentLayout.from_file).parameters
+
+
 def _rotation_corrections_from_layout(inferred_document_layout) -> list[int]:
     """Per-page rotations unstructured-inference applied to the page images to make their
     text upright. Mirrored onto the pdfminer coordinates so both layers share one frame."""
@@ -1252,6 +1322,8 @@ def _partition_pdf_or_image_local(
     pdfminer_config: Optional[PDFMinerConfig] = None,
     ocr_agent: str = OCR_AGENT_TESSERACT,
     table_ocr_agent: str = OCR_AGENT_TESSERACT,
+    progress_callback: Optional[ProgressCallback] = None,
+    show_progress: bool = False,
     **kwargs: Any,
 ) -> list[Element]:
     """Partition using package installed locally"""
@@ -1272,7 +1344,9 @@ def _partition_pdf_or_image_local(
     from unstructured.partition.pdf_image.form_extraction import run_form_extraction
     from unstructured.partition.pdf_image.ocr import process_data_with_ocr, process_file_with_ocr
     from unstructured.partition.pdf_image.pdf_image_utils import (
+        _pdf_source_path,
         check_element_types_to_extract,
+        convert_pdf_to_image,
         save_elements,
     )
     from unstructured.partition.pdf_image.pdfminer_processing import (
@@ -1303,7 +1377,7 @@ def _partition_pdf_or_image_local(
 
     skip_analysis_dump = env_config.ANALYSIS_DUMP_OD_SKIP
 
-    def _run_layout_inference(processor, source):
+    def _run_layout_inference(processor, source, image_paths):
         try:
             return processor(
                 source,
@@ -1312,6 +1386,7 @@ def _partition_pdf_or_image_local(
                 pdf_image_dpi=pdf_image_dpi,
                 password=password,
                 **model_render_kwargs,
+                **({"image_paths": image_paths} if image_paths is not None else {}),
             )
         except PdfRenderTooLargeError as exc:
             raise UnprocessableEntityError(str(exc)) from exc
@@ -1332,171 +1407,200 @@ def _partition_pdf_or_image_local(
             logger.info("PDF text extraction failed, skip text extraction...")
             return [], []
 
-    if file is None:
-        inferred_document_layout = _run_layout_inference(process_file_with_model, filename)
-        _record_image_layout_document_type(inferred_document_layout, is_image)
+    with tempfile.TemporaryDirectory() as page_image_dir:
+        # The pages are rendered once and shared by layout inference, OCR and image extraction.
+        page_image_paths: Optional[list[str]] = None
+        if not is_image and _inference_reuses_page_images():
+            with _pdf_source_path(filename, file) as source_path:
+                page_image_paths = cast(
+                    list[str],
+                    convert_pdf_to_image(
+                        source_path,
+                        dpi=pdf_image_dpi,
+                        output_folder=page_image_dir,
+                        path_only=True,
+                        password=password,
+                    ),
+                )
 
-        pdfminer_config = _enable_detect_vertical_if_rotated(
-            inferred_document_layout,
-            pdfminer_config,
-        )
+        if file is None:
+            inferred_document_layout = _run_layout_inference(
+                process_file_with_model, filename, page_image_paths
+            )
+            _record_image_layout_document_type(inferred_document_layout, is_image)
 
-        extracted_layout, layouts_links = _extract_text_layer(
-            process_file_with_pdfminer,
-            inferred_document_layout,
-            pdfminer_config,
-            filename=filename,
-        )
+            pdfminer_config = _enable_detect_vertical_if_rotated(
+                inferred_document_layout,
+                pdfminer_config,
+            )
 
-        if analysis:
-            if not analyzed_image_output_dir_path:
-                if env_config.GLOBAL_WORKING_DIR_ENABLED:
-                    analyzed_image_output_dir_path = str(
-                        Path(env_config.GLOBAL_WORKING_PROCESS_DIR) / "annotated"
+            extracted_layout, layouts_links = _extract_text_layer(
+                process_file_with_pdfminer,
+                inferred_document_layout,
+                pdfminer_config,
+                filename=filename,
+            )
+
+            if analysis:
+                if not analyzed_image_output_dir_path:
+                    if env_config.GLOBAL_WORKING_DIR_ENABLED:
+                        analyzed_image_output_dir_path = str(
+                            Path(env_config.GLOBAL_WORKING_PROCESS_DIR) / "annotated"
+                        )
+                    else:
+                        analyzed_image_output_dir_path = str(Path.cwd() / "annotated")
+                os.makedirs(analyzed_image_output_dir_path, exist_ok=True)
+                if not skip_analysis_dump:
+                    od_model_layout_dumper = ObjectDetectionLayoutDumper(
+                        layout=inferred_document_layout,
+                        model_name=hi_res_model_name,
                     )
-                else:
-                    analyzed_image_output_dir_path = str(Path.cwd() / "annotated")
-            os.makedirs(analyzed_image_output_dir_path, exist_ok=True)
-            if not skip_analysis_dump:
-                od_model_layout_dumper = ObjectDetectionLayoutDumper(
-                    layout=inferred_document_layout,
-                    model_name=hi_res_model_name,
-                )
-                extracted_layout_dumper = ExtractedLayoutDumper(
-                    layout=[layout.as_list() for layout in extracted_layout],
-                )
-                ocr_layout_dumper = OCRLayoutDumper()
-        # NOTE(christine): merged_document_layout = extracted_layout + inferred_layout
-        merged_document_layout = merge_inferred_with_extracted_layout(
-            inferred_document_layout=inferred_document_layout,
-            extracted_layout=extracted_layout,
-            hi_res_model_name=hi_res_model_name,
-        )
-
-        final_document_layout = process_file_with_ocr(
-            filename,
-            merged_document_layout,
-            extracted_layout=extracted_layout,
-            is_image=is_image,
-            infer_table_structure=infer_table_structure,
-            ocr_agent=ocr_agent,
-            ocr_languages=ocr_languages,
-            ocr_mode=ocr_mode,
-            pdf_image_dpi=pdf_image_dpi,
-            ocr_layout_dumper=ocr_layout_dumper,
-            password=password,
-            table_ocr_agent=table_ocr_agent,
-        )
-    else:
-        inferred_document_layout = _run_layout_inference(process_data_with_model, file)
-        _record_image_layout_document_type(inferred_document_layout, is_image)
-
-        if hasattr(file, "seek"):
-            file.seek(0)
-
-        pdfminer_config = _enable_detect_vertical_if_rotated(
-            inferred_document_layout,
-            pdfminer_config,
-        )
-
-        extracted_layout, layouts_links = _extract_text_layer(
-            process_data_with_pdfminer,
-            inferred_document_layout,
-            pdfminer_config,
-            file=file,
-        )
-
-        if analysis:
-            if not analyzed_image_output_dir_path:
-                if env_config.GLOBAL_WORKING_DIR_ENABLED:
-                    analyzed_image_output_dir_path = str(
-                        Path(env_config.GLOBAL_WORKING_PROCESS_DIR) / "annotated"
+                    extracted_layout_dumper = ExtractedLayoutDumper(
+                        layout=[layout.as_list() for layout in extracted_layout],
                     )
-                else:
-                    analyzed_image_output_dir_path = str(Path.cwd() / "annotated")
-            if not skip_analysis_dump:
-                od_model_layout_dumper = ObjectDetectionLayoutDumper(
-                    layout=inferred_document_layout,
-                    model_name=hi_res_model_name,
-                )
-                extracted_layout_dumper = ExtractedLayoutDumper(
-                    layout=[layout.as_list() for layout in extracted_layout],
-                )
-                ocr_layout_dumper = OCRLayoutDumper()
+                    ocr_layout_dumper = OCRLayoutDumper()
+            # NOTE(christine): merged_document_layout = extracted_layout + inferred_layout
+            merged_document_layout = merge_inferred_with_extracted_layout(
+                inferred_document_layout=inferred_document_layout,
+                extracted_layout=extracted_layout,
+                hi_res_model_name=hi_res_model_name,
+            )
 
-        # NOTE(christine): merged_document_layout = extracted_layout + inferred_layout
-        merged_document_layout = merge_inferred_with_extracted_layout(
-            inferred_document_layout=inferred_document_layout,
-            extracted_layout=extracted_layout,
-            hi_res_model_name=hi_res_model_name,
-        )
+            final_document_layout = process_file_with_ocr(
+                filename,
+                merged_document_layout,
+                extracted_layout=extracted_layout,
+                is_image=is_image,
+                infer_table_structure=infer_table_structure,
+                ocr_agent=ocr_agent,
+                ocr_languages=ocr_languages,
+                ocr_mode=ocr_mode,
+                pdf_image_dpi=pdf_image_dpi,
+                ocr_layout_dumper=ocr_layout_dumper,
+                password=password,
+                table_ocr_agent=table_ocr_agent,
+                image_paths=page_image_paths,
+                progress_callback=progress_callback,
+                show_progress=show_progress,
+            )
+        else:
+            inferred_document_layout = _run_layout_inference(
+                process_data_with_model, file, page_image_paths
+            )
+            _record_image_layout_document_type(inferred_document_layout, is_image)
 
-        if hasattr(file, "seek"):
-            file.seek(0)
-        final_document_layout = process_data_with_ocr(
-            file,
-            merged_document_layout,
-            extracted_layout=extracted_layout,
-            is_image=is_image,
-            infer_table_structure=infer_table_structure,
-            ocr_agent=ocr_agent,
-            ocr_languages=ocr_languages,
-            ocr_mode=ocr_mode,
-            pdf_image_dpi=pdf_image_dpi,
-            ocr_layout_dumper=ocr_layout_dumper,
-            password=password,
-            table_ocr_agent=table_ocr_agent,
-        )
+            if hasattr(file, "seek"):
+                file.seek(0)
 
-    # vectorization of the data structure ends here
-    final_document_layout = clean_pdfminer_inner_elements(final_document_layout)
+            pdfminer_config = _enable_detect_vertical_if_rotated(
+                inferred_document_layout,
+                pdfminer_config,
+            )
 
-    elements = document_to_element_list(
-        final_document_layout,
-        sortable=True,
-        include_page_breaks=include_page_breaks,
-        last_modification_date=metadata_last_modified,
-        # NOTE(crag): do not attempt to derive ListItem's from a layout-recognized "list"
-        # block with NLP rules. Otherwise, the assumptions in
-        # unstructured.partition.common::layout_list_to_list_items often result in weird chunking.
-        infer_list_items=False,
-        languages=languages,
-        starting_page_number=starting_page_number,
-        layouts_links=layouts_links,
-        **kwargs,
-    )
+            extracted_layout, layouts_links = _extract_text_layer(
+                process_data_with_pdfminer,
+                inferred_document_layout,
+                pdfminer_config,
+                file=file,
+            )
 
-    extract_image_block_types = check_element_types_to_extract(extract_image_block_types)
-    #  NOTE(christine): `extract_images_in_pdf` would deprecate
-    #  (but continue to support for a while)
-    if extract_images_in_pdf:
-        save_elements(
-            elements=elements,
+            if analysis:
+                if not analyzed_image_output_dir_path:
+                    if env_config.GLOBAL_WORKING_DIR_ENABLED:
+                        analyzed_image_output_dir_path = str(
+                            Path(env_config.GLOBAL_WORKING_PROCESS_DIR) / "annotated"
+                        )
+                    else:
+                        analyzed_image_output_dir_path = str(Path.cwd() / "annotated")
+                if not skip_analysis_dump:
+                    od_model_layout_dumper = ObjectDetectionLayoutDumper(
+                        layout=inferred_document_layout,
+                        model_name=hi_res_model_name,
+                    )
+                    extracted_layout_dumper = ExtractedLayoutDumper(
+                        layout=[layout.as_list() for layout in extracted_layout],
+                    )
+                    ocr_layout_dumper = OCRLayoutDumper()
+
+            # NOTE(christine): merged_document_layout = extracted_layout + inferred_layout
+            merged_document_layout = merge_inferred_with_extracted_layout(
+                inferred_document_layout=inferred_document_layout,
+                extracted_layout=extracted_layout,
+                hi_res_model_name=hi_res_model_name,
+            )
+
+            if hasattr(file, "seek"):
+                file.seek(0)
+            final_document_layout = process_data_with_ocr(
+                file,
+                merged_document_layout,
+                extracted_layout=extracted_layout,
+                is_image=is_image,
+                infer_table_structure=infer_table_structure,
+                ocr_agent=ocr_agent,
+                ocr_languages=ocr_languages,
+                ocr_mode=ocr_mode,
+                pdf_image_dpi=pdf_image_dpi,
+                ocr_layout_dumper=ocr_layout_dumper,
+                password=password,
+                table_ocr_agent=table_ocr_agent,
+                image_paths=page_image_paths,
+                progress_callback=progress_callback,
+                show_progress=show_progress,
+            )
+
+        # vectorization of the data structure ends here
+        final_document_layout = clean_pdfminer_inner_elements(final_document_layout)
+
+        elements = document_to_element_list(
+            final_document_layout,
+            sortable=True,
+            include_page_breaks=include_page_breaks,
+            last_modification_date=metadata_last_modified,
+            # NOTE(crag): do not attempt to derive ListItem's from a layout-recognized "list"
+            # block with NLP rules. Otherwise, the assumptions in
+            # unstructured.partition.common::layout_list_to_list_items often result in weird
+            # chunking.
+            infer_list_items=False,
+            languages=languages,
             starting_page_number=starting_page_number,
-            element_category_to_save=ElementType.IMAGE,
-            filename=filename,
-            file=file,
-            is_image=is_image,
-            pdf_image_dpi=pdf_image_dpi,
-            extract_image_block_to_payload=extract_image_block_to_payload,
-            output_dir_path=extract_image_block_output_dir,
+            layouts_links=layouts_links,
+            **kwargs,
         )
 
-    for el_type in extract_image_block_types:
-        if extract_images_in_pdf and el_type == ElementType.IMAGE:
-            continue
+        extract_image_block_types = check_element_types_to_extract(extract_image_block_types)
+        #  NOTE(christine): `extract_images_in_pdf` would deprecate
+        #  (but continue to support for a while)
+        if extract_images_in_pdf:
+            save_elements(
+                elements=elements,
+                starting_page_number=starting_page_number,
+                element_category_to_save=ElementType.IMAGE,
+                filename=filename,
+                file=file,
+                is_image=is_image,
+                pdf_image_dpi=pdf_image_dpi,
+                extract_image_block_to_payload=extract_image_block_to_payload,
+                output_dir_path=extract_image_block_output_dir,
+                image_paths=page_image_paths,
+            )
 
-        save_elements(
-            elements=elements,
-            starting_page_number=starting_page_number,
-            element_category_to_save=el_type,
-            filename=filename,
-            file=file,
-            is_image=is_image,
-            pdf_image_dpi=pdf_image_dpi,
-            extract_image_block_to_payload=extract_image_block_to_payload,
-            output_dir_path=extract_image_block_output_dir,
-        )
+        for el_type in extract_image_block_types:
+            if extract_images_in_pdf and el_type == ElementType.IMAGE:
+                continue
+
+            save_elements(
+                elements=elements,
+                starting_page_number=starting_page_number,
+                element_category_to_save=el_type,
+                filename=filename,
+                file=file,
+                is_image=is_image,
+                pdf_image_dpi=pdf_image_dpi,
+                extract_image_block_to_payload=extract_image_block_to_payload,
+                output_dir_path=extract_image_block_output_dir,
+                image_paths=page_image_paths,
+            )
 
     out_elements = []
     for el in elements:
@@ -1610,6 +1714,9 @@ def _partition_pdf_or_image_with_ocr(
     metadata_last_modified: Optional[str] = None,
     starting_page_number: int = 1,
     password: Optional[str] = None,
+    progress_callback: Optional[ProgressCallback] = None,
+    show_progress: bool = False,
+    progress_total_pages: Optional[int] = None,
     **kwargs: Any,
 ):
     """Partitions an image or PDF using OCR. For PDFs, each page is converted
@@ -1622,22 +1729,10 @@ def _partition_pdf_or_image_with_ocr(
         image = PILImage.open(file) if file is not None else PILImage.open(filename)
         images.append(image)
 
-        for page_number, image in enumerate(images, start=starting_page_number):
-            page_elements = _partition_pdf_or_image_with_ocr_from_image(
-                image=image,
-                languages=languages,
-                ocr_languages=ocr_languages,
-                page_number=page_number,
-                include_page_breaks=include_page_breaks,
-                metadata_last_modified=metadata_last_modified,
-                **kwargs,
-            )
-            elements.extend(page_elements)
-    else:
-        for page_number, image in enumerate(
-            convert_pdf_to_images(filename, file, password=password), start=starting_page_number
-        ):
-            try:
+        with report_page_progress(
+            STAGE_OCR, len(images), progress_callback, show_progress
+        ) as reporter:
+            for page_number, image in enumerate(images, start=starting_page_number):
                 page_elements = _partition_pdf_or_image_with_ocr_from_image(
                     image=image,
                     languages=languages,
@@ -1647,9 +1742,32 @@ def _partition_pdf_or_image_with_ocr(
                     metadata_last_modified=metadata_last_modified,
                     **kwargs,
                 )
-            finally:
-                image.close()
-            elements.extend(page_elements)
+                elements.extend(page_elements)
+                if reporter:
+                    reporter.page_done()
+    else:
+        with report_page_progress(
+            STAGE_OCR, progress_total_pages, progress_callback, show_progress
+        ) as reporter:
+            for page_number, image in enumerate(
+                convert_pdf_to_images(filename, file, password=password),
+                start=starting_page_number,
+            ):
+                try:
+                    page_elements = _partition_pdf_or_image_with_ocr_from_image(
+                        image=image,
+                        languages=languages,
+                        ocr_languages=ocr_languages,
+                        page_number=page_number,
+                        include_page_breaks=include_page_breaks,
+                        metadata_last_modified=metadata_last_modified,
+                        **kwargs,
+                    )
+                finally:
+                    image.close()
+                elements.extend(page_elements)
+                if reporter:
+                    reporter.page_done()
 
     return elements
 
@@ -1664,16 +1782,12 @@ def _partition_pdf_or_image_with_ocr_from_image(
     sort_mode: str = SORT_MODE_XY_CUT,
     **kwargs: Any,
 ) -> list[Element]:
-    """Extract `unstructured` elements from an image using OCR and perform partitioning."""
+    """Extract elements in recognizer order, regardless of the requested sort mode."""
 
     from unstructured.partition.utils.ocr_models.ocr_interface import OCRAgent
 
     set_partition_document_type(image.format)
     ocr_agent = OCRAgent.get_agent(language=ocr_languages)
-
-    # NOTE(christine): `pytesseract.image_to_string()` returns sorted text
-    if ocr_agent.is_text_sorted():
-        sort_mode = SORT_MODE_DONT
 
     mark_partition_ocr_used()
     ocr_data = ocr_agent.get_layout_elements_from_image(image=image)
@@ -1693,12 +1807,8 @@ def _partition_pdf_or_image_with_ocr_from_image(
         common_metadata=metadata,
     )
 
-    sorted_page_elements = page_elements
-    if sort_mode != SORT_MODE_DONT:
-        sorted_page_elements = sort_page_elements(page_elements, sort_mode)
-
     if include_page_breaks:
-        sorted_page_elements.append(PageBreak(text=""))
+        page_elements.append(PageBreak(text=""))
 
     return page_elements
 

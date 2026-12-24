@@ -11,6 +11,7 @@ import tempfile
 from typing import Any, Optional
 
 import pytest
+from bs4 import BeautifulSoup
 from lxml import etree
 
 from test_unstructured.unit_utils import (
@@ -37,6 +38,7 @@ from unstructured.documents.elements import (
     Title,
 )
 from unstructured.file_utils.encoding import read_txt_file
+from unstructured.partition.html import parser as parser_module
 from unstructured.partition.html import partition_html
 from unstructured.partition.html.convert import elements_to_html
 from unstructured.partition.html.partition import HtmlPartitionerOptions, _HtmlPartitioner
@@ -105,9 +107,123 @@ def test_partition_html_accepts_a_file_like_object():
     assert all(e.metadata.filename is None for e in elements)
 
 
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16"])
+@pytest.mark.parametrize("newline", [None, ""])
+@pytest.mark.parametrize("mode", ["r", "r+"])
+@pytest.mark.parametrize(
+    "padding", ["", "<!--" + "café ☕ " * 2000 + "-->\r\n"], ids=["short", "beyond-buffer"]
+)
+def test_partition_html_preserves_a_partially_iterated_text_handle(
+    encoding: str, newline: str | None, mode: str, padding: str, tmp_path: pathlib.Path
+):
+    html = (
+        "<!DOCTYPE html>\r\n"
+        "<html><body>\r\n"
+        f"{padding}"
+        "<h1>Original café document</h1>\r\n"
+        "<p>The original document remains readable after partitioning.</p>\r\n"
+        "</body></html>\r\n"
+    )
+    path = tmp_path / "document.html"
+    path.write_bytes(html.encode(encoding))
+    with path.open(mode, encoding=encoding, newline=newline) as stream:
+        first_line = next(stream)
+        with pytest.raises(OSError, match="telling position disabled"):
+            stream.tell()
+
+        elements = partition_html(file=stream, languages=["eng"])
+
+        assert [element.text for element in elements] == [
+            "Original café document",
+            "The original document remains readable after partitioning.",
+        ]
+        assert not stream.closed
+        remaining = html.replace("\r\n", "\n") if newline is None else html
+        assert first_line + next(stream) + stream.read() == remaining
+
+
 def test_partition_html_accepts_an_html_str():
     elements = partition_html(text=example_doc_text("example-10k-1p.html"))
     assert len(elements) > 0
+
+
+@pytest.mark.parametrize(
+    ("setting", "enabled"),
+    [(None, False), ("0", False), ("other", False), ("1", True), ("TRUE", True), ("yes", True)],
+)
+def test_partition_html_selects_parser_limits(monkeypatch, setting, enabled):
+    if setting is None:
+        monkeypatch.delenv("UNSTRUCTURED_HTML_HUGE_TREE", raising=False)
+    else:
+        monkeypatch.setenv("UNSTRUCTURED_HTML_HUGE_TREE", setting)
+    constructor = Mock(wraps=etree.HTMLParser)
+    monkeypatch.setattr(parser_module.etree, "HTMLParser", constructor)
+
+    elements = partition_html(text="<h1>Report<!--hidden--><?note hidden?></h1>")
+
+    constructor.assert_called_once_with(remove_comments=True, remove_pis=True, huge_tree=enabled)
+    assert elements == [Title("Report")]
+
+
+@pytest.fixture
+def deeply_nested_html():
+    """The contributor's fixed document from #4340."""
+    depth = 260
+    return (
+        "<html><body>"
+        + "<div>" * depth
+        + "<p>deeply nested paragraph</p>"
+        + "</div>" * depth
+        + "</body></html>"
+    )
+
+
+def test_partition_html_parses_deeply_nested_html_when_huge_tree_enabled(
+    monkeypatch, deeply_nested_html
+):
+    monkeypatch.setenv("UNSTRUCTURED_HTML_HUGE_TREE", "1")
+    assert [e.text for e in partition_html(text=deeply_nested_html)] == ["deeply nested paragraph"]
+
+
+def test_partition_html_preserves_paragraph_or_warns(monkeypatch, caplog, deeply_nested_html):
+    monkeypatch.delenv("UNSTRUCTURED_HTML_HUGE_TREE", raising=False)
+    texts = [e.text for e in partition_html(text=deeply_nested_html)]
+    if not texts:
+        assert "Extracted content may be incomplete" in caplog.text
+    else:
+        assert texts == ["deeply nested paragraph"]
+
+
+@pytest.mark.parametrize("setting", ["0", "1"])
+def test_partition_html_warns_when_parser_reports_depth_truncation(monkeypatch, caplog, setting):
+    class ParserWithDepthDiagnostic(etree.HTMLParser):
+        @property
+        def error_log(self):
+            return [Mock(message="Excessive depth in document: 256, use XML_PARSE_HUGE option")]
+
+    monkeypatch.setenv("UNSTRUCTURED_HTML_HUGE_TREE", setting)
+    monkeypatch.setattr(parser_module.etree, "HTMLParser", ParserWithDepthDiagnostic)
+
+    elements = partition_html(text="<h1>Surviving title</h1>")
+
+    assert elements == [Title("Surviving title")]
+    assert "Extracted content may be incomplete" in caplog.text
+    assert ("UNSTRUCTURED_HTML_HUGE_TREE=1" in caplog.text) == (setting == "0")
+
+
+def test_partition_html_explains_traversal_recursion_errors(monkeypatch):
+    monkeypatch.setenv("UNSTRUCTURED_HTML_HUGE_TREE", "1")
+    monkeypatch.setattr(parser_module.Flow, "iter_elements", Mock(side_effect=RecursionError))
+    with pytest.raises(RecursionError) as exc:
+        partition_html(text="<p>Report</p>")
+    assert "Check nesting depth" in exc.value.__notes__[0]
+
+
+@pytest.mark.parametrize("html", ["<body></body>", "<body><!-- comment --></body>", "<p></div>"])
+def test_partition_html_empty_output_without_depth_diagnostic_is_quiet(monkeypatch, caplog, html):
+    monkeypatch.delenv("UNSTRUCTURED_HTML_HUGE_TREE", raising=False)
+    assert partition_html(text=html) == []
+    assert "UNSTRUCTURED_HTML_HUGE_TREE" not in caplog.text
 
 
 def test_partition_html_accepts_a_url_to_an_HTML_document(safe_get_: Mock):
@@ -260,8 +376,10 @@ def test_partition_html_on_ideas_page():
 
     assert len(elements) == 1
     e = elements[0]
+    # -- the essay title is an image, `<img alt="How to Get New Ideas">`, so it is text too --
     assert e == Table(
-        "January 2023 ( Someone fed my essays into GPT to make something that could answer"
+        "How to Get New Ideas January 2023 ( Someone fed my essays into GPT to make something"
+        " that could answer"
         "\nquestions based on them, then asked it where good ideas come from.  The"
         "\nanswer was ok, but not what I would have said. This is what I would have said.)"
         " The way to get new ideas is to notice anomalies: what seems strange,"
@@ -475,6 +593,141 @@ def test_it_keeps_the_table_caption_in_the_text_and_html():
     )
 
 
+def test_it_keeps_the_alt_text_of_an_image_in_a_table_cell():
+    # -- a feature table often marks a cell with an image only, such as a check mark --
+    html_text = (
+        "<table>\n"
+        "  <tr><th>Feature</th><th>Supported</th></tr>\n"
+        '  <tr><td>Search</td><td><img src="check.png" alt="Yes"></td></tr>\n'
+        '  <tr><td>Export</td><td>Partly <img src="half.png" alt="(beta)"> now</td></tr>\n'
+        '  <tr><td>Sync</td><td><img src="spacer.gif"></td></tr>\n'
+        "</table>"
+    )
+
+    (element,) = partition_html(text=html_text)
+
+    assert isinstance(element, Table)
+    assert element.text == "Feature Supported Search Yes Export Partly (beta) now Sync"
+    assert element.metadata.text_as_html == (
+        "<table>"
+        "<tr><th>Feature</th><th>Supported</th></tr>"
+        "<tr><td>Search</td><td>Yes</td></tr>"
+        "<tr><td>Export</td><td>Partly (beta) now</td></tr>"
+        "<tr><td>Sync</td><td/></tr>"
+        "</table>"
+    )
+
+
+def test_it_emits_a_Table_element_for_a_table_whose_cells_are_only_images():
+    html_text = '<table><tr><td><img src="a.png" alt="Accepted"></td></tr></table>'
+
+    (element,) = partition_html(text=html_text)
+
+    assert isinstance(element, Table)
+    assert element.text == "Accepted"
+
+
+def test_it_keeps_only_the_selected_option_of_a_dropdown_in_a_table_cell():
+    html_text = (
+        "<table>\n"
+        "  <tr><th>Plan</th><th>Seats</th></tr>\n"
+        "  <tr><td>Team <button>Upgrade</button></td>"
+        "<td><select><option>5</option><option selected>10</option></select> seats</td></tr>\n"
+        "</table>"
+    )
+
+    (element,) = partition_html(text=html_text)
+
+    assert isinstance(element, Table)
+    assert element.text == "Plan Seats Team Upgrade 10 seats"
+    assert element.metadata.text_as_html == (
+        "<table>"
+        "<tr><th>Plan</th><th>Seats</th></tr>"
+        "<tr><td>Team Upgrade</td><td>10 seats</td></tr>"
+        "</table>"
+    )
+
+
+def test_it_keeps_every_option_of_a_dropdown_with_no_selection_in_a_table_cell():
+    html_text = (
+        "<table>\n"
+        "  <tr><th>Plan</th><th>Seats</th></tr>\n"
+        "  <tr><td>Team <button>Upgrade</button></td>"
+        "<td><select><option>5</option><option>10</option></select> seats</td></tr>\n"
+        "</table>"
+    )
+
+    (element,) = partition_html(text=html_text)
+
+    assert isinstance(element, Table)
+    assert element.text == "Plan Seats Team Upgrade 5 10 seats"
+    assert element.metadata.text_as_html == (
+        "<table>"
+        "<tr><th>Plan</th><th>Seats</th></tr>"
+        "<tr><td>Team Upgrade</td><td>5 10 seats</td></tr>"
+        "</table>"
+    )
+
+
+@pytest.mark.parametrize(
+    ("option", "expected_text"),
+    [
+        ('<option selected label="10"></option>', "10 seats"),
+        ('<option selected label="10">ten</option>', "10 seats"),
+        ('<option selected label="">ten</option>', "ten seats"),
+        ("<option selected>ten</option>", "ten seats"),
+    ],
+)
+def test_it_reads_a_selected_option_by_its_label_when_it_has_one(option: str, expected_text: str):
+    html_text = (
+        f"<table><tr><td><select><option>5</option>{option}</select> seats</td></tr></table>"
+    )
+
+    (element,) = partition_html(text=html_text)
+
+    assert isinstance(element, Table)
+    assert element.text == expected_text
+    assert element.metadata.text_as_html == f"<table><tr><td>{expected_text}</td></tr></table>"
+
+
+def test_it_emits_a_Table_element_for_a_table_whose_only_cell_is_a_selected_option_label():
+    html_text = (
+        '<table><tr><td><select><option>No</option><option selected label="Yes"></option>'
+        "</select></td></tr></table>"
+    )
+
+    (element,) = partition_html(text=html_text)
+
+    assert isinstance(element, Table)
+    assert element.text == "Yes"
+    assert element.metadata.text_as_html == "<table><tr><td>Yes</td></tr></table>"
+
+
+def test_it_keeps_every_selected_option_of_a_dropdown_in_document_order():
+    html_text = (
+        "<table><tr><td><select multiple>"
+        '<optgroup label="Small"><option selected>1</option><option>2</option></optgroup>'
+        '<optgroup label="Large"><option>5</option><option selected label="10">ten</option>'
+        "</optgroup></select> seats</td></tr></table>"
+    )
+
+    (element,) = partition_html(text=html_text)
+
+    assert isinstance(element, Table)
+    assert element.text == "1 10 seats"
+    assert element.metadata.text_as_html == "<table><tr><td>1 10 seats</td></tr></table>"
+
+
+def test_it_emits_a_Table_element_for_a_table_whose_only_cell_is_a_textarea():
+    html_text = "<table><tr><td><textarea>Bring a laptop</textarea></td></tr></table>"
+
+    (element,) = partition_html(text=html_text)
+
+    assert isinstance(element, Table)
+    assert element.text == "Bring a laptop"
+    assert element.metadata.text_as_html == "<table><tr><td>Bring a laptop</td></tr></table>"
+
+
 def test_it_does_not_emit_a_Table_element_for_a_table_with_only_a_caption():
     html_text = "<table><caption>Empty results</caption><tr><td> </td></tr></table>"
 
@@ -554,26 +807,26 @@ def test_partition_html_parses_table_without_tbody(tag: str, expected_text_as_ht
     assert elements[0].metadata.text_as_html == expected_text_as_html
 
 
-def test_partition_html_preserves_table_structure_in_source_order_without_attributes():
+def test_partition_html_preserves_table_structure_in_source_order_without_other_attributes():
     html_text = (
         '<table class="source-table">'
         '<tfoot id="foot"><tr><th scope="row">F</th></tr></tfoot>'
         '<tr class="direct"><td onclick="alert(1)">D &amp; &lt;x&gt;</td></tr>'
         '<tbody><tr><td colspan="2">B1</td></tr></tbody>'
-        '<tbody style="color:red"><tr><th rowspan="2">B2</th></tr></tbody>'
+        '<tbody style="color:red"><tr></tr><tr><th rowspan="2">B2</th></tr></tbody>'
         "<thead><tr><td>H</td></tr></thead>"
         "</table>"
     )
 
     (element,) = partition_html(text=html_text)
 
-    assert element.text == "F D & <x> B1 B2 H"
+    assert element.text == "F D & <x> B1  B2 H"
     assert element.metadata.text_as_html == (
         "<table>"
         "<tfoot><tr><th>F</th></tr></tfoot>"
         "<tr><td>D &amp; &lt;x&gt;</td></tr>"
-        "<tbody><tr><td>B1</td></tr></tbody>"
-        "<tbody><tr><th>B2</th></tr></tbody>"
+        '<tbody><tr><td colspan="2">B1</td></tr></tbody>'
+        '<tbody><tr></tr><tr><th rowspan="2">B2</th></tr></tbody>'
         "<thead><tr><td>H</td></tr></thead>"
         "</table>"
     )
@@ -590,12 +843,74 @@ def test_partition_html_preserves_table_structure_in_source_order_without_attrib
         "td",
         "tbody",
         "tr",
+        "tr",
         "th",
         "thead",
         "tr",
         "td",
     ]
-    assert all(not node.attrib for node in reconstructed.iter())
+    assert all(set(node.attrib) <= {"colspan", "rowspan"} for node in reconstructed.iter())
+
+
+def test_partition_html_keeps_empty_rows_covered_by_rowspans_in_text_as_html():
+    html_text = (
+        "<table>"
+        '<tr><td rowspan="2">A</td><td rowspan="2">B</td></tr>'
+        "<tr></tr>"
+        "<tr><td>C</td><td>D</td></tr>"
+        "</table>"
+    )
+
+    (element,) = partition_html(text=html_text)
+
+    assert element.text == "A B  C D"
+    assert element.metadata.text_as_html == (
+        "<table>"
+        '<tr><td rowspan="2">A</td><td rowspan="2">B</td></tr>'
+        "<tr></tr>"
+        "<tr><td>C</td><td>D</td></tr>"
+        "</table>"
+    )
+
+
+def test_partition_html_keeps_colspan_and_rowspan_of_merged_cells_in_text_as_html():
+    html_text = (
+        "<table>"
+        '<tr><th colspan="2">Name</th><th rowspan=" 2 ">Total</th></tr>'
+        "<tr><th>First</th><th>Last</th></tr>"
+        '<tr><td colspan="1">Ada</td><td rowspan="0">Lovelace</td><td colspan="x">10</td></tr>'
+        '<tr><td colspan="-3">Alan</td><td colspan="99999">20</td></tr>'
+        '<tr><td colspan="+2">Grace</td><td rowspan="3px">Hopper</td></tr>'
+        '<tr><td colspan="\t2.5">Katherine</td><td rowspan="004abc">Johnson</td></tr>'
+        "</table>"
+    )
+
+    (element,) = partition_html(text=html_text)
+
+    assert element.metadata.text_as_html == (
+        "<table>"
+        '<tr><th colspan="2">Name</th><th rowspan="2">Total</th></tr>'
+        "<tr><th>First</th><th>Last</th></tr>"
+        '<tr><td>Ada</td><td rowspan="0">Lovelace</td><td>10</td></tr>'
+        '<tr><td>Alan</td><td colspan="1000">20</td></tr>'
+        '<tr><td colspan="2">Grace</td><td rowspan="3">Hopper</td></tr>'
+        '<tr><td colspan="2">Katherine</td><td rowspan="4">Johnson</td></tr>'
+        "</table>"
+    )
+
+
+def test_partition_html_ignores_non_ascii_and_invalid_table_spans():
+    html_text = (
+        "<table>"
+        '<tr><td colspan="٢" rowspan="²">Name</td>'
+        '<td colspan="\u00a02" rowspan="+ 2">Value</td></tr>'
+        "</table>"
+    )
+
+    (element,) = partition_html(text=html_text)
+
+    assert element.text == "Name Value"
+    assert element.metadata.text_as_html == "<table><tr><td>Name</td><td>Value</td></tr></table>"
 
 
 def test_partition_html_reduces_a_nested_table_to_its_text_placed_in_the_cell_that_contains_it():
@@ -710,7 +1025,8 @@ def test_partition_html_recognizes_h1_to_h6_as_Title_with_category_depth():
     assert e.metadata.category_depth == 5
     e = elements[7]
     assert e == ListItem("- invalidly nested list item")
-    assert e.metadata.category_depth == 0
+    # -- an `<li>` outside any list is still a list item --
+    assert e.metadata.category_depth == 1
 
 
 def test_partition_html_with_widely_encompassing_pre_tag():
@@ -926,6 +1242,13 @@ def test_partition_html_keeps_display_math_boundaries_inside_an_unrecognized_ele
 
 def test_partition_html_from_text_works_with_empty_string():
     assert partition_html(text="") == []
+
+
+@pytest.mark.parametrize(
+    "html", ["<!-- c -->", "<?php echo 1 ?>", "  <!-- a --> <!-- b -->  ", "<!DOCTYPE html>"]
+)
+def test_partition_html_from_text_works_with_a_document_without_a_root_element(html: str):
+    assert partition_html(text=html) == []
 
 
 def test_partition_html_accommodates_block_item_nested_inside_phrasing_element():
@@ -1205,6 +1528,418 @@ def test_partition_html_records_hierarchy_metadata():
     assert e.text == "Body paragraph after list gets parent_id but no category_depth"
     assert e.metadata.category_depth is None
     assert e.metadata.parent_id == elements[1].id
+
+
+def test_partition_html_keeps_a_multi_block_list_item_as_a_list_item_with_children():
+    first, continuation, second = partition_html(
+        text="<ul><li><p>First item.</p><p>Continuation.</p></li><li>Second item.</li></ul>",
+        languages=[""],
+    )
+
+    assert first.category == second.category == "ListItem"
+    assert continuation.category != "ListItem"
+    assert continuation.metadata.parent_id == first.id
+    assert second.metadata.parent_id is None
+
+
+@pytest.mark.parametrize("unique_element_ids", [True, False])
+def test_partition_html_links_list_item_children_with_both_kinds_of_element_id(
+    unique_element_ids: bool,
+):
+    # -- repeated text checks each link resolves to the right element, not one with the same text --
+    elements = partition_html(
+        text=(
+            "<ul>"
+            "<li><p>Same item text.</p><p>Same child text.</p></li>"
+            "<li><p>Same item text.</p><p>Same child text.</p></li>"
+            "</ul>"
+        ),
+        unique_element_ids=unique_element_ids,
+    )
+
+    assert [e.category for e in elements[::2]] == ["ListItem", "ListItem"]
+    assert len({e.id for e in elements}) == 4
+    assert elements[1].metadata.parent_id == elements[0].id
+    assert elements[3].metadata.parent_id == elements[2].id
+
+
+def test_partition_html_produces_the_same_list_item_links_on_each_run():
+    html = "<ul><li><p>First item.</p><p>Continuation.</p></li></ul>"
+
+    first_run = partition_html(text=html)
+    second_run = partition_html(text=html)
+
+    assert [e.id for e in first_run] == [e.id for e in second_run]
+    assert first_run[1].metadata.parent_id == second_run[1].metadata.parent_id == first_run[0].id
+
+
+def test_partition_html_list_item_children_round_trip_through_JSON():
+    elements = partition_html(
+        text=(
+            "<ul><li><p>First item.</p><p>Continuation.</p>"
+            "<table><tr><td>cell text</td></tr></table>"
+            '<img src="https://example.com/image.png" alt="picture"></li></ul>'
+        )
+    )
+
+    assert [e.metadata.parent_id for e in elements[1:]] == [elements[0].id] * 3
+    assert_round_trips_through_JSON(elements)
+
+
+def test_partition_html_keeps_the_image_payload_of_a_list_item_child():
+    item, image = partition_html(
+        text=(
+            "<ul><li><p>First item.</p>"
+            '<img src="data:image/png;base64,iVBORw0KGgo=" alt="picture"></li></ul>'
+        ),
+        extract_image_block_to_payload=True,
+        extract_image_block_types=["Image"],
+    )
+
+    assert image.category == ElementType.IMAGE
+    assert image.metadata.image_base64 == "iVBORw0KGgo="
+    assert image.metadata.image_mime_type == "image/png"
+    assert image.metadata.parent_id == item.id
+
+
+def test_partition_html_combines_list_item_links_with_heading_hierarchy():
+    heading, item, continuation, nested, nested_continuation, after_list = partition_html(
+        text=(
+            "<h1>Heading</h1>"
+            "<ul><li><p>Outer item.</p><p>Outer continuation.</p>"
+            "<ul><li><p>Nested item.</p><p>Nested continuation.</p></li></ul>"
+            "</li></ul>"
+            "<p>Text after the list is not part of the last list item.</p>"
+        ),
+        languages=[""],
+    )
+
+    assert heading.category == "Title"
+    assert item.metadata.parent_id == heading.id
+    assert continuation.metadata.parent_id == item.id
+    assert nested.metadata.parent_id == item.id
+    assert nested_continuation.metadata.parent_id == nested.id
+    assert after_list.metadata.parent_id == heading.id
+
+
+@pytest.mark.parametrize(
+    "first_list",
+    [
+        "<ul><li>First item.<p>Continuation.</p></li></ul>",
+        "<ul><li><p>First item.</p><ul><li>Nested item.</li></ul></li></ul>",
+        "<ul><li><p>First item.</p><p></p></li></ul>",
+        "<ul><li><div><p>First item.</p></div></li></ul>",
+        "<ul><li>First item.</li></ul>",
+        "<menu><li>First item.<p>Continuation.</p></li></menu>",
+        # -- a list item outside any list --
+        "<div><li>First item.<p>Continuation.</p></li></div>",
+        "<div><li><p>First item.</p><ul><li>Nested item.</li></ul></li></div>",
+        "<div><li><p>First item.</p><p></p></li></div>",
+        "<div><li>First item.</li></div>",
+    ],
+)
+@pytest.mark.parametrize(
+    "later_list",
+    [
+        "<ul><li><ul><li>Unrelated next item.</li></ul></li></ul>",
+        "<dl><dt><ul><li>Unrelated next item.</li></ul></dt></dl>",
+    ],
+)
+@pytest.mark.parametrize("heading", ["", "<h1>Heading</h1>"])
+@pytest.mark.parametrize("unique_element_ids", [True, False])
+def test_partition_html_does_not_nest_an_item_of_a_later_list_under_an_item_of_an_earlier_list(
+    unique_element_ids: bool, heading: str, later_list: str, first_list: str
+):
+    elements = partition_html(
+        text=f'<div data-page-number="1">{heading}{first_list}{later_list}</div>',
+        unique_element_ids=unique_element_ids,
+        languages=[""],
+    )
+
+    heading_id = elements[0].id if heading else None
+    item = next(e for e in elements if e.text == "First item.")
+    unrelated = elements[-1]
+    assert item.category == unrelated.category == "ListItem"
+    assert item.metadata.parent_id == heading_id
+    assert unrelated.metadata.parent_id == heading_id
+    for element in elements:
+        if element not in (item, unrelated) and element.id != heading_id:
+            assert element.metadata.parent_id == item.id
+
+    html = elements_to_html(elements)
+
+    first_li = next(
+        li for li in BeautifulSoup(html, "html.parser").find_all("li") if "First" in li.text
+    )
+    assert "Unrelated next item." not in first_li.text
+    assert "Unrelated next item." in html
+
+
+@pytest.mark.parametrize("inner_item", ["• Inner item.", "<p>• Inner item.</p>"])
+@pytest.mark.parametrize("unique_element_ids", [True, False])
+def test_partition_html_nests_a_list_under_an_item_formed_after_an_image(
+    unique_element_ids: bool, inner_item: str
+):
+    outer, image, inner, deep = partition_html(
+        text=(
+            '<ul data-page-number="1"><li>Outer item.<ul><li>'
+            f'<img src="https://example.com/icon.png" alt="icon">{inner_item}'
+            "<ul><li>Deep item.</li></ul></li></ul></li></ul>"
+        ),
+        unique_element_ids=unique_element_ids,
+        languages=[""],
+    )
+
+    assert [e.category for e in (outer, inner, deep)] == ["ListItem"] * 3
+    assert image.metadata.parent_id == outer.id
+    assert inner.metadata.parent_id == outer.id
+    assert deep.metadata.parent_id == inner.id
+
+    html = elements_to_html([outer, image, inner, deep])
+
+    inner_li = next(
+        li
+        for li in BeautifulSoup(html, "html.parser").find_all("li")
+        if li.text.strip().startswith("Inner item.")
+    )
+    assert "Deep item." in inner_li.text
+
+
+@pytest.mark.parametrize("heading", ["", "<h1>Heading</h1>"])
+@pytest.mark.parametrize("unique_element_ids", [True, False])
+def test_partition_html_does_not_nest_later_items_under_a_bulleted_paragraph_in_a_list_item(
+    unique_element_ids: bool, heading: str
+):
+    elements = partition_html(
+        text=(
+            f'<div data-page-number="1">{heading}'
+            "<ul><li>First item.<p>• Bulleted paragraph.</p></li><li>Second item.</li></ul>"
+            "<ul><li>Item of a later list.</li></ul></div>"
+        ),
+        unique_element_ids=unique_element_ids,
+        languages=[""],
+    )
+
+    *headings, first, bulleted, second, later = elements
+    heading_id = headings[0].id if headings else None
+    assert bulleted.category == "ListItem"
+    assert bulleted.metadata.parent_id == first.id
+    assert [e.metadata.category_depth for e in (first, bulleted, second, later)] == [1, 2, 1, 1]
+    assert second.metadata.parent_id == heading_id
+    assert later.metadata.parent_id == heading_id
+
+    html = elements_to_html(elements)
+
+    first_li = next(
+        li
+        for li in BeautifulSoup(html, "html.parser").find_all("li")
+        if li.text.strip().startswith("First item.")
+    )
+    assert "Bulleted paragraph." in first_li.text
+    assert "Second item." not in first_li.text
+    assert "Item of a later list." not in first_li.text
+
+
+@pytest.mark.parametrize("unique_element_ids", [True, False])
+def test_partition_html_keeps_the_content_of_an_item_out_of_a_list_item_nested_in_it(
+    unique_element_ids: bool,
+):
+    image, inner, outer_continuation = elements = partition_html(
+        text=(
+            '<ul data-page-number="1"><li><ul><li><img src="https://example.com/icon.png" alt="">'
+            "<p>• Inner item.</p></li></ul><p>Outer continuation.</p></li></ul>"
+        ),
+        unique_element_ids=unique_element_ids,
+        languages=[""],
+    )
+
+    assert inner.category == "ListItem"
+    assert outer_continuation.metadata.parent_id is None
+
+    html = elements_to_html(elements)
+
+    inner_li = next(
+        li for li in BeautifulSoup(html, "html.parser").find_all("li") if "Inner" in li.text
+    )
+    assert "Outer continuation." not in inner_li.text
+    assert "Outer continuation." in html
+
+
+@pytest.mark.parametrize(
+    "nested_list",
+    [
+        "<dl><dt>• Inner term.</dt><dd>Definition.</dd></dl>",
+        "<dl><dt><p>• Inner term.</p></dt></dl>",
+        "<ul><p>• Inner term.</p></ul>",
+    ],
+)
+@pytest.mark.parametrize("heading", ["", "<h1>Heading</h1>"])
+@pytest.mark.parametrize("unique_element_ids", [True, False])
+def test_partition_html_keeps_an_item_s_content_out_of_a_list_nested_in_it(
+    unique_element_ids: bool, heading: str, nested_list: str
+):
+    elements = partition_html(
+        text=(
+            f'<div data-page-number="1">{heading}'
+            f"<ul><li>{nested_list}<p>Outer continuation.</p></li></ul></div>"
+        ),
+        unique_element_ids=unique_element_ids,
+        languages=[""],
+    )
+
+    heading_id = elements[0].id if heading else None
+    term = next(e for e in elements if e.text == "Inner term.")
+    outer_continuation = elements[-1]
+    assert term.category == "ListItem"
+    assert outer_continuation.text == "Outer continuation."
+    assert outer_continuation.metadata.parent_id == heading_id
+
+    html = elements_to_html(elements)
+
+    term_li = next(
+        li for li in BeautifulSoup(html, "html.parser").find_all("li") if "Inner term." in li.text
+    )
+    assert "Outer continuation." not in term_li.text
+    assert "Outer continuation." in html
+
+
+@pytest.mark.parametrize(
+    "bulleted",
+    [
+        "<dl><dt>• Bulleted.</dt><dd><p>Definition.</p><ul><li>Nested item.</li></ul></dd></dl>",
+        "<dl><dt>• Bulleted.</dt><dd>Definition.</dd></dl>",
+        "<p>• Bulleted.</p>",
+        "<p>• Bulleted.</p><ul><li><p>First.</p><p>More.</p></li></ul>",
+    ],
+)
+@pytest.mark.parametrize("heading", ["", "<h1>Heading</h1>"])
+@pytest.mark.parametrize("unique_element_ids", [True, False])
+def test_partition_html_does_not_nest_a_later_list_under_bulleted_text(
+    unique_element_ids: bool, heading: str, bulleted: str
+):
+    elements = partition_html(
+        text=(
+            f'<div data-page-number="1">{heading}{bulleted}<ul><li>Unrelated item.</li></ul></div>'
+        ),
+        unique_element_ids=unique_element_ids,
+        languages=[""],
+    )
+
+    heading_id = elements[0].id if heading else None
+    bulleted_item = next(e for e in elements if e.text == "Bulleted.")
+    unrelated = elements[-1]
+    assert bulleted_item.category == unrelated.category == "ListItem"
+    assert unrelated.text == "Unrelated item."
+    assert unrelated.metadata.parent_id == heading_id
+    assert [e.metadata.parent_id for e in elements if e.category == "ListItem"].count(
+        bulleted_item.id
+    ) == 0
+
+    html = elements_to_html(elements)
+
+    bulleted_li = next(
+        li for li in BeautifulSoup(html, "html.parser").find_all("li") if "Bulleted." in li.text
+    )
+    assert "Unrelated item." not in bulleted_li.text
+    assert "Unrelated item." in html
+
+
+def test_partition_html_retains_the_section_of_a_heading_inside_a_list_item():
+    item, continuation, heading, section_text = partition_html(
+        text=(
+            "<ul><li><p>First item.</p><p>Continuation.</p>"
+            "<h2>Heading</h2><p>Section text.</p></li></ul>"
+        ),
+        languages=[""],
+    )
+
+    assert continuation.metadata.parent_id == item.id
+    assert heading.category == "Title"
+    assert heading.metadata.parent_id is None
+    assert section_text.metadata.parent_id == heading.id
+
+
+def test_a_list_item_child_on_a_later_page_is_kept_when_exporting_to_html():
+    elements = partition_html(
+        text=(
+            '<ul><li data-page-number="1"><p>Item on page one.</p>'
+            '<p data-page-number="2">Child on page two.</p>'
+            '<table data-page-number="2"><tr><td>Table on page two</td></tr></table>'
+            "</li></ul>"
+        ),
+        languages=[""],
+    )
+    assert [e.metadata.parent_id for e in elements[1:]] == [elements[0].id] * 2
+
+    soup = BeautifulSoup(elements_to_html(elements), "html.parser")
+
+    page_one, page_two = soup.find_all("div", attrs={"data-page_number": True})
+    assert "Item on page one." in page_one.text
+    assert "Child on page two." in page_two.text
+    assert "Table on page two" in page_two.text
+
+
+def test_a_list_item_child_on_the_same_page_is_exported_inside_its_list_item():
+    elements = partition_html(
+        text=(
+            '<ul><li data-page-number="1"><p>First item.</p><p>Continuation.</p></li>'
+            "<li>Second item.</li></ul>"
+        ),
+        languages=[""],
+    )
+
+    html = elements_to_html(elements, no_group_by_page=True)
+
+    item = next(
+        li for li in BeautifulSoup(html, "html.parser").find_all("li") if "First" in li.text
+    )
+    assert "Continuation." in item.text
+    assert "Second item." not in item.text
+
+
+@pytest.mark.parametrize("include_orig_elements", [True, False])
+@pytest.mark.parametrize("unique_element_ids", [True, False])
+def test_a_list_item_table_passed_through_chunking_has_no_dangling_parent_id(
+    unique_element_ids: bool, include_orig_elements: bool
+):
+    def partition():
+        return partition_html(
+            text=(
+                "<ul><li><p>First item.</p><table><tr><td>cell text</td></tr></table>"
+                "<p>Continuation.</p></li></ul>"
+            ),
+            chunking_strategy="basic",
+            skip_table_chunking=True,
+            unique_element_ids=unique_element_ids,
+            include_orig_elements=include_orig_elements,
+            languages=[""],
+        )
+
+    chunks = partition()
+
+    table = next(c for c in chunks if isinstance(c, Table))
+    assert table.metadata.parent_id is None
+    assert "cell text" in elements_to_html(chunks, no_group_by_page=True)
+    assert_round_trips_through_JSON(chunks)
+    if not unique_element_ids:
+        assert [c.id for c in partition()] == [c.id for c in chunks]
+
+
+@pytest.mark.parametrize("unique_element_ids", [True, False])
+def test_list_item_links_resolve_within_the_orig_elements_of_chunks(unique_element_ids: bool):
+    chunks = partition_html(
+        text="<ul><li><p>First item.</p><table><tr><td>cell</td></tr></table></li></ul>",
+        chunking_strategy="basic",
+        include_orig_elements=True,
+        unique_element_ids=unique_element_ids,
+        languages=[""],
+    )
+
+    item = chunks[0].metadata.orig_elements[0]
+    table = chunks[1].metadata.orig_elements[0]
+    assert isinstance(item, ListItem)
+    assert isinstance(table, Table)
+    assert table.metadata.parent_id == item.id
 
 
 # -- .metadata.emphasis --------------------------------------------------------------------------
