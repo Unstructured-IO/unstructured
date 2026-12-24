@@ -14,6 +14,7 @@ from typing import IO, Any, Callable, Iterable, Iterator, Protocol, Type
 import docx
 from docx.document import Document
 from docx.enum.section import WD_SECTION_START
+from docx.oxml import OxmlElement
 from docx.oxml.ns import nsmap, qn
 from docx.oxml.table import CT_Tbl
 from docx.oxml.text.hyperlink import CT_Hyperlink
@@ -267,7 +268,8 @@ class DocxPartitionerOptions:
         """The python-docx `Document` object loaded from file or filename.
 
         Content python-docx would skip because a wrapper element encloses it is lifted into place
-        first; see `_unwrap_nested_content()`.
+        first; see `_unwrap_nested_content()`. An equation is replaced with its text; see
+        `_render_equations()`.
         """
         document = docx.Document(self._docx_file)
         for part in document.part.package.iter_parts():
@@ -275,6 +277,7 @@ class DocxPartitionerOptions:
                 _unwrap_nested_content(part.element)
                 _unwrap_ruby_base(part.element)
                 _render_legacy_checkboxes(part.element)
+                _render_equations(part.element)
         return document
 
     @cached_property
@@ -1510,6 +1513,90 @@ def _unwrap_ruby_base(root: BaseOxmlElement) -> None:
         ]
         index = parent.index(ruby)
         parent[index : index + 1] = children
+
+
+def _render_equations(root: BaseOxmlElement) -> None:
+    """Replace each equation in a paragraph with a run that holds it as LaTeX.
+
+    Word stores an equation as `m:oMath` beside the runs of its paragraph, and a display equation
+    as one or more `m:oMath` in an `m:oMathPara`. python-docx skips both.
+    """
+    for math in list(root.iter(qn("m:oMathPara"), qn("m:oMath"))):
+        parent = math.getparent()
+        if parent is None or parent.tag not in (qn("w:p"), qn("w:hyperlink")):
+            continue
+        equations = [math] if math.tag == qn("m:oMath") else math.findall(qn("m:oMath"))
+        run = OxmlElement("w:r")
+        run.text = "\n".join(_latex(equation) for equation in equations)
+        parent.replace(math, run)
+
+
+def _latex(e: etree._Element) -> str:
+    """The LaTeX of Office Math element `e`, with each symbol kept as the character Word stores.
+
+    An element that has no LaTeX form here, such as a box, gives the content of its children.
+    """
+    tag = e.tag.rpartition("}")[2] if isinstance(e.tag, str) else ""
+
+    def args(name: str) -> list[str]:
+        return [_latex(child) for child in e.findall(qn(f"m:{name}"))]
+
+    def arg(name: str) -> str:
+        return "".join(args(name))
+
+    def prop(name: str, default: str) -> str:
+        """The value of property `name` of `e`. Word leaves out one that has its default value."""
+        value = e.find(f"{qn(f'm:{tag}Pr')}/{qn(f'm:{name}')}")
+        return default if value is None else value.get(qn("m:val"), "")
+
+    def with_scripts(base: str, sub: str = "", sup: str = "") -> str:
+        return base + (f"_{{{sub}}}" if sub else "") + (f"^{{{sup}}}" if sup else "")
+
+    match tag:
+        case "t":
+            return e.text or ""
+        case "del" | "moveFrom":  # -- tracked deletions, unread here as in the paragraph --
+            return ""
+        case "f" if prop("type", "bar") == "noBar":
+            return f"{{{arg('num')} \\atop {arg('den')}}}"
+        case "f":
+            return f"\\frac{{{arg('num')}}}{{{arg('den')}}}"
+        case "rad":
+            degree = arg("deg")
+            return "\\sqrt" + (f"[{degree}]" if degree else "") + f"{{{arg('e')}}}"
+        case "sSub" | "sSup" | "sSubSup":
+            base = arg("e")
+            # -- LaTeX rejects a second script on the same base --
+            base = f"{{{base}}}" if "_" in base or "^" in base else base
+            return with_scripts(base, arg("sub"), arg("sup"))
+        case "sPre":
+            return with_scripts("{}", arg("sub"), arg("sup")) + arg("e")
+        case "limLow":
+            return with_scripts(arg("e"), sub=arg("lim"))
+        case "limUpp":
+            return with_scripts(arg("e"), sup=arg("lim"))
+        case "nary":
+            return with_scripts(prop("chr", "∫"), arg("sub"), arg("sup")) + f" {arg('e')}"
+        case "func":
+            return f"{arg('fName')} {arg('e')}"
+        case "d":
+            begin, separator, end = (
+                re.sub(r"([{}])", r"\\\1", prop(name, default))
+                for name, default in (("begChr", "("), ("sepChr", "|"), ("endChr", ")"))
+            )
+            return begin + separator.join(args("e")) + end
+        case "acc":
+            return arg("e") + prop("chr", "\u0302")
+        case "bar":
+            line = "overline" if prop("pos", "bot") == "top" else "underline"
+            return f"\\{line}{{{arg('e')}}}"
+        case "m" | "eqArr":
+            environment, rows = ("matrix", args("mr")) if tag == "m" else ("aligned", args("e"))
+            return f"\\begin{{{environment}}}" + " \\\\ ".join(rows) + f"\\end{{{environment}}}"
+        case "mr":
+            return " & ".join(args("e"))
+        case _:
+            return "".join(_latex(child) for child in e)
 
 
 def _content_control_children(sdt: BaseOxmlElement) -> list[BaseOxmlElement] | None:
