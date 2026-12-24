@@ -34,18 +34,30 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PUBLISHED_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
-          # Scheduled and manual runs scan the image from main's latest successful publish.
+          repo=unstructured-io/unstructured
           sha="$PUBLISHED_SHA"
+          ref="$repo:${sha:0:7}"
           if [ -z "$sha" ]; then
-            sha=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow docker-publish.yml \
-              --branch main --status success --limit 1 --json headSha --jq '.[0].headSha')
+            # Scheduled and manual runs scan what `latest` serves. Publishes can finish out of
+            # commit order, so find the commit tag that shares its digest.
+            tags=$(curl -fsS --retry 3 --max-time 30 \
+              "https://quay.io/api/v1/repository/$repo/tag/?onlyActiveTags=true&limit=100")
+            digest=$(jq -r '.tags[] | select(.name == "latest") | .manifest_digest' <<<"$tags")
+            tag=$(jq -r --arg digest "$digest" '[.tags[] | select(.manifest_digest == $digest)
+              | .name | select(test("^[0-9a-f]{7}$"))][0] // empty' <<<"$tags")
+            if [ -z "$tag" ]; then
+              echo "::error::No commit tag matches the image served as latest"
+              exit 1
+            fi
+            sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)
+            ref="$repo@$digest"
           fi
           if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::No successful publish found to scan"
+            echo "::error::No published commit found to scan"
             exit 1
           fi
           echo "sha=$sha" >>"$GITHUB_OUTPUT"
-          echo "ref=registry:quay.io/unstructured-io/unstructured:${sha:0:7}" >>"$GITHUB_OUTPUT"
+          echo "ref=registry:quay.io/$ref" >>"$GITHUB_OUTPUT"
       # Grype reads its ignore list from ./.grype.yaml. The checkout must be the published
       # commit because upload-sarif attributes results to the checked-out HEAD.
       - name: Get the scan ignore list
