@@ -22,8 +22,9 @@ def split_lines(s: AnyStr) -> list[AnyStr]:
     Returns:
         list[str] | list[bytes]: The lines that hold a JSON value, in order
     """
-    newline = "\n" if isinstance(s, str) else b"\n"
-    return [line for line in s.split(newline) if line.strip()]
+    if isinstance(s, str):
+        return [line for line in s.split("\n") if line.strip()]
+    return [line for line in s.split(b"\n") if line.strip()]
 
 
 def dumps(obj: list[dict[str, Any]], **kwargs) -> str:
