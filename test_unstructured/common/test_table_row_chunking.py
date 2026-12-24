@@ -237,7 +237,10 @@ def test_unknown_table_image_text_policy_keeps_the_producers_text(chunker, max_c
             "units",
         ),
         *[
-            (f"<{tag}>not-visible</{tag}>units<tr><td/><template>ignored</template></tr>", "units")
+            (
+                f"<{tag}>not-visible</{tag}>{'units ' * 12}<tr><td/><template>ignored</template></tr>",
+                "units " * 12,
+            )
             for tag in ["script", "style", "template"]
         ],
         (
@@ -472,8 +475,7 @@ def test_working_rows_keep_cell_markup_and_original_non_cell_source():
     assert list(row.iter_cell_texts()) == ["Header", "Value"]
     original = fragment_fromstring(row.source_html)
     assert original.get("data-row") == "original"
-    assert original.xpath("./template/text()") == ["hidden"]
-    assert len(original.xpath("./comment()")) == 1
+    assert not original.xpath("./template | ./comment()")
     assert original.xpath("./th/@colspan") == ["2"]
 
 
@@ -567,7 +569,7 @@ def test_filtered_caption_does_not_adopt_hidden_table_content(
     assert table.to_dict() == source
     assert all(chunk.metadata.orig_elements[0].to_dict() == source for chunk in chunks)
     if max_characters == 500:
-        assert hidden in chunks[0].metadata.text_as_html
+        assert "not-visible" not in chunks[0].metadata.text_as_html
 
 
 @pytest.mark.parametrize("chunker", [chunk_elements, chunk_by_title])
@@ -588,7 +590,9 @@ def test_filtered_caption_survives_a_window_that_would_otherwise_split_html_rows
 
     assert len(chunks) > 1
     assert " ".join(chunk.text for chunk in chunks) == f"{caption} " + " ".join(values)
-    assert all(len(chunk.text) <= 64 and chunk.metadata.text_as_html is None for chunk in chunks)
+    assert all(len(chunk.text) <= 64 and chunk.metadata.text_as_html for chunk in chunks)
+    assert caption in chunks[0].metadata.text_as_html
+    assert all("<caption" not in chunk.metadata.text_as_html for chunk in chunks[1:])
     assert table.to_dict() == source
     assert all(chunk.metadata.orig_elements[0].to_dict() == source for chunk in chunks)
 
@@ -647,7 +651,7 @@ def test_repeated_headers_do_not_restore_ignored_source_nodes(chunker, non_cell:
     table = Table("Header Amount " + " ".join(rows), metadata=ElementMetadata(text_as_html=html))
     source = copy.deepcopy(table.to_dict())
     source_header = next(HtmlTable.from_html_text(html).iter_rows()).source_html
-    assert payload in source_header
+    assert source_header is not None and payload not in source_header
 
     chunks = chunker([table], max_characters=100)
 

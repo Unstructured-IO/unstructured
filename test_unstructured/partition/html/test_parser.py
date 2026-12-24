@@ -1011,6 +1011,12 @@ class DescribeFlow:
         p = etree.fromstring(html, html_parser).xpath(".//p")[0]
         assert p._page_number == 1
 
+    def it_prefers_the_hyphenated_page_number(self):
+        """The normal attribute takes precedence when both spellings are present."""
+        html = '<div data-page-number="3" data-page_number="5"><p>text</p></div>'
+        p = etree.fromstring(html, html_parser).xpath(".//p")[0]
+        assert p._page_number == 3
+
     def it_finds_page_number_on_self(self):
         html = '<div data-page-number="3"><span>text</span></div>'
         div = etree.fromstring(html, html_parser).xpath(".//div")[0]
@@ -2005,6 +2011,12 @@ class DescribeMath:
     Used for `<math>` elements. Its text extraction is covered by the MathML tests in
     `test_partition.py`.
     """
+
+    def it_reads_the_page_number_from_an_exported_page_wrapper(self):
+        """Inline math inherits the same page number as surrounding text."""
+        html = '<div data-page_number="4"><span><math><mi>x</mi></math></span></div>'
+        math = etree.fromstring(html, html_parser).xpath(".//math")[0]
+        assert math._page_number == 4
 
     @pytest.mark.parametrize("wrapper", ["{}", "<font size='2'>{}</font>", "<my-card>{}</my-card>"])
     def it_skips_mathml_that_has_no_text_representation_but_not_its_tail(self, wrapper: str):

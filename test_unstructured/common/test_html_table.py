@@ -184,6 +184,31 @@ class DescribeHtmlTable:
         assert html_table._table.tag == "table"
 
     @pytest.mark.parametrize(
+        ("html_text", "expected_html", "expected_text"),
+        [
+            (
+                '<table><caption class="c">\n  Lab   Panel </caption><tr><td>Na</td></tr></table>',
+                "<caption>Lab Panel</caption>",
+                "Lab Panel",
+            ),
+            (
+                "<table><caption>Revenue<br/>USD <b>millions</b></caption>"
+                "<tr><td>1</td></tr></table>",
+                "<caption>Revenue<br/>USD <b>millions</b></caption>",
+                "Revenue USD millions",
+            ),
+            ("<table><tr><td>Na</td></tr></table>", "", ""),
+        ],
+    )
+    def it_provides_access_to_the_table_caption(
+        self, html_text: str, expected_html: str, expected_text: str
+    ):
+        html_table = HtmlTable.from_html_text(html_text)
+
+        assert html_table.caption_html == expected_html
+        assert html_table.caption_text == expected_text
+
+    @pytest.mark.parametrize(
         "html_text",
         [
             "<table><tr><td>foobar</td></tr></table>",
@@ -200,6 +225,34 @@ class DescribeHtmlTable:
     def but_it_raises_when_no_table_element_is_present_in_the_html(self):
         with pytest.raises(ValueError, match="`html_text` contains no `<table>` element"):
             HtmlTable.from_html_text("<html><body><tr><td>foobar</td></tr></body></html>")
+
+    def it_sanitizes_the_source_row_html_it_captures_for_header_rows(self):
+        html_table = HtmlTable.from_html_text(
+            '<table><thead><tr><th scope="col"><img src="x" onerror="alert(1)">H'
+            '<a href="javascript:alert(1)">l</a><script>alert(1)</script></th></tr></thead>'
+            "<tr><td>b</td></tr></table>"
+        )
+
+        header_row = next(html_table.iter_rows())
+        assert header_row.is_header
+        assert header_row.source_html == '<tr><th scope="col"><img src="x"/>H<a>l</a></th></tr>'
+
+    def it_keeps_the_text_of_definition_lists_and_unwrapped_tags_apart(self):
+        html_table = HtmlTable.from_html_text(
+            "<table><tr><td><dl><dt>Term</dt><dd>Definition</dd></dl></td>"
+            "<td><select><option>Yes</option><option>No</option></select></td></tr></table>"
+        )
+        assert html_table.text == "Term Definition Yes No"
+
+    def it_drops_an_attribute_value_lxml_cannot_store(self):
+        html_table = HtmlTable.from_html_text('<table><tr><td title="a\x01b">x</td></tr></table>')
+        assert html_table.html == "<table><tr><td>x</td></tr></table>"
+
+    def it_removes_script_elements_from_the_compact_html(self):
+        html_table = HtmlTable.from_html_text(
+            "<table><tr><td>a<script>alert(1)</script></td></tr></table>"
+        )
+        assert html_table.html == "<table><tr><td>a</td></tr></table>"
 
     def it_removes_any_attributes_present_on_the_table_element(self):
         html_table = HtmlTable.from_html_text(

@@ -16,6 +16,8 @@ from lxml.html import fragment_fromstring
 from lxml.html.defs import block_tags
 from typing_extensions import TypeAlias
 
+from unstructured.documents.html_sanitization import sanitize_html_tree
+
 if TYPE_CHECKING:
     from lxml.html import HtmlElement
 
@@ -250,6 +252,24 @@ class HtmlTable:
         if not tables:
             raise ValueError("`html_text` contains no `<table>` element")
         table = tables[0]
+        # -- The source row HTML captured below is re-emitted as the repeated header of every
+        # -- continuation chunk, so the tree is sanitized before anything is captured. --
+        # Sanitization unwraps templates. Discard inert content first but retain visible tails.
+        ignored = table.xpath("./tr | ./thead/tr | ./tbody/tr | ./tfoot/tr")
+        has_ignored_row_content = any(
+            child.tag not in ("td", "th") and isinstance(child.tag, str)
+            for row in ignored
+            for child in row
+        )
+        # Match the producer before removing inert row payloads, but never emit this copy.
+        policy_table = (
+            copy.deepcopy(table)
+            if has_ignored_row_content and table.xpath(".//img[@alt]")
+            else table
+        )
+        for template in table.xpath(".//template"):
+            template.drop_tree()
+        sanitize_html_tree(table)
 
         # -- Capture source rows before interpreting or compactifying the working tree. --
         rows = cast("list[HtmlElement]", table.xpath("./tr | ./thead/tr | ./tbody/tr | ./tfoot/tr"))
@@ -263,16 +283,19 @@ class HtmlTable:
         preserve_source_text = False
         requires_text_only = False
         has_embedded_markup = any(
-            "<" in (element.text or "") or "<" in (element.tail or "")
+            "<" in value and _plain_text_from_embedded_markup(value) != value
             for element in table.iter()
             if isinstance(element.tag, str)
+            for value in (element.text or "", element.tail or "")
         )
-        if source_text is not None and (table.xpath(".//img[@alt]") or has_embedded_markup):
+        if source_text is not None and (
+            table.xpath(".//img[normalize-space(@alt)]") or has_embedded_markup
+        ):
             text = " ".join(source_text.split())
             policies = ((True, False), (False, False), (True, True), (False, True))
             for include_alt, strip_markup in policies:
                 if text != normalize_html_cell_text(
-                    table,
+                    policy_table,
                     add_img_alt_text=include_alt,
                     strip_embedded_markup=strip_markup,
                 ):
@@ -293,9 +316,14 @@ class HtmlTable:
 
         # -- exclude ignored row children from working HTML as well as cell-text sizing; the
         # -- original row markup remains available in `source_row_htmls` --
-        has_ignored_row_content = False
         for tr in rows:
+            if (tr.text or "").strip():
+                has_ignored_row_content = True
+            tr.text = None
             for child in list(tr):
+                if (child.tail or "").strip():
+                    has_ignored_row_content = True
+                child.tail = None
                 if child.tag not in ("td", "th"):
                     if normalize_html_cell_text(child) or (child.tail and child.tail.strip()):
                         has_ignored_row_content = True
@@ -425,6 +453,20 @@ class HtmlTable:
         Compactification keeps as much semantic content as possible in a chunking window.
         """
         return etree.tostring(self._table, encoding=str)
+
+    @cached_property
+    def caption_html(self) -> str:
+        """Like "<caption>Lab Panel</caption>"; the empty string when the table has no caption."""
+        captions = cast("list[HtmlElement]", self._table.xpath("./caption"))
+        return etree.tostring(captions[0], encoding=str, with_tail=False) if captions else ""
+
+    @cached_property
+    def caption_text(self) -> str:
+        """The normalized text of the table `<caption>`, the empty string when there is none."""
+        captions = cast("list[HtmlElement]", self._table.xpath("./caption"))
+        if not captions:
+            return ""
+        return normalize_html_cell_text(captions[0], add_img_alt_text=self.add_img_alt_text)
 
     def iter_rows(self) -> Iterator[HtmlRow]:
         rows = cast("list[HtmlElement]", self._table.xpath("./tr"))

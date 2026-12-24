@@ -28,6 +28,7 @@ from unstructured.logger import logger
 from unstructured.partition.common import EXPECTED_ATTACHMENT_ERRORS
 from unstructured.partition.common.metadata import (
     get_last_modified_date,
+    is_attachment_element,
     mark_as_attachment_element,
 )
 from unstructured.partition.html import partition_html
@@ -50,6 +51,14 @@ def _is_euc_kr(charset: str) -> bool:
         return False
 
 
+def _is_ascii(charset: str) -> bool:
+    """Whether Python reads the charset label `charset` as US-ASCII."""
+    try:
+        return codecs.lookup(charset).name == "ascii"
+    except LookupError:
+        return False
+
+
 def _part_content(part: MIMEPart) -> str | bytes | Message:
     """Read MIME content, detecting text encoding if its charset name is unknown.
 
@@ -58,6 +67,11 @@ def _part_content(part: MIMEPart) -> str | bytes | Message:
     (8,822 of 11,172, such as "똠" or "뷁"), so each of them became U+FFFD. Such text is decoded
     as EUC-KR when it is valid EUC-KR, as before, and otherwise as cp949, its superset, the way
     browsers read these labels.
+
+    A text part that declares no charset is US-ASCII (RFC 2045), so Python replaces each other byte
+    in it with U+FFFD. Mail programs do leave out the charset of UTF-8 text, of a CSV attachment in
+    particular, so such text is read as UTF-8, of which US-ASCII is a subset, when it is valid
+    UTF-8. Other encodings cannot be told apart reliably, so their bytes are still replaced.
     """
     charset = part.get_content_charset()
     if part.get_content_maintype() == "text" and charset and _is_euc_kr(charset):
@@ -67,6 +81,13 @@ def _part_content(part: MIMEPart) -> str | bytes | Message:
                 return payload.decode("euc_kr")
             except UnicodeDecodeError:
                 return payload.decode("cp949", errors="replace")
+    if part.get_content_maintype() == "text" and _is_ascii(charset or "us-ascii"):
+        payload = part.get_payload(decode=True)
+        if isinstance(payload, bytes):
+            try:
+                return payload.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                pass
     try:
         return part.get_content()
     except LookupError:
@@ -361,15 +382,14 @@ class EmailPartitioningContext:
     @cached_property
     def _sent_date(self) -> str | None:
         """ISO-8601 str representation of message sent-date, if available."""
-        date_str = self.msg.get("Date")
-        if not date_str:
-            return None
         try:
+            date_str = self.msg.get("Date")
+            if not date_str:
+                return None
             sent_date = parser.parse(date_str)
-        except (parser.ParserError, TypeError, ValueError):
+            return sent_date.astimezone(dt.timezone.utc).isoformat(timespec="seconds")
+        except (parser.ParserError, TypeError, ValueError, OverflowError):
             return None
-
-        return sent_date.astimezone(dt.timezone.utc).isoformat(timespec="seconds")
 
     def _validate(self) -> EmailPartitioningContext:
         """Raise on first invalid option, return self otherwise."""
@@ -517,8 +537,10 @@ class _AttachmentPartitioner:
             return
 
         for e in elements:
-            e.metadata.attached_to_filename = self._attached_to_filename
-            mark_as_attachment_element(e)
+            # Preserve nested attachments' immediate parent, including an unknown name.
+            if not is_attachment_element(e):
+                e.metadata.attached_to_filename = self._attached_to_filename
+                mark_as_attachment_element(e)
             yield e
 
     @cached_property

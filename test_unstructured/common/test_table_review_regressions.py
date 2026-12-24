@@ -403,3 +403,35 @@ def test_semantic_void_cell_bodies_precede_the_attribute_values(
     assert all(chunk.metadata.text_as_html is not None for chunk in chunks)
     assert table.to_dict() == original
     assert all(chunk.metadata.orig_elements[0].to_dict() == original for chunk in chunks)
+
+
+def test_literal_less_than_with_different_spacing_still_splits_by_row():
+    rows = "<tr><td>&lt;5 ppm</td></tr>" * 16
+    html = f"<table><tr><th>Limit</th></tr>{rows}</table>"
+    table = Table("Limit" + " < 5 ppm" * 16, metadata=ElementMetadata(text_as_html=html))
+    chunks = chunk_elements([table], max_characters=100)
+    assert len(chunks) > 1
+    assert all(chunk.metadata.text_as_html for chunk in chunks)
+
+
+def test_legacy_chunk_with_non_cell_data_preserves_one_header():
+    from unstructured.documents.elements import TableChunk
+
+    def chunk(index, count):
+        html = (
+            "<table><tr><th>Item</th><th>Amount</th></tr>"
+            f"<tr><td>Widget{index}</td><span>${index}</span></tr></table>"
+        )
+        return TableChunk(
+            f"Item Amount Widget{index} ${index}",
+            metadata=ElementMetadata(
+                text_as_html=html,
+                table_id="saved",
+                chunk_index=index,
+                num_carried_over_header_rows=count,
+            ),
+        )
+
+    (table,) = reconstruct_table_from_chunks([chunk(1, 0), chunk(2, 1)])
+    assert table.text.count("Item Amount") == 1
+    assert "<thead>" in table.metadata.text_as_html
