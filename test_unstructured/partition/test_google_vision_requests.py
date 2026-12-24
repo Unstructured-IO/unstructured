@@ -45,9 +45,7 @@ def test_populated_annotation_supplies_both_text_and_regions(mocker):
         "bounding_box": {"vertices": [{"x": 1, "y": 2}, {"x": 7, "y": 9}]},
         "words": [{"symbols": [{"text": "A"}]}],
     }
-    annotation = TextAnnotation(
-        text="A", pages=[{"blocks": [{"paragraphs": [paragraph]}]}]
-    )
+    annotation = TextAnnotation(text="A", pages=[{"blocks": [{"paragraphs": [paragraph]}]}])
     agent = _agent(AnnotateImageResponse(full_text_annotation=annotation))
     build = mocker.patch(
         "unstructured.partition.pdf_image.inference_utils.build_layout_elements_from_ocr_regions"
