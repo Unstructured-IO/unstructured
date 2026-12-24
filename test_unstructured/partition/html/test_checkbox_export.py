@@ -213,3 +213,12 @@ def test_control_export_reuses_input_attributes_but_overrides_kind_and_state(
     assert tag["name"] == "choice"
     assert tag["value"] == "option1"
     assert control.to_dict() == before
+
+
+def test_mixed_checkboxes_and_radios_round_trip_through_dataframe():
+    pytest.importorskip("pandas")
+    from unstructured.staging.base import convert_to_dataframe
+
+    controls = [CheckBox(checked=True), CheckBox(control_type="radio")]
+    rows = convert_to_dataframe(controls).to_dict("records")
+    assert [e.control_type for e in elements_from_dicts(rows)] == ["checkbox", "radio"]

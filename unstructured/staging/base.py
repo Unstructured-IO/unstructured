@@ -4,6 +4,7 @@ import base64
 import csv
 import io
 import json
+import math
 import re
 import tempfile
 import zlib
@@ -222,14 +223,15 @@ def elements_from_dicts(element_dicts: Iterable[dict[str, Any]]) -> list[Element
             # -- rehydrate and feed `reconstruct_table_from_chunks()` (see PR #4291) --
             elements.append(TableChunk(text=item["text"], element_id=element_id, metadata=metadata))
         elif item.get("type") == "CheckBox":
+            control_type = item.get("control_type")
+            if control_type is None or (isinstance(control_type, float) and math.isnan(control_type)):
+                control_type = "checkbox"
             elements.append(
                 CheckBox(
                     checked=item["checked"],
                     element_id=element_id,
                     metadata=metadata,
-                    control_type=(
-                        "checkbox" if item.get("control_type") is None else item["control_type"]
-                    ),
+                    control_type=control_type,
                 )
             )
 
