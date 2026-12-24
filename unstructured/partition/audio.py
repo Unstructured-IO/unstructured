@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-import shutil
+import contextlib
+import os
 import tempfile
 from pathlib import Path
 from typing import IO, Any
@@ -23,6 +24,12 @@ from unstructured.telemetry import (
 from unstructured.utils import is_temp_file_path
 
 _AUDIO_MIME_TYPE_FALLBACK = FileType.WAV.mime_type
+_COPY_CHUNK_SIZE = 1024 * 1024
+
+_NON_BLOCKING_STREAM_ERROR = (
+    "audio `file` is a non-blocking stream with no data available yet; pass a blocking stream so"
+    " the whole recording can be read"
+)
 
 
 @partition_runtime_telemetry()
@@ -58,7 +65,12 @@ def partition_audio(
     filename
         Path to the audio file.
     file
-        File-like object opened in binary mode (e.g. ``open("audio.mp3", "rb")``).
+        File-like object opened in binary mode (e.g. ``open("audio.mp3", "rb")``). It is copied to
+        a temporary file with no limit on recording size, temporary storage or read time; callers
+        that need those limits must enforce them. A read that would block during the copy raises
+        ``ValueError``, whether or not the stream is seekable. A non-seekable stream, such as a
+        pipe or a streamed HTTP body, is read once, from its current position to EOF. The generic
+        ``partition()`` still needs a seekable input.
     language
         Optional ISO 639-1 language code for the spoken language (e.g. ``"en"``).
         When ``None``, the speech-to-text agent may auto-detect.
@@ -74,23 +86,38 @@ def partition_audio(
 
     # Metadata from original input only (not the temp path); compute before any temp file lifecycle.
     last_modified = get_last_modified_date(filename) if filename else None
-    mime_type = _audio_mime_type(filename, file, metadata_filename)
-    set_partition_document_type_from_mime(mime_type)
 
-    audio_path: str | None = filename
-    try:
-        if audio_path is None:
-            assert file is not None  # guaranteed by exactly_one()
+    audio_path: str
+    if filename is not None:
+        mime_type = _audio_mime_type(filename, None, metadata_filename)
+        set_partition_document_type_from_mime(mime_type)
+        audio_path = filename
+    else:
+        assert file is not None  # guaranteed by exactly_one()
+        # -- a pipe or streamed HTTP body cannot be rewound, so it is read exactly once, straight
+        # -- to disk, and its file-type is detected from that copy rather than from the stream --
+        seekable = not hasattr(file, "seekable") or file.seekable()
+        if seekable:
+            mime_type = _audio_mime_type(None, file, metadata_filename)
+            # -- recorded before the copy, so a failed copy still reports its document type --
+            set_partition_document_type_from_mime(mime_type)
             file.seek(0)
-            suffix = _audio_suffix(file, metadata_filename)
-            with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
-                audio_path = tmp.name
-                shutil.copyfileobj(file, tmp)
+        audio_path = _copy_to_temp_file(file, _audio_suffix(file, metadata_filename))
+        if not seekable:
+            try:
+                # -- opened by descriptor so the copy has no name of its own to be detected from --
+                with open(os.open(audio_path, os.O_RDONLY), "rb") as copy:
+                    mime_type = _audio_mime_type(None, copy, _name_hint(file, metadata_filename))
+            except BaseException:
+                Path(audio_path).unlink(missing_ok=True)
+                raise
+            set_partition_document_type_from_mime(mime_type)
 
+    try:
         agent = SpeechToTextAgent.get_agent(stt_agent)
         segments = agent.transcribe_segments(audio_path, language=language)
     finally:
-        if filename is None and audio_path is not None and is_temp_file_path(audio_path):
+        if filename is None and is_temp_file_path(audio_path):
             Path(audio_path).unlink(missing_ok=True)
 
     if not segments:
@@ -133,6 +160,20 @@ def _audio_mime_type(
     return _AUDIO_MIME_TYPE_FALLBACK
 
 
+def _name_hint(file: IO[bytes], metadata_filename: str | None) -> str | None:
+    """Return the filename whose extension `detect_filetype()` would fall back to for `file`.
+
+    That is `file.name` when it has an extension and `metadata_filename` otherwise, so a copy of a
+    non-seekable stream gets the same MIME type as a seekable stream with the same names.
+    """
+    name = getattr(file, "name", None)
+    if isinstance(name, os.PathLike):
+        name = os.fspath(name)  # -- `str()` of a `PathLike` can be its repr, e.g. `os.DirEntry` --
+    if isinstance(name, str) and Path(name).suffix:
+        return name
+    return metadata_filename
+
+
 def _audio_suffix(file: IO[bytes], metadata_filename: str | None) -> str:
     """Return the file-extension suffix for a temp file that wraps `file`.
 
@@ -142,8 +183,43 @@ def _audio_suffix(file: IO[bytes], metadata_filename: str | None) -> str:
     3. ".wav" as a safe fallback recognised by all STT backends.
     """
     for name in (metadata_filename, getattr(file, "name", None)):
-        if name and not isinstance(name, int):
+        # -- `file.name` is an int file descriptor for `os.fdopen()` streams --
+        if isinstance(name, (str, os.PathLike)) and name:
             suffix = Path(name).suffix
             if suffix:
                 return suffix
     return ".wav"
+
+
+def _copy_to_temp_file(file: IO[bytes], suffix: str) -> str:
+    """Copy `file` from its current position to a new temporary file and return its path.
+
+    The copy is streamed in chunks, so a large recording is never held in memory. A read that
+    returns `None` or raises `BlockingIOError` means a non-blocking stream has no data available
+    *yet*, not that it ended, so it is rejected rather than transcribing a partial recording. The
+    temporary file is removed whenever the copy fails, including when its final flush or close
+    fails, and the first error is the one raised; `file` itself is left open for the caller.
+    """
+    # -- not a `with` block: its implicit close could raise past the cleanup below --
+    tmp = tempfile.NamedTemporaryFile(suffix=suffix, delete=False)  # noqa: SIM115
+    try:
+        while True:
+            try:
+                chunk = file.read(_COPY_CHUNK_SIZE)
+            except BlockingIOError as e:
+                raise ValueError(_NON_BLOCKING_STREAM_ERROR) from e
+            if chunk is None:
+                raise ValueError(_NON_BLOCKING_STREAM_ERROR)
+            if not chunk:
+                break
+            tmp.write(chunk)
+        tmp.close()
+    except BaseException:
+        # -- the path is never returned on failure, so it must not outlive this call; a close
+        # -- error here must not mask the original one nor skip the unlink --
+        with contextlib.suppress(Exception):
+            tmp.close()
+        with contextlib.suppress(OSError):
+            os.unlink(tmp.name)
+        raise
+    return tmp.name
