@@ -1647,6 +1647,99 @@ def test_partition_pptx_emits_breaks_only_between_slides_with_page_offset(
         assert not isinstance(elements[0], PageBreak)
 
 
+@pytest.mark.parametrize("chunking_strategy", ["basic", "by_title"])
+@pytest.mark.parametrize("with_table", [True, False], ids=["table", "soft-limit"])
+def test_partition_pptx_page_breaks_preserve_chunk_text_and_slide_numbers(
+    chunking_strategy: str, with_table: bool
+):
+    presentation = pptx.Presentation()
+    for slide_number in range(1, 4):
+        slide = presentation.slides.add_slide(presentation.slide_layouts[5])
+        slide.shapes.title.text = f"Slide {slide_number} results"
+        if not with_table:
+            continue
+        table = slide.shapes.add_table(2, 2, Inches(1), Inches(3), Inches(6), Inches(1)).table
+        table.cell(0, 0).text = "Region"
+        table.cell(0, 1).text = "Revenue"
+        table.cell(1, 0).text = "EMEA"
+        table.cell(1, 1).text = str(slide_number)
+    file = io.BytesIO()
+    presentation.save(file)
+
+    def partition(include_page_breaks: bool) -> list[Element]:
+        # -- Either an isolated table or a title past the soft limit ends the preceding chunk. --
+        return partition_pptx(
+            file=io.BytesIO(file.getvalue()),
+            include_page_breaks=include_page_breaks,
+            chunking_strategy=chunking_strategy,
+            new_after_n_chars=None if with_table else 10,
+            languages=["eng"],
+        )
+
+    chunks = partition(include_page_breaks=True)
+    titles = [c for c in chunks if c.text.startswith("Slide ")]
+    assert [c.metadata.page_number for c in titles] == [1, 2, 3]
+    for chunk in chunks:
+        assert chunk.metadata.orig_elements
+        first_text = next(e for e in chunk.metadata.orig_elements if e.text.strip())
+        assert chunk.metadata.page_number == first_text.metadata.page_number
+
+    without_breaks = partition(include_page_breaks=False)
+    assert [(c.text, c.metadata.page_number) for c in chunks] == [
+        (c.text, c.metadata.page_number) for c in without_breaks
+    ]
+
+
+@pytest.mark.parametrize("chunking_strategy", ["basic", "by_title"])
+@pytest.mark.parametrize(
+    ("slide_titles", "expected"),
+    [
+        pytest.param(
+            ("Alpha beta gamma", None),
+            [("Alpha beta gamma", 1)],
+            id="trailing-blank-slide",
+        ),
+        pytest.param(
+            ("Alpha beta gamma", None, "Delta epsilon zeta", None),
+            [("Alpha beta gamma", 1), ("gamma\n\nDelta epsilon zeta", 3)],
+            id="blank-slides-preserve-overlap",
+        ),
+    ],
+)
+def test_partition_pptx_blank_slides_do_not_emit_overlap_only_chunks(
+    chunking_strategy: str,
+    slide_titles: tuple[str | None, ...],
+    expected: list[tuple[str, int]],
+):
+    presentation = pptx.Presentation()
+    for title in slide_titles:
+        if title is None:
+            presentation.slides.add_slide(presentation.slide_layouts[6])
+            continue
+        slide = presentation.slides.add_slide(presentation.slide_layouts[5])
+        slide.shapes.title.text = title
+    file = io.BytesIO()
+    presentation.save(file)
+
+    def partition(include_page_breaks: bool) -> list[Element]:
+        return partition_pptx(
+            file=io.BytesIO(file.getvalue()),
+            include_page_breaks=include_page_breaks,
+            chunking_strategy=chunking_strategy,
+            new_after_n_chars=10,
+            overlap=5,
+            overlap_all=True,
+            languages=["eng"],
+        )
+
+    chunks = partition(include_page_breaks=True)
+    assert [(c.text, c.metadata.page_number) for c in chunks] == expected
+    without_breaks = partition(include_page_breaks=False)
+    assert [(c.text, c.metadata.page_number) for c in chunks] == [
+        (c.text, c.metadata.page_number) for c in without_breaks
+    ]
+
+
 @pytest.mark.parametrize("input_kind", ["filename", "file"])
 def test_partition_pptx_preserves_email_slide_and_depth_metadata(tmp_path, input_kind):
     presentation = pptx.Presentation()
@@ -1694,3 +1787,17 @@ def test_partition_pptx_preserves_email_slide_and_depth_metadata(tmp_path, input
         ("First heading", 0),
         ("Next heading", 1),
     ]
+
+
+@pytest.mark.parametrize(("width", "height"), [(8, 16), (24, 2)])
+def test_oversized_tables_with_visible_headers_are_retained(width, height):
+    presentation = pptx.Presentation()
+    presentation.slide_width = Inches(10)
+    presentation.slide_height = Inches(7.5)
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    table = slide.shapes.add_table(1, 1, Inches(1), Inches(0.5), Inches(width), Inches(height))
+    table.table.cell(0, 0).text = "Visible header"
+    stream = io.BytesIO()
+    presentation.save(stream)
+    stream.seek(0)
+    assert partition_pptx(file=stream, languages=["eng"])[0].text == "Visible header"
