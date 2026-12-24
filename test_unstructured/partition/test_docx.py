@@ -555,6 +555,32 @@ def _paged_table(*rows: list[str]) -> str:
         ),
         pytest.param(
             [
+                _paged_table(["a", "b|b"]),
+                _p("<w:r/><w:r><w:lastRenderedPageBreak/><w:t>After.</w:t></w:r>"),
+                _paged_p("Next."),
+            ],
+            [("a bb", 1), ("", None), ("After.", 2), ("Next.", 2)],
+            id="empty-run-before-the-break-after-a-split-row",
+        ),
+        pytest.param(
+            [
+                _paged_table(["a", "b|b"]),
+                _p(
+                    '<w:hyperlink w:anchor="x"><w:r><w:lastRenderedPageBreak/><w:t>After.</w:t>'
+                    "</w:r></w:hyperlink>"
+                ),
+                _paged_p("Next."),
+            ],
+            [("a bb", 1), ("", None), ("After.", 2), ("Next.", 2)],
+            id="hyperlink-starting-with-the-break-after-a-split-row",
+        ),
+        pytest.param(
+            [_paged_table(["a", "b|b"]), _paged_p("|Af|ter."), _paged_p("Next.")],
+            [("a bb", 1), ("", None), ("Af", 2), ("", None), ("ter.", 3), ("Next.", 3)],
+            id="second-break-in-the-paragraph-after-a-split-row",
+        ),
+        pytest.param(
+            [
                 _paged_table(
                     ["a", _paged_p("b") + _paged_table(["c"], ["|d"]) + _p("")],
                     ["|e", _paged_table(["f"], ["|g|g"]) + _paged_p("|h")],

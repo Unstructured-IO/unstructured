@@ -965,8 +965,9 @@ class _DocxPartitioner:
         # -- between it and the next one, and so on --
         text_boxes_by_page = iter(_text_boxes_by_page(paragraph._p))
         # -- a page-break at the start of the text after a split table row is not a new page --
-        ignore_leading_page_break, self._follows_split_row = self._follows_split_row, False
-        for idx, item in enumerate(iter_paragraph_items(paragraph)):
+        ignore_page_break = self._follows_split_row and _starts_with_page_break(paragraph._p)
+        self._follows_split_row = False
+        for item in iter_paragraph_items(paragraph):
             if isinstance(item, Paragraph):
                 yield from self._classify_paragraph_to_element(item, label)
                 yield from self._iter_paragraph_images(item)
@@ -974,8 +975,9 @@ class _DocxPartitioner:
                     label = ""
             else:
                 yield from self._iter_text_box_elements(paragraph, next(text_boxes_by_page, ()))
-                if idx > 0 or not ignore_leading_page_break:
+                if not ignore_page_break:
                     yield from self._opts.increment_page_number()
+                ignore_page_break = False
 
         yield from self._iter_text_box_elements(
             paragraph, itertools.chain.from_iterable(text_boxes_by_page)
@@ -2024,7 +2026,7 @@ def _cell_page_breaks(tc: CT_Tc) -> tuple[bool, int]:
             page_break_count += count
             has_content = True
             continue
-        for item in block.xpath("(./w:r | ./w:hyperlink/w:r)/*[not(self::w:rPr)]"):
+        for item in _run_content(block):
             if item.tag != qn("w:lastRenderedPageBreak"):
                 has_content = True
             elif not has_content:
@@ -2034,3 +2036,21 @@ def _cell_page_breaks(tc: CT_Tc) -> tuple[bool, int]:
             follows_split_row = False
         follows_split_row = False
     return starts_with_page_break, page_break_count
+
+
+def _starts_with_page_break(p: CT_P) -> bool:
+    """True when a rendered page-break comes before all other content in `p`.
+
+    The position of the break in the fragments python-docx splits a paragraph into does not tell,
+    because an empty run, or the whole of a hyperlink that starts with the break, is a fragment
+    before it.
+    """
+    first_item = next(iter(_run_content(p)), None)
+    return first_item is not None and first_item.tag == qn("w:lastRenderedPageBreak")
+
+
+def _run_content(p: CT_P) -> list[BaseOxmlElement]:
+    """The content of each run in `p`, including those in a hyperlink, in document order."""
+    return p.xpath(
+        "(./w:r | ./w:hyperlink/w:r)/*[not(self::w:rPr) and not(self::w:t[not(node())])]"
+    )
