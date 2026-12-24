@@ -94,11 +94,15 @@ def materialize_form_values(html: str, *, preserve_controls: bool = False) -> st
         node[:] = []
         previous = node.getprevious()
         parent = node.getparent()
-        before = previous.tail if previous is not None else parent.text if parent is not None else ""
+        before = (
+            previous.tail if previous is not None else parent.text if parent is not None else ""
+        )
         after = node.tail or ""
         if text and before and not before[-1].isspace():
             text = " " + text
-        if text and ((after and not after[0].isspace()) or (not after and node.getnext() is not None)):
+        if text and (
+            (after and not after[0].isspace()) or (not after and node.getnext() is not None)
+        ):
             text += " "
         node.text = text
     return etree.tostring(root, encoding="unicode", method="html")
