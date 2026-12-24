@@ -118,7 +118,9 @@ def test_data_image_payloads_still_require_explicit_extraction(attribute, source
     [{}, {"extract_image_block_to_payload": True}, {"extract_image_block_types": ["Image"]}],
     ids=["default", "payload-only", "type-only"],
 )
-def test_chunking_omits_inline_image_data_without_extraction(chunker, prefix, large_source, options):
+def test_chunking_omits_inline_image_data_without_extraction(
+    chunker, prefix, large_source, options
+):
     payload = PNG_BASE64 + ("AAAA" * (SPLIT_ORIG_ELEMENTS_MAX_CHARS // 4) if large_source else "")
     source = prefix + payload
     alt_text = "A detailed description of this image. " * 6
