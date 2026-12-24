@@ -13,6 +13,7 @@ from typing import IO, Any, Iterator, NamedTuple, Protocol, Sequence, cast
 
 import pptx
 from pptx.exc import PythonPptxError
+from pptx.opc.constants import RELATIONSHIP_TYPE as RT
 from pptx.oxml.ns import qn
 from pptx.presentation import Presentation
 from pptx.shapes.autoshape import Shape
@@ -34,6 +35,7 @@ from unstructured.documents.elements import (
     Element,
     ElementMetadata,
     EmailAddress,
+    Link,
     ListItem,
     NarrativeText,
     PageBreak,
@@ -292,6 +294,9 @@ def partition_pptx(
 ) -> list[Element]:
     """Partition PowerPoint document in .pptx format into its document elements.
 
+    External click hyperlinks in title and body paragraphs are retained in link metadata,
+    with character offsets into the emitted element text. Internal slide actions remain text.
+
     Parameters
     ----------
     filename
@@ -543,26 +548,6 @@ class _PptxPartitioner:
         PicturePartitionerCls = self._opts.picture_partitioner
         yield from PicturePartitionerCls.iter_elements(picture, self._opts)
 
-    def _paragraph_metadata(self, paragraph: _Paragraph, category_depth: int) -> ElementMetadata:
-        """Preserve explicit run and paragraph-default bold/italic formatting."""
-        metadata = self._opts.text_metadata(category_depth=category_depth)
-        contents: list[str] = []
-        tags: list[str] = []
-        for run in paragraph.runs:
-            text = _break_lines(run.text).strip()
-            if not text:
-                continue
-            for attribute, tag in (("bold", "b"), ("italic", "i")):
-                emphasized = getattr(run.font, attribute)
-                if emphasized is None:
-                    emphasized = getattr(paragraph.font, attribute)
-                if emphasized:
-                    contents.append(text)
-                    tags.append(tag)
-        metadata.emphasized_text_contents = contents or None
-        metadata.emphasized_text_tags = tags or None
-        return metadata
-
     def _iter_shape_elements(self, shape: Shape) -> Iterator[Element]:
         """Generate Text or subtype element for each paragraph in `shape`."""
         if self._shape_is_off_slide(shape):
@@ -656,6 +641,73 @@ class _PptxPartitioner:
                     detection_origin=DETECTION_ORIGIN,
                 )
                 depth += 1  # Cannot enumerate because we want to skip empty paragraphs
+
+    def _paragraph_metadata(self, paragraph: _Paragraph, category_depth: int) -> ElementMetadata:
+        """Record bold and italic text and align external click links to the emitted text.
+
+        Walk the same runs, fields and breaks used by `paragraph.text`. Looking for a run's
+        visible text in the paragraph would misplace repeated labels and skip field/break offsets.
+        Adjacent runs sharing a target form one link even when their formatting differs.
+        """
+        metadata = self._opts.text_metadata(category_depth=category_depth)
+        contents: list[str] = []
+        tags: list[str] = []
+        for run in paragraph.runs:
+            text = _break_lines(run.text).strip()
+            if not text:
+                continue
+            for attribute, tag in (("bold", "b"), ("italic", "i")):
+                emphasized = getattr(run.font, attribute)
+                if emphasized is None:
+                    emphasized = getattr(paragraph.font, attribute)
+                if emphasized:
+                    contents.append(text)
+                    tags.append(tag)
+        metadata.emphasized_text_contents = contents or None
+        metadata.emphasized_text_tags = tags or None
+
+        links: list[Link] = []
+        offset = 0
+        active_url: str | None = None
+        active_start = 0
+        active_parts: list[str] = []
+
+        for item in paragraph._p.content_children:
+            text = _break_lines(item.text)
+            if not text:
+                continue
+            rPr = item.find(qn("a:rPr"))
+            hlink = rPr.find(qn("a:hlinkClick")) if rPr is not None else None
+            # An external relationship may launch a program instead of navigating to a link.
+            rel_id = None
+            if hlink is not None:
+                action = hlink.get("action", "").partition("?")[0]
+                if action in ("", "ppaction://hlinkfile", "ppaction://hlinkpres"):
+                    rel_id = hlink.get(qn("r:id"))
+            rel = paragraph.part.rels.get(rel_id) if rel_id else None
+            url = (
+                rel.target_ref
+                if rel is not None and rel.is_external and rel.reltype == RT.HYPERLINK
+                else None
+            )
+            if url != active_url:
+                if active_url:
+                    links.append(
+                        Link(text="".join(active_parts), url=active_url, start_index=active_start)
+                    )
+                active_url, active_start, active_parts = url, offset, []
+            if url:
+                active_parts.append(text)
+            offset += len(text)
+
+        if active_url:
+            links.append(Link(text="".join(active_parts), url=active_url, start_index=active_start))
+        if links:
+            metadata.links = links
+            metadata.link_texts = [link["text"] or "" for link in links]
+            metadata.link_urls = [link["url"] for link in links]
+            metadata.link_start_indexes = [link["start_index"] for link in links]
+        return metadata
 
     def _order_shapes(self, slide: Slide) -> tuple[Shape | None, Sequence[BaseShape]]:
         """Orders the shapes on `slide` from top to bottom and left to right.
