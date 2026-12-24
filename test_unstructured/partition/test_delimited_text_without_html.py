@@ -79,10 +79,11 @@ def test_text_only_output_does_not_render_body_rows_as_html(
     ("partitioner", "delimiter"), [(partition_csv, ","), (partition_tsv, "\t")]
 )
 @pytest.mark.parametrize("include_header", [False, True])
+@pytest.mark.parametrize("control", ["\x01", "\x0b", "\x0c"])
 def test_incompatible_xml_characters_retain_the_existing_error(
-    partitioner, delimiter, include_header
+    partitioner, delimiter, include_header, control
 ):
-    payload = f"name{delimiter}value\nfirst{delimiter}a\x01b\n".encode()
+    payload = f"name{delimiter}value\nfirst{delimiter}a{control}b\n".encode()
     for infer_table_structure in (True, False):
         with pytest.raises(ValueError, match="XML compatible"):
             partitioner(

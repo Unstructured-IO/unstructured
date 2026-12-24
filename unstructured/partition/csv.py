@@ -214,12 +214,15 @@ def dataframe_to_text(dataframe: pd.DataFrame, *, header: bool) -> str:
             yield HtmlTable.from_html_text(dataframe_to_html(dataframe.iloc[:0], header=True)).text
         for row in dataframe.itertuples(index=False, name=None):
             for value in row:
-                if text := " ".join(str(value).replace("\x00", "\ufffd").split()):
+                raw = str(value)
+                if re.search(r"[\x01-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]", raw):
+                    # Keep control characters intact until the HTML renderer handles them.
+                    yield raw
+                elif text := " ".join(raw.replace("\x00", "\ufffd").split()):
                     yield text
 
     text = " ".join(text for text in iter_text() if text)
     if re.search(r"[\x01-\x1f\ud800-\udfff\ufffe\uffff]", text):
-        # Retain the existing parser's handling of characters it cannot serialize as XML.
         return HtmlTable.from_html_text(dataframe_to_html(dataframe, header=header)).text
     return text
 
@@ -281,13 +284,14 @@ def read_delimited_text(
         # -- an empty file, or one of only blank lines, has no columns; the partitioners turn that
         # -- into no elements, the same as partitioning an empty text, markdown or HTML file --
         return pd.DataFrame()
+
+    # -- the Python engine pads a short record with `None`, which `to_html()` writes as "None" --
+    dataframe = dataframe.fillna("")
     if n_columns is None:
         return _restore_repeated_header_labels(
             dataframe, first_line=first_line, sep=sep, header=header
         )
 
-    # -- the Python engine pads a short record with `None`, which `to_html()` writes as "None" --
-    dataframe = dataframe.fillna("")
     if header is None:
         return dataframe
     header_cells = dataframe.iloc[0].tolist()
