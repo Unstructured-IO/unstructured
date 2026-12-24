@@ -229,8 +229,10 @@ def _infer_parents_of_records_without_ids(
 
     Runs `set_element_hierarchy()` once every element has its final id, so inferred parents need
     no remapping. A record that supplied an id keeps its serialized `parent_id` exactly (including
-    none), but still takes its place in the hierarchy, so it can be the inferred parent of a later
-    record without an id. A record without an id that carries its own `parent_id` keeps it.
+    none). It usually still takes its place in the hierarchy and can be the inferred parent of a
+    later record without an id, but `set_element_hierarchy()` skips it when its serialized
+    `parent_id` names an element that does not appear earlier in the file, and a later record is
+    then linked further up. A record without an id that carries its own `parent_id` keeps it.
     """
     serialized_parent_ids = [element.metadata.parent_id for element in elements]
     set_element_hierarchy(elements)
