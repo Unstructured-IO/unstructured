@@ -21,6 +21,23 @@ DEFAULT_RETRIES_EXPONENT = 1.5
 DEFAULT_RETRIES_MAX_ELAPSED_TIME_SEC = 1800000
 DEFAULT_RETRIES_CONNECTION_ERRORS = True
 
+_API_KEY_HEADER = "UNSTRUCTURED-API-KEY"
+
+
+class _APIKeySession(requests.Session):
+    """A `requests.Session` that does not send the API key to another origin on a redirect.
+
+    `requests` drops the `Authorization` header when a redirect leaves the original host, port or
+    scheme, but forwards every other header unchanged, including the API-key header.
+    """
+
+    def rebuild_auth(
+        self, prepared_request: requests.PreparedRequest, response: requests.Response
+    ) -> None:
+        super().rebuild_auth(prepared_request, response)
+        if self.should_strip_auth(response.request.url, prepared_request.url):
+            prepared_request.headers.pop(_API_KEY_HEADER, None)
+
 
 @partition_runtime_telemetry()
 def partition_via_api(
@@ -269,7 +286,7 @@ def partition_multiple_via_api(
     """
     headers = {
         "ACCEPT": "application/json",
-        "UNSTRUCTURED-API-KEY": api_key,
+        _API_KEY_HEADER: api_key,
     }
 
     if metadata_filenames and file_filenames:
@@ -298,12 +315,13 @@ def partition_multiple_via_api(
                 content_type = content_types[i] if content_types is not None else None
                 _files.append(("files", (filename, file, content_type)))
 
-            response = requests.post(
-                api_url,
-                headers=headers,
-                data=request_kwargs,
-                files=_files,  # type: ignore
-            )
+            with _APIKeySession() as session:
+                response = session.post(
+                    api_url,
+                    headers=headers,
+                    data=request_kwargs,
+                    files=_files,  # type: ignore
+                )
 
     elif files is not None:
         if content_types and len(content_types) != len(files):
@@ -320,12 +338,13 @@ def partition_multiple_via_api(
             filename = metadata_filenames[i]
             _files.append(("files", (filename, _file, content_type)))
 
-        response = requests.post(
-            api_url,
-            headers=headers,
-            data=request_kwargs,
-            files=_files,  # type: ignore
-        )
+        with _APIKeySession() as session:
+            response = session.post(
+                api_url,
+                headers=headers,
+                data=request_kwargs,
+                files=_files,  # type: ignore
+            )
 
     if response.status_code == 200:
         documents = []
