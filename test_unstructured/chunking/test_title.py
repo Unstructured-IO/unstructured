@@ -19,6 +19,7 @@ from unstructured.documents.elements import (
     CoordinatesMetadata,
     Element,
     ElementMetadata,
+    Image,
     ListItem,
     Table,
     TableChunk,
@@ -289,6 +290,95 @@ def test_chunk_by_title_separates_by_page_number():
     assert chunks[4] == CompositeElement(
         "A Bad Day\n\nToday is a bad day.\n\nIt is storming outside."
     )
+
+
+@pytest.mark.parametrize("combine_text_under_n_chars", [None, 0, 100, 500])
+def test_chunk_by_title_does_not_combine_across_pages_when_multipage_sections_is_false(
+    combine_text_under_n_chars: Optional[int],
+):
+    elements: list[Element] = [
+        Text("Page one.", metadata=ElementMetadata(page_number=1)),
+        Text("Page two.", metadata=ElementMetadata(page_number=2)),
+        Text("Still page two."),
+        Text("Page three.", metadata=ElementMetadata(page_number=3)),
+    ]
+
+    chunks = chunk_by_title(
+        elements,
+        multipage_sections=False,
+        combine_text_under_n_chars=combine_text_under_n_chars,
+    )
+
+    assert [(c.text, c.metadata.page_number) for c in chunks] == [
+        ("Page one.", 1),
+        ("Page two.\n\nStill page two.", 2),
+        ("Page three.", 3),
+    ]
+
+
+def test_chunk_by_title_still_combines_sections_within_a_page_when_multipage_sections_is_false():
+    elements: list[Element] = [
+        Title("Intro", metadata=ElementMetadata(page_number=1)),
+        Title("Scope", metadata=ElementMetadata(page_number=1)),
+        # -- no page-number, continues page 1 --
+        Title("Terms"),
+        Title("Methods", metadata=ElementMetadata(page_number=2)),
+        Title("Results", metadata=ElementMetadata(page_number=2)),
+    ]
+
+    chunks = chunk_by_title(elements, multipage_sections=False)
+
+    assert [c.text for c in chunks] == ["Intro\n\nScope\n\nTerms", "Methods\n\nResults"]
+
+
+def test_chunk_by_title_combines_across_pages_by_default():
+    elements: list[Element] = [
+        Title("Intro", metadata=ElementMetadata(page_number=1)),
+        Title("Methods", metadata=ElementMetadata(page_number=2)),
+    ]
+
+    assert [c.text for c in chunk_by_title(elements)] == ["Intro\n\nMethods"]
+
+
+@pytest.mark.parametrize(
+    ("page_numbers", "expected_value"),
+    [
+        # -- a document that starts without a page-number starts on page 1 --
+        ([None, 1], ["0\n\n1"]),
+        ([None, 2], ["0", "1"]),
+        # -- a page is not forgotten when a section on it has no page-number --
+        ([2, None, 2], ["0\n\n1\n\n2"]),
+        ([2, None, 3], ["0\n\n1", "2"]),
+        # -- a decreasing page-number is a page-break too --
+        ([2, 1], ["0", "1"]),
+    ],
+)
+def test_chunk_by_title_combines_on_the_same_pages_it_breaks_on(
+    page_numbers: list[Optional[int]], expected_value: list[str]
+):
+    elements: list[Element] = [
+        Title(str(i), metadata=ElementMetadata(page_number=n)) for i, n in enumerate(page_numbers)
+    ]
+
+    chunks = chunk_by_title(elements, multipage_sections=False)
+
+    assert [c.text for c in chunks] == expected_value
+
+
+def test_chunk_by_title_does_not_combine_an_empty_image_with_the_prior_page():
+    """The page-number of an empty image is used even when it is reduced to its metadata."""
+    elements: list[Element] = [
+        Text("Page one.", metadata=ElementMetadata(page_number=1)),
+        Image("", metadata=ElementMetadata(page_number=2)),
+        Text("Page two."),
+    ]
+
+    chunks = chunk_by_title(elements, multipage_sections=False, include_orig_elements=False)
+
+    assert [(c.text, c.metadata.page_number) for c in chunks] == [
+        ("Page one.", 1),
+        ("Page two.", 2),
+    ]
 
 
 def test_chuck_by_title_respects_multipage():

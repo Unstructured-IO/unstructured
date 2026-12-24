@@ -2,7 +2,8 @@ import io
 
 import docx
 import pytest
-from docx.oxml import OxmlElement
+from docx.oxml import OxmlElement, parse_xml
+from docx.oxml.ns import nsdecls
 
 from unstructured.partition.docx import partition_docx
 
@@ -62,3 +63,40 @@ def test_default_preserves_struck_content():
     document.save(file)
 
     assert partition_docx(file=file, languages=["eng"])[0].text == "Still present"
+
+
+@pytest.mark.parametrize("cached", [False, True])
+@pytest.mark.parametrize("in_table", [False, True])
+def test_struck_checkbox_is_not_recreated(cached, in_table):
+    document = docx.Document()
+    paragraph = (
+        document.add_table(rows=1, cols=1).cell(0, 0).paragraphs[0]
+        if in_table
+        else document.add_paragraph()
+    )
+    paragraph.add_run("Options ")
+    for struck in (True, False):
+        run = paragraph.add_run()
+        run.font.strike = struck and not cached
+        run._r.append(
+            parse_xml(
+                f'<w:fldChar {nsdecls("w")} w:fldCharType="begin">'
+                "<w:ffData><w:checkBox/></w:ffData></w:fldChar>"
+            )
+        )
+        instruction = OxmlElement("w:instrText")
+        instruction.text = " FORMCHECKBOX "
+        run._r.append(instruction)
+        if cached:
+            run._r.append(parse_xml(f'<w:fldChar {nsdecls("w")} w:fldCharType="separate"/>'))
+            paragraph.add_run("☐").font.strike = struck
+        paragraph.add_run()._r.append(parse_xml(f'<w:fldChar {nsdecls("w")} w:fldCharType="end"/>'))
+    stream = io.BytesIO()
+    document.save(stream)
+    for skip, count in ((False, 2), (True, 1)):
+        element = partition_docx(
+            file=io.BytesIO(stream.getvalue()), skip_strikethrough=skip, languages=["eng"]
+        )[0]
+        assert element.text.count("☐") == count
+        if in_table:
+            assert element.metadata.text_as_html.count("☐") == count
