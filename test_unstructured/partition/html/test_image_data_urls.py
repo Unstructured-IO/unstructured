@@ -18,6 +18,8 @@ PNG_BASE64 = (
     "source",
     [
         f"data:image/png;base64,{PNG_BASE64}",
+        f"data:image/p\nng;base64,{PNG_BASE64}",
+        f"data:image/p\tng;base64,{PNG_BASE64}",
         f"data:image/png;name=logo;base64,{PNG_BASE64}",
         f"data:image/png;charset=utf-8;name=logo;base64,{PNG_BASE64}",
         f"DATA:IMAGE/PNG;BASE64,{PNG_BASE64}",
@@ -31,6 +33,8 @@ PNG_BASE64 = (
     ],
     ids=[
         "plain",
+        "mime-newline",
+        "mime-tab",
         "parameter",
         "multiple-parameters",
         "case",

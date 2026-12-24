@@ -721,7 +721,7 @@ class ImageBlock(Flow):
     """Custom element-class for `<img>` elements."""
 
     BASE64_IMAGE_REGEX = re.compile(
-        r"^data:\s*(image/[^;,\s]+)\s*(?:;[^,]*)?;\s*base64\s*,(.*)",
+        r"^data:\s*(image/[^;,]+)(?:;[^,]*)?;\s*base64\s*,(.*)",
         re.IGNORECASE | re.DOTALL | re.ASCII,
     )
 
@@ -734,7 +734,9 @@ class ImageBlock(Flow):
             return
 
         mime_match = self.BASE64_IMAGE_REGEX.match(img_src)
-        img_mime_type = mime_match.group(1).strip().lower() if mime_match else None
+        img_mime_type = (
+            re.sub(r"[\t\n\f\r ]+", "", mime_match.group(1)).lower() if mime_match else None
+        )
         img_base64 = None
         if mime_match:
             payload = unquote(mime_match.group(2).split("#", 1)[0])
