@@ -12,6 +12,7 @@ from unstructured.partition.msg import _MsgPartitioner
 @pytest.mark.parametrize("field", ["sent_from", "sent_to", "cc_recipient", "bcc_recipient"])
 def test_eml_elements_own_their_address_lists(field):
     message = EmailMessage()
+    message["Subject"] = "Document review"
     message["From"] = "Sender <sender@example.com>"
     message["To"] = "recipient@example.com"
     message["Cc"] = "copy@example.com"
@@ -23,6 +24,8 @@ def test_eml_elements_own_their_address_lists(field):
     )
 
     assert len(elements) == 2
+    assert all(type(e.metadata.subject) is str for e in elements)
+    assert all(e.metadata.subject == "Document review" for e in elements)
     original = getattr(elements[1].metadata, field).copy()
     getattr(elements[0].metadata, field).clear()
     assert getattr(elements[1].metadata, field) == original
