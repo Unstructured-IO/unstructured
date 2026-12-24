@@ -86,7 +86,7 @@ def test_clean_ordered_bullets(text, expected):
         ("She had a ﬂower in her hair.", "She had a flower in her hair."),
         ("The coﬃn was placed in the grave.", "The coffin was placed in the grave."),
         ("The buﬄe zone was clearly marked.", "The buffle zone was clearly marked."),
-        ("The craﬅsman worked with dedication.", "The craftsman worked with dedication."),
+        ("The laﬅ chapter was the best.", "The last chapter was the best."),
         ("The symbol ʪ is very rare.", "The symbol ls is very rare."),
         ("The word 'cœur' means 'heart' in French.", "The word 'coeur' means 'heart' in French."),
         ("The word 'Œuvre' refers to the works", "The word 'OEuvre' refers to the works"),
@@ -151,12 +151,27 @@ def test_remove_punctuation(text, expected):
 
 
 @pytest.mark.parametrize(
+    ("exclude_punctuation", "expected"),
+    [
+        (["!"], "Hello world! 3 + 4 ~ 7"),
+        (["~", "+"], "Hello world 3 + 4 ~ 7"),
+        (["!", "!"], "Hello world! 3 + 4 ~ 7"),
+    ],
+)
+def test_remove_sentence_punctuation_excludes(exclude_punctuation, expected):
+    text = "Hello, world! 3 + 4 ~ 7."
+    assert core.remove_sentence_punctuation(text, exclude_punctuation) == expected
+
+
+@pytest.mark.parametrize(
     ("text", "expected"),
     [
         ("RISK\n\nFACTORS", "RISK FACTORS"),
         ("Item\xa01A", "Item 1A"),
         ("  Risk factors ", "Risk factors"),
         ("Risk   factors ", "Risk factors"),
+        ("RISK\r\nFACTORS", "RISK FACTORS"),
+        ("RISK\rFACTORS", "RISK FACTORS"),
     ],
 )
 def test_clean_extra_whitespace(text, expected):
@@ -249,6 +264,41 @@ the fox met a friendly bear."""
     clean_text = core.group_broken_paragraphs(text, paragraph_split=para_split_re)
     assert (
         clean_text
+        == """The big red fox is walking down the lane.
+
+At the end of the lane the fox met a friendly bear."""
+    )
+
+
+def test_blank_line_grouper_splits_on_the_default_blank_line():
+    text = """The big red fox
+is walking down the lane.
+
+At the end of the lane
+the fox met a friendly bear."""
+
+    assert (
+        core.blank_line_grouper(text)
+        == """The big red fox is walking down the lane.
+
+At the end of the lane the fox met a friendly bear."""
+    )
+
+
+def test_blank_line_grouper_splits_on_the_paragraph_split_it_is_given():
+    text = """The big red fox
+
+is walking down the lane.
+
+
+At the end of the lane
+
+the fox met a friendly bear."""
+
+    para_split_re = re.compile(r"(\s*\n\s*){3}")
+
+    assert (
+        core.blank_line_grouper(text, paragraph_split=para_split_re)
         == """The big red fox is walking down the lane.
 
 At the end of the lane the fox met a friendly bear."""
@@ -581,6 +631,28 @@ def test_clean(text, extra_whitespace, dashes, bullets, lowercase, trailing_punc
         )
         == expected
     )
+
+
+def test_clean_extra_whitespace_with_index_run_treats_carriage_return_as_whitespace():
+    text = "BOLD\rLINK  https://example.com"
+    cleaned, moved_indices = core.clean_extra_whitespace_with_index_run(text)
+
+    assert cleaned == "BOLD LINK https://example.com"
+    assert core.index_adjustment_after_clean_extra_whitespace(
+        text.index("https://example.com"), moved_indices
+    ) == cleaned.index("https://example.com")
+
+
+def test_clean_extra_whitespace_with_index_run_maps_offsets_across_crlf():
+    # Collapses before and just after the target: the mapping must be read at the original
+    # position, or the offset lands on the space before "GO".
+    text = "a\r\nb\r\nc\r\nGO\r\nd"
+    cleaned, moved_indices = core.clean_extra_whitespace_with_index_run(text)
+
+    assert cleaned == "a b c GO d"
+    assert core.index_adjustment_after_clean_extra_whitespace(
+        text.index("GO"), moved_indices
+    ) == cleaned.index("GO")
 
 
 def test_bytes_string_to_string():
