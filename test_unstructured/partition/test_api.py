@@ -8,6 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 import requests
+from requests.adapters import HTTPAdapter
 from unstructured_client.general import General
 from unstructured_client.models import shared
 from unstructured_client.models.operations import PartitionRequest
@@ -18,6 +19,7 @@ from unstructured.documents.elements import ElementType, NarrativeText
 from unstructured.partition.api import (
     DEFAULT_RETRIES_MAX_ELAPSED_TIME_SEC,
     DEFAULT_RETRIES_MAX_INTERVAL_SEC,
+    _APIKeySession,
     get_retries_config,
     partition_multiple_via_api,
     partition_via_api,
@@ -325,13 +327,14 @@ def test_retries_config_cascade():
 
 def test_partition_multiple_via_api_with_single_filename(request: FixtureRequest):
     partition_mock_ = method_mock(
-        request, requests, "post", return_value=FakeResponse(status_code=200)
+        request, _APIKeySession, "post", return_value=FakeResponse(status_code=200)
     )
     filename = example_doc_path("eml/fake-email.eml")
 
     elements = partition_multiple_via_api(filenames=[filename])
 
     partition_mock_.assert_called_once_with(
+        ANY,
         "https://api.unstructured.io/general/v0/general",
         headers={"ACCEPT": "application/json", "UNSTRUCTURED-API-KEY": ANY},
         data={},
@@ -343,13 +346,14 @@ def test_partition_multiple_via_api_with_single_filename(request: FixtureRequest
 
 def test_partition_multiple_via_api_from_filenames(request: FixtureRequest):
     partition_mock_ = method_mock(
-        request, requests, "post", return_value=FakeMultipleResponse(status_code=200)
+        request, _APIKeySession, "post", return_value=FakeMultipleResponse(status_code=200)
     )
     filenames = [example_doc_path("eml/fake-email.eml"), example_doc_path("fake.docx")]
 
     elements = partition_multiple_via_api(filenames=filenames)
 
     partition_mock_.assert_called_once_with(
+        ANY,
         "https://api.unstructured.io/general/v0/general",
         headers={"ACCEPT": "application/json", "UNSTRUCTURED-API-KEY": ANY},
         data={},
@@ -365,7 +369,7 @@ def test_partition_multiple_via_api_from_filenames(request: FixtureRequest):
 
 def test_partition_multiple_via_api_from_files(request: FixtureRequest):
     partition_mock_ = method_mock(
-        request, requests, "post", return_value=FakeMultipleResponse(status_code=200)
+        request, _APIKeySession, "post", return_value=FakeMultipleResponse(status_code=200)
     )
     filenames = [example_doc_path("eml/fake-email.eml"), example_doc_path("fake.docx")]
 
@@ -377,6 +381,7 @@ def test_partition_multiple_via_api_from_files(request: FixtureRequest):
         )
 
     partition_mock_.assert_called_once_with(
+        ANY,
         "https://api.unstructured.io/general/v0/general",
         headers={"ACCEPT": "application/json", "UNSTRUCTURED-API-KEY": ANY},
         data={},
@@ -394,7 +399,7 @@ def test_partition_multiple_via_api_warns_with_file_filename(
     caplog: pytest.LogCaptureFixture, request: FixtureRequest
 ):
     partition_mock_ = method_mock(
-        request, requests, "post", return_value=FakeMultipleResponse(status_code=200)
+        request, _APIKeySession, "post", return_value=FakeMultipleResponse(status_code=200)
     )
     filenames = [example_doc_path("eml/fake-email.eml"), example_doc_path("fake.docx")]
 
@@ -406,6 +411,7 @@ def test_partition_multiple_via_api_warns_with_file_filename(
         )
 
     partition_mock_.assert_called_once_with(
+        ANY,
         "https://api.unstructured.io/general/v0/general",
         headers={"ACCEPT": "application/json", "UNSTRUCTURED-API-KEY": ANY},
         data={},
@@ -433,13 +439,14 @@ def test_partition_multiple_via_api_raises_with_file_and_metadata_filename():
 
 def test_partition_multiple_via_api_raises_with_bad_response(request: FixtureRequest):
     partition_mock_ = method_mock(
-        request, requests, "post", return_value=FakeMultipleResponse(status_code=500)
+        request, _APIKeySession, "post", return_value=FakeMultipleResponse(status_code=500)
     )
     filenames = [example_doc_path("eml/fake-email.eml"), example_doc_path("fake.docx")]
 
     with pytest.raises(ValueError):
         partition_multiple_via_api(filenames=filenames)
     partition_mock_.assert_called_once_with(
+        ANY,
         "https://api.unstructured.io/general/v0/general",
         headers={"ACCEPT": "application/json", "UNSTRUCTURED-API-KEY": ANY},
         data={},
@@ -448,6 +455,49 @@ def test_partition_multiple_via_api_raises_with_bad_response(request: FixtureReq
             ("files", (example_doc_path("fake.docx"), ANY, None)),
         ],
     )
+
+
+@pytest.mark.parametrize(
+    ("redirect_url", "api_key_is_forwarded"),
+    [
+        ("https://other.example.com/general/v0/general", False),
+        ("https://api.example.com:8443/general/v0/general", False),
+        ("https://api.example.com/v2/general", True),
+    ],
+)
+def test_partition_multiple_via_api_sends_the_api_key_only_to_the_api_origin(
+    request: FixtureRequest, redirect_url: str, api_key_is_forwarded: bool
+):
+    sent_requests: list[requests.PreparedRequest] = []
+
+    def send(adapter: HTTPAdapter, prepared_request: requests.PreparedRequest, **kwargs: Any):
+        sent_requests.append(prepared_request)
+        response = requests.Response()
+        response.request = prepared_request
+        response.url = prepared_request.url
+        if len(sent_requests) == 1:
+            response.status_code = 307
+            response.headers["Location"] = redirect_url
+            response._content = b""
+        else:
+            response.status_code = 200
+            response._content = FakeMultipleResponse(status_code=200).text.encode()
+        return response
+
+    method_mock(request, HTTPAdapter, "send", side_effect=send)
+
+    partition_multiple_via_api(
+        filenames=[example_doc_path("eml/fake-email.eml"), example_doc_path("fake.docx")],
+        api_url="https://api.example.com/general/v0/general",
+        api_key="secret-api-key",
+    )
+
+    assert [r.url for r in sent_requests] == [
+        "https://api.example.com/general/v0/general",
+        redirect_url,
+    ]
+    assert sent_requests[0].headers["UNSTRUCTURED-API-KEY"] == "secret-api-key"
+    assert ("UNSTRUCTURED-API-KEY" in sent_requests[1].headers) is api_key_is_forwarded
 
 
 def test_partition_multiple_via_api_raises_with_content_types_size_mismatch():

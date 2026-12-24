@@ -91,7 +91,8 @@ test-extra-pdf-image:
 test-extra-pptx:
 	CI=$(CI) uv run --no-sync pytest -n auto \
 		test_unstructured/partition/test_ppt.py \
-		test_unstructured/partition/test_pptx.py
+		test_unstructured/partition/test_pptx.py \
+		test_unstructured/partition/test_pptx_chart_data.py
 
 .PHONY: test-extra-pypandoc
 test-extra-pypandoc:

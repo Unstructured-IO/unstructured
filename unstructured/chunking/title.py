@@ -66,10 +66,11 @@ def chunk_by_title(
         Chunks elements into chunks of n tokens (hard max). Requires `tokenizer` to be specified.
         Mutually exclusive with `max_characters`.
     multipage_sections
-        If True, sections can span multiple pages. Defaults to True.
-        When False, an unsplit text chunk has bounding-box coordinates if all its text elements
-        have coordinates in the same system on the same source page. Chunks that include overlap
-        from an earlier chunk have no bounding box.
+        If True, sections can span multiple pages. Defaults to True. If False, a chunk never
+        contains elements from two different pages, including when small sections are combined.
+        Each unsplit text chunk then gets a bounding box if all its text elements have
+        coordinates in the same system on the same source page. The box can enclose unrelated
+        text on multi-column pages. Chunks with overlap from an earlier chunk have no box.
     new_after_n_chars
         Cuts off new sections once they reach a length of n characters (soft max). Defaults to
         `max_characters` when not specified, which effectively disables any soft window.
@@ -232,6 +233,11 @@ class _ByTitleChunkingOptions(ChunkingOptions):
                 yield is_on_next_page()
 
         return tuple(iter_boundary_predicates())
+
+    @property
+    def combine_across_pages(self) -> bool:
+        """Combining small pre-chunks must not undo a page-boundary break."""
+        return self.multipage_sections
 
     @cached_property
     def combine_text_under_n_chars(self) -> int:
