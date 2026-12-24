@@ -24,6 +24,11 @@ if TYPE_CHECKING:
 class OCRAgent(ABC):
     """Defines the interface for an Optical Character Recognition (OCR) service."""
 
+    # Whether get_layout_from_image returns regions that can be matched to detected layout
+    # elements by coordinates. Agents that only recognize text from a supplied crop set this to
+    # False; the PDF pipeline then uses individual-block OCR instead of full-page OCR.
+    page_layout_supported: bool = True
+
     @classmethod
     def get_agent(cls, language: str) -> OCRAgent:
         """Get the configured OCRAgent instance.
@@ -50,9 +55,9 @@ class OCRAgent(ABC):
         except (ImportError, AttributeError) as e:
             logger.error(f"Failed to get OCRAgent instance: {e}")
             raise RuntimeError(
-                "Could not get the OCRAgent instance. Please check the OCR package and the "
-                "OCR_AGENT environment variable."
-            )
+                f"Could not get the OCRAgent instance. Please check the OCR package and the "
+                f"OCR_AGENT environment variable: {e}"
+            ) from e
 
     @abstractmethod
     def get_layout_elements_from_image(self, image: PILImage.Image) -> LayoutElements:

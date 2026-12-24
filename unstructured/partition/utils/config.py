@@ -16,9 +16,17 @@ from typing import Optional
 from unstructured.partition.utils.constants import OCR_AGENT_TESSERACT, STT_AGENT_WHISPER
 
 
+def _tempdir_process_key() -> int:
+    """Process-group id on POSIX so children share one temp dir; process id on Windows."""
+    getpgid = getattr(os, "getpgid", None)
+    if getpgid is not None:
+        return getpgid(0)
+    return os.getpid()
+
+
 @lru_cache(maxsize=1)
 def get_tempdir(dir: str) -> str:
-    tempdir = Path(dir) / f"tmp/{os.getpgid(0)}"
+    tempdir = Path(dir) / f"tmp/{_tempdir_process_key()}"
     return str(tempdir)
 
 
@@ -105,6 +113,31 @@ class ENVConfig:
     def GOOGLEVISION_API_ENDPOINT(self) -> str:
         """API endpoint to use for Google Vision"""
         return self._get_string("GOOGLEVISION_API_ENDPOINT", "")
+
+    @property
+    def MINICPM_OCR_BASE_URL(self) -> str:
+        """OpenAI-compatible base URL for a MiniCPM-OCR service (e.g. http://host:8000/v1)"""
+        return self._get_string("MINICPM_OCR_BASE_URL", "")
+
+    @property
+    def MINICPM_OCR_MODEL(self) -> str:
+        """Model name exposed by the MiniCPM-OCR service"""
+        return self._get_string("MINICPM_OCR_MODEL", "minicpm-ocr")
+
+    @property
+    def MINICPM_OCR_API_KEY(self) -> str:
+        """Optional bearer token for the MiniCPM-OCR service"""
+        return self._get_string("MINICPM_OCR_API_KEY", "")
+
+    @property
+    def MINICPM_OCR_TIMEOUT(self) -> int:
+        """Per-request read timeout for MiniCPM-OCR, in seconds"""
+        return self._get_int("MINICPM_OCR_TIMEOUT", 120)
+
+    @property
+    def MINICPM_OCR_PROMPT(self) -> str:
+        """Recognition prompt sent to MiniCPM-OCR"""
+        return self._get_string("MINICPM_OCR_PROMPT", "Text Recognition:")
 
     @property
     def OCR_AGENT(self) -> str:
@@ -319,6 +352,45 @@ class ENVConfig:
     def PDF_RENDER_MAX_PIXELS_PER_PAGE(self) -> int:
         """Maximum rendered pixels allowed for a single PDF page"""
         return self._get_int("PDF_RENDER_MAX_PIXELS_PER_PAGE", 1_000_000_000)
+
+    @property
+    def XLSX_MAX_CELLS(self) -> int:
+        """Maximum worksheet cells, summed across all worksheets, a spreadsheet may span"""
+        return self._get_int("XLSX_MAX_CELLS", 5_000_000)
+
+    @property
+    def DOCX_TABLE_MAX_CELLS(self) -> int:
+        """Maximum layout-grid cells, summed across a DOCX document's tables, rendered as HTML"""
+        return self._get_int("DOCX_TABLE_MAX_CELLS", 5_000_000)
+
+    @property
+    def CSV_MAX_CELLS(self) -> int:
+        """Maximum `rows x columns` cells a CSV or TSV file may span"""
+        return self._get_int("CSV_MAX_CELLS", 5_000_000)
+
+    @property
+    def IMAGE_MAX_TOTAL_PIXELS(self) -> int:
+        """Maximum pixels, summed across all frames, an image file may decode to"""
+        return self._get_int("IMAGE_MAX_TOTAL_PIXELS", 500_000_000)
+
+    @property
+    def UNSTRUCTURED_USE_LANGDETECT_RS(self) -> bool:
+        """Use langdetect-rs instead of langdetect for partition language detection
+
+        Read once, when `unstructured.partition.common.lang` is first imported. Falls back to
+        langdetect with a warning if langdetect-rs is not installed.
+        """
+        return self._get_bool("UNSTRUCTURED_USE_LANGDETECT_RS", False)
+
+    @property
+    def UNSTRUCTURED_SPACY_AUTO_INSTALL(self) -> bool:
+        """Install the pinned spaCy model at runtime when `spacy.load()` cannot find it
+
+        Defaults to `True` so a missing model self-heals as before. Set it to `False` in
+        air-gapped or read-only containers, where the model has to be pre-installed instead of
+        downloaded into site-packages on first use.
+        """
+        return self._get_bool("UNSTRUCTURED_SPACY_AUTO_INSTALL", True)
 
 
 env_config = ENVConfig()
