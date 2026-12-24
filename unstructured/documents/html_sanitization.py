@@ -29,9 +29,16 @@ additionally runs the assembled document through :func:`sanitize_html_fragment`
 
 from __future__ import annotations
 
+import html
 import re
+from typing import TYPE_CHECKING, Iterator, cast
 
 import nh3
+from lxml import etree
+from lxml.html import fragment_fromstring
+
+if TYPE_CHECKING:
+    from lxml.html import HtmlElement
 
 # -- Tags the ontology / convert paths legitimately emit. Anything outside this
 # -- set (``<script>``, ``<iframe>``, ...) is dropped/neutralized. --
@@ -65,6 +72,16 @@ ALLOWED_TAGS: frozenset[str] = frozenset(
         "b",
         "i",
         "s",
+        "strong",
+        "em",
+        "u",
+        "small",
+        "abbr",
+        "q",
+        "kbd",
+        "var",
+        "samp",
+        "dfn",
         "code",
         # headings
         "h1",
@@ -78,12 +95,16 @@ ALLOWED_TAGS: frozenset[str] = frozenset(
         "ol",
         "li",
         "dl",
+        "dt",
+        "dd",
         # tables
         "table",
         "caption",
         "thead",
         "tbody",
         "tfoot",
+        "colgroup",
+        "col",
         "tr",
         "td",
         "th",
@@ -176,7 +197,7 @@ _TAG_ATTRIBUTES: dict[str, frozenset[str]] = {
     "video": frozenset({"src", "controls", "poster", "width", "height"}),
     "input": frozenset({"type", "checked", "value", "placeholder"}),
     "td": frozenset({"colspan", "rowspan", "headers", "scope"}),
-    "th": frozenset({"colspan", "rowspan", "headers", "scope"}),
+    "th": frozenset({"abbr", "colspan", "rowspan", "headers", "scope"}),
     "ol": frozenset({"start", "type"}),
     "label": frozenset({"for"}),
     "meta": frozenset({"charset", "content"}),
@@ -219,6 +240,14 @@ _CSS_UNSAFE_VALUE_RE = re.compile(
 def _normalize_url(value: str) -> str:
     """Lower-case and strip whitespace/control chars a browser would ignore."""
     return re.sub(r"[\x00-\x20]+", "", value).lower()
+
+
+def is_data_url(value: str) -> bool:
+    """Recognize the data scheme using the shared output-sanitization normalization.
+
+    Inspect only the scheme to avoid copying a potentially large embedded payload.
+    """
+    return _normalize_url(value[: value.find(":") + 1]) == "data:"
 
 
 def _normalized_tag_and_attribute(
@@ -365,6 +394,148 @@ def sanitize_attributes(
 def is_safe_tag(tag_name: str | None) -> bool:
     """True if ``tag_name`` is in the emit allowlist."""
     return bool(tag_name) and tag_name.strip().lower() in ALLOWED_TAGS
+
+
+# -- Tags removed together with their content, as nh3 does by default. Other disallowed tags are
+# -- unwrapped: the tag goes and its text and children stay. --
+_CONTENT_DROPPED_TAGS: frozenset[str] = frozenset({"script", "style"})
+
+# -- An HTML parser honours a self-closing `/>` only on void and foreign (`svg`, `math`) elements;
+# -- on anything else it opens the element and wraps whatever follows. `tr`, `td` and `th` are kept
+# -- here because `HtmlTable` emits them that way and the next row or cell closes them. --
+_SELF_CLOSING_OK: frozenset[str] = frozenset(
+    {"br", "col", "hr", "img", "input", "meta", "math", "svg", "td", "th", "tr"}
+)
+
+
+def sanitize_html_tree(root: HtmlElement) -> None:
+    """Apply the tag, attribute and URL-scheme allowlists to an `lxml` tree, in place.
+
+    For callers that already hold a parsed tree and serialize it themselves, where re-parsing with
+    :func:`sanitize_html_fragment` would change the parse (html5ever moves stray text out of a
+    `<table>`, and drops a bare `<tr>` fragment). `script` and `style` go with their content,
+    comments and processing instructions go, and any other disallowed tag is unwrapped, keeping its
+    text and children. `root` must itself be an allowed tag.
+
+    The tree is rebuilt in one pass so the cost stays linear in the input; unwrapping element by
+    element with `drop_tag()` or `etree.strip_tags` is quadratic in the number of unwrapped tags.
+    """
+    if not isinstance(root.tag, str) or not is_safe_tag(root.tag):
+        raise ValueError(f"cannot sanitize a tree rooted at a disallowed tag: {root.tag!r}")
+
+    def copy_allowed(source: HtmlElement) -> HtmlElement:
+        tag = cast(str, source.tag)
+        target = root.makeelement(tag, {})
+        for name, value in sanitize_attributes(dict(source.items()), tag).items():
+            try:
+                target.attrib[name] = str(value)
+            except ValueError:
+                continue  # -- lxml refuses control characters in a value; drop the attribute --
+        return target
+
+    out_root = copy_allowed(root)
+    texts: dict[HtmlElement, list[str]] = {}
+    tails: dict[HtmlElement, list[str]] = {}
+    # -- the kept element that receives content at each open level --
+    parents: list[HtmlElement] = [out_root]
+
+    def append_text(value: str | None) -> None:
+        if not value:
+            return
+        parent = parents[-1]
+        # -- `len()` of an lxml element counts its children one by one, which made this pass
+        # -- quadratic in the rows of a large table; `[-1]` reaches the last child directly --
+        try:
+            last_child = parent[-1]
+        except IndexError:
+            texts.setdefault(parent, []).append(value)
+        else:
+            tails.setdefault(last_child, []).append(value)
+
+    # -- a plain child walk: `etree.iterwalk` skips comments and processing instructions, and with
+    # -- them the tail text that follows each one --
+    append_text(root.text)
+    walk: list[tuple[Iterator[HtmlElement], HtmlElement, bool]] = [(iter(root), root, False)]
+    while walk:
+        children, source, unwrapped = walk[-1]
+        child = next(children, None)
+        if child is None:
+            walk.pop()
+            if source is not root:
+                parents.pop()
+                append_text(" " + (source.tail or "") if unwrapped else source.tail)
+            continue
+        tag = child.tag
+        if not isinstance(tag, str) or tag.lower() in _CONTENT_DROPPED_TAGS:
+            append_text(child.tail)
+        elif is_safe_tag(tag):
+            kept = copy_allowed(child)
+            parents[-1].append(kept)
+            parents.append(kept)
+            append_text(child.text)
+            walk.append((iter(child), child, False))
+        else:
+            # -- pad so unwrapped text stays apart from its neighbours, as separate nodes were
+            append_text(" " + (child.text or ""))
+            parents.append(parents[-1])
+            walk.append((iter(child), child, True))
+
+    for element in out_root.iter():
+        element.text = "".join(texts[element]) if element in texts else None
+        element.tail = "".join(tails[element]) if element in tails else None
+
+    tail = root.tail
+    root.clear()
+    root.tail = tail
+    root.attrib.update(out_root.attrib)
+    root.text = out_root.text
+    root.extend(list(out_root))
+
+
+# -- libxml2 checks each attribute against the others on its tag, so parse time is quadratic in the
+# -- attribute count of one tag; real markup is far below this cap. A tag runs from `<` to the
+# -- first `>` outside a quoted value, so a `>` inside a value does not hide the attributes after
+# -- it. Quotes are matched one character at a time and an unterminated quote runs to the end of
+# -- the text, so the scan is linear. --
+_MAX_ATTRIBUTES_PER_TAG = 512
+_START_TAG = re.compile(r"""<(?:[^>"']|"[^"]*"?|'[^']*'?)*""")
+_ATTRIBUTE = re.compile(r"""[^\s"'<>/=]+(?:\s*=\s*(?:"[^"]*"?|'[^']*'?|[^\s"'>]*))?""")
+
+
+def _has_oversized_tag(html_text: str) -> bool:
+    # -- each attribute takes at least two characters, a separator and a name --
+    return any(
+        len(tag) > 2 * _MAX_ATTRIBUTES_PER_TAG
+        and len(_ATTRIBUTE.findall(tag, 1)) > _MAX_ATTRIBUTES_PER_TAG
+        for tag in map(re.Match.group, _START_TAG.finditer(html_text))
+    )
+
+
+def sanitize_html_markup(html_text: str) -> str:
+    """Sanitize an HTML fragment with :func:`sanitize_html_tree` and serialize it with `lxml`.
+
+    Unlike :func:`sanitize_html_fragment` this keeps the `lxml` parse and the serialization
+    `HtmlTable` uses, so a clean table keeps its markup (html5ever would insert `<tbody>`), and the
+    result is stable when sanitized again. It never raises: markup it cannot process is returned
+    as escaped text.
+    """
+    if not html_text.strip():
+        return html_text
+    if _has_oversized_tag(html_text):
+        return html.escape(html_text, quote=False)
+    try:
+        container = fragment_fromstring(html_text, create_parent="div")
+        sanitize_html_tree(container)
+        for element in container.iter():
+            if element.tag not in _SELF_CLOSING_OK and len(element) == 0 and not element.text:
+                element.text = ""  # -- serialize `<a></a>`, never `<a/>` --
+        text = html.escape(container.text or "", quote=False)
+        # -- `etree.tostring` (XML method) is what `HtmlTable.html` emits, e.g. `<td/>`, so
+        # -- partitioner output round-trips through JSON unchanged --
+        return text + "".join(etree.tostring(child, encoding=str) for child in container)
+    except (etree.ParserError, ValueError, AssertionError):
+        # -- fail closed: markup lxml cannot process is emitted as inert text --
+        return html.escape(html_text, quote=False)
 
 
 def _nh3_attribute_filter(tag: str, attribute: str, value: str) -> str | None:

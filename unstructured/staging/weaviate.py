@@ -1,6 +1,11 @@
 from typing import Any, Dict, List, TypedDict
 
-from unstructured.documents.elements import ElementMetadata, Text
+from unstructured.documents.elements import (
+    ElementMetadata,
+    Text,
+    _data_source_copy_scope,
+    _DataSourceCopyState,
+)
 
 
 class Properties(TypedDict):
@@ -30,8 +35,10 @@ def stage_for_weaviate(elements: List[Text]) -> List[Dict[str, Any]]:
     https://weaviate.io/developers/weaviate/tutorials/import#batch-import-process
     """
     data: List[Dict[str, Any]] = []
+    state = _DataSourceCopyState()
     for element in elements:
-        properties = element.metadata.to_dict()
+        with _data_source_copy_scope(state):
+            properties = element.metadata.to_dict()
         for k in exclude_metadata_keys:
             if k in properties:
                 del properties[k]

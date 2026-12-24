@@ -16,7 +16,7 @@ def test_blank_lines_after_the_sample_do_not_change_the_selected_grouper(sample_
     assert auto_paragraph_grouper(text, max_line_count=sample_size) == new_line_grouper(text)
 
 
-@pytest.mark.parametrize("sample_size", [2, 2000, 5000])
+@pytest.mark.parametrize("sample_size", [2, 2000, 5000, 10**20, float("inf")])
 def test_short_documents_use_their_actual_sample_size(sample_size):
     text = "The first paragraph has several useful words.\n\nThe last paragraph does too."
 
