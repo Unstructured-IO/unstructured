@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 from PIL import Image as PILImg
+from pypdf.errors import FileNotDecryptedError, WrongPasswordError
 from unstructured_inference.inference import pdf_image
 
 from test_unstructured.unit_utils import example_doc_path
@@ -74,14 +75,31 @@ def test_convert_pdf_to_image_raises_unprocessable_when_render_too_large():
             pdf_image_utils.convert_pdf_to_image(filename="example.pdf")
 
 
-def test_pdf_page_count_reads_catalog_count():
-    from pypdf import PdfReader
+@pytest.mark.parametrize(
+    ("filename", "password", "expected"),
+    [
+        ("layout-parser-paper-fast.pdf", None, 2),
+        # a password is ignored for an unencrypted document, as poppler did
+        ("layout-parser-paper-fast.pdf", "unused", 2),
+        ("password.pdf", "password", 1),
+        # malformed documents pdfminer can't parse; counts match poppler's pdfinfo
+        ("invalid-pdf-structure-pdfminer-entire-doc.pdf", None, 11),
+        ("invalid-pdf-structure-pdfminer-one-page.pdf", None, 2),
+    ],
+)
+def test_pdf_page_count_reads_catalog_count(filename, password, expected):
+    path = example_doc_path(f"pdf/{filename}")
+    assert pdf_image_utils._pdf_page_count_from_path(path, password=password) == expected
 
-    from unstructured.partition.pdf_image.pypdf_utils import pdf_page_count
 
-    filename = example_doc_path("pdf/layout-parser-paper-fast.pdf")
-    with open(filename, "rb") as f:
-        assert pdf_page_count(PdfReader(f)) == 2
+@pytest.mark.parametrize(
+    ("password", "error"), [(None, FileNotDecryptedError), ("wrong", WrongPasswordError)]
+)
+def test_pdf_page_count_of_encrypted_pdf_requires_its_password(password, error):
+    with pytest.raises(error):
+        pdf_image_utils._pdf_page_count_from_path(
+            example_doc_path("pdf/password.pdf"), password=password
+        )
 
 
 def test_convert_pdf_to_images_raises_unprocessable_when_render_too_large():

@@ -15,7 +15,6 @@ from typing import IO, TYPE_CHECKING, BinaryIO, Iterator, List, Optional, Tuple,
 import cv2
 import numpy as np
 from PIL import Image
-from pypdf import PdfReader
 from unstructured_inference.inference.layout import convert_pdf_to_image as render_pdf_to_image
 from unstructured_inference.inference.pdf_image import PdfRenderTooLargeError
 
@@ -23,7 +22,7 @@ from unstructured.documents.elements import ElementType
 from unstructured.errors import UnprocessableEntityError
 from unstructured.logger import logger
 from unstructured.partition.common.common import copy_file_to_stream, exactly_one
-from unstructured.partition.pdf_image.pypdf_utils import pdf_page_count
+from unstructured.partition.pdf_image.pypdf_utils import open_pdf_reader, pdf_page_count
 from unstructured.partition.utils.config import env_config
 
 if TYPE_CHECKING:
@@ -445,7 +444,7 @@ def convert_pdf_to_images(
 
 def _pdf_page_count_from_path(path: str, password: Optional[str] = None) -> int:
     with open(path, "rb") as f:
-        return pdf_page_count(PdfReader(f, password=password))
+        return pdf_page_count(open_pdf_reader(f, password=password))
 
 
 @contextmanager
