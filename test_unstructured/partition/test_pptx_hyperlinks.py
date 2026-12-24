@@ -66,7 +66,7 @@ def test_pptx_hyperlinks_follow_breaks_fields_unicode_and_repeated_text(
     )
     add_run(paragraph, " ")
     first_start = len(paragraph.text)
-    add_run(paragraph, "read", "https://example.com/source#section")
+    add_run(paragraph, "read", "https://example.com/source#section").font.bold = True
     add_run(paragraph, " / ")
     second_start = len(paragraph.text)
     add_run(paragraph, "read", "mailto:reader@example.com?subject=Slides")
@@ -77,6 +77,8 @@ def test_pptx_hyperlinks_follow_breaks_fields_unicode_and_repeated_text(
 
     assert len(elements) == 1
     assert elements[0].text == expected_text
+    assert elements[0].metadata.emphasized_text_contents == ["read"]
+    assert elements[0].metadata.emphasized_text_tags == ["b"]
     assert elements[0].metadata.page_number == 1
     assert_links(
         elements[0],

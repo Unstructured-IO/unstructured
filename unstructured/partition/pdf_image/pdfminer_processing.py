@@ -115,7 +115,7 @@ def _minimum_containing_coords(*regions: TextRegions) -> np.ndarray:
 
 def _inferred_is_elementtype(
     inferred_layout: LayoutElements, etypes: Iterable[ElementType]
-) -> np.ndarry:
+) -> np.ndarray:
     inferred_text_idx = [
         idx
         for idx, class_name in inferred_layout.element_class_id_map.items()
@@ -129,7 +129,7 @@ def _inferred_is_elementtype(
     return inferred_is_etypes
 
 
-def _inferred_is_text(inferred_layout: LayoutElements) -> np.ndarry:
+def _inferred_is_text(inferred_layout: LayoutElements) -> np.ndarray:
     """return a boolean array masking for each element if it is non-image type (True) or image like
     type (False); image types are ElementType.FIGURE/IMAGE/PAGE_BREAK/TABLE"""
     return ~_inferred_is_elementtype(
@@ -149,7 +149,7 @@ def _merge_extracted_into_inferred_when_almost_the_same(
     extracted_layout: LayoutElements,
     inferred_layout: LayoutElements,
     same_region_threshold: float,
-) -> tuple[np.ndarray]:
+) -> np.ndarray:
     """merge exstracted elements that have almost the same bounding box as an inferrred element into
     that inferred element: a) the inferred element bounding box is updated, if needed, to be able to
     bound the merged extracted element; b) the inferred element uses the extracted element's text as
@@ -225,7 +225,7 @@ def _mark_non_table_inferred_for_removal_if_has_subregion_relationship(
     inferred_layout: LayoutElements,
     inferred_to_keep: np.ndarray,
     subregion_threshold: float,
-) -> np.ndaray:
+) -> np.ndarray:
     """
     Marking elements in inferred layout to remove after merging when:
     - if the inferred element is subregion of an extracted element
