@@ -1119,6 +1119,11 @@ def test_partition_html_leaves_ruby_text_out_but_keeps_the_base_text(html: str, 
             "<p>前<ruby>東<rt>とう<table><tr><td>表</td></tr></table><p>続き</p>",
             ["前東", "表", "続き"],
         ),
+        # -- a one-character base is kept though the blocks end up inside its `<ruby>` --
+        (
+            "<p><ruby>東<rt>とう<p>次の段落です</p><p>続き</p>",
+            ["東", "次の段落です", "続き"],
+        ),
     ],
 )
 def test_partition_html_keeps_blocks_after_an_unclosed_ruby_annotation(
@@ -1179,6 +1184,27 @@ def test_partition_html_still_skips_a_single_character_outside_the_ruby_annotati
     elements = partition_html(text="<div>|<p><ruby>嘘<rt>うそ</rt></ruby></p>|</div>")
 
     assert [e.text for e in elements] == ["嘘"]
+
+
+def test_partition_html_walks_a_block_for_ruby_base_text_only_once(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    walked: list[str] = []
+    iterwalk = etree.iterwalk
+
+    def counting_iterwalk(element: etree._Element, *args: Any, **kwargs: Any):
+        walked.append(element.tag)
+        return iterwalk(element, *args, **kwargs)
+
+    monkeypatch.setattr(etree, "iterwalk", counting_iterwalk)
+
+    elements = partition_html(
+        text="<body><p><ruby>嘘<rt>うそ</rt></ruby></p>" + "a<hr>" * 50 + "</body>"
+    )
+
+    assert [e.text for e in elements] == ["嘘"]
+    # -- once for `<p>` and once for `<body>`, however many one-character fragments it has --
+    assert walked == ["ruby", "ruby"]
 
 
 def test_partition_html_leaves_ruby_text_out_of_table_cells():

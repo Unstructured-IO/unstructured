@@ -329,7 +329,7 @@ class _ElementAccumulator:
             # -- normalized text that contains only a single character is skipped unless it
             # -- identifies as a list-item or is ruby base text, which had a reading next to it --
             if ElementCls is None:
-                if not self._is_ruby_base_text(normalized_text):
+                if normalized_text not in self._ruby_base_texts:
                     return
                 ElementCls = Text
             # -- derived ListItem means text starts with a bullet character that needs removing --
@@ -349,9 +349,24 @@ class _ElementAccumulator:
             ),
         )
 
-    def _is_ruby_base_text(self, text: str) -> bool:
-        """True when `text` is all that is left of a `<ruby>` in this block without its reading."""
-        return any("".join(r.itertext()).strip() == text for r in self._element.iter("ruby"))
+    @cached_property
+    def _ruby_base_texts(self) -> frozenset[str]:
+        """The text left of each `<ruby>` in this block without its reading.
+
+        Truncated markup can leave whole blocks inside a `<ruby>`; its base text ends at the first.
+        Computed once per block because a block can have any number of one-character fragments.
+        """
+
+        def iter_base_text(ruby: etree._Element) -> Iterator[str]:
+            for event, e in etree.iterwalk(ruby, events=("start", "end")):
+                if event == "start":
+                    if isinstance(e, Flow) and not isinstance(e, Phrasing):
+                        return
+                    yield e.text or ""
+                elif e is not ruby:
+                    yield e.tail or ""
+
+        return frozenset("".join(iter_base_text(r)).strip() for r in self._element.iter("ruby"))
 
     def _category_depth(self, ElementCls: type[Element]) -> int | None:
         """`category_depth` from heading level (Title) or list-nesting (ListItem).
