@@ -65,6 +65,16 @@ def test_extract_email_address():
         ("Sinead O'Connor <Sinead.O'Connor@example.ie>", ["sinead.o'connor@example.ie"]),
         ("miles.o'brien@example.com", ["miles.o'brien@example.com"]),
         ("write to 'jane@example.com' today", ["jane@example.com"]),
+        ("'o'brien@example.com'", ["o'brien@example.com"]),
+        ("b'jane@example.com'", ["jane@example.com"]),
+        (r"received b'jane@example.com\r\n' from client", ["jane@example.com"]),
+        ("rb'miles.o'brien@example.com'", ["miles.o'brien@example.com"]),
+        (
+            "email IN (N'jane@example.com', N'joe@example.com')",
+            ["jane@example.com", "joe@example.com"],
+        ),
+        ("n'diaye@example.com's inbox", ["n'diaye@example.com"]),
+        ("'d'arcy@example.com' and d'arcy@example.com", ["d'arcy@example.com"] * 2),
     ],
 )
 def test_extract_email_address_with_apostrophe(text, expected):
