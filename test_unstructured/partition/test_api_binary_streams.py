@@ -133,3 +133,16 @@ def test_binary_uploads_are_accepted_without_closing_the_source(
         assert b'filename="document.txt"' in uploads[0] or input_kind == "filename"
         assert not stream.closed
         assert stream.readable()
+
+
+@pytest.mark.parametrize("payload", [bytearray(b"document body"), "document body"])
+def test_sdk_compatible_scalar_uploads(api_server, payload):
+    base_url, uploads = api_server
+    partition_via_api(
+        file=payload,
+        metadata_filename="document.txt",
+        api_url=base_url,
+        api_key="local-test-key",
+    )
+    assert len(uploads) == 1
+    assert b"document body" in uploads[0]
