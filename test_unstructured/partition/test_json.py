@@ -997,5 +997,6 @@ def test_partition_json_rehydrates_supported_controls(extra):
 def test_partition_json_treats_unknown_controls_as_arbitrary_json():
     row = {"type": "CheckBox", "checked": True, "control_type": "switch"}
     elements = partition_json(text=json.dumps([row]))
-    assert elements and all(isinstance(element, Text) for element in elements)
+    assert elements
+    assert all(isinstance(element, Text) for element in elements)
     assert "switch" in " ".join(element.text for element in elements)
