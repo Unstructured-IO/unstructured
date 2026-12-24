@@ -30,6 +30,7 @@ from unstructured.documents.elements import (
 )
 from unstructured.file_utils.model import FileType
 from unstructured.logger import logger
+from unstructured.partition.common.metadata import attachment_identity
 
 # ================================================================================================
 # MODEL
@@ -566,9 +567,9 @@ class PreChunker:
                 or not pre_chunk_builder.will_fit(element)
             ):
                 yield from pre_chunk_builder.flush()
-                if is_document_boundary or (
-                    is_semantic_boundary and self._opts.clear_overlap_on_semantic_boundary
-                ):
+                if is_document_boundary:
+                    pre_chunk_builder.start_next_source_document()
+                elif is_semantic_boundary and self._opts.clear_overlap_on_semantic_boundary:
                     pre_chunk_builder.clear_overlap()
 
             # -- add this element to the work-in-progress (WIP) pre-chunk --
@@ -664,6 +665,8 @@ class PreChunkBuilder:
         self._measure_token_text = lru_cache(maxsize=1)(opts.measure)
         self._elements: list[Element] = []
         self._contains_table = False
+        # -- ordinal of the source document the elements being accumulated belong to --
+        self._source_document = 0
 
         # -- overlap is only between pre-chunks so starts empty --
         self._overlap_prefix: str = ""
@@ -705,6 +708,15 @@ class PreChunkBuilder:
         self._text_segments = []
         self._text_len = 0
 
+    def start_next_source_document(self) -> None:
+        """Mark the elements added from here on as coming from the next source document.
+
+        Called on an empty builder (just flushed). No overlap is carried into the new document and
+        the pre-chunks it forms are never combined with those of the prior document.
+        """
+        self.clear_overlap()
+        self._source_document += 1
+
     def flush(self) -> Iterator[PreChunk]:
         """Generate zero-or-one `PreChunk` object and clear the accumulator.
 
@@ -718,7 +730,9 @@ class PreChunkBuilder:
             return
 
         # -- copy element list, don't use original or it may change contents as builder proceeds --
-        pre_chunk = PreChunk(elements, self._overlap_prefix, self._opts)
+        pre_chunk = PreChunk(
+            elements, self._overlap_prefix, self._opts, source_document=self._source_document
+        )
         # -- clear builder before yield so we're not sensitive to the timing of how/when this
         # -- iterator is exhausted and can add elements for the next pre-chunk immediately.
         overlap_for_next = pre_chunk.overlap_tail
@@ -824,11 +838,17 @@ class PreChunk:
     """
 
     def __init__(
-        self, elements: Iterable[Element], overlap_prefix: str, opts: ChunkingOptions
+        self,
+        elements: Iterable[Element],
+        overlap_prefix: str,
+        opts: ChunkingOptions,
+        source_document: int = 0,
     ) -> None:
         self._elements = list(elements)
         self._overlap_prefix = overlap_prefix
         self._opts = opts
+        # -- ordinal, within the element stream, of the source document these elements came from --
+        self._source_document = source_document
 
     def __eq__(self, other: Any) -> bool:
         if not isinstance(other, PreChunk):
@@ -843,9 +863,7 @@ class PreChunk:
             return False
         # -- pre-chunks from different source documents, like an email and its attachment, are
         # -- never combined; the chunk's metadata would attribute both to the first document --
-        last_document = next(filter(None, map(_source_document, reversed(self._elements))), None)
-        next_document = next(filter(None, map(_source_document, pre_chunk._elements)), None)
-        if last_document and next_document and last_document != next_document:
+        if self._source_document != pre_chunk._source_document:
             return False
         # -- both thresholds below are expressed in the configured units, so the text has to be
         # -- sized in those units too; `measure()` is `len()` in character mode --
@@ -867,6 +885,7 @@ class PreChunk:
             self._elements + other_pre_chunk._elements,
             overlap_prefix=self._overlap_prefix,
             opts=self._opts,
+            source_document=self._source_document,
         )
 
     def iter_chunks(self) -> Iterator[CompositeElement | Table | TableChunk]:
@@ -3678,52 +3697,55 @@ class _PreChunkAccumulator:
 # ================================================================================================
 
 
-def _source_document(element: Element) -> tuple[str | None, str | None, str | None] | None:
-    """Identify the document `element` was partitioned from, None when it carries no file metadata.
+_DocumentIdentity: TypeAlias = "tuple[int | None, str | None, str | None, str | None]"
 
-    An attachment of an email (or MSG) message has its own `filename` and is marked with the
-    `attached_to_filename` of the message, so its elements differ from those of the message body.
-    An element without `filename` or `attached_to_filename`, like a `PageBreak` a partitioner adds
-    before its metadata is applied, is taken to continue the document of the elements around it.
+
+def _source_document(element: Element) -> _DocumentIdentity | None:
+    """Identify the document `element` was partitioned from, None when nothing identifies it.
+
+    An attachment of an email (or MSG) message is identified by the attachment-id its partitioner
+    marks each of its elements with, which differs for each attachment even when two attachments
+    have the same file-name or none. Its `filename` and the `attached_to_filename` of the message
+    also identify it after the elements are serialized and loaded again. Elements of the message
+    body, or of any other document, are identified by their `file_directory` and `filename`.
     """
-    if isinstance(element, _MetadataOnlyImage):
-        # -- stands in for empty images whose own metadata is held in `field_values`; these
-        # -- fields are consolidated FIRST, so the first value is the one each image had --
-        values = element.field_values
-        file_directory, filename, attached_to_filename = (
-            values.get(name, [None])[0]
-            for name in ("file_directory", "filename", "attached_to_filename")
-        )
-    else:
-        metadata = element.metadata
-        file_directory, filename, attached_to_filename = (
-            metadata.file_directory,
-            metadata.filename,
-            metadata.attached_to_filename,
-        )
-    if filename is None and attached_to_filename is None:
+    metadata = element.metadata
+    identity = (
+        attachment_identity(element),
+        metadata.file_directory,
+        metadata.filename,
+        metadata.attached_to_filename,
+    )
+    if identity[0] is None and identity[2] is None and identity[3] is None:
         return None
-    return (file_directory, filename, attached_to_filename)
+    return identity
 
 
 def is_in_next_source_document() -> BoundaryPredicate:
     """Not a predicate itself, calling this returns a predicate that triggers on each new document.
 
-    The returned predicate is True for an element whose source document, as given by its
-    `file_directory`, `filename` and `attached_to_filename` metadata, differs from that of the
-    element before it, as when an email's attachment follows the message body. The first element
-    never triggers, and neither does an element without file metadata, which continues the current
-    document. Like `is_on_next_page()`, it keeps state for a single element-stream.
+    The returned predicate is True for an element whose source document (see `_source_document()`)
+    differs from that of the elements before it, as when an email's attachment follows the message
+    body or another attachment. The first element never triggers.
+
+    An element nothing identifies continues the current document, like a `PageBreak` that has no
+    metadata yet. When such elements come first, like the body of an email partitioned from a file
+    object without `metadata_filename`, they form an unidentified document of their own, so an
+    attachment that follows still starts a new document. A leading `PageBreak` does not form one.
+    Like `is_on_next_page()`, it keeps state for a single element-stream.
     """
-    current_document: tuple[str | None, str | None, str | None] | None = None
+    no_document_yet = object()
+    current_document: _DocumentIdentity | None | object = no_document_yet
 
     def source_document_changed(element: Element) -> bool:
         nonlocal current_document
 
         document = _source_document(element)
         if document is None:
+            if current_document is no_document_yet and not isinstance(element, PageBreak):
+                current_document = None
             return False
-        changed = current_document is not None and document != current_document
+        changed = current_document is not no_document_yet and document != current_document
         current_document = document
         return changed
 

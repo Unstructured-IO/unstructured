@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import datetime as dt
 import functools
+import itertools
 import os
 from typing import Any, Callable, Iterator, Sequence
 
@@ -23,21 +24,40 @@ _P = ParamSpec("_P")
 # -- which is exactly when `.metadata.attached_to_filename` is `None` and so cannot serve as the
 # -- marker (e.g. `partition(file=f)` with no `metadata_filename`).
 _ATTACHMENT_ELEMENT_ATTR = "_produced_by_attachment_partitioning"
+_attachment_ids = itertools.count(1)
 
 
-def mark_as_attachment_element(element: Element) -> None:
-    """Record that `element` was produced by partitioning an attachment.
+def new_attachment_id() -> int:
+    """A process-unique identifier for one attachment, for `mark_as_attachment_element()`.
+
+    Two attachments of a message can have the same file-name (or none at all), so their elements
+    cannot be told apart by metadata. Each attachment partitioned gets its own value from here.
+    """
+    return next(_attachment_ids)
+
+
+def mark_as_attachment_element(element: Element, attachment_id: int) -> None:
+    """Record that `element` was produced by partitioning the attachment `attachment_id`.
 
     Attachment elements are partitioned by a nested `partition()` call, which assigns them their
     own (correct) source-document metadata. Marking them lets the containing document's partitioner
-    avoid overwriting that metadata with its own.
+    avoid overwriting that metadata with its own, and lets chunking keep the text of separate
+    attachments apart. An element already marked by a nested message (an attachment of an attached
+    email) keeps its inner, more specific, attachment-id.
     """
-    setattr(element, _ATTACHMENT_ELEMENT_ATTR, True)
+    if attachment_identity(element) is None:
+        setattr(element, _ATTACHMENT_ELEMENT_ATTR, attachment_id)
+
+
+def attachment_identity(element: Element) -> int | None:
+    """The id of the attachment `element` was partitioned from, `None` when not from one."""
+    attachment_id = getattr(element, _ATTACHMENT_ELEMENT_ATTR, None)
+    return attachment_id if isinstance(attachment_id, int) else None
 
 
 def is_attachment_element(element: Element) -> bool:
     """True when `element` was produced by partitioning an attachment."""
-    return getattr(element, _ATTACHMENT_ELEMENT_ATTR, False) is True
+    return attachment_identity(element) is not None
 
 
 def get_last_modified_date(filename: str) -> str | None:

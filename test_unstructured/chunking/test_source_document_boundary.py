@@ -8,6 +8,7 @@ from typing import Any, Callable
 
 import pytest
 
+from test_unstructured.unit_utils import example_doc_path
 from unstructured.chunking.basic import chunk_elements
 from unstructured.chunking.by_page import chunk_by_page
 from unstructured.chunking.title import chunk_by_title
@@ -20,6 +21,7 @@ from unstructured.documents.elements import (
     Text,
 )
 from unstructured.partition.email import partition_email
+from unstructured.partition.msg import partition_msg
 
 CHUNKERS: list[Callable[..., list[Element]]] = [chunk_elements, chunk_by_title, chunk_by_page]
 
@@ -176,3 +178,120 @@ def test_an_element_without_file_metadata_continues_the_current_document(
     chunks = chunker(elements)
 
     assert [c.text for c in chunks] == ["Before the break.\n\nAfter the break."]
+
+
+def _email_with_attachments(*attachments: tuple[str | None, str]) -> bytes:
+    """MIME message with a plain-text body and an attachment per (filename, text) pair.
+
+    A named attachment is a text file. An unnamed one is a forwarded message holding the text, a
+    `message/rfc822` part, whose type is known without a file-name or libmagic.
+    """
+    parts = [
+        "From: alice@example.com\r\n"
+        "To: bob@example.com\r\n"
+        "Subject: Figures\r\n"
+        "MIME-Version: 1.0\r\n"
+        'Content-Type: multipart/mixed; boundary="B"\r\n'
+        "\r\n"
+        "--B\r\n"
+        "Content-Type: text/plain; charset=utf-8\r\n"
+        "\r\n"
+        "Hi Bob, please see the attachments.\r\n"
+    ]
+    for filename, text in attachments:
+        if filename:
+            parts.append(
+                "--B\r\n"
+                "Content-Type: text/plain\r\n"
+                f'Content-Disposition: attachment; filename="{filename}"\r\n'
+                "Content-Transfer-Encoding: base64\r\n"
+                "\r\n"
+                f"{base64.b64encode(text.encode()).decode()}\r\n"
+            )
+        else:
+            parts.append(
+                "--B\r\n"
+                "Content-Type: message/rfc822\r\n"
+                "Content-Disposition: attachment\r\n"
+                "\r\n"
+                "From: carol@example.com\r\n"
+                "Subject: Forwarded\r\n"
+                "Content-Type: text/plain; charset=utf-8\r\n"
+                "\r\n"
+                f"{text}\r\n"
+            )
+    parts.append("--B--\r\n")
+    return "".join(parts).encode()
+
+
+@pytest.mark.parametrize("chunker", CHUNKERS)
+def test_chunking_keeps_an_attachment_apart_from_an_email_read_without_a_filename(
+    chunker: Callable[..., list[Element]],
+):
+    """The message body has no `filename` when the email is a file object without a name."""
+    elements = partition_email(
+        file=io.BytesIO(_email_with_attachments(("salaries.txt", "Salary figures.")))
+    )
+
+    chunks = chunker(elements)
+
+    assert [(c.text, c.metadata.filename, c.metadata.sent_to) for c in chunks] == [
+        ("Hi Bob, please see the attachments.", None, ["bob@example.com"]),
+        ("Salary figures.", "salaries.txt", None),
+    ]
+
+
+@pytest.mark.parametrize("chunker", CHUNKERS)
+def test_chunking_keeps_an_attachment_apart_from_a_msg_read_without_a_filename(
+    chunker: Callable[..., list[Element]],
+):
+    with open(example_doc_path("fake-email-attachment.msg"), "rb") as f:
+        elements = partition_msg(file=f)
+
+    chunks = chunker(elements)
+
+    assert [(c.metadata.filename, c.text.startswith("Hello!")) for c in chunks] == [
+        (None, True),
+        ("fake-attachment.txt", False),
+    ]
+    assert chunks[-1].text == "Hey this is a fake attachment!"
+
+
+@pytest.mark.parametrize("chunker", CHUNKERS)
+@pytest.mark.parametrize("metadata_filename", ["message.eml", None])
+@pytest.mark.parametrize("attachment_names", [("invoice.txt", "invoice.txt"), (None, None)])
+def test_chunking_keeps_attachments_with_the_same_name_apart(
+    chunker: Callable[..., list[Element]],
+    metadata_filename: str | None,
+    attachment_names: tuple[str | None, str | None],
+):
+    first_name, second_name = attachment_names
+    elements = partition_email(
+        file=io.BytesIO(
+            _email_with_attachments(
+                (first_name, "First invoice."), (second_name, "Second invoice.")
+            )
+        ),
+        metadata_filename=metadata_filename,
+    )
+
+    chunks = chunker(elements, max_characters=200, overlap=10, overlap_all=True)
+
+    assert [c.text for c in chunks] == [
+        "Hi Bob, please see the attachments.",
+        "First invoice.",
+        "Second invoice.",
+    ]
+
+
+@pytest.mark.parametrize("chunker", CHUNKERS)
+def test_a_leading_page_break_without_metadata_does_not_form_a_document(
+    chunker: Callable[..., list[Element]],
+):
+    elements: list[Element] = [
+        PageBreak(""),
+        Text("First.", metadata=ElementMetadata(filename="a.docx")),
+        Text("Second.", metadata=ElementMetadata(filename="a.docx")),
+    ]
+
+    assert [c.text for c in chunker(elements)] == ["First.\n\nSecond."]

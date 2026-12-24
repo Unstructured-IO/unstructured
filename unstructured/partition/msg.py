@@ -16,6 +16,7 @@ from unstructured.partition.common import EXPECTED_ATTACHMENT_ERRORS
 from unstructured.partition.common.metadata import (
     get_last_modified_date,
     mark_as_attachment_element,
+    new_attachment_id,
 )
 from unstructured.partition.html import partition_html
 from unstructured.partition.text import partition_text
@@ -319,9 +320,10 @@ class _AttachmentPartitioner:
                 )
                 return
 
+            attachment_id = new_attachment_id()
             for e in elements:
                 e.metadata.attached_to_filename = self._opts.metadata_file_path
-                mark_as_attachment_element(e)
+                mark_as_attachment_element(e, attachment_id)
                 yield e
 
     @cached_property
