@@ -618,10 +618,11 @@ class ListItemBlock(Flow):
         its own level of the stack.
 
         Returns True instead when `block` is blank, and False when something other than text comes
-        first. Only removed blocks and blank blocks like an empty paragraph can be skipped to reach
-        the leading text, and wrappers like `<div>` are searched recursively. Blankness is decided
-        by this same search, so each block is examined once however deeply blank blocks are
-        nested. Any text, including text after an empty block, is not blank.
+        first. Only removed blocks, forms that won't be read, and blank blocks like an empty
+        paragraph can be skipped to reach the leading text, and wrappers like `<div>` are searched
+        recursively. Blankness is decided by this same search, so each block is examined once
+        however deeply blank blocks are nested. Any text, including text after an empty block, is
+        not blank.
 
         What leads is decided from the HTML tree, without generating the elements of a child that
         doesn't lead. The caller falls back to the normal traversal when there's no leading text, so
@@ -669,7 +670,10 @@ class ListItemBlock(Flow):
                     return list_item, continuations
                 if not found:
                     return False
-            elif not isinstance(child, RemovedBlock):
+            # -- a form that won't be read generates nothing, like a removed block --
+            elif not isinstance(child, RemovedBlock) and not (
+                isinstance(child, Form) and not child.will_be_read
+            ):
                 return False
 
             text = child.tail or ""
@@ -937,6 +941,16 @@ class Form(Flow):
         """
         return self.get(self._BEING_READ_ATTR) is not None
 
+    @property
+    def will_be_read(self) -> bool:
+        """True when this form's content is read when it is reached, False when it is skipped.
+
+        A form found to hold document content before `<header>` removal stays read after it.
+        """
+        return self.get(self._HOLDS_DOCUMENT_CONTENT_ATTR) is not None or (
+            self._holds_document_content
+        )
+
     @classmethod
     def mark_forms_holding_document_content(cls, root: etree._Element) -> None:
         """Record which forms under `root` hold document content.
@@ -950,7 +964,7 @@ class Form(Flow):
 
     def iter_elements(self) -> Iterator[Element]:
         """Generate elements for a form that wraps document content, otherwise none."""
-        if self.get(self._HOLDS_DOCUMENT_CONTENT_ATTR) is None and not self._holds_document_content:
+        if not self.will_be_read:
             return
         self.set(self._BEING_READ_ATTR, "")
         yield from super().iter_elements()

@@ -1603,6 +1603,44 @@ def test_partition_html_ignores_a_discarded_heading_in_a_form_header_when_skippi
     assert elements == []
 
 
+@pytest.mark.parametrize(
+    "form",
+    [
+        "<form><button>Remove</button></form>",
+        "<div><form><button>Remove</button></form></div>",
+    ],
+)
+def test_partition_html_finds_list_item_text_after_a_skipped_form(form: str):
+    item, paragraph = partition_html(
+        text=f"<ul><li>{form}Buy milk<p>Two litres of whole milk, please.</p></li></ul>"
+    )
+
+    assert item.category == "ListItem"
+    assert item.text == "Buy milk"
+    assert item.metadata.category_depth == 1
+    assert paragraph.text == "Two litres of whole milk, please."
+    assert paragraph.metadata.parent_id == item.id
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "<form><button>Remove</button></form>",
+        "<div><form><button>Remove</button></form></div>",
+    ],
+)
+def test_partition_html_nests_a_list_under_an_item_that_starts_with_a_skipped_form(form: str):
+    outer, inner = partition_html(
+        text=f"<ul><li>{form}Groceries<ul><li>Buy milk</li></ul></li></ul>"
+    )
+
+    assert [e.category for e in (outer, inner)] == ["ListItem", "ListItem"]
+    assert outer.text == "Groceries"
+    assert outer.metadata.category_depth == 1
+    assert inner.metadata.category_depth == 2
+    assert inner.metadata.parent_id == outer.id
+
+
 # ================================================================================================
 # OTHER ARGS
 # ================================================================================================
