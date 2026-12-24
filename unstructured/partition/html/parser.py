@@ -1096,7 +1096,8 @@ class Math(Flow, Phrasing):
                 continue
             siblings = (wrapper.getprevious(), wrapper.getnext())
             if any(
-                sibling is not None and sibling.tag in ("span", "mjx-math")
+                sibling is not None
+                and sibling.tag in ("span", "mjx-math")
                 and "".join(sibling.itertext()).strip()
                 for sibling in siblings
             ):
