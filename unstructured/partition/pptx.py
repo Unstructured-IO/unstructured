@@ -217,13 +217,31 @@ def _group_transform(group: Any) -> tuple[int, int, int, int, int, int, int, int
     Those are not part of the translation and scaling this mapping applies, so the caller uses the
     shape's own coordinates for the whole group instead of a partial box.
     """
-    grpSpPr = group.find(qn("p:grpSpPr"))
-    xfrm = grpSpPr.find(qn("a:xfrm")) if grpSpPr is not None else None
+    xfrm = _group_xfrm(group)
     if xfrm is None:
         return None
     if xfrm.get("rot") not in (None, "0"):
         return None
     if any(xfrm.get(axis, "").strip(" \t\r\n") in ("1", "true") for axis in ("flipH", "flipV")):
+        return None
+    return _group_translation_and_scale(group)
+
+
+def _group_xfrm(group: Any) -> Any:
+    grpSpPr = group.find(qn("p:grpSpPr"))
+    return grpSpPr.find(qn("a:xfrm")) if grpSpPr is not None else None
+
+
+def _group_translation_and_scale(
+    group: Any,
+) -> tuple[int, int, int, int, int, int, int, int] | None:
+    """The same values as `_group_transform()`, also for a rotated or flipped group.
+
+    A group's rotation and flip turn its contents about the group's centre, which the translation
+    and scaling leave in place, so these values still place the group's children for reading order.
+    """
+    xfrm = _group_xfrm(group)
+    if xfrm is None:
         return None
     off = xfrm.find(qn("a:off"))
     ext = xfrm.find(qn("a:ext"))
@@ -670,7 +688,12 @@ class _PptxPartitioner:
                     yield shape
 
         def sort_key(shape: BaseShape) -> tuple[int, int]:
-            return shape.top or 0, shape.left or 0
+            # -- a grouped shape is positioned in its group's child coordinates, so order it by
+            # -- where the group transform puts its unrotated origin on the slide, the same key an
+            # -- ungrouped shape gets. Rounded to whole EMUs so a scale such as 4/3 cannot leave a
+            # -- mapped top a fraction off an equal ungrouped one and skip the left-to-right tie --
+            left, top = self._shape_slide_origin(cast(Shape, shape))
+            return round(top or 0), round(left or 0)
 
         return slide.shapes.title, sorted(iter_shapes(slide.shapes), key=sort_key)
 
@@ -698,6 +721,59 @@ class _PptxPartitioner:
         visible_height = max(0, min(top + height, slide_height) - max(top, 0))
         return visible_width * visible_height < 0.5 * width * height
 
+    def _shape_slide_origin(self, shape: Shape) -> tuple[float | None, float | None]:
+        """The top-left of `shape`'s unrotated box in slide coordinates.
+
+        This is the position reading order is sorted by, so every shape, rotated or not, keeps one
+        coordinate system. Groups are mapped through their translation and scaling even when they
+        are rotated or flipped, and a group without a usable transform counts as no transform, so
+        a shape's siblings never end up in a different coordinate system from it.
+        """
+        left = cast("int | None", shape.left)
+        top = cast("int | None", shape.top)
+        mapping = self._group_mapping(shape, for_reading_order=True)
+        if left is None or top is None or mapping is None:
+            return left, top
+        scale_x, scale_y, offset_x, offset_y = mapping
+        return offset_x + left * scale_x, offset_y + top * scale_y
+
+    @staticmethod
+    def _group_mapping(
+        shape: Shape, *, for_reading_order: bool = False
+    ) -> tuple[float, float, float, float] | None:
+        """`(scale_x, scale_y, offset_x, offset_y)` taking `shape`'s coordinates onto the slide.
+
+        Walks up the group hierarchy and composes each group's translation and scaling. Returns
+        `None` for a shape outside any group and when a group does not provide a usable transform.
+        With `for_reading_order`, a rotated or flipped group still contributes its translation and
+        scaling, and a group with no usable transform is skipped as identity.
+        """
+        scale_x, scale_y = 1.0, 1.0
+        offset_x, offset_y = 0.0, 0.0
+        element = shape._element
+        grouped = False
+        while (parent := element.getparent()) is not None and parent.tag == qn("p:grpSp"):
+            transform = (
+                _group_translation_and_scale(parent)
+                if for_reading_order
+                else _group_transform(parent)
+            )
+            if transform is None:
+                if not for_reading_order:
+                    return None
+                element = parent
+                continue
+            off_x, off_y, ext_cx, ext_cy, ch_off_x, ch_off_y, ch_ext_cx, ch_ext_cy = transform
+            group_scale_x = ext_cx / ch_ext_cx
+            group_scale_y = ext_cy / ch_ext_cy
+            offset_x = off_x + (offset_x - ch_off_x) * group_scale_x
+            offset_y = off_y + (offset_y - ch_off_y) * group_scale_y
+            scale_x *= group_scale_x
+            scale_y *= group_scale_y
+            grouped = True
+            element = parent
+        return (scale_x, scale_y, offset_x, offset_y) if grouped else None
+
     def _shape_slide_box(
         self, shape: BaseShape
     ) -> tuple[float | None, float | None, float | None, float | None]:
@@ -718,26 +794,10 @@ class _PptxPartitioner:
         if shape_left is None or shape_top is None:
             return shape_left, shape_top, shape_width, shape_height
 
-        scale_x, scale_y = 1.0, 1.0
-        offset_x, offset_y = 0.0, 0.0
-        element = shape._element
-        grouped = False
-        while (parent := element.getparent()) is not None and parent.tag == qn("p:grpSp"):
-            transform = _group_transform(parent)
-            if transform is None:
-                return shape_left, shape_top, shape_width, shape_height
-            off_x, off_y, ext_cx, ext_cy, ch_off_x, ch_off_y, ch_ext_cx, ch_ext_cy = transform
-            group_scale_x = ext_cx / ch_ext_cx
-            group_scale_y = ext_cy / ch_ext_cy
-            offset_x = off_x + (offset_x - ch_off_x) * group_scale_x
-            offset_y = off_y + (offset_y - ch_off_y) * group_scale_y
-            scale_x *= group_scale_x
-            scale_y *= group_scale_y
-            grouped = True
-            element = parent
-
-        if not grouped:
+        mapping = self._group_mapping(shape)
+        if mapping is None:
             return shape_left, shape_top, shape_width, shape_height
+        scale_x, scale_y, offset_x, offset_y = mapping
         left = offset_x + shape_left * scale_x
         top = offset_y + shape_top * scale_y
         if shape_width is None or shape_height is None:
