@@ -145,4 +145,5 @@ def extract_ordered_bullets(text) -> tuple:
 
 
 def extract_image_urls_from_html(text: str) -> List[str]:
-    return re.findall(IMAGE_URL_PATTERN, text)
+    # "&" is written "&amp;" inside an HTML attribute
+    return [url.replace("&amp;", "&") for url in re.findall(IMAGE_URL_PATTERN, text)]

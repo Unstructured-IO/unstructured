@@ -208,3 +208,23 @@ def test_extract_image_urls_from_html(text, expected):
 )
 def test_extract_image_urls_from_html_with_port_or_tilde(url):
     assert extract.extract_image_urls_from_html(f'<img src="{url}">') == [url]
+
+
+@pytest.mark.parametrize(
+    ("text", "url"),
+    [
+        ('<img src="https://x.test/a.png?w=800">', "https://x.test/a.png?w=800"),
+        (
+            '<img src="https://b.s3.test/a.png?X-Amz-Expires=60&X-Amz-Signature=ab12">',
+            "https://b.s3.test/a.png?X-Amz-Expires=60&X-Amz-Signature=ab12",
+        ),
+        ("<img src='https://x.test/a.jpg?w=1&amp;h=2'>", "https://x.test/a.jpg?w=1&h=2"),
+        ('<img src="https://x.test/a.jpg?sig=Zm9v%3D=">', "https://x.test/a.jpg?sig=Zm9v%3D="),
+        ('<img src="https://x.test/a.gif?v=2#frag">', "https://x.test/a.gif?v=2"),
+        ("See https://x.test/a.png?v=2.", "https://x.test/a.png?v=2"),
+        ("Is it https://x.test/a.png?", "https://x.test/a.png"),
+        ("(https://x.test/a.png?v=2)", "https://x.test/a.png?v=2"),
+    ],
+)
+def test_extract_image_urls_from_html_keeps_the_query_string(text, url):
+    assert extract.extract_image_urls_from_html(text) == [url]

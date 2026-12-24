@@ -186,6 +186,9 @@ IMAGE_URL_PATTERN = (
     r"(?::\d+)?"  # optional port
     r"(?:/[a-z0-9$_@.&+!*\\(\\),%~-]*)*"
     r"\.(?:jpg|jpeg|png|gif|bmp|heic)"
+    # optional query string, such as the signature of a signed URL. It does not end in
+    # punctuation, which belongs to the surrounding text
+    r"""(?:\?[^\s"'<>#]*[^\s"'<>#.,;:!?)\]])?"""
 )
 
 # NOTE(klaijan) - only supports one level numbered list for now
