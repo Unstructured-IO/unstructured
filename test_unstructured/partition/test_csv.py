@@ -611,6 +611,41 @@ def test_partition_csv_preserves_a_literal_quote_after_punctuation_in_an_unquote
     )
 
 
+@pytest.mark.parametrize("include_header", [False, True])
+def test_partition_csv_reads_a_field_a_row_does_not_have_as_an_empty_cell(include_header):
+    # -- a row that stops short of the last column. The whole-file sniffer fails on ragged rows, so
+    # -- Pandas reads this file with its Python engine, which hands that field back as `None`; a
+    # -- `None` cell is written as the literal word "None" by `DataFrame.to_html()` before `na_rep`
+    # -- is consulted, so it must not reach the element text or the table HTML --
+    elements = partition_csv(file=io.BytesIO(b"a,b,c\n1,2,3\n4,5\n"), include_header=include_header)
+
+    assert elements[0].text == "a b c 1 2 3 4 5"
+    assert elements[0].metadata.text_as_html == (
+        "<table><tr><td>a</td><td>b</td><td>c</td></tr><tr><td>1</td><td>2</td><td>3</td></tr>"
+        "<tr><td>4</td><td>5</td><td/></tr></table>"
+    )
+
+
+@pytest.mark.parametrize("include_header", [False, True])
+@pytest.mark.parametrize(
+    ("content", "expected_text"),
+    [
+        # -- a row missing two fields adds no "None" for either of them --
+        pytest.param(b"a,b,c\n1,2,3\n4\n", "a b c 1 2 3 4", id="missing-two-fields"),
+        # -- cells that really say None or nan stay as written --
+        pytest.param(
+            b"a,b,c\nNone,nan,3\n4,5\n", "a b c None nan 3 4 5", id="literal-none-and-nan"
+        ),
+    ],
+)
+def test_partition_csv_missing_fields_do_not_swallow_written_values(
+    content: bytes, expected_text: str, include_header: bool
+):
+    elements = partition_csv(file=io.BytesIO(content), include_header=include_header)
+
+    assert elements[0].text == expected_text
+
+
 # ================================================================================================
 # UNIT-TESTS
 # ================================================================================================

@@ -125,3 +125,18 @@ def test_zero_height_text_survives_a_split_created_by_a_thin_rule(direction):
     result = sort_page_elements(elements, xy_cut_primary_direction=direction)
     assert indexes == [0, 1, 2]
     assert [element.text for element in result] == ["A", "Z", "rule"]
+
+
+def test_zero_height_marker_stays_in_the_left_column():
+    boxes = [(0, 0, 100, 400), (0, 410, 100, 410), (0, 420, 100, 421), (150, 300, 250, 350)]
+    elements = []
+    for text, (left, top, right, bottom) in zip(["A", "Z", "rule", "B"], boxes):
+        element = Text(text=text)
+        element.metadata.coordinates = CoordinatesMetadata(
+            points=((left, top), (left, bottom), (right, bottom), (right, top)),
+            system=PixelSpace(width=300, height=500),
+        )
+        elements.append(element)
+
+    assert sort_bboxes_by_xy_cut(np.array(boxes)) == [0, 1, 2, 3]
+    assert [e.text for e in sort_page_elements(elements)] == ["A", "Z", "rule", "B"]

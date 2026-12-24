@@ -251,13 +251,14 @@ def read_delimited_text(
         # -- an empty file, or one of only blank lines, has no columns; the partitioners turn that
         # -- into no elements, the same as partitioning an empty text, markdown or HTML file --
         return pd.DataFrame()
+
+    # -- the Python engine pads a short record with `None`, which `to_html()` writes as "None" --
+    dataframe = dataframe.fillna("")
     if n_columns is None:
         return _restore_repeated_header_labels(
             dataframe, first_line=first_line, sep=sep, header=header
         )
 
-    # -- the Python engine pads a short record with `None`, which `to_html()` writes as "None" --
-    dataframe = dataframe.fillna("")
     if header is None:
         return dataframe
     header_cells = dataframe.iloc[0].tolist()

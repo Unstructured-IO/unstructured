@@ -114,6 +114,7 @@ def bbox_is_valid(bbox: Any) -> bool:
 def _place_skipped(
     order: list[int],
     boxes: list[tuple[int, int, int, int]],
+    primary_direction: str,
 ) -> list[int]:
     """Anchor zero-area boxes to nearby predecessors without moving the XY-cut results."""
     if len(order) == len(boxes):
@@ -122,7 +123,7 @@ def _place_skipped(
         return sorted(range(len(boxes)), key=lambda i: (boxes[i][1], boxes[i][0]))
 
     placed = set(order)
-    for index, (left, top, _, _) in enumerate(boxes):
+    for index, (left, top, right, _) in enumerate(boxes):
         if index in placed:
             continue
         position = 0
@@ -130,7 +131,8 @@ def _place_skipped(
         for offset, other in enumerate(order):
             x, y = boxes[other][:2]
             if (y, x) <= (top, left):
-                distance = top - y + abs(left - x)
+                same_column = max(left, x) < min(right, boxes[other][2])
+                distance = (primary_direction == "x" and not same_column, top - y + abs(left - x))
                 if best is None or distance <= best:
                     position, best = offset + 1, distance
         order.insert(position, index)
@@ -211,7 +213,7 @@ def sort_page_elements(
             np.arange(len(shrunken_bboxes)),
             res,
         )
-        res = _place_skipped(res, shrunken_bboxes)
+        res = _place_skipped(res, shrunken_bboxes, xy_cut_primary_direction)
         sorted_page_elements = [page_elements[i] for i in res]
     elif sort_mode == SORT_MODE_BASIC:
         if not _coords_ok(strict_points=False):
@@ -250,7 +252,7 @@ def sort_bboxes_by_xy_cut(
         np.arange(len(shrunken_bboxes)),
         res,
     )
-    res = _place_skipped(res, shrunken_bboxes)
+    res = _place_skipped(res, shrunken_bboxes, xy_cut_primary_direction)
     return res
 
 

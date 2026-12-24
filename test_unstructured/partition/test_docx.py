@@ -1716,6 +1716,83 @@ def test_partition_docx_shifts_link_offsets_past_the_generated_label(tmp_path):
     assert element.text[link["start_index"] :][: len(link["text"])] == "example"
 
 
+@pytest.mark.parametrize(
+    ("before", "link_texts", "expected_text", "expected_links"),
+    [
+        ("\u2022 Read the ", ["guide"], "Read the guide", [("guide", 9, 0)]),
+        # -- the link itself contains the removed bullet --
+        ("", ["\u2022 guide"], "guide", [("guide", 0, 0)]),
+        ("\u2022", [" guide", " two"], "guide two", [("guide", 0, 0), (" two", 5, 1)]),
+        # -- nothing is left of a link on only the bullet --
+        ("", ["\u2022 ", "guide"], "guide", [("guide", 0, 1)]),
+        # -- the text that is left repeats the removed bullet --
+        ("", ["\u2022", " \u2022"], "\u2022", [("\u2022", 0, 1)]),
+        # -- trailing whitespace is removed from the text too --
+        ("\u2022 Read the ", ["guide  "], "Read the guide", [("guide", 9, 0)]),
+    ],
+)
+def test_partition_docx_fits_links_to_the_text_left_after_removing_a_bullet(
+    tmp_path, before, link_texts, expected_text, expected_links
+):
+    path = str(tmp_path / "bullet-link.docx")
+    document = docx.Document()
+    paragraph = document.add_paragraph(before, style="List Bullet")
+    for i, link_text in enumerate(link_texts):
+        url_id = document.part.relate_to(
+            f"https://example.com/{i}",
+            "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink",
+            is_external=True,
+        )
+        paragraph._p.append(
+            parse_xml(
+                f'<w:hyperlink {_W_NS} xmlns:r="http://schemas.openxmlformats.org/officeDocument/'
+                f'2006/relationships" r:id="{url_id}"><w:r><w:t xml:space="preserve">{link_text}'
+                "</w:t></w:r></w:hyperlink>"
+            )
+        )
+    document.save(path)
+
+    (element,) = partition_docx(path)
+
+    metadata = element.metadata
+    assert isinstance(element, ListItem)
+    assert element.text == expected_text
+    assert metadata.links == [
+        {"text": text, "url": f"https://example.com/{i}", "start_index": start_index}
+        for text, start_index, i in expected_links
+    ]
+    assert metadata.link_texts == [link["text"] for link in metadata.links]
+    assert metadata.link_urls == [link["url"] for link in metadata.links]
+    for text, start_index, _ in expected_links:
+        assert element.text[start_index:].startswith(text)
+
+
+def test_partition_docx_drops_the_link_metadata_of_a_link_on_only_the_removed_bullet(tmp_path):
+    path = str(tmp_path / "bullet-only-link.docx")
+    document = docx.Document()
+    paragraph = document.add_paragraph(style="List Bullet")
+    url_id = document.part.relate_to(
+        "https://example.com/",
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink",
+        is_external=True,
+    )
+    paragraph._p.append(
+        parse_xml(
+            f'<w:hyperlink {_W_NS} xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/'
+            f'relationships" r:id="{url_id}"><w:r><w:t>\u2022</w:t></w:r></w:hyperlink>'
+        )
+    )
+    paragraph.add_run(" guide")
+    document.save(path)
+
+    (element,) = partition_docx(path)
+
+    assert element.text == "guide"
+    assert element.metadata.links is None
+    assert element.metadata.link_texts is None
+    assert element.metadata.link_urls is None
+
+
 def test_partition_docx_ignores_a_list_level_outside_the_range_word_defines(tmp_path):
     numbering_xml = _single_definition_numbering(
         _lvl_xml(0, "decimal", "%1."), _lvl_xml(10_000_000, "decimal", "%1.")
@@ -2801,6 +2878,45 @@ def test_partition_docx_partitions_each_paragraph_of_nested_text_boxes_once(
 
 
 _INLINE_TEXT_BOX_XML = _drawingml_text_box_xml(_box_paragraph_xml("Inner."), placement="inline")
+
+
+@pytest.mark.parametrize(
+    ("style", "shape_text", "expected_text", "start_index"),
+    [
+        ("List Bullet", "\u2022 ", "guide", 0),
+        ("List Bullet", "\u2022 Read the ", "Read the guide", 9),
+        ("Normal", "Read the ", "Read the guide", 9),
+    ],
+)
+def test_partition_docx_counts_the_text_of_an_inline_shape_in_the_offset_of_a_link(
+    tmp_path: pathlib.Path, style: str, shape_text: str, expected_text: str, start_index: int
+):
+    path = str(tmp_path / "link-after-inline-shape.docx")
+    document = docx.Document()
+    paragraph = document.add_paragraph(style=style)
+    _add_shape_run(
+        paragraph, _drawingml_text_box_xml(_box_paragraph_xml(shape_text), placement="inline")
+    )
+    url_id = document.part.relate_to(
+        "https://example.com/",
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink",
+        is_external=True,
+    )
+    paragraph._p.append(
+        parse_xml(
+            f'<w:hyperlink {_W_NS} xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/'
+            f'relationships" r:id="{url_id}"><w:r><w:t>guide</w:t></w:r></w:hyperlink>'
+        )
+    )
+    document.save(path)
+
+    (element,) = partition_docx(path)
+
+    assert element.text == expected_text
+    assert element.metadata.links == [
+        {"text": "guide", "url": "https://example.com/", "start_index": start_index}
+    ]
+    assert element.text[start_index:] == "guide"
 
 
 @pytest.mark.parametrize("nested", [False, True], ids=["body", "nested-box"])
