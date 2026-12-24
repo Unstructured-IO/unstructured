@@ -1655,6 +1655,8 @@ _EMPTY_READ_FORMS = [
         False,
     ),
     ('<form><section><img alt="Remove"><button>Remove</button></section></form>', False),
+    ("<form><section><math><mi>x</mi><mo>=</mo><mn>1</mn></math></section></form>", False),
+    ("<form><section><form><p>Sign up for news</p><input></form></section></form>", False),
 ]
 
 

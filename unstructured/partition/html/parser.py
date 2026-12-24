@@ -957,8 +957,9 @@ class Form(Flow):
     def has_extractable_content(self) -> bool:
         """True when this form holds content that would generate an element.
 
-        That is text outside elements whose content is discarded, an image with a source, a
-        `<math>` with alt text, or a table with text in its cells. A form that is read but holds
+        That is text outside elements whose content is discarded and nested forms that are
+        skipped, an image with a source, a `<math>` with a TeX annotation or alt text, or a table
+        with text in its cells. A form that is read but holds
         only controls, like a table of buttons, generates nothing.
         """
         if (self.text or "").strip():
@@ -979,8 +980,14 @@ class Form(Flow):
                 # -- like `ImageBlock`, an image without a source generates nothing --
                 if (e.get("data-src") or "").strip() or (e.get("src") or "").strip():
                     return True
-            elif isinstance(e, Math) and (e.get("alttext") or "").strip():
-                return True
+            elif isinstance(e, Math):
+                # -- a `<math>` emits only its TeX annotation or alt text, never its markup --
+                if e._latex:
+                    return True
+                continue
+            elif isinstance(e, Form) and not e.will_be_read:
+                # -- a nested form that is skipped contributes none of its content --
+                continue
             if (e.text or "").strip():
                 return True
             stack.extend(e)
