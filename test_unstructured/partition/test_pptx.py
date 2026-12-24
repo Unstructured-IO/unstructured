@@ -1801,3 +1801,24 @@ def test_oversized_tables_with_visible_headers_are_retained(width, height):
     presentation.save(stream)
     stream.seek(0)
     assert partition_pptx(file=stream, languages=["eng"])[0].text == "Visible header"
+
+
+@pytest.mark.parametrize("transform", [{"flip_h": True}, {"rotation": 180}])
+def test_keeps_table_in_group_with_unmapped_coordinates(tmp_path, transform):
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    table = slide.shapes.add_table(1, 1, Inches(30), Inches(30), Inches(2), Inches(1))
+    table.table.cell(0, 0).text = "Visible"
+    _add_group(
+        slide.shapes._spTree,
+        [table._element],
+        offset=(Inches(1), Inches(1)),
+        extent=(Inches(2), Inches(1)),
+        child_offset=(Inches(30), Inches(30)),
+        child_extent=(Inches(2), Inches(1)),
+        shape_id=100,
+        **transform,
+    )
+    path = str(tmp_path / "group.pptx")
+    presentation.save(path)
+    assert [e.text for e in partition_pptx(filename=path)] == ["Visible"]

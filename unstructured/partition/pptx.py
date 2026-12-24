@@ -719,7 +719,7 @@ class _PptxPartitioner:
         maps to the bounding box of its rotated corners; under nonuniform accumulated scaling it
         keeps its own box instead, since that combination is order-sensitive. Falls back to the
         shape's own coordinates when a group does not provide a usable transform (including a
-        rotated or flipped group), preserving the previous behavior for those groups.
+        rotated or flipped group), except that tables and pictures retain unknown positions.
         """
         shape_left = cast("int | None", shape.left)
         shape_top = cast("int | None", shape.top)
@@ -735,6 +735,9 @@ class _PptxPartitioner:
         while (parent := element.getparent()) is not None and parent.tag == qn("p:grpSp"):
             transform = _group_transform(parent)
             if transform is None:
+                # Local coordinates cannot prove that a table or picture is off the slide.
+                if isinstance(shape, Picture) or shape.has_table:
+                    return None, None, shape_width, shape_height
                 return shape_left, shape_top, shape_width, shape_height
             off_x, off_y, ext_cx, ext_cy, ch_off_x, ch_off_y, ch_ext_cx, ch_ext_cy = transform
             group_scale_x = ext_cx / ch_ext_cx
