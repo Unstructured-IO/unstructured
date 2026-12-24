@@ -327,9 +327,11 @@ class _ElementAccumulator:
         if ElementCls is None:
             ElementCls = derive_element_type_from_text(normalized_text)
             # -- normalized text that contains only a single character is skipped unless it
-            # -- identifies as a list-item
+            # -- identifies as a list-item or is ruby base text, which had a reading next to it --
             if ElementCls is None:
-                return
+                if not self._is_ruby_base_text(normalized_text):
+                    return
+                ElementCls = Text
             # -- derived ListItem means text starts with a bullet character that needs removing --
             if ElementCls is ListItem:
                 normalized_text = clean_bullets(normalized_text)
@@ -346,6 +348,10 @@ class _ElementAccumulator:
                 page_number=self._element._page_number,
             ),
         )
+
+    def _is_ruby_base_text(self, text: str) -> bool:
+        """True when `text` is all that is left of a `<ruby>` in this block without its reading."""
+        return any("".join(r.itertext()).strip() == text for r in self._element.iter("ruby"))
 
     def _category_depth(self, ElementCls: type[Element]) -> int | None:
         """`category_depth` from heading level (Title) or list-nesting (ListItem).

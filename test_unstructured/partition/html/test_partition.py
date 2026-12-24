@@ -1163,6 +1163,24 @@ def test_partition_html_keeps_table_parts_after_an_unclosed_ruby_annotation(
     assert table.metadata.text_as_html == expected_html
 
 
+@pytest.mark.parametrize("tag", ["p", "div", "dt"])
+def test_partition_html_keeps_a_block_with_a_single_annotated_character(tag: str):
+    elements = partition_html(
+        text=(
+            f"<p>前の文です。</p><{tag}><ruby>嘘<rp>(</rp><rt>うそ</rt><rp>)</rp></ruby></{tag}>"
+            "<p>後の文です。</p>"
+        )
+    )
+
+    assert [e.text for e in elements] == ["前の文です。", "嘘", "後の文です。"]
+
+
+def test_partition_html_still_skips_a_single_character_outside_the_ruby_annotation():
+    elements = partition_html(text="<div>|<p><ruby>嘘<rt>うそ</rt></ruby></p>|</div>")
+
+    assert [e.text for e in elements] == ["嘘"]
+
+
 def test_partition_html_leaves_ruby_text_out_of_table_cells():
     (table,) = partition_html(
         text=(
