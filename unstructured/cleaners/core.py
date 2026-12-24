@@ -304,7 +304,7 @@ def blank_line_grouper(
     Vestibulum auctor dapibus neque.\n\nNunc dignissim risus id metus.\n\n
 
     """
-    return group_broken_paragraphs(text)
+    return group_broken_paragraphs(text, paragraph_split=paragraph_split)
 
 
 def auto_paragraph_grouper(
@@ -405,7 +405,7 @@ def clean_extra_whitespace(text: str) -> str:
     -------
     ITEM 1.     BUSINESS -> ITEM 1. BUSINESS
     """
-    cleaned_text = re.sub(r"[\xa0\n]", " ", text)
+    cleaned_text = re.sub(r"[\xa0\r\n]", " ", text)
     cleaned_text = re.sub(r"([ ]{2,})", " ", cleaned_text)
     return cleaned_text.strip()
 
@@ -442,6 +442,47 @@ def replace_mime_encodings(text: str, encoding: str = "utf-8") -> str:
     return quopri.decodestring(text.encode(formatted_encoding)).decode(formatted_encoding)
 
 
+# Leading global inline flags such as `(?i)` must stay at the start of the expression, so they are
+# kept outside the group that anchors the rest of the pattern. Python also accepts `(?#...)`
+# comments before and between them, and whitespace and `#` comments once `(?x)` is on. `t` is
+# the TEMPLATE flag: Python 3.11 and 3.12 accept it, and 3.13 rejects it when the pattern compiles.
+_GLOBAL_FLAGS = re.compile(r"\(\?[aiLmstux]+\)")
+_VERBOSE_SPACE = frozenset(" \t\n\r\v\f")
+
+
+def _skip_past(pattern: str, pos: int, stop: str) -> int:
+    # Like Python's regex tokenizer, a backslash and the character after it are one token, so
+    # `\)` does not close a comment group and a backslash-newline does not end a verbose comment.
+    while pos < len(pattern):
+        if pattern[pos] == "\\":
+            pos += 2
+        elif pattern[pos] == stop:
+            return pos + 1
+        else:
+            pos += 1
+    return len(pattern)
+
+
+def _split_leading_flags(pattern: str) -> Tuple[str, str]:
+    pos = end = 0
+    verbose = False
+    while pos < len(pattern):
+        if verbose and pattern[pos] in _VERBOSE_SPACE:
+            pos += 1
+        elif verbose and pattern[pos] == "#":
+            pos = _skip_past(pattern, pos + 1, "\n")
+        elif pattern.startswith("(?#", pos):
+            pos = _skip_past(pattern, pos + 3, ")")
+        elif flag := _GLOBAL_FLAGS.match(pattern, pos):
+            verbose = verbose or "x" in flag.group()
+            pos = end = flag.end()
+        else:
+            break
+    flags, body = pattern[:end], pattern[end:]
+    # In verbose mode a trailing `# comment` would swallow the closing parenthesis of the group.
+    return flags, f"{body}\n" if verbose else body
+
+
 def clean_prefix(text: str, pattern: str, ignore_case: bool = False, strip: bool = True) -> str:
     """Removes prefixes from a string according to the specified pattern. Strips leading
     whitespace if the strip parameter is set to True.
@@ -454,7 +495,10 @@ def clean_prefix(text: str, pattern: str, ignore_case: bool = False, strip: bool
     strip: If True, removes leading whitespace from the cleaned string.
     """
     flags = re.IGNORECASE if ignore_case else 0
-    clean_text = re.sub(rf"^{pattern}", "", text, flags=flags)
+    # Compile the pattern as given first, so a malformed one raises instead of closing the group.
+    re.compile(pattern, flags)
+    leading_flags, body = _split_leading_flags(pattern)
+    clean_text = re.sub(rf"{leading_flags}^(?:{body})", "", text, flags=flags)
     clean_text = clean_text.lstrip() if strip else clean_text
     return clean_text
 
@@ -471,7 +515,10 @@ def clean_postfix(text: str, pattern: str, ignore_case: bool = False, strip: boo
     strip: If True, removes trailing whitespace from the cleaned string.
     """
     flags = re.IGNORECASE if ignore_case else 0
-    clean_text = re.sub(rf"{pattern}$", "", text, flags=flags)
+    # Compile the pattern as given first, so a malformed one raises instead of closing the group.
+    re.compile(pattern, flags)
+    leading_flags, body = _split_leading_flags(pattern)
+    clean_text = re.sub(rf"{leading_flags}(?:{body})$", "", text, flags=flags)
     clean_text = clean_text.rstrip() if strip else clean_text
     return clean_text
 
@@ -522,11 +569,12 @@ def clean_extra_whitespace_with_index_run(text: str) -> Tuple[str, np.ndarray]:
     Example
     -------
     ITEM 1.     BUSINESS -> ITEM 1. BUSINESS
-    array([0., 0., 0., 0., 0., 0., 0., 0., 4., 4., 4., 4., 4., 4., 4., 4., 4., 4., 4., 4.]))
+    array([0., 0., 0., 0., 0., 0., 0., 0., 1., 2., 3., 4., 4., 4., 4., 4., 4.,
+           4., 4., 4.]))
     """
 
-    # Replace non-breaking space and newlines with a space (using translation table for speed)
-    translate_table = {ord("\xa0"): ord(" "), ord("\n"): ord(" ")}
+    # Replace non-breaking space and line breaks with a space (using translation table for speed)
+    translate_table = {ord("\xa0"): ord(" "), ord("\r"): ord(" "), ord("\n"): ord(" ")}
     cleaned_text = text.translate(translate_table)
     # Collapse multiple spaces into one (keeps only single runs)
     cleaned_text = re.sub(r"([ ]{2,})", " ", cleaned_text)
@@ -537,7 +585,7 @@ def clean_extra_whitespace_with_index_run(text: str) -> Tuple[str, np.ndarray]:
 
     cleaned_len = len(cleaned_text)
 
-    ws_chars = {"\xa0", "\n"}  # For a quick lookup
+    ws_chars = {"\xa0", "\r", "\n"}  # For a quick lookup
 
     distance = 0
     original_index = 0
@@ -548,16 +596,16 @@ def clean_extra_whitespace_with_index_run(text: str) -> Tuple[str, np.ndarray]:
         c_clean = cleaned_text[cleaned_index]
 
         if c_orig == c_clean or (c_orig in ws_chars and c_clean == " "):
-            moved_indices[cleaned_index] = distance
+            moved_indices[original_index] = distance
             original_index += 1
             cleaned_index += 1
             continue
 
         distance += 1
-        moved_indices[cleaned_index] = distance
+        moved_indices[original_index] = distance
         original_index += 1
 
-    moved_indices[cleaned_index:] = distance
+    moved_indices[original_index:] = distance
 
     return cleaned_text, moved_indices
 
