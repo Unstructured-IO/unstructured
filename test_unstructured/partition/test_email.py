@@ -35,7 +35,11 @@ from unstructured.documents.elements import (
 )
 from unstructured.file_utils.model import FileType
 from unstructured.partition.auto import _PartitionerLoader, partition
-from unstructured.partition.email import EmailPartitioningContext, partition_email
+from unstructured.partition.email import (
+    EmailPartitioningContext,
+    _unwrap_flowed_text,  # pyright: ignore[reportPrivateUsage]
+    partition_email,
+)
 
 EXPECTED_OUTPUT = [
     NarrativeText(text="This is a test email to use for unit tests."),
@@ -418,6 +422,60 @@ def test_partition_email_finds_content_when_it_is_marked_with_content_dispositio
 def test_partition_email_from_filename_malformed_encoding():
     elements = partition_email(filename=example_doc_path("eml/fake-email-malformed-encoding.eml"))
     assert elements == EXPECTED_OUTPUT
+
+
+# -- format=flowed (RFC 3676) ----------------------------------------------------------------------
+
+
+def _flowed_email(body: str, params: str = "format=flowed") -> io.BytesIO:
+    content_type = f"text/plain; charset=utf-8; {params}"
+    return io.BytesIO(f"MIME-Version: 1.0\r\nContent-Type: {content_type}\r\n\r\n{body}".encode())
+
+
+def test_partition_email_joins_the_wrapped_lines_of_flowed_text():
+    file = _flowed_email("Hi Sam, \r\nthe room moved \r\nto B12.\r\n\r\nSee you there.\r\n")
+
+    assert [e.text for e in partition_email(file=file)] == [
+        "Hi Sam, the room moved to B12.",
+        "See you there.",
+    ]
+
+
+def test_partition_email_keeps_a_url_wrapped_in_flowed_text_whole():
+    """With `delsp=yes`, as Apple Mail sends, the space before each wrap is not part of the text."""
+    file = _flowed_email(
+        "Get it from https://example.com/reports/2026/ \r\nq4-summary.pdf before the call.\r\n",
+        params="delsp=yes; format=flowed",
+    )
+
+    assert [e.text for e in partition_email(file=file)] == [
+        "Get it from https://example.com/reports/2026/q4-summary.pdf before the call."
+    ]
+
+
+def test_partition_email_does_not_join_lines_of_text_that_is_not_flowed():
+    file = _flowed_email("Room \r\nB12 \r\n", params="format=fixed")
+
+    assert [e.text for e in partition_email(file=file)] == ["Room", "B12"]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected_value"),
+    [
+        # -- quoted lines are joined within a quote depth, not across depths --
+        ("> one \n> two\n>> three \n> four", "> one two\n>> three \n> four"),
+        # -- a signature separator ends in a space but isn't wrapped --
+        ("Bye \n-- \nAnn \nLee", "Bye \n-- \nAnn Lee"),
+        # -- a blank line ends the paragraph --
+        ("one \n\ntwo", "one \n\ntwo"),
+        # -- the extra space before a line starting with "From " or ">" is removed --
+        (" From here \non", "From here on"),
+        (" >5 items \nleft", ">5 items left"),
+        ("one \r\ntwo\r\nthree", "one two\nthree"),
+    ],
+)
+def test_unwrap_flowed_text(text: str, expected_value: str):
+    assert _unwrap_flowed_text(text, delete_space=False) == expected_value
 
 
 # -- error behaviors -----------------------------------------------------------------------------
