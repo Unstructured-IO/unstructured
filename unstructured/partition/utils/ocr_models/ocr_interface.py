@@ -39,15 +39,20 @@ class OCRAgent(ABC):
         return cls.get_instance(ocr_agent_cls_qname, language)
 
     @staticmethod
-    @functools.lru_cache(maxsize=env_config.OCR_AGENT_CACHE_SIZE)
-    def get_instance(ocr_agent_module: str, language: str) -> "OCRAgent":
+    def validate_agent_module(ocr_agent_module: str) -> tuple[str, str]:
+        """Validate the module before either probing its dependencies or loading the agent."""
         module_name, class_name = ocr_agent_module.rsplit(".", 1)
         if module_name not in OCR_AGENT_MODULES_WHITELIST:
             raise ValueError(
                 f"Environment variable OCR_AGENT module name {module_name} must be set to a "
                 f"whitelisted module part of {OCR_AGENT_MODULES_WHITELIST}."
             )
+        return module_name, class_name
 
+    @staticmethod
+    @functools.lru_cache(maxsize=env_config.OCR_AGENT_CACHE_SIZE)
+    def get_instance(ocr_agent_module: str, language: str) -> "OCRAgent":
+        module_name, class_name = OCRAgent.validate_agent_module(ocr_agent_module)
         try:
             module = importlib.import_module(module_name)
             loaded_class = getattr(module, class_name)

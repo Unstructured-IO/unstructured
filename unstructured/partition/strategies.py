@@ -19,14 +19,14 @@ def _ocr_agent_installed(resolved_ocr_agent: str) -> bool:
     """Whether the runtime dependencies for `resolved_ocr_agent` are installed."""
     if not resolved_ocr_agent:
         return False
+    module_name, _ = OCRAgent.validate_agent_module(resolved_ocr_agent)
     if resolved_ocr_agent == OCR_AGENT_TESSERACT:
         return bool(dependency_exists("unstructured_pytesseract"))
     if resolved_ocr_agent == OCR_AGENT_PADDLE:
         return bool(dependency_exists("paddle") and dependency_exists("unstructured_paddleocr"))
     if resolved_ocr_agent == OCR_AGENT_GOOGLEVISION:
         return bool(dependency_exists("google.cloud.vision"))
-    module_name = resolved_ocr_agent.rsplit(".", 1)[0]
-    return bool(module_name and dependency_exists(module_name))
+    return bool(dependency_exists(module_name))
 
 
 def _ocr_agent_dependency_label(resolved_ocr_agent: str) -> str:
@@ -62,11 +62,6 @@ def determine_pdf_or_image_strategy(
 ):
     """Determines what strategy to use for processing PDFs or images, accounting for fallback
     logic if some dependencies are not available."""
-    resolved_ocr_agent = _resolve_ocr_agent(ocr_agent)
-    ocr_installed = _ocr_agent_installed(resolved_ocr_agent)
-    ocr_label = _ocr_agent_dependency_label(resolved_ocr_agent)
-    unstructured_inference_installed = dependency_exists("unstructured_inference")
-
     if strategy == PartitionStrategy.AUTO:
         extract_element = extract_images_in_pdf or bool(extract_image_block_types)
         if is_image:
@@ -78,8 +73,23 @@ def determine_pdf_or_image_strategy(
                 extract_element=extract_element,
             )
 
-    if all(
-        [not unstructured_inference_installed, not ocr_installed, not pdf_text_extractable],
+    if strategy == PartitionStrategy.FAST:
+        return strategy
+    if strategy == PartitionStrategy.HI_RES and dependency_exists("unstructured_inference"):
+        return strategy
+
+    resolved_ocr_agent = _resolve_ocr_agent(ocr_agent)
+    ocr_installed = _ocr_agent_installed(resolved_ocr_agent)
+    if strategy == PartitionStrategy.OCR_ONLY and ocr_installed:
+        return strategy
+
+    ocr_label = _ocr_agent_dependency_label(resolved_ocr_agent)
+    if (
+        not ocr_installed
+        and not pdf_text_extractable
+        and (
+            strategy == PartitionStrategy.HI_RES or not dependency_exists("unstructured_inference")
+        )
     ):
         raise ValueError(
             f"unstructured_inference is not installed, {ocr_label} is not installed "
@@ -88,7 +98,7 @@ def determine_pdf_or_image_strategy(
             "or remove copy protection from the PDF.",
         )
 
-    if strategy == PartitionStrategy.HI_RES and not unstructured_inference_installed:
+    if strategy == PartitionStrategy.HI_RES:
         logger.warning(
             "unstructured_inference is not installed. Cannot use the hi_res partitioning "
             "strategy. Falling back to partitioning with another strategy.",
@@ -102,7 +112,7 @@ def determine_pdf_or_image_strategy(
             logger.warning("Falling back to partitioning with fast.")
             return PartitionStrategy.FAST
 
-    elif strategy == PartitionStrategy.OCR_ONLY and not ocr_installed:
+    elif strategy == PartitionStrategy.OCR_ONLY:
         logger.warning(
             f"{ocr_label} is not installed. Cannot use the ocr_only partitioning "
             "strategy. Falling back to partitioning with another strategy.",

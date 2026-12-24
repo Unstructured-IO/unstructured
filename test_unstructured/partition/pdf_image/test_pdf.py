@@ -882,6 +882,28 @@ def test_partition_pdf_falls_back_to_ocr_only(monkeypatch, caplog):
     assert "unstructured_inference is not installed" in caplog.text
 
 
+@pytest.mark.parametrize("strategy", [PartitionStrategy.OCR_ONLY, PartitionStrategy.HI_RES])
+def test_ocr_only_uses_explicit_agent_even_on_fallback(monkeypatch, mocker, strategy):
+    monkeypatch.setenv("OCR_AGENT", OCR_AGENT_TESSERACT)
+    monkeypatch.setattr(
+        strategies, "dependency_exists", lambda dep: dep in {"paddle", "unstructured_paddleocr"}
+    )
+    get_instance = mocker.patch.object(pdf.OCRAgent, "get_instance")
+    get_instance.return_value.get_layout_elements_from_image.return_value.as_list.return_value = []
+    mocker.patch.object(
+        pdf_image_utils, "convert_pdf_to_images", return_value=iter([Image.new("RGB", (10, 10))])
+    )
+
+    pdf.partition_pdf(
+        filename=example_doc_path("pdf/layout-parser-paper-fast.pdf"),
+        strategy=strategy,
+        ocr_agent=OCR_AGENT_PADDLE,
+        languages=["eng"],
+    )
+
+    get_instance.assert_called_once_with(ocr_agent_module=OCR_AGENT_PADDLE, language="en")
+
+
 def test_partition_pdf_uses_table_extraction():
     filename = example_doc_path("pdf/layout-parser-paper-fast.pdf")
     with mock.patch(
