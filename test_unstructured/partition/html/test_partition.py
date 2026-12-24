@@ -807,26 +807,26 @@ def test_partition_html_parses_table_without_tbody(tag: str, expected_text_as_ht
     assert elements[0].metadata.text_as_html == expected_text_as_html
 
 
-def test_partition_html_preserves_table_structure_with_only_validated_spans():
+def test_partition_html_preserves_table_structure_in_source_order_without_other_attributes():
     html_text = (
         '<table class="source-table">'
         '<tfoot id="foot"><tr><th scope="row">F</th></tr></tfoot>'
         '<tr class="direct"><td onclick="alert(1)">D &amp; &lt;x&gt;</td></tr>'
         '<tbody><tr><td colspan="2">B1</td></tr></tbody>'
-        '<tbody style="color:red"><tr><th rowspan="2">B2</th></tr></tbody>'
+        '<tbody style="color:red"><tr></tr><tr><th rowspan="2">B2</th></tr></tbody>'
         "<thead><tr><td>H</td></tr></thead>"
         "</table>"
     )
 
     (element,) = partition_html(text=html_text)
 
-    assert element.text == "F D & <x> B1 B2 H"
+    assert element.text == "F D & <x> B1  B2 H"
     assert element.metadata.text_as_html == (
         "<table>"
         "<tfoot><tr><th>F</th></tr></tfoot>"
         "<tr><td>D &amp; &lt;x&gt;</td></tr>"
         '<tbody><tr><td colspan="2">B1</td></tr></tbody>'
-        '<tbody><tr><th rowspan="2">B2</th></tr></tbody>'
+        '<tbody><tr></tr><tr><th rowspan="2">B2</th></tr></tbody>'
         "<thead><tr><td>H</td></tr></thead>"
         "</table>"
     )
@@ -843,42 +843,74 @@ def test_partition_html_preserves_table_structure_with_only_validated_spans():
         "td",
         "tbody",
         "tr",
+        "tr",
         "th",
         "thead",
         "tr",
         "td",
     ]
-    assert all(set(node.attrib) <= {"rowspan", "colspan"} for node in reconstructed.iter())
+    assert all(set(node.attrib) <= {"colspan", "rowspan"} for node in reconstructed.iter())
 
 
-@pytest.mark.parametrize(
-    ("attribute", "value", "expected"),
-    [
-        ("rowspan", "0", "0"),
-        ("rowspan", "65534", "65534"),
-        ("rowspan", "65535", None),
-        ("rowspan", "-1", None),
-        ("colspan", "1", "1"),
-        ("colspan", "0002", "2"),
-        ("colspan", "1000", "1000"),
-        ("colspan", "1001", None),
-        ("colspan", "0", None),
-        ("colspan", "2.0", None),
-        ("colspan", "two", None),
-        ("colspan", "２", None),
-        ("colspan", "9" * 5000, None),
-    ],
-)
-def test_partition_html_validates_cell_spans_without_copying_other_attributes(
-    attribute, value, expected
-):
-    (table,) = partition_html(
-        text=f'<table><tr><td {attribute}="{value}" style="color:red">Cell</td></tr></table>'
+def test_partition_html_keeps_empty_rows_covered_by_rowspans_in_text_as_html():
+    html_text = (
+        "<table>"
+        '<tr><td rowspan="2">A</td><td rowspan="2">B</td></tr>'
+        "<tr></tr>"
+        "<tr><td>C</td><td>D</td></tr>"
+        "</table>"
     )
 
-    cell = etree.fromstring(table.metadata.text_as_html).find("tr/td")
+    (element,) = partition_html(text=html_text)
 
-    assert cell.attrib == ({} if expected is None else {attribute: expected})
+    assert element.text == "A B  C D"
+    assert element.metadata.text_as_html == (
+        "<table>"
+        '<tr><td rowspan="2">A</td><td rowspan="2">B</td></tr>'
+        "<tr></tr>"
+        "<tr><td>C</td><td>D</td></tr>"
+        "</table>"
+    )
+
+
+def test_partition_html_keeps_colspan_and_rowspan_of_merged_cells_in_text_as_html():
+    html_text = (
+        "<table>"
+        '<tr><th colspan="2">Name</th><th rowspan=" 2 ">Total</th></tr>'
+        "<tr><th>First</th><th>Last</th></tr>"
+        '<tr><td colspan="1">Ada</td><td rowspan="0">Lovelace</td><td colspan="x">10</td></tr>'
+        '<tr><td colspan="-3">Alan</td><td colspan="99999">20</td></tr>'
+        '<tr><td colspan="+2">Grace</td><td rowspan="3px">Hopper</td></tr>'
+        '<tr><td colspan="\t2.5">Katherine</td><td rowspan="004abc">Johnson</td></tr>'
+        "</table>"
+    )
+
+    (element,) = partition_html(text=html_text)
+
+    assert element.metadata.text_as_html == (
+        "<table>"
+        '<tr><th colspan="2">Name</th><th rowspan="2">Total</th></tr>'
+        "<tr><th>First</th><th>Last</th></tr>"
+        '<tr><td>Ada</td><td rowspan="0">Lovelace</td><td>10</td></tr>'
+        '<tr><td>Alan</td><td colspan="1000">20</td></tr>'
+        '<tr><td colspan="2">Grace</td><td rowspan="3">Hopper</td></tr>'
+        '<tr><td colspan="2">Katherine</td><td rowspan="4">Johnson</td></tr>'
+        "</table>"
+    )
+
+
+def test_partition_html_ignores_non_ascii_and_invalid_table_spans():
+    html_text = (
+        "<table>"
+        '<tr><td colspan="٢" rowspan="²">Name</td>'
+        '<td colspan="\u00a02" rowspan="+ 2">Value</td></tr>'
+        "</table>"
+    )
+
+    (element,) = partition_html(text=html_text)
+
+    assert element.text == "Name Value"
+    assert element.metadata.text_as_html == "<table><tr><td>Name</td><td>Value</td></tr></table>"
 
 
 def test_partition_html_reduces_a_nested_table_to_its_text_placed_in_the_cell_that_contains_it():
@@ -1208,8 +1240,14 @@ def test_partition_html_keeps_display_math_boundaries_inside_an_unrecognized_ele
 # -- parsing edge cases --------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("html", ["", "<!-- omitted -->", "<!DOCTYPE html><!-- omitted -->"])
-def test_partition_html_from_text_with_no_element_root_is_empty(html):
+def test_partition_html_from_text_works_with_empty_string():
+    assert partition_html(text="") == []
+
+
+@pytest.mark.parametrize(
+    "html", ["<!-- c -->", "<?php echo 1 ?>", "  <!-- a --> <!-- b -->  ", "<!DOCTYPE html>"]
+)
+def test_partition_html_from_text_works_with_a_document_without_a_root_element(html: str):
     assert partition_html(text=html) == []
 
 

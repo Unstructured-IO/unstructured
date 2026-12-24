@@ -315,7 +315,7 @@ def test_imported_tables_keep_spans_and_rows_fully_covered_by_a_span():
         html=(
             b'<table><thead><tr><th colspan="2" onclick="alert(1)">Region</th></tr></thead>'
             b'<tbody><tr><th rowspan="2">West</th><td>7</td></tr><tr><td>8</td></tr>'
-            b'<tr><td rowspan="2" colspan="2">Shared</td></tr><tr></tr></tbody></table>'
+            b'<tr><td colspan="2" rowspan="2">Shared</td></tr><tr></tr></tbody></table>'
         )
     )
 
@@ -325,7 +325,7 @@ def test_imported_tables_keep_spans_and_rows_fully_covered_by_a_span():
     assert table.metadata.text_as_html == (
         '<table><thead><tr><th colspan="2">Region</th></tr></thead>'
         '<tbody><tr><th rowspan="2">West</th><td>7</td></tr><tr><td>8</td></tr>'
-        '<tr><td rowspan="2" colspan="2">Shared</td></tr><tr></tr></tbody></table>'
+        '<tr><td colspan="2" rowspan="2">Shared</td></tr><tr></tr></tbody></table>'
     )
 
 

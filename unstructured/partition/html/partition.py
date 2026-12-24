@@ -296,6 +296,11 @@ class _HtmlPartitioner:
         except ValueError:
             root = etree.fromstring(html_text.encode("utf-8"), parser)
 
+        # -- a document of only comments or processing instructions parses to no root; treat it
+        # -- like an empty document so it partitions to no elements
+        if root is None:
+            root = etree.fromstring("<html><body></body></html>", parser)
+
         if any(
             entry.message.startswith("Excessive depth in document") for entry in parser.error_log
         ):
