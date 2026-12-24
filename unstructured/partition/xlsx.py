@@ -8,6 +8,7 @@ import struct
 from collections import defaultdict
 from contextlib import contextmanager
 from functools import cached_property
+from itertools import zip_longest
 from typing import IO, Any, Iterator, Optional
 
 import numpy as np
@@ -21,6 +22,7 @@ from pandas.io.excel._openpyxl import OpenpyxlReader
 from pandas.io.excel._xlrd import XlrdReader
 from pandas.io.formats.format import DataFrameFormatter
 from pandas.io.formats.html import HTMLFormatter
+from pandas.io.formats.printing import pprint_thing
 from typing_extensions import Self, TypeAlias
 
 from unstructured.chunking import add_chunking_strategy
@@ -178,7 +180,22 @@ class _TableRowRenderer(HTMLFormatter):
     """Apply Pandas' column formatting while retaining only one row of HTML at a time."""
 
     def __init__(self, frame: pd.DataFrame, *, header: bool, include_html: bool):
-        super().__init__(DataFrameFormatter(frame, index=False, header=header, na_rep=""))
+        # -- by default Pandas writes a line break or tab in a text cell as its escape sequence,
+        # -- so "a<LF>b" becomes the literal text `a\nb`. Format object columns without that
+        # -- escaping; HTML escaping and every other column's formatting are unchanged. --
+        formatters = [
+            _format_text_cell if pd.api.types.is_object_dtype(dtype) else None
+            for dtype in frame.dtypes
+        ]
+        super().__init__(
+            DataFrameFormatter(
+                frame,
+                index=False,
+                header=header,
+                na_rep="",
+                formatters=formatters,  # pyright: ignore[reportArgumentType]
+            )
+        )
         self._html = io.StringIO() if include_html else None
         self._text = io.StringIO()
 
@@ -221,6 +238,11 @@ def _render_table(frame: pd.DataFrame, opts: _XlsxPartitionerOptions) -> tuple[s
     ).table_text_and_html()
 
 
+def _format_text_cell(value: Any) -> str:
+    """Pandas' default cell formatting, without escaping a line break or tab in the text."""
+    return pprint_thing(value)
+
+
 def _cell_for_display(value: Any) -> Any:
     """Protect booleans and fractional numbers before Pandas can coerce the column."""
     if isinstance(value, bool):
@@ -246,13 +268,39 @@ class ExcelWorkbookReader:
 
     def parse(self, sheet_name: str, *, header: int | None = None) -> pd.DataFrame:
         """Read one worksheet, optionally preserving individual cell values for table output."""
-        return self._reader.parse(
+        frame = self._reader.parse(
             sheet_name=sheet_name,
             header=header,
             keep_default_na=False,
             na_values=[""],
             # Pandas uses the default factory for each column without an explicit converter.
             converters=defaultdict(lambda: _cell_for_display) if self._for_display else None,
+        )
+        if self._for_display and header == 0:
+            self._restore_repeated_header_labels(frame, sheet_name)
+        return frame
+
+    def _restore_repeated_header_labels(self, frame: pd.DataFrame, sheet_name: str) -> None:
+        """Give `frame` the labels the header row holds where Pandas has renamed a repeated one.
+
+        Pandas makes a repeated label unique as it reads the header row, writing "name.1" for a
+        second "name". An empty header cell keeps the "Unnamed: n" label Pandas gives it.
+        """
+        # -- `na_filter=False` keeps an empty cell as "", distinct from an Excel error's NaN --
+        top = self._reader.parse(
+            sheet_name=sheet_name, header=None, nrows=1, dtype=object, na_filter=False
+        )
+        cells = top.iloc[0].tolist() if len(top) else []
+        labels = [cell for cell in cells if cell != ""]
+        if len(labels) == len(set(labels)):
+            return
+        # -- `object` keeps each label as read; Pandas would otherwise make 2 "2.0" beside a 1.5 --
+        frame.columns = pd.Index(
+            [
+                label if cell == "" else cell
+                for cell, label in zip_longest(cells, frame.columns, fillvalue="")
+            ],
+            dtype=object,
         )
 
     def is_sheet_hidden(self, sheet_name: str) -> bool:
@@ -707,7 +755,7 @@ class _RowCompactingOpenpyxlReader(OpenpyxlReader):
         self._preserve_error_cells = preserve_error_cells
 
     def _convert_cell(self, cell: Any) -> Any:
-        if self._preserve_error_cells and cell.data_type == TYPE_ERROR:
+        if self._preserve_error_cells and cell.value is not None and cell.data_type == TYPE_ERROR:
             return cell.value
         # openpyxl distinguishes integer XML tokens from doubles. Preserve that distinction
         # before Pandas expands a large whole-valued double into a long integer.

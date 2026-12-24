@@ -1,10 +1,11 @@
 import io
+from zipfile import ZipFile
 
 import openpyxl
 import pandas as pd
 import pytest
 
-from unstructured.partition.xlsx import open_excel_workbook, partition_xlsx
+from unstructured.partition.xlsx import _iter_worksheet_shapes, open_excel_workbook, partition_xlsx
 
 
 @pytest.mark.parametrize("find_subtable", [False, True])
@@ -82,3 +83,26 @@ def test_error_preservation_keeps_display_conversion_and_empty_cells(compact, pr
     assert frame.iloc[0, 1:4].tolist() == ["1e+23", "True", "3.5"]
     assert pd.isna(frame.iloc[0, 4])
     assert frame.iloc[0, 5] == "NA"
+
+
+@pytest.mark.parametrize("compact", [False, True])
+def test_valueless_error_does_not_extend_the_measured_sheet(compact):
+    book = openpyxl.Workbook()
+    book.active["A1"] = "data"
+    source = io.BytesIO()
+    book.save(source)
+    result = io.BytesIO()
+    with ZipFile(source) as original, ZipFile(result, "w") as output:
+        for name in original.namelist():
+            data = original.read(name)
+            if name == "xl/worksheets/sheet1.xml":
+                data = data.replace(
+                    b"</sheetData>", b'<row r="500"><c r="ZZ500" t="e"/></row></sheetData>'
+                )
+            output.writestr(name, data)
+    payload = result.getvalue()
+    measured = list(_iter_worksheet_shapes(payload, "openpyxl", compact))[-1][2:]
+    with open_excel_workbook(
+        payload, compact_empty_rows=compact, preserve_error_cells=True
+    ) as reader:
+        assert reader.parse("Sheet").shape == measured == (1, 1)
