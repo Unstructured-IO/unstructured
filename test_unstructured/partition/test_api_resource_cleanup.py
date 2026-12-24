@@ -90,3 +90,20 @@ def test_partition_via_api_closes_its_http_client_when_metadata_filename_is_miss
 
         assert not stream.closed
         assert transport.is_closed
+
+
+def test_client_without_context_manager_releases_its_transport(monkeypatch, tmp_path):
+    transport = httpx.Client()
+    sdk = SimpleNamespace(
+        sdk_configuration=SimpleNamespace(client=transport, retry_config=None),
+        general=SimpleNamespace(
+            partition=lambda **kwargs: SimpleNamespace(
+                status_code=200, raw_response=httpx.Response(200, text="[]")
+            )
+        ),
+    )
+    monkeypatch.setattr(api, "UnstructuredClient", lambda **kwargs: sdk)
+    filename = tmp_path / "input.txt"
+    filename.write_text("Readable text")
+    assert api.partition_via_api(filename=str(filename)) == []
+    assert transport.is_closed
