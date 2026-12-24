@@ -1,5 +1,6 @@
 import pytest
 
+from unstructured.chunking.basic import chunk_elements
 from unstructured.common.html_table import HtmlTable
 from unstructured.partition.html import partition_html
 
@@ -37,6 +38,11 @@ def test_partition_and_chunking_table_reader_follow_rendered_row_group_order(bod
 
     assert element.text == expected
     assert compact.text == expected
+    reread = HtmlTable.from_html_text(element.metadata.text_as_html)
+    assert " ".join(" ".join(row.iter_cell_texts()) for row in reread.iter_rows()) == expected
+    chunk = chunk_elements([element], max_characters=1000)[0]
+    assert chunk.text == expected
+    assert HtmlTable.from_html_text(chunk.metadata.text_as_html).text == expected
     assert " ".join(" ".join(row.iter_cell_texts()) for row in compact.iter_rows()) == expected
 
 
