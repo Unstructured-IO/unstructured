@@ -21,11 +21,8 @@ def test_opt_in_extracts_authored_form_labels_and_values(version):
         text=html, include_form_values=True, html_parser_version=version, languages=["eng"]
     )
 
-    assert [" ".join(e.text.split()) for e in elements if e.text] == [
-        "Name: Ada",
-        "Country: Japan",
-        "Notes: Use clear words.",
-    ]
+    text = " ".join(" ".join(e.text for e in elements if e.text).split())
+    assert text == "Name: Ada Country: Japan Notes: Use clear words."
 
 
 def test_forms_remain_excluded_by_default():
@@ -146,8 +143,7 @@ def test_form_materialization_uses_the_configured_parser_limits(version, setting
         languages=["eng"],
     )
 
-    texts = [" ".join(element.text.split()) for element in elements if element.text]
-    assert texts == ["Field: Ada"]
+    assert " ".join(" ".join(e.text for e in elements if e.text).split()) == "Field: Ada"
     assert parser_settings == [setting == "1"]
 
 
@@ -173,3 +169,30 @@ def test_form_materialization_preserves_first_parse_diagnostics(setting, monkeyp
     assert elements[0].text == "Field: Ada"
     assert "Extracted content may be incomplete" in caplog.text
     assert ("UNSTRUCTURED_HTML_HUGE_TREE=1" in caplog.text) == (setting == "0")
+
+
+def test_adjacent_inputs_keep_word_boundaries():
+    html = '<p><label>Name<input value="Ada"><input value="Lovelace"></label></p>'
+    result = partition_html(text=html, include_form_values=True, languages=["eng"])
+    assert " ".join(result[0].text.split()) == "Name Ada Lovelace"
+
+
+def test_v2_retains_form_control_types_and_checked_state():
+    html = (
+        '<body class="Document"><div class="Page"><form><label>Name<input value="Ada"></label>'
+        '<input type="checkbox" checked><input type="checkbox">'
+        '<input type="radio" checked><input type="radio"></form></div></body>'
+    )
+    default, enabled = [
+        partition_html(
+            text=html, include_form_values=flag, html_parser_version="v2", languages=["eng"]
+        )
+        for flag in (False, True)
+    ]
+    assert [(e.category, e.text) for e in enabled] == [(e.category, e.text) for e in default]
+    tree = etree.HTML(forms.materialize_form_values(html, preserve_controls=True))
+    assert tree.xpath("//form/label/input/@value") == ["Ada"]
+    assert tree.xpath("//input[@checked]/@type") == ["checkbox", "radio"]
+    assert tree.xpath("//input[@type and not(@checked)]/@type") == ["checkbox", "radio"]
+    hidden = '<input type="password" value="secret">'
+    assert "secret" not in forms.materialize_form_values(hidden, preserve_controls=True)

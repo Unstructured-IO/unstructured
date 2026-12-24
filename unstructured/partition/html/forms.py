@@ -48,7 +48,7 @@ def _selected_labels(select: etree._Element) -> str:
     )
 
 
-def materialize_form_values(html: str) -> str:
+def materialize_form_values(html: str, *, preserve_controls: bool = False) -> str:
     """Replace form controls with static text while preserving their place in the document.
 
     Only authored values are available; script state, placeholder prompts, passwords and
@@ -72,7 +72,12 @@ def materialize_form_values(html: str) -> str:
         if any("hidden" in ancestor.attrib for ancestor in (node, *node.iterancestors())):
             text = ""
         elif node.tag in {"form", "label"}:
-            node.tag = "div" if node.tag == "form" else "span"
+            if not preserve_controls:
+                node.tag = "div" if node.tag == "form" else "span"
+            continue
+        elif node.tag == "input" and preserve_controls:
+            if node.get("type", "text").lower() not in _TEXT_INPUT_TYPES:
+                node.attrib.pop("value", None)
             continue
         elif node.tag == "input":
             text = (
@@ -87,5 +92,13 @@ def materialize_form_values(html: str) -> str:
         node.tag = "span"
         node.attrib.clear()
         node[:] = []
+        previous = node.getprevious()
+        parent = node.getparent()
+        before = previous.tail if previous is not None else parent.text if parent is not None else ""
+        after = node.tail or ""
+        if text and before and not before[-1].isspace():
+            text = " " + text
+        if text and ((after and not after[0].isspace()) or (not after and node.getnext() is not None)):
+            text += " "
         node.text = text
     return etree.tostring(root, encoding="unicode", method="html")

@@ -170,7 +170,9 @@ class HtmlPartitionerOptions:
     def html_text(self) -> str:
         """Source HTML, optionally with authored form values made visible to either parser."""
         text = self._source_html_text
-        return materialize_form_values(text) if self._include_form_values else text
+        if not self._include_form_values:
+            return text
+        return materialize_form_values(text, preserve_controls=self._html_parser_version == "v2")
 
     @cached_property
     def _source_html_text(self) -> str:
@@ -302,6 +304,11 @@ class _HtmlPartitioner:
             root = etree.fromstring(html_text, parser)
         except ValueError:
             root = etree.fromstring(html_text.encode("utf-8"), parser)
+
+        # -- a document of only comments or processing instructions parses to no root; treat it
+        # -- like an empty document so it partitions to no elements
+        if root is None:
+            root = etree.fromstring("<html><body></body></html>", parser)
 
         if any(
             entry.message.startswith("Excessive depth in document") for entry in parser.error_log
