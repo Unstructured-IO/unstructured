@@ -989,6 +989,57 @@ def but_a_genuinely_textual_txt_source_stays_TXT():
     assert detect_filetype(file=io.BytesIO(payload), metadata_file_path="notes.txt") == FileType.TXT
 
 
+@pytest.mark.parametrize(
+    ("payload", "mime_type"),
+    [
+        # -- a letter whose every line ends in a comma, and "Last, First" lines: both pass the
+        # -- CSV content sniff with equal comma counts --
+        (b"Dear Ann,\nThank you for the gift,\nSee you soon,\n", "text/plain"),
+        (b"Smith, John\nDoe, Jane\nRoe, Richard\n", "text/plain"),
+        (b"Smith, John\nDoe, Jane\nRoe, Richard\n", "text/csv"),
+        # -- libmagic reports JSON / JSON Lines as application/*, bypassing the text
+        # -- differentiator, so the ".txt" rule must hold on that path too --
+        (b'{"note": "keep the braces"}\n', "application/json"),
+        (b'{"a": 1}\n{"a": 2}\n', "application/x-ndjson"),
+    ],
+)
+def and_a_txt_source_is_not_reclassified_by_its_content(
+    payload: bytes, mime_type: str, ctx_mime_type_: Mock
+):
+    ctx_mime_type_.return_value = mime_type
+
+    assert detect_filetype(file=io.BytesIO(payload), metadata_file_path="notes.txt") == FileType.TXT
+    assert (
+        detect_filetype(file=io.BytesIO(payload), metadata_file_path="notes.text") == FileType.TXT
+    )
+
+
+@pytest.mark.parametrize("mime_type", ["text/plain", "message/rfc822"])
+def but_an_email_saved_as_txt_is_still_EML(mime_type: str, ctx_mime_type_: Mock):
+    # -- the repo fixtures example-docs/fake-email.txt and eml/fake-email.txt are emails saved
+    # -- with a ".txt" extension; email detection must precede the extension rule --
+    ctx_mime_type_.return_value = mime_type
+    with open(example_doc_path("fake-email.txt"), "rb") as f:
+        payload = f.read()
+
+    assert detect_filetype(file=io.BytesIO(payload), metadata_file_path="mail.txt") == FileType.EML
+
+
+@pytest.mark.parametrize(
+    ("payload", "mime_type", "expected"),
+    [
+        (b"id,name\n1,Ann\n2,Bob\n", "text/csv", FileType.CSV),
+        (b'{"a": 1}\n', "application/json", FileType.JSON),
+    ],
+)
+def but_a_source_without_an_extension_is_still_sniffed_by_its_content(
+    payload: bytes, mime_type: str, expected: FileType, ctx_mime_type_: Mock
+):
+    ctx_mime_type_.return_value = mime_type
+
+    assert detect_filetype(file=io.BytesIO(payload)) == expected
+
+
 def it_does_not_classify_a_json_source_containing_NaN_as_parseable_ndjson():
     # -- the detector uses the partitioners' strict parser, so `NaN` lines (which json.loads
     # -- accepts by default) are not treated as valid JSON values and do not flip to NDJSON --

@@ -6,6 +6,7 @@ from unstructured.partition.html.transformations import (
     RECURSION_LIMIT,
     ontology_to_unstructured_elements,
     parse_html_to_ontology,
+    unstructured_elements_to_ontology,
 )
 
 
@@ -95,3 +96,14 @@ def test_explicit_markup_text_keeps_its_existing_behavior():
     paragraph = Paragraph(text="Before <b>bold</b> after")
 
     assert paragraph.to_text() == "Before bold after"
+
+
+def test_collapsed_mixed_content_round_trip_escapes_once():
+    document = parse_html_to_ontology(
+        '<body class="Document"><unknown>R&amp;D &lt;tag&gt; <b>team</b></unknown></body>'
+    )
+    elements = ontology_to_unstructured_elements(document)
+    rendered = elements[0].metadata.text_as_html
+    assert "R&amp;amp;" not in rendered
+    assert BeautifulSoup(rendered, "html.parser").get_text(strip=True) == "R&D <tag>\nteam"
+    assert unstructured_elements_to_ontology(elements).to_text() == document.to_text()

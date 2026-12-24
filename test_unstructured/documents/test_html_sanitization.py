@@ -1,6 +1,7 @@
 """Unit tests for the shared HTML output-sanitization policy (GHSA-v5mq-3xhg-98m9)."""
 
 import html
+import time
 
 import pytest
 from lxml import etree
@@ -346,6 +347,22 @@ class DescribeSanitizeHtmlTree:
     def it_refuses_a_root_with_a_disallowed_tag(self):
         with pytest.raises(ValueError, match="disallowed tag"):
             sanitize_html_tree(fragment_fromstring("<script>alert(1)</script>"))
+
+    def it_sanitizes_a_table_in_time_linear_in_its_row_count(self):
+        # -- `HtmlTable` sanitizes every table a CSV, TSV or XLSX file becomes, and pandas writes
+        # -- each row on its own line, so every row is followed by a whitespace tail --
+        def seconds_to_sanitize(row_count: int) -> float:
+            rows = "".join(f"<tr><td>r{i}</td><td>{i}</td></tr>\n" for i in range(row_count))
+            best = float("inf")
+            for _ in range(3):
+                root = fragment_fromstring(f"<table>\n{rows}</table>")
+                start = time.perf_counter()
+                sanitize_html_tree(root)
+                best = min(best, time.perf_counter() - start)
+            return best
+
+        # -- 16 times the rows takes about 16 times as long when linear, 256 when quadratic --
+        assert seconds_to_sanitize(80_000) < 48 * seconds_to_sanitize(5_000)
 
 
 class DescribeSanitizeHtmlMarkup:

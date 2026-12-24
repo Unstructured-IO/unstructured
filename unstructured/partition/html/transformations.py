@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Sequence, Type
 
-from bs4 import BeautifulSoup, Comment, NavigableString, Tag
+from bs4 import BeautifulSoup, Comment, Tag
 
 from unstructured.documents import elements, ontology
 from unstructured.documents.html_sanitization import sanitize_attributes
@@ -526,12 +526,10 @@ def parse_html_to_ontology_element(soup: Tag, recursion_depth: int = 1) -> ontol
                 child_element._text_is_html = False
             children.append(child_element)
     else:
-        # When retaining a collapsed HTML fragment, escape its decoded text nodes
-        # so a later parse cannot turn literal '<tag>' text into real markup.
+        # Flatten the collapsed subtree once. Keep decoded text so the HTML
+        # serializer escapes it exactly once and a round trip stays literal.
         text = "\n".join(
-            content.output_ready().strip()
-            if has_tag_children and isinstance(content, NavigableString)
-            else str(content).strip()
+            content.get_text().strip() if isinstance(content, Tag) else str(content).strip()
             for content in soup.contents
         ).strip()
         children = []
@@ -542,7 +540,7 @@ def parse_html_to_ontology_element(soup: Tag, recursion_depth: int = 1) -> ontol
         html_tag_name=ontology_html_tag,
         additional_attributes=escaped_attrs,
     )
-    output_element._text_is_html = has_tag_children
+    output_element._text_is_html = False
     # TODO (Pluto): <input class="FormFieldValue"/> requires being wrapped in <label> tags
     return output_element
 
@@ -634,7 +632,13 @@ def get_sanitized_attributes(soup: Tag, tag_name: str | None = None) -> dict[str
     Returns:
         dict: A dictionary with the safe subset of attributes.
     """
-    return sanitize_attributes(dict(soup.attrs), tag_name=tag_name)  # type: ignore[return-value]
+    # -- BeautifulSoup stores multi-valued HTML attributes (e.g. `rel`, `headers`) as lists;
+    # -- join them before sanitization so downstream helpers see standard HTML strings. --
+    attributes: dict[str, object] = {
+        key: " ".join(str(item) for item in value) if isinstance(value, (list, tuple)) else value
+        for key, value in soup.attrs.items()
+    }
+    return sanitize_attributes(attributes, tag_name=tag_name)  # type: ignore[return-value]
 
 
 # -- Backwards-compatible alias; the previous name implied it html-escaped, which

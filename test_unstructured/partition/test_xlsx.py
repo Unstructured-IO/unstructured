@@ -171,6 +171,72 @@ def test_partition_xlsx_reads_each_cell_as_written(
         assert table.metadata.text_as_html is None
 
 
+_REPEATED_LABEL_ROWS = (
+    ("Code", "Amount", None, "Amount", "Amount.1", 1.5, 2, 1.5),
+    ("A-1", "12.30", "x", "14.10", "00001", "a", "b", "c"),
+)
+
+
+@pytest.fixture(params=["xlsx", "xls"])
+def repeated_label_workbook(request: FixtureRequest) -> bytes:
+    if request.param == "xls":
+        # -- generated from `_REPEATED_LABEL_ROWS` the way `mixed_cell_workbook` describes --
+        return zlib.decompress(
+            base64.b64decode(
+                "eNrtWE1oE0EU/mbzs0lM0qSmYiuUULBqrSGxHry02yjak6XVg0UFzd9BUhMJEdSL1ZqjIHhSvBR68VL1"
+                "4g8q6M2DUNGDIAiJHj0JFjy0Wd+87C6J9tCAFi37LfPmvTfz5r3dmTezu28Xw9W5hz01/IIROFDXvXA3"
+                "6QQVrymEQO26Llmz9lDRbfxX8HpoIt0uPAu8UeUcyvmuQcED5yuiwGcqp3Ae48VCLrqOOMAxpISMYZio"
+                "wF3SBNHNUXUyzTDdzPQ+93zOdJQ1N5gOU9+qOIFFbXxgv7GKp5Q+bgtCjvuYbT6yJoEuvJar+MpN0ejr"
+                "QrJ0NjX9bzb0Ov2YB83bWK6QK6Wmq4jQBM5jSY8C381MfRm19eurFyD9j1a9uor+luIEZqCf4QVeQQBL"
+                "DtniwrFyMZNfxiT8JG6iQh0PFrM5Ss/kueKFQtljMrEEmST3JFy0evfGhuK0Qi5Kfl8sEac6TkiQLkUl"
+                "TSXjk5s4J32oJekDnAx+oll0MB/mlAjRtr5879u7I+kJ7TRrZnijbxwH2+UdQMdVaUHGQW5RYB4HA8zv"
+                "ZnqNR93GfA/TCN0p1f0TXQZzeJb7XOfWfhphiPFe29HE7yS+8nXySW/li7aL+IWx2uXIwgdtDn10PGXJ"
+                "Xl6zGBSD4s5tiaeaWQtj6/jEtPu3bcSjhIzYdePM68AKfMyGmTYk+XSEJTlaJKfx5F5gK89lGCcVae3j"
+                "MSSvsh+xih/BfRzGWIL9OC1JIcllSdKr25KkV9WSpFePJblJ8lqSasQyonTiEU/VaNMh74MNGzZs2LBh"
+                "w4aNDQxhvK47Gt8Y/HopXypV47/OCpW6/Ztkw+IoinSV6cP0EApUl3CprfWzBS5hjiXWaGP+L5Q4Tt5L"
+                "yCPNceTbXr/0OSea72fNhqE/l0Lt+q+3E+df9v8THrTTWw=="
+            )
+        )
+
+    workbook = openpyxl.Workbook()
+    for row in _REPEATED_LABEL_ROWS:
+        workbook.active.append(row)
+    stream = io.BytesIO()
+    workbook.save(stream)
+    return stream.getvalue()
+
+
+@pytest.mark.parametrize("find_subtable", [True, False])
+def test_partition_xlsx_keeps_a_repeated_header_label_as_written(
+    repeated_label_workbook: bytes, find_subtable: bool
+):
+    (table,) = partition_xlsx(
+        file=io.BytesIO(repeated_label_workbook), find_subtable=find_subtable, include_header=True
+    )
+
+    assert table.text == (
+        "Code Amount Unnamed: 2 Amount Amount.1 1.5 2 1.5 A-1 12.30 x 14.10 00001 a b c"
+    )
+    assert table.metadata.text_as_html == (
+        "<table><tr><td>Code</td><td>Amount</td><td>Unnamed: 2</td><td>Amount</td>"
+        "<td>Amount.1</td><td>1.5</td><td>2</td><td>1.5</td></tr>"
+        "<tr><td>A-1</td><td>12.30</td><td>x</td><td>14.10</td>"
+        "<td>00001</td><td>a</td><td>b</td><td>c</td></tr></table>"
+    )
+
+
+def test_partition_xlsx_keeps_a_repeated_header_label_when_a_later_row_is_wider_than_the_header():
+    book = openpyxl.Workbook()
+    for row in [["Amount", "Amount"], [1, 2], [3, 4, 5]]:
+        book.active.append(row)
+    stream = io.BytesIO()
+    book.save(stream)
+
+    (table,) = partition_xlsx(file=stream, include_header=True)
+
+    assert table.text == "Amount Amount Unnamed: 2 1 2 3 4 5"
+
+
 @pytest.mark.parametrize("find_subtable", [True, False])
 def test_partition_xlsx_leaves_a_missing_date_empty_under_a_header(find_subtable: bool):
     book = openpyxl.Workbook()

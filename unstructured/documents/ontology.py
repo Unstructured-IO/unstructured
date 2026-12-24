@@ -45,9 +45,7 @@ class ElementTypeEnum(str, Enum):
 
 
 class OntologyElement(BaseModel):
-    # Parsed text nodes are already decoded. Only collapsed HTML fragments need
-    # another HTML parse in `to_text()`. Keep the legacy behavior for ontology
-    # elements constructed directly, where `text` can contain markup.
+    # Parsed nodes contain decoded text. Direct constructors can still supply markup.
     _text_is_html: bool = PrivateAttr(default=True)
 
     text: Optional[str] = Field("", description="Text content of the element")
@@ -134,12 +132,20 @@ class OntologyElement(BaseModel):
 
         return text.strip()
 
-    def _construct_attribute_string(self, attributes: dict[str, str], tag_name: str) -> str:
+    def _construct_attribute_string(self, attributes: dict[str, Any], tag_name: str) -> str:
         # -- Drop event-handler (on*) and unsafe-scheme attributes, then HTML-escape
         # -- each value (quote=True) so an attacker cannot break out of the quoted
         # -- value with `">`. Escaping happens here, at emit time, so callers must
         # -- pass raw (un-escaped) values -- see html_sanitization.sanitize_attributes. --
-        safe_attributes = sanitize_attributes(attributes, tag_name=tag_name)
+        # -- Join BeautifulSoup multi-valued attributes (e.g. `rel`, `headers`) with spaces
+        # -- instead of letting `str()` emit Python list repr syntax. --
+        normalized = {
+            key: (
+                " ".join(str(item) for item in value) if isinstance(value, (list, tuple)) else value
+            )
+            for key, value in attributes.items()
+        }
+        safe_attributes = sanitize_attributes(normalized, tag_name=tag_name)
         return " ".join(
             f'{key}="{html.escape(str(value), quote=True)}"' if value else f"{key}"
             for key, value in safe_attributes.items()
