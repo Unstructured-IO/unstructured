@@ -46,6 +46,7 @@ def add_notes(document, kind):
     part = Part(PackURI(f"/word/{plural}.xml"), content_type, xml.encode(), document.part.package)
     part.relate_to(f"https://example.test/{kind}/source", RT.HYPERLINK, is_external=True)
     document.part.relate_to(part, relationship)
+    return part
 
 
 def note_document(kind, *, table_reference=False, sectionless=False, blank_anchor=False):
@@ -219,3 +220,51 @@ def test_note_tables_respect_infer_table_structure(kind):
     assert elements[5].text == "Evidence Confirmed"
     assert elements[5].category == "Table"
     assert elements[5].metadata.text_as_html is None
+
+
+def test_dangling_note_link_skips_the_whole_note_and_keeps_body():
+    document = docx.Document()
+    add_reference(document.add_paragraph("First body paragraph."), "footnote", 1)
+    document.add_paragraph("Last body paragraph.")
+    part = add_notes(document, "footnote")
+    part._blob = part.blob.replace(b'r:id="rId1"', b'r:id="missing"')
+    stream = BytesIO()
+    document.save(stream)
+    elements = partition_docx(file=stream, languages=["eng"])
+    assert [e.text for e in elements] == ["First body paragraph.", "Last body paragraph."]
+
+
+def test_note_does_not_pop_a_parent_list_item():
+    from unstructured.documents.elements import ElementMetadata, Footer, ListItem
+    from unstructured.partition.common.metadata import set_element_hierarchy
+
+    parent = ListItem("Parent", element_id="parent", metadata=ElementMetadata(category_depth=0))
+    note = Footer(
+        "Reference", metadata=ElementMetadata(header_footer_type="footnote", parent_id=parent.id)
+    )
+    child = ListItem("Child", metadata=ElementMetadata(category_depth=1))
+    set_element_hierarchy([parent, note, child])
+    assert child.metadata.parent_id == note.metadata.parent_id == parent.id
+
+
+def test_numbered_note_table_does_not_advance_body_list():
+    document = docx.Document()
+    numbering = (
+        '<w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="5"/></w:numPr></w:pPr>'
+    )
+    for text in ("First item", "Second item"):
+        paragraph = document.add_paragraph(text)
+        paragraph._p.insert(0, parse_xml(numbering.replace("<w:pPr>", f'<w:pPr {nsdecls("w")}>')))
+        if text == "First item":
+            add_reference(paragraph, "footnote", 2)
+    part = add_notes(document, "footnote")
+    part._blob = part.blob.replace(b"<w:tc><w:p>", b"<w:tc><w:p>" + numbering.encode())
+    stream = BytesIO()
+    document.save(stream)
+    payload = stream.getvalue()
+
+    def body(notes):
+        elements = partition_docx(file=BytesIO(payload), include_notes=notes, languages=["eng"])
+        return [e.text for e in elements if not e.metadata.header_footer_type]
+
+    assert body(True) == body(False)

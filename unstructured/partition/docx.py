@@ -9,14 +9,16 @@ import os
 import re
 import zipfile
 from functools import cached_property
-from typing import IO, Any, Iterable, Iterator, Protocol, Type
+from typing import IO, Any, Callable, Iterable, Iterator, Protocol, Type
 
 import docx
 from docx.document import Document
 from docx.enum.section import WD_SECTION_START
+from docx.exceptions import InvalidXmlError
 from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.oxml.ns import nsmap, qn
 from docx.oxml.table import CT_Tbl
+from docx.oxml.text.hyperlink import CT_Hyperlink
 from docx.oxml.text.paragraph import CT_P
 from docx.oxml.xmlchemy import BaseOxmlElement
 from docx.parts.document import DocumentPart
@@ -28,7 +30,6 @@ from docx.table import _Cell, _Row
 from docx.text.hyperlink import Hyperlink
 from docx.text.pagebreak import RenderedPageBreak
 from docx.text.paragraph import Paragraph
-from docx.text.run import Run
 from lxml import etree
 from typing_extensions import TypeAlias
 
@@ -56,6 +57,7 @@ from unstructured.documents.elements import (
 )
 from unstructured.file_utils.model import FileType
 from unstructured.partition.common.common import rewind_if_spooled
+from unstructured.partition.common.lang import detect_languages
 from unstructured.partition.common.metadata import apply_metadata, get_last_modified_date
 from unstructured.partition.text_type import (
     is_bulleted_text,
@@ -166,6 +168,8 @@ def partition_docx(
     infer_table_structure: bool = True,
     starting_page_number: int = 1,
     strategy: str | None = None,
+    languages: list[str] | None = None,
+    language_fallback: Callable[[str], list[str] | None] | None = None,
     **kwargs: Any,
 ) -> list[Element]:
     """Partitions Microsoft Word Documents in .docx format into its document elements.
@@ -198,6 +202,13 @@ def partition_docx(
     starting_page_number
         Assign this number to the first page of this document and increment the page number from
         there.
+    languages
+        The languages present in the document, for use in language-aware element classification
+        and `metadata.languages`. Language is auto-detected when not provided.
+    language_fallback
+        Optional callable for short ASCII text (fewer than 5 words) when language is auto-detected.
+        Receives the text; returns a list of ISO 639-3 codes or None. Applies to both element
+        classification and `metadata.languages`.
     """
     opts = DocxPartitionerOptions.load(
         file=file,
@@ -207,6 +218,8 @@ def partition_docx(
         infer_table_structure=infer_table_structure,
         starting_page_number=starting_page_number,
         strategy=strategy,
+        languages=languages,
+        language_fallback=language_fallback,
     )
 
     elements = _DocxPartitioner.iter_document_elements(opts)
@@ -237,6 +250,8 @@ class DocxPartitionerOptions:
         include_notes: bool = True,
         starting_page_number: int = 1,
         strategy: str | None = None,
+        languages: list[str] | None = None,
+        language_fallback: Callable[[str], list[str] | None] | None = None,
     ):
         self._file = file
         self._file_path = file_path
@@ -244,6 +259,8 @@ class DocxPartitionerOptions:
         self.include_notes = include_notes
         self._infer_table_structure = infer_table_structure
         self._strategy = strategy
+        self._languages = languages
+        self._language_fallback = language_fallback
         # -- options object maintains page-number state --
         self._page_counter = starting_page_number
 
@@ -268,6 +285,8 @@ class DocxPartitionerOptions:
         for part in document.part.package.iter_parts():
             if isinstance(part, (DocumentPart, HeaderPart, FooterPart)):
                 _unwrap_nested_content(part.element)
+                _unwrap_ruby_base(part.element)
+                _render_legacy_checkboxes(part.element)
         return document
 
     @cached_property
@@ -291,6 +310,20 @@ class DocxPartitionerOptions:
     def infer_table_structure(self) -> bool:
         """True when partitioner should compute and apply `text_as_html` metadata for tables."""
         return self._infer_table_structure
+
+    @cached_property
+    def languages(self) -> list[str]:
+        """The (human) languages present in the document, for language-aware classification.
+
+        User-specified `languages` when provided, otherwise detected from the document text.
+        Falls back to ["eng"] when no languages are available.
+        """
+        detected_languages = detect_languages(
+            text=self._document_text,
+            languages=self._languages,
+            language_fallback=self._language_fallback,
+        )
+        return detected_languages if detected_languages is not None else ["eng"]
 
     @cached_property
     def last_modified(self) -> str | None:
@@ -350,6 +383,13 @@ class DocxPartitionerOptions:
         `unstructured.partition.utils.constants.PartitionStrategy` but resolve to str values.
         """
         return PartitionStrategy.HI_RES if self._strategy is None else self._strategy
+
+    @cached_property
+    def _document_text(self) -> str:
+        """The text of each body, table and text-box paragraph, used for language detection."""
+        paragraphs = self.document.element.body.xpath(".//w:p[not(ancestor::w:txbxContent)]")
+        texts = (text for p in paragraphs for text in _iter_paragraph_texts(p))
+        return " ".join(text for text in texts if text.strip())
 
     @cached_property
     def _document_contains_pagebreaks(self) -> bool:
@@ -532,28 +572,39 @@ class _DocxPartitioner:
                 continue
             self._emitted_notes.add(key)
             part, note = self._notes[key]
-            for block in note:
-                if isinstance(block, CT_P):
-                    paragraph = Paragraph(block, part)
-                    text = _paragraph_text(paragraph)
-                    if not text.strip():
-                        continue
-                    elements: Iterable[Element] = [
-                        Footer(
-                            text,
-                            metadata=self._paragraph_metadata(paragraph),
-                            detection_origin=DETECTION_ORIGIN,
-                        )
-                    ]
-                elif isinstance(block, CT_Tbl):
-                    elements = self._iter_table_element(DocxTable(block, part))
-                else:
+            try:
+                rendered = list(self._render_note(part, note, kind, parent_id))
+            except (KeyError, ValueError, TypeError, AttributeError, InvalidXmlError):
+                logging.warning("Skipping malformed DOCX %s %s", kind, note_id)
+                continue
+            yield from rendered
+
+    def _render_note(
+        self, part: StoryPart, note: BaseOxmlElement, kind: str, parent_id: str | None
+    ) -> Iterator[Element]:
+        labels = self._list_labels.with_new_counters()
+        for block in note:
+            if isinstance(block, CT_P):
+                paragraph = Paragraph(block, part)
+                text = _paragraph_text(paragraph)
+                if not text.strip():
                     continue
-                for note_element in elements:
-                    note_element.metadata.header_footer_type = kind
-                    note_element.metadata.parent_id = parent_id
-                    note_element.metadata.page_number = None
-                    yield note_element
+                elements: Iterable[Element] = [
+                    Footer(
+                        text,
+                        metadata=self._paragraph_metadata(paragraph),
+                        detection_origin=DETECTION_ORIGIN,
+                    )
+                ]
+            elif isinstance(block, CT_Tbl):
+                elements = self._iter_table_element(DocxTable(block, part), labels)
+            else:
+                continue
+            for note_element in elements:
+                note_element.metadata.header_footer_type = kind
+                note_element.metadata.parent_id = parent_id
+                note_element.metadata.page_number = None
+                yield note_element
 
     def _iter_table_with_notes(self, table: DocxTable) -> Iterator[Element]:
         for element in self._iter_table_element(table):
@@ -586,6 +637,9 @@ class _DocxPartitioner:
         if self._is_list_item(paragraph):
             clean_text = clean_bullets(text).strip()
             if clean_text:
+                # -- measured from the end because the text can repeat the removed bullet --
+                start = len(text.rstrip()) - len(clean_text)
+                self._clip_links(metadata, start, len(clean_text))
                 yield ListItem(
                     text=self._prefix_label(label, clean_text, metadata),
                     metadata=metadata,
@@ -623,6 +677,25 @@ class _DocxPartitioner:
                 {**link, "start_index": link["start_index"] + shift} for link in metadata.links
             ]
         return f"{label} {text}"
+
+    @staticmethod
+    def _clip_links(metadata: ElementMetadata, start: int, length: int) -> None:
+        """Make the links in `metadata` match text reduced to `length` characters from `start`.
+
+        A link that reaches outside the kept text loses those characters, and is removed when none
+        of its text is left.
+        """
+        if not metadata.links:
+            return
+        links: list[Link] = []
+        for link in metadata.links:
+            link_text, link_start = link["text"] or "", link["start_index"] - start
+            kept_text = link_text[max(0, -link_start) : max(0, length - link_start)]
+            if kept_text:
+                links.append(Link(text=kept_text, url=link["url"], start_index=max(0, link_start)))
+        metadata.links = links or None
+        metadata.link_texts = [link["text"] or "" for link in links] or None
+        metadata.link_urls = [link["url"] for link in links] or None
 
     def _convert_table_to_html(self, table: DocxTable) -> str | None:
         """HTML string version of `table`, or `None` when its layout-grid is too large.
@@ -1163,9 +1236,11 @@ class _DocxPartitioner:
         # -- which need our help to get the page-breaks right.
         return
 
-    def _iter_table_element(self, table: DocxTable) -> Iterator[Table]:
+    def _iter_table_element(
+        self, table: DocxTable, labels: _ListLabels | None = None
+    ) -> Iterator[Table]:
         """Generate zero-or-one Table element for a DOCX `w:tbl` XML element."""
-        self._advance_table_numbering(table, self._list_labels)
+        self._advance_table_numbering(table, self._list_labels if labels is None else labels)
         # -- at present, we always generate exactly one Table element, but we might want
         # -- to skip, for example, an empty table.
         html_table = (
@@ -1271,15 +1346,15 @@ class _DocxPartitioner:
             Word uses hyperlinks for internal "jumps" within the document, as well as for web and
             other external locations. Only generate the external ones.
             """
+            p = paragraph._p
             offset = 0
-            for item in paragraph.iter_inner_content():
-                if isinstance(item, Run):
-                    offset += len(item.text)
-                elif isinstance(item, Hyperlink):  # pyright: ignore[reportUnnecessaryIsInstance]
-                    text = item.text
-                    url = item.url
-                    start_index = offset
-                    offset += len(text)
+            # -- the items that make up `_paragraph_text()`, so the offsets fit that text --
+            for e in _PARAGRAPH_TEXT_XPATH(p, depth=_text_box_depth(p)):
+                text = e.text
+                start_index = offset
+                offset += len(text)
+                if isinstance(e, CT_Hyperlink):
+                    url = Hyperlink(e, paragraph).url
                     # -- docx hyperlinks include "internal" links, like a table-of-contents
                     # -- (TOC) entry has a jump to the named heading in the document (e.g.
                     # -- '#_Toc147925734'. Such links have a fragment but not an address
@@ -1397,7 +1472,7 @@ class _DocxPartitioner:
             return Address
         if is_email_address(text):
             return EmailAddress
-        if is_possible_narrative_text(text):
+        if is_possible_narrative_text(text, languages=self._opts.languages):
             return NarrativeText
 
         return None
@@ -1446,6 +1521,52 @@ _UNWRAPPED_TAGS = frozenset(
 )
 
 
+def _render_legacy_checkboxes(root: BaseOxmlElement) -> None:
+    """Expose an uncached FORMCHECKBOX at its position in the surrounding text."""
+    for checkbox in root.xpath('.//w:r/w:fldChar[@w:fldCharType="begin"]/w:ffData/w:checkBox'):
+        begin = checkbox.getparent().getparent()
+        if not _is_uncached_checkbox(begin):
+            continue
+
+        # Word uses the default only when the user has not set a current state.
+        state = checkbox.find(_W + "checked")
+        if state is None:
+            state = checkbox.find(_W + "default")
+        checked = state is not None and state.get(_W + "val") not in _OFF_VALUES
+        marker = etree.Element(_W + "t")
+        marker.text = "☒" if checked else "☐"
+        begin.addnext(marker)
+
+
+def _is_uncached_checkbox(begin: etree._Element) -> bool:
+    """Check the instruction and existing result up to the end of this complex field."""
+
+    def following_tokens() -> Iterator[etree._Element]:
+        yield from begin.itersiblings()
+        for sibling in begin.getparent().itersiblings():
+            tokens = etree.iterwalk(sibling, events=("start",))
+            for _, token in tokens:
+                if token.tag in (_W + "del", _W + "moveFrom"):
+                    tokens.skip_subtree()
+                else:
+                    yield token
+
+    instructions = []
+    for token in following_tokens():
+        if token.tag == _W + "instrText":
+            instructions.append(token.text or "")
+        elif token.tag == _W + "t" and (token.text or "").strip():
+            return False
+        elif token.tag == _W + "fldChar":
+            kind = token.get(_W + "fldCharType")
+            if kind == "begin":
+                return False
+            if kind == "end":
+                instruction = "".join(instructions).split()
+                return bool(instruction) and instruction[0].upper() == "FORMCHECKBOX"
+    return False
+
+
 def _unwrap_nested_content(root: BaseOxmlElement) -> None:
     """Replace each wrapper element under `root` with its content, in place.
 
@@ -1477,6 +1598,26 @@ def _unwrap_nested_content(root: BaseOxmlElement) -> None:
         if children is None:
             continue
         index = parent.index(wrapper)
+        parent[index : index + 1] = children
+
+
+def _unwrap_ruby_base(root: BaseOxmlElement) -> None:
+    """Keep the visible base of East Asian ruby text where python-docx can read it.
+
+    A run's ``w:ruby`` contains pronunciation in ``w:rt`` and the corresponding document
+    text in ``w:rubyBase``. python-docx ignores both. Lift the base runs' content into the
+    enclosing run, retaining inline text, tabs and breaks without duplicating pronunciation.
+    The enclosing run's formatting applies; separate base-run formatting is not resolved.
+    """
+    for ruby in reversed(list(root.iter(_W + "ruby"))):
+        parent = ruby.getparent()
+        base = ruby.find(_W + "rubyBase")
+        if parent is None or base is None:
+            continue
+        children = [
+            child for run in base.findall(_W + "r") for child in run if child.tag != _W + "rPr"
+        ]
+        index = parent.index(ruby)
         parent[index : index + 1] = children
 
 
@@ -1514,6 +1655,14 @@ def _paragraph_text(paragraph: Paragraph) -> str:
     """
     p = paragraph._p
     return "".join(e.text for e in _PARAGRAPH_TEXT_XPATH(p, depth=_text_box_depth(p)))
+
+
+def _iter_paragraph_texts(p: CT_P) -> Iterator[str]:
+    """Generate the text of `p`, then that of each paragraph in the text boxes anchored in it."""
+    yield _paragraph_text(Paragraph(p, None))  # pyright: ignore[reportArgumentType]
+    for text_box in _text_boxes(p):
+        for text_box_p in text_box.iterchildren(qn("w:p")):
+            yield from _iter_paragraph_texts(text_box_p)
 
 
 def _text_boxes(p: CT_P) -> list[etree._Element]:
