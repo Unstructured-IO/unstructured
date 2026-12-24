@@ -94,8 +94,8 @@ def extract_us_phone_number(text: str):
     """Extracts a US phone number from a section of text that includes a phone number. If there
     is no phone number present, the result will be an empty string.
 
-    A number at the end of the text is preferred. Elsewhere in the text, a number is found when
-    it has an area code and its digit groups are separated.
+    A number at the end of the text is preferred. Elsewhere in the text, the first number that has
+    an area code and separated digit groups is returned.
 
     Example
     -------

@@ -131,6 +131,12 @@ def test_extract_us_phone_number(text, expected):
         ("Invoice 215-867-5309-22 is overdue", ""),
         ("Serial AB215-867-5309 was recalled", ""),
         ("Read pages 100 to 200 of the manual", ""),
+        ("Contact +44 212-555-0100 tomorrow", ""),
+        ("Ref 12 345 678 9012 filed", ""),
+        ("5555 123 456 7890 ok", ""),
+        ("Sizes 100 200 3000 mm. Call 215-867-5309.", "215-867-5309"),
+        ("Call 215-867-5309 or 610-555-0199", "610-555-0199"),
+        ("Call 215-867-5309 or 610-555-0199.", "215-867-5309"),
     ],
 )
 def test_extract_us_phone_number_inside_text(text, expected):
