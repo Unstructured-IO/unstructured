@@ -96,7 +96,11 @@ def partition_audio(
         assert file is not None  # guaranteed by exactly_one()
         # -- a pipe or streamed HTTP body cannot be rewound, so it is read exactly once, straight
         # -- to disk, and its file-type is detected from that copy rather than from the stream --
-        seekable = not hasattr(file, "seekable") or file.seekable()
+        try:
+            seekable = not hasattr(file, "seekable") or file.seekable()
+        except AttributeError:
+            # Streaming tar members delegate seekable() to a reader without that method.
+            seekable = False
         if seekable:
             mime_type = _audio_mime_type(None, file, metadata_filename)
             # -- recorded before the copy, so a failed copy still reports its document type --

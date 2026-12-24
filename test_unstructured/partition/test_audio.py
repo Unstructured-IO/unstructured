@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import io
+import tarfile
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
@@ -252,6 +253,31 @@ def isolated_tempdir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Route `tempfile` to an empty directory so a test can assert nothing is left behind."""
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     return tmp_path
+
+
+def test_partition_audio_from_streaming_tar(mock_stt_agent, isolated_tempdir):
+    """A streaming tar member can be read even when it cannot report seekability."""
+    archive = io.BytesIO()
+    payload = b"RIFF" + (36).to_bytes(4, "little") + b"WAVEfmt " + b"\x00" * 28
+    with tarfile.open(fileobj=archive, mode="w") as writer:
+        info = tarfile.TarInfo("clip.wav")
+        info.size = len(payload)
+        writer.addfile(info, io.BytesIO(payload))
+
+    def transcribe(audio_path, language=None):
+        assert Path(audio_path).read_bytes() == payload
+        return _ONE_SEGMENT
+
+    mock_stt_agent.transcribe_segments.side_effect = transcribe
+    archive.seek(0)
+    with tarfile.open(fileobj=archive, mode="r|*") as reader:
+        member = reader.extractfile(next(iter(reader)))
+        assert member is not None
+        with member:
+            elements = partition_audio(file=member)
+
+    assert elements[0].text == "Hello, world."
+    assert list(isolated_tempdir.iterdir()) == []
 
 
 @patch("unstructured.partition.audio._COPY_CHUNK_SIZE", 64)
