@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import importlib
 import io
 import json
 import logging
@@ -20,7 +21,7 @@ import pytest
 from pdf2image.exceptions import PDFPageCountError
 from pdfminer.pdfdocument import PDFPasswordIncorrect
 from PIL import Image
-from pypdf import PdfWriter
+from pypdf import PdfReader, PdfWriter
 from pypdf.errors import LimitReachedError
 from pypdf.generic import (
     ArrayObject,
@@ -52,10 +53,11 @@ from unstructured.documents.elements import (
 )
 from unstructured.errors import PageCountExceededError, UnprocessableEntityError
 from unstructured.partition import pdf, strategies
-from unstructured.partition.pdf_image import ocr, pdfminer_processing
+from unstructured.partition.pdf_image import ocr, pdf_image_utils, pdfminer_processing
 from unstructured.partition.pdf_image.pdfminer_processing import get_uris_from_annots
 from unstructured.partition.utils import config as partition_config
 from unstructured.partition.utils.constants import (
+    OCR_AGENT_MINICPM,
     OCR_AGENT_PADDLE,
     OCR_AGENT_TESSERACT,
     SORT_MODE_BASIC,
@@ -185,6 +187,7 @@ class MockSinglePageDocumentLayout(layout.DocumentLayout):
     ],
 )
 def test_partition_pdf_local(monkeypatch, filename, file):
+    monkeypatch.setattr(pdf, "_inference_reuses_page_images", lambda: False)
     monkeypatch.setattr(
         layout,
         "process_data_with_model",
@@ -221,7 +224,7 @@ def test_partition_pdf_local(monkeypatch, filename, file):
 
 
 def test_partition_pdf_local_raises_with_no_filename():
-    with pytest.raises((FileNotFoundError, PDFPageCountError, TypeError)):
+    with pytest.raises((FileNotFoundError, PDFPageCountError, TypeError, ValueError)):
         pdf._partition_pdf_or_image_local(filename="", file=None, is_image=False)
 
 
@@ -260,6 +263,7 @@ def test_partition_pdf_local_threads_rotation_corrections_into_pdfminer(
     rotated_layout = _layout_with_rotation_corrections(
         [{"pdf_rotation_correction": 90}, {"pdf_rotation_correction": 0}]
     )
+    monkeypatch.setattr(pdf, "_inference_reuses_page_images", lambda: False)
     monkeypatch.setattr(layout, model_target, lambda *a, **k: rotated_layout)
 
     captured = {}
@@ -282,6 +286,149 @@ def test_partition_pdf_local_threads_rotation_corrections_into_pdfminer(
     )
 
     assert captured["rotation_corrections"] == [90, 0]
+
+
+def _stub_page_render(monkeypatch, render):
+    """Replace the page render `hi_res` looks up on `pdf_image_utils`.
+
+    The analysis module binds the renderer by name when it is first imported, so it is imported
+    before the stub goes in and keeps the real one.
+    """
+    importlib.import_module("unstructured.partition.pdf_image.analysis.bbox_visualisation")
+    monkeypatch.setattr(pdf_image_utils, "convert_pdf_to_image", render)
+
+
+@pytest.mark.parametrize(
+    ("file_arg", "model_target", "pdfminer_target", "ocr_target"),
+    [
+        (None, "process_file_with_model", "process_file_with_pdfminer", "process_file_with_ocr"),
+        (
+            b"0000",
+            "process_data_with_model",
+            "process_data_with_pdfminer",
+            "process_data_with_ocr",
+        ),
+    ],
+)
+def test_partition_pdf_local_renders_pages_once_and_shares_them(
+    monkeypatch, file_arg, model_target, pdfminer_target, ocr_target
+):
+    """The PDF is rendered a single time and the page images reach layout inference, OCR
+    and image extraction instead of each of them rendering the PDF again."""
+    monkeypatch.setattr(pdf, "_inference_reuses_page_images", lambda: True)
+    rendered = ["page-1.png", "page-2.png"]
+    render_calls = []
+    received = {}
+    saved_with = []
+
+    def _render(*args, **kwargs):
+        render_calls.append(kwargs)
+        return rendered
+
+    def _capture(name):
+        def _inner(*args, **kwargs):
+            received[name] = kwargs.get("image_paths")
+            return MockDocumentLayout()
+
+        return _inner
+
+    _stub_page_render(monkeypatch, _render)
+    monkeypatch.setattr(layout, model_target, _capture("model"))
+    monkeypatch.setattr(pdfminer_processing, pdfminer_target, lambda *a, **k: ([], []))
+    monkeypatch.setattr(
+        pdfminer_processing,
+        "merge_inferred_with_extracted_layout",
+        lambda **k: MockDocumentLayout(),
+    )
+    monkeypatch.setattr(ocr, ocr_target, _capture("ocr"))
+    monkeypatch.setattr(
+        pdf_image_utils,
+        "save_elements",
+        lambda **kwargs: saved_with.append(kwargs["image_paths"]),
+    )
+
+    pdf._partition_pdf_or_image_local(
+        filename=example_doc_path("pdf/layout-parser-paper-fast.pdf") if file_arg is None else "",
+        file=file_arg,
+        extract_image_block_types=["Image", "Table"],
+    )
+
+    assert len(render_calls) == 1
+    assert received == {"model": rendered, "ocr": rendered}
+    assert saved_with == [rendered, rendered]
+
+
+def test_partition_pdf_local_renders_streams_without_readinto(monkeypatch):
+    """pdfium can only open streams that implement `readinto`, so a file-like is rendered from
+    an on-disk copy and left rewound for the stages that read it next."""
+    monkeypatch.setattr(pdf, "_inference_reuses_page_images", lambda: True)
+
+    class ReadSeekOnly:
+        def __init__(self, data):
+            self._buffer = io.BytesIO(data)
+
+        def read(self, *args):
+            return self._buffer.read(*args)
+
+        def seek(self, *args):
+            return self._buffer.seek(*args)
+
+        def tell(self):
+            return self._buffer.tell()
+
+    rendered_inputs = []
+
+    def _render(filename, file=None, *args, **kwargs):
+        rendered_inputs.append((Path(filename).read_bytes(), file))
+        return []
+
+    _stub_page_render(monkeypatch, _render)
+    monkeypatch.setattr(layout, "process_data_with_model", lambda *a, **k: MockDocumentLayout())
+    monkeypatch.setattr(pdfminer_processing, "process_data_with_pdfminer", lambda *a, **k: ([], []))
+    monkeypatch.setattr(
+        pdfminer_processing,
+        "merge_inferred_with_extracted_layout",
+        lambda **k: MockDocumentLayout(),
+    )
+    monkeypatch.setattr(ocr, "process_data_with_ocr", lambda *a, **k: MockDocumentLayout())
+    pdf_bytes = Path(example_doc_path("pdf/layout-parser-paper-fast.pdf")).read_bytes()
+    stream = ReadSeekOnly(pdf_bytes)
+
+    pdf._partition_pdf_or_image_local(filename="", file=stream)
+
+    assert rendered_inputs == [(pdf_bytes, None)]
+    assert stream.tell() == 0
+
+
+def test_partition_pdf_local_does_not_prerender_when_inference_cannot_reuse_pages(monkeypatch):
+    """Without inference support the pages would be rendered twice, so the pipeline keeps
+    rendering per stage."""
+    monkeypatch.setattr(pdf, "_inference_reuses_page_images", lambda: False)
+    _stub_page_render(monkeypatch, lambda *a, **k: pytest.fail("pdf must not be pre-rendered"))
+    received = {}
+
+    def _capture(name):
+        def _inner(*args, **kwargs):
+            received[name] = kwargs
+            return MockDocumentLayout()
+
+        return _inner
+
+    monkeypatch.setattr(layout, "process_file_with_model", _capture("model"))
+    monkeypatch.setattr(pdfminer_processing, "process_file_with_pdfminer", lambda *a, **k: ([], []))
+    monkeypatch.setattr(
+        pdfminer_processing,
+        "merge_inferred_with_extracted_layout",
+        lambda **k: MockDocumentLayout(),
+    )
+    monkeypatch.setattr(ocr, "process_file_with_ocr", _capture("ocr"))
+
+    pdf._partition_pdf_or_image_local(
+        filename=example_doc_path("pdf/layout-parser-paper-fast.pdf"),
+    )
+
+    assert received["model"].get("image_paths") is None
+    assert received["ocr"].get("image_paths") is None
 
 
 @pytest.mark.parametrize("file_mode", ["filename", "rb", "spool"])
@@ -2523,6 +2670,23 @@ def test_partition_pdf_with_specified_ocr_agents(mock_ocr_get_instance, mocker):
     }
 
 
+def test_partition_pdf_hi_res_selects_minicpm_ocr_agent(mocker):
+    mock_get_instance = mocker.patch.object(
+        ocr.OCRAgent, "get_instance", return_value=mocker.MagicMock()
+    )
+
+    pdf.partition_pdf(
+        filename=example_doc_path("pdf/layout-parser-paper-with-table.pdf"),
+        strategy=PartitionStrategy.HI_RES,
+        ocr_agent=OCR_AGENT_MINICPM,
+    )
+
+    assert mock_get_instance.call_args_list[0][1] == {
+        "language": "eng",
+        "ocr_agent_module": OCR_AGENT_MINICPM,
+    }
+
+
 def test_reproductible_pdf_loader():
     from glob import glob
 
@@ -2778,3 +2942,203 @@ def test_partition_pdf_hi_res_matches_a_failed_full_pass_when_a_later_page_fails
         elements = pdf.partition_pdf(filename=filename, strategy=PartitionStrategy.HI_RES)
 
     assert [e.to_dict() for e in elements] == [e.to_dict() for e in expected]
+
+
+# -- progress reporting (#2351) ---------------------------------------------------------------
+
+
+def test_partition_pdf_fast_reports_text_progress_per_page():
+    from unstructured.partition.utils.progress import STAGE_TEXT, PartitionProgress
+
+    filename = example_doc_path("pdf/layout-parser-paper-fast.pdf")
+    events: list[PartitionProgress] = []
+
+    elements = pdf.partition_pdf(
+        filename=filename, strategy=PartitionStrategy.FAST, progress_callback=events.append
+    )
+
+    page_count = len({el.metadata.page_number for el in elements})
+    assert len(events) == page_count
+    assert {event.stage for event in events} == {STAGE_TEXT}
+    assert [event.pages_done for event in events] == list(range(1, page_count + 1))
+    assert {event.total_pages for event in events} == {page_count}
+
+
+def test_partition_pdf_fast_reports_text_progress_from_file_object():
+    from unstructured.partition.utils.progress import STAGE_TEXT
+
+    filename = example_doc_path("pdf/layout-parser-paper-fast.pdf")
+    events = []
+
+    with open(filename, "rb") as f:
+        pdf.partition_pdf(file=f, strategy=PartitionStrategy.FAST, progress_callback=events.append)
+
+    assert events
+    assert events[-1].stage == STAGE_TEXT
+    assert events[-1].pages_done == events[-1].total_pages == len(events)
+
+
+def test_partition_pdf_does_not_count_pages_unless_progress_is_requested():
+    filename = example_doc_path("pdf/layout-parser-paper-fast.pdf")
+
+    with mock.patch.object(pdf, "_count_pdf_pages_for_progress") as count_pages:
+        pdf.partition_pdf(filename=filename, strategy=PartitionStrategy.FAST)
+
+    count_pages.assert_not_called()
+
+
+def test_partition_pdf_progress_survives_an_unreadable_page_count():
+    from unstructured.partition.utils.progress import STAGE_TEXT
+
+    filename = example_doc_path("pdf/layout-parser-paper-fast.pdf")
+    events = []
+
+    with mock.patch.object(pdf, "_get_pdf_page_number", side_effect=RuntimeError("no count")):
+        pdf.partition_pdf(
+            filename=filename, strategy=PartitionStrategy.FAST, progress_callback=events.append
+        )
+
+    assert events
+    assert {(event.stage, event.total_pages) for event in events} == {(STAGE_TEXT, None)}
+
+
+def test_partition_pdf_hi_res_forwards_progress_arguments_to_ocr():
+    filename = example_doc_path("pdf/DA-1p.pdf")
+    callback = mock.MagicMock()
+
+    with mock.patch.object(ocr, "process_file_with_ocr", mock.MagicMock()) as mock_process:
+        pdf.partition_pdf(
+            filename=filename,
+            strategy=PartitionStrategy.HI_RES,
+            progress_callback=callback,
+            show_progress=True,
+        )
+
+    assert mock_process.call_args[1]["progress_callback"] is callback
+    assert mock_process.call_args[1]["show_progress"] is True
+
+
+def test_partition_pdf_hi_res_progress_is_off_by_default():
+    filename = example_doc_path("pdf/DA-1p.pdf")
+
+    with mock.patch.object(ocr, "process_file_with_ocr", mock.MagicMock()) as mock_process:
+        pdf.partition_pdf(filename=filename, strategy=PartitionStrategy.HI_RES)
+
+    assert mock_process.call_args[1]["progress_callback"] is None
+    assert mock_process.call_args[1]["show_progress"] is False
+
+
+def test_partition_pdf_ocr_only_reports_ocr_progress_per_page():
+    from unstructured.partition.pdf_image import pdf_image_utils
+    from unstructured.partition.utils.progress import STAGE_OCR
+
+    filename = example_doc_path("pdf/layout-parser-paper-fast.pdf")
+    events = []
+    fake_pages = [Image.new("RGB", (10, 10)) for _ in range(2)]
+
+    with (
+        mock.patch.object(pdf_image_utils, "convert_pdf_to_images", return_value=iter(fake_pages)),
+        mock.patch.object(pdf, "_partition_pdf_or_image_with_ocr_from_image", return_value=[]),
+    ):
+        pdf.partition_pdf(
+            filename=filename,
+            strategy=PartitionStrategy.OCR_ONLY,
+            progress_callback=events.append,
+        )
+
+    assert [(event.stage, event.pages_done, event.total_pages) for event in events] == [
+        (STAGE_OCR, 1, 2),
+        (STAGE_OCR, 2, 2),
+    ]
+
+
+def test_partition_image_ocr_only_reports_one_ocr_page():
+    from unstructured.partition.image import partition_image
+    from unstructured.partition.utils.progress import STAGE_OCR
+
+    filename = example_doc_path("img/layout-parser-paper-fast.jpg")
+    events = []
+
+    with mock.patch.object(pdf, "_partition_pdf_or_image_with_ocr_from_image", return_value=[]):
+        partition_image(
+            filename=filename,
+            strategy=PartitionStrategy.OCR_ONLY,
+            progress_callback=events.append,
+        )
+
+    assert [(event.stage, event.pages_done, event.total_pages) for event in events] == [
+        (STAGE_OCR, 1, 1)
+    ]
+
+
+def test_partition_pdf_show_progress_draws_a_bar_per_stage():
+    filename = example_doc_path("pdf/layout-parser-paper-fast.pdf")
+    bar = mock.MagicMock()
+
+    with mock.patch("tqdm.auto.tqdm", return_value=bar) as tqdm_cls:
+        elements = pdf.partition_pdf(
+            filename=filename, strategy=PartitionStrategy.FAST, show_progress=True
+        )
+
+    page_count = len({el.metadata.page_number for el in elements})
+    tqdm_cls.assert_called_once()
+    assert tqdm_cls.call_args.kwargs["total"] == page_count
+    assert bar.update.call_count == page_count
+    bar.close.assert_called_once_with()
+
+
+@pytest.mark.parametrize("strategy", [PartitionStrategy.FAST, PartitionStrategy.AUTO])
+@pytest.mark.parametrize("failure_page", [2, 3])
+def test_progress_callback_failure_preserves_all_extracted_text(strategy, failure_page, tmp_path):
+    source = example_doc_path("pdf/layout-parser-paper-fast.pdf")
+    filename = tmp_path / "three-pages.pdf"
+    writer = PdfWriter()
+    writer.append(source)
+    writer.add_page(PdfReader(source).pages[0])
+    writer.write(filename)
+    expected = pdf.partition_pdf(filename=filename, strategy=strategy)
+    seen = []
+
+    def callback(event):
+        seen.append(event.pages_done)
+        if event.pages_done == failure_page:
+            raise RuntimeError("reporting sink full")
+
+    actual = pdf.partition_pdf(filename=filename, strategy=strategy, progress_callback=callback)
+    assert [element.text for element in actual] == [element.text for element in expected]
+    assert len(seen) == failure_page
+
+
+@pytest.mark.parametrize("operation", ["update", "close"])
+@pytest.mark.parametrize("strategy", [PartitionStrategy.FAST, PartitionStrategy.AUTO])
+def test_progress_bar_failure_preserves_all_extracted_text(operation, strategy):
+    filename = example_doc_path("pdf/layout-parser-paper-fast.pdf")
+    expected = pdf.partition_pdf(filename=filename, strategy=strategy)
+    bar = mock.MagicMock()
+    getattr(bar, operation).side_effect = RuntimeError("reporting sink full")
+    with mock.patch("tqdm.auto.tqdm", return_value=bar):
+        actual = pdf.partition_pdf(filename=filename, strategy=strategy, show_progress=True)
+    assert [element.text for element in actual] == [element.text for element in expected]
+
+
+@pytest.mark.parametrize("failure_page", [2, 3])
+def test_ocr_progress_failure_does_not_abort_remaining_pages(failure_page):
+    from unstructured.partition.pdf_image import pdf_image_utils
+
+    filename = example_doc_path("pdf/layout-parser-paper-fast.pdf")
+    pages = [Image.new("RGB", (10, 10)) for _ in range(3)]
+
+    def callback(event):
+        if event.pages_done == failure_page:
+            raise RuntimeError("reporting sink full")
+
+    with (
+        mock.patch.object(pdf_image_utils, "convert_pdf_to_images", return_value=iter(pages)),
+        mock.patch.object(
+            pdf, "_partition_pdf_or_image_with_ocr_from_image", return_value=[]
+        ) as process,
+    ):
+        pdf.partition_pdf(
+            filename=filename, strategy=PartitionStrategy.OCR_ONLY, progress_callback=callback
+        )
+    assert process.call_count == 3

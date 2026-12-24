@@ -1,6 +1,11 @@
 """Unit tests for the shared HTML output-sanitization policy (GHSA-v5mq-3xhg-98m9)."""
 
+import html
+import time
+
 import pytest
+from lxml import etree
+from lxml.html import fragment_fromstring
 
 from unstructured.documents.html_sanitization import (
     ALLOWED_URL_SCHEMES,
@@ -9,6 +14,8 @@ from unstructured.documents.html_sanitization import (
     is_safe_url,
     sanitize_attributes,
     sanitize_html_fragment,
+    sanitize_html_markup,
+    sanitize_html_tree,
     sanitize_style_attribute,
 )
 
@@ -285,3 +292,166 @@ class DescribeSanitizeHtmlFragment:
         assert "<table" in cleaned
         assert 'colspan="2"' in cleaned
         assert "border" in cleaned
+
+
+class DescribeSanitizeHtmlTree:
+    """`sanitize_html_tree` applies the same allowlists to an `lxml` tree in place."""
+
+    @staticmethod
+    def _sanitized(html_text: str) -> str:
+        root = fragment_fromstring(html_text)
+        sanitize_html_tree(root)
+        return etree.tostring(root, encoding=str)
+
+    def it_strips_event_handler_attributes(self):
+        html = self._sanitized(
+            '<table><tr><th onclick="a()"><img src="x" onerror="alert(1)">'
+            '<svg onload="alert(1)"></svg><span onmouseover="alert(1)">H</span></th></tr></table>'
+        )
+        assert "onclick" not in html
+        assert "onerror" not in html
+        assert "onload" not in html
+        assert "onmouseover" not in html
+        assert '<img src="x"/>' in html
+
+    def it_strips_javascript_hrefs(self):
+        html = self._sanitized(
+            '<table><tr><td><a href="javascript:alert(1)">x</a></td></tr></table>'
+        )
+        assert "javascript:" not in html
+        assert "<a>x</a>" in html
+
+    def it_removes_script_and_style_elements_with_their_content(self):
+        html = self._sanitized(
+            "<table><tr><td>a<script>alert(1)</script>b<style>*{}</style>c</td></tr></table>"
+        )
+        assert html == "<table><tr><td>abc</td></tr></table>"
+
+    def it_unwraps_other_disallowed_tags_and_keeps_their_text(self):
+        html = self._sanitized(
+            "<table><tr><td><iframe>x</iframe><object><b>y</b></object></td></tr></table>"
+        )
+        assert html == "<table><tr><td> x  <b>y</b> </td></tr></table>"
+
+    def it_removes_comments(self):
+        html = self._sanitized("<table><tr><td>a<!-- c -->b<?x y?>c</td></tr></table>")
+        assert html == "<table><tr><td>abc</td></tr></table>"
+
+    def it_keeps_structural_table_attributes(self):
+        table = (
+            '<table><tr><th scope="col" abbr="r" colspan="2" rowspan="2" data-k="1">R</th>'
+            "</tr></table>"
+        )
+        assert self._sanitized(table) == table
+
+    def it_refuses_a_root_with_a_disallowed_tag(self):
+        with pytest.raises(ValueError, match="disallowed tag"):
+            sanitize_html_tree(fragment_fromstring("<script>alert(1)</script>"))
+
+    def it_sanitizes_a_table_in_time_linear_in_its_row_count(self):
+        # -- `HtmlTable` sanitizes every table a CSV, TSV or XLSX file becomes, and pandas writes
+        # -- each row on its own line, so every row is followed by a whitespace tail --
+        def seconds_to_sanitize(row_count: int) -> float:
+            rows = "".join(f"<tr><td>r{i}</td><td>{i}</td></tr>\n" for i in range(row_count))
+            best = float("inf")
+            for _ in range(3):
+                root = fragment_fromstring(f"<table>\n{rows}</table>")
+                start = time.perf_counter()
+                sanitize_html_tree(root)
+                best = min(best, time.perf_counter() - start)
+            return best
+
+        # -- 16 times the rows takes about 16 times as long when linear, 256 when quadratic --
+        assert seconds_to_sanitize(80_000) < 48 * seconds_to_sanitize(5_000)
+
+
+class DescribeSanitizeHtmlMarkup:
+    def it_leaves_a_clean_table_byte_for_byte(self):
+        table = (
+            '<table><tr><th colspan="2">H</th></tr><tr><td>a &amp; b</td><td>c</td></tr></table>'
+        )
+        assert sanitize_html_markup(table) == table
+
+    def it_is_idempotent(self):
+        dirty = '<p>x<img src="x" onerror="alert(1)"><div class="Page" /></p>y'
+        once = sanitize_html_markup(dirty)
+        assert sanitize_html_markup(once) == once
+
+    def it_keeps_inline_formatting_in_table_cells(self):
+        table = (
+            "<table><tr><td><strong>a</strong><em>b</em><u>c</u><b>d</b><i>e</i></td></tr></table>"
+        )
+        assert sanitize_html_markup(table) == table
+
+    def it_keeps_leading_text_and_sibling_elements(self):
+        assert sanitize_html_markup("a &lt; b<p>c</p>d<p>e</p>") == "a &lt; b<p>c</p>d<p>e</p>"
+
+    def it_strips_script_vectors(self):
+        cleaned = sanitize_html_markup(
+            '<p onmouseover="a()">x<script>alert(1)</script>'
+            '<a href="javascript:alert(1)">l</a><svg onload="alert(1)"></svg></p>'
+        )
+        assert cleaned == "<p>x<a>l</a><svg/></p>"
+
+    def it_closes_empty_non_void_elements_explicitly(self):
+        # -- an HTML parser opens `<a .../>`, so the text after the fragment would join the link --
+        assert sanitize_html_markup('<a href="https://example.com"></a>x') == (
+            '<a href="https://example.com"></a>x'
+        )
+        assert sanitize_html_markup("<table><tr><td>a</td><td/></tr></table>") == (
+            "<table><tr><td>a</td><td/></tr></table>"
+        )
+
+    def it_keeps_unwrapped_text_apart_from_its_neighbours(self):
+        cleaned = sanitize_html_markup(
+            "<p><select><option>Yes</option><option>No</option></select></p>"
+        )
+        assert " ".join(cleaned.split()) == "<p> Yes No </p>"
+
+    @pytest.mark.parametrize("markup", ["<html></html>", '<p title="a\x01b">x</p>'])
+    def it_never_raises(self, markup: str):
+        assert "<html" not in sanitize_html_markup(markup)
+
+    def it_drops_an_attribute_lxml_cannot_store(self):
+        assert sanitize_html_markup('<td title="a\x01b">x</td>') == "<td>x</td>"
+
+    def it_unwraps_a_very_large_number_of_disallowed_tags(self):
+        cleaned = sanitize_html_markup("<x>a</x>" * 200_000)
+
+        assert "<x" not in cleaned
+        assert cleaned.count("a") == 200_000
+
+    def it_returns_blank_input_unchanged(self):
+        assert sanitize_html_markup("  ") == "  "
+
+    @pytest.mark.parametrize(
+        "markup",
+        [
+            # -- plain --
+            "<p " + " ".join(f'a{i}="x"' for i in range(60_000)) + ">x</p>",
+            # -- a quoted `>` first: a scan ending at the first `>` misses the rest --
+            '<p z=">" ' + " ".join(f'a{i}="x"' for i in range(60_000)) + ">x</p>",
+            # -- tab-separated, valueless attributes --
+            "<p\t" + "\t".join(f"a{i}" for i in range(60_000)) + ">x</p>",
+            # -- newline-separated --
+            "<p\n" + "\n".join(f"a{i}=1" for i in range(60_000)) + ">x</p>",
+        ],
+        ids=["plain", "quoted-gt-first", "tab-separated", "newline-separated"],
+    )
+    def it_escapes_a_tag_with_too_many_attributes_instead_of_parsing_it(
+        self, markup: str, monkeypatch: pytest.MonkeyPatch
+    ):
+        def _parser_must_not_run(*args: object, **kwargs: object):
+            raise RuntimeError("an oversized tag must not reach the lxml parser")
+
+        monkeypatch.setattr(
+            "unstructured.documents.html_sanitization.fragment_fromstring", _parser_must_not_run
+        )
+
+        cleaned = sanitize_html_markup(markup)
+
+        assert cleaned == html.escape(markup, quote=False)
+
+    def it_keeps_a_tag_with_an_ordinary_number_of_attributes(self):
+        markup = '<td colspan="2" rowspan="1" title="a b c d e">x</td>'
+        assert sanitize_html_markup(markup) == markup

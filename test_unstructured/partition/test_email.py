@@ -123,6 +123,117 @@ def test_partition_email_partitions_a_text_plain_part_with_Base64_encoded_window
     assert elements[1].text.startswith("אני חושב שזה לא יהיה מקצועי והוגן שאני אראה לך היכן")
 
 
+@pytest.mark.parametrize("charset", ["ks_c_5601-1987", "euc-kr"])
+@pytest.mark.parametrize("subtype", ["plain", "html"])
+def test_partition_email_reads_cp949_hangul_in_a_part_labelled_as_euc_kr(
+    charset: str, subtype: str
+):
+    # -- "똠" and "뷁" are in code page 949 but not in KS X 1001, the strict EUC-KR set --
+    text = "똠방각하 뷁 회의 안내"
+    body = text if subtype == "plain" else f"<html><body><p>{text}</p></body></html>"
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content(body.encode("cp949"), maintype="text", subtype=subtype, cte="base64")
+    msg.set_param("charset", charset)
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()))
+
+    assert elements[0].text == text
+
+
+def test_partition_email_keeps_reading_valid_euc_kr_as_euc_kr():
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content("회의 안내".encode("euc_kr"), maintype="text", subtype="plain", cte="base64")
+    msg.set_param("charset", "euc-kr")
+
+    assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == "회의 안내"
+
+
+def test_partition_email_composes_a_euc_kr_makeup_sequence():
+    # -- Python's EUC-KR codec writes "똠" as a KS X 1001 makeup sequence; code page 949 would
+    # -- read those bytes as separate jamo, so strict EUC-KR must come first --
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content("똠 회의".encode("euc_kr"), maintype="text", subtype="plain", cte="base64")
+    msg.set_param("charset", "euc-kr")
+
+    assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == "똠 회의"
+
+
+def test_partition_email_replaces_only_the_undecodable_bytes_of_a_damaged_euc_kr_part():
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    payload = "똠방각하 ".encode("cp949") + b"\xff" + " 회의 안내".encode("cp949")
+    msg.set_content(payload, maintype="text", subtype="plain", cte="base64")
+    msg.set_param("charset", "ks_c_5601-1987")
+
+    assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == "똠방각하 \ufffd 회의 안내"
+
+
+def test_partition_email_reads_cp949_hangul_in_a_text_attachment_labelled_as_euc_kr():
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content("See the attached notes.")
+    msg.add_attachment(
+        "똠방각하 뷁 회의 안내".encode("cp949"),
+        maintype="text",
+        subtype="plain",
+        filename="notes.txt",
+    )
+    attachment = next(msg.iter_attachments())
+    attachment.set_param("charset", "ks_c_5601-1987")
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()), process_attachments=True)
+
+    attached = [e.text for e in elements if e.metadata.filename == "notes.txt"]
+    assert attached == ["똠방각하 뷁 회의 안내"]
+
+
+@pytest.mark.parametrize("charset", [None, "us-ascii"])
+def test_partition_email_reads_a_UTF_8_attachment_that_does_not_declare_its_charset(
+    charset: str | None,
+):
+    msg = EmailMessage()
+    msg["Subject"] = "Report"
+    msg.set_content("See the attached notes.")
+    msg.add_attachment(
+        "Réunion à Orléans avec Zoë".encode(),
+        maintype="text",
+        subtype="plain",
+        filename="notes.txt",
+    )
+    if charset:
+        next(msg.iter_attachments()).set_param("charset", charset)
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()), process_attachments=True)
+
+    attached = [e.text for e in elements if e.metadata.filename == "notes.txt"]
+    assert attached == ["Réunion à Orléans avec Zoë"]
+
+
+@pytest.mark.parametrize("cte", ["base64", "8bit"])
+@pytest.mark.parametrize("subtype", ["plain", "html"])
+def test_partition_email_reads_a_UTF_8_body_that_does_not_declare_its_charset(
+    subtype: str, cte: str
+):
+    text = "Réunion à Orléans avec Zoë"
+    body = text if subtype == "plain" else f"<html><body><p>{text}</p></body></html>"
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content(body.encode(), maintype="text", subtype=subtype, cte=cte)
+
+    assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == text
+
+
+def test_partition_email_does_not_guess_the_encoding_of_undeclared_text_that_is_not_UTF_8():
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content("Café at noon".encode("cp1252"), maintype="text", subtype="plain", cte="base64")
+
+    assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == "Caf\ufffd at noon"
+
+
 def test_partition_email_partitions_an_html_part_with_quoted_printable_encoded_ISO_8859_1_charset():
     elements = partition_email(
         example_doc_path("eml/email-no-utf8-2014-03-17.111517.eml"),
@@ -132,7 +243,10 @@ def test_partition_email_partitions_an_html_part_with_quoted_printable_encoded_I
 
     assert len(elements) == 1
     assert isinstance(elements[0], Table)
-    assert elements[0].text.startswith("Slava Gxyzxyz Hi Slava, The password for your Google")
+    # "Google Accounts" is the alt text of the logo in the first table cell
+    assert elements[0].text.startswith(
+        "Google Accounts Slava Gxyzxyz Hi Slava, The password for your Google"
+    )
 
 
 # -- edge-cases ----------------------------------------------------------------------------------
@@ -165,6 +279,19 @@ def test_partition_email_can_partition_an_empty_email():
     assert (
         partition_email(example_doc_path("eml/mime-no-body.eml"), process_attachments=False) == []
     )
+
+
+def test_partition_email_falls_back_to_plain_text_when_the_html_part_is_only_a_comment():
+    msg = EmailMessage()
+    msg["Subject"] = "Hi"
+    msg["From"] = "a@example.com"
+    msg["To"] = "b@example.com"
+    msg.set_content("Hello there, the plain-text body is fine.")
+    msg.add_alternative("<!-- tracking pixel removed -->", subtype="html")
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()))
+
+    assert [e.text for e in elements] == ["Hello there, the plain-text body is fine."]
 
 
 def test_partition_email_does_not_break_on_an_encrypted_message():
