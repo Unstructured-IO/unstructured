@@ -1,5 +1,6 @@
 import io
 import os
+from pathlib import Path
 
 import docx
 import pytest
@@ -7,7 +8,9 @@ from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.oxml.ns import qn
 
 from unstructured.partition.common.metadata import get_last_modified_date
+from unstructured.partition.doc import partition_doc
 from unstructured.partition.docx import partition_docx
+from unstructured.partition.odt import partition_odt
 
 
 def document_with_modified(value: str | None) -> io.BytesIO:
@@ -17,6 +20,10 @@ def document_with_modified(value: str | None) -> io.BytesIO:
     modified = properties.find(qn("dcterms:modified"))
     if value is None:
         properties.remove(modified)
+    elif value == "template":
+        pass
+    elif value == "wrong-root":
+        properties.tag = qn("w:document")
     elif value == "missing-part":
         for rel_id, rel in list(document.part.package.rels.items()):
             if rel.reltype == RT.CORE_PROPERTIES:
@@ -62,6 +69,9 @@ def test_partition_docx_prefers_embedded_modified_date_after_file_copy(
         None,
         "missing-part",
         "invalid date",
+        "template",
+        "wrong-root",
+        "1970-01-01T00:00:00Z",
         "",
         "9999-12-31T23:59:59-01:00",
         "0001-01-01T00:00:00+01:00",
@@ -91,3 +101,33 @@ def test_explicit_modified_date_still_overrides_document_metadata(value):
         file=document_with_modified(value), metadata_last_modified="2020-01-02T03:04:05+00:00"
     )
     assert elements[0].metadata.last_modified == "2020-01-02T03:04:05+00:00"
+
+
+def test_odt_stream_does_not_inherit_conversion_time(monkeypatch):
+    def convert(target_dir, filename, file):
+        path = Path(target_dir) / "converted.docx"
+        path.write_bytes(document_with_modified("2025-01-02T03:04:05Z").getvalue())
+        return str(path)
+
+    monkeypatch.setattr("unstructured.partition.odt._convert_odt_to_docx", convert)
+    assert partition_odt(file=io.BytesIO(b"odt"))[0].metadata.last_modified is None
+
+
+def test_doc_stream_does_not_inherit_conversion_time(monkeypatch):
+    def convert(source, target_dir, **kwargs):
+        path = Path(target_dir) / "document.docx"
+        path.write_bytes(document_with_modified("2025-01-02T03:04:05Z").getvalue())
+
+    monkeypatch.setattr("unstructured.partition.doc.convert_office_doc", convert)
+    assert partition_doc(file=io.BytesIO(b"doc"))[0].metadata.last_modified is None
+
+
+def test_libreoffice_core_property_relationship():
+    document = docx.Document(document_with_modified("2025-01-02T03:04:05Z"))
+    for rel in document.part.package.rels.values():
+        if rel.reltype == RT.CORE_PROPERTIES:
+            rel._reltype = rel.reltype.replace("/package/", "/officedocument/")
+    stream = io.BytesIO()
+    document.save(stream)
+    stream.seek(0)
+    assert partition_docx(file=stream)[0].metadata.last_modified == "2025-01-02T03:04:05+00:00"
