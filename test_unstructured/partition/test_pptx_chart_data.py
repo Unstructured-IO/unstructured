@@ -115,6 +115,37 @@ def test_hierarchical_categories_preserve_each_level_and_alignment(tmp_path, sou
     ]
 
 
+@pytest.mark.parametrize("hierarchical", [False, True])
+def test_another_series_can_cache_the_same_category_reference(hierarchical):
+    """Omitting one copy of a shared cache should leave the extracted table unchanged."""
+    presentation, shape = chart_deck(hierarchical=hierarchical)
+    _, expected = partition_pptx(file=BytesIO(save(presentation)), languages=["eng"])
+    cache_tag = "multiLvlStrCache" if hierarchical else "strCache"
+    cache = shape.chart._chartSpace.xpath(f".//c:ser[1]/c:cat/*/c:{cache_tag}")[0]
+    cache.getparent().remove(cache)
+
+    _, table = partition_pptx(file=BytesIO(save(presentation)), languages=["eng"])
+
+    assert table.text == expected.text
+    assert table_cells(table) == table_cells(expected)
+
+
+@pytest.mark.parametrize("different", ["range", "type"])
+def test_uncached_categories_do_not_borrow_labels_from_other_references(different):
+    """A different range or reference type cannot supply the first series' categories."""
+    presentation, shape = chart_deck()
+    reference = shape.chart._chartSpace.xpath(".//c:ser[1]/c:cat/c:strRef")[0]
+    reference.remove(reference.find(qn("c:strCache")))
+    if different == "range":
+        reference.find(qn("c:f")).text = "Sheet1!$D$2:$D$4"
+    else:
+        reference.tag = qn("c:numRef")
+
+    _, table = partition_pptx(file=BytesIO(save(presentation)), languages=["eng"])
+
+    assert table_cells(table)[1:] == [["", "0", "-1"], ["", "2.5", ""], ["", "", "4"]]
+
+
 def test_multiple_plots_keep_independent_category_series_tables():
     presentation, first = chart_deck()
     _, second = chart_deck(XL_CHART_TYPE.LINE, hierarchical=True)

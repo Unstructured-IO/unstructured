@@ -111,6 +111,31 @@ def _chart_cache(source: Any) -> Any:
     return caches[0] if caches else None
 
 
+def _chart_category_cache(series: Sequence[Any]) -> Any:
+    """Use the first series' categories, even when only another series caches the reference."""
+    first = series[0].find(qn("c:cat"))
+    cache = _chart_cache(first)
+    if first is None or cache is not None:
+        return cache
+
+    # A chart reference can omit its cache. Only reuse a copy for the same type and range.
+    formula = first.find(f"*/{qn('c:f')}")
+    if formula is None:
+        return None
+    ref_tag = formula.getparent().tag
+    ref_text = formula.text
+    if not ref_text or not ref_text.strip():
+        return None
+    for item in series[1:]:
+        cache = _chart_cache(item.find(qn("c:cat")))
+        if cache is None:
+            continue
+        ref = cache.getparent()
+        if ref.tag == ref_tag and ref.findtext(qn("c:f")) == ref_text:
+            return cache
+    return None
+
+
 def _chart_cache_extent(cache: Any, limit: int) -> int:
     """Validate declared sizes and sparse indices before allocating chart rows."""
     if cache is None:
@@ -165,7 +190,7 @@ def _chart_plot_rows(plot: Any, budget: _ChartBudget) -> list[list[str]]:
     series = plot.findall(qn("c:ser"))
     if not series:
         return []
-    categories = _chart_cache(series[0].find(qn("c:cat")))
+    categories = _chart_category_cache(series)
     category_count = _chart_cache_extent(categories, cell_limit)
     levels = categories.findall(qn("c:lvl")) if categories is not None else []
     levels = levels or [categories]
