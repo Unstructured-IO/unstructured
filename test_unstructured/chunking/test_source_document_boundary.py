@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import io
+from email.message import EmailMessage
 from typing import Any, Callable
 
 import pytest
@@ -22,6 +23,7 @@ from unstructured.documents.elements import (
 )
 from unstructured.partition.email import partition_email
 from unstructured.partition.msg import partition_msg
+from unstructured.staging.base import elements_from_dicts, elements_to_dicts
 
 CHUNKERS: list[Callable[..., list[Element]]] = [chunk_elements, chunk_by_title, chunk_by_page]
 
@@ -180,7 +182,11 @@ def test_an_element_without_file_metadata_continues_the_current_document(
     assert [c.text for c in chunks] == ["Before the break.\n\nAfter the break."]
 
 
-def _email_with_attachments(*attachments: tuple[str | None, str]) -> bytes:
+def _email_with_attachments(
+    *attachments: tuple[str | None, str],
+    subject: str = "Figures",
+    body: str = "Hi Bob, please see the attachments.",
+) -> bytes:
     """MIME message with a plain-text body and an attachment per (filename, text) pair.
 
     A named attachment is a text file. An unnamed one is a forwarded message holding the text, a
@@ -189,14 +195,14 @@ def _email_with_attachments(*attachments: tuple[str | None, str]) -> bytes:
     parts = [
         "From: alice@example.com\r\n"
         "To: bob@example.com\r\n"
-        "Subject: Figures\r\n"
+        f"Subject: {subject}\r\n"
         "MIME-Version: 1.0\r\n"
         'Content-Type: multipart/mixed; boundary="B"\r\n'
         "\r\n"
         "--B\r\n"
         "Content-Type: text/plain; charset=utf-8\r\n"
         "\r\n"
-        "Hi Bob, please see the attachments.\r\n"
+        f"{body}\r\n"
     ]
     for filename, text in attachments:
         if filename:
@@ -295,3 +301,90 @@ def test_a_leading_page_break_without_metadata_does_not_form_a_document(
     ]
 
     assert [c.text for c in chunker(elements)] == ["First.\n\nSecond."]
+
+
+@pytest.mark.parametrize("chunker", CHUNKERS)
+@pytest.mark.parametrize("attachment_name", ["salaries.txt", None])
+def test_chunking_keeps_two_concatenated_messages_read_without_a_filename_apart(
+    chunker: Callable[..., list[Element]], attachment_name: str | None
+):
+    """The second message's body has nothing to identify it, but it is not part of an attachment."""
+    first = partition_email(
+        file=io.BytesIO(_email_with_attachments((attachment_name, "Salary figures.")))
+    )
+    second = partition_email(
+        file=io.BytesIO(
+            _email_with_attachments(
+                (attachment_name, "Holiday dates."), subject="Plans", body="Hi Bob, the plans."
+            )
+        )
+    )
+
+    chunks = chunker(first + second)
+
+    assert [(c.text, c.metadata.subject) for c in chunks] == [
+        ("Hi Bob, please see the attachments.", "Figures"),
+        ("Salary figures.", None if attachment_name else "Forwarded"),
+        ("Hi Bob, the plans.", "Plans"),
+        ("Holiday dates.", None if attachment_name else "Forwarded"),
+    ]
+
+
+@pytest.mark.parametrize("chunker", CHUNKERS)
+@pytest.mark.parametrize("metadata_filename", ["outer.eml", None])
+@pytest.mark.parametrize("inner_filename", ["inner.eml", None])
+def test_chunking_keeps_the_attachment_of_an_attached_message_apart(
+    chunker: Callable[..., list[Element]],
+    metadata_filename: str | None,
+    inner_filename: str | None,
+):
+    def message(subject: str, body: str) -> EmailMessage:
+        msg = EmailMessage()
+        msg["From"] = "alice@example.com"
+        msg["To"] = "bob@example.com"
+        msg["Subject"] = subject
+        msg.set_content(body)
+        return msg
+
+    inner = message("Inner", "The inner message body.")
+    inner.add_attachment("The attachment of the inner message.", filename="leaf.txt")
+    outer = message("Outer", "The outer message body.")
+    outer.add_attachment(inner, filename=inner_filename)
+    outer.add_attachment("The attachment of the outer message.", filename="direct.txt")
+    elements = partition_email(
+        file=io.BytesIO(outer.as_bytes()), metadata_filename=metadata_filename
+    )
+
+    chunks = chunker(elements, max_characters=200, overlap=10, overlap_all=True)
+
+    assert [(c.text, c.metadata.filename) for c in chunks] == [
+        ("The outer message body.", metadata_filename),
+        ("The inner message body.", inner_filename),
+        ("The attachment of the inner message.", "leaf.txt"),
+        ("The attachment of the outer message.", "direct.txt"),
+    ]
+
+
+@pytest.mark.parametrize("chunker", CHUNKERS)
+def test_attachment_names_identify_attachments_after_a_serialization_round_trip(
+    chunker: Callable[..., list[Element]],
+):
+    """The transient attachment-id is not serialized; file-names still keep documents apart.
+
+    Two attachments of one message with the same file-name, or without one, cannot be told apart
+    after the round trip; that limitation is documented on `_source_document()`.
+    """
+    elements = partition_email(
+        file=io.BytesIO(
+            _email_with_attachments(("first.txt", "First invoice."), ("second.txt", "Second."))
+        ),
+        metadata_filename="message.eml",
+    )
+
+    chunks = chunker(elements_from_dicts(elements_to_dicts(elements)))
+
+    assert [(c.text, c.metadata.filename) for c in chunks] == [
+        ("Hi Bob, please see the attachments.", "message.eml"),
+        ("First invoice.", "first.txt"),
+        ("Second.", "second.txt"),
+    ]

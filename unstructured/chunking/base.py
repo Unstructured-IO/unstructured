@@ -3612,14 +3612,18 @@ class PreChunkCombiner:
         self._pre_chunks = pre_chunks
         self._opts = opts
         self._current_page_number: int | None = None
+        self._current_source_document: int | None = None
 
     def iter_combined_pre_chunks(self) -> Iterator[PreChunk]:
         """Generate pre-chunk objects, combining `PreChunk` objects when they'll fit in window."""
         accum = _PreChunkAccumulator(self._opts)
 
         for pre_chunk in self._pre_chunks:
-            # -- finish accumulating pre-chunk when it's full or the next one is on a new page --
-            if self._is_on_new_page(pre_chunk) or not accum.will_fit(pre_chunk):
+            # -- finish accumulating pre-chunk when it's full or the next one is on a new page or
+            # -- from another source document --
+            is_on_new_page = self._is_on_new_page(pre_chunk)
+            is_in_new_document = self._is_in_new_source_document(pre_chunk)
+            if is_on_new_page or is_in_new_document or not accum.will_fit(pre_chunk):
                 yield from accum.flush()
 
             accum.add_pre_chunk(pre_chunk)
@@ -3644,6 +3648,21 @@ class PreChunkCombiner:
         self._current_page_number = page_number
 
         return prior_page_number is not None and page_number != prior_page_number
+
+    def _is_in_new_source_document(self, pre_chunk: PreChunk) -> bool:
+        """True when `pre_chunk` is from another source document than the pre-chunk before it.
+
+        Pre-chunks of different source documents, like an email and its attachment, are never
+        combined; the chunk's metadata would attribute both to the first document. This is checked
+        here rather than only in `PreChunk.can_combine()` because the character-mode accumulator
+        does not call it. Must be called exactly once for each pre-chunk.
+        """
+        prior_source_document = self._current_source_document
+        self._current_source_document = pre_chunk._source_document
+        return (
+            prior_source_document is not None
+            and pre_chunk._source_document != prior_source_document
+        )
 
 
 class _PreChunkAccumulator:
@@ -3806,9 +3825,14 @@ def _source_document(element: Element) -> _DocumentIdentity | None:
 
     An attachment of an email (or MSG) message is identified by the attachment-id its partitioner
     marks each of its elements with, which differs for each attachment even when two attachments
-    have the same file-name or none. Its `filename` and the `attached_to_filename` of the message
-    also identify it after the elements are serialized and loaded again. Elements of the message
-    body, or of any other document, are identified by their `file_directory` and `filename`.
+    have the same file-name or none. Elements of the message body, or of any other document, are
+    identified by their `file_directory` and `filename`.
+
+    The attachment-id is transient: it is not an `ElementMetadata` field and does not survive
+    `elements_to_dicts()` / `elements_from_dicts()` or JSON. After such a round trip an attachment
+    is identified only by its `filename` and the `attached_to_filename` of its message, so two
+    attachments of one message with the same file-name, or two without one, are the same document
+    and their text can share a chunk.
     """
     metadata = element.metadata
     identity = (
@@ -3832,7 +3856,10 @@ def is_in_next_source_document() -> BoundaryPredicate:
     An element nothing identifies continues the current document, like a `PageBreak` that has no
     metadata yet. When such elements come first, like the body of an email partitioned from a file
     object without `metadata_filename`, they form an unidentified document of their own, so an
-    attachment that follows still starts a new document. A leading `PageBreak` does not form one.
+    attachment that follows still starts a new document. Such an element after an attachment's
+    elements is not part of the attachment, every element of which is marked, so it also starts
+    an unidentified document; that is the body of the next message when the elements of two
+    messages read without a filename are concatenated. A `PageBreak` never starts a document.
     Like `is_on_next_page()`, it keeps state for a single element-stream.
     """
     no_document_yet = object()
@@ -3843,8 +3870,17 @@ def is_in_next_source_document() -> BoundaryPredicate:
 
         document = _source_document(element)
         if document is None:
-            if current_document is no_document_yet and not isinstance(element, PageBreak):
+            if isinstance(element, PageBreak):
+                return False
+            if current_document is no_document_yet:
                 current_document = None
+                return False
+            # -- an attachment's elements are all marked, so an unidentified element after one is
+            # -- not part of it; it is the body of the next message, as in
+            # -- `partition_email(file=a) + partition_email(file=b)` --
+            if isinstance(current_document, tuple) and current_document[0] is not None:
+                current_document = None
+                return True
             return False
         changed = current_document is not no_document_yet and document != current_document
         current_document = document
