@@ -233,6 +233,7 @@ class _CachedList(Protocol[_T]):
 
 def _cache_list(func: Callable[[str], List[_T]]) -> _CachedList[_T]:
     """Cache immutable values while keeping the public uncached list function."""
+
     @lru_cache(maxsize=CACHE_MAX_SIZE)
     def cached(text: str) -> Tuple[_T, ...]:
         return tuple(func(text))
