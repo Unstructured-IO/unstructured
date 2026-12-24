@@ -1599,6 +1599,25 @@ class Describe_Chunker:
 
         assert chunker(elements, include_orig_elements=True) == []
 
+    @pytest.mark.parametrize("chunker", [chunk_elements, chunk_by_title])
+    def it_emits_no_empty_chunk_when_splitting_whitespace_only_code(self, chunker):
+        """An intact code snippet keeps its whitespace. A split can leave no text at all."""
+        code = CodeSnippet(" " * 8)
+
+        assert [c.text for c in chunker([code], max_characters=8)] == [code.text]
+        assert chunker([code], max_characters=7) == []
+
+    @pytest.mark.parametrize("chunker", [chunk_elements, chunk_by_title])
+    def it_skips_an_empty_first_split_of_an_indented_code_snippet(self, chunker):
+        """Indentation can fill the whole first window without an overlap prefix."""
+        code = CodeSnippet(" " * 8 + "return 42")
+
+        chunks = chunker([code], max_characters=8)
+
+        assert [chunk.text for chunk in chunks] == ["return", "42"]
+        assert not chunks[0].metadata.is_continuation
+        assert chunks[1].metadata.is_continuation
+
     @pytest.mark.parametrize(
         ("chunker", "extra_kwargs"),
         [
