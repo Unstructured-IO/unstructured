@@ -112,3 +112,18 @@ def test_unemphasized_or_blank_links_do_not_add_emphasis(link_text):
 
     assert element.metadata.emphasized_text_contents is None
     assert element.metadata.emphasized_text_tags is None
+
+
+@pytest.mark.parametrize(("invalid", "valid"), [("b", "i"), ("i", "b")])
+def test_bad_hyperlink_formatting_does_not_hide_text_or_valid_emphasis(invalid, valid):
+    document = docx.Document()
+    paragraph = document.add_paragraph()
+    _add_hyperlink(paragraph, "Read this", bold=True, italic=True)
+    mark = paragraph._p.xpath(f"./w:hyperlink/w:r/w:rPr/w:{invalid}")[0]
+    mark.set(qn("w:val"), "False")
+
+    element = _partition(document)[0]
+
+    assert element.text == "Read this"
+    assert element.metadata.link_urls == ["https://example.com/topic"]
+    assert element.metadata.emphasized_text_tags == [valid]
