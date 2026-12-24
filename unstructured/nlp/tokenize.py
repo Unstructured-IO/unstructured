@@ -11,12 +11,15 @@ import tempfile
 import urllib.error
 import urllib.request
 from functools import lru_cache, wraps
-from typing import Any, Callable, Final, List, Protocol, Tuple, TypeVar, cast
+from typing import TYPE_CHECKING, Callable, Final, List, Protocol, Tuple, TypeVar, cast
 
 import spacy
 from filelock import FileLock
 
 from unstructured.partition.utils.config import env_config
+
+if TYPE_CHECKING:
+    from functools import _CacheInfo, _CacheParameters
 
 logger = logging.getLogger(__name__)
 
@@ -224,11 +227,14 @@ _T = TypeVar("_T")
 
 
 class _CachedList(Protocol[_T]):
+    __name__: str
+    __qualname__: str
+
     def __call__(self, text: str) -> List[_T]: ...
     def __wrapped__(self, text: str) -> List[_T]: ...
     def cache_clear(self) -> None: ...
-    def cache_info(self) -> Any: ...
-    def cache_parameters(self) -> dict[str, Any]: ...
+    def cache_info(self) -> _CacheInfo: ...
+    def cache_parameters(self) -> _CacheParameters: ...
 
 
 def _cache_list(func: Callable[[str], List[_T]]) -> _CachedList[_T]:
