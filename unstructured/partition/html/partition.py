@@ -330,7 +330,9 @@ class _HtmlPartitioner:
         if not html_text or html_text.strip() == "":
             return []
 
-        ontology = parse_html_to_ontology(html_text)
+        ontology = parse_html_to_ontology(
+            html_text, skip_headers_and_footers=self._opts.skip_headers_and_footers
+        )
         unstructured_elements = ontology_to_unstructured_elements(
             ontology, add_img_alt_text=self._opts.add_img_alt_text
         )
