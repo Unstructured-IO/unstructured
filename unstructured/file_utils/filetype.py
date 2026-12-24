@@ -400,6 +400,14 @@ class _FileTypeDetector:
         if mime_type.endswith("xml"):
             return FileType.HTML if extension in (".html", ".htm") else FileType.XML
 
+        # -- libmagic reports JSON content as application/json, which the text differentiator
+        # -- never sees; a ".txt" source is not reclassified by its content here either --
+        if extension in (".text", ".txt") and mime_type in (
+            "application/json",
+            "application/x-ndjson",
+        ):
+            return FileType.TXT
+
         if differentiator := _TextFileDifferentiator.applies(self._ctx):
             return differentiator.file_type
 
@@ -911,6 +919,7 @@ class _TextFileDifferentiator:
         if extension in [
             ".csv",
             ".eml",
+            ".htm",
             ".html",
             ".json",
             ".markdown",
@@ -929,6 +938,13 @@ class _TextFileDifferentiator:
             # -- partitioner rather than being misclassified as TXT --
             return FileType.from_extension(extension) or FileType.TXT
 
+        # -- a ".txt"/".text" source is trusted by extension too. The content sniffs below are
+        # -- for files without a telling extension; applied to a named text file they turn a
+        # -- letter or a list of "Last, First" lines into a CSV table and drop the commas --
+        # -- an email saved as ".txt" stays EML, so email detection precedes the extension rule --
+        if extension in (".text", ".txt"):
+            return FileType.EML if self._is_eml else FileType.TXT
+
         # NOTE(crag): for older versions of the OS libmagic package, such as is currently
         # installed on the Unstructured docker image, .json files resolve to "text/plain"
         # rather than "application/json". this corrects for that case.
@@ -940,9 +956,6 @@ class _TextFileDifferentiator:
 
         if self._is_eml:
             return FileType.EML
-
-        if extension in (".text", ".txt"):
-            return FileType.TXT
 
         # Safety catch
         if file_type := FileType.from_mime_type(self._ctx.mime_type):

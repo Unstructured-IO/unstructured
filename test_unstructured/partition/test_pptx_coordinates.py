@@ -66,3 +66,23 @@ def test_coordinate_extraction_is_opt_in():
     presentation.save(file)
 
     assert partition_pptx(file=file, languages=["eng"])[0].metadata.coordinates is None
+
+
+@pytest.mark.parametrize("height", [1, 2])
+def test_group_scales_the_child_before_rotation(height):
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    group = slide.shapes.add_group_shape()
+    child = group.shapes.add_textbox(Inches(1), Inches(1), Inches(2), Inches(1))
+    child.text = "Rotated child"
+    child.rotation = 45
+    group.width, group.height = Inches(4), Inches(height)
+    stream = io.BytesIO()
+    presentation.save(stream)
+
+    element = partition_pptx(file=stream, include_coordinates=True, languages=["eng"])[0]
+
+    points = element.metadata.coordinates.points
+    side = 72 * (4 + height) / 2**0.5
+    for values in zip(*points):
+        assert max(values) - min(values) == pytest.approx(side)
