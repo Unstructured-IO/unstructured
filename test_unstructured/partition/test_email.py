@@ -35,6 +35,7 @@ from unstructured.documents.elements import (
 from unstructured.file_utils.model import FileType
 from unstructured.partition.auto import _PartitionerLoader, partition
 from unstructured.partition.email import EmailPartitioningContext, partition_email
+from unstructured.utils import dependency_exists
 
 EXPECTED_OUTPUT = [
     NarrativeText(text="This is a test email to use for unit tests."),
@@ -238,11 +239,14 @@ def test_partition_email_does_not_guess_the_encoding_of_undeclared_text_that_is_
 @pytest.mark.parametrize(
     ("subtype", "filename", "content", "expected_value"),
     [
-        (
+        pytest.param(
             "csv",
             "members.csv",
             "이름,부서\n홍길동,개인정보보호팀\n김철수,정보보안팀\n".encode("cp949"),
             "이름 부서 홍길동 개인정보보호팀 김철수 정보보안팀",
+            marks=pytest.mark.skipif(
+                not dependency_exists("pandas"), reason="requires the csv extra"
+            ),
         ),
         (
             "plain",
@@ -272,6 +276,47 @@ def test_partition_email_passes_on_the_bytes_of_a_text_attachment_that_does_not_
 
     attached = [e.text for e in elements if e.metadata.filename == filename]
     assert attached == [expected_value]
+
+
+@pytest.mark.parametrize(
+    ("subtype", "filename", "content", "encoding", "expected_value"),
+    [
+        # -- not in the encoding the caller specified --
+        ("plain", "notes.txt", "Room 7: 회의실".encode("cp949"), "utf-8", "Room 7: "),
+        ("plain", "notes.txt", "Room 7: 회의실".encode("cp949"), "ascii", "Room 7: "),
+        # -- not in any encoding that can be detected --
+        ("plain", "notes.txt", b"Room 7: " + bytes(range(128, 256)) * 3, None, "Room 7: "),
+        # -- not valid in the document format: XML that declares no encoding is UTF-8 --
+        (
+            "xml",
+            "notes.xml",
+            '<?xml version="1.0"?><a>Room 7: 회의실</a>'.encode("cp949"),
+            None,
+            "Room 7: ",
+        ),
+        # -- not recognized as text by libmagic, and no filename ("l" is a byte of "人") --
+        ("plain", None, "個人情報の取り扱いについてご案内します。".encode("shift_jis"), None, "l"),
+    ],
+)
+def test_partition_email_keeps_the_ASCII_text_of_an_attachment_it_cannot_partition_from_its_bytes(
+    subtype: str, filename: str | None, content: bytes, encoding: str | None, expected_value: str
+):
+    msg = EmailMessage()
+    msg["Subject"] = "Report"
+    msg.set_content("See the attached files.")
+    msg.add_attachment(content, maintype="text", subtype=subtype, filename=filename)
+    msg.add_attachment("The other attachment.", filename="other.txt")
+
+    elements = partition_email(
+        file=io.BytesIO(msg.as_bytes()), process_attachments=True, encoding=encoding
+    )
+
+    texts = [e.text for e in elements]
+    assert len(texts) == 3
+    assert texts[0] == "See the attached files."
+    assert expected_value in texts[1]
+    assert "\ufffd" in texts[1]
+    assert texts[2] == "The other attachment."
 
 
 def test_partition_email_partitions_an_html_part_with_quoted_printable_encoded_ISO_8859_1_charset():

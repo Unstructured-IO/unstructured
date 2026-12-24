@@ -510,22 +510,35 @@ class _AttachmentPartitioner:
         # -- avoid a circular import.
         from unstructured.partition.auto import partition
 
-        file = io.BytesIO(self._file_bytes)
-
         partitioning_kwargs = self._ctx.partitioning_kwargs
         # -- a `message/rfc822` part is an email whatever its first header is; libmagic reports
         # -- e.g. a message starting with "MIME-Version:" as "text/plain" --
         if self._attachment.get_content_type() == "message/rfc822":
             partitioning_kwargs = {**partitioning_kwargs, "content_type": "message/rfc822"}
 
-        # -- partition the attachment --
-        try:
-            elements = partition(
-                file=file,
+        def partition_bytes(file_bytes: bytes, **kwargs: Any) -> list[Element]:
+            return partition(
+                file=io.BytesIO(file_bytes),
                 metadata_filename=self._attachment_file_name,
                 metadata_last_modified=self._ctx.metadata_last_modified,
-                **partitioning_kwargs,
+                **{**partitioning_kwargs, **kwargs},
             )
+
+        # -- partition the attachment --
+        try:
+            undeclared_bytes = self._undeclared_text_bytes
+            if undeclared_bytes is None:
+                elements = partition_bytes(self._file_bytes)
+            else:
+                # -- These bytes may be in an encoding that is not the one the caller specified,
+                # -- cannot be detected or is not valid in the document format, or their file-type
+                # -- may not be recognized. Then partition the text with U+FFFD in place of each
+                # -- byte that is not ASCII, which is always valid UTF-8. An error that has another
+                # -- cause is raised again by this second attempt. --
+                try:
+                    elements = partition_bytes(undeclared_bytes)
+                except Exception:
+                    elements = partition_bytes(self._file_bytes, encoding="utf-8")
         except BaseException as e:
             if not isinstance(e, EXPECTED_ATTACHMENT_ERRORS):
                 raise
@@ -569,17 +582,6 @@ class _AttachmentPartitioner:
         if self._attachment.get_content_type().startswith("multipart/"):
             return self._serialized_multipart_bytes
 
-        # -- a text file is often attached without a `charset`, which makes it US-ASCII by default,
-        # -- and `get_content()` replaces each byte that is not ASCII with U+FFFD. Pass the bytes on
-        # -- as they were sent, so the encoding is detected as for the same file on its own. --
-        if (
-            self._attachment.get_content_maintype() == "text"
-            and self._attachment.get_content_charset("us-ascii") == "us-ascii"
-        ):
-            payload = self._attachment.get_payload(decode=True)
-            if isinstance(payload, bytes):
-                return payload
-
         content = _part_content(self._attachment)
 
         if isinstance(content, str):
@@ -592,6 +594,30 @@ class _AttachmentPartitioner:
 
         assert isinstance(content, bytes)
         return content
+
+    @cached_property
+    def _undeclared_text_bytes(self) -> bytes | None:
+        """The bytes of a text attachment in an encoding other than the one its part declares.
+
+        A text file is often attached without a `charset`, which makes it US-ASCII by default, and
+        `_part_content()` can only replace its other bytes with U+FFFD when they are not UTF-8.
+        Unlike a message body, an attachment can be partitioned from its original bytes, so its
+        encoding is detected, or read from the document, as for the same file on its own.
+
+        `None` for any other attachment.
+        """
+        if self._attachment.get_content_maintype() != "text":
+            return None
+        if not _is_ascii(self._attachment.get_content_charset("us-ascii")):
+            return None
+        payload = self._attachment.get_payload(decode=True)
+        if not isinstance(payload, bytes):
+            return None
+        try:
+            payload.decode("utf-8")
+        except UnicodeDecodeError:
+            return payload
+        return None
 
     @staticmethod
     def _serialize_message(message: Message) -> bytes:
