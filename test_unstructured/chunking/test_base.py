@@ -1605,6 +1605,8 @@ class DescribeInterChunkOverlapInTokenMode:
         title = "alpha beta gamma delta epsilon zeta"
         following = "one two three four five six seven eight nine ten eleven"
         html = "<table>" + "<tr><td>never emitted visible words</td></tr>" * 8 + "</table>"
+        # -- under `multipage_sections=False`, main's #4978 keeps the table (page 2) from combining
+        # -- with a section on another page; the default combines across pages, as this case needs
         chunks = list(
             chunker(
                 [
@@ -1614,7 +1616,6 @@ class DescribeInterChunkOverlapInTokenMode:
                 ],
                 max_tokens=16,
                 tokenizer="cl100k_base",
-                multipage_sections=False,
                 overlap=2,
                 overlap_all=True,
                 isolate_table=False,
@@ -1698,7 +1699,9 @@ class DescribeInterChunkOverlapInTokenMode:
             Title("one two three four five six", metadata=ElementMetadata(page_number=1)),
             Title("x", metadata=ElementMetadata(page_number=1)),
             Table("one   two   three   four   five", metadata=ElementMetadata(page_number=2)),
-            Title("z", metadata=ElementMetadata(page_number=3)),
+            # -- on the table's page: under `multipage_sections=False`, #4978 keeps a section on --
+            # -- another page from combining with the table --
+            Title("z", metadata=ElementMetadata(page_number=2)),
         ]
         chunks = list(
             chunker(
@@ -1784,13 +1787,18 @@ class DescribeInterChunkOverlapInTokenMode:
         _tiktoken_installed: None,
         word_token_counter_: Mock,
     ):
-        """By-title combining prefixes the next section from the combined chunk, not from the table.
+        """By-title combining sizes the prefix of a table's section without the table's own tail.
 
-        The tail `PreChunkBuilder` would size after a table on its own never reaches a chunk
-        there: the combiner sizes the prefix from the chunk the table was combined into. Under
-        token counting that tail is the table's HTML row text, which means parsing the HTML of a
-        table that is then emitted as narrative and never parsed otherwise. The builder reserves
-        `overlap` tokens for the prefix instead, and no table text is measured on that path.
+        The tail `PreChunkBuilder` would size after a table on its own never reaches a chunk in
+        by-title chunking: the section after the table either combines with it or takes its prefix
+        from the chunk the table was combined into, and the combiner measures that prefix. Under
+        token counting the builder's tail is the table's HTML row text, which means parsing the
+        HTML of a table that is then emitted as narrative and never parsed otherwise. The builder
+        reserves `overlap` tokens for the prefix instead, and no table text is measured on that
+        path.
+
+        The page break makes the table a section of its own; the section it combines with is on
+        the table's page because `multipage_sections=False` (main's #4978) keeps pages apart.
         """
         title = "alpha beta gamma delta epsilon zeta"
         following = "one two three four five six seven eight nine ten eleven"
@@ -1801,7 +1809,7 @@ class DescribeInterChunkOverlapInTokenMode:
                 [
                     Title(title, metadata=ElementMetadata(page_number=1)),
                     Table("short", metadata=ElementMetadata(page_number=2, text_as_html=html)),
-                    Title(following, metadata=ElementMetadata(page_number=3)),
+                    Title(following, metadata=ElementMetadata(page_number=2)),
                 ],
                 max_tokens=16,
                 tokenizer="cl100k_base",
@@ -1812,11 +1820,11 @@ class DescribeInterChunkOverlapInTokenMode:
             )
         )
 
-        # -- the output is the same as before: the table is combined into narrative, no chunk --
-        # -- carries HTML row text, and the overlap after it comes from that combined chunk --
+        # -- the table is combined into narrative with the section after it, no chunk carries --
+        # -- HTML row text, and that section's prefix is the tail of the chunk before the table --
         assert [type(chunk) for chunk in chunks] == [CompositeElement] * len(chunks)
         assert all("never emitted" not in chunk.text for chunk in chunks)
-        assert chunks[0].text.startswith(f"{title}\n\nshort")
+        assert [chunk.text for chunk in chunks] == [title, f"epsilon zeta\n\nshort\n\n{following}"]
         sized = [call.args[1] for call in word_token_counter_.call_args_list]
         assert not any("never emitted" in text for text in sized)
 
