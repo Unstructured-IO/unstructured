@@ -17,7 +17,16 @@ from test_unstructured.unit_utils import (
     example_doc_path,
     json_parses_deeper_than_it_pretty_prints,
 )
-from unstructured.documents.elements import CompositeElement, Element, TableChunk, Text, Title
+from unstructured.documents.elements import (
+    CompositeElement,
+    Element,
+    ElementMetadata,
+    NarrativeText,
+    TableChunk,
+    Text,
+    Title,
+    assign_and_map_hash_ids,
+)
 from unstructured.file_utils.model import FileType
 from unstructured.partition.common import json_partitioning
 from unstructured.partition.email import partition_email
@@ -657,3 +666,109 @@ def it_still_labels_arbitrary_ndjson_records_with_the_ndjson_container_metadata(
     assert all(e.metadata.filetype == FileType.NDJSON.mime_type for e in elements)
     assert len({e.id for e in elements}) == 2
     assert partition_ndjson(filename=str(path))[0].id == elements[0].id
+
+
+_ID_LESS_RECORDS = (
+    '{"type": "Title", "text": "Report"}\n'
+    '{"type": "NarrativeText", "text": "The first paragraph."}\n'
+    '{"type": "NarrativeText", "text": "The first paragraph."}\n'
+)
+
+
+def it_gives_records_without_ids_the_same_stable_ids_and_container_metadata_as_before(
+    tmp_path: pathlib.Path,
+):
+    path = tmp_path / "records.ndjson"
+    path.write_text(_ID_LESS_RECORDS, encoding="utf-8")
+    # -- the ids these records got before supplied ids were preserved: hashes of the elements
+    # -- labeled with the container's filename --
+    expected = assign_and_map_hash_ids(
+        [
+            Title("Report", metadata=ElementMetadata(filename="records.ndjson")),
+            NarrativeText(
+                "The first paragraph.", metadata=ElementMetadata(filename="records.ndjson")
+            ),
+            NarrativeText(
+                "The first paragraph.", metadata=ElementMetadata(filename="records.ndjson")
+            ),
+        ]
+    )
+
+    first_run = partition_ndjson(filename=str(path))
+    second_run = partition_ndjson(filename=str(path))
+
+    assert [e.id for e in first_run] == [e.id for e in expected]
+    assert [e.id for e in second_run] == [e.id for e in first_run]
+    assert len({e.id for e in first_run}) == 3
+    assert all(e.metadata.filename == "records.ndjson" for e in first_run)
+    assert all(e.metadata.filetype == FileType.NDJSON.mime_type for e in first_run)
+
+
+@pytest.mark.parametrize("source", ["file", "text"])
+def it_gives_records_without_ids_stable_ids_for_file_and_text_input(
+    source: str, tmp_path: pathlib.Path
+):
+    path = tmp_path / "records.ndjson"
+    path.write_text(_ID_LESS_RECORDS, encoding="utf-8")
+
+    def partition() -> list[Element]:
+        if source == "file":
+            with open(path, "rb") as f:
+                return partition_ndjson(file=f)
+        return partition_ndjson(text=path.read_text())
+
+    first_run, second_run = partition(), partition()
+
+    assert [e.id for e in second_run] == [e.id for e in first_run]
+    assert len({e.id for e in first_run}) == 3
+    assert all(e.metadata.filetype == FileType.NDJSON.mime_type for e in first_run)
+
+
+def it_keeps_supplied_ids_and_gives_stable_ids_to_records_without_one_in_a_mixed_file(
+    tmp_path: pathlib.Path,
+):
+    records = [
+        {
+            "type": "Title",
+            "element_id": "supplied-title",
+            "text": "Report",
+            "metadata": {"filename": "report.html", "filetype": "text/html"},
+        },
+        # -- an id-less child of a supplied-id parent --
+        {
+            "type": "NarrativeText",
+            "text": "No id here.",
+            "metadata": {"parent_id": "supplied-title"},
+        },
+        {
+            "type": "NarrativeText",
+            "element_id": "supplied-paragraph",
+            "text": "Has an id.",
+            "metadata": {"parent_id": "supplied-title", "filename": "report.html"},
+        },
+        {"type": "ListItem", "text": "Also no id."},
+    ]
+    path = tmp_path / "mixed.ndjson"
+    path.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+
+    first_run = partition_ndjson(filename=str(path))
+    second_run = partition_ndjson(filename=str(path))
+
+    assert [e.id for e in second_run] == [e.id for e in first_run]
+    assert first_run[0].id == "supplied-title"
+    assert first_run[2].id == "supplied-paragraph"
+    assert len({e.id for e in first_run}) == 4
+    # -- parent references to supplied ids stay valid --
+    assert [e.metadata.parent_id for e in first_run] == [
+        None,
+        "supplied-title",
+        "supplied-title",
+        None,
+    ]
+    # -- supplied source metadata is kept, missing source metadata falls back to the container --
+    assert [(e.metadata.filename, e.metadata.filetype) for e in first_run] == [
+        ("report.html", "text/html"),
+        ("mixed.ndjson", FileType.NDJSON.mime_type),
+        ("report.html", FileType.NDJSON.mime_type),
+        ("mixed.ndjson", FileType.NDJSON.mime_type),
+    ]

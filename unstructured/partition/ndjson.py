@@ -111,6 +111,16 @@ def partition_ndjson(
     for element in elements:
         element.metadata.last_modified = metadata_last_modified or last_modified
 
+    unique_element_ids = kwargs.get("unique_element_ids", False)
+    if is_rehydration:
+        _identify_records_without_ids(
+            elements,
+            [value.get("element_id") is None for value in values],
+            filename=filename,
+            metadata_filename=kwargs.get("metadata_filename"),
+            assign_hash_ids=unique_element_ids is False,
+        )
+
     elements = _apply_chunking(
         elements,
         filename=filename,
@@ -120,7 +130,6 @@ def partition_ndjson(
         encoding=encoding,
         kwargs=kwargs,
     )
-    unique_element_ids = kwargs.get("unique_element_ids", False)
 
     if is_rehydration:
         # -- rehydrated elements keep the identity and source metadata they were serialized with,
@@ -152,6 +161,48 @@ def partition_ndjson(
     if unique_element_ids is False:
         elements = assign_and_map_hash_ids(elements)
     return elements
+
+
+def _identify_records_without_ids(
+    elements: list[Element],
+    is_without_id: list[bool],
+    *,
+    filename: Optional[str],
+    metadata_filename: Optional[str],
+    assign_hash_ids: bool,
+) -> None:
+    """Fill missing source metadata and give elements whose record had no `element_id` a stable id.
+
+    A record such as `{"type": "Title", "text": "Report"}` is element-shaped but carries no id or
+    source metadata. Any rehydrated element gets the NDJSON container's filename and file type
+    where its own metadata has none; an explicit `metadata_filename` applies to an element without
+    a supplied id in any case (and to every element later). An element without a supplied id then
+    gets a deterministic hash id, computed over the whole element list as
+    `assign_and_map_hash_ids()` does, so a record without its own filename gets the same id it got
+    before supplied ids were preserved. Supplied ids, and so any `parent_id` that refers to one, are
+    left as they are. With `unique_element_ids=True` these elements keep the random UUID they get
+    otherwise.
+    """
+    for element, without_id in zip(elements, is_without_id):
+        if element.metadata.attached_to_filename is not None:
+            continue
+        if (without_id and metadata_filename) or element.metadata.filename is None:
+            add_element_metadata(element, filename=metadata_filename or filename)
+        if element.metadata.filetype is None:
+            element.metadata.filetype = FileType.NDJSON.mime_type
+
+    if not assign_hash_ids:
+        return
+
+    # -- same sequence numbering as `assign_and_map_hash_ids()`, counted per page over all
+    # -- elements, so a file of id-less records gets exactly the ids it got before --
+    page_seq_counts: dict[int | None, int] = {}
+    for element, without_id in zip(elements, is_without_id):
+        page_number = element.metadata.page_number
+        sequence_number = page_seq_counts.get(page_number, 0)
+        page_seq_counts[page_number] = sequence_number + 1
+        if without_id:
+            element.id_to_hash(sequence_number)
 
 
 def _apply_chunking(
