@@ -208,7 +208,13 @@ def read_txt_file(
         raise FileNotFoundError("No filename was specified")
 
     # Match the automatic UTF-8 BOM handling when decoding with an explicit UTF-8 alias.
-    if encoding and codecs.lookup(formatted_encoding).name == "utf-8":
-        file_text = file_text.removeprefix("\ufeff")
+    # "locale" is valid for `open()` but is not a registered codec, so it cannot be looked up.
+    if (
+        encoding
+        and formatted_encoding != "locale"
+        and file_text.startswith("\ufeff")
+        and codecs.lookup(formatted_encoding).name == "utf-8"
+    ):
+        file_text = file_text[1:]
 
     return formatted_encoding, file_text

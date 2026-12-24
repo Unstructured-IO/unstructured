@@ -94,3 +94,18 @@ def test_read_txt_file_leaves_already_decoded_text_alone(encoding: str):
     stream.read(5)
 
     assert read_txt_file(file=stream, encoding=encoding) == (encoding, "\ufeffsecond")
+
+
+def test_read_txt_file_accepts_the_locale_encoding_for_a_file_with_a_bom(tmp_path):
+    path = tmp_path / "bom.txt"
+    path.write_bytes(b"\xef\xbb\xbfFirst line\n")
+
+    encoding, text = read_txt_file(filename=str(path), encoding="locale")
+
+    assert encoding == "locale"
+    assert text.endswith("First line\n")
+
+
+@pytest.mark.parametrize("file", [b"", io.BytesIO(b"")])
+def test_read_txt_file_does_not_look_up_the_codec_of_empty_content(file):
+    assert read_txt_file(file=file, encoding="unknown-codec") == ("unknown-codec", "")
