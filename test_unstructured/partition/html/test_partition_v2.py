@@ -1,3 +1,5 @@
+import pytest
+
 from unstructured.partition.html import partition_html
 
 
@@ -162,3 +164,156 @@ def test_attr_and_html_inside_table_cell_is_kept():
         '<input checked="" class="Checkbox" type="checkbox"/>' in table.metadata.text_as_html
     )  # class is removed
     assert 'colspan="2"' in table.metadata.text_as_html
+
+
+def test_html_comment_only_page_emits_no_text():
+    html = '<div class="Page"><!-- hidden note --></div>'
+
+    elements = partition_html(text=html, html_parser_version="v2", unique_element_ids=False)
+
+    assert [e.text for e in elements if e.text] == []
+
+
+def test_html_comment_beside_a_paragraph_does_not_leak_into_the_page_text():
+    # language=HTML
+    html = """
+    <div class="Page">
+        <p class="NarrativeText">Visible</p>
+        <!-- hidden note -->
+        <p class="NarrativeText">Also visible</p>
+    </div>
+    """
+
+    elements = partition_html(text=html, html_parser_version="v2", unique_element_ids=False)
+
+    assert [e.text for e in elements if e.text] == ["Visible Also visible"]
+
+
+def test_html_comment_inside_a_text_leaf_does_not_leak_into_its_text():
+    html = '<div class="Page"><p class="NarrativeText">Visible<!-- hidden note --> text</p></div>'
+
+    elements = partition_html(text=html, html_parser_version="v2", unique_element_ids=False)
+
+    assert [e.text for e in elements if e.text] == ["Visible text"]
+
+
+def test_html_comment_between_text_pieces_does_not_split_a_word():
+    html = '<div class="Page"><p class="NarrativeText">item<!-- -->s</p></div>'
+
+    elements = partition_html(text=html, html_parser_version="v2", unique_element_ids=False)
+
+    assert [e.text for e in elements if e.text] == ["items"]
+
+
+def test_html_comment_nested_in_collapsed_markup_does_not_leak_into_text_as_html():
+    html = '<div class="Page"><span><b>Hi<!-- hidden note --></b></span></div>'
+
+    elements = partition_html(text=html, html_parser_version="v2", unique_element_ids=False)
+
+    text_as_html = [e.metadata.text_as_html for e in elements if e.text]
+    assert text_as_html == ['<span class="UncategorizedText">&lt;b&gt;Hi&lt;/b&gt;</span>']
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '<p class="NarrativeText">a<!--HIDDEN-->b</p><!--HIDDEN-->'
+        '<p class="NarrativeText">c<!--HIDDEN-->d</p>',
+        '<p class="NarrativeText">a<!--HIDDEN--><!--HIDDEN-->b</p>',
+        "<table><tr><!--HIDDEN--><td>a<!--HIDDEN-->b</td></tr><!--HIDDEN--></table>",
+        "<ul><!--HIDDEN--><li>one</li><!--HIDDEN--><li>two<!--HIDDEN--></li></ul>",
+        "<h1>Ti<!--HIDDEN-->tle</h1>",
+        "<pre>a<!--HIDDEN-->b</pre>",
+        '<!--[if IE]><p class="NarrativeText">HIDDEN</p><![endif]--><p class="NarrativeText">x</p>',
+    ],
+)
+def test_html_comment_text_never_appears_in_text_or_text_as_html(body: str):
+    html = f'<div class="Page">{body}</div>'
+
+    elements = partition_html(text=html, html_parser_version="v2", unique_element_ids=False)
+
+    emitted = [e.text or "" for e in elements] + [e.metadata.text_as_html or "" for e in elements]
+    assert not any("HIDDEN" in text for text in emitted)
+
+
+def test_html_comment_inside_an_attribute_value_or_script_body_is_kept():
+    html = (
+        '<div class="Page">'
+        '<p class="NarrativeText" title="<!-- kept in attribute -->">t<!-- gone --></p>'
+        "<script>var s='<!-- kept in script -->';</script>"
+        "</div>"
+    )
+
+    elements = partition_html(text=html, html_parser_version="v2", unique_element_ids=False)
+
+    text_as_html = " ".join(e.metadata.text_as_html or "" for e in elements)
+    assert "&lt;!-- kept in attribute --&gt;" in text_as_html
+    assert "&lt;!-- kept in script --&gt;" in text_as_html
+    assert "gone" not in text_as_html
+
+
+@pytest.mark.parametrize("extra", ["", "<!-- unrelated -->"])
+def test_bogus_html_comment_is_dropped_whether_or_not_the_page_has_a_regular_comment(extra: str):
+    html = f'<div class="Page"><p class="NarrativeText">Visible</p><!hidden note>{extra}</div>'
+
+    elements = partition_html(text=html, html_parser_version="v2", unique_element_ids=False)
+
+    assert [e.text for e in elements if e.text] == ["Visible"]
+    assert [e.metadata.text_as_html for e in elements if e.text] == [
+        '<p class="NarrativeText">Visible</p>'
+    ]
+
+
+def test_an_unclosed_html_comment_does_not_raise_and_keeps_the_text_before_it():
+    html = '<div class="Page"><p class="NarrativeText">Hi</p><!-- unclosed'
+
+    elements = partition_html(text=html, html_parser_version="v2", unique_element_ids=False)
+
+    assert any((e.text or "").startswith("Hi") for e in elements)
+
+
+def test_multivalued_html_attributes_are_space_joined_in_text_as_html():
+    # language=HTML
+    html = """
+    <body class="Document">
+        <div class="Page" data-page-number="1">
+            <a class="Hyperlink" href="https://example.com" rel="noopener noreferrer">docs</a>
+            <a
+                class="Hyperlink"
+                href="https://example.com/ext"
+                target="_blank"
+                rel="nofollow"
+            >ext</a>
+            <table class="Table">
+                <tr class="TableRow"><th id="c1">Col 1</th><th id="c2">Col 2</th></tr>
+                <tr class="TableRow"><td headers="c1 c2">Val</td></tr>
+            </table>
+        </div>
+    </body>
+    """
+
+    elements = partition_html(text=html, html_parser_version="v2", unique_element_ids=False)
+    html_output = " ".join(e.metadata.text_as_html or "" for e in elements)
+
+    assert 'rel="noopener noreferrer"' in html_output
+    assert 'rel="nofollow noopener noreferrer"' in html_output
+    assert 'headers="c1 c2"' in html_output
+    assert "&#x27;" not in html_output
+    assert "['" not in html_output
+
+
+def test_ontology_element_to_html_joins_list_attributes_and_escapes_values():
+    from unstructured.documents.ontology import Hyperlink
+
+    link = Hyperlink(
+        text="docs",
+        additional_attributes={
+            "href": "https://example.com",
+            "rel": ['noopener"bad', "noreferrer"],
+        },
+    )
+
+    assert link.to_html() == (
+        '<a class="Hyperlink" href="https://example.com" rel="noopener&quot;bad noreferrer">'
+        "docs</a>"
+    )
