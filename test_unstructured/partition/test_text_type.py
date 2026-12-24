@@ -351,3 +351,29 @@ def test_is_email_address(text, expected):
 def test_under_non_alpha_ratio_zero_divide():
     # Threw an error before changes
     text_type.under_non_alpha_ratio(" ")
+
+
+@pytest.mark.parametrize(
+    ("text", "env", "expected"),
+    [
+        ("This is a sentence.", {}, True),
+        ("Applicant Details", {}, True),
+        ("$ 1,234.00 (5.2%)", {}, False),
+        ("123456", {}, False),
+        ("", {}, False),
+        ("$ 1,234.00 a", {"UNSTRUCTURED_TITLE_NON_ALPHA_THRESHOLD": "0"}, True),
+        ("$ 1,234.00 a", {"UNSTRUCTURED_NARRATIVE_TEXT_NON_ALPHA_THRESHOLD": "0"}, True),
+        ("Zxqv wvutq", {"UNSTRUCTURED_LANGUAGE_CHECKS": "true"}, False),
+        ("Zxqv wvutq", {"UNSTRUCTURED_LANGUAGE_CHECKS": "false"}, True),
+    ],
+)
+def test_is_nlp_candidate_agrees_with_the_checks_that_run_spacy(text, env, expected, monkeypatch):
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+
+    with patch.object(text_type, "sent_tokenize", return_value=[text]) as sent_tokenize:
+        text_type.is_possible_narrative_text(text)
+        text_type.is_possible_title(text)
+
+    assert sent_tokenize.called is expected
+    assert text_type.is_nlp_candidate(text) is expected

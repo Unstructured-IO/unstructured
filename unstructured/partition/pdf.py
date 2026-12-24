@@ -50,7 +50,7 @@ from unstructured.errors import PageCountExceededError, UnprocessableEntityError
 from unstructured.file_utils.model import FileType
 from unstructured.logger import logger, trace_logger
 from unstructured.nlp.patterns import PARAGRAPH_PATTERN
-from unstructured.nlp.tokenize import BATCH_SIZE, batch_process_texts
+from unstructured.nlp.tokenize import batch_process_texts, split_into_batches
 from unstructured.partition.common.common import (
     add_element_metadata,
     exactly_one,
@@ -84,6 +84,7 @@ from unstructured.partition.text import (
     _element_from_text_without_nlp,
     element_from_text,
 )
+from unstructured.partition.text_type import is_nlp_candidate
 from unstructured.partition.utils.config import env_config
 from unstructured.partition.utils.constants import (
     OCR_AGENT_TESSERACT,
@@ -764,9 +765,10 @@ def _pdfminer_page_elements(
     ]
 
     # Keep contexts page-scoped and bounded so returned spaCy Docs are released on dense pages.
-    for batch_start in range(0, len(nlp_record_indices), BATCH_SIZE):
-        batch_indices = nlp_record_indices[batch_start : batch_start + BATCH_SIZE]
-        with batch_process_texts(text_records[index][0] for index in batch_indices):
+    for batch in split_into_batches([text_records[index][0] for index in nlp_record_indices]):
+        batch_indices = nlp_record_indices[batch.start : batch.stop]
+        batch_texts = (text_records[index][0] for index in batch_indices)
+        with batch_process_texts(text for text in batch_texts if is_nlp_candidate(text)):
             for index in batch_indices:
                 _text, points, _, _ = text_records[index]
                 classified_elements[index] = _element_from_text_with_nlp(

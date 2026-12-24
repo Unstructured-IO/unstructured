@@ -164,6 +164,25 @@ def is_possible_title(
     return True
 
 
+def is_nlp_candidate(text: str) -> bool:
+    """False when both the narrative-text and title checks reject `text` before reaching spaCy.
+
+    Lets a caller leave such text out of an NLP batch. This only decides what is worth batching,
+    not how text is classified. It mirrors the default arguments of `is_possible_narrative_text`
+    and `is_possible_title`, along with the environment variables that override them.
+    """
+    if not text or text.isnumeric():
+        return False
+    narrative_threshold = float(
+        os.environ.get("UNSTRUCTURED_NARRATIVE_TEXT_NON_ALPHA_THRESHOLD", 0.5)
+    )
+    title_threshold = float(os.environ.get("UNSTRUCTURED_TITLE_NON_ALPHA_THRESHOLD", 0.5))
+    if under_non_alpha_ratio(text, threshold=min(narrative_threshold, title_threshold)):
+        return False
+    language_checks = os.environ.get("UNSTRUCTURED_LANGUAGE_CHECKS", "").lower() == "true"
+    return not language_checks or contains_english_word(text)
+
+
 def is_bulleted_text(text: str) -> bool:
     """Checks to see if the section of text is part of a bulleted list."""
     return UNICODE_BULLETS_RE.match(text.strip()) is not None

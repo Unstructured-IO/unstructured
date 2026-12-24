@@ -10,7 +10,7 @@ import sysconfig
 import tempfile
 import urllib.error
 import urllib.request
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import lru_cache
@@ -28,11 +28,15 @@ CACHE_MAX_SIZE: Final[int] = 128
 # -- than UTF-8 width. Element text is a paragraph or a table cell, so 8,192 covers it. --
 MAX_CACHEABLE_CHARS: Final[int] = 8192
 BATCH_SIZE: Final[int] = 256
+# -- Every `Doc` in a batch stays alive until the batch ends, so the batch is bounded by its total
+# -- size as well as its text count. An ordinary page is a few thousand characters and fits whole.
+MAX_BATCH_CHARS: Final[int] = 8 * MAX_CACHEABLE_CHARS
 
 _BATCH_DOCS: ContextVar[Mapping[str, spacy.tokens.Doc] | None] = ContextVar(
     "unstructured_batch_docs",
     default=None,
 )
+_CACHE_LOOKUP_ONLY: ContextVar[bool] = ContextVar("unstructured_cache_lookup_only", default=False)
 
 _SPACY_MODEL_NAME: Final[str] = "en_core_web_sm"
 _SPACY_MODEL_VERSION: Final[str] = "3.8.0"
@@ -182,6 +186,10 @@ def _get_nlp() -> spacy.language.Language:
     return _load_spacy_model()
 
 
+class _DocNotCached(Exception):
+    """Raised by `_process_cached` in place of running the pipeline during a cache lookup."""
+
+
 @lru_cache(maxsize=CACHE_MAX_SIZE)
 def _process_cached(text: str) -> spacy.tokens.Doc:
     """Memoized `_run_pipeline`, keyed on the text.
@@ -190,7 +198,26 @@ def _process_cached(text: str) -> spacy.tokens.Doc:
     caller that needs two of them for the same string previously paid for two identical pipeline
     runs. Classifying one element in `is_possible_narrative_text` reaches all three.
     """
+    if _CACHE_LOOKUP_ONLY.get():
+        raise _DocNotCached
+    batch_docs = _BATCH_DOCS.get()
+    if batch_docs is not None and text in batch_docs:
+        return batch_docs[text]
     return _run_pipeline(text)
+
+
+def _cached_doc(text: str) -> spacy.tokens.Doc | None:
+    """Return the memoized `Doc` for `text`, or None, without ever running the pipeline.
+
+    `lru_cache` has no lookup of its own, but it does not memoize a call that raises.
+    """
+    token = _CACHE_LOOKUP_ONLY.set(True)
+    try:
+        return _process_cached(text)
+    except _DocNotCached:
+        return None
+    finally:
+        _CACHE_LOOKUP_ONLY.reset(token)
 
 
 def _run_pipeline(text: str) -> spacy.tokens.Doc:
@@ -214,39 +241,71 @@ def _prepare_text(text: str, nlp: spacy.language.Language) -> str:
     return text
 
 
+def split_into_batches(texts: Sequence[str]) -> Iterator[range]:
+    """Split `texts` into consecutive index ranges that each fit one `batch_process_texts` call.
+
+    A range holds at most `BATCH_SIZE` texts and `MAX_BATCH_CHARS` characters. A text over
+    `MAX_CACHEABLE_CHARS` doesn't count toward the characters because its `Doc` is never held.
+    """
+    start = 0
+    batch_chars = 0
+    for index, text in enumerate(texts):
+        chars = len(text) if len(text) <= MAX_CACHEABLE_CHARS else 0
+        if index - start >= BATCH_SIZE or batch_chars + chars > MAX_BATCH_CHARS:
+            yield range(start, index)
+            start = index
+            batch_chars = 0
+        batch_chars += chars
+    if start < len(texts):
+        yield range(start, len(texts))
+
+
 @contextmanager
 def batch_process_texts(
     texts: Iterable[str],
     *,
     batch_size: int = BATCH_SIZE,
 ) -> Iterator[None]:
-    """Preprocess unique texts with ``nlp.pipe`` for reuse by tokenizer helpers.
+    """Run spaCy over `texts` together, for reuse by the tokenizer helpers within this context.
 
-    Documents are stored only for the lifetime of this context. ``batch_size`` controls
-    spaCy's pipeline execution batch; callers with large inputs should use multiple
-    bounded contexts to release returned documents between chunks. Existing sentence,
-    word, and POS tokenization functions keep their normal behavior while avoiding
-    repeated spaCy pipeline execution for texts included in the batch. A text outside the batch
-    falls back to the regular cached pipeline.
+    Texts whose `Doc` is already cached are not processed again, and new `Doc`s join that cache
+    when the context exits, so text repeated on a later page costs nothing extra.
+
+    The `Doc`s held here never cover more than `MAX_BATCH_CHARS` characters. A text over
+    `MAX_CACHEABLE_CHARS`, or one that doesn't fit in the remaining budget, is left out and goes
+    through the regular one-at-a-time path when a helper asks for it. Use `split_into_batches`
+    to divide a longer sequence so that everything eligible is batched.
+
+    `batch_size` is spaCy's pipeline execution batch.
     """
-    pipeline_inputs = tuple(dict.fromkeys(str(text) for text in texts))
-    if not pipeline_inputs:
-        yield
-        return
+    docs: dict[str, spacy.tokens.Doc | None] = {}
+    batch_chars = 0
+    for text in texts:
+        # -- str() handles numpy.str_ from OCR pipelines --
+        text = str(text)
+        if (
+            text in docs
+            or len(text) > MAX_CACHEABLE_CHARS
+            or batch_chars + len(text) > MAX_BATCH_CHARS
+        ):
+            continue
+        docs[text] = _cached_doc(text)
+        batch_chars += len(text)
 
-    nlp = _get_nlp()
-    prepared_inputs = tuple(_prepare_text(text, nlp) for text in pipeline_inputs)
-    docs = dict(
-        zip(
-            pipeline_inputs,
-            nlp.pipe(prepared_inputs, batch_size=max(1, batch_size)),
-            strict=True,
-        )
-    )
+    uncached = [text for text, doc in docs.items() if doc is None]
+    if uncached:
+        nlp = _get_nlp()
+        prepared = [_prepare_text(text, nlp) for text in uncached]
+        docs.update(zip(uncached, nlp.pipe(prepared, batch_size=max(1, batch_size)), strict=True))
+
     token = _BATCH_DOCS.set(docs)
     try:
         yield
     finally:
+        # -- Touch every text in order, so the cache ends up as if they had been processed one at
+        # -- a time: the most recent ones stay, including those that were already cached.
+        for text in docs:
+            _process_cached(text)
         _BATCH_DOCS.reset(token)
 
 

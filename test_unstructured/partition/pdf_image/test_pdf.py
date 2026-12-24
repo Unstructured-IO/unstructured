@@ -53,6 +53,7 @@ from unstructured.documents.elements import (
     Title,
 )
 from unstructured.errors import PageCountExceededError, UnprocessableEntityError
+from unstructured.nlp import tokenize
 from unstructured.partition import pdf, strategies
 from unstructured.partition.pdf_image import ocr, pdf_image_utils, pdfminer_processing
 from unstructured.partition.pdf_image.pdfminer_processing import get_uris_from_annots
@@ -1589,6 +1590,38 @@ def test_partition_pdf_with_fast_finds_headers_footers():
     ]
 
 
+def test_partition_pdf_with_fast_reuses_docs_for_text_repeated_on_later_pages(tmp_path):
+    path = tmp_path / "repeated.pdf"
+    writer = PdfWriter()
+    for _ in range(3):
+        writer.append(example_doc_path("pdf/header-test-doc.pdf"))
+    writer.write(path)
+
+    for cached in (
+        tokenize.word_tokenize,
+        tokenize.pos_tag,
+        tokenize._tokenize_for_cache,
+        tokenize._process_cached,
+    ):
+        cached.cache_clear()
+    nlp = tokenize._get_nlp()
+    piped = []
+
+    def recording_pipe(texts, **kwargs):
+        piped.append(list(texts))
+        return type(nlp).pipe(nlp, piped[-1], **kwargs)
+
+    with (
+        mock.patch.object(nlp, "pipe", recording_pipe),
+        mock.patch.object(tokenize, "_run_pipeline", side_effect=AssertionError("not batched")),
+    ):
+        elements = pdf.partition_pdf(str(path), strategy="fast")
+
+    assert piped == [["Title", "Here is a lovely sentences."]]
+    page_types = [Header, Title, NarrativeText, Footer]
+    assert [type(e) for e in elements] == page_types * 3
+
+
 def test_partition_pdf_with_fast_batches_only_nlp_candidates(monkeypatch):
     filename = example_doc_path("pdf/header-test-doc.pdf")
     real_batch_process_texts = pdf.batch_process_texts
@@ -1601,7 +1634,7 @@ def test_partition_pdf_with_fast_batches_only_nlp_candidates(monkeypatch):
         with real_batch_process_texts(texts):
             yield
 
-    monkeypatch.setattr(pdf, "BATCH_SIZE", 1)
+    monkeypatch.setattr(tokenize, "BATCH_SIZE", 1)
     monkeypatch.setattr(pdf, "batch_process_texts", recording_batch_process_texts)
 
     elements = pdf.partition_pdf(filename, strategy="fast")
