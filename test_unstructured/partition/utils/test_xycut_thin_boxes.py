@@ -127,16 +127,63 @@ def test_zero_height_text_survives_a_split_created_by_a_thin_rule(direction):
     assert [element.text for element in result] == ["A", "Z", "rule"]
 
 
-def test_zero_height_marker_stays_in_the_left_column():
-    boxes = [(0, 0, 100, 400), (0, 410, 100, 410), (0, 420, 100, 421), (150, 300, 250, 350)]
+@pytest.mark.parametrize(
+    ("direction", "boxes", "expected"),
+    [
+        (
+            "x",
+            [(0, 0, 100, 400), (0, 410, 100, 410), (0, 420, 100, 421), (150, 300, 250, 350)],
+            [0, 1, 2, 3],
+        ),
+        (
+            "y",
+            [(0, 0, 100, 400), (0, 410, 100, 410), (0, 420, 100, 421), (150, 300, 250, 350)],
+            [0, 3, 1, 2],
+        ),
+        (
+            "x",
+            [
+                (0, 0, 300, 20),
+                (0, 30, 100, 400),
+                (150, 40, 250, 40),
+                (150, 60, 250, 200),
+                (150, 300, 250, 301),
+            ],
+            [0, 1, 2, 3, 4],
+        ),
+        (
+            "x",
+            [
+                (0, 0, 100, 50),
+                (0, 60, 100, 400),
+                (150, 5, 250, 5),
+                (150, 10, 250, 400),
+                (150, 420, 250, 421),
+            ],
+            [0, 1, 2, 3, 4],
+        ),
+        (
+            "x",
+            [(0, 0, 100, 400), (0, 410, 0, 410), (0, 420, 100, 421), (150, 300, 250, 350)],
+            [0, 1, 2, 3],
+        ),
+        (
+            "y",
+            [(380, 0, 500, 60), (0, 100, 400, 200), (410, 100, 410, 200), (420, 100, 421, 200)],
+            [0, 1, 2, 3],
+        ),
+    ],
+)
+def test_zero_area_markers_stay_with_their_row_or_column(direction, boxes, expected):
     elements = []
-    for text, (left, top, right, bottom) in zip(["A", "Z", "rule", "B"], boxes):
-        element = Text(text=text)
+    for i, (left, top, right, bottom) in enumerate(boxes):
+        element = Text(text=str(i))
         element.metadata.coordinates = CoordinatesMetadata(
             points=((left, top), (left, bottom), (right, bottom), (right, top)),
-            system=PixelSpace(width=300, height=500),
+            system=PixelSpace(width=500, height=500),
         )
         elements.append(element)
 
-    assert sort_bboxes_by_xy_cut(np.array(boxes)) == [0, 1, 2, 3]
-    assert [e.text for e in sort_page_elements(elements)] == ["A", "Z", "rule", "B"]
+    assert sort_bboxes_by_xy_cut(np.array(boxes), xy_cut_primary_direction=direction) == expected
+    result = sort_page_elements(elements, xy_cut_primary_direction=direction)
+    assert [e.text for e in result] == [str(i) for i in expected]

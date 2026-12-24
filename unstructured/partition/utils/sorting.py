@@ -111,31 +111,14 @@ def bbox_is_valid(bbox: Any) -> bool:
     return True
 
 
-def _place_skipped(
-    order: list[int],
-    boxes: list[tuple[int, int, int, int]],
-    primary_direction: str,
+def _xy_cut_order(
+    boxes: list[tuple[int, int, int, int]], shrink_factor: float, direction: str
 ) -> list[int]:
-    """Anchor zero-area boxes to nearby predecessors without moving the XY-cut results."""
-    if len(order) == len(boxes):
-        return order
-    if not order:
+    if not boxes or shrink_factor == 0:
         return sorted(range(len(boxes)), key=lambda i: (boxes[i][1], boxes[i][0]))
-
-    placed = set(order)
-    for index, (left, top, right, _) in enumerate(boxes):
-        if index in placed:
-            continue
-        position = 0
-        best = None
-        for offset, other in enumerate(order):
-            x, y = boxes[other][:2]
-            if (y, x) <= (top, left):
-                same_column = max(left, x) < min(right, boxes[other][2])
-                distance = (primary_direction == "x" and not same_column, top - y + abs(left - x))
-                if best is None or distance <= best:
-                    position, best = offset + 1, distance
-        order.insert(position, index)
+    cut = recursive_xy_cut_swapped if direction == "x" else recursive_xy_cut
+    order: list[int] = []
+    cut(np.asarray(boxes, dtype=int), np.arange(len(boxes)), order)
     return order
 
 
@@ -204,16 +187,7 @@ def sort_page_elements(
             shrunken_bbox = shrink_bbox(bbox, shrink_factor)
             shrunken_bboxes.append(shrunken_bbox)
 
-        res: list[int] = []
-        xy_cut_sorting_func = (
-            recursive_xy_cut_swapped if xy_cut_primary_direction == "x" else recursive_xy_cut
-        )
-        xy_cut_sorting_func(
-            np.asarray(shrunken_bboxes).astype(int),
-            np.arange(len(shrunken_bboxes)),
-            res,
-        )
-        res = _place_skipped(res, shrunken_bboxes, xy_cut_primary_direction)
+        res = _xy_cut_order(shrunken_bboxes, shrink_factor, xy_cut_primary_direction)
         sorted_page_elements = [page_elements[i] for i in res]
     elif sort_mode == SORT_MODE_BASIC:
         if not _coords_ok(strict_points=False):
@@ -243,16 +217,7 @@ def sort_bboxes_by_xy_cut(
         shrunken_bbox = shrink_bbox(bbox, shrink_factor)
         shrunken_bboxes.append(shrunken_bbox)
 
-    res: list[int] = []
-    xy_cut_sorting_func = (
-        recursive_xy_cut_swapped if xy_cut_primary_direction == "x" else recursive_xy_cut
-    )
-    xy_cut_sorting_func(
-        np.asarray(shrunken_bboxes).astype(int),
-        np.arange(len(shrunken_bboxes)),
-        res,
-    )
-    res = _place_skipped(res, shrunken_bboxes, xy_cut_primary_direction)
+    res = _xy_cut_order(shrunken_bboxes, shrink_factor, xy_cut_primary_direction)
     return res
 
 
