@@ -797,12 +797,13 @@ def it_keeps_supplied_ids_and_gives_stable_ids_to_records_without_one_in_a_mixed
     assert first_run[0].id == "supplied-title"
     assert first_run[2].id == "supplied-paragraph"
     assert len({e.id for e in first_run}) == 4
-    # -- parent references to supplied ids stay valid --
+    # -- serialized parent references are kept, and a record without an id or a `parent_id` gets an
+    # -- inferred parent like any partitioned element: the list item falls under the title --
     assert [e.metadata.parent_id for e in first_run] == [
         None,
         "supplied-title",
         "supplied-title",
-        None,
+        "supplied-title",
     ]
     # -- supplied source metadata is kept, missing source metadata falls back to the container --
     assert [(e.metadata.filename, e.metadata.filetype) for e in first_run] == [
@@ -811,3 +812,58 @@ def it_keeps_supplied_ids_and_gives_stable_ids_to_records_without_one_in_a_mixed
         ("report.html", FileType.NDJSON.mime_type),
         ("mixed.ndjson", FileType.NDJSON.mime_type),
     ]
+
+
+def it_infers_parent_ids_for_records_without_ids():
+    elements = partition_ndjson(
+        text='{"type": "Title", "text": "Report"}\n{"type": "NarrativeText", "text": "Body."}\n'
+    )
+
+    title, paragraph = elements
+    assert title.metadata.parent_id is None
+    assert paragraph.metadata.parent_id == title.id
+
+
+def it_keeps_the_serialized_parent_id_of_records_with_ids_even_when_none():
+    records = [
+        {"type": "Title", "element_id": "title", "text": "Report"},
+        # -- serialized without a parent; one is not inferred for it --
+        {"type": "NarrativeText", "element_id": "paragraph", "text": "Body."},
+        {"type": "NarrativeText", "text": "No id."},
+    ]
+
+    elements = partition_ndjson(text="".join(json.dumps(r) + "\n" for r in records))
+
+    assert [e.metadata.parent_id for e in elements] == [None, None, "title"]
+
+
+@pytest.mark.parametrize("unique_element_ids", [False, True])
+def it_treats_an_empty_element_id_as_missing(unique_element_ids: bool):
+    text = (
+        '{"type": "NarrativeText", "element_id": "", "text": "First."}\n'
+        '{"type": "NarrativeText", "element_id": "", "text": "Second."}\n'
+    )
+
+    elements = partition_ndjson(text=text, unique_element_ids=unique_element_ids)
+
+    assert all(e.id for e in elements)
+    assert len({e.id for e in elements}) == 2
+    if not unique_element_ids:
+        assert [e.id for e in partition_ndjson(text=text)] == [e.id for e in elements]
+
+
+@pytest.mark.parametrize("chunking_strategy", ["basic", "by_title"])
+def it_gives_chunks_of_rehydrated_elements_stable_ids_and_the_source_filename(
+    chunking_strategy: str, tmp_path: pathlib.Path
+):
+    path = tmp_path / "report.ndjson"
+    elements_to_ndjson(_serialized_source_elements(), filename=str(path))
+
+    first_run = partition_ndjson(filename=str(path), chunking_strategy=chunking_strategy)
+    second_run = partition_ndjson(filename=str(path), chunking_strategy=chunking_strategy)
+
+    assert first_run
+    assert all(isinstance(c, CompositeElement) for c in first_run)
+    assert [c.id for c in second_run] == [c.id for c in first_run]
+    assert all(c.metadata.filename == "report.html" for c in first_run)
+    assert all(c.metadata.filetype == FileType.HTML.mime_type for c in first_run)

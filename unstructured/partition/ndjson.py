@@ -43,7 +43,8 @@ def partition_ndjson(
     Operates in two modes:
 
     - Rehydration: lines of serialized Unstructured elements are converted back into those
-      elements.
+      elements. Supplied ids and `parent_id`s are kept; a record without an `element_id` (or with
+      an empty one) gets a stable id and, unless it carries one, an inferred `parent_id`.
     - Arbitrary NDJSON: any other valid NDJSON becomes one `Text` element per line, containing
       the pretty-printed JSON of that line's value.
 
@@ -104,6 +105,13 @@ def partition_ndjson(
     is_rehydration = all(is_element_shaped_dict(value) for value in values)
     if is_rehydration:
         # -- Branch A: rehydrate serialized Unstructured elements --
+        # -- an empty `element_id` is no id, so the record gets one like any record without one --
+        values = [
+            {k: v for k, v in value.items() if k != "element_id"}
+            if value.get("element_id") == ""
+            else value
+            for value in values
+        ]
         elements = rehydrate_elements(values)
         # -- a rehydrated element keeps its serialized `last_modified` unless overridden --
         if metadata_last_modified:
@@ -120,13 +128,15 @@ def partition_ndjson(
 
     unique_element_ids = kwargs.get("unique_element_ids", False)
     if is_rehydration:
+        is_without_id = [value.get("element_id") is None for value in values]
         _identify_records_without_ids(
             elements,
-            [value.get("element_id") is None for value in values],
+            is_without_id,
             filename=filename,
             metadata_filename=kwargs.get("metadata_filename"),
             assign_hash_ids=unique_element_ids is False,
         )
+        _infer_parents_of_records_without_ids(elements, is_without_id)
 
     elements = _apply_chunking(
         elements,
@@ -210,6 +220,23 @@ def _identify_records_without_ids(
         page_seq_counts[page_number] = sequence_number + 1
         if without_id:
             element.id_to_hash(sequence_number)
+
+
+def _infer_parents_of_records_without_ids(
+    elements: list[Element], is_without_id: list[bool]
+) -> None:
+    """Infer `parent_id` for elements whose record had no `element_id`, as for any partitioner.
+
+    Runs `set_element_hierarchy()` once every element has its final id, so inferred parents need
+    no remapping. A record that supplied an id keeps its serialized `parent_id` exactly (including
+    none), but still takes its place in the hierarchy, so it can be the inferred parent of a later
+    record without an id. A record without an id that carries its own `parent_id` keeps it.
+    """
+    serialized_parent_ids = [element.metadata.parent_id for element in elements]
+    set_element_hierarchy(elements)
+    for element, without_id, parent_id in zip(elements, is_without_id, serialized_parent_ids):
+        if not without_id:
+            element.metadata.parent_id = parent_id
 
 
 def _apply_chunking(
