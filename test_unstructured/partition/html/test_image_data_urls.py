@@ -99,9 +99,9 @@ def test_data_image_payloads_still_require_explicit_extraction(attribute, source
     assert len(elements) == 1
     assert elements[0].metadata.image_base64 is None
     assert elements[0].metadata.image_mime_type is None
-    assert elements[0].metadata.image_url == source
+    assert elements[0].metadata.image_url is None
     metadata = elements[0].to_dict()["metadata"]
-    assert metadata["image_url"] == source
+    assert "image_url" not in metadata
     assert "image_base64" not in metadata
     assert "image_mime_type" not in metadata
 
@@ -118,7 +118,7 @@ def test_data_image_payloads_still_require_explicit_extraction(attribute, source
     [{}, {"extract_image_block_to_payload": True}, {"extract_image_block_types": ["Image"]}],
     ids=["default", "payload-only", "type-only"],
 )
-def test_chunking_bounds_repeated_inline_image_sources(chunker, prefix, large_source, options):
+def test_chunking_omits_inline_image_data_without_extraction(chunker, prefix, large_source, options):
     payload = PNG_BASE64 + ("AAAA" * (SPLIT_ORIG_ELEMENTS_MAX_CHARS // 4) if large_source else "")
     source = prefix + payload
     alt_text = "A detailed description of this image. " * 6
@@ -133,12 +133,10 @@ def test_chunking_bounds_repeated_inline_image_sources(chunker, prefix, large_so
 
     assert len(chunks) > 1
     assert " ".join(chunk.text for chunk in chunks) == alt_text.strip()
-    if large_source:
-        assert all(chunk.metadata.orig_elements is None for chunk in chunks)
-        assert all("orig_elements" not in chunk.to_dict()["metadata"] for chunk in chunks)
-    else:
-        assert all(chunk.metadata.orig_elements == elements for chunk in chunks)
-        assert all(chunk.metadata.orig_elements[0].metadata.image_url == source for chunk in chunks)
+    for chunk in chunks:
+        assert chunk.metadata.orig_elements == elements
+        assert chunk.metadata.orig_elements[0].metadata.image_url is None
+        assert source not in str(chunk.to_dict())
     assert elements[0].to_dict() == original
-    assert elements[0].metadata.image_url == source
+    assert elements[0].metadata.image_url is None
     assert elements[0].metadata.image_base64 is None
