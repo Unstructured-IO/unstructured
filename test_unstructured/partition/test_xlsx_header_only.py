@@ -82,3 +82,18 @@ def test_a_single_content_row_without_header_mode_is_retained():
     assert len(elements) == 1
     assert isinstance(elements[0], Table)
     assert elements[0].text == "Name Age"
+
+
+@pytest.mark.parametrize("headings", [[None, "Report"], [None, None, "Report"]])
+def test_crop_blank_leading_header_columns(headings):
+    elements = partition_xlsx(
+        file=io.BytesIO(_workbook_bytes([headings])), include_header=True, find_subtable=True
+    )
+    assert [e.text for e in elements] == ["Report"]
+    assert "Unnamed:" not in elements[0].metadata.text_as_html
+
+
+def test_skip_whitespace_only_header():
+    assert not partition_xlsx(
+        file=io.BytesIO(_workbook_bytes([[" "]])), include_header=True, find_subtable=True
+    )

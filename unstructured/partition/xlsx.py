@@ -8,6 +8,7 @@ import struct
 from collections import defaultdict
 from contextlib import contextmanager
 from functools import cached_property
+from itertools import zip_longest
 from typing import IO, Any, Iterator, Optional
 
 import numpy as np
@@ -20,6 +21,7 @@ from pandas.io.excel._openpyxl import OpenpyxlReader
 from pandas.io.excel._xlrd import XlrdReader
 from pandas.io.formats.format import DataFrameFormatter
 from pandas.io.formats.html import HTMLFormatter
+from pandas.io.formats.printing import pprint_thing
 from typing_extensions import Self, TypeAlias
 
 from unstructured.chunking import add_chunking_strategy
@@ -63,6 +65,7 @@ def partition_xlsx(
     file: Optional[IO[bytes]] = None,
     find_subtable: bool = True,
     include_header: bool = False,
+    include_hidden_sheets: bool = True,
     infer_table_structure: bool = True,
     starting_page_number: int = 1,
     **kwargs: Any,
@@ -87,6 +90,9 @@ def partition_xlsx(
         and is the text content of the table (no structure).
     include_header
         Determines whether or not header info is included in text and medatada.text_as_html
+    include_hidden_sheets
+        Include hidden and very-hidden worksheets by default. When False, skip parsing
+        them into data frames. Page numbers still refer to the original workbook order.
 
     Notes
     -----
@@ -100,6 +106,7 @@ def partition_xlsx(
         file=file,
         find_subtable=find_subtable,
         include_header=include_header,
+        include_hidden_sheets=include_hidden_sheets,
         infer_table_structure=infer_table_structure,
     )
 
@@ -108,6 +115,8 @@ def partition_xlsx(
         opts._file_bytes, compact_empty_rows=opts.find_subtable, for_display=True
     ) as reader:
         for page_number, sheet_name in enumerate(reader.sheet_names, start=starting_page_number):
+            if not include_hidden_sheets and reader.is_sheet_hidden(sheet_name):
+                continue
             # The exhausted generator releases the frame and subtable views before the next
             # parse. Keeping them in this loop would retain the previous sheet during that read.
             elements.extend(
@@ -127,8 +136,21 @@ def _partition_sheet(
 ) -> Iterator[Element]:
     """Partition one worksheet without retaining its frame while the next sheet is read."""
     # Header-only sheets have no populated data cells for component detection.
-    if not opts.find_subtable or (opts.include_header and sheet.empty and len(sheet.columns) > 0):
+    header_only = (
+        opts.find_subtable and opts.include_header and sheet.empty and len(sheet.columns) > 0
+    )
+    if header_only:
+        first = next(
+            (i for i, name in enumerate(sheet.columns) if name != f"Unnamed: {i}"),
+            len(sheet.columns),
+        )
+        if first == len(sheet.columns):
+            return
+        sheet = sheet.iloc[:, first:]
+    if not opts.find_subtable or header_only:
         text, html = _render_table(sheet, opts)
+        if header_only and not text.strip():
+            return
         metadata = _get_metadata(sheet_name, page_number, opts)
         metadata.text_as_html = html
         yield Table(text=text, metadata=metadata)
@@ -162,9 +184,36 @@ class _TableRowRenderer(HTMLFormatter):
     """Apply Pandas' column formatting while retaining only one row of HTML at a time."""
 
     def __init__(self, frame: pd.DataFrame, *, header: bool, include_html: bool):
-        super().__init__(DataFrameFormatter(frame, index=False, header=header, na_rep=""))
+        # -- by default Pandas writes a line break or tab in a text cell as its escape sequence,
+        # -- so "a<LF>b" becomes the literal text `a\nb`. Format object columns without that
+        # -- escaping; HTML escaping and every other column's formatting are unchanged. --
+        formatters = [
+            _format_text_cell if pd.api.types.is_object_dtype(dtype) else None
+            for dtype in frame.dtypes
+        ]
+        super().__init__(
+            DataFrameFormatter(
+                frame,
+                index=False,
+                header=header,
+                na_rep="",
+                formatters=formatters,  # pyright: ignore[reportArgumentType]
+            )
+        )
         self._html = io.StringIO() if include_html else None
         self._text = io.StringIO()
+
+    def _get_formatted_values(self) -> dict[int, list[str]]:
+        # -- Pandas writes a missing date or duration as "NaT" whatever `na_rep` says. Leave it
+        # -- empty like any other missing cell, so a blank date cell stays blank. --
+        values = super()._get_formatted_values()
+        frame = self.fmt.tr_frame
+        for i, column_values in values.items():
+            column = frame.iloc[:, i]
+            if column.dtype.kind in "mM":
+                missing = column.isna().tolist()
+                values[i] = ["" if na else value for value, na in zip(column_values, missing)]
+        return values
 
     def write_tr(self, *args: Any, **kwargs: Any) -> None:
         self.elements.clear()
@@ -193,6 +242,11 @@ def _render_table(frame: pd.DataFrame, opts: _XlsxPartitionerOptions) -> tuple[s
     ).table_text_and_html()
 
 
+def _format_text_cell(value: Any) -> str:
+    """Pandas' default cell formatting, without escaping a line break or tab in the text."""
+    return pprint_thing(value)
+
+
 def _cell_for_display(value: Any) -> Any:
     """Protect booleans and fractional numbers before Pandas can coerce the column."""
     if isinstance(value, bool):
@@ -218,7 +272,7 @@ class ExcelWorkbookReader:
 
     def parse(self, sheet_name: str, *, header: int | None = None) -> pd.DataFrame:
         """Read one worksheet, optionally preserving individual cell values for table output."""
-        return self._reader.parse(
+        frame = self._reader.parse(
             sheet_name=sheet_name,
             header=header,
             keep_default_na=False,
@@ -226,6 +280,39 @@ class ExcelWorkbookReader:
             # Pandas uses the default factory for each column without an explicit converter.
             converters=defaultdict(lambda: _cell_for_display) if self._for_display else None,
         )
+        if self._for_display and header == 0:
+            self._restore_repeated_header_labels(frame, sheet_name)
+        return frame
+
+    def _restore_repeated_header_labels(self, frame: pd.DataFrame, sheet_name: str) -> None:
+        """Give `frame` the labels the header row holds where Pandas has renamed a repeated one.
+
+        Pandas makes a repeated label unique as it reads the header row, writing "name.1" for a
+        second "name". An empty header cell keeps the "Unnamed: n" label Pandas gives it.
+        """
+        # -- `na_filter=False` keeps an empty cell as "", distinct from an Excel error's NaN --
+        top = self._reader.parse(
+            sheet_name=sheet_name, header=None, nrows=1, dtype=object, na_filter=False
+        )
+        cells = top.iloc[0].tolist() if len(top) else []
+        labels = [cell for cell in cells if cell != ""]
+        if len(labels) == len(set(labels)):
+            return
+        # -- `object` keeps each label as read; Pandas would otherwise make 2 "2.0" beside a 1.5 --
+        frame.columns = pd.Index(
+            [
+                label if cell == "" else cell
+                for cell, label in zip_longest(cells, frame.columns, fillvalue="")
+            ],
+            dtype=object,
+        )
+
+    def is_sheet_hidden(self, sheet_name: str) -> bool:
+        """Whether XLSX/XLS marks the worksheet hidden or very hidden."""
+        book = self._reader.book
+        if isinstance(book, xlrd.book.Book):
+            return book.sheet_by_name(sheet_name).visibility != 0
+        return book[sheet_name].sheet_state != "visible"
 
 
 @contextmanager
@@ -295,12 +382,14 @@ class _XlsxPartitionerOptions:
         find_subtable: bool,
         include_header: bool,
         infer_table_structure: bool,
+        include_hidden_sheets: bool = True,
     ):
         self._file_path = file_path
         self._file = file
         self._find_subtable = find_subtable
         self._include_header = include_header
         self._infer_table_structure = infer_table_structure
+        self._include_hidden_sheets = include_hidden_sheets
 
     @cached_property
     def find_subtable(self) -> bool:
@@ -336,13 +425,18 @@ class _XlsxPartitionerOptions:
         return self._file_path
 
     @cached_property
-    def sheets(self) -> dict[str, pd.DataFrame]:
-        """The spreadsheet worksheets, each as a data-frame mapped by sheet-name."""
+    def sheets(self) -> dict[str, pd.DataFrame | None]:
+        """Worksheets in workbook order; skipped hidden sheets retain a None placeholder."""
         with open_excel_workbook(
             self._file_bytes, compact_empty_rows=self.find_subtable, for_display=True
         ) as reader:
             return {
-                name: reader.parse(name, header=self.header_row_idx) for name in reader.sheet_names
+                name: (
+                    reader.parse(name, header=self.header_row_idx)
+                    if self._include_hidden_sheets or not reader.is_sheet_hidden(name)
+                    else None
+                )
+                for name in reader.sheet_names
             }
 
     @cached_property
