@@ -503,7 +503,7 @@ def stub_model_name_test_ocr(monkeypatch):
 
     monkeypatch.setattr(ocr, "process_file_with_ocr", passthrough)
     monkeypatch.setattr(ocr, "process_data_with_ocr", passthrough)
-    monkeypatch.setattr(pdf_image_utils, "convert_pdf_to_image", lambda *args, **kwargs: [])
+    _stub_page_render(monkeypatch, lambda *args, **kwargs: [])
 
 
 @mock.patch.dict(os.environ, {"UNSTRUCTURED_HI_RES_MODEL_NAME": "checkbox"})
