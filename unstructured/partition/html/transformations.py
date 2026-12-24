@@ -419,27 +419,39 @@ def parse_html_to_ontology(
         skip_headers_and_footers (bool): Whether to remove `<header>` and `<footer>` tags, with
             their contents, before parsing. Defaults to False.
     Returns:
-        OntologyElement: The parsed Element object.
+        OntologyElement: The parsed Element object. This is an empty Document when
+            `skip_headers_and_footers` removed the only page root.
 
     Raises:
-        ValueError: If no <body class="Document"> element is found in the HTML.
+        ValueError: If the HTML has no <body class="Document"> or <div class="Page"> element.
     """
+    original_html_code = html_code
     if skip_headers_and_footers:
         html_code = remove_headers_and_footers_from_html_content(html_code)
     html_code = remove_empty_divs_from_html_content(html_code)
     html_code = remove_empty_tags_from_html_content(html_code)
     soup = BeautifulSoup(html_code, "html.parser")
-    document = soup.find("body", class_="Document")
-    if not document:
-        document = soup.find("div", class_="Page")
+    document = _find_page_root(soup)
 
     if not document:
+        # -- the page was inside a skipped <header> or <footer>, so nothing is left to parse --
+        if skip_headers_and_footers and _find_page_root(
+            BeautifulSoup(original_html_code, "html.parser")
+        ):
+            return ontology.Document(
+                additional_attributes={"id": ontology.OntologyElement.generate_unique_id()}
+            )
         raise ValueError(
             "No <body class='Document'> or <div class='Page'> element found in the HTML."
         )
 
     document_element = parse_html_to_ontology_element(document)
     return document_element
+
+
+def _find_page_root(soup: BeautifulSoup) -> Tag | None:
+    """The `<body class="Document">` or, without one, the first `<div class="Page">`."""
+    return soup.find("body", class_="Document") or soup.find("div", class_="Page")
 
 
 def remove_headers_and_footers_from_html_content(html_content: str) -> str:
