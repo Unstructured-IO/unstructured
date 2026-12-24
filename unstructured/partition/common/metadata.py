@@ -36,8 +36,11 @@ def new_attachment_id() -> int:
     return next(_attachment_ids)
 
 
-def mark_as_attachment_element(element: Element, attachment_id: int) -> None:
+def mark_as_attachment_element(element: Element, attachment_id: int | None = None) -> None:
     """Record that `element` was produced by partitioning the attachment `attachment_id`.
+
+    When `attachment_id` is omitted a new one is allocated, so the element is a separate attachment
+    from any other. Mark all elements of one attachment with the same `new_attachment_id()` value.
 
     Attachment elements are partitioned by a nested `partition()` call, which assigns them their
     own (correct) source-document metadata. Marking them lets the containing document's partitioner
@@ -46,6 +49,8 @@ def mark_as_attachment_element(element: Element, attachment_id: int) -> None:
     email) keeps its inner, more specific, attachment-id.
     """
     if attachment_identity(element) is None:
+        if attachment_id is None:
+            attachment_id = new_attachment_id()
         setattr(element, _ATTACHMENT_ELEMENT_ATTR, attachment_id)
 
 

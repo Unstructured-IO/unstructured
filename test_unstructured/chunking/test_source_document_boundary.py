@@ -20,6 +20,12 @@ from unstructured.documents.elements import (
     NarrativeText,
     PageBreak,
     Text,
+    Title,
+)
+from unstructured.partition.common.metadata import (
+    attachment_identity,
+    is_attachment_element,
+    mark_as_attachment_element,
 )
 from unstructured.partition.email import partition_email
 from unstructured.partition.msg import partition_msg
@@ -142,11 +148,26 @@ def test_chunking_carries_no_overlap_into_the_next_source_document(
 def test_chunk_by_title_combines_small_sections_of_one_document():
     """Small sections of the same document are still combined."""
     elements: list[Element] = [
-        Text("Intro.", metadata=ElementMetadata(filename="a.txt")),
-        Text("More intro.", metadata=ElementMetadata(filename="a.txt")),
+        Title("Intro", metadata=ElementMetadata(filename="a.txt")),
+        Text("First section.", metadata=ElementMetadata(filename="a.txt")),
+        Title("More", metadata=ElementMetadata(filename="a.txt")),
+        Text("Second section.", metadata=ElementMetadata(filename="a.txt")),
     ]
 
-    assert [c.text for c in chunk_by_title(elements)] == ["Intro.\n\nMore intro."]
+    assert [c.text for c in chunk_by_title(elements)] == [
+        "Intro\n\nFirst section.\n\nMore\n\nSecond section."
+    ]
+
+
+def test_mark_as_attachment_element_allocates_an_attachment_id_when_none_is_given():
+    first, second = Text("One."), Text("Two.")
+
+    mark_as_attachment_element(first)
+    mark_as_attachment_element(second)
+
+    assert is_attachment_element(first)
+    assert is_attachment_element(second)
+    assert attachment_identity(first) != attachment_identity(second)
 
 
 def test_chunk_by_title_keeps_documents_apart_after_empty_images_without_orig_elements():

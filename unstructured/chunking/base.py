@@ -3833,6 +3833,15 @@ def _source_document(element: Element) -> _DocumentIdentity | None:
     is identified only by its `filename` and the `attached_to_filename` of its message, so two
     attachments of one message with the same file-name, or two without one, are the same document
     and their text can share a chunk.
+
+    An element with no filename and no attachment marker is not identified, and it continues the
+    document before it unless that was an attachment (see `is_in_next_source_document()`). So
+    documents nothing tells apart can still share a chunk, as before this boundary existed:
+    - two concatenated messages that have no attachments and were read without a filename;
+    - two files read from unnamed file objects, or two files with the same name and no directory;
+    - after `elements_to_dicts()` / `elements_from_dicts()`, an unnamed attached message of an
+      unnamed message and its parent's body, or the body of a second unnamed message and the last
+      attachment of the first.
     """
     metadata = element.metadata
     identity = (
