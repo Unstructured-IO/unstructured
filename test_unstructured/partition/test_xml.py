@@ -136,6 +136,29 @@ def test_partition_xml_reads_a_declared_euc_kr_document_as_cp949(
     assert [element.text for element in elements] == ["똠방각하 뷁"]
 
 
+@pytest.mark.parametrize("body", ["plain", "똠방각하 뷁"])
+@pytest.mark.parametrize("xml_path", [None, "//item"])
+def test_partition_xml_lets_a_utf8_bom_take_precedence_over_a_euc_kr_declaration(
+    body: str, xml_path: str | None
+):
+    # -- like the WHATWG Encoding Standard, a BOM decides over the label --
+    data = f'<?xml version="1.0" encoding="EUC-KR"?><root><item>{body}</item></root>'
+    stream = BytesIO(b"\xef\xbb\xbf" + data.encode("utf-8"))
+
+    elements = partition_xml(file=stream, xml_path=xml_path, languages=["kor"])
+
+    assert [element.text for element in elements] == [body]
+
+
+@pytest.mark.parametrize("body", ["Grüße aus Köln", "똠방각하 뷁"])
+def test_partition_xml_does_not_read_text_with_a_euc_kr_declaration_as_cp949(body: str):
+    text = f'<?xml version="1.0" encoding="EUC-KR"?><root><item>{body}</item></root>'
+
+    elements = partition_xml(text=text, languages=["eng"])
+
+    assert [element.text for element in elements] == [body]
+
+
 @pytest.mark.parametrize("encoding", [None, "euc-kr"])
 def test_partition_xml_keeps_tags_of_a_euc_kr_document_as_cp949(
     tmp_path: Path, encoding: str | None

@@ -24,7 +24,7 @@ from unstructured.telemetry import partition_runtime_telemetry
 DETECTION_ORIGIN: str = "xml"
 
 _XML_DECLARED_ENCODING = re.compile(
-    rb"""\A(?:\xef\xbb\xbf)?\s*<\?xml\s[^>]*?\bencoding\s*=\s*["']([A-Za-z][A-Za-z0-9._-]*)["']"""
+    rb"""\A\s*<\?xml\s[^>]*?\bencoding\s*=\s*["']([A-Za-z][A-Za-z0-9._-]*)["']"""
 )
 
 
@@ -224,8 +224,10 @@ def get_leaf_elements(
             file=rewind_if_spooled(file), xml_path=xml_path, encoding=encoding
         )
     else:
+        # -- `text` is already decoded: its UTF-8 bytes must not be read with the declared
+        # -- encoding, such as an EUC-KR declaration read as CP949 --
         b = BytesIO(bytes(cast(str, text), encoding="utf-8"))
-        return _get_leaf_elements(b, xml_path=xml_path)
+        return _get_leaf_elements(b, xml_path=xml_path, encoding="UTF-8")
 
 
 def _get_leaf_elements(
