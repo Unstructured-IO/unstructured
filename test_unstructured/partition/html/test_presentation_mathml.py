@@ -59,6 +59,7 @@ def test_presentation_mathml_preserves_display_boundary_and_page_number():
 @pytest.mark.parametrize(
     "expression",
     [
+        "<mspace/>",
         "<mfrac><mi>x</mi></mfrac>",
         "<mrow><mi>x</mi><maction><mi>y</mi></maction></mrow>",
         '<mfrac linethickness="0"><mi>x</mi><mi>y</mi></mfrac>',
@@ -72,3 +73,9 @@ def test_unsupported_or_malformed_math_keeps_existing_visual_fallback(expression
     )
 
     assert partition_html(text=html, languages=["eng"])[0].text == "Visual fallback"
+
+
+@pytest.mark.parametrize("expression", ["<mi>x</mi>", "<maction><mi>x</mi></maction>"])
+def test_paired_hidden_mathml_keeps_one_visible_formula(expression):
+    html = f"<p><span>x</span><span hidden><math>{expression}</math></span></p>"
+    assert [e.text for e in partition_html(text=html, languages=["eng"])] == ["x"]
