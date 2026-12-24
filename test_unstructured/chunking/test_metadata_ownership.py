@@ -97,7 +97,8 @@ def test_deep_record_locator_remains_independent(chunker):
     assert len(chunks) > 1
     first = chunks[0].metadata.data_source.record_locator["path"]
     second = chunks[1].metadata.data_source.record_locator["path"]
-    assert first is not nested and first is not second
+    assert first is not nested
+    assert first is not second
     for _ in range(600):
         first = first[0]
     assert first == []
