@@ -1306,15 +1306,34 @@ class DefaultElement(Flow, Phrasing):
 # ------------------------------------------------------------------------------------------------
 
 
+# -- the open table parts that the start tag of another table part ends --
+_ENDED_BY_TABLE_PART = {
+    "td": ("td", "th"),
+    "th": ("td", "th"),
+    "tr": ("tr", "caption"),
+    **dict.fromkeys(("thead", "tbody", "tfoot"), ("thead", "tbody", "tfoot", "tr", "caption")),
+}
+
+
 def close_implied_ruby_ends(root: etree._Element) -> None:
     """Close each `<rb>`, `<rp>` and `<rt>` where its omitted end tag belongs.
 
     HTML allows those end tags to be left out when another ruby part follows, but `lxml` nests the
     following part, and the base text after it, inside the open element. When the ruby markup is
     truncated it nests the rest of the document there too, so a block element also ends the ruby
-    part. Move what follows back out so removing an `<rt>` or `<rp>` removes only its own content.
+    part, and the next cell or row of a table ends the cell or row the ruby is in. Move what follows
+    back out so removing an `<rt>` or `<rp>` removes only its own content.
     """
-    for e in list(root.iter("rb", "rp", "rt")):
+    ruby_parts = list(root.iter("rb", "rp", "rt"))
+
+    table_parts = [d for e in ruby_parts for d in e.iterdescendants(*_ENDED_BY_TABLE_PART)]
+    for part in table_parts:
+        ancestors = itertools.takewhile(lambda a: a.tag != "table", part.iterancestors())
+        ended = [a for a in ancestors if a.tag in _ENDED_BY_TABLE_PART[part.tag]]
+        if ended:
+            _move_out(part, ended[-1])
+
+    for e in ruby_parts:
         first = next(
             (
                 d
@@ -1324,23 +1343,27 @@ def close_implied_ruby_ends(root: etree._Element) -> None:
             ),
             None,
         )
-        if first is None:
-            continue
-        # -- `first` can be inside phrasing like `<b>`; what follows that phrasing moves out too --
-        moved = [first, *first.itersiblings()]
-        parent = first.getparent()
-        while parent is not e:
-            moved[-1].tail = ((moved[-1].tail or "") + (parent.tail or "")) or None
-            parent.tail = None
-            moved.extend(parent.itersiblings())
-            parent = parent.getparent()
-        tail, e.tail = e.tail, None
-        anchor = e
-        for m in moved:
-            anchor.addnext(m)
-            anchor = m
-        if tail:
-            anchor.tail = (anchor.tail or "") + tail
+        if first is not None:
+            _move_out(first, e)
+
+
+def _move_out(first: etree._Element, e: etree._Element) -> None:
+    """Move `first`, a descendant of `e`, and everything after it in `e` to directly after `e`."""
+    # -- `first` can be inside phrasing like `<b>`; what follows that phrasing moves out too --
+    moved = [first, *first.itersiblings()]
+    parent = first.getparent()
+    while parent is not e:
+        moved[-1].tail = ((moved[-1].tail or "") + (parent.tail or "")) or None
+        parent.tail = None
+        moved.extend(parent.itersiblings())
+        parent = parent.getparent()
+    tail, e.tail = e.tail, None
+    anchor = e
+    for m in moved:
+        anchor.addnext(m)
+        anchor = m
+    if tail:
+        anchor.tail = (anchor.tail or "") + tail
 
 
 # ------------------------------------------------------------------------------------------------

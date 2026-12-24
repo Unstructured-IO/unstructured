@@ -1127,6 +1127,42 @@ def test_partition_html_keeps_blocks_after_an_unclosed_ruby_annotation(
     assert [e.text for e in partition_html(text=html)] == expected_texts
 
 
+@pytest.mark.parametrize(
+    ("html", "expected_html"),
+    [
+        (
+            "<table><tr><td><ruby>大阪<rt>おおさか<td>second</td></tr>"
+            "<tr><td>row 2</td></tr></table>",
+            "<table><tr><td>大阪</td><td>second</td></tr><tr><td>row 2</td></tr></table>",
+        ),
+        (
+            "<table><tr><td><ruby>大阪<rt>おおさか<tr><td>row 2</td></tr></table>",
+            "<table><tr><td>大阪</td></tr><tr><td>row 2</td></tr></table>",
+        ),
+        (
+            "<table><thead><tr><th><ruby>大<rt>おお<th>B<tbody><tr><td>c</td></tr></table>",
+            "<table><thead><tr><th>大</th><th>B</th></tr></thead>"
+            "<tbody><tr><td>c</td></tr></tbody></table>",
+        ),
+        (
+            "<table><caption><ruby>大<rt>おお<tr><td>x</td></tr></table>",
+            "<table><caption>大</caption><tr><td>x</td></tr></table>",
+        ),
+        # -- each cell leaves its own annotation open --
+        (
+            "<table><tr><td><ruby>東<rt>とう<td><ruby>京<rt>きょう<td>都</td></tr></table>",
+            "<table><tr><td>東</td><td>京</td><td>都</td></tr></table>",
+        ),
+    ],
+)
+def test_partition_html_keeps_table_parts_after_an_unclosed_ruby_annotation(
+    html: str, expected_html: str
+):
+    (table,) = partition_html(text=html)
+
+    assert table.metadata.text_as_html == expected_html
+
+
 def test_partition_html_leaves_ruby_text_out_of_table_cells():
     (table,) = partition_html(
         text=(
