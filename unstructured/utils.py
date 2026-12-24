@@ -99,6 +99,16 @@ def loads_strict_json(text: str) -> Any:
     return json.loads(text, parse_constant=_reject_json_constant)
 
 
+# Before `inspect.markcoroutinefunction` (Python 3.12), libraries such as asgiref marked a sync
+# callable that returns an awaitable with this attribute. The deprecated
+# `asyncio.iscoroutinefunction` honours it and `inspect.iscoroutinefunction` does not.
+_LEGACY_COROUTINE_MARKER = getattr(asyncio.coroutines, "_is_coroutine", object())
+
+
+def _has_legacy_coroutine_marker(func: Callable[..., Any]) -> bool:
+    return getattr(func, "_is_coroutine", None) is _LEGACY_COROUTINE_MARKER
+
+
 def requires_dependencies(
     dependencies: str | list[str],
     extras: Optional[str] = None,
@@ -132,7 +142,7 @@ def requires_dependencies(
             run_check()
             return await func(*args, **kwargs)
 
-        if asyncio.iscoroutinefunction(func):
+        if inspect.iscoroutinefunction(func) or _has_legacy_coroutine_marker(func):
             return wrapper_async
         return wrapper
 
