@@ -77,7 +77,8 @@ def test_partition_email_from_spooled_temp_file_can_partition_an_email():
         assert partition_email(file=file) == EXPECTED_OUTPUT
 
 
-def test_partition_email_reads_a_file_like_object_that_cannot_seek():
+@pytest.mark.parametrize("buffering", [0, -1])
+def test_partition_email_reads_a_file_like_object_that_cannot_seek(buffering):
     with open(example_doc_path("eml/fake-email.eml"), "rb") as f:
         eml_bytes = f.read()
 
@@ -86,13 +87,57 @@ def test_partition_email_reads_a_file_like_object_that_cannot_seek():
     reader_fd, writer_fd = os.pipe()
     with os.fdopen(writer_fd, "wb") as writer:
         writer.write(eml_bytes)
-    with os.fdopen(reader_fd, "rb") as reader:
+    with os.fdopen(reader_fd, "rb", buffering=buffering) as reader:
         assert not reader.seekable()
         elements = partition_email(file=reader)
         assert reader.read() == b""
         assert not reader.closed
 
     assert elements == expected
+
+
+@pytest.mark.parametrize("buffering", [0, -1])
+def test_partition_email_does_not_parse_a_nonblocking_pipe_prefix(buffering):
+    reader_fd, writer_fd = os.pipe()
+    with (
+        os.fdopen(reader_fd, "rb", buffering=buffering) as reader,
+        os.fdopen(writer_fd, "wb") as writer,
+    ):
+        os.set_blocking(reader_fd, False)
+        writer.write(b"Subject: test\nContent-Type: text/plain\n\nPartial body.")
+        writer.flush()
+        with pytest.raises(ValueError, match="would block"):
+            partition_email(file=reader)
+        assert not reader.closed
+
+
+def test_partition_email_rewinds_io_base_with_inherited_seekable():
+    class RewindableAdapter(io.IOBase):
+        def __init__(self, data):
+            self.stream = io.BytesIO(data)
+
+        def read(self, size=-1):
+            return self.stream.read(size)
+
+        def seek(self, offset, whence=0):
+            return self.stream.seek(offset, whence)
+
+    with open(example_doc_path("eml/fake-email.eml"), "rb") as f:
+        eml_bytes = f.read()
+    expected = partition_email(file=io.BytesIO(eml_bytes))
+    stream = RewindableAdapter(eml_bytes)
+    assert not stream.seekable()
+    stream.read(350)
+    assert partition_email(file=stream) == expected
+
+
+def test_partition_email_propagates_unrelated_seek_error():
+    class BrokenSeek(io.BytesIO):
+        def seek(self, offset, whence=0):
+            raise OSError("seek failed")
+
+    with pytest.raises(OSError, match="seek failed"):
+        partition_email(file=BrokenSeek(b"Subject: test\n\nMessage"))
 
 
 def test_partition_email_still_rewinds_a_seekable_file():

@@ -11,6 +11,7 @@ import email
 import email.encoders
 import email.policy
 import email.utils
+import errno
 import io
 import os
 import re
@@ -82,8 +83,8 @@ def partition_email(
     Args:
         filename: str path of the target file.
         file: A file-like object open for reading bytes (not str) e.g. --> open(filename, "rb").
-            A stream that cannot seek back, such as the read end of a pipe, is read once from
-            where it stands.
+            If seeking is unsupported, read from the current position to EOF. A read returning
+            None instead of bytes raises ValueError; BlockingIOError propagates.
         content_source: The preferred message body. Many emails contain both a plain-text and an
             HTML version of the message body. By default, the HTML version will be used when
             available. Specifying "text/plain" will cause the plain-text version to be preferred.
@@ -132,6 +133,7 @@ class EmailPartitioningContext:
     ):
         self._file_path = file_path
         self._file = file
+        self._cannot_rewind = False
         self._content_source = content_source
         self._metadata_file_path = metadata_file_path
         self._metadata_last_modified = metadata_last_modified
@@ -270,7 +272,19 @@ class EmailPartitioningContext:
 
         assert self._file is not None
 
-        file_bytes = self._file.read()
+        if self._cannot_rewind:
+            # A non-blocking pipe can return a prefix before the writer has finished.
+            with io.BytesIO() as data:
+                while True:
+                    chunk = cast("bytes | None", self._file.read(1024 * 1024))
+                    if chunk is None:
+                        raise ValueError("file cannot be read to its end: a read would block")
+                    if not chunk:
+                        break
+                    data.write(chunk)
+                file_bytes = data.getvalue()
+        else:
+            file_bytes = self._file.read()
 
         return cast(EmailMessage, email.message_from_bytes(file_bytes, policy=email.policy.default))
 
@@ -338,10 +352,16 @@ class EmailPartitioningContext:
                 self._file.read(0), bytes
             ):
                 raise ValueError("file object must be opened in binary mode")
-            # -- a stream that cannot seek back, such as the read end of a pipe, is read once
-            # -- from where it stands, the same way partition_json() accepts it --
-            if not hasattr(self._file, "seekable") or self._file.seekable():
+            # -- attempt the rewind even if seekable() reports False: custom adapters can
+            # -- support seek() without overriding IOBase.seekable() --
+            try:
                 self._file.seek(0)
+            except io.UnsupportedOperation:
+                self._cannot_rewind = True
+            except OSError as exc:
+                if exc.errno != errno.ESPIPE:
+                    raise
+                self._cannot_rewind = True
 
         if self._content_source not in VALID_CONTENT_SOURCES:
             raise ValueError(
