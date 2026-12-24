@@ -622,7 +622,13 @@ def get_sanitized_attributes(soup: Tag, tag_name: str | None = None) -> dict[str
     Returns:
         dict: A dictionary with the safe subset of attributes.
     """
-    return sanitize_attributes(dict(soup.attrs), tag_name=tag_name)  # type: ignore[return-value]
+    # -- BeautifulSoup stores multi-valued HTML attributes (e.g. `rel`, `headers`) as lists;
+    # -- join them before sanitization so downstream helpers see standard HTML strings. --
+    attributes: dict[str, object] = {
+        key: " ".join(str(item) for item in value) if isinstance(value, (list, tuple)) else value
+        for key, value in soup.attrs.items()
+    }
+    return sanitize_attributes(attributes, tag_name=tag_name)  # type: ignore[return-value]
 
 
 # -- Backwards-compatible alias; the previous name implied it html-escaped, which
