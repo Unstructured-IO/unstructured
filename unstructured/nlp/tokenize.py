@@ -10,13 +10,16 @@ import sysconfig
 import tempfile
 import urllib.error
 import urllib.request
-from functools import lru_cache
-from typing import Final, List, Tuple
+from functools import lru_cache, wraps
+from typing import TYPE_CHECKING, Callable, Final, List, Protocol, Tuple, TypeVar, cast
 
 import spacy
 from filelock import FileLock
 
 from unstructured.partition.utils.config import env_config
+
+if TYPE_CHECKING:
+    from functools import _CacheInfo, _CacheParameters
 
 logger = logging.getLogger(__name__)
 
@@ -220,17 +223,47 @@ def sent_tokenize(text: str) -> List[str]:
     return list(_tokenize_for_cache(text))
 
 
-@lru_cache(maxsize=CACHE_MAX_SIZE)
+_T = TypeVar("_T")
+
+
+class _CachedList(Protocol[_T]):
+    __name__: str
+    __qualname__: str
+
+    def __call__(self, text: str) -> List[_T]: ...
+    def __wrapped__(self, text: str) -> List[_T]: ...
+    def cache_clear(self) -> None: ...
+    def cache_info(self) -> _CacheInfo: ...
+    def cache_parameters(self) -> _CacheParameters: ...
+
+
+def _cache_list(func: Callable[[str], List[_T]]) -> _CachedList[_T]:
+    """Cache immutable values while keeping the public uncached list function."""
+
+    @lru_cache(maxsize=CACHE_MAX_SIZE)
+    def cached(text: str) -> Tuple[_T, ...]:
+        return tuple(func(text))
+
+    @wraps(func)
+    def wrapped(text: str) -> List[_T]:
+        return list(cached(text))
+
+    result = cast(_CachedList[_T], wrapped)
+    for name in ("cache_clear", "cache_info", "cache_parameters"):
+        setattr(result, name, getattr(cached, name))
+    return result
+
+
+@_cache_list
 def word_tokenize(text: str) -> List[str]:
-    """A wrapper around the spaCy word tokenizer with LRU caching enabled."""
+    """Return caller-owned tokens."""
     return [token.text for token in _process(text)]
 
 
-@lru_cache(maxsize=CACHE_MAX_SIZE)
+@_cache_list
 def pos_tag(text: str) -> List[Tuple[str, str]]:
-    """A wrapper around the spaCy POS tagger with LRU caching enabled."""
-    doc = _process(text)
-    return [(token.text, token.tag_) for token in doc]
+    """Return caller-owned part-of-speech tags."""
+    return [(token.text, token.tag_) for token in _process(text)]
 
 
 @lru_cache(maxsize=CACHE_MAX_SIZE)
