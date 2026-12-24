@@ -16,7 +16,7 @@ def post(monkeypatch: pytest.MonkeyPatch) -> Mock:
     response.status_code = 200
     response._content = json.dumps([[], []]).encode()
     post = Mock(return_value=response)
-    monkeypatch.setattr(api.requests, "post", post)
+    monkeypatch.setattr(api._APIKeySession, "post", post)
     return post
 
 
@@ -44,7 +44,8 @@ def test_batch_requires_one_nonempty_document_source(case: str, tmp_path: Path, 
         "paths_with_empty_streams": {"filenames": [str(filename)], "files": []},
     }[case]
 
-    with pytest.raises(ValueError):
+    match = "At least one document" if case in ("empty_files", "empty_filenames") else None
+    with pytest.raises(ValueError, match=match):
         api.partition_multiple_via_api(**kwargs)
 
     post.assert_not_called()
