@@ -25,6 +25,9 @@ _P = ParamSpec("_P")
 # -- marker (e.g. `partition(file=f)` with no `metadata_filename`).
 _ATTACHMENT_ELEMENT_ATTR = "_produced_by_attachment_partitioning"
 _attachment_ids = itertools.count(1)
+# -- used when `mark_as_attachment_element()` is called without an id; `new_attachment_id()` starts
+# -- at 1, so this never equals an allocated id --
+_UNSPECIFIED_ATTACHMENT_ID = 0
 
 
 def new_attachment_id() -> int:
@@ -39,8 +42,10 @@ def new_attachment_id() -> int:
 def mark_as_attachment_element(element: Element, attachment_id: int | None = None) -> None:
     """Record that `element` was produced by partitioning the attachment `attachment_id`.
 
-    When `attachment_id` is omitted a new one is allocated, so the element is a separate attachment
-    from any other. Mark all elements of one attachment with the same `new_attachment_id()` value.
+    When `attachment_id` is omitted a single fixed fallback id is used, so elements of one
+    attachment marked one at a time still belong together; such elements cannot be told apart from
+    those of another attachment marked the same way. To keep attachments apart, mark all elements
+    of each one with the same `new_attachment_id()` value.
 
     Attachment elements are partitioned by a nested `partition()` call, which assigns them their
     own (correct) source-document metadata. Marking them lets the containing document's partitioner
@@ -50,7 +55,7 @@ def mark_as_attachment_element(element: Element, attachment_id: int | None = Non
     """
     if attachment_identity(element) is None:
         if attachment_id is None:
-            attachment_id = new_attachment_id()
+            attachment_id = _UNSPECIFIED_ATTACHMENT_ID
         setattr(element, _ATTACHMENT_ELEMENT_ATTR, attachment_id)
 
 

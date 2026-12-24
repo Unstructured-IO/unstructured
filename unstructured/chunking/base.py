@@ -3868,7 +3868,8 @@ def is_in_next_source_document() -> BoundaryPredicate:
     attachment that follows still starts a new document. Such an element after an attachment's
     elements is not part of the attachment, every element of which is marked, so it also starts
     an unidentified document; that is the body of the next message when the elements of two
-    messages read without a filename are concatenated. A `PageBreak` never starts a document.
+    messages read without a filename are concatenated. A `PageBreak` never starts a document and
+    never changes the current one, whatever its metadata.
     Like `is_on_next_page()`, it keeps state for a single element-stream.
     """
     no_document_yet = object()
@@ -3877,10 +3878,14 @@ def is_in_next_source_document() -> BoundaryPredicate:
     def source_document_changed(element: Element) -> bool:
         nonlocal current_document
 
+        # -- a PageBreak has no text of its own, so it never starts a document. Its metadata can
+        # -- differ from the text around it (e.g. a filename but no file_directory when
+        # -- `metadata_filename` is a bare name), so it must not change the current document --
+        if isinstance(element, PageBreak):
+            return False
+
         document = _source_document(element)
         if document is None:
-            if isinstance(element, PageBreak):
-                return False
             if current_document is no_document_yet:
                 current_document = None
                 return False

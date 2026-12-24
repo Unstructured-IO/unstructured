@@ -26,6 +26,7 @@ from unstructured.partition.common.metadata import (
     attachment_identity,
     is_attachment_element,
     mark_as_attachment_element,
+    new_attachment_id,
 )
 from unstructured.partition.email import partition_email
 from unstructured.partition.msg import partition_msg
@@ -159,7 +160,7 @@ def test_chunk_by_title_combines_small_sections_of_one_document():
     ]
 
 
-def test_mark_as_attachment_element_allocates_an_attachment_id_when_none_is_given():
+def test_mark_as_attachment_element_uses_one_fallback_id_when_none_is_given():
     first, second = Text("One."), Text("Two.")
 
     mark_as_attachment_element(first)
@@ -167,7 +168,24 @@ def test_mark_as_attachment_element_allocates_an_attachment_id_when_none_is_give
 
     assert is_attachment_element(first)
     assert is_attachment_element(second)
-    assert attachment_identity(first) != attachment_identity(second)
+    # -- elements of one attachment marked one at a time stay one document --
+    assert attachment_identity(first) == attachment_identity(second)
+    assert attachment_identity(first) != new_attachment_id()
+
+
+@pytest.mark.parametrize("chunker", [chunk_elements, chunk_by_title])
+def test_page_break_with_partial_file_metadata_does_not_split_a_document(
+    chunker: Callable[..., list[Element]],
+):
+    # -- `partition(filename=<path>, metadata_filename=<bare name>, include_page_breaks=True)`
+    # -- gives text with the real `file_directory` and page breaks with none --
+    elements: list[Element] = [
+        Text("Page one.", metadata=ElementMetadata(filename="a.pdf", file_directory="/tmp")),
+        PageBreak("", metadata=ElementMetadata(filename="a.pdf")),
+        Text("Page two.", metadata=ElementMetadata(filename="a.pdf", file_directory="/tmp")),
+    ]
+
+    assert [c.text for c in chunker(elements)] == ["Page one.\n\nPage two."]
 
 
 def test_chunk_by_title_keeps_documents_apart_after_empty_images_without_orig_elements():
