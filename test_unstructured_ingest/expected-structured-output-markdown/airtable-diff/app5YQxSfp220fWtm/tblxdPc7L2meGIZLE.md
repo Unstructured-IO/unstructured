@@ -1,7 +1,7 @@
-<table border="1" class="dataframe">
+<table class="dataframe">
   <tbody>
     <tr>
-      <td></td>
+      <td/>
       <td>Assignee</td>
       <td>Checkboxes</td>
       <td>Dates</td>
@@ -11,12 +11,12 @@
     </tr>
     <tr>
       <td>0.0</td>
-      <td></td>
-      <td></td>
+      <td/>
+      <td/>
       <td>2023-08-26T14:00:00.000Z</td>
       <td>Name3</td>
       <td># Quis est enim, in quo sit cupiditas, quin recte cupidus dici possit?\nLorem ipsum dolor sit amet, consectetur adipiscing elit. _Sed ad rem redeamus;_ [Idemne, quod iucunde?](http://loripsum.net/) `Scisse enim te quis coarguere possit?` Si enim ita est, vide ne facinus facias, cum mori suadeas. Sed finge non solum callidum eum, qui aliquid improbe faciat, verum etiam praepotentem, ut M. Duo Reges: constructio interrete. [Ut optime, secundum naturam affectum esse possit.](http://loripsum.net/) [Quis negat?](http://loripsum.net/) Octavio fuit, cum illam severitatem in eo filio adhibuit, quem in adoptionem D. Itaque rursus eadem ratione, qua sum paulo ante usus, haerebitis.\n1. Deinde disputat, quod cuiusque generis animantium statui deceat extremum.\n2. Quasi vero, inquit, perpetua oratio rhetorum solum, non etiam philosophorum sit.\n3. Aliena dixit in physicis nec ea ipsa, quae tibi probarentur;\n- Ut proverbia non nulla veriora sint quam vestra dogmata.\n- Cum autem negant ea quicquam ad beatam vitam pertinere, rursus naturam relinquunt.\n- In motu et in statu corporis nihil inest, quod animadvertendum esse ipsa natura iudicet?\n- Qui ita affectus, beatum esse numquam probabis;\nQuae cum dixissem, Habeo, inquit Torquatus, ad quos ista referam, et, quamquam aliquid ipse poteram, tamen invenire malo paratiores. Quos nisi redarguimus, omnis virtus, omne decus, omnis vera laus deserenda est. Obscura, inquit, quaedam esse confiteor, nec tamen ab illis ita dicuntur de industria, sed inest in rebus ipsis obscuritas. Causa autem fuit huc veniendi ut quosdam hinc libros promerem. `Nosti, credo, illud: Nemo pius est, qui pietatem-;` Ratio ista, quam defendis, praecepta, quae didicisti, quae probas, funditus evertunt amicitiam, quamvis eam Epicurus, ut facit, in caelum efferat laudibus.\n## Nam Pyrrho, Aristo, Erillus iam diu abiecti.\nCur fortior sit, si illud, quod tute concedis, asperum et vix ferendum putabit? Huic ego, si negaret quicquam interesse ad beate vivendum quali uteretur victu, concederem, laudarem etiam; [Quonam, inquit, modo?](http://loripsum.net/) Non risu potius quam oratione eiciendum? Quae hic rei publicae vulnera inponebat, eadem ille sanabat. [At enim sequor utilitatem.](http://loripsum.net/) Sed quid minus probandum quam esse aliquem beatum nec satis beatum? Tum Torquatus: Prorsus, inquit, assentior;\n```\nIsta ipsa, quae tu breviter: regem, dictatorem, divitem\nsolum esse sapientem, a te quidem apte ac rotunde;\n\nIta relinquitur sola haec disciplina digna studiosis\ningenuarum artium, digna eruditis, digna claris viris, digna\nprincipibus, digna regibus.\n```\nQuid vero?\nHosne igitur laudas et hanc eorum, inquam, sententiam sequi nos censes oportere?\nHunc vos beatum;\nTum Torquatus: Prorsus, inquit, assentior;\nTenent mordicus.\nEt quod est munus, quod opus sapientiae?\nEfficiens dici potest.\nTu enim ista lenius, hic Stoicorum more nos vexat.\nNegare non possum.\nAn eum discere ea mavis, quae cum plane perdidiceriti nihil sciat?\n&gt; Illud enim rectum est quod katortwma dicebas contingitque sapienti soli, hoc autem inchoati cuiusdam officii est, non perfecti, quod cadere in non nullos insipientes potest. \n\n</td>
-      <td></td>
+      <td/>
     </tr>
     <tr>
       <td>1.0</td>

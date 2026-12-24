@@ -1,5 +1,6 @@
 """MSG attachments are documents, independent of local temporary-file naming limits."""
 
+import io
 import tempfile
 
 import pytest
@@ -95,3 +96,26 @@ def test_partition_msg_attachment_content_matches_the_standalone_document(
         for e in standalone_elements
     ]
     assert all(e.metadata.filename == filename for e in attachment_elements)
+
+
+def test_extensionless_long_csv_matches_path_and_stream_detection(monkeypatch):
+    pytest.importorskip("magic")
+    with open(example_doc_path("csv-with-long-lines.csv"), "rb") as source:
+        payload = source.read()
+    monkeypatch.setattr(Attachment, "file_name", property(lambda self: "unknown"))
+    monkeypatch.setattr(Attachment, "file_bytes", property(lambda self: payload))
+
+    elements = partition_msg(example_doc_path("fake-email-attachment.msg"))
+    attached = [e for e in elements if e.metadata.attached_to_filename]
+    standalone = partition(file=io.BytesIO(payload), metadata_filename="unknown")
+    for result in (attached, standalone):
+        assert len(result) == 1
+        assert result[0].category == "Table"
+        assert result[0].metadata.filetype == "text/csv"
+
+
+def test_audio_temp_suffix_is_bounded():
+    from unstructured.partition.audio import _audio_suffix
+
+    assert _audio_suffix(io.BytesIO(), "a." + "x" * 250) == ".wav"
+    assert _audio_suffix(io.BytesIO(), "recording.mp3") == ".mp3"
