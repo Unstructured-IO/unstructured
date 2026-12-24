@@ -45,9 +45,9 @@ def test_automatic_numbering_preserves_list_classification_and_nesting(
     elements = partition_serialized(presentation)
 
     assert len(elements) == 1
-    assert isinstance(elements[0], ListItem)
+    assert isinstance(elements[0], Title if title_shape else ListItem)
     assert elements[0].text == "REFERENCE"
-    assert elements[0].metadata.category_depth == level
+    assert elements[0].metadata.category_depth == (0 if title_shape else level)
     assert elements[0].metadata.page_number == 1
 
 
@@ -68,9 +68,9 @@ def test_picture_bullets_are_list_items(title_shape, level):
     elements = partition_serialized(presentation)
 
     assert len(elements) == 1
-    assert isinstance(elements[0], ListItem)
+    assert isinstance(elements[0], Title if title_shape else ListItem)
     assert elements[0].text == "REFERENCE"
-    assert elements[0].metadata.category_depth == level
+    assert elements[0].metadata.category_depth == (0 if title_shape else level)
 
 
 @pytest.mark.parametrize("title_shape", [False, True])
@@ -92,7 +92,7 @@ def test_existing_character_bullets_keep_their_classification(title_shape):
 def test_no_bullet_and_bullet_formatting_alone_do_not_create_list_items(title_shape, properties):
     presentation, paragraph = make_paragraph(title_shape)
     paragraph.text = "REFERENCE"
-    paragraph._p.append(parse_xml("<a:pPr %s>%s</a:pPr>" % (nsdecls("a"), properties)))
+    paragraph._p.get_or_add_pPr().append(parse_xml(properties.replace("/>", f" {nsdecls('a')}/>")))
 
     element = partition_serialized(presentation)[0]
 
@@ -118,13 +118,12 @@ def test_blank_numbered_paragraph_does_not_emit_an_empty_item_or_change_the_next
     elements = partition_serialized(presentation)
 
     assert len(elements) == 1
-    assert isinstance(elements[0], ListItem)
-    assert elements[0].metadata.category_depth == 2
+    assert isinstance(elements[0], Title if title_shape else ListItem)
+    assert elements[0].metadata.category_depth == (0 if title_shape else 2)
 
 
-@pytest.mark.parametrize("title_shape", [False, True])
-def test_numbered_items_do_not_create_spurious_title_chunk_boundaries(title_shape):
-    presentation, first = make_paragraph(title_shape)
+def test_numbered_items_do_not_create_spurious_title_chunk_boundaries():
+    presentation, first = make_paragraph(False)
     text_frame = first._parent
     for index, text in enumerate(["STEP ONE", "STEP TWO", "STEP THREE"]):
         paragraph = first if index == 0 else text_frame.add_paragraph()
@@ -143,3 +142,19 @@ def test_numbered_items_do_not_create_spurious_title_chunk_boundaries(title_shap
     assert len(chunks) == 1
     assert chunks[0].text == "STEP ONE\n\nSTEP TWO\n\nSTEP THREE"
     assert all(isinstance(item, ListItem) for item in chunks[0].metadata.orig_elements)
+
+
+def test_numbered_slide_title_starts_a_new_section():
+    presentation, first = make_paragraph(True)
+    first.text = "First section"
+    slide = presentation.slides.add_slide(presentation.slide_layouts[0])
+    title = slide.shapes.title.text_frame.paragraphs[0]
+    title.text = "Second section"
+    title._p.get_or_add_pPr().append(
+        parse_xml('<a:buAutoNum %s type="arabicPeriod"/>' % nsdecls("a"))
+    )
+    chunks = partition_serialized(
+        presentation, chunking_strategy="by_title", combine_text_under_n_chars=0
+    )
+    assert [chunk.text for chunk in chunks] == ["First section", "Second section"]
+    assert isinstance(chunks[1].metadata.orig_elements[0], Title)

@@ -7,10 +7,12 @@ unlike the `.ppt` format which was binary and proprietary.
 from __future__ import annotations
 
 import math
+from copy import copy
 from functools import cached_property
-from typing import IO, Any, Iterator, Protocol, Sequence, cast
+from typing import IO, Any, Iterator, NamedTuple, Protocol, Sequence, cast
 
 import pptx
+from pptx.exc import PythonPptxError
 from pptx.oxml.ns import qn
 from pptx.presentation import Presentation
 from pptx.shapes.autoshape import Shape
@@ -23,7 +25,11 @@ from pptx.slide import Slide
 from pptx.text.text import _Paragraph  # pyright: ignore [reportPrivateUsage]
 
 from unstructured.chunking import add_chunking_strategy
-from unstructured.common.html_table import HtmlTable, htmlify_matrix_of_spanned_cell_texts
+from unstructured.common.html_table import (
+    HtmlTable,
+    htmlify_matrix_of_cell_texts,
+    htmlify_matrix_of_spanned_cell_texts,
+)
 from unstructured.documents.elements import (
     Element,
     ElementMetadata,
@@ -36,6 +42,7 @@ from unstructured.documents.elements import (
     Title,
 )
 from unstructured.file_utils.model import FileType
+from unstructured.logger import logger
 from unstructured.partition.common.common import rewind_if_spooled
 from unstructured.partition.common.metadata import apply_metadata, get_last_modified_date
 from unstructured.partition.text_type import (
@@ -48,6 +55,40 @@ from unstructured.telemetry import partition_runtime_telemetry
 from unstructured.utils import is_temp_file_path
 
 DETECTION_ORIGIN = "pptx"
+_MAX_CHART_CELLS = 100_000
+_MAX_CHART_CHARS = 12_000_000
+_MAX_CHART_POINTS = 300_000
+
+
+class _ChartLimit(Exception):
+    """A chart would exceed the presentation's remaining extraction budget."""
+
+
+class _ChartOutput(NamedTuple):
+    text: str
+    html: str | None
+    cells: int
+    chars: int
+
+
+class _ChartBudget:
+    def __init__(self) -> None:
+        self.cells = _MAX_CHART_CELLS
+        self.chars = _MAX_CHART_CHARS
+        self.points = _MAX_CHART_POINTS
+        self.warned = False
+
+    def warn(self) -> None:
+        if not self.warned:
+            logger.warning("Skipping PPTX chart content exceeding presentation budget")
+            self.warned = True
+
+    def charge(self, text: str, copies: int = 1) -> None:
+        # Reserve room for HTML escaping, including six-character numeric entities.
+        cost = 6 * len(text) * copies
+        if cost > self.chars:
+            raise _ChartLimit
+        self.chars -= cost
 
 
 def _break_lines(text: str) -> str:
@@ -57,6 +98,113 @@ def _break_lines(text: str) -> str:
     element text.
     """
     return text.replace("\v", "\n")
+
+
+def _chart_cache(source: Any) -> Any:
+    """Return locally cached chart data without resolving a workbook reference."""
+    if source is None:
+        return None
+    caches = source.xpath(
+        "./c:strRef/c:strCache | ./c:numRef/c:numCache | "
+        "./c:multiLvlStrRef/c:multiLvlStrCache | ./c:strLit | ./c:numLit"
+    )
+    return caches[0] if caches else None
+
+
+def _chart_cache_extent(cache: Any, limit: int) -> int:
+    """Validate declared sizes and sparse indices before allocating chart rows."""
+    if cache is None:
+        return 0
+    extent = 0
+    for count in cache.iter(qn("c:ptCount")):
+        size = int(count.get("val"))
+        if size < 0 or size > _MAX_CHART_CELLS:
+            raise ValueError("chart cache exceeds the output cell limit")
+    for point in cache.iter(qn("c:pt")):
+        index = int(point.get("idx"))
+        if index >= limit:
+            raise _ChartLimit
+        if index < 0:
+            raise ValueError("chart point index exceeds the output cell limit")
+        extent = max(extent, index + 1)
+    return extent
+
+
+def _chart_cache_points(cache: Any) -> dict[int, str]:
+    """Read explicit points by their original index, keeping empty values empty."""
+    if cache is None:
+        return {}
+    points: dict[int, str] = {}
+    for point in cache.findall(qn("c:pt")):
+        index = int(point.get("idx"))
+        if index in points:
+            raise ValueError("chart cache contains duplicate point indices")
+        value = point.find(qn("c:v"))
+        points[index] = _break_lines(value.text or "") if value is not None else ""
+    return points
+
+
+def _chart_cached_text(source: Any) -> str:
+    """Read a literal string or a locally cached single-cell chart reference."""
+    if source is None:
+        return ""
+    values = source.xpath("./c:v | ./c:strRef/c:strCache/c:pt[@idx='0']/c:v")
+    return _break_lines(values[0].text or "") if values else ""
+
+
+def _chart_plot_rows(plot: Any, budget: _ChartBudget) -> list[list[str]]:
+    """Build a bounded category table with index-aligned cached series values."""
+    cell_limit = budget.cells
+    if not cell_limit or not budget.points:
+        raise _ChartLimit
+    # Charge the scan even when a duplicate index or invalid cache later rejects the plot.
+    for _ in plot.iter(qn("c:pt")):
+        if not budget.points:
+            raise _ChartLimit
+        budget.points -= 1
+    series = plot.findall(qn("c:ser"))
+    if not series:
+        return []
+    categories = _chart_cache(series[0].find(qn("c:cat")))
+    category_count = _chart_cache_extent(categories, cell_limit)
+    levels = categories.findall(qn("c:lvl")) if categories is not None else []
+    levels = levels or [categories]
+    value_caches = [_chart_cache(item.find(qn("c:val"))) for item in series]
+    row_count = max(
+        category_count, *(_chart_cache_extent(cache, cell_limit) for cache in value_caches)
+    )
+    if not row_count:
+        return []
+    depth = len(levels)
+    if (row_count + 1) * (depth + len(series)) > cell_limit:
+        raise _ChartLimit
+    budget.cells -= (row_count + 1) * (depth + len(series))
+
+    labels = [_chart_cache_points(level) for level in reversed(levels)]
+    values = [_chart_cache_points(cache) for cache in value_caches]
+    headers = ["Category"] if depth == 1 else [f"Category {i + 1}" for i in range(depth)]
+    headers.extend(_chart_cached_text(item.find(qn("c:tx"))) for item in series)
+    for header in headers:
+        budget.charge(header)
+    for points in labels[:-1]:
+        end = row_count
+        for start in sorted(points, reverse=True):
+            budget.charge(points[start], end - start)
+            end = start
+    for points in [labels[-1], *values]:
+        for value in points.values():
+            budget.charge(value)
+    rows = [headers]
+    parents = [""] * (depth - 1)
+    for index in range(row_count):
+        for level, points in enumerate(labels[:-1]):
+            if index in points:
+                parents[level] = points[index]
+        row = [*parents, labels[-1].get(index, "")]
+        for points in values:
+            row.append(points.get(index, ""))
+        rows.append(row)
+    return rows
 
 
 def _group_transform(group: Any) -> tuple[int, int, int, int, int, int, int, int] | None:
@@ -135,6 +283,7 @@ def partition_pptx(
     include_page_breaks: bool = True,
     include_slide_notes: bool | None = None,
     include_hidden_slides: bool = True,
+    include_chart_data: bool = True,
     include_off_slide_shapes: bool = False,
     infer_table_structure: bool = True,
     starting_page_number: int = 1,
@@ -157,6 +306,13 @@ def partition_pptx(
         If False, skip slides marked hidden, including their notes and pictures. Page numbers
         retain the original slide positions, including any starting_page_number offset.
         Defaults to True to retain content from all slides.
+    include_chart_data
+        If True, include chart titles and cached category-chart data as tables. Chart output is
+        limited per presentation to 100,000 cells, 300,000 scanned points and 2 million text
+        characters including titles and repeated labels. Oversized or malformed chart content
+        is skipped with a warning while other slide content is retained. Category labels,
+        series names and raw numeric values are read from the presentation; external workbooks
+        are not opened. XY/scatter and bubble data are not interpreted as category tables.
     include_off_slide_shapes
         If True, also include text from shapes that are mostly outside the slide.
     infer_table_structure
@@ -176,6 +332,7 @@ def partition_pptx(
         include_page_breaks=include_page_breaks,
         include_slide_notes=include_slide_notes,
         include_hidden_slides=include_hidden_slides,
+        include_chart_data=include_chart_data,
         include_off_slide_shapes=include_off_slide_shapes,
         infer_table_structure=infer_table_structure,
         strategy=strategy,
@@ -190,6 +347,8 @@ class _PptxPartitioner:
 
     def __init__(self, opts: PptxPartitionerOptions):
         self._opts = opts
+        self._chart_budget = _ChartBudget()
+        self._chart_parts: dict[object, list[_ChartOutput]] = {}
 
     @classmethod
     def iter_presentation_elements(cls, opts: PptxPartitionerOptions) -> Iterator[Element]:
@@ -230,6 +389,9 @@ class _PptxPartitioner:
                 if shape.has_table:
                     assert isinstance(shape, GraphicFrame)
                     yield from self._iter_table_element(shape)
+                elif shape.has_chart:
+                    assert isinstance(shape, GraphicFrame)
+                    yield from self._iter_chart_elements(shape)
                 elif shape.has_text_frame:
                     assert isinstance(shape, Shape)
                     if shape == title_shape:
@@ -239,8 +401,107 @@ class _PptxPartitioner:
                 elif isinstance(shape, Picture):
                     yield from self._iter_picture_elements(shape)
 
-                # -- otherwise ditch it, this would include charts, connectors (lines),
+                # -- otherwise ditch it, this would include connectors (lines),
                 # -- and free-form shapes (squiggly lines). Lines don't have text.
+
+    def _iter_chart_elements(self, shape: GraphicFrame) -> Iterator[Element]:
+        """Read chart titles and category data from the chart's local cache."""
+        if not self._opts.include_chart_data or self._shape_is_off_slide(shape):
+            return
+        try:
+            chart = shape.chart
+            part = chart.part
+        except (AttributeError, KeyError, IndexError, TypeError, ValueError, PythonPptxError):
+            logger.warning("Skipping malformed PPTX chart")
+            return
+
+        # Cache content only. Each frame needs its own slide metadata and output charge.
+        if part not in self._chart_parts:
+            self._chart_parts[part] = list(self._read_chart_part(chart))
+        for item in self._chart_parts[part]:
+            budget = self._chart_budget
+            if item.cells > budget.cells or item.chars > budget.chars:
+                budget.warn()
+                continue
+            try:
+                element: Element
+                if item.cells:
+                    metadata = self._opts.table_metadata(
+                        item.html if self._opts.infer_table_structure else None
+                    )
+                    element = Table(
+                        text=item.text, metadata=metadata, detection_origin=DETECTION_ORIGIN
+                    )
+                else:
+                    element = Title(
+                        text=item.text,
+                        metadata=self._opts.text_metadata(category_depth=1),
+                        detection_origin=DETECTION_ORIGIN,
+                    )
+            except (TypeError, ValueError, NotImplementedError, PythonPptxError, IndexError):
+                logger.warning("Skipping unsupported PPTX chart plot")
+                continue
+            budget.cells -= item.cells
+            budget.chars -= item.chars
+            yield element
+
+    def _read_chart_part(self, chart: Any) -> Iterator[_ChartOutput]:
+        """Bound cached output by available space without charging rejected plots."""
+        remaining = copy(self._chart_budget)
+        try:
+            if chart.has_title:
+                chart_title = chart.chart_title
+                title = (
+                    _break_lines(chart_title.text_frame.text)
+                    if chart_title.has_text_frame
+                    else _chart_cached_text(chart_title._element.find(qn("c:tx")))
+                ).strip()
+                if title:
+                    try:
+                        remaining.charge(title)
+                    except _ChartLimit:
+                        self._chart_budget.warn()
+                    else:
+                        cost = self._chart_budget.chars - remaining.chars
+                        yield _ChartOutput(title, None, 0, cost)
+            area = chart._chartSpace.find(f"{qn('c:chart')}/{qn('c:plotArea')}")
+            if area is None:
+                raise ValueError("missing plot area")
+        except (AttributeError, KeyError, IndexError, TypeError, ValueError, PythonPptxError):
+            logger.warning("Skipping malformed PPTX chart")
+            return
+
+        for plot in area:
+            if not isinstance(plot.tag, str) or not plot.tag.endswith("Chart"):
+                continue
+            if plot.tag in (qn("c:scatterChart"), qn("c:bubbleChart")):
+                continue
+            if plot.tag in (qn("c:surfaceChart"), qn("c:surface3DChart")):
+                logger.warning("Skipping unsupported PPTX chart plot")
+                continue
+            trial = copy(remaining)
+            try:
+                rows = _chart_plot_rows(plot, trial)
+                if not rows:
+                    continue
+                html_table = HtmlTable.from_html_text(htmlify_matrix_of_cell_texts(rows))
+                item = _ChartOutput(
+                    html_table.text,
+                    html_table.html if self._opts.infer_table_structure else None,
+                    remaining.cells - trial.cells,
+                    remaining.chars - trial.chars,
+                )
+            except _ChartLimit:
+                self._chart_budget.warn()
+                continue
+            except (TypeError, ValueError, NotImplementedError, PythonPptxError, IndexError):
+                logger.warning("Skipping unsupported PPTX chart plot")
+                continue
+            finally:
+                # A rejected plot still required a scan, but produced no cells or text.
+                self._chart_budget.points = remaining.points = trial.points
+            remaining = trial
+            yield item
 
     def _is_bulleted_paragraph(self, paragraph: _Paragraph) -> bool:
         """True when `paragraph` explicitly specifies a character, numbered or picture bullet.
@@ -283,6 +544,26 @@ class _PptxPartitioner:
         PicturePartitionerCls = self._opts.picture_partitioner
         yield from PicturePartitionerCls.iter_elements(picture, self._opts)
 
+    def _paragraph_metadata(self, paragraph: _Paragraph, category_depth: int) -> ElementMetadata:
+        """Preserve explicit run and paragraph-default bold/italic formatting."""
+        metadata = self._opts.text_metadata(category_depth=category_depth)
+        contents: list[str] = []
+        tags: list[str] = []
+        for run in paragraph.runs:
+            text = _break_lines(run.text).strip()
+            if not text:
+                continue
+            for attribute, tag in (("bold", "b"), ("italic", "i")):
+                emphasized = getattr(run.font, attribute)
+                if emphasized is None:
+                    emphasized = getattr(paragraph.font, attribute)
+                if emphasized:
+                    contents.append(text)
+                    tags.append(tag)
+        metadata.emphasized_text_contents = contents or None
+        metadata.emphasized_text_tags = tags or None
+        return metadata
+
     def _iter_shape_elements(self, shape: Shape) -> Iterator[Element]:
         """Generate Text or subtype element for each paragraph in `shape`."""
         if self._shape_is_off_slide(shape):
@@ -294,7 +575,7 @@ class _PptxPartitioner:
                 continue
 
             level = paragraph.level or 0
-            metadata = self._opts.text_metadata(category_depth=level)
+            metadata = self._paragraph_metadata(paragraph, category_depth=level)
 
             if self._is_bulleted_paragraph(paragraph):
                 yield ListItem(text=text, metadata=metadata, detection_origin=DETECTION_ORIGIN)
@@ -308,7 +589,7 @@ class _PptxPartitioner:
                 )
             elif is_possible_title(text):
                 # If text is a title but not the title shape increment the category depth)
-                metadata = self._opts.text_metadata(category_depth=level + 1)
+                metadata.category_depth = level + 1
                 yield Title(text=text, metadata=metadata, detection_origin=DETECTION_ORIGIN)
             else:
                 yield Text(text=text, metadata=metadata, detection_origin=DETECTION_ORIGIN)
@@ -355,24 +636,24 @@ class _PptxPartitioner:
             if text.strip() == "":
                 continue
 
-            if self._is_bulleted_paragraph(paragraph):
+            if paragraph._p.xpath("./a:pPr/a:buChar"):
                 bullet_depth = paragraph.level or 0
                 yield ListItem(
                     text=text,
-                    metadata=self._opts.text_metadata(category_depth=bullet_depth),
+                    metadata=self._paragraph_metadata(paragraph, category_depth=bullet_depth),
                     detection_origin=DETECTION_ORIGIN,
                 )
             elif is_email_address(text):
                 yield EmailAddress(
                     text=text,
-                    metadata=self._opts.text_metadata(category_depth=depth),
+                    metadata=self._paragraph_metadata(paragraph, category_depth=depth),
                     detection_origin=DETECTION_ORIGIN,
                 )
             else:
                 # increment the category depth by the paragraph increment in the shape
                 yield Title(
                     text=text,
-                    metadata=self._opts.text_metadata(category_depth=depth),
+                    metadata=self._paragraph_metadata(paragraph, category_depth=depth),
                     detection_origin=DETECTION_ORIGIN,
                 )
                 depth += 1  # Cannot enumerate because we want to skip empty paragraphs
@@ -399,7 +680,7 @@ class _PptxPartitioner:
         """The python-pptx `Presentation` object loaded from the provided source file."""
         return pptx.Presentation(self._opts.pptx_file)
 
-    def _shape_is_off_slide(self, shape: Shape) -> bool:
+    def _shape_is_off_slide(self, shape: BaseShape) -> bool:
         # NOTE(robinson) - avoid processing shapes that are not on the actual slide
         if self._opts.include_off_slide_shapes:
             return False
@@ -419,7 +700,7 @@ class _PptxPartitioner:
         return visible_width * visible_height < 0.5 * width * height
 
     def _shape_slide_box(
-        self, shape: Shape
+        self, shape: BaseShape
     ) -> tuple[float | None, float | None, float | None, float | None]:
         """The bounding box of `shape` in slide coordinates.
 
@@ -511,6 +792,7 @@ class PptxPartitionerOptions:
         include_page_breaks: bool,
         include_slide_notes: bool | None,
         include_hidden_slides: bool = True,
+        include_chart_data: bool = True,
         include_off_slide_shapes: bool = False,
         infer_table_structure: bool,
         strategy: str,
@@ -521,6 +803,7 @@ class PptxPartitionerOptions:
         self._include_page_breaks = include_page_breaks
         self._include_slide_notes = include_slide_notes
         self._include_hidden_slides = include_hidden_slides
+        self._include_chart_data = include_chart_data
         self._include_off_slide_shapes = include_off_slide_shapes
         self._infer_table_structure = infer_table_structure
         self._strategy = strategy
@@ -552,6 +835,11 @@ class PptxPartitionerOptions:
     def include_hidden_slides(self) -> bool:
         """When True, include slides marked hidden in the presentation."""
         return self._include_hidden_slides
+
+    @cached_property
+    def include_chart_data(self) -> bool:
+        """When True, include chart titles and locally cached category data."""
+        return self._include_chart_data
 
     @cached_property
     def include_off_slide_shapes(self) -> bool:
