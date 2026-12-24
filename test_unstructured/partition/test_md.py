@@ -473,3 +473,44 @@ def test_partition_md_still_detects_the_encoding_when_none_is_given(tmp_path: pa
     elements = partition_md(filename=str(path))
 
     assert _CP1252_TEXT in " ".join(e.text for e in elements)
+
+
+# -- footnotes -----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        "https://example.com/annual-report.pdf",
+        "Unaudited",
+        "Excludes the sale of the Pune office.",
+    ],
+)
+def test_partition_md_keeps_a_footnote_and_its_marker(note: str):
+    """A footnote of one word or URL was read as a link definition, so its text was lost."""
+    elements = partition_md(text=f"Revenue grew 12%[^1] this year.\n\n[^1]: {note}\n")
+
+    assert [e.text for e in elements] == ["Revenue grew 12%[^1] this year.", f"[^1]: {note}"]
+    assert all(e.metadata.link_urls is None for e in elements)
+
+
+def test_partition_md_still_resolves_a_link_definition_next_to_a_footnote():
+    text = "See [the report][q3] and the note[^src].\n\n[^src]: Unaudited\n[q3]: https://example.com/q3\n"
+
+    elements = partition_md(text=text)
+
+    assert [e.text for e in elements] == [
+        "See the report and the note[^src].",
+        "[^src]: Unaudited",
+    ]
+    assert elements[0].metadata.link_urls == ["https://example.com/q3"]
+
+
+def test_partition_md_footnotes_extension_still_applies_when_requested():
+    text = "Revenue grew[^1].\n\n[^1]: Unaudited\n"
+
+    elements = partition_md(text=text, extensions=["footnotes"])
+
+    assert elements[0].metadata.link_urls == ["#fn:1"]
+    assert elements[1].category == ElementType.LIST_ITEM
+    assert elements[1].text.startswith("Unaudited")
