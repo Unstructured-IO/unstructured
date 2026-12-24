@@ -1645,6 +1645,16 @@ _EMPTY_READ_FORMS = [
     ("<form><table><tr><td><button>Remove</button></td></tr></table></form>", False),
     ("<form><section><button>Remove</button></section></form>", False),
     ("<form><header><h2>Basket</h2></header><button>Remove</button></form>", True),
+    (
+        "<form><table><caption>Actions</caption><tr><td><button>Remove</button></td></tr></table>"
+        "</form>",
+        False,
+    ),
+    (
+        '<form><table><tr><td><img src="x.png"><button>Remove</button></td></tr></table></form>',
+        False,
+    ),
+    ('<form><section><img alt="Remove"><button>Remove</button></section></form>', False),
 ]
 
 
@@ -1687,6 +1697,14 @@ def test_partition_html_still_reads_a_form_with_text_at_the_start_of_a_list_item
 
     assert [e.text for e in elements] == ["Qty 2", "Buy milk"]
     assert elements[0].category == "Table"
+
+
+def test_partition_html_keeps_math_alt_text_in_a_form_at_the_start_of_a_list_item():
+    elements = partition_html(
+        text='<ul><li><form><section><math alttext="x=1"></math></section></form>Buy milk</li></ul>'
+    )
+
+    assert [e.text for e in elements] == ["x=1", "Buy milk"]
 
 
 # ================================================================================================

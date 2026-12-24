@@ -955,9 +955,11 @@ class Form(Flow):
 
     @property
     def has_extractable_content(self) -> bool:
-        """True when this form holds text or an image outside elements whose content is discarded.
+        """True when this form holds content that would generate an element.
 
-        A form that is read but holds only controls, like a table of buttons, generates nothing.
+        That is text outside elements whose content is discarded, an image with a source, a
+        `<math>` with alt text, or a table with text in its cells. A form that is read but holds
+        only controls, like a table of buttons, generates nothing.
         """
         if (self.text or "").strip():
             return True
@@ -969,9 +971,53 @@ class Form(Flow):
                 return True
             if isinstance(e, (RemovedBlock, RemovedPhrasing)) or not isinstance(e.tag, str):
                 continue
-            if e.tag == "img" or (e.text or "").strip():
+            if isinstance(e, TableBlock):
+                if self._table_has_row_text(e):
+                    return True
+                continue
+            if isinstance(e, ImageBlock):
+                # -- like `ImageBlock`, an image without a source generates nothing --
+                if (e.get("data-src") or "").strip() or (e.get("src") or "").strip():
+                    return True
+            elif isinstance(e, Math) and (e.get("alttext") or "").strip():
+                return True
+            if (e.text or "").strip():
                 return True
             stack.extend(e)
+        return False
+
+    @classmethod
+    def _table_has_row_text(cls, table: TableBlock) -> bool:
+        """True when `table`, read in this form, would have text in a row.
+
+        Mirrors `TableBlock`: only `<td>` and `<th>` cells of its rows count, not a `<caption>`, and
+        a cell's text includes each image's non-blank `alt` but not the content of controls.
+        """
+        rows = [
+            tr
+            for child in table
+            for tr in ([child] if child.tag == "tr" else child)
+            if child.tag in ("tr", "thead", "tbody", "tfoot") and tr.tag == "tr"
+        ]
+        return any(
+            cls._cell_has_text(cell) for tr in rows for cell in tr if cell.tag in ("td", "th")
+        )
+
+    @classmethod
+    def _cell_has_text(cls, node: etree._Element) -> bool:
+        """True when `node` in a form table has text, as `TableBlock` reads a cell's text."""
+        if (node.text or "").strip():
+            return True
+        for child in node:
+            if child.tag == "img":
+                if (child.get("alt") or "").strip():
+                    return True
+            elif isinstance(child, (RemovedBlock, RemovedPhrasing)):
+                pass
+            elif isinstance(child.tag, str) and cls._cell_has_text(child):
+                return True
+            if (child.tail or "").strip():
+                return True
         return False
 
     @classmethod
