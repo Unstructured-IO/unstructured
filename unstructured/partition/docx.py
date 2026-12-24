@@ -16,6 +16,7 @@ from docx.document import Document
 from docx.enum.section import WD_SECTION_START
 from docx.oxml.ns import nsmap, qn
 from docx.oxml.table import CT_Tbl
+from docx.oxml.text.hyperlink import CT_Hyperlink
 from docx.oxml.text.paragraph import CT_P
 from docx.oxml.xmlchemy import BaseOxmlElement
 from docx.parts.document import DocumentPart
@@ -26,7 +27,6 @@ from docx.table import _Cell, _Row
 from docx.text.hyperlink import Hyperlink
 from docx.text.pagebreak import RenderedPageBreak
 from docx.text.paragraph import Paragraph
-from docx.text.run import Run
 from lxml import etree
 from typing_extensions import TypeAlias
 
@@ -280,6 +280,8 @@ class DocxPartitionerOptions:
         for part in document.part.package.iter_parts():
             if isinstance(part, (DocumentPart, HeaderPart, FooterPart)):
                 _unwrap_nested_content(part.element)
+                _unwrap_ruby_base(part.element)
+                _render_legacy_checkboxes(part.element)
         return document
 
     @cached_property
@@ -539,6 +541,9 @@ class _DocxPartitioner:
         if self._is_list_item(paragraph):
             clean_text = clean_bullets(text).strip()
             if clean_text:
+                # -- measured from the end because the text can repeat the removed bullet --
+                start = len(text.rstrip()) - len(clean_text)
+                self._clip_links(metadata, start, len(clean_text))
                 yield ListItem(
                     text=self._prefix_label(label, clean_text, metadata),
                     metadata=metadata,
@@ -576,6 +581,25 @@ class _DocxPartitioner:
                 {**link, "start_index": link["start_index"] + shift} for link in metadata.links
             ]
         return f"{label} {text}"
+
+    @staticmethod
+    def _clip_links(metadata: ElementMetadata, start: int, length: int) -> None:
+        """Make the links in `metadata` match text reduced to `length` characters from `start`.
+
+        A link that reaches outside the kept text loses those characters, and is removed when none
+        of its text is left.
+        """
+        if not metadata.links:
+            return
+        links: list[Link] = []
+        for link in metadata.links:
+            link_text, link_start = link["text"] or "", link["start_index"] - start
+            kept_text = link_text[max(0, -link_start) : max(0, length - link_start)]
+            if kept_text:
+                links.append(Link(text=kept_text, url=link["url"], start_index=max(0, link_start)))
+        metadata.links = links or None
+        metadata.link_texts = [link["text"] or "" for link in links] or None
+        metadata.link_urls = [link["url"] for link in links] or None
 
     def _convert_table_to_html(self, table: DocxTable) -> str | None:
         """HTML string version of `table`, or `None` when its layout-grid is too large.
@@ -1220,15 +1244,15 @@ class _DocxPartitioner:
             Word uses hyperlinks for internal "jumps" within the document, as well as for web and
             other external locations. Only generate the external ones.
             """
+            p = paragraph._p
             offset = 0
-            for item in paragraph.iter_inner_content():
-                if isinstance(item, Run):
-                    offset += len(item.text)
-                elif isinstance(item, Hyperlink):  # pyright: ignore[reportUnnecessaryIsInstance]
-                    text = item.text
-                    url = item.url
-                    start_index = offset
-                    offset += len(text)
+            # -- the items that make up `_paragraph_text()`, so the offsets fit that text --
+            for e in _PARAGRAPH_TEXT_XPATH(p, depth=_text_box_depth(p)):
+                text = e.text
+                start_index = offset
+                offset += len(text)
+                if isinstance(e, CT_Hyperlink):
+                    url = Hyperlink(e, paragraph).url
                     # -- docx hyperlinks include "internal" links, like a table-of-contents
                     # -- (TOC) entry has a jump to the named heading in the document (e.g.
                     # -- '#_Toc147925734'. Such links have a fragment but not an address
@@ -1395,6 +1419,52 @@ _UNWRAPPED_TAGS = frozenset(
 )
 
 
+def _render_legacy_checkboxes(root: BaseOxmlElement) -> None:
+    """Expose an uncached FORMCHECKBOX at its position in the surrounding text."""
+    for checkbox in root.xpath('.//w:r/w:fldChar[@w:fldCharType="begin"]/w:ffData/w:checkBox'):
+        begin = checkbox.getparent().getparent()
+        if not _is_uncached_checkbox(begin):
+            continue
+
+        # Word uses the default only when the user has not set a current state.
+        state = checkbox.find(_W + "checked")
+        if state is None:
+            state = checkbox.find(_W + "default")
+        checked = state is not None and state.get(_W + "val") not in _OFF_VALUES
+        marker = etree.Element(_W + "t")
+        marker.text = "☒" if checked else "☐"
+        begin.addnext(marker)
+
+
+def _is_uncached_checkbox(begin: etree._Element) -> bool:
+    """Check the instruction and existing result up to the end of this complex field."""
+
+    def following_tokens() -> Iterator[etree._Element]:
+        yield from begin.itersiblings()
+        for sibling in begin.getparent().itersiblings():
+            tokens = etree.iterwalk(sibling, events=("start",))
+            for _, token in tokens:
+                if token.tag in (_W + "del", _W + "moveFrom"):
+                    tokens.skip_subtree()
+                else:
+                    yield token
+
+    instructions = []
+    for token in following_tokens():
+        if token.tag == _W + "instrText":
+            instructions.append(token.text or "")
+        elif token.tag == _W + "t" and (token.text or "").strip():
+            return False
+        elif token.tag == _W + "fldChar":
+            kind = token.get(_W + "fldCharType")
+            if kind == "begin":
+                return False
+            if kind == "end":
+                instruction = "".join(instructions).split()
+                return bool(instruction) and instruction[0].upper() == "FORMCHECKBOX"
+    return False
+
+
 def _unwrap_nested_content(root: BaseOxmlElement) -> None:
     """Replace each wrapper element under `root` with its content, in place.
 
@@ -1426,6 +1496,26 @@ def _unwrap_nested_content(root: BaseOxmlElement) -> None:
         if children is None:
             continue
         index = parent.index(wrapper)
+        parent[index : index + 1] = children
+
+
+def _unwrap_ruby_base(root: BaseOxmlElement) -> None:
+    """Keep the visible base of East Asian ruby text where python-docx can read it.
+
+    A run's ``w:ruby`` contains pronunciation in ``w:rt`` and the corresponding document
+    text in ``w:rubyBase``. python-docx ignores both. Lift the base runs' content into the
+    enclosing run, retaining inline text, tabs and breaks without duplicating pronunciation.
+    The enclosing run's formatting applies; separate base-run formatting is not resolved.
+    """
+    for ruby in reversed(list(root.iter(_W + "ruby"))):
+        parent = ruby.getparent()
+        base = ruby.find(_W + "rubyBase")
+        if parent is None or base is None:
+            continue
+        children = [
+            child for run in base.findall(_W + "r") for child in run if child.tag != _W + "rPr"
+        ]
+        index = parent.index(ruby)
         parent[index : index + 1] = children
 
 
@@ -1882,8 +1972,13 @@ class _NullPicturePartitioner:
         if not opts.include_image_alt_text:
             return
         for properties in paragraph._p.xpath(
-            ".//w:drawing/*[self::wp:inline or self::wp:anchor][.//pic:pic]/wp:docPr"
+            ".//w:drawing/*[self::wp:inline or self::wp:anchor]"
+            "[a:graphic/a:graphicData/pic:pic]/wp:docPr"
         ):
+            if next(properties.iterancestors(qn("w:p")), None) is not paragraph._p:
+                continue
+            if next(properties.iterancestors(_MC + "Fallback"), None) is not None:
+                continue
             parts = [properties.get(attr, "").strip() for attr in ("title", "descr")]
             text = "\n".join(dict.fromkeys(part for part in parts if part))
             if text:

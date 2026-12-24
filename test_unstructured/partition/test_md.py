@@ -75,6 +75,10 @@ def test_partition_md_from_text_works_with_empty_string():
     assert partition_md(text="") == []
 
 
+def test_partition_md_from_text_works_with_a_document_of_only_a_comment():
+    assert partition_md(text="<!-- TODO -->\n") == []
+
+
 def test_partition_md_with_whitespace_text_still_validates_extensions():
     with pytest.raises(ValueError, match="Each entry in 'extensions'"):
         partition_md(text=" \n\t", extensions=[42])

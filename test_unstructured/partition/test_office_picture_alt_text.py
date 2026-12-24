@@ -1,8 +1,11 @@
 import io
+from copy import deepcopy
 
 import docx
 import pptx
 import pytest
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
 from PIL import Image as PILImage
 from pptx.util import Inches
 
@@ -91,3 +94,46 @@ def test_registered_picture_partitioner_keeps_control_without_duplicate_alt_text
     )
 
     assert [element.text for element in elements] == ["Custom result"]
+
+
+@pytest.mark.parametrize("off_slide", [True, False])
+def test_powerpoint_generated_description_and_parked_picture(off_slide):
+    image = io.BytesIO()
+    PILImage.new("RGB", (10, 10)).save(image, "PNG")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    slide.shapes.add_picture(image, Inches(1), Inches(1))
+    parked = slide.shapes.add_picture(image, Inches(20), Inches(1))
+    parked._element.xpath("./p:nvPicPr/p:cNvPr")[0].set("descr", "See revenue.png for detail")
+    stream = io.BytesIO()
+    presentation.save(stream)
+    elements = partition_pptx(
+        file=stream,
+        include_image_alt_text=True,
+        include_off_slide_shapes=off_slide,
+        languages=["eng"],
+    )
+    assert [e.text for e in elements] == (["See revenue.png for detail"] if off_slide else [])
+
+
+def test_nested_picture_does_not_turn_its_text_box_into_an_image():
+    image = io.BytesIO()
+    PILImage.new("RGB", (10, 10)).save(image, "PNG")
+    document = docx.Document()
+    inline = document.add_picture(image)._inline
+    inline.docPr.set("descr", "Text box")
+    nested = deepcopy(inline.getparent())
+    nested.find(".//" + qn("wp:docPr")).set("descr", "Nested image")
+    data = inline.find(qn("a:graphic")).find(qn("a:graphicData"))
+    data.clear()
+    box = OxmlElement("w:txbxContent")
+    run = OxmlElement("w:r")
+    run.append(nested)
+    paragraph = OxmlElement("w:p")
+    paragraph.append(run)
+    box.append(paragraph)
+    data.append(box)
+    stream = io.BytesIO()
+    document.save(stream)
+    elements = partition_docx(file=stream, include_image_alt_text=True, languages=["eng"])
+    assert all(e.text != "Text box" for e in elements)

@@ -196,3 +196,15 @@ def test_extract_ordered_bullets(text, expected):
 )
 def test_extract_image_urls_from_html(text, expected):
     assert extract.extract_image_urls_from_html(text=text) == expected
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://localhost:8000/static/logo.png",
+        "https://example.com:8443/assets/photo.jpg",
+        "https://example.edu/~jdoe/figure.gif",
+    ],
+)
+def test_extract_image_urls_from_html_with_port_or_tilde(url):
+    assert extract.extract_image_urls_from_html(f'<img src="{url}">') == [url]
