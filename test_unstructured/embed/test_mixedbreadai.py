@@ -50,9 +50,7 @@ def test_embed_documents_does_not_break_element_to_dict(mocker):
 def _encoder_with_batches(mocker, *batches):
     client = mocker.Mock()
     client.embeddings.side_effect = [
-        SimpleNamespace(
-            data=[SimpleNamespace(index=i, embedding=[value]) for i, value in batch]
-        )
+        SimpleNamespace(data=[SimpleNamespace(index=i, embedding=[value]) for i, value in batch])
         for batch in batches
     ]
     mocker.patch.object(MixedbreadAIEmbeddingConfig, "get_client", return_value=client)
