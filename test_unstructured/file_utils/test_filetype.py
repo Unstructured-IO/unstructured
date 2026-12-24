@@ -159,6 +159,14 @@ def test_it_detects_correct_file_type_from_file_no_name_with_correct_asserted_co
     assert file_type is expected_value
 
 
+def test_long_first_ndjson_record_matches_stream_and_path(tmp_path: Path):
+    payload = (json.dumps({"text": "x" * 9000}) + '\n{"text": "second"}\n').encode()
+    path = tmp_path / "unknown"
+    path.write_bytes(payload)
+    assert detect_filetype(file_path=str(path)) == FileType.NDJSON
+    assert detect_filetype(file=io.BytesIO(payload)) == FileType.NDJSON
+
+
 def test_it_identifies_NDJSON_for_file_like_object_with_no_name_but_NDJSON_content_type():
     with open(example_doc_path("simple.ndjson"), "rb") as f:
         file = io.BytesIO(f.read())
@@ -1181,14 +1189,12 @@ class Describe_FileTypeDetectionContext:
 
     # -- .file_head ---------------------------------------------
 
-    def it_grabs_the_first_8k_bytes_of_the_file_for_use_by_magic(self):
-        ctx = _FileTypeDetectionContext(file_path=example_doc_path("norwich-city.txt"))
+    def it_limits_the_detection_sample_to_one_mib(self):
+        limit = 1024 * 1024
+        payload = b"prefix" + b"x" * limit
+        ctx = _FileTypeDetectionContext(file=io.BytesIO(payload))
 
-        head = ctx.file_head
-
-        assert isinstance(head, bytes)
-        assert len(head) == 8192
-        assert head.startswith(b"Iwan Roberts\nRoberts celebrating after")
+        assert ctx.file_head == payload[:limit]
 
     # -- .file_path ---------------------------------------------
 

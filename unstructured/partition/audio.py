@@ -186,7 +186,7 @@ def _audio_suffix(file: IO[bytes], metadata_filename: str | None) -> str:
         # -- `file.name` is an int file descriptor for `os.fdopen()` streams --
         if isinstance(name, (str, os.PathLike)) and name:
             suffix = Path(name).suffix
-            if suffix:
+            if suffix and len(os.fsencode(suffix)) <= 32:
                 return suffix
     return ".wav"
 

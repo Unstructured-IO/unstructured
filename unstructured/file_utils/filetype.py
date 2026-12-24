@@ -544,7 +544,8 @@ class _FileTypeDetectionContext:
     def file_head(self) -> bytes:
         """The initial bytes of the file to be recognized, for use with libmagic detection."""
         with self.open() as file:
-            return file.read(8192)
+            # Long CSV and NDJSON records need more than one row for identification.
+            return file.read(1024 * 1024)
 
     @cached_property
     def file_path(self) -> str | None:
