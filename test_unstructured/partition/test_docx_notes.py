@@ -249,12 +249,10 @@ def test_note_does_not_pop_a_parent_list_item():
 
 def test_numbered_note_table_does_not_advance_body_list():
     document = docx.Document()
-    numbering = (
-        '<w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="5"/></w:numPr></w:pPr>'
-    )
+    numbering = '<w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="5"/></w:numPr></w:pPr>'
     for text in ("First item", "Second item"):
         paragraph = document.add_paragraph(text)
-        paragraph._p.insert(0, parse_xml(numbering.replace("<w:pPr>", f'<w:pPr {nsdecls("w")}>')))
+        paragraph._p.insert(0, parse_xml(numbering.replace("<w:pPr>", f"<w:pPr {nsdecls('w')}>")))
         if text == "First item":
             add_reference(paragraph, "footnote", 2)
     part = add_notes(document, "footnote")
