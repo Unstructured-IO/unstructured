@@ -643,7 +643,7 @@ class _PptxPartitioner:
                 depth += 1  # Cannot enumerate because we want to skip empty paragraphs
 
     def _paragraph_metadata(self, paragraph: _Paragraph, category_depth: int) -> ElementMetadata:
-        """Paragraph metadata with external click links aligned to the emitted text.
+        """Record bold and italic text and align external click links to the emitted text.
 
         Walk the same runs, fields and breaks used by `paragraph.text`. Looking for a run's
         visible text in the paragraph would misplace repeated labels and skip field/break offsets.
@@ -678,11 +678,12 @@ class _PptxPartitioner:
                 continue
             rPr = item.find(qn("a:rPr"))
             hlink = rPr.find(qn("a:hlinkClick")) if rPr is not None else None
-            rel_id = (
-                hlink.get(qn("r:id"))
-                if hlink is not None and hlink.get("action") != "ppaction://noaction"
-                else None
-            )
+            # An external relationship may launch a program instead of navigating to a link.
+            rel_id = None
+            if hlink is not None:
+                action = hlink.get("action", "").partition("?")[0]
+                if action in ("", "ppaction://hlinkfile", "ppaction://hlinkpres"):
+                    rel_id = hlink.get(qn("r:id"))
             rel = paragraph.part.rels.get(rel_id) if rel_id else None
             url = (
                 rel.target_ref

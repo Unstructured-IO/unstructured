@@ -160,13 +160,13 @@ def test_non_external_and_unresolved_links_remain_plain_text(
     if link_kind == "internal":
         other = presentation.slides.add_slide(presentation.slide_layouts[6])
         rel_id = paragraph.part.relate_to(other.part, RT.SLIDE, is_external=False)
-    elif link_kind == "noaction":
+    elif link_kind in ("hover", "noaction"):
         rel_id = paragraph.part.relate_to(
             "https://example.com/inactive", RT.HYPERLINK, is_external=True
         )
     else:
         rel_id = "rIdMissing" if link_kind == "missing_relation" else ""
-    tag = "a:hlinkHover" if link_kind == "hover" else "a:hlinkClick"
+    tag = "a:hlinkMouseOver" if link_kind == "hover" else "a:hlinkClick"
     hlink = parse_xml("<%s %s/>" % (tag, nsdecls("a", "r")))
     hlink.set(qn("r:id"), rel_id)
     if link_kind == "action":
@@ -194,7 +194,13 @@ def test_non_external_and_unresolved_links_remain_plain_text(
 @pytest.mark.parametrize("title_shape", [False, True])
 @pytest.mark.parametrize(
     "action",
-    ["ppaction://noaction", "ppaction://hlinkfile", "ppaction://hlinkpres?slideindex=2"],
+    [
+        "",
+        "ppaction://program",
+        "ppaction://noaction",
+        "ppaction://hlinkfile",
+        "ppaction://hlinkpres?slideindex=2",
+    ],
 )
 def test_click_actions_preserve_offsets_and_separate_inactive_runs(title_shape, action, tmp_path):
     presentation, paragraph = presentation_with_paragraph(title_shape)
@@ -212,7 +218,7 @@ def test_click_actions_preserve_offsets_and_separate_inactive_runs(title_shape, 
             {"text": "go", "url": url, "start_index": 0},
             {"text": "go", "url": url, "start_index": 6},
         ]
-        if action == "ppaction://noaction"
+        if action in ("ppaction://noaction", "ppaction://program")
         else [{"text": "goskipgo", "url": url, "start_index": 0}]
     )
     assert_links(element, expected)
