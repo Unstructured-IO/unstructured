@@ -17,11 +17,12 @@ def partitioner_response(request, mocker):
     return partitioner, response, media_type
 
 
-@pytest.mark.parametrize("case", ["lower", "upper", "mixed_with_parameters"])
+@pytest.mark.parametrize("case", ["lower", "upper", "mixed_with_parameters", "repeated"])
 def test_url_partition_accepts_media_type_case_variants(partitioner_response, case):
     partitioner, response, media_type = partitioner_response
     response.headers["Content-Type"] = {
         "lower": media_type,
+        "repeated": f"{media_type}, {media_type}; charset=UTF-8",
         "upper": media_type.upper(),
         "mixed_with_parameters": f"{media_type.title()} ; charset=UTF-8",
     }[case]

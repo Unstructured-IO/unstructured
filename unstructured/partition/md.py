@@ -111,7 +111,7 @@ def partition_md(
             raise ValueError(f"URL return an error: {response.status_code}")
 
         content_type = response.headers.get("Content-Type", "")
-        if content_type.partition(";")[0].strip().lower() != "text/markdown":
+        if content_type.partition(",")[0].partition(";")[0].strip().lower() != "text/markdown":
             raise ValueError(
                 f"Expected content type text/markdown. Got {content_type}.",
             )
@@ -127,6 +127,8 @@ def partition_md(
 
     html_kwargs: dict[str, Any] = {
         "text": html,
+        # Preserve provenance without making an empty conversion fetch the URL as HTML.
+        "url": url if html.strip() else None,
         "metadata_filename": metadata_filename or filename,
         "metadata_file_type": FileType.MD,
         "metadata_last_modified": metadata_last_modified or last_modified,
