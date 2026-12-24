@@ -14,6 +14,7 @@ US_PHONE_NUMBERS_RE = re.compile(US_PHONE_NUMBERS_PATTERN)
 US_PHONE_NUMBERS_IN_TEXT_RE = re.compile(
     r"(?<![\w+.-])(?<!\d[^\S\r\n])(?<!\d[^\S\r\n]{2})"
     r"(?<!\+\d\d\)[^\S\r\n])(?<!\+\d{3}\)[^\S\r\n])(?<!\(0\)[^\S\r\n])"
+    r"(?<!\(0\))(?<!\+\d\d\))(?<!\+\d{3}\))"
     r"(?:\+?1[-. ]?)?(?:\([2-9]\d{2}\)[-. ]?|[2-9]\d{2}[-. ])[2-9]\d{2}[-. ]\d{4}(?: *x\d+)?"
     r"(?![\w-]|\.\d|[^\S\r\n]+\d{3})"
 )
