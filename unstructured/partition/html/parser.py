@@ -618,11 +618,11 @@ class ListItemBlock(Flow):
         its own level of the stack.
 
         Returns True instead when `block` is blank, and False when something other than text comes
-        first. Only removed blocks, forms that won't be read, and blank blocks like an empty
-        paragraph can be skipped to reach the leading text, and wrappers like `<div>` are searched
-        recursively. Blankness is decided by this same search, so each block is examined once
-        however deeply blank blocks are nested. Any text, including text after an empty block, is
-        not blank.
+        first. Only removed blocks, forms that won't be read or hold nothing to extract, and blank
+        blocks like an empty paragraph can be skipped to reach the leading text, and wrappers like
+        `<div>` are searched recursively. Blankness is decided by this same search, so each block is
+        examined once however deeply blank blocks are nested. Any text, including text after an
+        empty block, is not blank.
 
         What leads is decided from the HTML tree, without generating the elements of a child that
         doesn't lead. The caller falls back to the normal traversal when there's no leading text, so
@@ -670,9 +670,11 @@ class ListItemBlock(Flow):
                     return list_item, continuations
                 if not found:
                     return False
-            # -- a form that won't be read generates nothing, like a removed block --
+            # -- a form that won't be read, or that holds nothing to extract, generates nothing,
+            # -- like a removed block --
             elif not isinstance(child, RemovedBlock) and not (
-                isinstance(child, Form) and not child.will_be_read
+                isinstance(child, Form)
+                and (not child.will_be_read or not child.has_extractable_content)
             ):
                 return False
 
@@ -950,6 +952,27 @@ class Form(Flow):
         return self.get(self._HOLDS_DOCUMENT_CONTENT_ATTR) is not None or (
             self._holds_document_content
         )
+
+    @property
+    def has_extractable_content(self) -> bool:
+        """True when this form holds text or an image outside elements whose content is discarded.
+
+        A form that is read but holds only controls, like a table of buttons, generates nothing.
+        """
+        if (self.text or "").strip():
+            return True
+        stack: list[etree._Element] = list(self)
+        while stack:
+            e = stack.pop()
+            # -- the tail of any child, even a discarded one, is the parent's content --
+            if (e.tail or "").strip():
+                return True
+            if isinstance(e, (RemovedBlock, RemovedPhrasing)) or not isinstance(e.tag, str):
+                continue
+            if e.tag == "img" or (e.text or "").strip():
+                return True
+            stack.extend(e)
+        return False
 
     @classmethod
     def mark_forms_holding_document_content(cls, root: etree._Element) -> None:

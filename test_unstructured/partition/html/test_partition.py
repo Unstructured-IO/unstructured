@@ -1641,6 +1641,54 @@ def test_partition_html_nests_a_list_under_an_item_that_starts_with_a_skipped_fo
     assert inner.metadata.parent_id == outer.id
 
 
+_EMPTY_READ_FORMS = [
+    ("<form><table><tr><td><button>Remove</button></td></tr></table></form>", False),
+    ("<form><section><button>Remove</button></section></form>", False),
+    ("<form><header><h2>Basket</h2></header><button>Remove</button></form>", True),
+]
+
+
+@pytest.mark.parametrize(("form", "skip_headers_and_footers"), _EMPTY_READ_FORMS)
+def test_partition_html_finds_list_item_text_after_a_read_form_with_nothing_to_extract(
+    form: str, skip_headers_and_footers: bool
+):
+    item, paragraph = partition_html(
+        text=f"<ul><li>{form}Buy milk<p>Two litres of whole milk, please.</p></li></ul>",
+        skip_headers_and_footers=skip_headers_and_footers,
+    )
+
+    assert item.category == "ListItem"
+    assert item.text == "Buy milk"
+    assert item.metadata.category_depth == 1
+    assert paragraph.text == "Two litres of whole milk, please."
+    assert paragraph.metadata.parent_id == item.id
+
+
+@pytest.mark.parametrize(("form", "skip_headers_and_footers"), _EMPTY_READ_FORMS)
+def test_partition_html_nests_a_list_under_an_item_that_starts_with_a_read_empty_form(
+    form: str, skip_headers_and_footers: bool
+):
+    outer, inner = partition_html(
+        text=f"<ul><li>{form}Groceries<ul><li>Buy milk</li></ul></li></ul>",
+        skip_headers_and_footers=skip_headers_and_footers,
+    )
+
+    assert [e.category for e in (outer, inner)] == ["ListItem", "ListItem"]
+    assert outer.text == "Groceries"
+    assert outer.metadata.category_depth == 1
+    assert inner.metadata.category_depth == 2
+    assert inner.metadata.parent_id == outer.id
+
+
+def test_partition_html_still_reads_a_form_with_text_at_the_start_of_a_list_item():
+    elements = partition_html(
+        text="<ul><li><form><table><tr><td>Qty 2</td></tr></table></form>Buy milk</li></ul>"
+    )
+
+    assert [e.text for e in elements] == ["Qty 2", "Buy milk"]
+    assert elements[0].category == "Table"
+
+
 # ================================================================================================
 # OTHER ARGS
 # ================================================================================================
