@@ -309,9 +309,6 @@ class _HtmlPartitioner:
                 message += " For trusted inputs only, you can set UNSTRUCTURED_HTML_HUGE_TREE=1."
             logger.warning(message)
 
-        if root is None:
-            return cast(Flow, parser.makeelement("html"))
-
         Math._normalize_katex(root)
 
         # -- remove a variety of HTML element types like <script> and <style> that we prefer not

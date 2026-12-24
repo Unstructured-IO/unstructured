@@ -2709,20 +2709,27 @@ class _HtmlTableSplitter:
         if not self._header_rows:
             return ""
 
-        n = len(self._header_rows)
+        return self._render_header_rows(self._header_rows, compact=False)
+
+    def _render_header_rows(self, rows: Sequence[HtmlRow], *, compact: bool) -> str:
+        """Clip positive spans to the header and zero spans to the original group."""
+        n = len(rows)
         rows_html: list[str] = []
         group_key = object()
         remaining_rows = 0
         for i in range(n - 1, -1, -1):
-            row = self._header_rows[i]
+            row = rows[i]
             if row.row_group_key is not group_key:
                 group_key = row.row_group_key
                 remaining_rows = 0
             remaining_rows += 1
             rows_html.append(
-                self._as_header_row_html(row, max_rowspan=n - i, max_zero_rowspan=remaining_rows)
+                row.row_clipped_to_rows(n - i, max_zero_rowspan=remaining_rows).html
+                if compact
+                else self._as_header_row_html(row, max_rowspan=n - i, max_zero_rowspan=remaining_rows)
             )
-        return f"<thead>{''.join(reversed(rows_html))}</thead>"
+        html = "".join(reversed(rows_html))
+        return html if compact else f"<thead>{html}</thead>"
 
     @cached_property
     def carried_over_header_row_count(self) -> int:
@@ -2985,13 +2992,7 @@ class _HtmlTableSplitter:
         Matches the repeated copies on continuation chunks so reconstruction can pair them up. When
         the header markup is too big to repeat, uses the compact row HTML a chunk's own rows have.
         """
-        rows = self._header_rows[:n]
-        if not self._should_repeat_headers:
-            return "".join(row.html_clipped_to_rows(n - i) for i, row in enumerate(rows))
-        rows_html = "".join(
-            self._as_header_row_html(row, max_rowspan=n - i) for i, row in enumerate(rows)
-        )
-        return f"<thead>{rows_html}</thead>"
+        return self._render_header_rows(self._header_rows[:n], compact=not self._should_repeat_headers)
 
     @staticmethod
     def _as_header_row_html(row: HtmlRow, max_rowspan: int, max_zero_rowspan: int) -> str:

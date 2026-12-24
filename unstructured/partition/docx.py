@@ -7,6 +7,7 @@ import itertools
 import logging
 import os
 import re
+import uuid
 import zipfile
 from copy import deepcopy
 from functools import cached_property
@@ -458,6 +459,7 @@ class _DocxPartitioner:
         self._table_grid_cells_remaining = env_config.DOCX_TABLE_MAX_CELLS
         # -- paragraph-style name by style-id, see `._style_name()` --
         self._style_names: dict[str | None, str] = {}
+        self._alt_chunk_budget = 100_000
         self._alt_chunk_elements: dict[Part, tuple[Element, ...]] = {}
 
     @classmethod
@@ -552,16 +554,32 @@ class _DocxPartitioner:
             )
             return
         part = relationship.target_part
-        if part.content_type not in ("text/html", "application/xhtml+xml"):
+        media_type = part.content_type.partition(";")[0].strip().lower()
+        if media_type not in ("text/html", "application/xhtml+xml"):
             logging.warning(
                 "Skipping unsupported DOCX altChunk content type: %s", part.content_type
             )
             return
 
+        if self._alt_chunk_budget <= 0:
+            return
         if part not in self._alt_chunk_elements:
             self._alt_chunk_elements[part] = self._parse_alt_chunk(part)
         source_metadata = ElementMetadata(filename=self._opts.metadata_file_path)
-        for element in deepcopy(self._alt_chunk_elements[part]):
+        source = self._alt_chunk_elements[part]
+        if len(source) > self._alt_chunk_budget:
+            logging.warning("Skipping remaining DOCX altChunks: document element budget exceeded")
+            self._alt_chunk_budget = 0
+            return
+        self._alt_chunk_budget -= len(source)
+        # IDs and their internal parent links belong to this occurrence, not the cached part.
+        batch = deepcopy(source)
+        ids = {element.id: str(uuid.uuid4()) for element in batch}
+        for element in batch:
+            element._element_id = ids[element.id]
+            parent = element.metadata.parent_id
+            if parent in ids:
+                element.metadata.parent_id = ids[parent]
             element.metadata.filename = source_metadata.filename
             element.metadata.file_directory = source_metadata.file_directory
             element.metadata.last_modified = self._opts.last_modified

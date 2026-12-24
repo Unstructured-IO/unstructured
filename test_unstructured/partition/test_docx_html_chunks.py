@@ -542,3 +542,25 @@ def test_repeated_imports_have_independent_elements_metadata_and_anchor_pages(un
     assert [element.metadata.page_number for element in paragraphs] == [10, 11]
     first.metadata.link_urls.append("https://example.com/only-first")
     assert second.metadata.link_urls == ["https://example.com/source"]
+
+
+@pytest.mark.parametrize("unique", [False, True])
+def test_repeated_list_anchors_have_independent_ids(unique):
+    payload = document_with_chunk(html=b"<ul><li>Item<p>More</p></li></ul>", repeated=True)
+    elements = partition_docx(file=BytesIO(payload), unique_element_ids=unique, languages=["eng"])
+    items = [e for e in elements if e.text == "Item"]
+    children = [e for e in elements if e.text == "More"]
+    assert len(items) == len(children) == 2
+    assert items[0].id != items[1].id
+    assert [child.metadata.parent_id for child in children] == [item.id for item in items]
+
+
+def test_blank_zero_span_header_with_oversized_first_row():
+    html = (
+        '<table><thead><tr><th rowspan="0"></th><th></th></tr></thead><tbody><tr><td>'
+        + "word " * 60
+        + "</td><td>x</td></tr></tbody></table>"
+    )
+    chunks = partition_html(text=html, chunking_strategy="basic", max_characters=100)
+    assert len(chunks) > 1
+    assert sum(e.text.count("word") for e in chunks) == 60
