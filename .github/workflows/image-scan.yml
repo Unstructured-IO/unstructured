@@ -46,6 +46,15 @@ jobs:
           fi
           echo "sha=$sha" >>"$GITHUB_OUTPUT"
           echo "ref=registry:quay.io/unstructured-io/unstructured:${sha:0:7}" >>"$GITHUB_OUTPUT"
+      # Grype reads its ignore list from ./.grype.yaml. The checkout must be the published
+      # commit because upload-sarif attributes results to the checked-out HEAD.
+      - name: Get the scan ignore list
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.image.outputs.sha }}
+          sparse-checkout: .grype.yaml
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: Scan image
         id: scan
         uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
