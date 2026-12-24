@@ -123,6 +123,43 @@ def test_extract_us_phone_number(text, expected):
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
+        ("Call 215-867-5309 today.", "215-867-5309"),
+        ("Reach us at (215) 867-5309.", "(215) 867-5309"),
+        ("+1 215.867.5309 is our main line", "+1 215.867.5309"),
+        ("Dial 215-867-5309 x12, then wait", "215-867-5309 x12"),
+        ("Order 2158675309 shipped on Monday", ""),
+        ("Invoice 215-867-5309-22 is overdue", ""),
+        ("Serial AB215-867-5309 was recalled", ""),
+        ("Read pages 100 to 200 of the manual", ""),
+        ("Contact +44 212-555-0100 tomorrow", ""),
+        ("Ref 12 345 678 9012 filed", ""),
+        ("5555 123 456 7890 ok", ""),
+        ("Contact +44  212-555-0100 tomorrow", ""),
+        ("Contact +44\t212-555-0100 tomorrow", ""),
+        ("Contact +44\xa0212-555-0100 tomorrow", ""),
+        ("Contact (+44) 212-555-0100 tomorrow", ""),
+        ("Contact +44 (0) 212-555-0100 tomorrow", ""),
+        ("Contact +44 (0)212-555-0100 tomorrow", ""),
+        ("Call +44 (0)207 946 0958 today", ""),
+        ("Contact (+44)212-555-0100 tomorrow", ""),
+        ("Ref 12  345 678 9012 filed", ""),
+        ("Ref 234 567 8901  2345 filed", ""),
+        ("Call (+1) 215-867-5309 today", "215-867-5309"),
+        ("Call (+1)215-867-5309 today", "215-867-5309"),
+        ("Call 215-867-5309 24 hours a day", "215-867-5309"),
+        ("Page 3\n215-867-5309 is our number", "215-867-5309"),
+        ("Sizes 100 200 3000 mm. Call 215-867-5309.", "215-867-5309"),
+        ("Call 215-867-5309 or 610-555-0199", "610-555-0199"),
+        ("Call 215-867-5309 or 610-555-0199.", "215-867-5309"),
+    ],
+)
+def test_extract_us_phone_number_inside_text(text, expected):
+    assert extract.extract_us_phone_number(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
         ("1. Introduction:", ("1", None, None)),
         ("a. Introduction:", ("a", None, None)),
         ("20.3 Morse code ●●●", ("20", "3", None)),
