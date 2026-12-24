@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 import requests
 
@@ -76,8 +77,9 @@ def test_empty_content_types_is_rejected_before_opening_or_uploading(
 
 
 @pytest.mark.parametrize("source", ["filenames", "files"])
+@pytest.mark.parametrize("array", [False, True])
 def test_valid_batch_keeps_document_order_and_content_types(
-    source: str, tmp_path: Path, post: Mock
+    source: str, tmp_path: Path, post: Mock, array: bool
 ):
     paths = [tmp_path / "first.txt", tmp_path / "second.html"]
     for path in paths:
@@ -89,6 +91,11 @@ def test_valid_batch_keeps_document_order_and_content_types(
         if source == "filenames"
         else {"files": streams, "metadata_filenames": names}
     )
+
+    if array:
+        values = np.empty(2, dtype=object)
+        values[0], values[1] = names if source == "filenames" else streams
+        kwargs[source] = values
 
     assert api.partition_multiple_via_api(content_types=["text/plain", "text/html"], **kwargs) == [
         [],
