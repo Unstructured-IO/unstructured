@@ -554,6 +554,57 @@ def test_partition_pptx_orders_a_rotated_child_under_nested_nonuniform_scaling_b
     ]
 
 
+@pytest.mark.parametrize(
+    ("rotation", "flip_h"), [(None, True), (180, False)], ids=["flipped", "rotated"]
+)
+def test_partition_pptx_orders_a_moved_group_through_a_flipped_or_rotated_subgroup(
+    tmp_path: pathlib.Path, rotation: int | None, flip_h: bool
+):
+    """An outer group moved down 3in holds a box at child top 1in and, inside a flipped or rotated
+    subgroup, a box at child top 2in. On the slide they sit at 4in and 5in.
+
+    The subgroup's rotation or flip leaves its centre in place, so the outer offset still applies
+    to the box inside it; dropping it would sort that box at 2in, ahead of the one at 4in.
+    """
+    filename = str(tmp_path / "test-group-through-transformed-subgroup-reading-order.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    upper = slide.shapes.add_textbox(Inches(0), Inches(1), Inches(2), Inches(0.5))
+    upper.text_frame.text = "Higher on the slide, in the outer group."
+    lower = slide.shapes.add_textbox(Inches(0), Inches(2), Inches(2), Inches(0.5))
+    lower.text_frame.text = "Lower on the slide, in the subgroup."
+
+    subgroup = _add_group(
+        slide.shapes._spTree,
+        [lower._element],
+        offset=(Inches(0), Inches(2)),
+        extent=(Inches(2), Inches(0.5)),
+        child_offset=(Inches(0), Inches(2)),
+        child_extent=(Inches(2), Inches(0.5)),
+        shape_id=101,
+        rotation=rotation,
+        flip_h=flip_h,
+    )
+    _add_group(
+        slide.shapes._spTree,
+        [subgroup, upper._element],
+        offset=(Inches(0), Inches(3)),
+        extent=(Inches(2), Inches(1.5)),
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=(Inches(2), Inches(1.5)),
+        shape_id=100,
+    )
+    presentation.save(filename)
+
+    elements = partition_pptx(filename=filename)
+
+    assert [e.text for e in elements] == [
+        "Higher on the slide, in the outer group.",
+        "Lower on the slide, in the subgroup.",
+    ]
+
+
 def test_partition_pptx_excludes_group_children_that_map_off_the_slide(
     tmp_path: pathlib.Path,
 ):
