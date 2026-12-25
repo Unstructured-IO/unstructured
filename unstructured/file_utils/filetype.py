@@ -291,6 +291,12 @@ class _FileTypeDetector:
         # -- otherwise we trust the passed `content_type` as long as `FileType` recognizes it --
         file_type = FileType.from_mime_type(self._ctx.content_type)
 
+        # -- empty recordings have nothing to transcribe, even with an explicit audio type --
+        if file_type and file_type.partitioner_shortname == "audio":
+            with self._ctx.open() as file:
+                if not file.read(1):
+                    return FileType.EMPTY
+
         # -- except "application/octet-stream", which maps to `FileType.UNK`. Servers commonly send
         # -- it for any binary download, so it says nothing about the file-type --
         return None if file_type is FileType.UNK else file_type

@@ -517,6 +517,12 @@ def test_partition_audio_upload_with_content_type(content_type, mock_stt_agent):
     mock_stt_agent.transcribe_segments.assert_called_once()
 
 
+@pytest.mark.parametrize("content_type", ["audio/webm", "audio/webm;codecs=opus"])
+def test_partition_empty_audio_upload_skips_transcription(content_type, mock_stt_agent):
+    assert partition(file=io.BytesIO(b""), content_type=content_type) == []
+    mock_stt_agent.transcribe_segments.assert_not_called()
+
+
 @patch("unstructured.partition.audio.SpeechToTextAgent.get_agent")
 @patch("unstructured.partition.audio.detect_filetype")
 def test_partition_audio_stamps_correct_mime_type_for_detected_format(mock_detect, mock_get_agent):
