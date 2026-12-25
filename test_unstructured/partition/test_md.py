@@ -491,3 +491,13 @@ def test_partition_md_drops_a_utf8_bom_when_utf8_is_given_explicitly(
         elements = partition_md(filename=str(path), encoding="utf-8")
 
     assert elements[0] == Title("Quarterly Report")
+
+
+def test_partition_md_keeps_words_and_numbers_whole_in_table_cells():
+    text = "| Item | Price |\n|---|---|\n| [Desk](u), oak | **20**,00 |\n"
+
+    (table,) = partition_md(text=text)
+
+    assert table.text == "Item Price Desk, oak 20,00"
+    assert table.metadata.text_as_html is not None
+    assert "<td>Desk, oak</td><td>20,00</td>" in table.metadata.text_as_html
