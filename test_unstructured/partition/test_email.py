@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import base64
+import codecs
 import email.policy
 import io
 import tempfile
@@ -317,6 +318,97 @@ def test_partition_email_keeps_the_ASCII_text_of_an_attachment_it_cannot_partiti
     assert expected_value in texts[1]
     assert "\ufffd" in texts[1]
     assert texts[2] == "The other attachment."
+
+
+@pytest.mark.parametrize("charset", [None, "us-ascii"])
+@pytest.mark.parametrize(
+    ("subtype", "filename", "text", "expected_value"),
+    [
+        # -- detected as Big5, which reads the symbol and the letter after it as one character --
+        (
+            "plain",
+            "notes.txt",
+            "Temperature was 21°C today.",
+            "Temperature was 21\ufffdC today.",
+        ),
+        (
+            "plain",
+            "notes.txt",
+            "Please don’t reply to this message.",
+            "Please don\ufffdt reply to this message.",
+        ),
+        ("plain", "notes.txt", "Set to 20°C or 25°C", "Set to 20\ufffdC or 25\ufffdC"),
+        # -- detected as cp437, in which the byte is another character --
+        ("plain", "notes.txt", "Price: 40€ per seat", "Price: 40\ufffd per seat"),
+        # -- a symbol that is repeated is no more evidence of the encoding than a single one --
+        pytest.param(
+            "csv",
+            "rooms.csv",
+            "Room,Temp\n" + "Server room,21°C\n" * 20,
+            "Room Temp" + " Server room 21\ufffdC" * 20,
+            id="repeated-symbol",
+            marks=pytest.mark.skipif(
+                not dependency_exists("pandas"), reason="requires the csv extra"
+            ),
+        ),
+    ],
+)
+def test_partition_email_does_not_guess_the_encoding_of_an_attachment_with_few_non_ASCII_bytes(
+    subtype: str, filename: str, text: str, expected_value: str, charset: str | None
+):
+    msg = EmailMessage()
+    msg["Subject"] = "Report"
+    msg.set_content("See the attached file.")
+    msg.add_attachment(text.encode("cp1252"), maintype="text", subtype=subtype, filename=filename)
+    if charset:
+        next(msg.iter_attachments()).set_param("charset", charset)
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()), process_attachments=True)
+
+    attached = [e.text for e in elements if e.metadata.filename == filename]
+    assert attached == [expected_value]
+
+
+@pytest.mark.parametrize(
+    ("subtype", "filename", "content", "encoding"),
+    [
+        ("plain", "notes.txt", "It was 21°C today.".encode("cp1252"), "cp1252"),
+        (
+            "plain",
+            "notes.txt",
+            codecs.BOM_UTF16_LE + "It was 21°C today.".encode("utf-16-le"),
+            None,
+        ),
+        (
+            "html",
+            "notes.html",
+            '<html><meta charset="windows-1252"><p>It was 21°C today.</p></html>'.encode("cp1252"),
+            None,
+        ),
+        (
+            "xml",
+            "notes.xml",
+            '<?xml version="1.0" encoding="windows-1252"?><a>It was 21°C today.</a>'.encode(
+                "cp1252"
+            ),
+            None,
+        ),
+    ],
+)
+def test_partition_email_reads_an_attachment_with_few_non_ASCII_bytes_when_its_encoding_is_known(
+    subtype: str, filename: str, content: bytes, encoding: str | None
+):
+    msg = EmailMessage()
+    msg["Subject"] = "Report"
+    msg.set_content("See the attached file.")
+    msg.add_attachment(content, maintype="text", subtype=subtype, filename=filename)
+
+    elements = partition_email(
+        file=io.BytesIO(msg.as_bytes()), process_attachments=True, encoding=encoding
+    )
+
+    attached = [e.text for e in elements if e.metadata.filename == filename]
+    assert attached == ["It was 21°C today."]
 
 
 def test_partition_email_partitions_an_html_part_with_quoted_printable_encoded_ISO_8859_1_charset():

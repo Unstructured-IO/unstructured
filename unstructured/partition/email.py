@@ -42,6 +42,18 @@ VALID_CONTENT_SOURCES: Final[tuple[str, ...]] = ("text/html", "text/plain")
 _SPECIALS_RE: Final[re.Pattern[str]] = re.compile(r'[][\\()<>@,:;".]')
 _ESCAPES_RE: Final[re.Pattern[str]] = re.compile(r'[\\"]')
 
+# -- how many different non-ASCII bytes a text attachment needs before its encoding is guessed. With
+# -- fewer, a Windows-1252 "°" or "’" is often detected as a multi-byte encoding such as Big5, which
+# -- reads the symbol and the ASCII letter after it as one character. Different bytes are counted
+# -- because repeating a symbol adds no evidence: "21°C" on each of 40 lines is still misread. --
+_MIN_DISTINCT_NON_ASCII_BYTES: Final[int] = 8
+_BOMS: Final[tuple[bytes, ...]] = (
+    codecs.BOM_UTF16_LE,
+    codecs.BOM_UTF16_BE,
+    codecs.BOM_UTF32_LE,
+    codecs.BOM_UTF32_BE,
+)
+
 
 def _is_euc_kr(charset: str) -> bool:
     """Whether Python reads the charset label `charset` as the strict EUC-KR codec."""
@@ -537,7 +549,12 @@ class _AttachmentPartitioner:
                 # -- cause is raised again by this second attempt. --
                 try:
                     elements = partition_bytes(undeclared_bytes)
-                except Exception:
+                except Exception as e:
+                    logger.debug(
+                        "Partitioning attachment %s from its text, not its original bytes: %s",
+                        self._attachment_file_name,
+                        type(e).__name__,
+                    )
                     elements = partition_bytes(self._file_bytes, encoding="utf-8")
         except BaseException as e:
             if not isinstance(e, EXPECTED_ATTACHMENT_ERRORS):
@@ -604,7 +621,8 @@ class _AttachmentPartitioner:
         Unlike a message body, an attachment can be partitioned from its original bytes, so its
         encoding is detected, or read from the document, as for the same file on its own.
 
-        `None` for any other attachment.
+        `None` for any other attachment, and for one whose encoding could only be guessed from too
+        few bytes. U+FFFD is better there than a wrong guess, which can remove ASCII letters too.
         """
         if self._attachment.get_content_maintype() != "text":
             return None
@@ -616,8 +634,20 @@ class _AttachmentPartitioner:
         try:
             payload.decode("utf-8")
         except UnicodeDecodeError:
-            return payload
+            return payload if self._can_tell_encoding(payload) else None
         return None
+
+    def _can_tell_encoding(self, payload: bytes) -> bool:
+        """Whether the encoding of `payload` is known or there is enough evidence to detect it."""
+        # -- specified by the caller --
+        if self._ctx.partitioning_kwargs.get("encoding"):
+            return True
+        # -- read by the HTML or XML parser, from the declaration in the document if it has one --
+        if self._attachment.get_content_subtype() in ("html", "xml"):
+            return True
+        if payload.startswith(_BOMS):
+            return True
+        return len({byte for byte in payload if byte > 0x7F}) >= _MIN_DISTINCT_NON_ASCII_BYTES
 
     @staticmethod
     def _serialize_message(message: Message) -> bytes:
