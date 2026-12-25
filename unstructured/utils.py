@@ -68,7 +68,10 @@ def is_temp_file_path(file_path: str) -> bool:
     # -- Compare path components, not a raw string prefix: `startswith()` also matches a
     # -- path that merely begins with the temp-dir name, e.g. "/tmpdata/report.csv" when
     # -- the temp dir is "/tmp", which would drop `filename`/`last_modified` metadata.
-    return Path(file_path).is_relative_to(tempfile.gettempdir())
+    # -- The temp dir can be relative or contain "..", e.g. `GLOBAL_WORKING_DIR=cache`, but the
+    # -- files `tempfile` creates in it have a normalized absolute path, so accept both forms.
+    temp_dir = tempfile.gettempdir()
+    return any(Path(file_path).is_relative_to(d) for d in (temp_dir, os.path.abspath(temp_dir)))
 
 
 def save_as_jsonl(data: list[dict[str, Any]], filename: str) -> None:
