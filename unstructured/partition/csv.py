@@ -859,6 +859,7 @@ def _holds_several_fields(cell: str) -> bool:
 
     In text, a comma has a space after it or is part of a number, as in "Doe, Jane" or "2,5 kg".
     """
+    cell = cell.strip()
     if "," not in cell or _NUMBER_CELL.fullmatch(cell):
         return False
     return bool(_SEPARATING_COMMA.search(cell)) or not _LETTER_OR_SPACE.search(cell)
