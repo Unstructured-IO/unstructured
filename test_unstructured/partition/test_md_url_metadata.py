@@ -26,7 +26,7 @@ def test_markdown_url_is_preserved_in_element_metadata(markdown_response, chunki
     assert elements
     assert all(element.metadata.url == url for element in elements)
     assert all(element.metadata.filetype == "text/markdown" for element in elements)
-    fetch.assert_called_once_with(url)
+    fetch.assert_called_once_with(url, headers={}, verify=True)
     html_fetch.assert_not_called()
 
 
