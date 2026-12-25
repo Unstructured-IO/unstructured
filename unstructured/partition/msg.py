@@ -266,6 +266,7 @@ class _MsgPartitioner:
     def _iter_message_body_elements(self) -> Iterator[Element]:
         """Partition the message body (but not the attachments)."""
         msg = self._opts.msg
+        elements: list[Element] = []
 
         if html_body := msg.html_body:
             elements = partition_html(
@@ -275,7 +276,9 @@ class _MsgPartitioner:
                 metadata_last_modified=self._opts.metadata_last_modified,
                 **self._opts.partitioning_kwargs,
             )
-        elif msg.body:
+
+        # -- an HTML body that produces no elements must not hide the plain-text body --
+        if not elements and msg.body:
             elements = partition_text(
                 text=msg.body,
                 metadata_filename=self._opts.metadata_file_path,
@@ -283,8 +286,6 @@ class _MsgPartitioner:
                 metadata_last_modified=self._opts.metadata_last_modified,
                 **self._opts.partitioning_kwargs,
             )
-        else:
-            elements: list[Element] = []
 
         # -- augment the element metadata with email-specific values --
         email_specific_metadata = self._opts.extra_msg_metadata
