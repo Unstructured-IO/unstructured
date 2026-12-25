@@ -1599,6 +1599,25 @@ class Describe_Chunker:
 
         assert chunker(elements, include_orig_elements=True) == []
 
+    @pytest.mark.parametrize("chunker", [chunk_elements, chunk_by_title])
+    def it_emits_no_empty_chunk_when_splitting_whitespace_only_code(self, chunker):
+        """An intact code snippet keeps its whitespace. A split can leave no text at all."""
+        code = CodeSnippet(" " * 8)
+
+        assert [c.text for c in chunker([code], max_characters=8)] == [code.text]
+        assert chunker([code], max_characters=7) == []
+
+    @pytest.mark.parametrize("chunker", [chunk_elements, chunk_by_title])
+    def it_skips_an_empty_first_split_of_an_indented_code_snippet(self, chunker):
+        """Indentation can fill the whole first window without an overlap prefix."""
+        code = CodeSnippet(" " * 8 + "return 42")
+
+        chunks = chunker([code], max_characters=8)
+
+        assert [chunk.text for chunk in chunks] == ["return", "42"]
+        assert not chunks[0].metadata.is_continuation
+        assert chunks[1].metadata.is_continuation
+
     @pytest.mark.parametrize(
         ("chunker", "extra_kwargs"),
         [
@@ -4346,6 +4365,26 @@ class Describe_HtmlTableSplitter:
             ),
         ]
 
+    def but_it_does_not_emit_a_subtable_of_only_empty_cells_or_rows(self):
+        opts = ChunkingOptions(max_characters=80)
+        html_table = HtmlTable.from_html_text(
+            "<table>"
+            f"<tr><td/><td/><td>{'Lorem ipsum dolor sit amet. ' * 3}</td></tr>"
+            "<tr><td/></tr><tr><td/></tr>"
+            "</table>"
+        )
+
+        assert list(_HtmlTableSplitter.iter_subtables(html_table, opts)) == [
+            (
+                "Lorem ipsum dolor sit amet. Lorem ipsum dolor",
+                "<table><tr><td>Lorem ipsum dolor sit amet. Lorem ipsum dolor</td></tr></table>",
+            ),
+            (
+                "sit amet. Lorem ipsum dolor sit amet.",
+                "<table><tr><td>sit amet. Lorem ipsum dolor sit amet.</td></tr></table>",
+            ),
+        ]
+
     def and_it_splits_an_oversized_cell_on_an_even_word_boundary(self):
         opts = ChunkingOptions(max_characters=(100))
         html_table = HtmlTable.from_html_text(
@@ -6011,9 +6050,9 @@ class Describe_HtmlTableSplitter:
             )
         )
 
-        assert [text for text, _html in chunks] == ["anchor one two", "anchor three four"]
+        assert [text for text, _html, _row in chunks] == ["anchor one two", "anchor three four"]
         assert "anchor three four" in measured
-        assert all(len(text.split()) <= 3 for text, _html in chunks)
+        assert all(len(text.split()) <= 3 for text, _html, _row in chunks)
 
     def and_it_tolerates_seeded_malformed_span_combinations(self):
         """Overlapping source spans must not crash table chunking or emit broken HTML."""
@@ -6853,6 +6892,12 @@ class Describe_is_on_next_page:
         pred = is_on_next_page()
         assert not pred(Text("abcd"))
         assert not pred(Text("efgh", metadata=ElementMetadata(page_number=1)))
+
+    def it_distinguishes_zero_page_number_from_none_and_page_one(self):
+        pred = is_on_next_page()
+        assert not pred(Text("zero", metadata=ElementMetadata(page_number=0)))
+        assert not pred(Text("still zero", metadata=ElementMetadata(page_number=0)))
+        assert pred(Text("one", metadata=ElementMetadata(page_number=1)))
 
     def it_is_true_for_an_element_with_an_explicit_different_page_number(self):
         pred = is_on_next_page()

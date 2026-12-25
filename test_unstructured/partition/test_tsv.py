@@ -30,6 +30,7 @@ from unstructured.chunking.base import TokenCounter
 from unstructured.chunking.title import chunk_by_title
 from unstructured.documents.elements import Table
 from unstructured.errors import UnprocessableEntityError
+from unstructured.file_utils.encoding import EncodingDetectionWarning
 from unstructured.partition import csv as csv_module
 from unstructured.partition.auto import partition
 from unstructured.partition.tsv import partition_tsv
@@ -112,6 +113,36 @@ def test_partition_tsv_without_encoding_detects_a_legacy_code_page(
 
     assert rows[1][2] in from_path[0].text
     assert from_file[0].text == from_path[0].text
+
+
+@pytest.mark.parametrize("from_path", [True, False])
+def test_partition_tsv_detects_legacy_encoding_after_first_mib(
+    tmp_path: Path, from_path: bool, mocker: MockFixture
+):
+    # Keep enough Korean text in the tail for the detector to identify the code page.
+    prefix = b"name\tcity\n" + (b"ASCII\t" + b"x" * 4096 + b"\n") * 256
+    city = "서울 똠방각하 뷁 건강검진 결과 통보"
+    tail = ("홍길동\t" + " ".join([city] * 130) + "\n") * 80
+    data = prefix + tail.encode("cp949")
+    path = tmp_path / "legacy.tsv"
+    path.write_bytes(data)
+    skipped = b"skip\tthis\n"
+    stream = io.BytesIO(skipped + data)
+    stream.seek(len(skipped))
+    source: dict[str, Any] = {"filename": str(path)} if from_path else {"file": stream}
+    detect = mocker.spy(csv_module, "detect_file_encoding")
+
+    with pytest.warns(EncodingDetectionWarning):
+        (table,) = partition_tsv(**source, include_header=True)
+
+    assert table.text.startswith("name city ASCII ")
+    assert table.text.endswith(city)
+    detect.assert_called_once_with(file=data)
+
+    stream.seek(len(skipped))
+    with pytest.raises(UnicodeDecodeError):
+        partition_tsv(**source, include_header=True, encoding="utf-8")
+    assert detect.call_count == 1
 
 
 def test_partition_tsv_reads_with_the_given_encoding(tmp_path: Path):
