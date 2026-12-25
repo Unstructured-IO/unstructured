@@ -109,6 +109,28 @@ def test_partition_md_from_url():
     assert all(e.metadata.filename is None for e in elements)
 
 
+def test_partition_md_from_url_uses_headers_and_ssl_verify():
+    response = MockResponse(
+        text="# Title", status_code=200, headers={"Content-Type": "text/markdown"}
+    )
+    headers = {"Authorization": "Bearer token"}
+    with patch("unstructured.partition.md.safe_get", return_value=response) as safe_get_:
+        elements = partition_md(url="https://fake.url", headers=headers, ssl_verify=False)
+
+    safe_get_.assert_called_once_with("https://fake.url", headers=headers, verify=False)
+    assert [e.text for e in elements] == ["Title"]
+
+
+def test_partition_md_from_url_verifies_ssl_by_default():
+    response = MockResponse(
+        text="# Title", status_code=200, headers={"Content-Type": "text/markdown"}
+    )
+    with patch("unstructured.partition.md.safe_get", return_value=response) as safe_get_:
+        partition_md(url="https://fake.url")
+
+    safe_get_.assert_called_once_with("https://fake.url", headers={}, verify=True)
+
+
 def test_partition_md_from_url_raises_with_bad_status_code():
     filename = example_doc_path("README.md")
     with open(filename) as f:
