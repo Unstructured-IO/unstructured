@@ -9,15 +9,18 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+from pandas.io.formats.printing import pprint_thing
 
 from unstructured.common.html_table import HtmlTable
 from unstructured.partition import xlsx
 
 
 def _legacy_render(frame, opts):
-    table = HtmlTable.from_html_text(
-        frame.to_html(index=False, header=opts.include_header, na_rep="")
-    )
+    # -- preserve real line breaks and tabs for the HTML parser to normalize --
+    formatters = [pprint_thing if pd.api.types.is_object_dtype(t) else None for t in frame.dtypes]
+    html = frame.to_html(index=False, header=opts.include_header, na_rep="", formatters=formatters)
+    # -- Pandas ignores `na_rep` for a missing date; the renderer leaves that cell empty too --
+    table = HtmlTable.from_html_text(html.replace("<td>NaT</td>", "<td></td>"))
     return table.text, table.html if opts.infer_table_structure else None
 
 
