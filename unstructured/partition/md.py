@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import re
+import xml.etree.ElementTree as etree
 from typing import IO, Any, Optional
 
 import markdown
+from markdown.blockprocessors import BlockProcessor
 from markdown.extensions import Extension
 
 from unstructured.documents.elements import Element
@@ -24,6 +27,55 @@ def optional_decode(contents: str | bytes) -> str:
 DETECTION_ORIGIN: str = "md"
 
 _DEFAULT_MARKDOWN_EXTENSIONS: list[str] = ["tables", "fenced_code"]
+
+
+class _ListOrTableAfterTextProcessor(BlockProcessor):
+    """Ends a paragraph where a list or a table starts on the next line.
+
+    Python-Markdown only looks for a list or a table at the start of a block, so one that has no
+    blank line before it would become part of the paragraph. CommonMark and GitHub do not need the
+    blank line.
+    """
+
+    # -- As in CommonMark, an item must have text and a numbered list must start at 1. A wrapped
+    # -- line that starts with a number, like "2024. It was", is then still part of its paragraph.
+    LIST_START_RE = re.compile(r"[ ]{0,3}(?:[*+-]|1\.)[ ]+\S")
+    # -- the `fenced_code` extension leaves an indented code fence, as in a list item, in place --
+    CODE_FENCE_RE = re.compile(r"[ ]*(?:`{3,}[^`]*|~{3,}.*)$")
+
+    def test(self, parent: etree.Element, block: str) -> bool:
+        return "\n" in block
+
+    def run(self, parent: etree.Element, blocks: list[str]) -> bool:
+        lines = blocks[0].split("\n")
+        in_code = False
+        for i in range(1, len(lines)):
+            if self.CODE_FENCE_RE.match(lines[i - 1]):
+                in_code = not in_code
+            # -- the first two lines of a table are enough to recognize it --
+            if not in_code and self._is_start_of_list_or_table(parent, lines[i : i + 2]):
+                self.parser.parseBlocks(parent, ["\n".join(lines[:i])])
+                blocks[0] = "\n".join(lines[i:])
+                return True
+        # -- `False` leaves the block to the next processor, which makes it a paragraph --
+        return False
+
+    def _is_start_of_list_or_table(self, parent: etree.Element, lines: list[str]) -> bool:
+        names = ("ulist", "olist") if self.LIST_START_RE.match(lines[0]) else ("table",)
+        processors = self.parser.blockprocessors
+        # -- a caller's `extensions` can leave out tables or replace the list processors --
+        return any(
+            name in processors and processors[name].test(parent, "\n".join(lines)) for name in names
+        )
+
+
+class _ListOrTableAfterTextExtension(Extension):
+    """Adds `_ListOrTableAfterTextProcessor` just before the paragraph processor."""
+
+    def extendMarkdown(self, md: markdown.Markdown) -> None:
+        md.parser.blockprocessors.register(
+            _ListOrTableAfterTextProcessor(md.parser), "list_or_table_after_text", 12
+        )
 
 
 def _validate_markdown_extensions(extensions: Any) -> list[Any]:
@@ -125,7 +177,7 @@ def partition_md(
         kwargs.pop("extensions", _DEFAULT_MARKDOWN_EXTENSIONS)
     )
 
-    html = markdown.markdown(text, extensions=extensions)
+    html = markdown.markdown(text, extensions=[*extensions, _ListOrTableAfterTextExtension()])
 
     html_kwargs: dict[str, Any] = {
         "text": html,

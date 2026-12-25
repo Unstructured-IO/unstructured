@@ -32,6 +32,99 @@ def test_partition_md_recognizes_loose_and_tight_lists(marker: str, separator: s
     assert [e.metadata.category_depth for e in elements] == [1, 1, 1]
 
 
+@pytest.mark.parametrize("marker", ["-", "*", "+", "1."])
+def test_partition_md_recognizes_a_list_right_after_a_line_of_text(marker: str):
+    # -- see #3280, CommonMark and GitHub do not need a blank line before the list --
+    text = f"My list\n{marker} item one\n{marker} item two\n\nThis is text after the list."
+
+    elements = partition_md(text=text, languages=[""])
+
+    assert [(e.category, e.text) for e in elements[1:]] == [
+        ("ListItem", "item one"),
+        ("ListItem", "item two"),
+        ("NarrativeText", "This is text after the list."),
+    ]
+    assert elements[0].text == "My list"
+    assert elements[0].category != "ListItem"
+
+
+@pytest.mark.parametrize(
+    "table",
+    ["| Item | Price |\n|------|-------|\n| Tea | 3 |", "Item | Price\n---- | -----\nTea | 3"],
+    ids=["borders", "no-borders"],
+)
+def test_partition_md_recognizes_a_table_right_after_a_line_of_text(table: str):
+    intro, table_element = partition_md(text=f"Prices this week:\n{table}")
+
+    assert intro.text == "Prices this week:"
+    assert table_element.category == "Table"
+    assert table_element.metadata.text_as_html == (
+        "<table><thead><tr><th>Item</th><th>Price</th></tr></thead>"
+        "<tbody><tr><td>Tea</td><td>3</td></tr></tbody></table>"
+    )
+
+
+def test_partition_md_recognizes_several_lists_and_tables_after_text():
+    text = (
+        "Fruit:\n- apple\n- pear\n\n"
+        "Prices:\n| A | B |\n|---|---|\n| 1 | 2 |\n\n"
+        "Steps:\n1. Wash\n2. Eat"
+    )
+
+    elements = partition_md(text=text, languages=[""])
+
+    assert [e.text for e in elements] == [
+        "Fruit:",
+        "apple",
+        "pear",
+        "Prices:",
+        "A B 1 2",
+        "Steps:",
+        "Wash",
+        "Eat",
+    ]
+    assert [i for i, e in enumerate(elements) if e.category == "ListItem"] == [1, 2, 6, 7]
+    assert [i for i, e in enumerate(elements) if e.category == "Table"] == [4]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The hotel was finished in\n2024. It has nine floors.",
+        "The meeting is on the third floor\n*\nask at the desk.",
+        "The meeting is on the third floor\n-not the fourth.",
+        "It costs | a lot\nbut it is | worth it.",
+        "It runs `a\n    - b` in a shell.",
+    ],
+    ids=["number-not-1", "empty-item", "no-space", "pipes-without-a-table", "indented-line"],
+)
+def test_partition_md_keeps_a_wrapped_paragraph_together(text: str):
+    elements = partition_md(text=text, languages=[""])
+
+    assert len(elements) == 1
+    assert elements[0].category not in ("ListItem", "Table")
+
+
+def test_partition_md_does_not_look_for_lists_or_tables_in_code():
+    text = (
+        "Run this:\n```\nfiles\n- a\n- b\n```\n\n"
+        "1. Then this:\n\n    ```\n    files\n    - a\n    ```"
+    )
+
+    elements = partition_md(text=text, languages=[""])
+
+    assert [e.text for e in elements if e.category == "CodeSnippet"] == ["files\n- a\n- b"]
+    assert [e.text for e in elements if e.category == "ListItem"] == ["Then this:"]
+
+
+def test_partition_md_finds_a_table_after_text_only_when_the_extension_is_on():
+    text = "Prices:\n| A | B |\n|---|---|\n| 1 | 2 |\n\nFruit:\n- apple"
+
+    elements = partition_md(text=text, extensions=["fenced_code"], languages=[""])
+
+    assert [e.category for e in elements if e.category in ("ListItem", "Table")] == ["ListItem"]
+
+
 def test_partition_md_links_continuation_paragraphs_of_a_loose_list_to_their_list_item():
     text = "- First item.\n\n    Continuation.\n\n- Second item.\n\nText after the list.\n"
 
