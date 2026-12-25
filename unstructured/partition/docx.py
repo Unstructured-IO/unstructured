@@ -1682,7 +1682,11 @@ def _latex(e: etree._Element) -> str:
         case "f":
             return f"\\frac{{{arg('num')}}}{{{arg('den')}}}"
         case "rad":
-            degree = arg("deg")
+            hide_degree = e.find(f"{qn('m:radPr')}/{qn('m:degHide')}")
+            degree_hidden = (
+                hide_degree is not None and hide_degree.get(qn("m:val")) not in _OFF_VALUES
+            )
+            degree = "" if degree_hidden else arg("deg")
             degree = f"{{{degree}}}" if "]" in degree else degree
             return "\\sqrt" + (f"[{degree}]" if degree else "") + f"{{{arg('e')}}}"
         case "sSub" | "sSup" | "sSubSup":
