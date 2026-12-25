@@ -601,3 +601,15 @@ def test_is_temp_file_path_detects_a_new_temp_file_when_the_temp_dir_is_not_norm
     with tempfile.NamedTemporaryFile() as file:
         assert utils.is_temp_file_path(file.name) is True
     assert utils.is_temp_file_path(str(tmp_path / "page.csv")) is False
+
+
+def test_is_temp_file_path_does_not_raise_when_the_working_directory_is_gone(monkeypatch):
+    """A relative temp dir has no absolute form then, but a document elsewhere is still readable."""
+
+    def getcwd():
+        raise FileNotFoundError("the working directory was deleted")
+
+    monkeypatch.setattr(tempfile, "tempdir", "cache")
+    monkeypatch.setattr(os, "getcwd", getcwd)
+
+    assert utils.is_temp_file_path("/data/page.csv") is False
