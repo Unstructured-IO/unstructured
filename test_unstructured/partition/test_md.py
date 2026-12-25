@@ -6,6 +6,9 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+from markdown import Markdown
+from markdown.blockprocessors import BlockProcessor
+from markdown.extensions import Extension
 from markdown.extensions.fenced_code import FencedCodeExtension
 from pytest_mock import MockFixture
 
@@ -441,6 +444,95 @@ def test_partition_md_tables_only_differs_from_default_for_code_fence():
     assert any(e.category == ElementType.TITLE for e in tables_only_els)
 
 
+# -- footnotes -----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        "Unaudited",
+        "Excludes the sale of the Pune office.",
+    ],
+)
+def test_partition_md_keeps_a_footnote_and_its_marker(note: str):
+    """A footnote of one word or URL was read as a link definition, so its text was lost."""
+    elements = partition_md(text=f"Revenue grew 12%[^1] this year.\n\n[^1]: {note}\n")
+
+    assert [e.text for e in elements] == ["Revenue grew 12%[^1] this year.", f"[^1]: {note}"]
+    assert all(e.metadata.link_urls is None for e in elements)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://example.com/annual-report.pdf",
+        "https://example.com/pkg/__init__.py",
+        "https://example.com/_static_/report.pdf",
+        "https://example.com/search?q=a*b*c&page=2",
+    ],
+)
+def test_partition_md_keeps_the_url_of_a_footnote_exactly_and_as_a_link(url: str):
+    elements = partition_md(text=f"Revenue grew 12%[^1] this year.\n\n[^1]: {url}\n")
+
+    assert [e.text for e in elements] == ["Revenue grew 12%[^1] this year.", f"[^1]: {url}"]
+    assert elements[0].metadata.link_urls is None
+    assert elements[1].metadata.link_urls == [url]
+
+
+def test_partition_md_does_not_change_a_url_footnote_in_a_code_block():
+    text = "Write it like this:\n\n    [^1]: https://example.com/a\n"
+
+    assert partition_md(text=text)[-1].text == "[^1]: https://example.com/a"
+
+
+def test_partition_md_reads_footnotes_without_a_blank_line_between_them_as_one_element():
+    text = "Up[^1] and down[^2].\n\n[^1]: Unaudited\n[^2]: https://example.com/__q3__\n"
+
+    elements = partition_md(text=text)
+
+    assert [e.text for e in elements] == [
+        "Up[^1] and down[^2].",
+        "[^1]: Unaudited [^2]: https://example.com/__q3__",
+    ]
+    assert elements[1].metadata.link_urls == ["https://example.com/__q3__"]
+
+
+def test_partition_md_still_resolves_a_link_definition_next_to_a_footnote():
+    text = "See [the report][q3] and the note[^src].\n\n[^src]: Unaudited\n[q3]: https://example.com/q3\n"
+
+    elements = partition_md(text=text)
+
+    assert [e.text for e in elements] == [
+        "See the report and the note[^src].",
+        "[^src]: Unaudited",
+    ]
+    assert elements[0].metadata.link_urls == ["https://example.com/q3"]
+
+
+def test_partition_md_footnotes_extension_still_applies_when_requested():
+    text = "Revenue grew[^1].\n\n[^1]: Unaudited\n"
+
+    elements = partition_md(text=text, extensions=["footnotes"])
+
+    assert elements[0].metadata.link_urls == ["#fn:1"]
+    assert elements[1].category == ElementType.LIST_ITEM
+    assert elements[1].text.startswith("Unaudited")
+
+
+def test_partition_md_keeps_a_reference_processor_from_a_caller_supplied_extension():
+    class NoReferences(BlockProcessor):
+        def test(self, parent: Any, block: str) -> bool:
+            return False
+
+    class NoReferencesExtension(Extension):
+        def extendMarkdown(self, md: Markdown) -> None:
+            md.parser.blockprocessors.register(NoReferences(md.parser), "reference", 15)
+
+    elements = partition_md(text="[q3]: Unaudited\n", extensions=[NoReferencesExtension()])
+
+    assert [e.text for e in elements] == ["[q3]: Unaudited"]
+
+
 # -- encoding -------------------------------------------------------------------------------------
 
 # cp1252 is the discriminator here: charset detection misreads these bytes, so an explicit
@@ -473,44 +565,3 @@ def test_partition_md_still_detects_the_encoding_when_none_is_given(tmp_path: pa
     elements = partition_md(filename=str(path))
 
     assert _CP1252_TEXT in " ".join(e.text for e in elements)
-
-
-# -- footnotes -----------------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    "note",
-    [
-        "https://example.com/annual-report.pdf",
-        "Unaudited",
-        "Excludes the sale of the Pune office.",
-    ],
-)
-def test_partition_md_keeps_a_footnote_and_its_marker(note: str):
-    """A footnote of one word or URL was read as a link definition, so its text was lost."""
-    elements = partition_md(text=f"Revenue grew 12%[^1] this year.\n\n[^1]: {note}\n")
-
-    assert [e.text for e in elements] == ["Revenue grew 12%[^1] this year.", f"[^1]: {note}"]
-    assert all(e.metadata.link_urls is None for e in elements)
-
-
-def test_partition_md_still_resolves_a_link_definition_next_to_a_footnote():
-    text = "See [the report][q3] and the note[^src].\n\n[^src]: Unaudited\n[q3]: https://example.com/q3\n"
-
-    elements = partition_md(text=text)
-
-    assert [e.text for e in elements] == [
-        "See the report and the note[^src].",
-        "[^src]: Unaudited",
-    ]
-    assert elements[0].metadata.link_urls == ["https://example.com/q3"]
-
-
-def test_partition_md_footnotes_extension_still_applies_when_requested():
-    text = "Revenue grew[^1].\n\n[^1]: Unaudited\n"
-
-    elements = partition_md(text=text, extensions=["footnotes"])
-
-    assert elements[0].metadata.link_urls == ["#fn:1"]
-    assert elements[1].category == ElementType.LIST_ITEM
-    assert elements[1].text.startswith("Unaudited")
