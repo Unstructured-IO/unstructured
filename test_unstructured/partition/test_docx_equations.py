@@ -144,6 +144,8 @@ def test_partition_docx_leaves_out_a_deleted_structure(structure: str):
         (_nary('<m:subHide m:val="off"/><m:supHide m:val="on"/>'), "∫_{a} x"),
         (_nary('<m:subHide m:val="1"/><m:supHide m:val="1"/>'), "∫ x"),
         (_nary('<m:subHide m:val="0"/><m:supHide m:val="0"/>'), "∫_{a}^{b} x"),
+        (_nary('<m:subHide m:val="false"/><m:supHide m:val="true"/>'), "∫_{a} x"),
+        (_nary("<m:supHide/>"), "∫_{a} x"),
         (
             f"<m:func><m:fName><m:limLow>{_arg('e', 'lim')}{_arg('lim', 'x→0')}</m:limLow>"
             f"</m:fName>{_arg('e', 'x')}</m:func>",
