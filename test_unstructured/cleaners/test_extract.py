@@ -88,6 +88,7 @@ def test_extract_ip_address_does_not_cut_numbers_out_of_longer_ones(text, expect
         ("2001:db8::/32", ["2001:db8::"]),
         ("1:2:3:4:5:6:7::", ["1:2:3:4:5:6:7::"]),
         ("fe80::1%eth0", ["fe80::1%eth0"]),
+        ("fe80::1%br-lan or fe80::1%eth0.100.", ["fe80::1%br-lan", "fe80::1%eth0.100"]),
         (
             "2001:0DB8:85A3:0000:0000:8A2E:0370:7334",
             ["2001:0DB8:85A3:0000:0000:8A2E:0370:7334"],
@@ -95,6 +96,10 @@ def test_extract_ip_address_does_not_cut_numbers_out_of_longer_ones(text, expect
         ("from x.org (x.org [IPv6:2a00:1450:4864:20::22d])", ["2a00:1450:4864:20::22d"]),
         ("[2001:db8::1]:443 or 10.0.0.1:443", ["2001:db8::1", "10.0.0.1"]),
         ("2001:db8::1: refused by ip:2001:db8::2.", ["2001:db8::1", "2001:db8::2"]),
+        ("v=spf1 ip6:2001:db8::/32 -all", ["2001:db8::"]),
+        ("src:2001:db8::1 dst:2001:db8::2", ["2001:db8::1", "2001:db8::2"]),
+        ("source:2001:db8::1 node:2001:db8::2", ["2001:db8::1", "2001:db8::2"]),
+        ("inet6:::1 interface:fe80::1", ["::1", "fe80::1"]),
         ("::ffff:192.0.2.1", ["192.0.2.1"]),
     ],
 )
