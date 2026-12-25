@@ -838,8 +838,17 @@ def _delimiter_sample(text: str) -> str:
     return _QUOTED_SAMPLE_FIELD.sub(r'"x\1', text) if '"' in text else text
 
 
-# -- a cell holding one number, such as "2", "1,5", "-1.234,56" or "$1,234", or no text at all --
-_NUMBER_CELL = re.compile(r"[^\w,]*(?:\d[\d.,]*[^\w.,]*)?")
+# -- a cell holding one number, such as "2", "1,5" or "$1,234", or no text at all --
+_NUMBER_CELL = re.compile(
+    r"[^\w,]*(?:"
+    r"(?:\d+(?:[.,]\d+)?"
+    r"|\d{1,3}(?:\.\d{3})+(?:,\d+)?"  # -- "1.234,56" --
+    r"|\d{1,3}(?:,\d{3})+(?:\.\d+)?"  # -- "1,234.56" --
+    r"|\d{1,3}(?:\s\d{3})+(?:[.,]\d+)?)"  # -- "1 234,56" --
+    r"[^\w.,]*)?"
+)
+# -- a sample is about 64 KB, but its first line is kept whole however long it is --
+_NUMBER_CHECK_MAX_CHARS = 128 * 1024
 
 
 def _delimiter_beside_numbers(sample: str) -> str | None:
@@ -848,26 +857,34 @@ def _delimiter_beside_numbers(sample: str) -> str | None:
     `csv.Sniffer` prefers a comma to a delimiter that is as regular, and the comma of a number is
     on every row that holds one. The delimiter found here is on every line equally often and has a
     column of numbers beside it, some with a comma. The first line can be a header, so the column
-    is looked for below it.
+    is looked for below it. One line alone does not show which of the two is the delimiter.
+
+    A sample far longer than usual is not looked at. This runs before the cell-count check, and
+    splitting a very long line would build all its cells.
     """
+    if len(sample) > _NUMBER_CHECK_MAX_CHARS:
+        return None
     lines = [line for line in sample.split("\n") if line.strip()]
+    if len(lines) < 2:
+        return None
     for delimiter in _SNIFFED_DELIMITERS.replace(",", ""):
         counts = {line.count(delimiter) for line in lines}
         if len(counts) != 1 or 0 in counts:
             continue
-        for column in zip(*(line.split(delimiter) for line in lines[1:] or lines)):
-            if any("," in cell for cell in column) and all(map(_NUMBER_CELL.fullmatch, column)):
+        columns = list(zip(*(line.split(delimiter) for line in lines)))
+        # -- a delimiter that ends every line has nothing beside the numbers --
+        if sum(any(cell.strip() for cell in column) for column in columns) < 2:
+            continue
+        for _, *cells in columns:
+            if any("," in cell for cell in cells) and all(map(_NUMBER_CELL.fullmatch, cells)):
                 return delimiter
     return None
 
 
 def _sniff_delimiter(first_line: str) -> str:
     """Sniff common field separators on the first line, treating other text as one column."""
-    sample = _delimiter_sample(first_line)
-    if delimiter := _delimiter_beside_numbers(sample):
-        return delimiter
     try:
-        return csv.Sniffer().sniff(sample, _SNIFFED_DELIMITERS).delimiter
+        return csv.Sniffer().sniff(_delimiter_sample(first_line), _SNIFFED_DELIMITERS).delimiter
     except csv.Error:
         return _ONE_COLUMN_DELIMITER
 
