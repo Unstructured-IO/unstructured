@@ -659,6 +659,19 @@ def test_partition_csv_keeps_other_punctuation_in_a_cell_of_a_comma_delimited_fi
         # -- a list of numbers is not a number, and neither is a number with a comma at its end --
         ("1,2,3;x\n4,5,6;y\n", [["1", "2", "3;x"], ["4", "5", "6;y"]]),
         ("id,\tname\n1,\tfoo\n2,\tbar\n", [["id", "name"], ["1", "foo"], ["2", "bar"]]),
+        # -- the commas on the other side of the ";" or "|" separate fields --
+        ("3,10;20,red\n4,15;30,blue\n", [["3", "10;20", "red"], ["4", "15;30", "blue"]]),
+        (
+            "1001,5|7,Alice,NY\n1002,3|9,Bob,LA\n",
+            [["1001", "5|7", "Alice", "NY"], ["1002", "3|9", "Bob", "LA"]],
+        ),
+        ("3,10;20,7,8\n4,15;30,9,1\n", [["3", "10;20", "7", "8"], ["4", "15;30", "9", "1"]]),
+        (
+            "3,10;20,2026-01-02\n4,15;30,2.5\n",
+            [["3", "10;20", "2026-01-02"], ["4", "15;30", "2.5"]],
+        ),
+        ('3,10;20,\n4,15;30,"a, b"\n', [["3", "10;20", ""], ["4", "15;30", "a, b"]]),
+        ("red,1;2,50\nblue,3;4,60\n", [["red", "1;2", "50"], ["blue", "3;4", "60"]]),
         # -- one line does not show which of the two is the delimiter --
         ("1,5;2\n3,4\n5\n", [["1", "5;2"], ["3", "4"], ["5", ""]]),
         ("1,5;2\n", [["1", "5;2"]]),
@@ -676,6 +689,19 @@ def test_partition_csv_keeps_the_comma_of_a_file_without_a_column_of_numbers(
             for row in rows
         )
         + "</table>"
+    )
+
+
+@pytest.mark.parametrize("text", ["Doe, Jane", "Brett 2,5x3,5", "2,5 kg", "sizes 1, 2, 3"])
+@pytest.mark.parametrize("sep", [";", "|", "\t"])
+def test_partition_csv_keeps_text_with_a_comma_beside_a_number_with_a_comma(text: str, sep: str):
+    data = f"A{sep}{text}{sep}1,50\nB{sep}{text}{sep}8,90\n"
+
+    (table,) = partition_csv(file=io.BytesIO(data.encode()))
+
+    assert table.metadata.text_as_html == (
+        f"<table><tr><td>A</td><td>{text}</td><td>1,50</td></tr>"
+        f"<tr><td>B</td><td>{text}</td><td>8,90</td></tr></table>"
     )
 
 
