@@ -839,6 +839,15 @@ def _differences(*items: object, base_encoding: str | None = "WinAnsiEncoding") 
     return encoding
 
 
+def _type1_font_program(*assignments: tuple[int, str]) -> bytes:
+    """The clear-text header of a Type 1 font program that makes `assignments` in order."""
+    return (
+        b"/Encoding 256 array\n0 1 255 {1 index exch /.notdef put} for\n"
+        + b"".join(b"dup %d /%s put\n" % (code, name.encode()) for code, name in assignments)
+        + b"readonly def\n"
+    )
+
+
 class TestSimpleFontNulRecovery:
     """Simple fonts whose ToUnicode CMap maps a character code to U+0000."""
 
@@ -908,8 +917,21 @@ class TestSimpleFontNulRecovery:
 
         assert font.to_unichr(0x41) == "\x00"
 
-    def test_uses_the_encoding_of_an_embedded_type1_font_program(self):
-        header = b"/Encoding 256 array\ndup 65 /fi put\ndup 66 /g123 put\nreadonly def\n"
+    @pytest.mark.parametrize(
+        ("glyph_names", "expected"),
+        [
+            (["fi"], "\ufb01"),
+            (["g123"], "\x00"),
+            # -- the last name assigned to a code is the glyph that is drawn --
+            (["fi", "g123"], "\x00"),
+            (["fi", ".notdef"], "\x00"),
+            (["fi", "uni0000"], "\x00"),
+            (["g123", "fi"], "\ufb01"),
+            (["fi", "g123", "ffi"], "\ufb03"),
+        ],
+    )
+    def test_uses_the_encoding_of_an_embedded_type1_font_program(self, glyph_names, expected):
+        header = _type1_font_program(*((0x41, name) for name in glyph_names), (0x42, "ff"))
         descriptor = {
             "Type": LIT("FontDescriptor"),
             "FontName": LIT("EmbeddedType1"),
@@ -923,8 +945,8 @@ class TestSimpleFontNulRecovery:
             FontDescriptor=descriptor,
         )
 
-        assert font.to_unichr(0x41) == "\ufb01"
-        assert font.to_unichr(0x42) == "\x00"
+        assert font.to_unichr(0x41) == expected
+        assert font.to_unichr(0x42) == "\ufb00"
 
     @pytest.mark.parametrize(
         ("subtype", "font_class", "extra_spec"),
@@ -960,9 +982,12 @@ class TestSimpleFontNulRecovery:
         assert EncodingDB.encodings == before
 
 
-def _pdf_with_differences_glyph_mapped_to_nul(glyph_name: str) -> bytes:
-    """One page of Helvetica text, "eAcient", where the font's encoding names code 0x41
-    `glyph_name` on top of WinAnsiEncoding and its ToUnicode CMap maps 0x41 to U+0000."""
+def _pdf_with_glyph_mapped_to_nul(glyph_names: list[str], embedded: bool = False) -> bytes:
+    """One page of text, "eAcient", whose font names code 0x41 each of `glyph_names` in turn
+    and whose ToUnicode CMap maps 0x41 to U+0000.
+
+    The names come from `/Differences` on top of WinAnsiEncoding or, when `embedded` is True,
+    from an embedded Type 1 font program that is the font's only encoding."""
     from pypdf import PdfWriter
     from pypdf.generic import (
         ArrayObject,
@@ -982,24 +1007,43 @@ def _pdf_with_differences_glyph_mapped_to_nul(glyph_name: str) -> bytes:
         b"1 beginbfchar <41> <0000> endbfchar\n"
         b"endcmap CMapName currentdict /CMap defineresource pop end end"
     )
-    encoding = DictionaryObject(
-        {
-            NameObject("/Type"): NameObject("/Encoding"),
-            NameObject("/BaseEncoding"): NameObject("/WinAnsiEncoding"),
-            NameObject("/Differences"): ArrayObject(
-                [NumberObject(0x41), NameObject(f"/{glyph_name}")]
-            ),
-        }
-    )
     font = DictionaryObject(
         {
             NameObject("/Type"): NameObject("/Font"),
             NameObject("/Subtype"): NameObject("/Type1"),
-            NameObject("/BaseFont"): NameObject("/Helvetica"),
-            NameObject("/Encoding"): encoding,
+            NameObject("/BaseFont"): NameObject("/EmbeddedType1" if embedded else "/Helvetica"),
             NameObject("/ToUnicode"): writer._add_object(tounicode),
         }
     )
+    if embedded:
+        header = _type1_font_program(
+            *((ord(char), char) for char in "ecint"), *((0x41, name) for name in glyph_names)
+        )
+        font_file = DecodedStreamObject()
+        font_file.set_data(header)
+        font_file[NameObject("/Length1")] = NumberObject(len(header))
+        font[NameObject("/FirstChar")] = NumberObject(0)
+        font[NameObject("/Widths")] = ArrayObject([NumberObject(600)] * 256)
+        font[NameObject("/FontDescriptor")] = DictionaryObject(
+            {
+                NameObject("/Type"): NameObject("/FontDescriptor"),
+                NameObject("/FontName"): NameObject("/EmbeddedType1"),
+                NameObject("/Flags"): NumberObject(32),
+                NameObject("/FontBBox"): ArrayObject(map(NumberObject, (0, -200, 1000, 800))),
+                NameObject("/FontFile"): writer._add_object(font_file),
+            }
+        )
+    else:
+        differences = ArrayObject()
+        for name in glyph_names:
+            differences += [NumberObject(0x41), NameObject(f"/{name}")]
+        font[NameObject("/Encoding")] = DictionaryObject(
+            {
+                NameObject("/Type"): NameObject("/Encoding"),
+                NameObject("/BaseEncoding"): NameObject("/WinAnsiEncoding"),
+                NameObject("/Differences"): differences,
+            }
+        )
     page[NameObject("/Resources")] = DictionaryObject(
         {NameObject("/Font"): DictionaryObject({NameObject("/F1"): writer._add_object(font)})}
     )
@@ -1010,6 +1054,11 @@ def _pdf_with_differences_glyph_mapped_to_nul(glyph_name: str) -> bytes:
     buffer = io.BytesIO()
     writer.write(buffer)
     return buffer.getvalue()
+
+
+def _extracted_text(pdf_bytes: bytes) -> str:
+    _, page_layout = next(open_pdfminer_pages_generator(io.BytesIO(pdf_bytes)))
+    return "".join(obj.get_text() for obj in page_layout if isinstance(obj, LTTextBox)).strip()
 
 
 @pytest.mark.parametrize(
@@ -1023,8 +1072,21 @@ def _pdf_with_differences_glyph_mapped_to_nul(glyph_name: str) -> bytes:
     ],
 )
 def test_open_pdfminer_pages_generator_with_glyph_mapped_to_nul(glyph_name, expected_text):
-    pdf_bytes = io.BytesIO(_pdf_with_differences_glyph_mapped_to_nul(glyph_name))
-    _, page_layout = next(open_pdfminer_pages_generator(pdf_bytes))
-    text = "".join(obj.get_text() for obj in page_layout if isinstance(obj, LTTextBox))
+    assert _extracted_text(_pdf_with_glyph_mapped_to_nul([glyph_name])) == expected_text
 
-    assert text.strip() == expected_text
+
+@pytest.mark.parametrize(
+    ("glyph_names", "expected_text"),
+    [
+        (["fi", "g123"], "e\x00cient"),
+        (["fi", ".notdef"], "e\x00cient"),
+        (["fi", "uni0000"], "e\x00cient"),
+        (["g123", "fi"], "e\ufb01cient"),
+    ],
+)
+def test_open_pdfminer_pages_generator_with_embedded_font_code_named_twice(
+    glyph_names, expected_text
+):
+    pdf_bytes = _pdf_with_glyph_mapped_to_nul(glyph_names, embedded=True)
+
+    assert _extracted_text(pdf_bytes) == expected_text

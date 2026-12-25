@@ -1,3 +1,4 @@
+import io
 import os
 import re
 import tempfile
@@ -16,6 +17,7 @@ from pdfminer.pdffont import (
     PDFTrueTypeFont,
     PDFType1Font,
     PDFType3Font,
+    Type1FontHeaderParser,
 )
 from pdfminer.pdfinterp import LITERAL_FONT, PDFPageInterpreter, PDFResourceManager
 from pdfminer.pdfpage import PDFPage
@@ -24,10 +26,11 @@ from pdfminer.pdftypes import (
     LITERALS_ASCIIHEX_DECODE,
     LITERALS_FLATE_DECODE,
     PDFStream,
+    int_value,
     list_value,
     resolve1,
 )
-from pdfminer.psexceptions import PSSyntaxError
+from pdfminer.psexceptions import PSEOF, PSSyntaxError
 from pdfminer.psparser import PSLiteral, literal_name
 from pydantic import BaseModel
 
@@ -264,22 +267,48 @@ class CustomPDFCIDFont(PDFCIDFont):
             return CMap()
 
 
+def _assign_glyph_name(characters: dict[int, str], code: int, glyph_name: str) -> None:
+    """Make `glyph_name` the glyph of `code`, replacing whatever `characters` had for it.
+
+    A name that does not denote a character, such as ``/.notdef`` or ``/g123``, removes the
+    code, because the earlier character is no longer the glyph being drawn. pdfminer.six keeps
+    the earlier character instead.
+    """
+    try:
+        characters[code] = name2unicode(glyph_name)
+    except (KeyError, ValueError):
+        characters.pop(code, None)
+
+
+def _font_program_glyph_characters(font_file: PDFStream) -> dict[int, str]:
+    """Map character codes to characters as assigned by an embedded Type 1 font program."""
+    header = font_file.get_data()[: int_value(font_file["Length1"])]
+    parser = Type1FontHeaderParser(io.BytesIO(header))
+    characters: dict[int, str] = {}
+    while True:
+        try:
+            code, glyph_name = parser.nextobject()
+        except PSEOF:
+            return characters
+        _assign_glyph_name(characters, code, glyph_name)
+
+
 def _encoding_glyph_characters(font: PDFSimpleFont, spec: Mapping) -> Mapping[int, str]:
     """Map each character code of a simple font to the character its glyph name denotes.
 
     Only codes whose glyph is named by the font's explicit encoding are included: a
     predefined encoding named by ``/Encoding`` or ``/BaseEncoding``, the resolvable names
-    in ``/Differences``, or the encoding read from an embedded Type 1 font program. A
-    ``/Differences`` name that does not denote a character, such as ``/.notdef`` or
-    ``/g123``, removes its code, because the base encoding's character for that code is
-    no longer the glyph being drawn. An implicit base encoding contributes nothing: the PDF
-    then takes it from the font program, which pdfminer.six does not read, so pdfminer.six's
-    default for it is only a guess.
+    in ``/Differences``, or the encoding read from an embedded Type 1 font program. The last
+    name given to a code decides, and a code whose last name does not denote a character is
+    left out. An implicit base encoding contributes nothing: the PDF then takes it from the
+    font program, which pdfminer.six does not read, so pdfminer.six's default for it is only
+    a guess.
     """
     if "Encoding" not in spec:
-        # -- PDFType1Font reads the encoding from an embedded font program into a dict of
-        # -- its own; every other font without /Encoding has only an implicit encoding.
-        return font.cid2unicode if hasattr(font, "fontfile") else {}
+        # -- PDFType1Font sets `fontfile` when it reads the encoding from an embedded font
+        # -- program; every other font without /Encoding has only an implicit encoding.
+        font_file = getattr(font, "fontfile", None)
+        return {} if font_file is None else _font_program_glyph_characters(font_file)
 
     encoding = resolve1(spec["Encoding"])
     if not isinstance(encoding, dict):
@@ -292,10 +321,7 @@ def _encoding_glyph_characters(font: PDFSimpleFont, spec: Mapping) -> Mapping[in
         if isinstance(item, int):
             code = item
         elif isinstance(item, PSLiteral):
-            try:
-                characters[code] = name2unicode(item.name)
-            except (KeyError, ValueError):
-                characters.pop(code, None)
+            _assign_glyph_name(characters, code, item.name)
             code += 1
     return characters
 
