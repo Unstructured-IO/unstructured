@@ -55,6 +55,21 @@ def test_is_possible_narrative_text(text, expected, monkeypatch):
     assert is_possible_narrative is expected
 
 
+@pytest.mark.parametrize(
+    "text",
+    ["----------------------------------------", "$ 1,234.56 $ 7,890.12", "*** === +++ ###"],
+)
+def test_is_possible_narrative_text_rejects_low_alpha_text_without_nlp(text, monkeypatch):
+    def fail(*args, **kwargs):
+        raise AssertionError("low-alpha text should be rejected before the NLP pipeline runs")
+
+    monkeypatch.setattr(text_type, "word_tokenize", fail)
+    monkeypatch.setattr(text_type, "pos_tag", fail)
+    monkeypatch.setattr(text_type, "sent_tokenize", fail)
+
+    assert text_type.is_possible_narrative_text(text) is False
+
+
 def test_narrative_text_language_checks():
     # NOTE(robinson) - This is true because we don't check english vocab if language checks
     # are set to False
@@ -273,6 +288,23 @@ def test_set_narrative_text_non_alpha_threshold_with_environment_variable(monkey
     mock_exceeds.assert_called_once_with(text, threshold=0.8)
 
 
+@pytest.mark.parametrize(
+    ("text", "threshold", "expected"),
+    [
+        # -- 2 of 10 non-space characters are letters --
+        ("ab12345678", 0.1, False),
+        ("ab12345678", 0.3, True),
+        # -- 8 of 10 non-space characters are letters --
+        ("abcdefgh12", 0.5, False),
+        ("abcdefgh12", 0.9, True),
+    ],
+)
+def test_under_non_alpha_ratio_compares_the_letter_proportion_with_threshold(
+    text: str, threshold: float, expected: bool
+):
+    assert text_type.under_non_alpha_ratio(text, threshold=threshold) is expected
+
+
 def test_set_title_max_word_length_with_environment_variable(monkeypatch):
     monkeypatch.setattr(text_type, "word_tokenize", mock_word_tokenize)
     monkeypatch.setattr(text_type, "sent_tokenize", mock_sent_tokenize)
@@ -301,7 +333,13 @@ def test_item_titles():
         ("DOYLESTOWN, PENNSYLVANIA 18901", True),
         ("Doylestown, Pennsylvania 18901", True),
         ("     Doylestown, Pennsylvania 18901", True),
+        ("Birmingham, AL 35203", True),
+        ("Montgomery, Alabama 36104", True),
+        ("Cheyenne, WY 82001", True),
+        ("Cheyenne, Wyoming 82001", True),
         ("The Business Report is expected within 6 hours of closing", False),
+        ("Doylestown, PA 18901 is where the team met last spring.", False),
+        ("Birmingham, AL 35203 and then keep going", False),
         ("", False),
     ],
 )
@@ -319,6 +357,8 @@ def test_is_us_city_state_zip(text, expected):
         ("     fake@gmail.com", True),
         ("fak!/$e@gmail.com", False),
         ("", False),
+        ("fake@gmail.com is where the invoices go", False),
+        ("fake@gmail.com, fake@yahoo.com", False),
     ],
 )
 def test_is_email_address(text, expected):

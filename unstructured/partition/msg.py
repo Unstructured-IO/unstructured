@@ -1,13 +1,14 @@
 from __future__ import annotations
 
+import io
 import os
 import re
-import tempfile
 from functools import cached_property
 from typing import IO, Any, Iterator, Optional
 
 from oxmsg import Message
 from oxmsg.attachment import Attachment
+from oxmsg.domain.constants import PID_RECIPIENT_TYPE
 
 from unstructured.documents.elements import Element, ElementMetadata
 from unstructured.file_utils.model import FileType
@@ -15,6 +16,7 @@ from unstructured.logger import logger
 from unstructured.partition.common import EXPECTED_ATTACHMENT_ERRORS
 from unstructured.partition.common.metadata import (
     get_last_modified_date,
+    is_attachment_element,
     mark_as_attachment_element,
 )
 from unstructured.partition.html import partition_html
@@ -61,6 +63,44 @@ def partition_msg(
     return list(_MsgPartitioner.iter_message_elements(opts))
 
 
+def _split_addresses(addresses: str) -> list[str]:
+    """Split a comma-separated address-list header value into its addresses.
+
+    A comma inside a quoted display name, like the one in `"Doe, John" <john@example.com>`, or
+    inside a parenthesized comment, like the one in `john@example.com (Doe, John)`, is part of that
+    address and does not separate two addresses. A backslash escapes the next character inside a
+    quoted name or a comment, so `\\"` does not end the name and `\\)` does not end the comment.
+    A quote inside a comment is plain text and a parenthesis inside a quoted name is plain text.
+    Comments can nest. An unterminated quote or comment runs to the end of the value and leaves
+    the addresses before it unchanged. This is one forward pass over the value.
+    """
+    parts: list[str] = []
+    start = 0
+    in_quotes = False
+    comment_depth = 0
+    escaped = False
+    for i, ch in enumerate(addresses):
+        if escaped:
+            escaped = False
+        elif ch == "\\" and (in_quotes or comment_depth):
+            escaped = True
+        elif in_quotes:
+            in_quotes = ch != '"'
+        elif ch == "(":
+            comment_depth += 1
+        elif ch == ")" and comment_depth:
+            comment_depth -= 1
+        elif comment_depth:
+            continue
+        elif ch == '"':
+            in_quotes = True
+        elif ch == ",":
+            parts.append(addresses[start:i].strip())
+            start = i + 1
+    parts.append(addresses[start:].strip())
+    return parts
+
+
 class MsgPartitionerOptions:
     """Encapsulates partitioning option validation, computation, and application of defaults."""
 
@@ -91,16 +131,28 @@ class MsgPartitionerOptions:
         None of these metadata fields change based on the element, so we just compute it once.
         """
         msg = self.msg
+        # -- header names are case-insensitive; Outlook writes `CC:`, `BCC:` and `Message-ID:` --
+        headers = {name.lower(): value for name, value in msg.message_headers.items()}
 
-        sent_from = [s.strip() for s in sender.split(",")] if (sender := msg.sender) else None
-        sent_to = [r.email_address for r in msg.recipients] or None
+        # -- MSG recipient tables contain all three roles, not just To recipients. The low
+        # -- two bits hold the role, independently of flags such as MAPI_SUBMITTED. Preserve
+        # -- the previous To fallback for incomplete records missing the role property. --
+        recipient_addresses: dict[int, list[str]] = {1: [], 2: [], 3: []}
+        for recipient in msg.recipients:
+            recipient_type = recipient.properties.int_prop_value(PID_RECIPIENT_TYPE)
+            role = recipient_type & 3 if recipient_type is not None else 1
+            if role in recipient_addresses and (address := recipient.email_address):
+                recipient_addresses[role].append(address)
+
+        sent_from = _split_addresses(sender) if (sender := msg.sender) else None
+        sent_to = recipient_addresses[1] or None
         bcc_recipient = (
-            [c.strip() for c in bcc.split(",")] if (bcc := msg.message_headers.get("Bcc")) else None
+            _split_addresses(bcc) if (bcc := headers.get("bcc")) else recipient_addresses[3] or None
         )
         cc_recipient = (
-            [c.strip() for c in cc.split(",")] if (cc := msg.message_headers.get("Cc")) else None
+            _split_addresses(cc) if (cc := headers.get("cc")) else recipient_addresses[2] or None
         )
-        if email_message_id := msg.message_headers.get("Message-Id"):
+        if email_message_id := headers.get("message-id"):
             email_message_id = re.sub(r"^<|>$", "", email_message_id)  # Strip angle brackets
 
         element_metadata = ElementMetadata(
@@ -259,16 +311,11 @@ class _AttachmentPartitioner:
         """Partition the file in an `oxmsg.attachment.Attachment` into elements."""
         from unstructured.partition.auto import partition
 
-        with tempfile.TemporaryDirectory() as tmp_dir_path:
-            # -- save attachment as file in this temporary directory --
-            detached_file_path = os.path.join(tmp_dir_path, self._attachment_file_name)
-            with open(detached_file_path, "wb") as f:
-                f.write(self._file_bytes)
-
+        with io.BytesIO(self._file_bytes) as file:
             # -- partition the attachment --
             try:
                 elements = partition(
-                    detached_file_path,
+                    file=file,
                     metadata_filename=self._attachment_file_name,
                     metadata_last_modified=self._attachment_last_modified,
                     **self._opts.partitioning_kwargs,
@@ -284,8 +331,10 @@ class _AttachmentPartitioner:
                 return
 
             for e in elements:
-                e.metadata.attached_to_filename = self._opts.metadata_file_path
-                mark_as_attachment_element(e)
+                # Preserve nested attachments' immediate parent, including an unknown name.
+                if not is_attachment_element(e):
+                    e.metadata.attached_to_filename = self._opts.metadata_file_path
+                    mark_as_attachment_element(e)
                 yield e
 
     @cached_property

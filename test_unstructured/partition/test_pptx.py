@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import io
 import pathlib
@@ -12,6 +13,10 @@ from typing import Any, Iterator, cast
 
 import pptx
 import pytest
+from pptx.chart.data import CategoryChartData
+from pptx.enum.chart import XL_CHART_TYPE
+from pptx.oxml import parse_xml
+from pptx.oxml.ns import nsdecls, qn
 from pptx.shapes.picture import Picture
 from pptx.util import Inches
 from pytest_mock import MockFixture
@@ -28,10 +33,12 @@ from unstructured.chunking.title import chunk_by_title
 from unstructured.documents.elements import (
     Element,
     ElementMetadata,
+    EmailAddress,
     Image,
     ListItem,
     NarrativeText,
     PageBreak,
+    Table,
     Text,
     Title,
 )
@@ -52,7 +59,7 @@ EXPECTED_PPTX_OUTPUT = [
 ]
 
 
-# == document file behaviors =====================================================================
+# == document file behaviors ==============================================================
 
 
 def test_partition_pptx_from_filename():
@@ -122,7 +129,7 @@ def test_it_loads_a_PPTX_with_a_JPEG_misidentified_as_image_jpg(opts_args: dict[
         raise AssertionError("JPEG image not recognized, needs `python-pptx>=1.0.1`")
 
 
-# == page-break behaviors ========================================================================
+# == page-break behaviors =================================================================
 
 
 def test_partition_pptx_adds_page_breaks(tmp_path: pathlib.Path):
@@ -195,7 +202,7 @@ def test_partition_pptx_many_pages():
         assert element.metadata.filename == "fake-power-point-many-pages.pptx"
 
 
-# == miscellaneous behaviors =====================================================================
+# == miscellaneous behaviors ==============================================================
 
 
 def test_partition_pptx_orders_elements(tmp_path: pathlib.Path):
@@ -243,11 +250,1899 @@ def test_partition_pptx_orders_elements(tmp_path: pathlib.Path):
         assert element.metadata.filename == "test-ordering.pptx"
 
 
+def test_partition_pptx_ignores_off_slide_shapes_whose_position_has_a_zero_coordinate(
+    tmp_path: pathlib.Path,
+):
+    """A shape at `top=0` or `left=0` is still off-slide when its other coordinate is negative."""
+    filename = str(tmp_path / "test-off-slide-zero-coordinate.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    txBox = slide.shapes.add_textbox(Inches(-2), Inches(0), Inches(1), Inches(1))
+    txBox.text_frame.text = "This is off the left of the slide."
+
+    txBox = slide.shapes.add_textbox(Inches(0), Inches(-2), Inches(1), Inches(1))
+    txBox.text_frame.text = "This is above the slide."
+
+    txBox = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(2), Inches(1))
+    txBox.text_frame.text = "This is on the slide."
+
+    presentation.save(filename)
+
+    elements = partition_pptx(filename=filename)
+
+    assert [e.text for e in elements] == ["This is on the slide."]
+
+
+def test_partition_pptx_includes_a_mostly_visible_shape_with_a_negative_origin(
+    tmp_path: pathlib.Path,
+):
+    """A shape that mostly overlaps the slide is included even with a negative origin."""
+    filename = str(tmp_path / "test-on-slide-partly-visible.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    txBox = slide.shapes.add_textbox(Inches(-0.1), Inches(0), Inches(2), Inches(1))
+    txBox.text_frame.text = "This box mostly overlaps the slide."
+
+    txBox = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(2), Inches(1))
+    txBox.text_frame.text = "This is on the slide."
+
+    presentation.save(filename)
+
+    elements = partition_pptx(filename=filename)
+
+    assert [e.text for e in elements] == [
+        "This box mostly overlaps the slide.",
+        "This is on the slide.",
+    ]
+
+
+def test_partition_pptx_excludes_shapes_that_are_mostly_outside_the_slide(
+    tmp_path: pathlib.Path,
+):
+    """Boxes past the right or bottom edge, or mostly past the left, are excluded."""
+    filename = str(tmp_path / "test-off-slide-mostly-outside.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    txBox = slide.shapes.add_textbox(Inches(11), Inches(1), Inches(2), Inches(1))
+    txBox.text_frame.text = "This is to the right of the slide."
+
+    txBox = slide.shapes.add_textbox(Inches(1), Inches(8), Inches(2), Inches(1))
+    txBox.text_frame.text = "This is below the slide."
+
+    txBox = slide.shapes.add_textbox(Inches(-1.6), Inches(1), Inches(2), Inches(1))
+    txBox.text_frame.text = "Only one fifth of this box is visible."
+
+    txBox = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(2), Inches(1))
+    txBox.text_frame.text = "This is on the slide."
+
+    presentation.save(filename)
+
+    elements = partition_pptx(filename=filename)
+
+    assert [e.text for e in elements] == ["This is on the slide."]
+
+
+def test_partition_pptx_include_off_slide_shapes_keeps_a_shape_parked_off_slide(
+    tmp_path: pathlib.Path,
+):
+    """`include_off_slide_shapes=True` skips the visibility check."""
+    filename = str(tmp_path / "test-off-slide-included.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    txBox = slide.shapes.add_textbox(Inches(11), Inches(1), Inches(2), Inches(1))
+    txBox.text_frame.text = "This is to the right of the slide."
+
+    presentation.save(filename)
+
+    assert partition_pptx(filename=filename) == []
+
+    elements = partition_pptx(filename=filename, include_off_slide_shapes=True)
+
+    assert [e.text for e in elements] == ["This is to the right of the slide."]
+
+
+def _add_group(
+    parent: Any,
+    children: list[Any],
+    *,
+    offset: tuple[int, int],
+    extent: tuple[int, int],
+    child_offset: tuple[int, int],
+    child_extent: tuple[int, int],
+    shape_id: int,
+    rotation: int | None = None,
+    flip_h: bool = False,
+    flip_v: bool = False,
+) -> Any:
+    """Move the `children` XML elements into a new `p:grpSp` element appended to `parent`.
+
+    `python-pptx` has no public API for creating a group shape, so the group is built from XML. The
+    `a:off`/`a:ext` of the group place it on its parent, while `a:chOff`/`a:chExt` define the
+    coordinate system its children are positioned in. `rotation` (in degrees), `flip_h`, and
+    `flip_v` set the group-level `rot`/`flipH`/`flipV` attributes on `a:xfrm`.
+    """
+    xfrm_attributes = ""
+    if rotation:
+        xfrm_attributes += ' rot="%d"' % (rotation * 60000)
+    if flip_h:
+        xfrm_attributes += ' flipH="1"'
+    if flip_v:
+        xfrm_attributes += ' flipV="1"'
+    group = parse_xml(
+        "<p:grpSp %s>"
+        "<p:nvGrpSpPr>"
+        '<p:cNvPr id="%d" name="Group %d"/>'
+        "<p:cNvGrpSpPr/><p:nvPr/>"
+        "</p:nvGrpSpPr>"
+        "<p:grpSpPr><a:xfrm%s>"
+        '<a:off x="%d" y="%d"/>'
+        '<a:ext cx="%d" cy="%d"/>'
+        '<a:chOff x="%d" y="%d"/>'
+        '<a:chExt cx="%d" cy="%d"/>'
+        "</a:xfrm></p:grpSpPr>"
+        "</p:grpSp>"
+        % (
+            nsdecls("p", "a"),
+            shape_id,
+            shape_id,
+            xfrm_attributes,
+            offset[0],
+            offset[1],
+            extent[0],
+            extent[1],
+            child_offset[0],
+            child_offset[1],
+            child_extent[0],
+            child_extent[1],
+        )
+    )
+    for child in children:
+        parent.remove(child)
+        group.append(child)
+    parent.append(group)
+    return group
+
+
+def test_partition_pptx_maps_translated_group_child_coordinates_onto_the_slide(
+    tmp_path: pathlib.Path,
+):
+    """A group's children are positioned in its child coordinate system, not on the slide.
+
+    These children look far off the slide in group coordinates but the group offset puts them inside
+    it, so their text must be kept.
+    """
+    filename = str(tmp_path / "test-group-translated-on-slide.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    txBox = slide.shapes.add_textbox(Inches(10.5), Inches(10.25), Inches(1), Inches(0.5))
+    txBox.text_frame.text = "Visible after the group transform."
+    another_txBox = slide.shapes.add_textbox(Inches(11), Inches(10.5), Inches(0.5), Inches(0.5))
+    another_txBox.text_frame.text = "Also visible after the group transform."
+
+    _add_group(
+        slide.shapes._spTree,
+        [txBox._element, another_txBox._element],
+        offset=(Inches(0.5), Inches(0.5)),
+        extent=(Inches(2), Inches(1)),
+        child_offset=(Inches(10), Inches(10)),
+        child_extent=(Inches(2), Inches(1)),
+        shape_id=100,
+    )
+
+    presentation.save(filename)
+
+    elements = partition_pptx(filename=filename)
+
+    assert [e.text for e in elements] == [
+        "Visible after the group transform.",
+        "Also visible after the group transform.",
+    ]
+
+
+def test_partition_pptx_excludes_group_children_that_map_off_the_slide(
+    tmp_path: pathlib.Path,
+):
+    """A child that looks on-slide in group coordinates but maps off-slide is excluded."""
+    filename = str(tmp_path / "test-group-translated-off-slide.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    txBox = slide.shapes.add_textbox(Inches(0.5), Inches(0.25), Inches(1), Inches(0.5))
+    txBox.text_frame.text = "Off the slide after the group transform."
+
+    _add_group(
+        slide.shapes._spTree,
+        [txBox._element],
+        offset=(Inches(20), Inches(1)),
+        extent=(Inches(2), Inches(1)),
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=(Inches(2), Inches(1)),
+        shape_id=100,
+    )
+
+    on_slide_txBox = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(2), Inches(1))
+    on_slide_txBox.text_frame.text = "On the slide."
+
+    presentation.save(filename)
+
+    elements = partition_pptx(filename=filename)
+
+    assert [e.text for e in elements] == ["On the slide."]
+
+
+@pytest.mark.parametrize("flip_attribute", ["flipH", "flipV"])
+@pytest.mark.parametrize(
+    ("flip_value", "is_flipped"),
+    [
+        ("1", True),
+        ("true", True),
+        (" 1 ", True),
+        (" true ", True),
+        ("\ttrue\r\n", True),
+        (None, False),
+        ("0", False),
+        ("false", False),
+        (" false ", False),
+    ],
+)
+def test_partition_pptx_handles_group_flip_flags(
+    tmp_path: pathlib.Path,
+    flip_attribute: str,
+    flip_value: str | None,
+    is_flipped: bool,
+):
+    """A group's `flipH`/`flipV` XML boolean flag mirrors children about the group center.
+
+    Without the flip the child translates off the slide (x=11 or y=9), while with the flip it
+    mirrors back onto the slide (x=8 or y=6) and is kept.
+    """
+    filename = str(tmp_path / "test-group-flipped.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    left, top = (3, 0) if flip_attribute == "flipH" else (0, 3)
+    txBox = slide.shapes.add_textbox(Inches(left), Inches(top), Inches(1), Inches(1))
+    txBox.text_frame.text = "Visible after the group flip."
+
+    group = _add_group(
+        slide.shapes._spTree,
+        [txBox._element],
+        offset=(Inches(8), Inches(1)) if flip_attribute == "flipH" else (Inches(1), Inches(6)),
+        extent=(Inches(4), Inches(2)) if flip_attribute == "flipH" else (Inches(2), Inches(4)),
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=(Inches(4), Inches(2))
+        if flip_attribute == "flipH"
+        else (Inches(2), Inches(4)),
+        shape_id=100,
+    )
+
+    if flip_value is not None:
+        group.grpSpPr.xfrm.set(flip_attribute, flip_value)
+    presentation.save(filename)
+
+    elements = partition_pptx(filename=filename)
+
+    expected = ["Visible after the group flip."] if is_flipped else []
+    assert [e.text for e in elements] == expected
+
+
+def test_partition_pptx_keeps_group_child_when_the_group_is_rotated(
+    tmp_path: pathlib.Path,
+):
+    """Rotating the group by 180 degrees brings a child at the right edge back onto the slide."""
+    filename = str(tmp_path / "test-group-rotated.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    txBox = slide.shapes.add_textbox(Inches(3), Inches(0), Inches(1), Inches(1))
+    txBox.text_frame.text = "Visible after the 180-degree group rotation."
+
+    _add_group(
+        slide.shapes._spTree,
+        [txBox._element],
+        offset=(Inches(8), Inches(1)),
+        extent=(Inches(4), Inches(2)),
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=(Inches(4), Inches(2)),
+        shape_id=100,
+        rotation=180,
+    )
+
+    presentation.save(filename)
+
+    elements = partition_pptx(filename=filename)
+
+    assert [e.text for e in elements] == ["Visible after the 180-degree group rotation."]
+
+
+@pytest.mark.parametrize(
+    "outer_defect",
+    [
+        "zero_ch_ext",
+        "missing_xfrm",
+        "missing_off",
+        "invalid_off",
+        "empty_rot",
+        "invalid_rot",
+        "invalid_flip",
+        "negative_ext",
+    ],
+)
+def test_partition_pptx_keeps_group_child_when_an_outer_group_is_unsupported(
+    tmp_path: pathlib.Path,
+    outer_defect: str,
+):
+    """An inner transform is not left partly applied when an outer group cannot be mapped."""
+    filename = str(tmp_path / "test-nested-group-unsupported-outer.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    txBox = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(1), Inches(0.5))
+    txBox.text_frame.text = "Kept because the outer group transform is invalid."
+
+    inner_group = _add_group(
+        slide.shapes._spTree,
+        [txBox._element],
+        offset=(Inches(20), Inches(0)),
+        extent=(Inches(2), Inches(2)),
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=(Inches(2), Inches(2)),
+        shape_id=101,
+    )
+    outer_extent = (
+        (Inches(-2), Inches(2)) if outer_defect == "negative_ext" else (Inches(2), Inches(2))
+    )
+    outer_group = _add_group(
+        slide.shapes._spTree,
+        [inner_group],
+        offset=(Inches(0), Inches(0)),
+        extent=outer_extent,
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=(Inches(0), Inches(0))
+        if outer_defect == "zero_ch_ext"
+        else (Inches(2), Inches(2)),
+        shape_id=100,
+    )
+
+    if outer_defect == "missing_xfrm":
+        outer_group.grpSpPr.remove(outer_group.grpSpPr.xfrm)
+    elif outer_defect == "missing_off":
+        outer_group.grpSpPr.xfrm.remove(outer_group.grpSpPr.xfrm.off)
+    elif outer_defect == "invalid_off":
+        outer_group.grpSpPr.xfrm.off.set("x", "bad")
+    elif outer_defect == "empty_rot":
+        outer_group.grpSpPr.xfrm.set("rot", "   ")
+    elif outer_defect == "invalid_rot":
+        outer_group.grpSpPr.xfrm.set("rot", "not-an-int")
+    elif outer_defect == "invalid_flip":
+        outer_group.grpSpPr.xfrm.set("flipH", "yes")
+    presentation.save(filename)
+
+    elements = partition_pptx(filename=filename)
+
+    assert [e.text for e in elements] == ["Kept because the outer group transform is invalid."]
+
+
+@pytest.mark.parametrize(
+    ("rotation", "flip_h", "flip_v", "include_title"),
+    [
+        (20, False, False, True),
+        (20, False, False, False),
+        (None, True, False, True),
+        (None, False, True, True),
+        (20, True, False, True),
+    ],
+)
+def test_partition_pptx_keeps_visible_text_in_rotated_or_flipped_group_with_off_slide_local_coords(
+    tmp_path: pathlib.Path,
+    rotation: int | None,
+    flip_h: bool,
+    flip_v: bool,
+    include_title: bool,
+):
+    """Visible text in a rotated or flipped group is kept even when local coordinates are x=13in."""
+    filename = str(tmp_path / "test-group-rotated-flipped-off-slide-local.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    expected: list[str] = []
+    if include_title:
+        title_box = slide.shapes.add_textbox(Inches(0.5), Inches(0.5), Inches(4), Inches(0.5))
+        title_box.text_frame.text = "Slide Title"
+        expected.append("Slide Title")
+
+    label_one = slide.shapes.add_textbox(Inches(13), Inches(1), Inches(2), Inches(0.8))
+    label_one.text_frame.text = "First grouped label."
+    label_two = slide.shapes.add_textbox(Inches(13), Inches(2), Inches(2), Inches(0.8))
+    label_two.text_frame.text = "Second grouped label."
+    expected.extend(["First grouped label.", "Second grouped label."])
+
+    _add_group(
+        slide.shapes._spTree,
+        [label_one._element, label_two._element],
+        offset=(Inches(2), Inches(2)),
+        extent=(Inches(3), Inches(2.5)),
+        child_offset=(Inches(12.5), Inches(0.5)),
+        child_extent=(Inches(3), Inches(2.5)),
+        shape_id=100,
+        rotation=rotation,
+        flip_h=flip_h,
+        flip_v=flip_v,
+    )
+
+    presentation.save(filename)
+    assert [e.text for e in partition_pptx(filename=filename)] == expected
+
+
+@pytest.mark.parametrize(
+    ("raw_rot", "expected_text"),
+    [
+        ("5400000", ["Bottom box."]),
+        (" 5400000\n", ["Bottom box."]),
+        ("27000000", ["Bottom box."]),
+        ("-5400000", ["Top box."]),
+    ],
+)
+def test_partition_pptx_maps_rotated_group_children_onto_and_off_the_slide(
+    tmp_path: pathlib.Path,
+    raw_rot: str,
+    expected_text: list[str],
+):
+    """Group rotation keeps children swung onto the slide and excludes those swung off it."""
+    filename = str(tmp_path / "test-group-rotated-bidirectional.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    top_box = slide.shapes.add_textbox(Inches(1.5), Inches(0), Inches(1), Inches(1))
+    top_box.text_frame.text = "Top box."
+    bottom_box = slide.shapes.add_textbox(Inches(1.5), Inches(3), Inches(1), Inches(1))
+    bottom_box.text_frame.text = "Bottom box."
+
+    group = _add_group(
+        slide.shapes._spTree,
+        [top_box._element, bottom_box._element],
+        offset=(Inches(7.5), Inches(2.5)),
+        extent=(Inches(4), Inches(4)),
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=(Inches(4), Inches(4)),
+        shape_id=100,
+    )
+    group.grpSpPr.xfrm.set("rot", raw_rot)
+
+    presentation.save(filename)
+    assert [e.text for e in partition_pptx(filename=filename)] == expected_text
+
+
+@pytest.mark.parametrize(
+    ("flip_h", "flip_v", "expected_text"),
+    [
+        (True, False, ["Top-right child."]),
+        (False, True, ["Bottom-left child."]),
+        (True, True, ["Bottom-right child."]),
+    ],
+)
+def test_partition_pptx_excludes_group_children_flipped_off_the_slide(
+    tmp_path: pathlib.Path,
+    flip_h: bool,
+    flip_v: bool,
+    expected_text: list[str],
+):
+    """Flipping a group keeps children mirrored onto the slide and drops those mirrored off it."""
+    filename = str(tmp_path / "test-group-flipped-bidirectional.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    children = []
+    for x, y, text in [
+        (0, 0, "Top-left child."),
+        (3, 0, "Top-right child."),
+        (0, 3, "Bottom-left child."),
+        (3, 3, "Bottom-right child."),
+    ]:
+        box = slide.shapes.add_textbox(Inches(x), Inches(y), Inches(1), Inches(1))
+        box.text_frame.text = text
+        children.append(box._element)
+
+    _add_group(
+        slide.shapes._spTree,
+        children,
+        offset=(Inches(8), Inches(5.5)),
+        extent=(Inches(4), Inches(4)),
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=(Inches(4), Inches(4)),
+        shape_id=100,
+        flip_h=flip_h,
+        flip_v=flip_v,
+    )
+
+    presentation.save(filename)
+    assert [e.text for e in partition_pptx(filename=filename)] == expected_text
+
+
+def test_partition_pptx_applies_group_flip_before_rotation(tmp_path: pathlib.Path):
+    """OOXML applies `flipH`/`flipV` before `rot` (`T_rf = U^-1 * R * F * U`)."""
+    filename = str(tmp_path / "test-group-flip-before-rot.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    top_left = slide.shapes.add_textbox(Inches(0), Inches(0), Inches(1), Inches(1))
+    top_left.text_frame.text = "Moved off-slide when flip precedes rotation."
+    bottom_left = slide.shapes.add_textbox(Inches(0), Inches(3), Inches(1), Inches(1))
+    bottom_left.text_frame.text = "Kept on-slide when flip precedes rotation."
+
+    _add_group(
+        slide.shapes._spTree,
+        [top_left._element, bottom_left._element],
+        offset=(Inches(7.5), Inches(2.5)),
+        extent=(Inches(4), Inches(4)),
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=(Inches(4), Inches(4)),
+        shape_id=100,
+        rotation=90,
+        flip_h=True,
+    )
+
+    presentation.save(filename)
+    assert [e.text for e in partition_pptx(filename=filename)] == [
+        "Kept on-slide when flip precedes rotation."
+    ]
+    assert [e.text for e in partition_pptx(filename=filename, include_off_slide_shapes=True)] == [
+        "Moved off-slide when flip precedes rotation.",
+        "Kept on-slide when flip precedes rotation.",
+    ]
+
+
+def test_partition_pptx_negates_leaf_rotation_under_flipped_group(tmp_path: pathlib.Path):
+    """A horizontally flipped group mirrors a rotated leaf before applying the group's rotation."""
+    filename = str(tmp_path / "test-group-flipped-rotated-leaf.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    kept_leaf = slide.shapes.add_textbox(Inches(1), Inches(2.5), Inches(4), Inches(1))
+    kept_leaf.text_frame.text = "Mirrored to upright 90 degrees."
+    kept_leaf.rotation = 315
+
+    dropped_leaf = slide.shapes.add_textbox(Inches(1), Inches(2.5), Inches(4), Inches(1))
+    dropped_leaf.text_frame.text = "Mirrored to horizontal 0 degrees."
+    dropped_leaf.rotation = 45
+
+    _add_group(
+        slide.shapes._spTree,
+        [kept_leaf._element, dropped_leaf._element],
+        offset=(Inches(6.2), Inches(4.4)),
+        extent=(Inches(6), Inches(6)),
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=(Inches(6), Inches(6)),
+        shape_id=100,
+        rotation=45,
+        flip_h=True,
+    )
+
+    presentation.save(filename)
+    assert [e.text for e in partition_pptx(filename=filename)] == [
+        "Mirrored to upright 90 degrees."
+    ]
+
+
+def test_partition_pptx_maps_nested_rotated_and_flipped_groups(tmp_path: pathlib.Path):
+    """Nested rotated and flipped groups compose from innermost to outermost."""
+    filename = str(tmp_path / "test-nested-rotated-flipped-groups.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    visible_box = slide.shapes.add_textbox(Inches(13.5), Inches(12), Inches(1), Inches(1))
+    visible_box.text_frame.text = "Visible through nested rotation and flip."
+    off_slide_box = slide.shapes.add_textbox(Inches(13.5), Inches(15), Inches(1), Inches(1))
+    off_slide_box.text_frame.text = "Off-slide through nested rotation and flip."
+
+    inner_group = _add_group(
+        slide.shapes._spTree,
+        [visible_box._element, off_slide_box._element],
+        offset=(Inches(0), Inches(0)),
+        extent=(Inches(4), Inches(4)),
+        child_offset=(Inches(12), Inches(12)),
+        child_extent=(Inches(4), Inches(4)),
+        shape_id=101,
+        rotation=90,
+    )
+    _add_group(
+        slide.shapes._spTree,
+        [inner_group],
+        offset=(Inches(8), Inches(1)),
+        extent=(Inches(4), Inches(4)),
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=(Inches(4), Inches(4)),
+        shape_id=100,
+        flip_h=True,
+    )
+
+    presentation.save(filename)
+    assert [e.text for e in partition_pptx(filename=filename)] == [
+        "Visible through nested rotation and flip."
+    ]
+
+
+def test_partition_pptx_maps_rotated_nonuniformly_scaled_group_with_unrotated_leaf(
+    tmp_path: pathlib.Path,
+):
+    """A nonuniformly scaled group that is itself rotated/flipped maps unrotated leaves cleanly."""
+    filename = str(tmp_path / "test-group-nonuniform-rotated-unrotated-leaf.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    visible_box = slide.shapes.add_textbox(Inches(13), Inches(10.5), Inches(1), Inches(1))
+    visible_box.text_frame.text = "Visible in rotated nonuniform group."
+    off_slide_box = slide.shapes.add_textbox(Inches(20), Inches(10.5), Inches(1), Inches(1))
+    off_slide_box.text_frame.text = "Off-slide in rotated nonuniform group."
+
+    _add_group(
+        slide.shapes._spTree,
+        [visible_box._element, off_slide_box._element],
+        offset=(Inches(2), Inches(2)),
+        extent=(Inches(6), Inches(2)),
+        child_offset=(Inches(12), Inches(10)),
+        child_extent=(Inches(3), Inches(2)),
+        shape_id=100,
+        rotation=20,
+        flip_h=True,
+    )
+
+    presentation.save(filename)
+    assert [e.text for e in partition_pptx(filename=filename)] == [
+        "Visible in rotated nonuniform group."
+    ]
+
+
+def test_partition_pptx_falls_back_when_nonuniform_outer_group_wraps_rotated_inner_group(
+    tmp_path: pathlib.Path,
+):
+    """Nonuniform outer scaling wrapping a rotated inner group falls back to the leaf's own box."""
+    filename = str(tmp_path / "test-nested-nonuniform-outer-rotated-inner.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    txBox = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(1), Inches(4))
+    txBox.text_frame.text = "Kept under nonuniform outer scaling wrapping rotated inner group."
+
+    inner_group = _add_group(
+        slide.shapes._spTree,
+        [txBox._element],
+        offset=(Inches(1), Inches(1)),
+        extent=(Inches(1), Inches(4)),
+        child_offset=(Inches(1), Inches(1)),
+        child_extent=(Inches(1), Inches(4)),
+        shape_id=101,
+        rotation=30,
+    )
+    _add_group(
+        slide.shapes._spTree,
+        [inner_group],
+        offset=(Inches(1), Inches(1.75)),
+        extent=(Inches(8), Inches(4)),
+        child_offset=(Inches(1), Inches(1)),
+        child_extent=(Inches(1), Inches(4)),
+        shape_id=100,
+    )
+
+    presentation.save(filename)
+    assert [e.text for e in partition_pptx(filename=filename)] == [
+        "Kept under nonuniform outer scaling wrapping rotated inner group."
+    ]
+
+
+@pytest.mark.parametrize("shape_kind", ["zero_area", "sizeless"])
+def test_partition_pptx_maps_point_origin_in_rotated_and_flipped_group(
+    tmp_path: pathlib.Path,
+    shape_kind: str,
+):
+    """Zero-area and sizeless children map their origin through a rotated or flipped group."""
+    filename = str(tmp_path / f"test-group-{shape_kind}-rotated-flipped.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    size = Inches(0) if shape_kind == "zero_area" else Inches(1)
+    on_slide = slide.shapes.add_textbox(Inches(13), Inches(1), size, size)
+    on_slide.text_frame.text = "Point child on slide."
+    off_slide = slide.shapes.add_textbox(Inches(25), Inches(1), size, size)
+    off_slide.text_frame.text = "Point child off slide."
+    if shape_kind == "sizeless":
+        on_slide._element.spPr.xfrm.remove(on_slide._element.spPr.xfrm.ext)
+        off_slide._element.spPr.xfrm.remove(off_slide._element.spPr.xfrm.ext)
+
+    _add_group(
+        slide.shapes._spTree,
+        [on_slide._element, off_slide._element],
+        offset=(Inches(2), Inches(2)),
+        extent=(Inches(3), Inches(2.5)),
+        child_offset=(Inches(12.5), Inches(0.5)),
+        child_extent=(Inches(3), Inches(2.5)),
+        shape_id=100,
+        rotation=20,
+        flip_h=True,
+    )
+
+    presentation.save(filename)
+    assert [e.text for e in partition_pptx(filename=filename)] == ["Point child on slide."]
+
+
+@pytest.mark.parametrize(
+    ("shape_size", "group_offset", "off_slide_origin"),
+    [
+        ((Inches(4), Inches(0)), (Inches(7), Inches(4)), (Inches(4), Inches(0))),
+        ((Inches(0), Inches(4)), (Inches(-1), Inches(4)), (Inches(0), Inches(4))),
+    ],
+    ids=["zero_height", "zero_width"],
+)
+def test_partition_pptx_uses_origin_rule_for_single_zero_dimension_leaf_in_rotated_group(
+    tmp_path: pathlib.Path,
+    shape_size: tuple[int, int],
+    group_offset: tuple[int, int],
+    off_slide_origin: tuple[int, int],
+):
+    """Zero-height and zero-width leaves keep the origin visibility check under oblique rotation.
+
+    Corner mapping through a 45-degree group rotation gives a 4x0 or 0x4 shape positive
+    axis-aligned bounds with ~35% slide overlap, which would fail the 50% area check even though
+    the mapped origin lies on the slide.
+    """
+    width, height = shape_size
+    off_left, off_top = off_slide_origin
+    filename = str(tmp_path / "test-group-single-zero-dim-rotated.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    on_slide = slide.shapes.add_textbox(Inches(0), Inches(0), width, height)
+    on_slide.text_frame.text = "Zero-area leaf with on-slide origin."
+    off_slide = slide.shapes.add_textbox(off_left, off_top, width, height)
+    off_slide.text_frame.text = "Zero-area leaf with off-slide origin."
+
+    _add_group(
+        slide.shapes._spTree,
+        [on_slide._element, off_slide._element],
+        offset=group_offset,
+        extent=(Inches(4), Inches(4)),
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=(Inches(4), Inches(4)),
+        shape_id=100,
+        rotation=45,
+    )
+
+    presentation.save(filename)
+    assert [e.text for e in partition_pptx(filename=filename)] == [
+        "Zero-area leaf with on-slide origin."
+    ]
+    assert [e.text for e in partition_pptx(filename=filename, include_off_slide_shapes=True)] == [
+        "Zero-area leaf with on-slide origin.",
+        "Zero-area leaf with off-slide origin.",
+    ]
+
+
+@pytest.mark.parametrize(
+    (
+        "shape_size",
+        "group_offset",
+        "group_extent",
+        "on_slide_pos",
+        "off_slide_pos",
+        "rotation",
+        "flip_h",
+        "flip_v",
+    ),
+    [
+        (
+            (Inches(4), Inches(0)),
+            (Inches(7), Inches(1)),
+            (Inches(8), Inches(2)),
+            (Inches(1.5), Inches(1)),
+            (Inches(0.5), Inches(1)),
+            None,
+            True,
+            False,
+        ),
+        (
+            (Inches(0), Inches(4)),
+            (Inches(1), Inches(4.5)),
+            (Inches(2), Inches(8)),
+            (Inches(1), Inches(1.5)),
+            (Inches(1), Inches(0.5)),
+            None,
+            False,
+            True,
+        ),
+        (
+            (Inches(0), Inches(4)),
+            (Inches(7), Inches(0)),
+            (Inches(8), Inches(8)),
+            (Inches(4), Inches(1.5)),
+            (Inches(4), Inches(0.5)),
+            90,
+            False,
+            False,
+        ),
+        (
+            (Inches(4), Inches(0)),
+            (Inches(7), Inches(1)),
+            (Inches(8), Inches(2)),
+            (Inches(1.5), Inches(1)),
+            (Inches(0.5), Inches(1)),
+            180,
+            False,
+            False,
+        ),
+        (
+            (Inches(0), Inches(4)),
+            (Inches(1), Inches(4.5)),
+            (Inches(2), Inches(8)),
+            (Inches(1), Inches(1.5)),
+            (Inches(1), Inches(0.5)),
+            180,
+            False,
+            False,
+        ),
+        (
+            (Inches(4), Inches(0)),
+            (Inches(1), Inches(4.5)),
+            (Inches(8), Inches(8)),
+            (Inches(1.5), Inches(4)),
+            (Inches(0.5), Inches(4)),
+            270,
+            False,
+            False,
+        ),
+    ],
+    ids=[
+        "flip_h_zero_height",
+        "flip_v_zero_width",
+        "rot_90_zero_width",
+        "rot_180_zero_height",
+        "rot_180_zero_width",
+        "rot_270_zero_height",
+    ],
+)
+def test_partition_pptx_maps_single_zero_dimension_leaf_top_left_in_axis_aligned_group(
+    tmp_path: pathlib.Path,
+    shape_size: tuple[int, int],
+    group_offset: tuple[int, int],
+    group_extent: tuple[int, int],
+    on_slide_pos: tuple[int, int],
+    off_slide_pos: tuple[int, int],
+    rotation: int | None,
+    flip_h: bool,
+    flip_v: bool,
+):
+    """Axis-aligned flipped/quarter-turn groups test zero-area segments at their rendered top-left.
+
+    Mapping only the local `(left, top)` would test the far end of the rendered segment (off-slide
+    for `on_slide`), while raw coordinates are on-slide for `off_slide`.
+    """
+    width, height = shape_size
+    on_left, on_top = on_slide_pos
+    off_left, off_top = off_slide_pos
+    filename = str(tmp_path / "test-group-single-zero-dim-axis-aligned.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    on_slide = slide.shapes.add_textbox(on_left, on_top, width, height)
+    on_slide.text_frame.text = "Segment with rendered top-left on slide."
+    off_slide = slide.shapes.add_textbox(off_left, off_top, width, height)
+    off_slide.text_frame.text = "Segment with rendered top-left off slide."
+
+    _add_group(
+        slide.shapes._spTree,
+        [on_slide._element, off_slide._element],
+        offset=group_offset,
+        extent=group_extent,
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=group_extent,
+        shape_id=100,
+        rotation=rotation,
+        flip_h=flip_h,
+        flip_v=flip_v,
+    )
+
+    presentation.save(filename)
+    assert [e.text for e in partition_pptx(filename=filename)] == [
+        "Segment with rendered top-left on slide."
+    ]
+    assert [e.text for e in partition_pptx(filename=filename, include_off_slide_shapes=True)] == [
+        "Segment with rendered top-left off slide.",
+        "Segment with rendered top-left on slide.",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("shape_size", "leaf_rotation", "on_slide_pos", "off_slide_pos"),
+    [
+        ((Inches(4), Inches(0)), 90, (Inches(-1), Inches(3)), (Inches(8.5), Inches(3))),
+        ((Inches(4), Inches(0)), 270, (Inches(-1), Inches(6)), (Inches(8.5), Inches(6))),
+        ((Inches(0), Inches(4)), 90, (Inches(8.5), Inches(-1)), (Inches(3), Inches(6.5))),
+        ((Inches(0), Inches(4)), 270, (Inches(3), Inches(-1)), (Inches(3), Inches(6.5))),
+    ],
+    ids=[
+        "zero_height_rot_90",
+        "zero_height_rot_270",
+        "zero_width_rot_90",
+        "zero_width_rot_270",
+    ],
+)
+def test_partition_pptx_maps_rotated_single_zero_dimension_leaf_in_group(
+    tmp_path: pathlib.Path,
+    shape_size: tuple[int, int],
+    leaf_rotation: int,
+    on_slide_pos: tuple[int, int],
+    off_slide_pos: tuple[int, int],
+):
+    """Quarter-turn leaf rotation on a zero-width/zero-height grouped shape maps its rendered ends.
+
+    For `on_slide`, the unrotated origin is off-slide (and for 270 deg zero-height / 90 deg
+    zero-width, the rotated first endpoint is also off-slide), while the rendered top-left is on
+    the slide. For `off_slide`, the unrotated origin is on-slide while the rendered line is off it.
+    """
+    width, height = shape_size
+    on_left, on_top = on_slide_pos
+    off_left, off_top = off_slide_pos
+    filename = str(tmp_path / "test-group-rotated-single-zero-dim-leaf.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    on_slide = slide.shapes.add_textbox(on_left, on_top, width, height)
+    on_slide.text_frame.text = "Rotated zero-area leaf on slide."
+    on_slide.rotation = leaf_rotation
+    off_slide = slide.shapes.add_textbox(off_left, off_top, width, height)
+    off_slide.text_frame.text = "Rotated zero-area leaf off slide."
+    off_slide.rotation = leaf_rotation
+
+    _add_group(
+        slide.shapes._spTree,
+        [on_slide._element, off_slide._element],
+        offset=(Inches(0), Inches(0)),
+        extent=(Inches(10), Inches(7.5)),
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=(Inches(10), Inches(7.5)),
+        shape_id=100,
+    )
+
+    presentation.save(filename)
+    assert [e.text for e in partition_pptx(filename=filename)] == [
+        "Rotated zero-area leaf on slide."
+    ]
+    assert [e.text for e in partition_pptx(filename=filename, include_off_slide_shapes=True)] == [
+        "Rotated zero-area leaf on slide.",
+        "Rotated zero-area leaf off slide.",
+    ]
+
+
+def test_partition_pptx_uses_rotated_origin_for_oblique_single_zero_dimension_leaf_in_group(
+    tmp_path: pathlib.Path,
+):
+    """An obliquely rotated zero-area leaf is kept when either rotated end lies on the slide."""
+    filename = str(tmp_path / "test-group-oblique-single-zero-dim-leaf.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    # Runs from (1.59, -0.41) to (4.41, 2.41): first endpoint is off-slide while second is on-slide.
+    on_slide_second_end = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(4), Inches(0))
+    on_slide_second_end.text_frame.text = "Oblique 45-degree leaf with second end on slide."
+    on_slide_second_end.rotation = 45
+
+    # Same rendered line with endpoints swapped (first endpoint on-slide, second off-slide).
+    on_slide_225 = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(4), Inches(0))
+    on_slide_225.text_frame.text = "Oblique 225-degree leaf with first end on slide."
+    on_slide_225.rotation = 225
+
+    on_slide = slide.shapes.add_textbox(Inches(-0.5), Inches(3), Inches(4), Inches(0))
+    on_slide.text_frame.text = "Oblique zero-area leaf with rotated origin on slide."
+    on_slide.rotation = 45
+
+    off_slide = slide.shapes.add_textbox(Inches(9.5), Inches(3), Inches(4), Inches(0))
+    off_slide.text_frame.text = "Oblique zero-area leaf with both ends off slide."
+    off_slide.rotation = 45
+
+    # Both rotated endpoints (11.91, 5.09) and (9.09, 7.91) lie outside the 10x7.5 slide, whereas
+    # their bounding-box minimum corner (9.09, 5.09) would falsely land on the slide.
+    off_slide_135 = slide.shapes.add_textbox(Inches(8.5), Inches(6.5), Inches(4), Inches(0))
+    off_slide_135.text_frame.text = "Oblique 135-degree zero-area leaf off slide."
+    off_slide_135.rotation = 135
+
+    _add_group(
+        slide.shapes._spTree,
+        [
+            on_slide_second_end._element,
+            on_slide_225._element,
+            on_slide._element,
+            off_slide._element,
+            off_slide_135._element,
+        ],
+        offset=(Inches(0), Inches(0)),
+        extent=(Inches(10), Inches(7.5)),
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=(Inches(10), Inches(7.5)),
+        shape_id=100,
+    )
+
+    presentation.save(filename)
+    assert [e.text for e in partition_pptx(filename=filename)] == [
+        "Oblique 45-degree leaf with second end on slide.",
+        "Oblique 225-degree leaf with first end on slide.",
+        "Oblique zero-area leaf with rotated origin on slide.",
+    ]
+
+
+def test_partition_pptx_keeps_diagonal_zero_area_leaf_crossing_slide_with_both_ends_off_slide(
+    tmp_path: pathlib.Path,
+):
+    """A diagonal zero-area segment with both ends off-slide is kept if >=50% of its bbox overlaps.
+
+    For `(-0.6, 0.4)` `6x0` rotated `345°`, the endpoints `(-0.50, 1.18)` and `(5.30, -0.38)` are
+    both off the 10x7.5 slide, while ~69% of its bounding box (~67% of the line) lies on the slide.
+    """
+    filename = str(tmp_path / "test-group-diagonal-crossing-zero-dim-leaf.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    crossing_zero_width = slide.shapes.add_textbox(Inches(0.4), Inches(-0.6), Inches(0), Inches(6))
+    crossing_zero_width.text_frame.text = "Crossing 0x6 diagonal with both ends off slide."
+    crossing_zero_width.rotation = 15
+
+    crossing_zero_height = slide.shapes.add_textbox(Inches(-0.6), Inches(0.4), Inches(6), Inches(0))
+    crossing_zero_height.text_frame.text = "Crossing 6x0 diagonal with both ends off slide."
+    crossing_zero_height.rotation = 345
+
+    # Both endpoints (11.91, 5.09) and (9.09, 7.91) are off-slide and only ~27.6% of its bbox
+    # overlaps the slide, so it stays excluded.
+    mostly_outside_crossing = slide.shapes.add_textbox(
+        Inches(8.5), Inches(6.5), Inches(4), Inches(0)
+    )
+    mostly_outside_crossing.text_frame.text = "Diagonal crossing mostly outside slide."
+    mostly_outside_crossing.rotation = 135
+
+    _add_group(
+        slide.shapes._spTree,
+        [
+            crossing_zero_width._element,
+            crossing_zero_height._element,
+            mostly_outside_crossing._element,
+        ],
+        offset=(Inches(0), Inches(0)),
+        extent=(Inches(10), Inches(7.5)),
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=(Inches(10), Inches(7.5)),
+        shape_id=100,
+    )
+
+    presentation.save(filename)
+    assert [e.text for e in partition_pptx(filename=filename)] == [
+        "Crossing 0x6 diagonal with both ends off slide.",
+        "Crossing 6x0 diagonal with both ends off slide.",
+    ]
+    assert [e.text for e in partition_pptx(filename=filename, include_off_slide_shapes=True)] == [
+        "Crossing 0x6 diagonal with both ends off slide.",
+        "Crossing 6x0 diagonal with both ends off slide.",
+        "Diagonal crossing mostly outside slide.",
+    ]
+
+
+def test_partition_pptx_maps_single_zero_dim_leaf_when_leaf_and_group_rotations_sum_to_half_turn(
+    tmp_path: pathlib.Path,
+):
+    """A 45-degree leaf inside a 135-degree group renders horizontally and uses its left end."""
+    filename = str(tmp_path / "test-group-135-leaf-45-zero-dim.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    # Maps to a horizontal line x=6.36..10.36 at y=2.87: right end (first) is off-slide, left is on.
+    on_slide = slide.shapes.add_textbox(Inches(0), Inches(2), Inches(4), Inches(0))
+    on_slide.text_frame.text = "Combined 180-degree horizontal line on slide."
+    on_slide.rotation = 45
+
+    # Raw (0, 7) is on-slide, but maps to a horizontal line x=2.82..6.82 at y=-0.67 (off-slide).
+    off_slide = slide.shapes.add_textbox(Inches(0), Inches(7), Inches(4), Inches(0))
+    off_slide.text_frame.text = "Combined 180-degree horizontal line off slide."
+    off_slide.rotation = 45
+
+    _add_group(
+        slide.shapes._spTree,
+        [on_slide._element, off_slide._element],
+        offset=(Inches(0), Inches(0)),
+        extent=(Inches(10), Inches(7.5)),
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=(Inches(10), Inches(7.5)),
+        shape_id=100,
+        rotation=135,
+    )
+
+    presentation.save(filename)
+    assert [e.text for e in partition_pptx(filename=filename)] == [
+        "Combined 180-degree horizontal line on slide."
+    ]
+    assert [e.text for e in partition_pptx(filename=filename, include_off_slide_shapes=True)] == [
+        "Combined 180-degree horizontal line on slide.",
+        "Combined 180-degree horizontal line off slide.",
+    ]
+
+
+@pytest.mark.parametrize(
+    (
+        "group_offset",
+        "group_extent",
+        "group_rotation",
+        "flip_h",
+        "flip_v",
+        "leaf_rotation",
+        "on_slide_pos",
+        "off_slide_pos",
+    ),
+    [
+        (
+            (Inches(7), Inches(1)),
+            (Inches(8), Inches(2)),
+            179,
+            False,
+            False,
+            0,
+            (Inches(1.5), Inches(1)),
+            (Inches(0.5), Inches(1)),
+        ),
+        (
+            (Inches(0), Inches(3)),
+            (Inches(10), Inches(8)),
+            None,
+            False,
+            True,
+            90,
+            (Inches(-1), Inches(2)),
+            (Inches(1), Inches(0.5)),
+        ),
+        (
+            (Inches(6), Inches(1)),
+            (Inches(8), Inches(4)),
+            None,
+            True,
+            False,
+            45,
+            (Inches(2), Inches(1)),
+            (Inches(0), Inches(1)),
+        ),
+    ],
+    ids=[
+        "group_rot_179",
+        "leaf_rot_90_in_flip_v_group",
+        "leaf_rot_45_in_flip_h_group",
+    ],
+)
+def test_partition_pptx_maps_single_zero_dim_leaf_with_combined_group_rotation_or_flip(
+    tmp_path: pathlib.Path,
+    group_offset: tuple[int, int],
+    group_extent: tuple[int, int],
+    group_rotation: int | None,
+    flip_h: bool,
+    flip_v: bool,
+    leaf_rotation: int,
+    on_slide_pos: tuple[int, int],
+    off_slide_pos: tuple[int, int],
+):
+    """Single-zero-dimension leaves compose leaf rotation with near-half-turn and flipped groups."""
+    on_left, on_top = on_slide_pos
+    off_left, off_top = off_slide_pos
+    filename = str(tmp_path / "test-group-zero-dim-combined-transforms.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    on_slide = slide.shapes.add_textbox(on_left, on_top, Inches(4), Inches(0))
+    on_slide.text_frame.text = "Visible under combined leaf and group transform."
+    on_slide.rotation = leaf_rotation
+
+    off_slide = slide.shapes.add_textbox(off_left, off_top, Inches(4), Inches(0))
+    off_slide.text_frame.text = "Off-slide under combined leaf and group transform."
+    off_slide.rotation = leaf_rotation
+
+    _add_group(
+        slide.shapes._spTree,
+        [on_slide._element, off_slide._element],
+        offset=group_offset,
+        extent=group_extent,
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=group_extent,
+        shape_id=100,
+        rotation=group_rotation,
+        flip_h=flip_h,
+        flip_v=flip_v,
+    )
+
+    presentation.save(filename)
+    assert [e.text for e in partition_pptx(filename=filename)] == [
+        "Visible under combined leaf and group transform."
+    ]
+    assert [e.text for e in partition_pptx(filename=filename, include_off_slide_shapes=True)] == [
+        "Off-slide under combined leaf and group transform.",
+        "Visible under combined leaf and group transform.",
+    ]
+
+
+def test_partition_pptx_keeps_rotated_single_zero_dimension_leaf_under_nonuniform_group_scaling(
+    tmp_path: pathlib.Path,
+):
+    """Nonuniform group scaling wrapping a rotated single-zero-dimension leaf falls back safely."""
+    filename = str(tmp_path / "test-group-nonuniform-rotated-zero-dim-leaf.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    txBox = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(4), Inches(0))
+    txBox.text_frame.text = "Kept via fallback under nonuniform scaling."
+    txBox.rotation = 90
+
+    _add_group(
+        slide.shapes._spTree,
+        [txBox._element],
+        offset=(Inches(20), Inches(1)),
+        extent=(Inches(8), Inches(4)),
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=(Inches(1), Inches(4)),
+        shape_id=100,
+    )
+
+    presentation.save(filename)
+    assert [e.text for e in partition_pptx(filename=filename)] == [
+        "Kept via fallback under nonuniform scaling."
+    ]
+
+
+@pytest.mark.parametrize("rotated_target", ["rotated_leaf", "rotated_inner_group"])
+def test_partition_pptx_maps_rotated_shape_under_emu_rounded_proportional_group_scaling(
+    tmp_path: pathlib.Path,
+    rotated_target: str,
+):
+    """Proportionally resized groups with 1-EMU rounding discrepancies are treated as uniform."""
+    filename = str(tmp_path / f"test-group-emu-rounded-{rotated_target}.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    visible_box = slide.shapes.add_textbox(Inches(14), Inches(1), Inches(4), Inches(2))
+    visible_box.text_frame.text = "Visible under EMU-rounded proportional scaling."
+    off_slide_box = slide.shapes.add_textbox(Inches(2), Inches(1), Inches(2), Inches(1))
+    off_slide_box.text_frame.text = "Off-slide under EMU-rounded proportional scaling."
+
+    if rotated_target == "rotated_leaf":
+        visible_box.rotation = 30
+        off_slide_box.rotation = 30
+        children = [visible_box._element, off_slide_box._element]
+        outer_rotation: int | None = 20
+    else:
+        inner_group = _add_group(
+            slide.shapes._spTree,
+            [visible_box._element, off_slide_box._element],
+            offset=(Inches(12), Inches(0)),
+            extent=(Inches(10), Inches(7.5)),
+            child_offset=(Inches(12), Inches(0)),
+            child_extent=(Inches(10), Inches(7.5)),
+            shape_id=101,
+            rotation=20,
+        )
+        children = [inner_group]
+        outer_rotation = None
+
+    _add_group(
+        slide.shapes._spTree,
+        children,
+        offset=(Inches(2), Inches(2)),
+        extent=(4572000, 3429000),
+        child_offset=(Inches(12), Inches(0)),
+        child_extent=(9144000, 6858001),
+        shape_id=100,
+        rotation=outer_rotation,
+    )
+
+    presentation.save(filename)
+    assert [e.text for e in partition_pptx(filename=filename)] == [
+        "Visible under EMU-rounded proportional scaling."
+    ]
+
+
+@pytest.mark.parametrize(
+    ("middle_rotation", "middle_flip_h", "middle_flip_v"),
+    [
+        (180, False, False),
+        (None, True, False),
+        (None, False, True),
+    ],
+    ids=["rot_180", "flip_h", "flip_v"],
+)
+def test_partition_pptx_maps_rotated_leaf_when_half_turn_or_flip_separates_reciprocal_scales(
+    tmp_path: pathlib.Path,
+    middle_rotation: int | None,
+    middle_flip_h: bool,
+    middle_flip_v: bool,
+):
+    """A 180-degree or flipped middle group commutes with scaling so reciprocal scales cancel."""
+    filename = str(tmp_path / "test-reciprocal-scales-half-turn-or-flip.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    visible_box = slide.shapes.add_textbox(Inches(13), Inches(1), Inches(2), Inches(1))
+    visible_box.text_frame.text = "Visible rotated leaf across half-turn or flip."
+    visible_box.rotation = 30
+    off_slide_box = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(2), Inches(1))
+    off_slide_box.text_frame.text = "Off-slide rotated leaf across half-turn or flip."
+    off_slide_box.rotation = 30
+
+    inner_group = _add_group(
+        slide.shapes._spTree,
+        [visible_box._element, off_slide_box._element],
+        offset=(Inches(0), Inches(0)),
+        extent=(Inches(6), Inches(4)),
+        child_offset=(Inches(12), Inches(0)),
+        child_extent=(Inches(3), Inches(4)),
+        shape_id=102,
+    )
+    middle_group = _add_group(
+        slide.shapes._spTree,
+        [inner_group],
+        offset=(Inches(0), Inches(0)),
+        extent=(Inches(6), Inches(4)),
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=(Inches(6), Inches(4)),
+        shape_id=101,
+        rotation=middle_rotation,
+        flip_h=middle_flip_h,
+        flip_v=middle_flip_v,
+    )
+    _add_group(
+        slide.shapes._spTree,
+        [middle_group],
+        offset=(Inches(2), Inches(2)),
+        extent=(Inches(3), Inches(4)),
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=(Inches(6), Inches(4)),
+        shape_id=100,
+    )
+
+    presentation.save(filename)
+    assert [e.text for e in partition_pptx(filename=filename)] == [
+        "Visible rotated leaf across half-turn or flip."
+    ]
+
+
+def test_partition_pptx_maps_180_degree_rotated_leaf_under_nonuniform_group_scaling(
+    tmp_path: pathlib.Path,
+):
+    """A 180-degree leaf rotation commutes with nonuniform group scaling and maps accurately."""
+    filename = str(tmp_path / "test-180-rotated-leaf-nonuniform-scale.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    visible_box = slide.shapes.add_textbox(Inches(13), Inches(10.5), Inches(1), Inches(1))
+    visible_box.text_frame.text = "Visible 180-degree leaf under nonuniform scale."
+    visible_box.rotation = 180
+    off_slide_box = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(1), Inches(1))
+    off_slide_box.text_frame.text = "Off-slide 180-degree leaf under nonuniform scale."
+    off_slide_box.rotation = 180
+
+    _add_group(
+        slide.shapes._spTree,
+        [visible_box._element, off_slide_box._element],
+        offset=(Inches(2), Inches(2)),
+        extent=(Inches(6), Inches(2)),
+        child_offset=(Inches(12), Inches(10)),
+        child_extent=(Inches(3), Inches(2)),
+        shape_id=100,
+    )
+
+    presentation.save(filename)
+    assert [e.text for e in partition_pptx(filename=filename)] == [
+        "Visible 180-degree leaf under nonuniform scale."
+    ]
+
+
+def test_partition_pptx_maps_children_in_zero_extent_rotated_group(tmp_path: pathlib.Path):
+    """A rotated group with zero `a:ext` collapses children onto its origin for visibility."""
+    filename = str(tmp_path / "test-zero-extent-rotated-group.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    on_slide_box = slide.shapes.add_textbox(Inches(13), Inches(13), Inches(2), Inches(1))
+    on_slide_box.text_frame.text = "Collapsed onto slide."
+    off_slide_box = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(2), Inches(1))
+    off_slide_box.text_frame.text = "Collapsed off slide."
+
+    _add_group(
+        slide.shapes._spTree,
+        [on_slide_box._element],
+        offset=(Inches(2), Inches(2)),
+        extent=(Inches(0), Inches(0)),
+        child_offset=(Inches(12), Inches(12)),
+        child_extent=(Inches(4), Inches(4)),
+        shape_id=100,
+        rotation=45,
+        flip_h=True,
+    )
+    _add_group(
+        slide.shapes._spTree,
+        [off_slide_box._element],
+        offset=(Inches(20), Inches(2)),
+        extent=(Inches(0), Inches(0)),
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=(Inches(4), Inches(4)),
+        shape_id=101,
+        rotation=45,
+        flip_h=True,
+    )
+
+    presentation.save(filename)
+    assert [e.text for e in partition_pptx(filename=filename)] == ["Collapsed onto slide."]
+    assert [e.text for e in partition_pptx(filename=filename, include_off_slide_shapes=True)] == [
+        "Collapsed off slide.",
+        "Collapsed onto slide.",
+    ]
+
+
+def test_partition_pptx_maps_grouped_title_placeholder_in_rotated_group(tmp_path: pathlib.Path):
+    """A title placeholder moved into a rotated group respects mapped on-slide visibility.
+
+    `slide.shapes.title` only checks top-level shapes, so a grouped title placeholder runs through
+    the ordinary shape path (including when it carries no local `a:xfrm`).
+    """
+    filename = str(tmp_path / "test-title-shape-in-rotated-group.pptx")
+    presentation = pptx.Presentation()
+
+    on_slide = presentation.slides.add_slide(presentation.slide_layouts[0])
+    on_title = on_slide.shapes.title
+    assert on_title is not None
+    on_title.text = "Visible Grouped Title"
+    on_title.left, on_title.top, on_title.width, on_title.height = (
+        Inches(13),
+        Inches(1),
+        Inches(2),
+        Inches(1),
+    )
+    _add_group(
+        on_slide.shapes._spTree,
+        [on_title._element],
+        offset=(Inches(2), Inches(2)),
+        extent=(Inches(3), Inches(2.5)),
+        child_offset=(Inches(12.5), Inches(0.5)),
+        child_extent=(Inches(3), Inches(2.5)),
+        shape_id=100,
+        rotation=20,
+    )
+
+    off_slide = presentation.slides.add_slide(presentation.slide_layouts[0])
+    off_title = off_slide.shapes.title
+    assert off_title is not None
+    off_title.text = "Off-Slide Grouped Title"
+    off_title.left, off_title.top, off_title.width, off_title.height = (
+        Inches(1),
+        Inches(1),
+        Inches(2),
+        Inches(1),
+    )
+    _add_group(
+        off_slide.shapes._spTree,
+        [off_title._element],
+        offset=(Inches(20), Inches(2)),
+        extent=(Inches(3), Inches(2.5)),
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=(Inches(3), Inches(2.5)),
+        shape_id=101,
+        rotation=20,
+    )
+
+    no_xfrm_slide = presentation.slides.add_slide(presentation.slide_layouts[0])
+    no_xfrm_title = no_xfrm_slide.shapes.title
+    assert no_xfrm_title is not None
+    no_xfrm_title.text = "Inherited Position Grouped Title"
+    _add_group(
+        no_xfrm_slide.shapes._spTree,
+        [no_xfrm_title._element],
+        offset=(Inches(20), Inches(2)),
+        extent=(Inches(3), Inches(2.5)),
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=(Inches(3), Inches(2.5)),
+        shape_id=102,
+        rotation=20,
+    )
+
+    presentation.save(filename)
+    elements = partition_pptx(filename=filename, include_page_breaks=False)
+    assert all(isinstance(e, Title) for e in elements)
+    assert [e.text for e in elements] == [
+        "Visible Grouped Title",
+        "Inherited Position Grouped Title",
+    ]
+    all_elements = partition_pptx(
+        filename=filename, include_page_breaks=False, include_off_slide_shapes=True
+    )
+    assert all(isinstance(e, Title) for e in all_elements)
+    assert [e.text for e in all_elements] == [
+        "Visible Grouped Title",
+        "Off-Slide Grouped Title",
+        "Inherited Position Grouped Title",
+    ]
+
+
+@pytest.mark.parametrize("outer_rotation", [0, 45])
+def test_partition_pptx_maps_rotated_leaf_under_reciprocal_ancestor_scales(
+    tmp_path: pathlib.Path,
+    outer_rotation: int,
+):
+    """Reciprocal ancestor scales with a uniform combined scale map rotated leaves accurately."""
+    filename = str(tmp_path / f"test-reciprocal-scales-outer-rot-{outer_rotation}.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    visible_box = slide.shapes.add_textbox(Inches(13), Inches(1), Inches(2), Inches(1))
+    visible_box.text_frame.text = "Visible rotated leaf under reciprocal scales."
+    visible_box.rotation = 30
+    off_slide_box = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(2), Inches(1))
+    off_slide_box.text_frame.text = "Off-slide rotated leaf under reciprocal scales."
+    off_slide_box.rotation = 30
+
+    inner_group = _add_group(
+        slide.shapes._spTree,
+        [visible_box._element, off_slide_box._element],
+        offset=(Inches(0), Inches(0)),
+        extent=(Inches(6), Inches(4)),
+        child_offset=(Inches(12), Inches(0)),
+        child_extent=(Inches(3), Inches(4)),
+        shape_id=101,
+    )
+    _add_group(
+        slide.shapes._spTree,
+        [inner_group],
+        offset=(Inches(2), Inches(2)),
+        extent=(Inches(3), Inches(4)),
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=(Inches(6), Inches(4)),
+        shape_id=100,
+        rotation=outer_rotation,
+    )
+
+    presentation.save(filename)
+    assert [e.text for e in partition_pptx(filename=filename)] == [
+        "Visible rotated leaf under reciprocal scales."
+    ]
+
+
+def test_partition_pptx_falls_back_when_rotation_separates_reciprocal_scales(
+    tmp_path: pathlib.Path,
+):
+    """A group rotation between reciprocal scales prevents them from cancelling out."""
+    filename = str(tmp_path / "test-rotated-between-reciprocal-scales.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    txBox = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(1), Inches(4))
+    txBox.text_frame.text = "Kept via fallback when rotation separates reciprocal scales."
+    txBox.rotation = 30
+
+    inner_group = _add_group(
+        slide.shapes._spTree,
+        [txBox._element],
+        offset=(Inches(0), Inches(0)),
+        extent=(Inches(2), Inches(4)),
+        child_offset=(Inches(1), Inches(1)),
+        child_extent=(Inches(1), Inches(4)),
+        shape_id=101,
+        rotation=20,
+    )
+    _add_group(
+        slide.shapes._spTree,
+        [inner_group],
+        offset=(Inches(20), Inches(1)),
+        extent=(Inches(1), Inches(4)),
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=(Inches(2), Inches(4)),
+        shape_id=100,
+    )
+
+    presentation.save(filename)
+    assert [e.text for e in partition_pptx(filename=filename)] == [
+        "Kept via fallback when rotation separates reciprocal scales."
+    ]
+
+
+def test_partition_pptx_include_off_slide_shapes_keeps_an_off_slide_group_child(
+    tmp_path: pathlib.Path,
+):
+    """`include_off_slide_shapes=True` skips the visibility check for group children as well."""
+    filename = str(tmp_path / "test-group-translated-off-slide-included.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    txBox = slide.shapes.add_textbox(Inches(0.5), Inches(0.25), Inches(1), Inches(0.5))
+    txBox.text_frame.text = "Kept by include_off_slide_shapes."
+
+    _add_group(
+        slide.shapes._spTree,
+        [txBox._element],
+        offset=(Inches(20), Inches(1)),
+        extent=(Inches(2), Inches(1)),
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=(Inches(2), Inches(1)),
+        shape_id=100,
+    )
+
+    presentation.save(filename)
+
+    elements = partition_pptx(filename=filename, include_off_slide_shapes=True)
+
+    assert [e.text for e in elements] == ["Kept by include_off_slide_shapes."]
+
+
+def test_partition_pptx_maps_scaled_group_child_coordinates_onto_the_slide(
+    tmp_path: pathlib.Path,
+):
+    """A group's `a:ext` and `a:chExt` scale child positions and sizes, not just translate them."""
+    filename = str(tmp_path / "test-group-scaled.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    # -- scaled down: raw coordinates are off-slide but map onto it --
+    txBox = slide.shapes.add_textbox(Inches(20), Inches(20), Inches(4), Inches(4))
+    txBox.text_frame.text = "Visible after the group scale."
+    # -- scaled up: raw coordinates are on-slide but map off it --
+    off_slide_txBox = slide.shapes.add_textbox(Inches(2.5), Inches(2.5), Inches(0.5), Inches(0.5))
+    off_slide_txBox.text_frame.text = "Off the slide after the group scale."
+
+    _add_group(
+        slide.shapes._spTree,
+        [txBox._element],
+        offset=(Inches(0.5), Inches(0.5)),
+        extent=(Inches(2), Inches(2)),
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=(Inches(8), Inches(8)),
+        shape_id=100,
+    )
+    _add_group(
+        slide.shapes._spTree,
+        [off_slide_txBox._element],
+        offset=(Inches(1), Inches(1)),
+        extent=(Inches(8), Inches(8)),
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=(Inches(2), Inches(2)),
+        shape_id=101,
+    )
+
+    presentation.save(filename)
+
+    elements = partition_pptx(filename=filename)
+
+    assert [e.text for e in elements] == ["Visible after the group scale."]
+
+
+def test_partition_pptx_uses_the_rotated_bounds_of_a_grouped_leaf(
+    tmp_path: pathlib.Path,
+):
+    """A grouped leaf rotates about its center, so the mapped box is the rotated bounds.
+
+    The translated unrotated box hangs off the bottom of the slide by more than half its area, but
+    the leaf is turned upright, and the rotated bounds are visible.
+    """
+    filename = str(tmp_path / "test-group-rotated-leaf.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    txBox = slide.shapes.add_textbox(Inches(3), Inches(0), Inches(4), Inches(1))
+    txBox.text_frame.text = "Visible as a rotated box."
+    txBox.rotation = 90
+
+    _add_group(
+        slide.shapes._spTree,
+        [txBox._element],
+        offset=(Inches(4), Inches(6.9)),
+        extent=(Inches(4), Inches(1)),
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=(Inches(4), Inches(1)),
+        shape_id=100,
+    )
+
+    presentation.save(filename)
+
+    elements = partition_pptx(filename=filename)
+
+    assert [e.text for e in elements] == ["Visible as a rotated box."]
+
+
+def test_partition_pptx_keeps_a_rotated_leaf_under_nonuniform_group_scaling(
+    tmp_path: pathlib.Path,
+):
+    """Unequal group scaling and leaf rotation do not commute, so the leaf keeps its own box.
+
+    Scaling the rotated box instead of rotating the scaled box widens it to about 22.9 inches,
+    leaving 43.6% of it visible, while the leaf's own box is fully on the slide.
+    """
+    filename = str(tmp_path / "test-group-nonuniform-rotated-leaf.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    txBox = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(1), Inches(4))
+    txBox.text_frame.text = "Kept under nonuniform group scaling."
+    txBox.rotation = 30
+
+    _add_group(
+        slide.shapes._spTree,
+        [txBox._element],
+        offset=(Inches(1), Inches(1.75)),
+        extent=(Inches(8), Inches(4)),
+        child_offset=(Inches(1), Inches(1)),
+        child_extent=(Inches(1), Inches(4)),
+        shape_id=100,
+    )
+
+    presentation.save(filename)
+
+    elements = partition_pptx(filename=filename)
+
+    assert [e.text for e in elements] == ["Kept under nonuniform group scaling."]
+
+
+def test_partition_pptx_keeps_a_rotated_leaf_under_nested_nonuniform_group_scaling(
+    tmp_path: pathlib.Path,
+):
+    """The accumulated scale is nonuniform although the inner group's own scale is uniform."""
+    filename = str(tmp_path / "test-nested-group-nonuniform-rotated-leaf.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    txBox = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(1), Inches(4))
+    txBox.text_frame.text = "Kept under nested nonuniform group scaling."
+    txBox.rotation = 30
+
+    inner_group = _add_group(
+        slide.shapes._spTree,
+        [txBox._element],
+        offset=(Inches(1), Inches(1)),
+        extent=(Inches(2), Inches(8)),
+        child_offset=(Inches(1), Inches(1)),
+        child_extent=(Inches(1), Inches(4)),
+        shape_id=101,
+    )
+    _add_group(
+        slide.shapes._spTree,
+        [inner_group],
+        offset=(Inches(1), Inches(1)),
+        extent=(Inches(4), Inches(2)),
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=(Inches(1), Inches(4)),
+        shape_id=100,
+    )
+
+    presentation.save(filename)
+
+    elements = partition_pptx(filename=filename)
+
+    assert [e.text for e in elements] == ["Kept under nested nonuniform group scaling."]
+
+
+def test_partition_pptx_group_with_zero_area_child_coordinates_keeps_previous_behavior(
+    tmp_path: pathlib.Path,
+):
+    """A group whose `chExt` has no area cannot be mapped, so coordinates are used as before."""
+    filename = str(tmp_path / "test-group-zero-child-extent.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    txBox = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(2), Inches(1))
+    txBox.text_frame.text = "Kept by the previous on-slide check."
+
+    _add_group(
+        slide.shapes._spTree,
+        [txBox._element],
+        offset=(Inches(20), Inches(20)),
+        extent=(Inches(2), Inches(1)),
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=(Inches(0), Inches(0)),
+        shape_id=100,
+    )
+
+    presentation.save(filename)
+
+    elements = partition_pptx(filename=filename)
+
+    assert [e.text for e in elements] == ["Kept by the previous on-slide check."]
+
+
+def test_partition_pptx_maps_nested_group_child_coordinates_onto_the_slide(
+    tmp_path: pathlib.Path,
+):
+    """Each ancestor group's transform is applied, from the innermost group outwards."""
+    filename = str(tmp_path / "test-nested-group-on-slide.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    txBox = slide.shapes.add_textbox(Inches(12.5), Inches(12.5), Inches(0.5), Inches(0.5))
+    txBox.text_frame.text = "Visible through two group transforms."
+
+    inner_group = _add_group(
+        slide.shapes._spTree,
+        [txBox._element],
+        offset=(Inches(0.5), Inches(0.5)),
+        extent=(Inches(2), Inches(2)),
+        child_offset=(Inches(12), Inches(12)),
+        child_extent=(Inches(2), Inches(2)),
+        shape_id=101,
+    )
+    _add_group(
+        slide.shapes._spTree,
+        [inner_group],
+        offset=(Inches(0.5), Inches(0.5)),
+        extent=(Inches(2), Inches(2)),
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=(Inches(2), Inches(2)),
+        shape_id=100,
+    )
+
+    presentation.save(filename)
+
+    elements = partition_pptx(filename=filename)
+
+    assert [e.text for e in elements] == ["Visible through two group transforms."]
+
+
+def test_partition_pptx_excludes_nested_group_children_that_map_off_the_slide(
+    tmp_path: pathlib.Path,
+):
+    """A nested child that looks on-slide in group coordinates but maps off-slide is excluded."""
+    filename = str(tmp_path / "test-nested-group-off-slide.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    txBox = slide.shapes.add_textbox(Inches(0.25), Inches(0.25), Inches(1), Inches(0.5))
+    txBox.text_frame.text = "Off the slide after two group transforms."
+
+    inner_group = _add_group(
+        slide.shapes._spTree,
+        [txBox._element],
+        offset=(Inches(0), Inches(0)),
+        extent=(Inches(2), Inches(2)),
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=(Inches(2), Inches(2)),
+        shape_id=101,
+    )
+    _add_group(
+        slide.shapes._spTree,
+        [inner_group],
+        offset=(Inches(20), Inches(0)),
+        extent=(Inches(2), Inches(2)),
+        child_offset=(Inches(0), Inches(0)),
+        child_extent=(Inches(2), Inches(2)),
+        shape_id=100,
+    )
+
+    presentation.save(filename)
+
+    assert partition_pptx(filename=filename) == []
+
+
+def test_partition_pptx_top_level_shape_visibility_is_unchanged(tmp_path: pathlib.Path):
+    """Shapes that are not inside a group keep the original on-slide check."""
+    filename = str(tmp_path / "test-top-level-shape-visibility.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+    txBox = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(2), Inches(1))
+    txBox.text_frame.text = "This is on the slide."
+
+    txBox = slide.shapes.add_textbox(Inches(11), Inches(1), Inches(2), Inches(1))
+    txBox.text_frame.text = "This is to the right of the slide."
+
+    presentation.save(filename)
+
+    elements = partition_pptx(filename=filename)
+
+    assert [e.text for e in elements] == ["This is on the slide."]
+
+
 def test_partition_pptx_grabs_tables():
     elements = partition_pptx(example_doc_path("fake-power-point-table.pptx"))
 
-    assert elements[1].text.startswith("Column 1")
-    assert elements[1].text.strip().endswith("Aqua")
+    assert elements[1].text == (
+        "Column 1 Column 2 Column 3 Red Green Blue Purple Orange Yellow Tangerine Pink Aqua"
+    )
     assert elements[1].metadata.text_as_html == (
         "<table>"
         "<tr><td>Column 1</td><td>Column 2</td><td>Column 3</td></tr>"
@@ -257,6 +2152,72 @@ def test_partition_pptx_grabs_tables():
         "</table>"
     )
     assert elements[1].metadata.filename == "fake-power-point-table.pptx"
+
+
+def test_partition_pptx_preserves_merged_table_cells(tmp_path: pathlib.Path):
+    filename = str(tmp_path / "merged-table.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    table = slide.shapes.add_table(3, 3, Inches(1), Inches(1), Inches(6), Inches(2)).table
+    table.cell(0, 0).merge(table.cell(0, 1))
+    table.cell(0, 0).text = "horizontal"
+    table.cell(0, 2).text = "right"
+    table.cell(1, 0).merge(table.cell(2, 0))
+    table.cell(1, 0).text = "vertical"
+    # A producer can store text in a covered cell after the merge.
+    table.cell(2, 0).text = "covered"
+    table.cell(1, 1).text = "middle"
+    table.cell(1, 2).text = "r1"
+    table.cell(2, 1).text = "bottom"
+    table.cell(2, 2).text = "r2"
+    presentation.save(filename)
+
+    (element,) = partition_pptx(filename)
+
+    assert isinstance(element, Table)
+    assert element.text == "horizontal right vertical middle r1 covered bottom r2"
+    assert element.metadata.text_as_html == (
+        '<table><tr><td colspan="2">horizontal</td><td>right</td></tr>'
+        '<tr><td rowspan="2">vertical</td><td>middle</td><td>r1</td></tr>'
+        "<tr><td>bottom</td><td>r2</td></tr></table>"
+    )
+
+
+@pytest.mark.parametrize("infer_table_structure", [True, False])
+def test_partition_pptx_keeps_table_with_only_covered_text(
+    tmp_path: pathlib.Path, infer_table_structure: bool
+):
+    filename = str(tmp_path / "covered-text.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    table = slide.shapes.add_table(1, 2, Inches(1), Inches(1), Inches(4), Inches(1)).table
+    table.cell(0, 0).merge(table.cell(0, 1))
+    table.cell(0, 1).text = "covered\ntext"
+    presentation.save(filename)
+
+    (element,) = partition_pptx(filename, infer_table_structure=infer_table_structure)
+
+    assert isinstance(element, Table)
+    assert element.text == "covered text"
+    expected_html = '<table><tr><td colspan="2"/></tr></table>' if infer_table_structure else None
+    assert element.metadata.text_as_html == expected_html
+
+
+def test_partition_pptx_preserves_covered_text_when_splitting_table(tmp_path: pathlib.Path):
+    filename = str(tmp_path / "chunked-table.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    table = slide.shapes.add_table(1, 2, Inches(1), Inches(1), Inches(4), Inches(1)).table
+    table.cell(0, 0).merge(table.cell(0, 1))
+    text = " ".join(f"word{i}" for i in range(40))
+    table.cell(0, 1).text = text
+    presentation.save(filename)
+
+    chunks = partition_pptx(filename, chunking_strategy="basic", max_characters=100)
+
+    assert len(chunks) > 1
+    assert " ".join(chunk.text for chunk in chunks) == text
+    assert all(chunk.metadata.text_as_html is None for chunk in chunks)
 
 
 @pytest.mark.parametrize("infer_table_structure", [True, False])
@@ -280,7 +2241,7 @@ def test_partition_pptx_malformed():
         assert element.metadata.filename == "fake-power-point-malformed.pptx"
 
 
-# == image sub-partitioning behaviors ============================================================
+# == image sub-partitioning behaviors =====================================================
 
 
 def test_partition_pptx_generates_no_Image_elements_by_default():
@@ -304,7 +2265,211 @@ def test_partition_pptx_uses_registered_picture_partitioner():
     assert image.text == "Image with hash b0a1e6cf904691e6fa42bd9e72acc2b05280dc86, strategy: fast"
 
 
-# == metadata behaviors ==========================================================================
+def _wrap_in_alternate_content(shape: Any, equation: bool = True) -> None:
+    """Wrap the `shape` XML element in `mc:AlternateContent` the way PowerPoint saves it.
+
+    The fallback PowerPoint writes for a shape with an equation is a copy that shows a picture of
+    the shape and has a single space as its text. With `equation`, one is added to the end of the
+    first paragraph of `shape`.
+    """
+    if equation:
+        shape.find(f".//{qn('a:p')}").append(
+            parse_xml(
+                '<a14:m xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main">'
+                '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">'
+                "<m:r><m:t>E=mc^2</m:t></m:r></m:oMath></a14:m>"
+            )
+        )
+    wrapper = parse_xml(
+        f"<ve:AlternateContent {nsdecls('ve')}>"
+        '<ve:Choice xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main"'
+        ' Requires="a14"/><ve:Fallback/></ve:AlternateContent>'
+    )
+    shape.addprevious(wrapper)
+    choice, fallback = wrapper
+    substitute = copy.deepcopy(shape)
+    for text in substitute.iter(qn("a:t")):
+        text.text = " "
+    choice.append(shape)
+    fallback.append(substitute)
+
+
+def test_partition_pptx_reads_a_text_box_and_title_that_contain_an_equation(
+    tmp_path: pathlib.Path,
+):
+    filename = str(tmp_path / "test-equations.pptx")
+    prs = pptx.Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[5])
+    title_shape = slide.shapes.title
+    assert title_shape is not None
+    title_shape.text = "Mass and energy"
+    before = slide.shapes.add_textbox(Inches(1), Inches(2), Inches(5), Inches(1))
+    before.text_frame.text = "This text box comes first."
+    wrapped = slide.shapes.add_textbox(Inches(1), Inches(3), Inches(5), Inches(1))
+    wrapped.text_frame.text = "Energy at rest is given by "
+    wrapped.text_frame.add_paragraph().text = "Here c is the speed of light."
+    after = slide.shapes.add_textbox(Inches(1), Inches(4), Inches(5), Inches(1))
+    after.text_frame.text = "This text box comes last."
+    _wrap_in_alternate_content(title_shape._element)
+    _wrap_in_alternate_content(wrapped._element)
+    prs.save(filename)
+
+    elements = partition_pptx(filename)
+
+    assert [e.text for e in elements] == [
+        "Mass and energy",
+        "This text box comes first.",
+        "Energy at rest is given by ",
+        "Here c is the speed of light.",
+        "This text box comes last.",
+    ]
+    assert isinstance(elements[0], Title)
+    assert elements[0].metadata.category_depth == 0
+
+
+def test_partition_pptx_reads_a_table_that_contains_an_equation(tmp_path: pathlib.Path):
+    filename = str(tmp_path / "test-equation-table.pptx")
+    prs = pptx.Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    frame = slide.shapes.add_table(1, 2, Inches(1), Inches(1), Inches(6), Inches(1))
+    frame.table.cell(0, 0).text = "Rest energy"
+    frame.table.cell(0, 1).text = "in joules"
+    _wrap_in_alternate_content(frame._element)
+    prs.save(filename)
+
+    elements = partition_pptx(filename)
+
+    assert [(type(e), e.text) for e in elements] == [(Table, "Rest energy in joules")]
+
+
+@pytest.mark.parametrize("wrap_group", [True, False])
+def test_partition_pptx_reads_alternate_content_with_group_shapes(
+    tmp_path: pathlib.Path, wrap_group: bool
+):
+    """The wrapper can be around a group or around one of the shapes in a group."""
+    filename = str(tmp_path / "test-equation-group.pptx")
+    prs = pptx.Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    # -- on the slide only when the group transform is applied --
+    visible = slide.shapes.add_textbox(Inches(21), Inches(21), Inches(4), Inches(1))
+    visible.text_frame.text = "This text box is in a group."
+    parked = slide.shapes.add_textbox(Inches(60), Inches(21), Inches(4), Inches(1))
+    parked.text_frame.text = "This text box is off the slide."
+    group = _add_group(
+        slide.shapes._spTree,
+        [visible._element, parked._element],
+        offset=(0, 0),
+        extent=(Inches(6), Inches(6)),
+        child_offset=(Inches(20), Inches(20)),
+        child_extent=(Inches(6), Inches(6)),
+        shape_id=10,
+    )
+    for shape in [group] if wrap_group else [visible._element, parked._element]:
+        _wrap_in_alternate_content(shape)
+    prs.save(filename)
+
+    assert [e.text for e in partition_pptx(filename)] == ["This text box is in a group."]
+
+
+def test_partition_pptx_uses_the_fallback_picture_of_a_shape_it_cannot_read(
+    mocker: MockFixture, tmp_path: pathlib.Path
+):
+    """An ink drawing is a `p:contentPart` that python-pptx does not read as a shape."""
+
+    class FakePicturePartitioner:
+        @classmethod
+        def iter_elements(cls, picture: Picture, opts: PptxPartitionerOptions) -> Iterator[Element]:
+            yield Image(hashlib.sha1(picture.image.blob).hexdigest())
+
+    mocker.patch.object(PptxPartitionerOptions, "_PicturePartitionerCls", FakePicturePartitioner)
+    filename = str(tmp_path / "test-ink.pptx")
+    prs = pptx.Presentation(example_doc_path("picture.pptx"))
+    (picture,) = prs.slides[0].shapes
+    _wrap_in_alternate_content(picture._element, equation=False)
+    choice = prs.slides[0].shapes._spTree.find(f".//{qn('ve:Choice')}")
+    choice.replace(choice[0], parse_xml(f"<p:contentPart {nsdecls('p')}/>"))
+    prs.save(filename)
+
+    assert [e.text for e in partition_pptx(filename)] == [
+        "b0a1e6cf904691e6fa42bd9e72acc2b05280dc86"
+    ]
+
+
+def test_partition_pptx_reads_text_grouped_with_an_ink_drawing(tmp_path: pathlib.Path):
+    filename = str(tmp_path / "test-ink-group.pptx")
+    prs = pptx.Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    text_box = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(4), Inches(1))
+    text_box.text_frame.text = "This text box has ink on it."
+    extent = (Inches(6), Inches(6))
+    group = _add_group(
+        slide.shapes._spTree,
+        [text_box._element],
+        offset=(0, 0),
+        extent=extent,
+        child_offset=(0, 0),
+        child_extent=extent,
+        shape_id=10,
+    )
+    group.append(parse_xml(f"<p:contentPart {nsdecls('p')}/>"))
+    _wrap_in_alternate_content(group, equation=False)
+    prs.save(filename)
+
+    assert [e.text for e in partition_pptx(filename)] == ["This text box has ink on it."]
+
+
+def test_partition_pptx_reads_a_chart_in_alternate_content(tmp_path: pathlib.Path):
+    filename = str(tmp_path / "test-wrapped-chart.pptx")
+    prs = pptx.Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    data = CategoryChartData()
+    data.categories = ["East"]
+    data.add_series("Sales", (3,))
+    frame = slide.shapes.add_chart(
+        XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(1), Inches(1), Inches(6), Inches(4), data
+    )
+    _wrap_in_alternate_content(frame._element, equation=False)
+    prs.save(filename)
+
+    (table,) = partition_pptx(filename)
+
+    assert isinstance(table, Table)
+    assert "East" in table.text
+    assert "Sales" in table.text
+
+
+def test_partition_pptx_ignores_fallback_text(tmp_path: pathlib.Path):
+    """Text in a fallback can be a notice for older applications, not document content."""
+    filename = str(tmp_path / "test-fallback-text.pptx")
+    prs = pptx.Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    notice = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(4), Inches(1))
+    notice.text_frame.text = "This chart isn't available in your version of PowerPoint."
+    _wrap_in_alternate_content(notice._element, equation=False)
+    choice, fallback = slide.shapes._spTree.find(qn("ve:AlternateContent"))
+    fallback.replace(fallback[0], choice[0])
+    prs.save(filename)
+
+    assert partition_pptx(filename) == []
+
+
+def test_partition_pptx_skips_alternate_content_it_cannot_read(tmp_path: pathlib.Path):
+    """`mc:Fallback` is optional."""
+    filename = str(tmp_path / "test-no-fallback.pptx")
+    prs = pptx.Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    empty = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(4), Inches(1))
+    text_box = slide.shapes.add_textbox(Inches(1), Inches(2), Inches(4), Inches(1))
+    text_box.text_frame.text = "This text box is not wrapped."
+    _wrap_in_alternate_content(empty._element)
+    wrapper = slide.shapes._spTree.find(qn("ve:AlternateContent"))
+    wrapper.remove(wrapper.find(qn("ve:Fallback")))
+    prs.save(filename)
+
+    assert [e.text for e in partition_pptx(filename)] == ["This text box is not wrapped."]
+
+
+# == metadata behaviors ===================================================================
 
 
 # -- .metadata.last_modified ---------------------------------------------------------------------
@@ -376,7 +2541,7 @@ def test_partition_pptx_raises_TypeError_for_invalid_languages():
         partition_pptx(example_doc_path("fake-power-point.pptx"), languages="eng")
 
 
-# == downstream behaviors ========================================================================
+# == downstream behaviors =================================================================
 
 
 def test_partition_pptx_with_json():
@@ -393,6 +2558,35 @@ def test_add_chunking_strategy_by_title_on_partition_pptx():
 
     assert chunk_elements != elements
     assert chunk_elements == chunks
+
+
+def test_partition_pptx_reads_line_breaks_as_newlines(tmp_path: pathlib.Path):
+    """A line break (Shift+Enter) reaches the text as a newline, not as a vertical tab."""
+    filename = str(tmp_path / "test-line-breaks.pptx")
+    prs = pptx.Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[5])
+    for text_frame, first, second in (
+        (slide.shapes.title.text_frame, "Quarterly", "results"),
+        (
+            slide.shapes.add_textbox(Inches(1), Inches(2), Inches(5), Inches(1)).text_frame,
+            "First line",
+            "second line",
+        ),
+        (slide.notes_slide.notes_text_frame, "Note one", "note two"),
+    ):
+        paragraph = text_frame.paragraphs[0]
+        paragraph.add_run().text = first
+        paragraph.add_line_break()
+        paragraph.add_run().text = second
+    prs.save(filename)
+
+    elements = partition_pptx(filename, include_slide_notes=True)
+
+    assert [e.text for e in elements] == [
+        "Note one\nnote two",
+        "Quarterly\nresults",
+        "First line\nsecond line",
+    ]
 
 
 def test_partition_pptx_title_shape_detection(tmp_path: pathlib.Path):
@@ -491,7 +2685,7 @@ def test_partition_pptx_hierarchy_sample_document():
     test_cases = [
         (0, None, "b2859226ba1f9243fb3f1b2ace889f43"),
         (1, "b2859226ba1f9243fb3f1b2ace889f43", "d13f8827e94541c8b818b0df8f942526"),
-        (None, None, "cbb95b030de22979af6bfa42969c8202"),
+        (None, "d13f8827e94541c8b818b0df8f942526", "cbb95b030de22979af6bfa42969c8202"),
         (0, None, "e535f799d1f0e79d6777efa873a16ce1"),
         (1, "e535f799d1f0e79d6777efa873a16ce1", "f02bbfb417ad60daa2ba35080e96262f"),
         (0, "f02bbfb417ad60daa2ba35080e96262f", "414dfce72ea53cd4649176af0d62a4c1"),
@@ -499,7 +2693,7 @@ def test_partition_pptx_hierarchy_sample_document():
         (1, "414dfce72ea53cd4649176af0d62a4c1", "a33333f527851f700ca175acd04b8a2c"),
         (2, "a33333f527851f700ca175acd04b8a2c", "6f1b87689e4da2b0fb865bc5f92d5702"),
         (0, "f02bbfb417ad60daa2ba35080e96262f", "3f58e0be3b8e8b15cba7adc4eae68586"),
-        (None, None, "e5de1b503e64da424fb7d8113371e16d"),
+        (None, "f02bbfb417ad60daa2ba35080e96262f", "e5de1b503e64da424fb7d8113371e16d"),
         (0, None, "8319096532fe2e55f66c491ea8313150"),
         (0, "8319096532fe2e55f66c491ea8313150", "17a7e78277ab131a627cb4538bab7390"),
         (0, "8319096532fe2e55f66c491ea8313150", "41a9e1d0390f4edd77181142ceae51bc"),
@@ -513,8 +2707,8 @@ def test_partition_pptx_hierarchy_sample_document():
         (1, "7f647b1f0f20c3db40c36ab57d9a5550", "6ec455f5f19782facf184886876c9a66"),
         (2, "6ec455f5f19782facf184886876c9a66", "5614b00c3f6bff23ebba1360e10f6428"),
         (0, "8319096532fe2e55f66c491ea8313150", "2f57a8d4182e6fd5bd5842b0a2d9841b"),
-        (None, None, "4120066d251ba675ade42e8a167ca61f"),
-        (None, None, "efb9d74b4f8be6308c9a9006da994e12"),
+        (None, "8319096532fe2e55f66c491ea8313150", "4120066d251ba675ade42e8a167ca61f"),
+        (None, "8319096532fe2e55f66c491ea8313150", "efb9d74b4f8be6308c9a9006da994e12"),
         (0, None, "fd08cacbaddafee5cbacc02528536ee5"),
     ]
 
@@ -526,9 +2720,10 @@ def test_partition_pptx_hierarchy_sample_document():
         assert element.id == expected_id
 
 
-# ================================================================================================
+# =========================================================================================
+
 # MODULE-LEVEL FIXTURES
-# ================================================================================================
+# =========================================================================================
 
 
 @pytest.fixture()
@@ -548,12 +2743,14 @@ def opts_args() -> dict[str, Any]:
     }
 
 
-# ================================================================================================
+# =========================================================================================
+
 # ISOLATED UNIT TESTS
-# ================================================================================================
+# =========================================================================================
+
 # These test components used by `partition_pptx()` in isolation such that all edge cases can be
 # exercised.
-# ================================================================================================
+# =========================================================================================
 
 
 class DescribePptxPartitionerOptions:
@@ -700,9 +2897,7 @@ class DescribePptxPartitionerOptions:
 
         assert opts.pptx_file == "l/m/n.pptx"
 
-    def and_it_uses_a_BytesIO_file_to_replaces_a_SpooledTemporaryFile_provided(
-        self, opts_args: dict[str, Any]
-    ):
+    def and_it_uses_a_SpooledTemporaryFile_directly(self, opts_args: dict[str, Any]):
         with tempfile.SpooledTemporaryFile() as spooled_temp_file:
             spooled_temp_file.write(b"abcdefg")
             opts_args["file"] = spooled_temp_file
@@ -710,9 +2905,8 @@ class DescribePptxPartitionerOptions:
 
             pptx_file = opts.pptx_file
 
-            assert pptx_file is not spooled_temp_file
-            assert isinstance(pptx_file, io.BytesIO)
-            assert pptx_file.getvalue() == b"abcdefg"
+            assert pptx_file is spooled_temp_file
+            assert pptx_file.read() == b"abcdefg"
 
     def and_it_uses_the_provided_file_directly_when_not_a_SpooledTemporaryFile(
         self, opts_args: dict[str, Any]
@@ -797,3 +2991,181 @@ class DescribePptxPartitionerOptions:
     @pytest.fixture()
     def metadata_file_path_prop_(self, request: FixtureRequest):
         return property_mock(request, PptxPartitionerOptions, "metadata_file_path")
+
+
+@pytest.mark.parametrize("starting_page_number", [1, 3, 10])
+@pytest.mark.parametrize("slide_count", [0, 1, 2])
+@pytest.mark.parametrize("include_page_breaks", [True, False])
+def test_partition_pptx_emits_breaks_only_between_slides_with_page_offset(
+    starting_page_number: int, slide_count: int, include_page_breaks: bool
+):
+    presentation = pptx.Presentation()
+    for index in range(slide_count):
+        slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+        shape = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(4), Inches(1))
+        shape.text = f"Slide {index + 1}"
+    file = io.BytesIO()
+    presentation.save(file)
+    file.seek(0)
+
+    elements = partition_pptx(
+        file=file,
+        starting_page_number=starting_page_number,
+        include_page_breaks=include_page_breaks,
+        languages=["eng"],
+    )
+
+    breaks = [e for e in elements if isinstance(e, PageBreak)]
+    expected_pages = list(range(starting_page_number, starting_page_number + slide_count - 1))
+    assert [e.metadata.page_number for e in breaks] == (
+        expected_pages if include_page_breaks else []
+    )
+    content = [e for e in elements if not isinstance(e, PageBreak)]
+    assert [e.text for e in content] == [f"Slide {index + 1}" for index in range(slide_count)]
+    assert [e.metadata.page_number for e in content] == list(
+        range(starting_page_number, starting_page_number + slide_count)
+    )
+    if elements:
+        assert not isinstance(elements[0], PageBreak)
+
+
+@pytest.mark.parametrize("chunking_strategy", ["basic", "by_title"])
+@pytest.mark.parametrize("with_table", [True, False], ids=["table", "soft-limit"])
+def test_partition_pptx_page_breaks_preserve_chunk_text_and_slide_numbers(
+    chunking_strategy: str, with_table: bool
+):
+    presentation = pptx.Presentation()
+    for slide_number in range(1, 4):
+        slide = presentation.slides.add_slide(presentation.slide_layouts[5])
+        slide.shapes.title.text = f"Slide {slide_number} results"
+        if not with_table:
+            continue
+        table = slide.shapes.add_table(2, 2, Inches(1), Inches(3), Inches(6), Inches(1)).table
+        table.cell(0, 0).text = "Region"
+        table.cell(0, 1).text = "Revenue"
+        table.cell(1, 0).text = "EMEA"
+        table.cell(1, 1).text = str(slide_number)
+    file = io.BytesIO()
+    presentation.save(file)
+
+    def partition(include_page_breaks: bool) -> list[Element]:
+        # -- Either an isolated table or a title past the soft limit ends the preceding chunk. --
+        return partition_pptx(
+            file=io.BytesIO(file.getvalue()),
+            include_page_breaks=include_page_breaks,
+            chunking_strategy=chunking_strategy,
+            new_after_n_chars=None if with_table else 10,
+            languages=["eng"],
+        )
+
+    chunks = partition(include_page_breaks=True)
+    titles = [c for c in chunks if c.text.startswith("Slide ")]
+    assert [c.metadata.page_number for c in titles] == [1, 2, 3]
+    for chunk in chunks:
+        assert chunk.metadata.orig_elements
+        first_text = next(e for e in chunk.metadata.orig_elements if e.text.strip())
+        assert chunk.metadata.page_number == first_text.metadata.page_number
+
+    without_breaks = partition(include_page_breaks=False)
+    assert [(c.text, c.metadata.page_number) for c in chunks] == [
+        (c.text, c.metadata.page_number) for c in without_breaks
+    ]
+
+
+@pytest.mark.parametrize("chunking_strategy", ["basic", "by_title"])
+@pytest.mark.parametrize(
+    ("slide_titles", "expected"),
+    [
+        pytest.param(
+            ("Alpha beta gamma", None),
+            [("Alpha beta gamma", 1)],
+            id="trailing-blank-slide",
+        ),
+        pytest.param(
+            ("Alpha beta gamma", None, "Delta epsilon zeta", None),
+            [("Alpha beta gamma", 1), ("gamma\n\nDelta epsilon zeta", 3)],
+            id="blank-slides-preserve-overlap",
+        ),
+    ],
+)
+def test_partition_pptx_blank_slides_do_not_emit_overlap_only_chunks(
+    chunking_strategy: str,
+    slide_titles: tuple[str | None, ...],
+    expected: list[tuple[str, int]],
+):
+    presentation = pptx.Presentation()
+    for title in slide_titles:
+        if title is None:
+            presentation.slides.add_slide(presentation.slide_layouts[6])
+            continue
+        slide = presentation.slides.add_slide(presentation.slide_layouts[5])
+        slide.shapes.title.text = title
+    file = io.BytesIO()
+    presentation.save(file)
+
+    def partition(include_page_breaks: bool) -> list[Element]:
+        return partition_pptx(
+            file=io.BytesIO(file.getvalue()),
+            include_page_breaks=include_page_breaks,
+            chunking_strategy=chunking_strategy,
+            new_after_n_chars=10,
+            overlap=5,
+            overlap_all=True,
+            languages=["eng"],
+        )
+
+    chunks = partition(include_page_breaks=True)
+    assert [(c.text, c.metadata.page_number) for c in chunks] == expected
+    without_breaks = partition(include_page_breaks=False)
+    assert [(c.text, c.metadata.page_number) for c in chunks] == [
+        (c.text, c.metadata.page_number) for c in without_breaks
+    ]
+
+
+@pytest.mark.parametrize("input_kind", ["filename", "file"])
+def test_partition_pptx_preserves_email_slide_and_depth_metadata(tmp_path, input_kind):
+    presentation = pptx.Presentation()
+    for slide_number in range(2):
+        slide = presentation.slides.add_slide(presentation.slide_layouts[1])
+        title_frame = slide.shapes.title.text_frame
+        title_frame.text = "First heading"
+        title_frame.add_paragraph().text = f"title{slide_number}@example.com"
+        title_frame.add_paragraph().text = "Next heading"
+        body_frame = slide.placeholders[1].text_frame
+        body_frame.text = f"body{slide_number}@example.com"
+        body_frame.paragraphs[0].level = 2
+
+    filename = tmp_path / "emails.pptx"
+    presentation.save(filename)
+    kwargs = (
+        {"filename": str(filename)}
+        if input_kind == "filename"
+        else {
+            "file": io.BytesIO(filename.read_bytes()),
+            "metadata_filename": filename.name,
+        }
+    )
+    elements = partition_pptx(
+        **kwargs,
+        starting_page_number=10,
+        include_page_breaks=False,
+        metadata_last_modified="2024-04-02T20:32:35",
+        languages=["eng"],
+    )
+
+    emails = [element for element in elements if isinstance(element, EmailAddress)]
+    assert [(e.text, e.metadata.page_number, e.metadata.category_depth) for e in emails] == [
+        ("title0@example.com", 10, 1),
+        ("body0@example.com", 10, 2),
+        ("title1@example.com", 11, 1),
+        ("body1@example.com", 11, 2),
+    ]
+    assert all(e.metadata.filename == filename.name for e in emails)
+    assert all(e.metadata.last_modified == "2024-04-02T20:32:35" for e in emails)
+    titles = [element for element in elements if isinstance(element, Title)]
+    assert [(e.text, e.metadata.category_depth) for e in titles] == [
+        ("First heading", 0),
+        ("Next heading", 1),
+        ("First heading", 0),
+        ("Next heading", 1),
+    ]

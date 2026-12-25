@@ -5,8 +5,8 @@ from typing import Any, Optional, Union
 
 from bs4 import BeautifulSoup, Tag
 
-from unstructured.documents.elements import Element, ElementType
-from unstructured.documents.html_sanitization import sanitize_html_fragment
+from unstructured.documents.elements import Element, ElementType, TableChunk
+from unstructured.documents.html_sanitization import is_data_url, sanitize_html_fragment
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +48,8 @@ class ElementHtml(ABC):
         element_html.string = self.element.text
 
     def get_text_as_html(self) -> Union[Tag, None]:
+        if not self.element.metadata.text_as_html:
+            return None
         element_html = BeautifulSoup(self.element.metadata.text_as_html or "", HTML_PARSER).find()
         if not isinstance(element_html, Tag):
             return None
@@ -86,7 +88,9 @@ class TitleElementHtml(ElementHtml):
 
     @property
     def html_tag(self) -> str:
-        return self._html_tag % (self.element.metadata.category_depth or 1)
+        # -- `category_depth` is zero-based (h1 -> 0, h2 -> 1, ...) and HTML stops at h6 --
+        depth = self.element.metadata.category_depth or 0
+        return self._html_tag % (min(max(depth, 0), 5) + 1)
 
 
 class ImageElementHtml(ElementHtml):
@@ -99,6 +103,10 @@ class ImageElementHtml(ElementHtml):
             element_html["src"] = (
                 f"data:{image_mime_type};base64,{self.element.metadata.image_base64}"
             )
+        elif (image_url := self.element.metadata.image_url) and (
+            not exclude_binary_image_data or not is_data_url(image_url)
+        ):
+            element_html["src"] = image_url
         element_html["alt"] = self.element.text
 
 
@@ -136,6 +144,18 @@ class LinkElementHtml(ElementHtml):
 
 class TextElementHtml(ElementHtml):
     _html_tag = "p"
+
+
+class CodeSnippetElementHtml(ElementHtml):
+    """Render code as literal, preformatted content."""
+
+    _html_tag = "pre"
+
+    def _inject_html_element_content(self, element_html: Tag, **kwargs: Any) -> None:
+        """Keep indentation and leading newlines inside a code child."""
+        code_html = Tag(name="code")
+        code_html.string = self.element.text
+        element_html.append(code_html)
 
 
 class UnorderedListElementHtml(ElementHtml):
@@ -197,6 +217,7 @@ TYPE_TO_HTML_MAP = {
     ElementType.TITLE: TitleElementHtml,
     ElementType.IMAGE: ImageElementHtml,
     ElementType.TABLE: TableElementHtml,
+    TableChunk.category: TableElementHtml,
     ElementType.LINK: LinkElementHtml,
     ElementType.TEXT: TextElementHtml,
     ElementType.PARAGRAPH: TextElementHtml,
@@ -234,7 +255,7 @@ TYPE_TO_HTML_MAP = {
     ElementType.FOOTNOTE: ElementHtml,
     ElementType.PAGE_FOOTER: ElementHtml,
     ElementType.PAGE_NUMBER: ElementHtml,
-    ElementType.CODE_SNIPPET: ElementHtml,
+    ElementType.CODE_SNIPPET: CodeSnippetElementHtml,
     ElementType.FORM_KEYS_VALUES: ElementHtml,
     ElementType.DOCUMENT_DATA: ElementHtml,
 }
@@ -261,20 +282,53 @@ def _group_element_children(children: list[ElementHtml]) -> list[ElementHtml]:
 
 
 def _elements_to_html_tags_by_parent(elements: list[ElementHtml]) -> list[ElementHtml]:
-    parent_to_children_map: dict[str, list[ElementHtml]] = defaultdict(list)
+    """Build a renderable parent forest, retaining elements with missing or cyclic parents."""
     elements_by_id: dict[str, ElementHtml] = {}
     for element in elements:
         elements_by_id.setdefault(element.element.id, element)
-        if element.element.metadata.parent_id is not None:
-            parent_to_children_map[element.element.metadata.parent_id].append(element)
-    for parent_id, children in parent_to_children_map.items():
-        grouped_children = _group_element_children(children)
-        parent = elements_by_id.get(parent_id)
-        if parent is None:
-            logger.warning(f"Parent element with id {parent_id} not found. Skipping.")
-            continue
-        parent.set_children(grouped_children)
-    return [el for el in elements if el.element.metadata.parent_id is None]
+
+    parents: dict[ElementHtml, ElementHtml | None] = {}
+    for element in elements:
+        parent_id = element.element.metadata.parent_id
+        parents[element] = elements_by_id.get(parent_id) if parent_id is not None else None
+    _break_parent_cycles(parents)
+
+    parent_to_children_map: dict[ElementHtml, list[ElementHtml]] = defaultdict(list)
+    missing_parent_ids: set[str] = set()
+    for element, parent in parents.items():
+        parent_id = element.element.metadata.parent_id
+        if parent is not None:
+            parent_to_children_map[parent].append(element)
+        elif (
+            parent_id is not None
+            and parent_id not in elements_by_id
+            and parent_id not in missing_parent_ids
+        ):
+            logger.warning(
+                f"Parent element with id {parent_id} not found. Rendering children as roots."
+            )
+            missing_parent_ids.add(parent_id)
+    for parent, children in parent_to_children_map.items():
+        parent.set_children(_group_element_children(children))
+    return [element for element in elements if parents[element] is None]
+
+
+def _break_parent_cycles(parents: dict[ElementHtml, ElementHtml | None]) -> None:
+    """Remove one render-time parent edge per cycle without changing source metadata."""
+    resolved: set[ElementHtml] = set()
+    for element in parents:
+        path: set[ElementHtml] = set()
+        current: ElementHtml | None = element
+        while current is not None and current not in resolved:
+            if current in path:
+                parents[current] = None
+                logger.warning(
+                    f"Cycle in parent IDs at element {current.element.id}. Rendering it as a root."
+                )
+                break
+            path.add(current)
+            current = parents[current]
+        resolved.update(path)
 
 
 def _elements_to_html_tags(
@@ -284,8 +338,13 @@ def _elements_to_html_tags(
         TYPE_TO_HTML_MAP.get(element.category, ElementHtml)(element) for element in elements
     ]
     elements_html = _elements_to_html_tags_by_parent(elements_html)
+    if not elements_html:
+        return []
+    soup = BeautifulSoup("", HTML_PARSER)
     return [
-        element_html.get_html_element(exclude_binary_image_data=exclude_binary_image_data)
+        element_html.get_html_element(
+            _soup=soup, exclude_binary_image_data=exclude_binary_image_data
+        )
         for element_html in elements_html
     ]
 
@@ -296,7 +355,8 @@ def _elements_to_html_tags_by_page(
     soup = BeautifulSoup("", HTML_PARSER)
     pages_tags: list[Tag] = []
     grouped_elements = group_elements_by_page(elements)
-    for page, g_elements in enumerate(grouped_elements, start=1):
+    for g_elements in grouped_elements:
+        page = g_elements[0].metadata.page_number
         page_html = soup.new_tag(name="div", attrs={"data-page_number": page})
         elements_html = _elements_to_html_tags(g_elements, exclude_binary_image_data)
         for element_html in elements_html:
@@ -326,6 +386,18 @@ def elements_to_html(
     exclude_binary_image_data: bool = False,
     no_group_by_page: bool = False,
 ) -> str:
+    """Render elements as HTML, preserving literal image references subject to sanitization.
+
+    Generated image sources prefer embedded bytes unless ``exclude_binary_image_data`` is True.
+    Otherwise ``metadata.image_url`` supplies the source; the exclusion also suppresses ``data:``
+    image URLs. Explicit ``text_as_html`` retains its existing precedence.
+
+    Relative image URLs remain relative to the exported document, so moving the output can change
+    which resource they identify. No source base is inferred from ``metadata.url``, filenames or
+    directories; those fields do not capture redirects or an HTML ``<base href>``. Callers needing
+    the same resource at another output location should supply absolute image URLs, or embedded
+    image data when binary output is enabled. This also applies to local and mixed-source elements.
+    """
     soup = BeautifulSoup(HTML_TEMPLATE, HTML_PARSER)
     if soup.body is None:
         raise ValueError("Body tag not found in the HTML template")

@@ -4,11 +4,15 @@
 
 from __future__ import annotations
 
+import base64
 import io
 import sys
 import tempfile
+import zlib
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+from zipfile import ZipFile
 
 import networkx as nx
 import numpy as np
@@ -16,6 +20,7 @@ import openpyxl
 import pandas as pd
 import pandas.testing as pdt
 import pytest
+from pandas.io.excel._openpyxl import OpenpyxlReader
 from pytest_mock import MockerFixture
 
 from test_unstructured.partition.test_constants import (
@@ -37,6 +42,7 @@ from unstructured.partition.xlsx import (
     _ConnectedComponent,
     _ConnectedComponents,
     _iter_worksheet_shapes,
+    _RowCompactingOpenpyxlReader,
     _SubtableParser,
     _XlsxPartitionerOptions,
     partition_xlsx,
@@ -53,6 +59,224 @@ EXCEPTED_PAGE_NAME = "Stanley Cups"
 # These test `partition_xlsx()` as a whole by calling `partition_xlsx()` and inspecting the
 # outputs.
 # ------------------------------------------------------------------------------------------------
+
+
+_MIXED_CELL_ROWS = (
+    ("Item", "Count", "Active", "Reading", "Mixed", "Number", "Mixed reading", "Date", "Error"),
+    ("pen", 12, True, 1e-7, 1, 1e23, "text", datetime(2024, 2, 3, 12, 34, 56), 9007199254740991),
+    ("ink", None, False, -2.75e-29, True, -1e23, None, None, "#N/A"),
+    ("pad", 9007199254740991, None, 0, 0, 6.02214076e23, 1e23),
+    ("007", 0, True, 1.23456789012345, False, 2**53, -1e23),
+    ("tape", -3, False, None, "001", 2**53 + 2, 6.02214076e23),
+    ("card", None, None, None, None, 1e300, 2**53),
+    ("clip", None, None, None, None, 1, 2**53 + 2),
+    ("box", None, None, None, None, -1, 1e300),
+    (-1e23,),
+)
+
+
+@pytest.fixture(params=["xlsx", "xls"])
+def mixed_cell_workbook(request: FixtureRequest) -> bytes:
+    if request.param == "xls":
+        # Generate with xlwt, which is only needed when updating this BIFF fixture:
+        # book = xlwt.Workbook()
+        # sheet = book.add_sheet("Stock")
+        # for r, row in enumerate(_MIXED_CELL_ROWS):
+        #     for c, v in enumerate(row):
+        #         if v == "#N/A": sheet.row(r).set_cell_error(c, 0x2A)
+        #         elif isinstance(v, datetime):
+        #             sheet.write(r, c, v, xlwt.easyxf(num_format_str="YYYY-MM-DD hh:mm:ss"))
+        #         elif v is not None: sheet.write(r, c, v)
+        # book.save(stream); encode stream.getvalue() with zlib and base64.
+        return zlib.decompress(
+            base64.b64decode(
+                "eJztWF1oFFcUPvfO767ZZDeNbbUgq6CtqQFtHyyi2cSsf4Wkah+sItRNdqhLzG4YNyX6YK02UGgLhT419UXQB1/8ebC2VUHB/i"
+                "AFS/sgCGK2lr70qX/SB832nHPvjBO7ggttijBnmTP3nHPv+b45d+7c2fnuWmbq6Jn5NXhAusGA6XoC7IhP4JEIjDRgvF6nZnB2"
+                "8ajH8lhJwsWJtC04n/rWoTmk+a6BhNPmZdQAP+KxE0ZhoFL2srMoa5lDQRCHNagFHEFPK8xjVu2sh1g/wfoU97zAuoc9H7Beg3"
+                "2nxA64lhvofEnfxa/JRRxrBcp7jsfcYM8KmAvf0F381odC9bWg1y8V9jxmgQVmCxwDnNANXtnzyX4ajmOlYDtKV39/Vz6f3b17"
+                "1cjIqr17p6ADZ/0Y/FnPAvwRLO9L2dg/u34B6P9rpt95iN/F2XzQ/5E0AQ5CfRevlglIwXsmRSx4tVoZGr4Lk3QD8IH+TVVvxA"
+                "Loq4yVq7jme4eqpTc9vGG2eoViqfwGhvpL414RQwNjI4Oen9KOrK86YIp8oephv3W+X/ENgFGvjM6qN15Fo1QeJlehiHr58pUU"
+                "KIx6bKxAY6jgF+m0pzSKvsHKeBJZqUdResajKMVLtAV1Edq4neGFmsYS3D3x6/f9g5tzr7PnIG8/apNaTKWAOrxNI3BwK0eSrG"
+                "kD6+QRz7M+xFmf4fZ81h1YMjwv2TxXN9Yf5j7vcHQJ4rzI8kPu2Uj7OWxP/LLlswUTt3NLsX1yQ21/x8nruaOwCDGLOJ5+h2GZ"
+                "WCYmPyb5PBechX6g3WQ97x8PN1emNfe6mm3RBvf09WRYK4uqI0JL6lopy0DLCC0TLTO0LLSs0LLRskPLQcsJLRctVzMSDRgJZk"
+                "Q1PiCTfMUZeIEQpIttyfwMnA/BfDaeujD52/X93aqvqXFVnDjdebn2tew6m1eZiVcyjDtYs+M7zn91euHPPcpD3NSmlusjfrIB"
+                "P8n85mhGkhmpjJIZ9X7S/srCsvhCRc2Qr4zyuaKihNcpCMngOs1EMhipRWc3uBIBu4vI3WA8xUfyjKh+hPPUl9uuTtRu5ZXHjl"
+                "SC0MwGaCbnSem6m+E6IaZmpO4mo97c/v7aq5d+z6moGdbAZHQlPX3KE0G/QuhWA3SL0Vs1usXod/BKKb+la6z6EVabRrMYTUTQ"
+                "LEYLrp7Q7AZoNqOldRabsxwZg3dX/7TygPLYkaugLE6DLA5nyWjODmcJ7j6HM4hIBrdBBpcztOsMLmegV2HK4HKGgBVlSPD6vJ"
+                "+BeiU4Q1DdbtkOn0rGhPuShFhiiSWWWGL514U2Odpz6HWFXiJoK1ebrvqucw+P6f/n00QssyBboYK/Kv6XXAdlPPuwr6n750mw"
+                "RJBLPOKY4HshyTZE92EYBpnHcFPYJPjHSUSv55EHppuGepg0jT/dDM//GP9vgFtgpA=="
+            )
+        )
+
+    workbook = openpyxl.Workbook()
+    for row in _MIXED_CELL_ROWS:
+        workbook.active.append(row)
+    stream = io.BytesIO()
+    workbook.save(stream)
+    return stream.getvalue()
+
+
+@pytest.mark.parametrize("find_subtable", [True, False])
+@pytest.mark.parametrize("include_header", [True, False])
+@pytest.mark.parametrize("infer_table_structure", [True, False])
+def test_partition_xlsx_reads_each_cell_as_written(
+    mixed_cell_workbook: bytes,
+    find_subtable: bool,
+    include_header: bool,
+    infer_table_structure: bool,
+):
+    table, *trailing = partition_xlsx(
+        file=io.BytesIO(mixed_cell_workbook),
+        find_subtable=find_subtable,
+        include_header=include_header,
+        infer_table_structure=infer_table_structure,
+    )
+
+    assert isinstance(table, Table)
+    rows = [
+        ("Item", "Count", "Active", "Reading", "Mixed", "Number", "Mixed reading", "Date", "Error"),
+        (
+            "pen",
+            "12",
+            "True",
+            "1e-07",
+            "1",
+            "1e+23",
+            "text",
+            "2024-02-03 12:34:56",
+            "9007199254740991",
+        ),
+        ("ink", "", "False", "-2.75e-29", "True", "-1e+23", "", "", ""),
+        ("pad", "9007199254740991", "", "0", "0", "6.02214076e+23", "1e+23", "", ""),
+        ("007", "0", "True", "1.23456789012345", "False", "9007199254740992", "-1e+23", "", ""),
+        ("tape", "-3", "False", "", "001", "9007199254740994", "6.02214076e+23", "", ""),
+        ("card", "", "", "", "", "1e+300", "9007199254740992", "", ""),
+        ("clip", "", "", "", "", "1", "9007199254740994", "", ""),
+        ("box", "", "", "", "", "-1", "1e+300", "", ""),
+    ]
+    if find_subtable:
+        assert [element.text for element in trailing] == ["-1e+23"]
+    else:
+        assert not trailing
+        rows.append(("-1e+23", "", "", "", "", "", "", "", ""))
+
+    assert table.text == " ".join(cell for row in rows for cell in row if cell)
+    if infer_table_structure:
+        html_rows = [
+            "<tr>" + "".join(f"<td>{cell}</td>" if cell else "<td/>" for cell in row) + "</tr>"
+            for row in rows
+        ]
+        assert table.metadata.text_as_html == "<table>" + "".join(html_rows) + "</table>"
+    else:
+        assert table.metadata.text_as_html is None
+
+
+_REPEATED_LABEL_ROWS = (
+    ("Code", "Amount", None, "Amount", "Amount.1", 1.5, 2, 1.5),
+    ("A-1", "12.30", "x", "14.10", "00001", "a", "b", "c"),
+)
+
+
+@pytest.fixture(params=["xlsx", "xls"])
+def repeated_label_workbook(request: FixtureRequest) -> bytes:
+    if request.param == "xls":
+        # -- generated from `_REPEATED_LABEL_ROWS` the way `mixed_cell_workbook` describes --
+        return zlib.decompress(
+            base64.b64decode(
+                "eNrtWE1oE0EU/mbzs0lM0qSmYiuUULBqrSGxHry02yjak6XVg0UFzd9BUhMJEdSL1ZqjIHhSvBR68VL1"
+                "4g8q6M2DUNGDIAiJHj0JFjy0Wd+87C6J9tCAFi37LfPmvTfz5r3dmTezu28Xw9W5hz01/IIROFDXvXA3"
+                "6QQVrymEQO26Llmz9lDRbfxX8HpoIt0uPAu8UeUcyvmuQcED5yuiwGcqp3Ae48VCLrqOOMAxpISMYZio"
+                "wF3SBNHNUXUyzTDdzPQ+93zOdJQ1N5gOU9+qOIFFbXxgv7GKp5Q+bgtCjvuYbT6yJoEuvJar+MpN0ejr"
+                "QrJ0NjX9bzb0Ov2YB83bWK6QK6Wmq4jQBM5jSY8C381MfRm19eurFyD9j1a9uor+luIEZqCf4QVeQQBL"
+                "DtniwrFyMZNfxiT8JG6iQh0PFrM5Ss/kueKFQtljMrEEmST3JFy0evfGhuK0Qi5Kfl8sEac6TkiQLkUl"
+                "TSXjk5s4J32oJekDnAx+oll0MB/mlAjRtr5879u7I+kJ7TRrZnijbxwH2+UdQMdVaUHGQW5RYB4HA8zv"
+                "ZnqNR93GfA/TCN0p1f0TXQZzeJb7XOfWfhphiPFe29HE7yS+8nXySW/li7aL+IWx2uXIwgdtDn10PGXJ"
+                "Xl6zGBSD4s5tiaeaWQtj6/jEtPu3bcSjhIzYdePM68AKfMyGmTYk+XSEJTlaJKfx5F5gK89lGCcVae3j"
+                "MSSvsh+xih/BfRzGWIL9OC1JIcllSdKr25KkV9WSpFePJblJ8lqSasQyonTiEU/VaNMh74MNGzZs2LBh"
+                "w4aNDQxhvK47Gt8Y/HopXypV47/OCpW6/Ztkw+IoinSV6cP0EApUl3CprfWzBS5hjiXWaGP+L5Q4Tt5L"
+                "yCPNceTbXr/0OSea72fNhqE/l0Lt+q+3E+df9v8THrTTWw=="
+            )
+        )
+
+    workbook = openpyxl.Workbook()
+    for row in _REPEATED_LABEL_ROWS:
+        workbook.active.append(row)
+    stream = io.BytesIO()
+    workbook.save(stream)
+    return stream.getvalue()
+
+
+@pytest.mark.parametrize("find_subtable", [True, False])
+def test_partition_xlsx_keeps_a_repeated_header_label_as_written(
+    repeated_label_workbook: bytes, find_subtable: bool
+):
+    (table,) = partition_xlsx(
+        file=io.BytesIO(repeated_label_workbook), find_subtable=find_subtable, include_header=True
+    )
+
+    assert table.text == (
+        "Code Amount Unnamed: 2 Amount Amount.1 1.5 2 1.5 A-1 12.30 x 14.10 00001 a b c"
+    )
+    assert table.metadata.text_as_html == (
+        "<table><tr><td>Code</td><td>Amount</td><td>Unnamed: 2</td><td>Amount</td>"
+        "<td>Amount.1</td><td>1.5</td><td>2</td><td>1.5</td></tr>"
+        "<tr><td>A-1</td><td>12.30</td><td>x</td><td>14.10</td>"
+        "<td>00001</td><td>a</td><td>b</td><td>c</td></tr></table>"
+    )
+
+
+def test_partition_xlsx_keeps_a_repeated_header_label_when_a_later_row_is_wider_than_the_header():
+    book = openpyxl.Workbook()
+    for row in [["Amount", "Amount"], [1, 2], [3, 4, 5]]:
+        book.active.append(row)
+    stream = io.BytesIO()
+    book.save(stream)
+
+    (table,) = partition_xlsx(file=stream, include_header=True)
+
+    assert table.text == "Amount Amount Unnamed: 2 1 2 3 4 5"
+
+
+@pytest.mark.parametrize("find_subtable", [True, False])
+def test_partition_xlsx_leaves_a_missing_date_empty_under_a_header(find_subtable: bool):
+    book = openpyxl.Workbook()
+    book.active.append(["Invoice", "Paid on", "Amount"])
+    book.active.append(["INV-1", datetime(2024, 1, 5), 1200])
+    book.active.append(["INV-2", None, 980])
+    stream = io.BytesIO()
+    book.save(stream)
+
+    (table,) = partition_xlsx(file=stream, find_subtable=find_subtable, include_header=True)
+
+    assert table.text == "Invoice Paid on Amount INV-1 2024-01-05 1200 INV-2 980"
+    assert table.metadata.text_as_html == (
+        "<table><tr><td>Invoice</td><td>Paid on</td><td>Amount</td></tr>"
+        "<tr><td>INV-1</td><td>2024-01-05</td><td>1200</td></tr>"
+        "<tr><td>INV-2</td><td/><td>980</td></tr></table>"
+    )
+
+
+@pytest.mark.parametrize("find_subtable", [False, True])
+def test_xlsx_keeps_exact_integer_tokens_distinct_from_scientific_numbers(find_subtable: bool):
+    # Both cells have the same nearest double. Only the first stores the full integer in XML.
+    book = openpyxl.Workbook()
+    book.active.append(["Integer", "Reading"])
+    book.active.append([12345, 1e23])
+    original, modified = io.BytesIO(), io.BytesIO()
+    book.save(original)
+    with ZipFile(original) as source, ZipFile(modified, "w") as target:
+        for entry in source.infolist():
+            data = source.read(entry)
+            if entry.filename == "xl/worksheets/sheet1.xml":
+                assert data.count(b"<v>12345</v>") == 1
+                data = data.replace(b"<v>12345</v>", b"<v>99999999999999991611392</v>")
+            target.writestr(entry, data)
+    (table,) = partition_xlsx(file=modified, find_subtable=find_subtable, include_header=True)
+    assert table.text == "Integer Reading 99999999999999991611392 1e+23"
+    assert table.metadata.text_as_html == (
+        "<table><tr><td>Integer</td><td>Reading</td></tr>"
+        "<tr><td>99999999999999991611392</td><td>1e+23</td></tr></table>"
+    )
 
 
 def test_partition_xlsx_from_filename():
@@ -138,6 +362,47 @@ def test_partition_xlsx_from_file():
     assert elements[1].metadata.filename is None
 
 
+def test_partition_xlsx_reads_a_stream_that_cannot_seek():
+    # -- a pipe reports seekable() as false and raises UnsupportedOperation on seek --
+    class Pipe(io.RawIOBase):
+        def __init__(self, data: bytes):
+            self._data = io.BytesIO(data)
+
+        def readable(self) -> bool:
+            return True
+
+        def seekable(self) -> bool:
+            return False
+
+        def readinto(self, buffer: Any) -> int:
+            chunk = self._data.read(len(buffer))
+            buffer[: len(chunk)] = chunk
+            return len(chunk)
+
+    with open("example-docs/stanley-cups.xlsx", "rb") as f:
+        payload = f.read()
+
+    elements = partition_xlsx(file=io.BufferedReader(Pipe(payload)), include_header=False)
+
+    assert sum(isinstance(element, Table) for element in elements) == 2
+    assert len(elements) == 4
+    assert clean_extra_whitespace(elements[0].text) == EXPECTED_TITLE
+    assert clean_extra_whitespace(elements[1].text) == EXPECTED_TEXT_XLSX
+    assert elements[1].metadata.text_as_html == EXPECTED_TABLE_XLSX
+
+
+def test_partition_xlsx_rewinds_a_seekable_file_before_reading():
+    with open("example-docs/stanley-cups.xlsx", "rb") as f:
+        stream = io.BytesIO(f.read())
+    stream.seek(8)
+
+    elements = partition_xlsx(file=stream, include_header=False)
+
+    assert len(elements) == 4
+    assert clean_extra_whitespace(elements[0].text) == EXPECTED_TITLE
+    assert elements[1].metadata.text_as_html == EXPECTED_TABLE_XLSX
+
+
 def test_partition_xlsx_from_file_like_object_with_name():
     with open("example-docs/stanley-cups.xlsx", "rb") as f:
         file = io.BytesIO(f.read())
@@ -178,6 +443,17 @@ def test_partition_xlsx_from_file_with_header():
 def test_partition_xlsx_password_protected_raises_exception():
     with pytest.raises(UnprocessableEntityError):
         partition_xlsx(filename="example-docs/password_protected.xlsx")
+
+
+def test_partition_xlsx_reads_xls_whose_workbook_stream_ends_in_padding():
+    # -- written by `xlwt`; msoffcrypto's encryption check raises `struct.error` on the few bytes
+    # -- of padding at the end of its Workbook stream (nolze/msoffcrypto-tool#83) --
+    elements = partition_xlsx(example_doc_path("xlwt-padded-workbook.xls"))
+
+    assert [(type(e).__name__, e.text) for e in elements] == [
+        ("Table", "Fruit Count Apple 3 Pear 7")
+    ]
+    assert elements[0].metadata.page_name == "Fruit"
 
 
 # -- .metadata.last_modified ---------------------------------------------------------------------
@@ -303,6 +579,91 @@ def test_partition_xlsx_with_more_than_1k_cells():
         sys.setrecursionlimit(old_recursion_limit)
 
 
+def test_partition_xlsx_generated_dense_table_preserves_text_and_html(tmp_path: Path):
+    xlsx_path = _write_generated_xlsx(
+        tmp_path,
+        [
+            ["Team", "Location", "Stanley Cups"],
+            ["Blues", "STL", 1],
+            ["Flyers", "PHI", 2],
+        ],
+    )
+
+    elements = partition_xlsx(str(xlsx_path))
+
+    assert elements == [Table("Team Location Stanley Cups Blues STL 1 Flyers PHI 2")]
+    assert elements[0].metadata.text_as_html == (
+        "<table>"
+        "<tr><td>Team</td><td>Location</td><td>Stanley Cups</td></tr>"
+        "<tr><td>Blues</td><td>STL</td><td>1</td></tr>"
+        "<tr><td>Flyers</td><td>PHI</td><td>2</td></tr>"
+        "</table>"
+    )
+    assert elements[0].metadata.page_name == "Sheet1"
+    assert elements[0].metadata.page_number == 1
+
+
+def test_partition_xlsx_generated_sparse_far_edge_cells_preserves_text_and_html(tmp_path: Path):
+    rows = [[None for _ in range(10)] for _ in range(8)]
+    rows[0][0] = "Far Edge Title"
+    rows[6][8] = "Key"
+    rows[6][9] = "Value"
+    rows[7][8] = "answer"
+    rows[7][9] = 42
+    xlsx_path = _write_generated_xlsx(tmp_path, rows)
+
+    elements = partition_xlsx(str(xlsx_path))
+
+    assert elements == [Title("Far Edge Title"), Table("Key Value answer 42")]
+    assert elements[1].metadata.text_as_html == (
+        "<table><tr><td>Key</td><td>Value</td></tr><tr><td>answer</td><td>42</td></tr></table>"
+    )
+
+
+def test_partition_xlsx_generated_separated_blocks_and_single_cell_rows(tmp_path: Path):
+    xlsx_path = _write_generated_xlsx(
+        tmp_path,
+        [
+            ["North Report", None, None, None, None, None],
+            ["Region", "Revenue", None, None, None, None],
+            ["North", 100, None, None, None, None],
+            [None, "Reviewed", None, None, None, None],
+            [None, None, None, None, None, None],
+            [None, None, None, "South Report", None, None],
+            [None, None, None, "Region", "Revenue", None],
+            [None, None, None, "EU", 200, None],
+            [None, None, None, None, "Approved", None],
+            [None, None, None, None, None, None],
+            ["A", "B", None, None, "C", "D"],
+            [1, 2, None, None, 3, 4],
+        ],
+    )
+
+    elements = partition_xlsx(str(xlsx_path))
+
+    assert elements == [
+        Title("North Report"),
+        Table("Region Revenue North 100"),
+        Title("Reviewed"),
+        Title("South Report"),
+        Table("Region Revenue EU 200"),
+        Title("Approved"),
+        Table("A B C D 1 2 3 4"),
+    ]
+    assert elements[1].metadata.text_as_html == (
+        "<table><tr><td>Region</td><td>Revenue</td></tr><tr><td>North</td><td>100</td></tr></table>"
+    )
+    assert elements[4].metadata.text_as_html == (
+        "<table><tr><td>Region</td><td>Revenue</td></tr><tr><td>EU</td><td>200</td></tr></table>"
+    )
+    assert elements[6].metadata.text_as_html == (
+        "<table>"
+        "<tr><td>A</td><td>B</td><td/><td/><td>C</td><td>D</td></tr>"
+        "<tr><td>1</td><td>2</td><td/><td/><td>3</td><td>4</td></tr>"
+        "</table>"
+    )
+
+
 # -- worksheet cell-count limit ------------------------------------------------------------------
 
 
@@ -310,14 +671,40 @@ def test_partition_xlsx_rejects_a_stray_far_cell_before_pandas_reads_it(
     tmp_path: Path, mocker: MockerFixture, monkeypatch: pytest.MonkeyPatch
 ):
     monkeypatch.delenv("XLSX_MAX_CELLS", raising=False)  # -- default limit of 5M cells --
-    # -- one cell at row 1M makes Pandas allocate 1M x 5 cells from a few-KB file --
-    file_path = _write_xlsx(tmp_path, {"Sheet": {(1, 1): "a", (2, 3): "b", (1_048_576, 5): "c"}})
+    # -- one cell in the last column makes each of 400 rows 16,384 cells wide: 6.5M cells --
+    cells = {(row, 1): f"r{row}" for row in range(1, 401)}
+    file_path = _write_xlsx(tmp_path, {"Sheet": {**cells, (400, 16_384): "c"}})
     read_excel_ = mocker.patch.object(pd, "read_excel")
+    reader_ = mocker.patch("unstructured.partition.xlsx._RowCompactingOpenpyxlReader")
 
-    with pytest.raises(UnprocessableEntityError, match="1,048,576 rows x 5 columns"):
+    with pytest.raises(UnprocessableEntityError, match="rows x 16,384 columns"):
         partition_xlsx(file_path)
 
     read_excel_.assert_not_called()
+    reader_.assert_not_called()
+
+
+def test_partition_xlsx_partitions_a_stray_cell_in_the_last_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.delenv("XLSX_MAX_CELLS", raising=False)  # -- default limit of 5M cells --
+    # -- the empty rows before a far-away row are read as one, so this spans 4 x 5 cells --
+    file_path = _write_xlsx(tmp_path, {"Sheet": {(1, 1): "a", (2, 3): "b", (1_048_576, 5): "c"}})
+
+    elements = partition_xlsx(file_path)
+
+    assert [e.text for e in elements] == ["a", "b", "c"]
+
+
+def test_partition_xlsx_rejects_a_stray_cell_in_the_last_row_of_a_whole_worksheet(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.delenv("XLSX_MAX_CELLS", raising=False)  # -- default limit of 5M cells --
+    # -- a whole worksheet is rendered with all its empty rows, so this spans 1M x 5 cells --
+    file_path = _write_xlsx(tmp_path, {"Sheet": {(1, 1): "a", (2, 3): "b", (1_048_576, 5): "c"}})
+
+    with pytest.raises(UnprocessableEntityError, match="1,048,576 rows x 5 columns"):
+        partition_xlsx(file_path, find_subtable=False)
 
 
 def test_partition_xlsx_partitions_a_stray_far_cell_within_the_limit(
@@ -335,12 +722,13 @@ def test_partition_xlsx_limits_cells_summed_across_worksheets(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     # -- each worksheet spans 10 x 10 = 100 cells --
+    column = {(row, 1): f"r{row}" for row in range(1, 10)}
     file_path = _write_xlsx(
-        tmp_path, {"One": {(1, 1): "a", (10, 10): "b"}, "Two": {(1, 1): "c", (10, 10): "d"}}
+        tmp_path, {"One": {**column, (10, 10): "b"}, "Two": {**column, (10, 10): "d"}}
     )
 
     monkeypatch.setenv("XLSX_MAX_CELLS", "200")
-    assert len(partition_xlsx(file_path)) == 4
+    assert partition_xlsx(file_path)
 
     monkeypatch.setenv("XLSX_MAX_CELLS", "199")
     with pytest.raises(UnprocessableEntityError, match="worksheet 'Two'"):
@@ -361,6 +749,26 @@ def test_partition_xlsx_applies_the_cell_limit_to_xls_files(
             partition_xlsx(example_doc_path("tests-example.xls"))
     else:
         assert partition_xlsx(example_doc_path("tests-example.xls"))
+
+
+def test_partition_xlsx_keeps_cell_text_that_pandas_reads_as_missing_by_default():
+    workbook = openpyxl.Workbook()
+    worksheet = workbook.active
+    for row in (
+        ["Item", "Status"],
+        ["Pear", "N/A"],
+        ["Fig", "NA"],
+        ["Plum", "null"],
+        ["Kiwi", "None"],
+    ):
+        worksheet.append(row)
+    file = io.BytesIO()
+    workbook.save(file)
+
+    (table,) = partition_xlsx(file=file)
+
+    assert table.text == "Item Status Pear N/A Fig NA Plum null Kiwi None"
+    assert "<td>N/A</td>" in table.metadata.text_as_html
 
 
 # ================================================================================================
@@ -400,12 +808,84 @@ def test_partition_xlsx_with_find_subtables_False_and_infer_table_structure_Fals
     assert all(e.metadata.text_as_html is None for e in elements)
 
 
+@pytest.mark.parametrize("find_subtable", [True, False])
+@pytest.mark.parametrize("include_header", [True, False])
+def test_partition_xlsx_reads_a_line_break_or_tab_in_a_cell_as_whitespace(
+    tmp_path: Path, find_subtable: bool, include_header: bool
+):
+    file_path = _write_xlsx(
+        tmp_path,
+        {
+            "Sheet": {
+                (1, 1): "Item",
+                (1, 2): "Notes",
+                (2, 1): "Widget",
+                (2, 2): "first line\nsecond line",
+                (3, 1): "Gadget\tA",
+                (3, 2): "a\r\nb",
+            }
+        },
+    )
+
+    (table,) = partition_xlsx(file_path, find_subtable=find_subtable, include_header=include_header)
+
+    assert table.text == "Item Notes Widget first line second line Gadget A a b"
+    assert table.metadata.text_as_html is not None
+    assert "\\n" not in table.metadata.text_as_html
+    assert "\\t" not in table.metadata.text_as_html
+    assert "\\r" not in table.metadata.text_as_html
+    assert "<td>first line second line</td>" in table.metadata.text_as_html
+    assert "<td>Gadget A</td>" in table.metadata.text_as_html
+
+
+@pytest.mark.parametrize(
+    ("cells", "expected_text", "expected_html"),
+    [
+        # -- literal backslash sequences stay literal beside real line breaks and tabs --
+        (
+            {(1, 1): "A", (1, 2): "B", (2, 1): "a\nb\tc", (2, 2): r"path\nfile\tname"},
+            r"A B a b c path\nfile\tname",
+            r"<tr><td>a b c</td><td>path\nfile\tname</td></tr>",
+        ),
+        # -- a cell holding only a line break renders as an empty cell --
+        (
+            {(1, 1): "A", (1, 2): "B", (2, 1): "x", (2, 2): "\n"},
+            "A B x",
+            "<tr><td>x</td><td/></tr>",
+        ),
+        # -- a wrapped header cell is joined with a space like a body cell --
+        (
+            {(1, 1): "Unit\nprice", (1, 2): "Qty", (2, 1): "3", (2, 2): "4"},
+            "Unit price Qty 3 4",
+            "<tr><td>Unit price</td><td>Qty</td></tr>",
+        ),
+    ],
+    ids=["literal-backslash", "control-only-cell", "wrapped-header"],
+)
+def test_partition_xlsx_cell_whitespace_edge_cases(
+    tmp_path: Path, cells: dict[tuple[int, int], Any], expected_text: str, expected_html: str
+):
+    file_path = _write_xlsx(tmp_path, {"Sheet": cells})
+
+    (table,) = partition_xlsx(file_path, include_header=True)
+
+    assert table.text == expected_text
+    assert table.metadata.text_as_html is not None
+    assert expected_html in table.metadata.text_as_html
+
+
 # ------------------------------------------------------------------------------------------------
 # UNIT TESTS
 # ------------------------------------------------------------------------------------------------
 # These test components used by `partition_xlsx()` in isolation such that all edge cases can be
 # exercised.
 # ------------------------------------------------------------------------------------------------
+
+
+def _write_generated_xlsx(tmp_path: Path, rows: list[list[Any]]) -> Path:
+    xlsx_path = tmp_path / "generated.xlsx"
+    pd.DataFrame(rows).to_excel(xlsx_path, index=False, header=False)
+    return xlsx_path
 
 
 class Describe_XlsxPartitionerOptions:
@@ -581,6 +1061,14 @@ class Describe_ConnectedComponents:
             sorted(c._cell_coordinate_set) for c in expected
         )
 
+    def it_treats_a_completely_empty_worksheet_as_having_no_components(self):
+        # -- regression: `.notna().to_numpy()` on a 0x0 frame is float64, so the `&` in
+        # -- `_connected_components` raised `TypeError: ufunc 'bitwise_and' not supported`; a
+        # -- workbook with any empty sheet (e.g. a trailing blank `Sheet2`) failed to partition --
+        components = _ConnectedComponents.from_worksheet_df(pd.DataFrame())
+
+        assert list(components) == []
+
 
 class Describe_iter_worksheet_shapes:
     """Unit-test suite for `unstructured.partition.xlsx._iter_worksheet_shapes()`."""
@@ -588,42 +1076,128 @@ class Describe_iter_worksheet_shapes:
     @pytest.mark.parametrize(
         "file_name", ["stanley-cups.xlsx", "more-than-1k-cells.xlsx", "tests-example.xls"]
     )
-    def it_measures_the_shape_Pandas_reads_for_each_worksheet(self, file_name: str):
+    def it_measures_the_shape_read_for_each_worksheet(self, file_name: str):
         file_path = example_doc_path(file_name)
-        self._assert_shapes_match_pandas(file_path)
+        self._assert_shapes_match_what_is_read(file_path)
 
     def and_it_measures_sparse_worksheets_with_trailing_empty_cells(self, tmp_path: Path):
         file_path = _write_xlsx(
             tmp_path,
             {
                 "Sparse": {(3, 2): "a", (7, 5): 0, (12, 1): "b", (13, 9): ""},
+                "Adjacent": {(1, 1): "a", (2, 1): "b", (4, 2): "c", (100_000, 3): "d"},
+                "Leading": {(5, 1): 1, (6, 1): 2, (9, 2): 3},
                 "Empty": {},
                 "Blank": {(4, 4): ""},
             },
         )
-        self._assert_shapes_match_pandas(file_path)
+        self._assert_shapes_match_what_is_read(file_path)
 
-    def _assert_shapes_match_pandas(self, file_path: str):
+    def _assert_shapes_match_what_is_read(self, file_path: str):
         with open(file_path, "rb") as f:
             file_bytes = f.read()
-        opts = _XlsxPartitionerOptions(
-            file_path=file_path,
-            file=None,
-            find_subtable=True,
-            include_header=False,
-            infer_table_structure=True,
-        )
-        # -- the last shape generated for each worksheet is its full shape --
-        shapes = {
-            name: (n_rows, n_cols)
-            for _, name, n_rows, n_cols in _iter_worksheet_shapes(file_bytes, opts._excel_engine)
-        }
+        for find_subtable in (True, False):
+            opts = _XlsxPartitionerOptions(
+                file_path=file_path,
+                file=None,
+                find_subtable=find_subtable,
+                include_header=False,
+                infer_table_structure=True,
+            )
+            engine = opts._excel_engine
+            # -- the last shape generated for each worksheet is its full shape --
+            shapes = {
+                name: (n_rows, n_cols)
+                for _, name, n_rows, n_cols in _iter_worksheet_shapes(
+                    file_bytes, engine, engine == "openpyxl" and find_subtable
+                )
+            }
 
-        expected = {
-            name: df.shape
-            for name, df in pd.read_excel(file_path, sheet_name=None, header=None).items()
-        }
-        assert shapes == expected
+            assert shapes == {name: df.shape for name, df in opts.sheets.items()}
+
+
+class Describe_RowCompactingOpenpyxlReader:
+    """Unit-test suite for `unstructured.partition.xlsx._RowCompactingOpenpyxlReader`."""
+
+    def it_reads_each_run_of_empty_rows_as_one_empty_row(self, tmp_path: Path):
+        file_path = _write_xlsx(
+            tmp_path,
+            {"Sheet": {(4, 1): "a", (5, 2): 1, (40, 1): "b", (41, 1): "c", (1_048_576, 3): "d"}},
+        )
+
+        df = _RowCompactingOpenpyxlReader(file_path).parse(sheet_name=None, header=None)["Sheet"]
+
+        # -- except the leading run, which keeps two: one for a header row, one for the data --
+        expected = pd.DataFrame(
+            [
+                [None, None, None],
+                [None, None, None],
+                ["a", None, None],
+                [None, 1, None],
+                [None, None, None],
+                ["b", None, None],
+                ["c", None, None],
+                [None, None, None],
+                [None, None, "d"],
+            ]
+        )
+        pdt.assert_frame_equal(df, expected, check_dtype=False)
+        assert df.iloc[3, 1] == 1  # -- cell values are converted exactly as Pandas does --
+
+    @pytest.mark.parametrize(
+        "file_name",
+        [
+            "2023-half-year-analyses-by-segment.xlsx",
+            "emoji.xlsx",
+            "more-than-1k-cells.xlsx",
+            "stanley-cups.xlsx",
+            "vodafone.xlsx",
+            "xlsx-subtable-cases.xlsx",
+            None,
+            "leading-empty-rows",
+        ],
+    )
+    @pytest.mark.parametrize("include_header", [False, True])
+    @pytest.mark.parametrize("find_subtable", [True, False])
+    def it_partitions_exactly_as_the_stock_reader_does(
+        self,
+        file_name: str | None,
+        include_header: bool,
+        find_subtable: bool,
+        tmp_path: Path,
+        mocker: MockerFixture,
+    ):
+        if file_name == "leading-empty-rows":
+            # -- with a header, the stock reader infers this complete integer column as float --
+            cells = {(row, 1): row for row in range(4, 8)}
+            cells.update({(row, 2): f"v{row}" for row in range(4, 8)})
+            file_path = _write_xlsx(tmp_path, {"Sheet": cells, "Gap": {(1, 1): "a", (5, 1): "b"}})
+        elif file_name is None:
+            # -- tables separated by long runs of empty rows, and leading empty rows --
+            cells: dict[tuple[int, int], Any] = {
+                (row + 2, col): f"t{row}-{col}" for row in range(4) for col in range(1, 4)
+            }
+            cells.update({(50, 2): "Title", (51, 2): 1.5, (51, 3): 2, (52, 2): None})
+            cells.update({(row, 1): row for row in range(300, 303)})
+            cells[(9_000, 2)] = "far"
+            file_path = _write_xlsx(tmp_path, {"Sheet": cells, "Other": {(5, 5): "x"}})
+        else:
+            file_path = example_doc_path(file_name)
+
+        def partition() -> list[tuple[Any, ...]]:
+            return [
+                (e.category, e.text, e.metadata.text_as_html, e.metadata.page_name)
+                for e in partition_xlsx(
+                    file_path, find_subtable=find_subtable, include_header=include_header
+                )
+            ]
+
+        actual = partition()
+
+        mocker.patch.object(
+            _RowCompactingOpenpyxlReader, "get_sheet_data", OpenpyxlReader.get_sheet_data
+        )
+        assert actual == partition()
 
 
 class Describe_SubtableParser:
@@ -766,6 +1340,87 @@ class Describe_SubtableParser:
         )
 
         assert trailing_single_cell_row_texts == expected_value
+
+
+def _legacy_xlsx_components(worksheet_df):
+    """Original dense graph implementation, retained only as a compatibility oracle."""
+    rows, cols = worksheet_df.shape
+    graph = nx.grid_2d_graph(rows, cols)
+    graph.remove_nodes_from(
+        (row, col)
+        for row in range(rows)
+        for col in range(cols)
+        if pd.isna(worksheet_df.iloc[row, col])
+    )
+    return list(
+        _ConnectedComponents(worksheet_df)._merge_overlapping_tables(
+            [_ConnectedComponent(worksheet_df, cells) for cells in nx.connected_components(graph)]
+        )
+    )
+
+
+def test_sparse_xlsx_matches_legacy_for_every_three_by_three_occupancy():
+    # Exhaustive shapes cover diagonal separation, holes, bridges, and row-overlap merging.
+    for bits in range(1 << 9):
+        frame = pd.DataFrame(
+            [
+                ["value" if bits & (1 << (row * 3 + col)) else None for col in range(3)]
+                for row in range(3)
+            ]
+        )
+        actual = list(_ConnectedComponents(frame))
+        expected = _legacy_xlsx_components(frame)
+        assert [c._cell_coordinate_set for c in actual] == [
+            c._cell_coordinate_set for c in expected
+        ], bits
+
+
+@pytest.mark.parametrize("include_header", [False, True])
+@pytest.mark.parametrize("infer_table_structure", [False, True])
+def test_sparse_xlsx_serialized_output_matches_legacy(
+    tmp_path, monkeypatch, include_header, infer_table_structure
+):
+    rng = np.random.default_rng(4357)
+    path = tmp_path / "compatibility.xlsx"
+    with pd.ExcelWriter(path) as writer:
+        for index, density in enumerate([0.0, 0.05, 0.3, 0.7, 1.0]):
+            values = rng.choice([None, "", "text", 0, False, 3.5], size=(12, 9))
+            values[rng.random((12, 9)) > density] = None
+            pd.DataFrame(values).to_excel(
+                writer, sheet_name=f"case{index}", index=False, header=False
+            )
+    kwargs = {"include_header": include_header, "infer_table_structure": infer_table_structure}
+    actual = [element.to_dict() for element in partition_xlsx(str(path), **kwargs)]
+    monkeypatch.setattr(
+        _ConnectedComponents,
+        "_connected_components",
+        property(lambda self: _legacy_xlsx_components(self._worksheet_df)),
+    )
+    expected = [element.to_dict() for element in partition_xlsx(str(path), **kwargs)]
+    assert actual == expected
+
+
+@pytest.mark.parametrize(
+    "filename",
+    [
+        "stanley-cups.xlsx",
+        "emoji.xlsx",
+        "empty.xlsx",
+        "more-than-1k-cells.xlsx",
+        "xlsx-subtable-cases.xlsx",
+        "language-docs/eng_spa.xlsx",
+    ],
+)
+def test_sparse_xlsx_existing_workbook_output_matches_legacy(filename, monkeypatch):
+    path = str(Path("example-docs") / filename)
+    actual = [element.to_dict() for element in partition_xlsx(path)]
+    monkeypatch.setattr(
+        _ConnectedComponents,
+        "_connected_components",
+        property(lambda self: _legacy_xlsx_components(self._worksheet_df)),
+    )
+    expected = [element.to_dict() for element in partition_xlsx(path)]
+    assert actual == expected
 
 
 # ------------------------------------------------------------------------------------------------
