@@ -2,10 +2,10 @@ import io
 import logging
 import os
 import pathlib
-from multiprocessing import Pool
+from concurrent.futures import ThreadPoolExecutor
 from tempfile import SpooledTemporaryFile, TemporaryFile
+from threading import Barrier
 
-import numpy as np
 import pytest
 from PIL import Image
 from unstructured_inference.constants import IsExtracted
@@ -526,39 +526,41 @@ def test_convert_office_doc_survives_non_utf8_soffice_output(stream, monkeypatch
     caplog.text.encode("ascii")
 
 
-def test_convert_office_docs_avoids_concurrent_call_to_soffice():
-    paths_to_save = [pathlib.Path(path) for path in ("/tmp/proc1", "/tmp/proc2", "/tmp/proc3")]
-    for path in paths_to_save:
-        path.mkdir(exist_ok=True)
-        (path / "simple.docx").unlink(missing_ok=True)
-    file_to_convert = example_doc_path("simple.doc")
+def test_convert_office_docs_use_separate_profiles(monkeypatch):
+    profiles = []
 
-    with Pool(3) as pool:
-        pool.starmap(common.convert_office_doc, [(file_to_convert, path) for path in paths_to_save])
+    def mock_run(command, *, capture_output):
+        profiles.append(next(arg for arg in command if arg.startswith("-env:UserInstallation=")))
+        return MockRunOutput(0, b"converted", b"")
 
-    assert np.sum([(path / "simple.docx").is_file() for path in paths_to_save]) == 3
+    monkeypatch.setattr(common.subprocess, "run", mock_run)
+    common.convert_office_doc("first.doc", "output")
+    common.convert_office_doc("second.doc", "output")
+
+    assert len(set(profiles)) == 2
 
 
-def test_convert_office_docs_respects_wait_timeout():
-    paths_to_save = [
-        pathlib.Path(path) for path in ("/tmp/wait/proc1", "/tmp/wait/proc2", "/tmp/wait/proc3")
-    ]
-    for path in paths_to_save:
-        path.mkdir(parents=True, exist_ok=True)
-        (path / "simple.docx").unlink(missing_ok=True)
-    file_to_convert = example_doc_path("simple.doc")
+def test_convert_office_docs_can_run_concurrently_without_retries(tmp_path):
+    conversions = [("simple.doc", "docx"), ("fake-power-point.ppt", "pptx")]
+    start = Barrier(len(conversions))
 
-    with Pool(3) as pool:
-        pool.starmap(
-            common.convert_office_doc,
-            # set timeout to wait for soffice to be available to 0 so only one process can convert
-            # the doc file on the first try; then the catch all
-            [(file_to_convert, path, "docx", None, 0) for path in paths_to_save],
+    def convert(conversion):
+        filename, target_format = conversion
+        output_directory = tmp_path / target_format
+        output_directory.mkdir()
+        start.wait(timeout=10)
+        common.convert_office_doc(
+            example_doc_path(filename),
+            str(output_directory),
+            target_format=target_format,
+            wait_for_soffice_ready_time_out=0,
         )
+        return output_directory / pathlib.Path(filename).with_suffix(f".{target_format}")
 
-    # because this test file is very small we could have occasions where two files are converted
-    # when one of the processes spawned just a little
-    assert np.sum([(path / "simple.docx").is_file() for path in paths_to_save]) < 3
+    with ThreadPoolExecutor(max_workers=len(conversions)) as pool:
+        converted_files = list(pool.map(convert, conversions))
+
+    assert all(path.is_file() for path in converted_files)
 
 
 @pytest.mark.parametrize(

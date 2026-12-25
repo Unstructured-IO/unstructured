@@ -7,12 +7,12 @@ import shutil
 import subprocess
 from enum import Enum
 from io import BufferedReader, BytesIO, TextIOWrapper
-from tempfile import SpooledTemporaryFile
-from time import sleep
+from pathlib import Path
+from tempfile import SpooledTemporaryFile, TemporaryDirectory
+from time import monotonic, sleep
 from typing import IO, TYPE_CHECKING, Any, Optional, TypeVar
 
 import emoji
-import psutil
 
 from unstructured.documents.coordinates import CoordinateSystem, PixelSpace
 from unstructured.documents.elements import (
@@ -248,16 +248,6 @@ def remove_element_metadata(layout_elements: list[Element]) -> list[Element]:
     return elements
 
 
-def _is_soffice_running():
-    for proc in psutil.process_iter():
-        try:
-            if "soffice" in proc.name().lower():
-                return True
-        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
-            pass
-    return False
-
-
 def _decode_soffice_output(raw: bytes) -> str:
     """Decode and strip `soffice` output, tolerating a non-UTF-8 console encoding.
 
@@ -297,7 +287,7 @@ def convert_office_doc(
         The output filter name to use when converting. See references below
         for details.
     wait_for_soffice_ready_time_out: int
-        The max wait time in seconds for soffice to become available to run
+        How long to retry when soffice produces no stdout, in seconds.
 
     References
     ----------
@@ -311,29 +301,26 @@ def convert_office_doc(
     # users who do not have LibreOffice installed
     # ref: https://stackoverflow.com/questions/38468442/
     #       multiple-doc-to-docx-file-conversion-using-python
-    command = [
-        "soffice",
-        "--headless",
-        "--convert-to",
-        target_format,
-        "--outdir",
-        output_directory,
-        input_filename,
-    ]
     try:
-        # only one soffice process can be ran
-        wait_time = 0
-        sleep_time = 0.1
-        output = subprocess.run(command, capture_output=True)
-        message = _decode_soffice_output(output.stdout)
-        # we can't rely on returncode unfortunately because on macOS it would return 0 even when the
-        # command failed to run; instead we have to rely on the stdout being empty as a sign of the
-        # process failed
-        while (wait_time < wait_for_soffice_ready_time_out) and (message == ""):
-            wait_time += sleep_time
-            if _is_soffice_running():
-                sleep(sleep_time)
-            else:
+        # LibreOffice shares an instance between processes using the same profile.
+        with TemporaryDirectory(prefix="unstructured-soffice-") as profile_directory:
+            profile_uri = Path(profile_directory).resolve().as_uri()
+            command = [
+                "soffice",
+                f"-env:UserInstallation={profile_uri}",
+                "--headless",
+                "--convert-to",
+                target_format,
+                "--outdir",
+                output_directory,
+                input_filename,
+            ]
+            output = subprocess.run(command, capture_output=True)
+            message = _decode_soffice_output(output.stdout)
+            deadline = monotonic() + wait_for_soffice_ready_time_out
+            # On macOS a failed conversion may exit successfully with no stdout.
+            while not message and monotonic() < deadline:
+                sleep(0.1)
                 output = subprocess.run(command, capture_output=True)
                 message = _decode_soffice_output(output.stdout)
     except FileNotFoundError:
