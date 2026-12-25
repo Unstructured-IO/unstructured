@@ -210,6 +210,71 @@ class RadioCheckedElementHtml(InputElementHtml):
         element_html["checked"] = "true"
 
 
+class CompositeElementHtml(ElementHtml):
+    """Render a chunk that combines several elements.
+
+    `text_as_html` only covers the elements that have an HTML representation, usually a table. The
+    text of the other elements in the chunk is only in `element.text`.
+    """
+
+    def get_text_as_html(self) -> Union[Tag, None]:
+        fragment = BeautifulSoup(self.element.metadata.text_as_html or "", HTML_PARSER)
+        tags = [node for node in fragment.contents if isinstance(node, Tag)]
+        if not tags:
+            return None
+
+        wrapper = fragment.new_tag(name="div")
+        text = self.element.text
+        position = 0
+        for tag in tags:
+            span = _find_block(text, tag.get_text(), position)
+            if span is not None:
+                self._append_paragraphs(wrapper, text[position : span[0]])
+                position = span[1]
+            wrapper.append(tag)
+        self._append_paragraphs(wrapper, text[position:])
+
+        # -- the chunk is just the one table, no wrapper required --
+        if len(wrapper.contents) == 1:
+            return tags[0].extract()
+        return wrapper
+
+    @staticmethod
+    def _append_paragraphs(wrapper: Tag, text: str) -> None:
+        for paragraph in text.split("\n\n"):
+            if paragraph.strip():
+                paragraph_html = Tag(name="p")
+                paragraph_html.string = paragraph.strip()
+                wrapper.append(paragraph_html)
+
+
+def _find_block(text: str, block: str, start: int) -> Optional[tuple[int, int]]:
+    """Find the first paragraph or paragraphs of `text` that equal `block`, ignoring whitespace.
+
+    Only text from `start` on is considered. Whitespace is ignored because the text of a table
+    separates its cells differently than its HTML does.
+    """
+    block = "".join(block.split())
+    if not block:
+        return None
+    offsets = [i for i in range(start, len(text)) if not text[i].isspace()]
+    compact = "".join(text[i] for i in offsets)
+    index = compact.find(block)
+    while index != -1:
+        first, end = offsets[index], offsets[index + len(block) - 1] + 1
+        before, after = text[start:first], text[end:]
+        if (not before.strip() or _ends_paragraph(before)) and (
+            not after.strip() or _ends_paragraph(after[::-1])
+        ):
+            return first, end
+        index = compact.find(block, index + 1)
+    return None
+
+
+def _ends_paragraph(text: str) -> bool:
+    return "\n\n" in text[len(text.rstrip()) :]
+
+
 LIST_ELEMENTS = [ElementType.LIST_ITEM, ElementType.LIST_ITEM_OTHER]
 
 TYPE_TO_HTML_MAP = {
@@ -239,7 +304,7 @@ TYPE_TO_HTML_MAP = {
     ElementType.VALUE: InputElementHtml,
     ElementType.ABSTRACT: ElementHtml,
     ElementType.THREADING: ElementHtml,
-    ElementType.COMPOSITE_ELEMENT: ElementHtml,
+    ElementType.COMPOSITE_ELEMENT: CompositeElementHtml,
     ElementType.PICTURE: ElementHtml,
     ElementType.FIGURE: ElementHtml,
     ElementType.ADDRESS: ElementHtml,
