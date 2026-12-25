@@ -147,7 +147,25 @@ ONE_LINE_BREAK_PARAGRAPH_PATTERN_RE = re.compile(ONE_LINE_BREAK_PARAGRAPH_PATTER
 # NOTE(Abhishek-B-R) - The digit lookarounds keep the octet ranges honest: without them
 # "256.1.1.1" matched as "56.1.1.1" and "1234.5.6.7" as "234.5.6.7".
 _IPV4_OCTET = r"(?:25[0-5]|2[0-4]\d|1\d{2}|[1-9]?\d)"
+
+# An IPv6 address has eight groups, or fewer when "::" stands for the zero groups left out.
+_IPV6_GROUP = r"[0-9A-Fa-f]{1,4}"
+_IPV6_FORMS = [
+    rf"(?:{_IPV6_GROUP}:){{7}}(?:{_IPV6_GROUP}|:)",
+    *(
+        rf"(?:{_IPV6_GROUP}:){{{n}}}:(?:{_IPV6_GROUP}(?::{_IPV6_GROUP}){{0,{6 - n}}})?"
+        for n in range(1, 7)
+    ),
+    rf"::{_IPV6_GROUP}(?::{_IPV6_GROUP}){{0,6}}",
+]
+# The boundaries reject part of a longer value, but allow a label such as the "IPv6:" in email
+# headers. An address needs a digit, so that names in code such as "Ada::Cafe" don't match.
+_IPV6_ADDRESS = (
+    r"(?:(?<=[Ii][Pp][Vv]6:)|(?<![\w.])(?<![0-9A-Fa-f:]:))(?=[A-Fa-f:]*\d)"
+    rf"(?:{'|'.join(_IPV6_FORMS)})(?:%\w+)?(?!\w|:[\w:]|\.\d)"
+)
 IP_ADDRESS_PATTERN = (
+    _IPV6_ADDRESS,
     rf"(?<!\d){_IPV4_OCTET}(?:\.{_IPV4_OCTET}){{3}}(?!\d)",
     "[a-z0-9]{4}::[a-z0-9]{4}:[a-z0-9]{4}:[a-z0-9]{4}:[a-z0-9]{4}%?[0-9]*",
 )
