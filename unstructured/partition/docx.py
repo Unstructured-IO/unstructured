@@ -1701,7 +1701,12 @@ def _latex(e: etree._Element) -> str:
                 return f"{base}{script}{{{limit}}}"
             return f"\\{stack}set{{{limit}}}{{{base}}}"
         case "nary":
-            return with_scripts(prop("chr", "∫"), arg("sub"), arg("sup")) + f" {arg('e')}"
+            # -- a hidden limit can still hold content --
+            sub, sup = (
+                arg(name) if prop(f"{name}Hide", "0") in _OFF_VALUES else ""
+                for name in ("sub", "sup")
+            )
+            return with_scripts(prop("chr", "∫"), sub, sup) + f" {arg('e')}"
         case "func":
             return f"{arg('fName')} {arg('e')}"
         case "d":
