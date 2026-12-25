@@ -288,7 +288,7 @@ class _MsgPartitioner:
         if not elements:
             try:
                 text_body = msg.body
-            except UnicodeDecodeError:
+            except (UnicodeDecodeError, LookupError):
                 # -- an unreadable fallback must not lose the attachments of a message that has an
                 # -- HTML body, but it is an error when it's the only body the message has --
                 if not html_body:

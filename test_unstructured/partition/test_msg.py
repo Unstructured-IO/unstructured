@@ -114,15 +114,22 @@ def test_partition_msg_prefers_html_body_when_it_has_content(request: FixtureReq
     assert [e.text for e in elements] == ["From the HTML body."]
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        UnicodeDecodeError("utf-8", b"\xa0", 0, 1, "invalid start byte"),
+        LookupError("unknown encoding: windows-874"),
+    ],
+)
 def test_partition_msg_skips_an_undecodable_plain_text_body_when_there_is_an_html_body(
-    request: FixtureRequest, caplog: LogCaptureFixture
+    request: FixtureRequest, caplog: LogCaptureFixture, error: Exception
 ):
     property_mock(request, Message, "html_body", return_value="<p> </p>")
     property_mock(
         request,
         Message,
         "body",
-        side_effect=UnicodeDecodeError("utf-8", b"\xa0", 0, 1, "invalid start byte"),
+        side_effect=error,
     )
 
     assert partition_msg(example_doc_path("fake-email.msg")) == []
@@ -133,19 +140,26 @@ def test_partition_msg_skips_an_undecodable_plain_text_body_when_there_is_an_htm
     assert {e.metadata.filename for e in elements} == {"fake-attachment.txt"}
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        UnicodeDecodeError("utf-8", b"\xa0", 0, 1, "invalid start byte"),
+        LookupError("unknown encoding: windows-874"),
+    ],
+)
 @pytest.mark.parametrize("html_body", [None, ""])
 def test_partition_msg_raises_on_an_undecodable_plain_text_body_without_an_html_body(
-    request: FixtureRequest, html_body: str | None
+    request: FixtureRequest, html_body: str | None, error: Exception
 ):
     property_mock(request, Message, "html_body", return_value=html_body)
     property_mock(
         request,
         Message,
         "body",
-        side_effect=UnicodeDecodeError("utf-8", b"\xa0", 0, 1, "invalid start byte"),
+        side_effect=error,
     )
 
-    with pytest.raises(UnicodeDecodeError):
+    with pytest.raises(type(error)):
         partition_msg(example_doc_path("fake-email.msg"))
 
 
