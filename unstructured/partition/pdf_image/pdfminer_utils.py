@@ -26,6 +26,7 @@ from pdfminer.pdftypes import (
     LITERALS_ASCIIHEX_DECODE,
     LITERALS_FLATE_DECODE,
     PDFStream,
+    dict_value,
     int_value,
     list_value,
     resolve1,
@@ -293,6 +294,14 @@ def _font_program_glyph_characters(font_file: PDFStream) -> dict[int, str]:
         _assign_glyph_name(characters, code, glyph_name)
 
 
+def _is_symbolic_font(spec: Mapping) -> bool:
+    """True when the font draws symbols, so a Latin encoding does not say what they are."""
+    if literal_name(resolve1(spec.get("BaseFont"))) in ("Symbol", "ZapfDingbats"):
+        return True
+    descriptor = dict_value(spec.get("FontDescriptor", {}))
+    return bool(int_value(descriptor.get("Flags", 0)) & 4)  # -- bit 3 is "Symbolic" --
+
+
 def _encoding_glyph_characters(font: PDFSimpleFont, spec: Mapping) -> Mapping[int, str]:
     """Map each character code of a simple font to the character its glyph name denotes.
 
@@ -300,9 +309,10 @@ def _encoding_glyph_characters(font: PDFSimpleFont, spec: Mapping) -> Mapping[in
     predefined encoding named by ``/Encoding`` or ``/BaseEncoding``, the resolvable names
     in ``/Differences``, or the encoding read from an embedded Type 1 font program. The last
     name given to a code decides, and a code whose last name does not denote a character is
-    left out. An implicit base encoding contributes nothing: the PDF then takes it from the
-    font program, which pdfminer.six does not read, so pdfminer.six's default for it is only
-    a guess.
+    left out. A symbolic font such as Wingdings contributes only its ``/Differences``: a
+    predefined encoding would turn its symbols into letters. An implicit base encoding
+    contributes nothing: the PDF then takes it from the font program, which pdfminer.six does
+    not read, so pdfminer.six's default for it is only a guess.
     """
     if "Encoding" not in spec:
         # -- PDFType1Font sets `fontfile` when it reads the encoding from an embedded font
@@ -310,12 +320,13 @@ def _encoding_glyph_characters(font: PDFSimpleFont, spec: Mapping) -> Mapping[in
         font_file = getattr(font, "fontfile", None)
         return {} if font_file is None else _font_program_glyph_characters(font_file)
 
+    predefined_encodings = {} if _is_symbolic_font(spec) else EncodingDB.encodings
     encoding = resolve1(spec["Encoding"])
     if not isinstance(encoding, dict):
-        return EncodingDB.encodings.get(literal_name(encoding), {})
+        return predefined_encodings.get(literal_name(encoding), {})
 
     base_name = literal_name(encoding["BaseEncoding"]) if "BaseEncoding" in encoding else None
-    characters = dict(EncodingDB.encodings.get(base_name, {})) if base_name else {}
+    characters = dict(predefined_encodings.get(base_name, {})) if base_name else {}
     code = 0
     for item in list_value(encoding.get("Differences", [])):
         if isinstance(item, int):

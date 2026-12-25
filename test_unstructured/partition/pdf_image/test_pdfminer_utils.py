@@ -899,6 +899,29 @@ class TestSimpleFontNulRecovery:
 
         assert font.to_unichr(0x41) == "A"
 
+    @pytest.mark.parametrize("subtype", ["Type1", "TrueType"])
+    @pytest.mark.parametrize(
+        ("base_font", "flags"), [("ABCDEF+Dingbats", 4), ("Symbol", None), ("ZapfDingbats", None)]
+    )
+    @pytest.mark.parametrize(
+        ("encoding", "expected"),
+        [
+            (LIT("WinAnsiEncoding"), "\x00"),
+            (_differences(0x42, "fi"), "\x00"),
+            (_differences(0x41, "fi"), "\ufb01"),
+        ],
+    )
+    def test_uses_only_differences_of_a_symbolic_font(
+        self, encoding, expected, base_font, flags, subtype
+    ):
+        # -- the font draws a symbol for 0x41, not the "A" of the predefined encoding --
+        descriptor = {} if flags is None else {"FontDescriptor": {"Flags": flags}}
+        font = _simple_font(
+            {0x41: 0x0000}, encoding, subtype=subtype, BaseFont=LIT(base_font), **descriptor
+        )
+
+        assert font.to_unichr(0x41) == expected
+
     def test_keeps_nul_when_the_encoding_is_implicit(self):
         font = _simple_font({0x41: 0x0000})
 
