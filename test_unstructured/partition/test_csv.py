@@ -677,7 +677,7 @@ def test_partition_csv_keeps_other_punctuation_in_a_cell_of_a_comma_delimited_fi
         ("1,5;2\n", [["1", "5;2"]]),
     ],
 )
-def test_partition_csv_keeps_the_comma_of_a_file_without_a_column_of_numbers(
+def test_partition_csv_keeps_the_comma_of_a_comma_delimited_file(
     content: str, rows: list[list[str]]
 ):
     (table,) = partition_csv(file=io.BytesIO(content.encode()))

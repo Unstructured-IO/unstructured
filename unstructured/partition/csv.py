@@ -847,8 +847,21 @@ _NUMBER_CELL = re.compile(
     r"|\d{1,3}(?:\s\d{3})+(?:[.,]\d+)?)"  # -- "1 234,56" --
     r"[^\w.,]*)?"
 )
+# -- a comma with no space after it that is not between two digits --
+_SEPARATING_COMMA = re.compile(r",(?![\s\d])|(?<!\d),(?!\s)")
+_LETTER_OR_SPACE = re.compile(r"[^\W\d_]|\s")
 # -- a sample is about 64 KB, but its first line is kept whole however long it is --
 _NUMBER_CHECK_MAX_CHARS = 128 * 1024
+
+
+def _holds_several_fields(cell: str) -> bool:
+    """Whether the commas in `cell` separate fields, as in "7,Alice", "7,8,9" or "7,2026-01-02".
+
+    In text, a comma has a space after it or is part of a number, as in "Doe, Jane" or "2,5 kg".
+    """
+    if "," not in cell or _NUMBER_CELL.fullmatch(cell):
+        return False
+    return bool(_SEPARATING_COMMA.search(cell)) or not _LETTER_OR_SPACE.search(cell)
 
 
 def _delimiter_beside_numbers(sample: str) -> str | None:
@@ -857,7 +870,8 @@ def _delimiter_beside_numbers(sample: str) -> str | None:
     `csv.Sniffer` prefers a comma to a delimiter that is as regular, and the comma of a number is
     on every row that holds one. The delimiter found here is on every line equally often and has a
     column of numbers beside it, some with a comma. The first line can be a header, so the column
-    is looked for below it. One line alone does not show which of the two is the delimiter.
+    is looked for below it. One line alone does not show which of the two is the delimiter, and
+    commas that separate fields in another column show that the comma is.
 
     A sample far longer than usual is not looked at. This runs before the cell-count check, and
     splitting a very long line would build all its cells.
@@ -874,6 +888,8 @@ def _delimiter_beside_numbers(sample: str) -> str | None:
         columns = list(zip(*(line.split(delimiter) for line in lines)))
         # -- a delimiter that ends every line has nothing beside the numbers --
         if sum(any(cell.strip() for cell in column) for column in columns) < 2:
+            continue
+        if any(_holds_several_fields(cell) for _, *cells in columns for cell in cells):
             continue
         for _, *cells in columns:
             if any("," in cell for cell in cells) and all(map(_NUMBER_CELL.fullmatch, cells)):
