@@ -102,3 +102,71 @@ def test_chunk_without_html_exports_its_text():
     root = BeautifulSoup(html, "html.parser").find(id=chunk.id)
     assert root.name == "div"
     assert root.get_text(strip=True) == "First.\n\nSecond."
+
+
+INLINE_HTML = "<p>Text from element 1</p><a>Text from element 2</a>"
+INLINE_TEXT = "Text from element 1 Text from element 2"
+
+
+def test_consecutive_tags_that_make_up_one_paragraph_are_exported_once():
+    """The v2 HTML parser merges inline elements into one element with several tags."""
+    chunk = CompositeElement(
+        f"Before.\n\n{INLINE_TEXT}\n\nAfter.", metadata=ElementMetadata(text_as_html=INLINE_HTML)
+    )
+
+    assert _exported(chunk) == [
+        ("p", "Before."),
+        ("p", "Text from element 1"),
+        ("a", "Text from element 2"),
+        ("p", "After."),
+    ]
+
+
+def test_several_merged_elements_and_a_table_are_each_exported_once_in_order():
+    elements = [
+        NarrativeText(INLINE_TEXT, metadata=ElementMetadata(text_as_html=INLINE_HTML)),
+        INTRO,
+        PRICES,
+        NarrativeText(
+            "See the terms here",
+            metadata=ElementMetadata(text_as_html="<b>See</b><i>the terms here</i>"),
+        ),
+    ]
+    (chunk,) = chunk_elements(elements, isolate_table=False)
+
+    assert _exported(chunk) == [
+        ("p", "Text from element 1"),
+        ("a", "Text from element 2"),
+        ("p", INTRO.text),
+        ("table", "Item Price Apple 5"),
+        ("b", "See"),
+        ("i", "the terms here"),
+    ]
+
+
+def test_tags_that_only_start_like_a_paragraph_do_not_swallow_it():
+    chunk = CompositeElement(
+        "One two three", metadata=ElementMetadata(text_as_html="<b>One</b><i>two</i><u>four</u>")
+    )
+
+    assert _exported(chunk) == [("b", "One"), ("i", "two"), ("u", "four"), ("p", "One two three")]
+
+
+def test_chunks_of_an_oversized_element_export_only_their_own_text():
+    words = " ".join(f"word{i}" for i in range(60))
+    element = NarrativeText(words, metadata=ElementMetadata(text_as_html=f"<p>{words}</p>"))
+    chunks = chunk_elements([element], max_characters=100)
+    assert len(chunks) > 1
+
+    for chunk in chunks:
+        soup = BeautifulSoup(elements_to_html([chunk], no_group_by_page=True), "html.parser")
+        assert soup.body.get_text(strip=True) == chunk.text
+
+
+def test_a_table_is_kept_when_its_html_has_more_text_than_the_chunk():
+    chunk = CompositeElement(
+        "Item",
+        metadata=ElementMetadata(text_as_html="<table><tr><td>Item</td><td>5</td></tr></table>"),
+    )
+
+    assert "Item 5" in [text for name, text in _exported(chunk) if name == "table"]

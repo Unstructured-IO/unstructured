@@ -1,6 +1,9 @@
 import logging
 from abc import ABC
+from bisect import bisect_left
 from collections import defaultdict
+from heapq import merge
+from itertools import accumulate
 from typing import Any, Optional, Union
 
 from bs4 import BeautifulSoup, Tag
@@ -223,16 +226,34 @@ class CompositeElementHtml(ElementHtml):
         if not tags:
             return None
 
+        text = _ParagraphText(self.element.text)
+        tag_texts = [_without_whitespace(tag.get_text()) for tag in tags]
+        tag_ends = list(accumulate(len(tag_text) for tag_text in tag_texts))
+
+        # -- Each chunk of an oversized element has the HTML of the whole element. Export only the
+        # -- text of this chunk then. A table is kept because its text can differ from its HTML.
+        html_text = "".join(tag_texts)
+        if (
+            len(text.compact) < len(html_text)
+            and text.compact in html_text
+            and fragment.find("table") is None
+        ):
+            return None
+
         wrapper = fragment.new_tag(name="div")
-        text = self.element.text
         position = 0
-        for tag in tags:
-            span = _find_block(text, tag.get_text(), position)
-            if span is not None:
-                self._append_paragraphs(wrapper, text[position : span[0]])
-                position = span[1]
-            wrapper.append(tag)
-        self._append_paragraphs(wrapper, text[position:])
+        i = 0
+        while i < len(tags):
+            match = text.find_paragraphs(html_text, tag_ends, i, position)
+            next_i = i + 1
+            if match is not None:
+                start, end, next_i = match
+                self._append_paragraphs(wrapper, text.between(position, start))
+                position = end
+            for tag in tags[i:next_i]:
+                wrapper.append(tag)
+            i = next_i
+        self._append_paragraphs(wrapper, text.between(position, len(text.compact)))
 
         # -- the chunk is just the one table, no wrapper required --
         if len(wrapper.contents) == 1:
@@ -248,31 +269,70 @@ class CompositeElementHtml(ElementHtml):
                 wrapper.append(paragraph_html)
 
 
-def _find_block(text: str, block: str, start: int) -> Optional[tuple[int, int]]:
-    """Find the first paragraph or paragraphs of `text` that equal `block`, ignoring whitespace.
+class _ParagraphText:
+    """Text of a chunk, indexed to find whole paragraphs in it while ignoring whitespace.
 
-    Only text from `start` on is considered. Whitespace is ignored because the text of a table
-    separates its cells differently than its HTML does.
+    Whitespace is ignored because the text of a table separates its cells differently than its HTML
+    does. Positions are offsets in `compact`, the text without whitespace.
     """
-    block = "".join(block.split())
-    if not block:
+
+    def __init__(self, text: str):
+        self._text = text
+        self._offsets = [i for i, char in enumerate(text) if not char.isspace()]
+        self.compact = "".join(text[i] for i in self._offsets)
+        # -- positions where a paragraph starts, which is also where the one before it ends --
+        self._starts = [
+            position
+            for position, offset in enumerate(self._offsets)
+            if position == 0 or "\n\n" in text[self._offsets[position - 1] + 1 : offset]
+        ]
+        ends = [*self._starts[1:], len(self.compact)]
+        self._ends = set(ends)
+        self._starts_by_paragraph: dict[str, list[int]] = defaultdict(list)
+        for start, end in zip(self._starts, ends):
+            self._starts_by_paragraph[self.compact[start:end]].append(start)
+        self._paragraph_lengths = {len(paragraph) for paragraph in self._starts_by_paragraph}
+
+    def between(self, start: int, end: int) -> str:
+        if start >= end:
+            return ""
+        return self._text[self._offsets[start] : self._offsets[end - 1] + 1]
+
+    def find_paragraphs(
+        self, html_text: str, tag_ends: list[int], first: int, position: int
+    ) -> Optional[tuple[int, int, int]]:
+        """Find the first paragraphs from `position` on that equal the tags from `first` on.
+
+        `html_text` is the text of all tags without whitespace and `tag_ends` has the position in it
+        where each tag ends. As few tags as possible are used. Returns the start and end of the
+        paragraphs, and the index of the tag after the last one used.
+        """
+        html_start = tag_ends[first - 1] if first else 0
+        if html_start == tag_ends[first]:
+            return None
+
+        # -- a match has to begin with a whole paragraph, so only look where one of those is --
+        candidates: list[list[int]] = []
+        for length in self._paragraph_lengths:
+            starts = self._starts_by_paragraph.get(html_text[html_start : html_start + length])
+            if starts:
+                candidates.append(starts[bisect_left(starts, position) :])
+
+        for start in merge(*candidates):
+            for i in range(first, len(tag_ends)):
+                tag_start = tag_ends[i - 1] if i else 0
+                end = start + tag_ends[i] - html_start
+                if not self.compact.startswith(
+                    html_text[tag_start : tag_ends[i]], start + tag_start - html_start
+                ):
+                    break
+                if end in self._ends:
+                    return start, end, i + 1
         return None
-    offsets = [i for i in range(start, len(text)) if not text[i].isspace()]
-    compact = "".join(text[i] for i in offsets)
-    index = compact.find(block)
-    while index != -1:
-        first, end = offsets[index], offsets[index + len(block) - 1] + 1
-        before, after = text[start:first], text[end:]
-        if (not before.strip() or _ends_paragraph(before)) and (
-            not after.strip() or _ends_paragraph(after[::-1])
-        ):
-            return first, end
-        index = compact.find(block, index + 1)
-    return None
 
 
-def _ends_paragraph(text: str) -> bool:
-    return "\n\n" in text[len(text.rstrip()) :]
+def _without_whitespace(text: str) -> str:
+    return "".join(text.split())
 
 
 LIST_ELEMENTS = [ElementType.LIST_ITEM, ElementType.LIST_ITEM_OTHER]
