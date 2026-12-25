@@ -610,6 +610,22 @@ def it_still_splits_lines_on_a_lone_carriage_return():
     assert [json.loads(e.text) for e in elements] == [{"key": "a"}, {"key": "b"}]
 
 
+@pytest.mark.parametrize("line_feed", ["", "\n"], ids=["alone", "before-LF"])
+@pytest.mark.parametrize("separator", _UNICODE_LINE_SEPARATORS)
+def it_accepts_a_Unicode_line_separator_between_records(separator: str, line_feed: str):
+    delimiter = separator + line_feed
+
+    elements = partition_ndjson(text=f'{{"key": "a"}}{delimiter}{{"key": "b"}}{delimiter}')
+
+    assert [json.loads(e.text) for e in elements] == [{"key": "a"}, {"key": "b"}]
+
+
+@pytest.mark.parametrize("separator", _UNICODE_LINE_SEPARATORS)
+def but_it_rejects_them_when_one_of_the_records_is_not_valid_JSON(separator: str):
+    with pytest.raises(ValueError, match="Not a valid ndjson"):
+        partition_ndjson(text=f'{{"key": "a"}}{separator}{{"key": ')
+
+
 # -- the file-like contract ------------------------------------------------------------------------
 
 
