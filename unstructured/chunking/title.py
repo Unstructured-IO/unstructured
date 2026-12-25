@@ -9,11 +9,11 @@ from functools import cached_property
 from typing import Iterable, Iterator, Optional
 
 from unstructured.chunking.base import (
-    CHUNK_MULTI_PAGE_DEFAULT,
     BoundaryPredicate,
     ChunkingOptions,
     PreChunkCombiner,
     PreChunker,
+    _iter_pre_chunk_outputs,
     is_on_next_page,
     is_title,
 )
@@ -67,7 +67,11 @@ def chunk_by_title(
         Chunks elements into chunks of n tokens (hard max). Requires `tokenizer` to be specified.
         Mutually exclusive with `max_characters`.
     multipage_sections
-        If True, sections can span multiple pages. Defaults to True.
+        If True, sections can span multiple pages. Defaults to True. If False, a chunk never
+        contains elements from two different pages, including when small sections are combined.
+        Each unsplit text chunk then gets a bounding box if all its text elements have
+        coordinates in the same system on the same source page. The box can enclose unrelated
+        text on multi-column pages. Chunks with overlap from an earlier chunk have no box.
     new_after_n_chars
         Cuts off new sections once they reach a length of n characters (soft max). Defaults to
         `max_characters` when not specified, which effectively disables any soft window.
@@ -194,11 +198,7 @@ def _iter_chunks_by_title(
         PreChunker.iter_pre_chunks(elements, opts), opts=opts
     ).iter_combined_pre_chunks()
 
-    for pre_chunk in pre_chunks:
-        yield from pre_chunk.iter_chunks()
-        # -- release the emitted pre-chunk before advancing, as basic chunking does, so the
-        # -- elements held at a transition are the combiner's inherent two pre-chunks, not three
-        del pre_chunk
+    yield from _iter_pre_chunk_outputs(pre_chunks)
 
 
 class _ByTitleChunkingOptions(ChunkingOptions):
@@ -231,6 +231,11 @@ class _ByTitleChunkingOptions(ChunkingOptions):
 
         return tuple(iter_boundary_predicates())
 
+    @property
+    def combine_across_pages(self) -> bool:
+        """Combining small pre-chunks must not undo a page-boundary break."""
+        return self.multipage_sections
+
     @cached_property
     def combine_text_under_n_chars(self) -> int:
         """Combine consecutive text pre-chunks if former is smaller than this and both will fit.
@@ -255,12 +260,6 @@ class _ByTitleChunkingOptions(ChunkingOptions):
         """
         arg_value = self._kwargs.get("combine_text_under_n_chars")
         return self.hard_max if arg_value is None else arg_value
-
-    @cached_property
-    def multipage_sections(self) -> bool:
-        """When False, break pre-chunks on page-boundaries."""
-        arg_value = self._kwargs.get("multipage_sections")
-        return CHUNK_MULTI_PAGE_DEFAULT if arg_value is None else bool(arg_value)
 
     def _validate(self) -> None:
         """Raise ValueError if request option-set is invalid."""

@@ -115,7 +115,7 @@ def _minimum_containing_coords(*regions: TextRegions) -> np.ndarray:
 
 def _inferred_is_elementtype(
     inferred_layout: LayoutElements, etypes: Iterable[ElementType]
-) -> np.ndarry:
+) -> np.ndarray:
     inferred_text_idx = [
         idx
         for idx, class_name in inferred_layout.element_class_id_map.items()
@@ -129,7 +129,7 @@ def _inferred_is_elementtype(
     return inferred_is_etypes
 
 
-def _inferred_is_text(inferred_layout: LayoutElements) -> np.ndarry:
+def _inferred_is_text(inferred_layout: LayoutElements) -> np.ndarray:
     """return a boolean array masking for each element if it is non-image type (True) or image like
     type (False); image types are ElementType.FIGURE/IMAGE/PAGE_BREAK/TABLE"""
     return ~_inferred_is_elementtype(
@@ -149,7 +149,7 @@ def _merge_extracted_into_inferred_when_almost_the_same(
     extracted_layout: LayoutElements,
     inferred_layout: LayoutElements,
     same_region_threshold: float,
-) -> tuple[np.ndarray]:
+) -> np.ndarray:
     """merge exstracted elements that have almost the same bounding box as an inferrred element into
     that inferred element: a) the inferred element bounding box is updated, if needed, to be able to
     bound the merged extracted element; b) the inferred element uses the extracted element's text as
@@ -225,7 +225,7 @@ def _mark_non_table_inferred_for_removal_if_has_subregion_relationship(
     inferred_layout: LayoutElements,
     inferred_to_keep: np.ndarray,
     subregion_threshold: float,
-) -> np.ndaray:
+) -> np.ndarray:
     """
     Marking elements in inferred layout to remove after merging when:
     - if the inferred element is subregion of an extracted element
@@ -673,18 +673,6 @@ def process_data_with_pdfminer(
     return layouts, layouts_links
 
 
-def _create_text_region(x1, y1, x2, y2, coef, text, source, region_class):
-    """Creates a text region of the specified class with scaled coordinates."""
-    return region_class.from_coords(
-        x1 * coef,
-        y1 * coef,
-        x2 * coef,
-        y2 * coef,
-        text=text,
-        source=source,
-    )
-
-
 def get_coords_from_bboxes(bboxes, round_to: int = DEFAULT_ROUND) -> np.ndarray:
     """convert a list of boxes's coords into np array"""
     if isinstance(bboxes, np.ndarray):
@@ -754,29 +742,6 @@ def boxes_iou(
     denom = np.maximum(EPSILON_AREA, boxa_area + boxb_area.T - inter_area)
     # Instead of (x/y) > t, use x > t*y for memory & speed with same result
     return inter_area > (threshold * denom)
-
-
-@requires_dependencies("unstructured_inference")
-def pdfminer_elements_to_text_regions(layout_elements: LayoutElements) -> list[TextRegions]:
-    """a temporary solution to convert layout elements to a list of either EmbeddedTextRegion or
-    ImageTextRegion; this should be made obsolete after we refactor the merging logic in inference
-    library"""
-    from unstructured_inference.inference.elements import (
-        EmbeddedTextRegion,
-        ImageTextRegion,
-    )
-
-    regions = []
-    for i, element_class in enumerate(layout_elements.element_class_ids):
-        region_class = EmbeddedTextRegion if element_class == 0 else ImageTextRegion
-        regions.append(
-            region_class.from_coords(
-                *layout_elements.element_coords[i],
-                text=layout_elements.texts[i],
-                source=Source.PDFMINER,
-            )
-        )
-    return regions
 
 
 @requires_dependencies("unstructured_inference")

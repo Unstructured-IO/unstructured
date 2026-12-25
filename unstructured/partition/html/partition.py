@@ -177,7 +177,7 @@ class HtmlPartitionerOptions:
                     f"Error status code on GET of provided URL: {response.status_code}"
                 )
             content_type = response.headers.get("Content-Type", "")
-            if not content_type.startswith("text/html"):
+            if content_type.partition(",")[0].partition(";")[0].strip().lower() != "text/html":
                 raise ValueError(f"Expected content type text/html. Got {content_type}.")
 
             return response.text
@@ -289,6 +289,11 @@ class _HtmlPartitioner:
         except ValueError:
             root = etree.fromstring(html_text.encode("utf-8"), parser)
 
+        # -- a document of only comments or processing instructions parses to no root; treat it
+        # -- like an empty document so it partitions to no elements
+        if root is None:
+            root = etree.fromstring("<html><body></body></html>", parser)
+
         if any(
             entry.message.startswith("Excessive depth in document") for entry in parser.error_log
         ):
@@ -325,7 +330,9 @@ class _HtmlPartitioner:
         if not html_text or html_text.strip() == "":
             return []
 
-        ontology = parse_html_to_ontology(html_text)
+        ontology = parse_html_to_ontology(
+            html_text, skip_headers_and_footers=self._opts.skip_headers_and_footers
+        )
         unstructured_elements = ontology_to_unstructured_elements(
             ontology, add_img_alt_text=self._opts.add_img_alt_text
         )

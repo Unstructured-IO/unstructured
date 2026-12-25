@@ -242,6 +242,14 @@ def _normalize_url(value: str) -> str:
     return re.sub(r"[\x00-\x20]+", "", value).lower()
 
 
+def is_data_url(value: str) -> bool:
+    """Recognize the data scheme using the shared output-sanitization normalization.
+
+    Inspect only the scheme to avoid copying a potentially large embedded payload.
+    """
+    return _normalize_url(value[: value.find(":") + 1]) == "data:"
+
+
 def _normalized_tag_and_attribute(
     tag_name: str | None = None,
     attribute_name: str | None = None,
@@ -435,10 +443,14 @@ def sanitize_html_tree(root: HtmlElement) -> None:
         if not value:
             return
         parent = parents[-1]
-        if len(parent):
-            tails.setdefault(parent[-1], []).append(value)
-        else:
+        # -- `len()` of an lxml element counts its children one by one, which made this pass
+        # -- quadratic in the rows of a large table; `[-1]` reaches the last child directly --
+        try:
+            last_child = parent[-1]
+        except IndexError:
             texts.setdefault(parent, []).append(value)
+        else:
+            tails.setdefault(last_child, []).append(value)
 
     # -- a plain child walk: `etree.iterwalk` skips comments and processing instructions, and with
     # -- them the tail text that follows each one --
