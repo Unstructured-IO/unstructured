@@ -1026,9 +1026,16 @@ def test_partition_pdf_with_dpi():
 def test_partition_pdf_requiring_recursive_text_grab():
     filename = example_doc_path("pdf/reliance.pdf")
     elements = pdf.partition_pdf(filename=filename, strategy=PartitionStrategy.FAST)
-    assert len(elements) > 50
     assert elements[0].metadata.page_number == 1
     assert elements[-1].metadata.page_number == 3
+
+    # -- Pages 2 and 3 are the halves of one spread. Each draws the whole spread through form
+    # -- objects, with the other half's text off the page, so each text belongs to one page only.
+    def pages_with(text):
+        return [el.metadata.page_number for el in elements if text in el.text]
+
+    assert pages_with("India’s largest company") == [2]
+    assert pages_with("Key Performance Indicators") == [3]
 
 
 def test_partition_pdf_text_not_extractable():
