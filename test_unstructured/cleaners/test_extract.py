@@ -101,6 +101,8 @@ def test_extract_ip_address_does_not_cut_numbers_out_of_longer_ones(text, expect
         ("source:2001:db8::1 node:2001:db8::2", ["2001:db8::1", "2001:db8::2"]),
         ("inet6:::1 interface:fe80::1", ["::1", "fe80::1"]),
         ("::ffff:192.0.2.1", ["192.0.2.1"]),
+        ("fe80::1%eth0-10.0.0.1", ["fe80::1%eth0", "10.0.0.1"]),
+        ("2001:db8::1%2C10.0.0.1", ["2001:db8::1", "10.0.0.1"]),
     ],
 )
 def test_extract_ip_address_finds_ipv6_addresses(text, expected):
@@ -118,6 +120,9 @@ def test_extract_ip_address_finds_ipv6_addresses(text, expected):
         "1::2::3",
         "12345::1",
         "2001:db8::12345",
+        ":::80",
+        "tcp6 0 0 :::22 :::* LISTEN",
+        "Server listening on :::3000",
     ],
 )
 def test_extract_ip_address_ignores_text_that_is_not_an_ipv6_address(text):
