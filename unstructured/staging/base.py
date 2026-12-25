@@ -799,6 +799,8 @@ def convert_to_csv(elements: Iterable[Element]) -> str:
     # NOTE(robinson) - flatten metadata and add it to the table
     for row in rows:
         metadata = row.pop("metadata")
+        # -- the CSV has no column for the vectors --
+        row.pop("embeddings", None)
         for key, value in flatten_dict(metadata).items():
             if key in table_fieldnames:
                 row[key] = value

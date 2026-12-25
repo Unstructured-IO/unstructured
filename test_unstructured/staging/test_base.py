@@ -305,6 +305,19 @@ def test_elements_from_dicts_keeps_element_embeddings():
         None,
     ]
     assert base.elements_to_dicts(rehydrated) == element_dicts
+    # -- each element gets its own copy of the vector --
+    assert rehydrated[0].embeddings is not element_dicts[0]["embeddings"]
+
+
+def test_convert_to_csv_leaves_out_the_embeddings_of_rehydrated_elements():
+    elements = [Title(text="Intro", element_id="1"), Text(text="Hello.", element_id="2")]
+    expected_csv = base.convert_to_csv(elements)
+    elements[0].embeddings = [0.1, 0.2, 0.3]
+
+    rehydrated = base.elements_from_json(text=base.elements_to_json(elements))
+
+    assert rehydrated[0].embeddings == [0.1, 0.2, 0.3]
+    assert base.convert_to_csv(rehydrated) == expected_csv
 
 
 def test_elements_from_json_keeps_element_embeddings():
