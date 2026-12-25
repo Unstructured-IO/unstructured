@@ -164,9 +164,11 @@ _AFTER_LABEL = "|".join(rf"(?<=[G-Zg-z][0-9A-Fa-f]{{{n}}}:)" for n in range(1, 5
 
 # The boundaries reject part of a longer value, but allow an address right after a label. An address
 # needs a digit, so that names in code such as "Ada::Cafe" don't match.
+# In ":::80" the last colon separates the port from "::", so "::80" isn't an address there.
+_NOT_A_PORT = r"(?!(?<=\W:)::)(?!(?<=^:)::)"
 _IPV6_ADDRESS = (
-    rf"(?:{_AFTER_LABEL}|(?<![\w.])(?<![0-9A-Fa-f:]:))(?=[A-Fa-f:]*\d)"
-    rf"(?:{'|'.join(_IPV6_FORMS)})(?:%\w+(?:[.-]\w+)*)?(?!\w|:[\w:]|\.\d)"
+    rf"(?:{_AFTER_LABEL}|(?<![\w.])(?<![0-9A-Fa-f:]:){_NOT_A_PORT})(?=[A-Fa-f:]*\d)"
+    rf"(?:{'|'.join(_IPV6_FORMS)})(?:%\w+(?:-\w+)*(?:\.\d+){{0,2}})?(?!\w|:[\w:]|\.\d)"
 )
 IP_ADDRESS_PATTERN = (
     _IPV6_ADDRESS,
