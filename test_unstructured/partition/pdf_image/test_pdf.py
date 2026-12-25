@@ -2548,6 +2548,40 @@ def test_document_to_element_list_filters_coordinates_from_kwargs():
             assert isinstance(element.metadata.coordinates, CoordinatesMetadata)
 
 
+@pytest.mark.parametrize("starting_page_number", [1, 5])
+@pytest.mark.parametrize(
+    "pages_with_links",
+    [
+        pytest.param([False, True], id="only-on-page-2"),
+        pytest.param([True, False], id="only-on-page-1"),
+        pytest.param([True, True], id="on-both-pages"),
+        # -- pdfminer returned fewer pages than were rendered --
+        pytest.param([False], id="page-2-missing-and-none-on-page-1"),
+        pytest.param([True], id="page-2-missing-and-some-on-page-1"),
+    ],
+)
+def test_document_to_element_list_assigns_links_page_by_page(
+    pages_with_links, starting_page_number
+):
+    def link(idx):
+        return {"text": "Charlie", "url": f"https://example.com/{idx}", "start_index": 0}
+
+    layouts_links = [
+        [{"bbox": [0.0, 0.0, 1.0, 1.0], **link(idx)}] if has_links else []
+        for idx, has_links in enumerate(pages_with_links)
+    ]
+
+    elements = pdf.document_to_element_list(
+        MockDocumentLayout(),
+        starting_page_number=starting_page_number,
+        layouts_links=layouts_links,
+    )
+
+    expected = [[link(idx)] if has_links else [] for idx, has_links in enumerate(pages_with_links)]
+    expected += [[]] * (2 - len(expected))
+    assert [e.metadata.links for e in elements] == expected
+
+
 @dataclass
 class MockImage:
     width = 640
