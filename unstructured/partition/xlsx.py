@@ -17,6 +17,7 @@ import pandas as pd
 import xlrd
 from msoffcrypto import OfficeFile
 from msoffcrypto.exceptions import FileFormatError
+from openpyxl.cell.cell import TYPE_ERROR
 from pandas.io.excel._openpyxl import OpenpyxlReader
 from pandas.io.excel._xlrd import XlrdReader
 from pandas.io.formats.format import DataFrameFormatter
@@ -68,6 +69,7 @@ def partition_xlsx(
     include_hidden_sheets: bool = True,
     infer_table_structure: bool = True,
     starting_page_number: int = 1,
+    include_cell_errors: bool = False,
     **kwargs: Any,
 ) -> list[Element]:
     """Partitions Microsoft Excel Documents in .xlsx format into its document elements.
@@ -93,12 +95,16 @@ def partition_xlsx(
     include_hidden_sheets
         Include hidden and very-hidden worksheets by default. When False, skip parsing
         them into data frames. Page numbers still refer to the original workbook order.
+    include_cell_errors
+        If True, preserve XLSX error values such as #DIV/0! and #N/A as visible text. By default
+        retain the reader's missing-cell treatment. This option does not calculate formulas.
 
     Notes
     -----
     The shared XLSX/XLS reader preserves literal text such as "NA", "N/A", "None", and "null".
-    Empty cells and empty strings remain missing. Excel error cells and formula caches retain
-    the engine's existing behavior. Numeric and boolean cells retain their values when a column
+    Empty cells and empty strings remain missing. Unless include_cell_errors is enabled, Excel
+    error cells retain the engine's existing behavior. Formula caches are not recalculated.
+    Numeric and boolean cells retain their values when a column
     also contains blanks or text. Excel display formats such as currencies are not applied.
     """
     opts = _XlsxPartitionerOptions(
@@ -108,11 +114,15 @@ def partition_xlsx(
         include_header=include_header,
         include_hidden_sheets=include_hidden_sheets,
         infer_table_structure=infer_table_structure,
+        include_cell_errors=include_cell_errors,
     )
 
     elements: list[Element] = []
     with open_excel_workbook(
-        opts._file_bytes, compact_empty_rows=opts.find_subtable, for_display=True
+        opts._file_bytes,
+        compact_empty_rows=opts.find_subtable,
+        for_display=True,
+        preserve_error_cells=opts._include_cell_errors,
     ) as reader:
         for page_number, sheet_name in enumerate(reader.sheet_names, start=starting_page_number):
             if not include_hidden_sheets and reader.is_sheet_hidden(sheet_name):
@@ -303,7 +313,11 @@ class ExcelWorkbookReader:
 
 @contextmanager
 def open_excel_workbook(
-    file_bytes: bytes, *, compact_empty_rows: bool = False, for_display: bool = False
+    file_bytes: bytes,
+    *,
+    compact_empty_rows: bool = False,
+    for_display: bool = False,
+    preserve_error_cells: bool = False,
 ) -> Iterator[ExcelWorkbookReader]:
     """Open a workbook after rejecting password-protected files and validating its cell count.
 
@@ -312,6 +326,7 @@ def open_excel_workbook(
     for subtable detection, but must be disabled when sheet row coordinates are significant.
     Display mode preserves individual numeric values for rendering. The default keeps typed
     columns for other consumers. The reader closes even if parsing or processing a sheet fails.
+    When preserve_error_cells is enabled, XLSX error cells retain their displayed error text.
     """
     _reject_encrypted_workbook(file_bytes)
     if file_bytes.startswith(_ZIP_SIGNATURE):
@@ -323,9 +338,12 @@ def open_excel_workbook(
     compact_empty_rows = compact_empty_rows and engine == "openpyxl"
     _check_worksheet_cell_count(file_bytes, engine, env_config.XLSX_MAX_CELLS, compact_empty_rows)
     stream = io.BytesIO(file_bytes)
-    if compact_empty_rows or (for_display and engine == "openpyxl"):
+    if engine == "openpyxl" and (compact_empty_rows or for_display or preserve_error_cells):
         reader = _RowCompactingOpenpyxlReader(
-            stream, compact_empty_rows=compact_empty_rows, for_display=for_display
+            stream,
+            compact_empty_rows=compact_empty_rows,
+            for_display=for_display,
+            preserve_error_cells=preserve_error_cells,
         )
     elif for_display:
         reader = _DisplayXlrdReader(stream)
@@ -369,6 +387,7 @@ class _XlsxPartitionerOptions:
         include_header: bool,
         infer_table_structure: bool,
         include_hidden_sheets: bool = True,
+        include_cell_errors: bool = False,
     ):
         self._file_path = file_path
         self._file = file
@@ -376,6 +395,7 @@ class _XlsxPartitionerOptions:
         self._include_header = include_header
         self._infer_table_structure = infer_table_structure
         self._include_hidden_sheets = include_hidden_sheets
+        self._include_cell_errors = include_cell_errors
 
     @cached_property
     def find_subtable(self) -> bool:
@@ -414,7 +434,10 @@ class _XlsxPartitionerOptions:
     def sheets(self) -> dict[str, pd.DataFrame | None]:
         """Worksheets in workbook order; skipped hidden sheets retain a None placeholder."""
         with open_excel_workbook(
-            self._file_bytes, compact_empty_rows=self.find_subtable, for_display=True
+            self._file_bytes,
+            compact_empty_rows=self.find_subtable,
+            for_display=True,
+            preserve_error_cells=self._include_cell_errors,
         ) as reader:
             return {
                 name: (
@@ -718,12 +741,22 @@ class _RowCompactingOpenpyxlReader(OpenpyxlReader):
     output is unchanged. A whole worksheet does render its empty rows, so it is not read this way.
     """
 
-    def __init__(self, source: Any, *, compact_empty_rows: bool = True, for_display: bool = False):
+    def __init__(
+        self,
+        source: Any,
+        *,
+        compact_empty_rows: bool = True,
+        for_display: bool = False,
+        preserve_error_cells: bool = False,
+    ):
         super().__init__(source)
         self._compact_empty_rows = compact_empty_rows
         self._for_display = for_display
+        self._preserve_error_cells = preserve_error_cells
 
     def _convert_cell(self, cell: Any) -> Any:
+        if self._preserve_error_cells and cell.value is not None and cell.data_type == TYPE_ERROR:
+            return cell.value
         # openpyxl distinguishes integer XML tokens from doubles. Preserve that distinction
         # before Pandas expands a large whole-valued double into a long integer.
         if self._for_display and isinstance(cell.value, float) and abs(cell.value) > 2**53:

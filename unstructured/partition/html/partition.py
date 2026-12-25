@@ -177,7 +177,7 @@ class HtmlPartitionerOptions:
                     f"Error status code on GET of provided URL: {response.status_code}"
                 )
             content_type = response.headers.get("Content-Type", "")
-            if not content_type.startswith("text/html"):
+            if content_type.partition(",")[0].partition(";")[0].strip().lower() != "text/html":
                 raise ValueError(f"Expected content type text/html. Got {content_type}.")
 
             return response.text
@@ -330,7 +330,9 @@ class _HtmlPartitioner:
         if not html_text or html_text.strip() == "":
             return []
 
-        ontology = parse_html_to_ontology(html_text)
+        ontology = parse_html_to_ontology(
+            html_text, skip_headers_and_footers=self._opts.skip_headers_and_footers
+        )
         unstructured_elements = ontology_to_unstructured_elements(
             ontology, add_img_alt_text=self._opts.add_img_alt_text
         )
