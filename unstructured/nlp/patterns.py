@@ -158,11 +158,15 @@ _IPV6_FORMS = [
     ),
     rf"::{_IPV6_GROUP}(?::{_IPV6_GROUP}){{0,6}}",
 ]
-# The boundaries reject part of a longer value, but allow a label such as the "IPv6:" in email
-# headers. An address needs a digit, so that names in code such as "Ada::Cafe" don't match.
+# A label such as "IPv6:" or "source:" can end in characters that also look like part of an address,
+# so it's recognized by the letter outside a-f before them.
+_AFTER_LABEL = "|".join(rf"(?<=[G-Zg-z][0-9A-Fa-f]{{{n}}}:)" for n in range(1, 5))
+
+# The boundaries reject part of a longer value, but allow an address right after a label. An address
+# needs a digit, so that names in code such as "Ada::Cafe" don't match.
 _IPV6_ADDRESS = (
-    r"(?:(?<=[Ii][Pp][Vv]6:)|(?<![\w.])(?<![0-9A-Fa-f:]:))(?=[A-Fa-f:]*\d)"
-    rf"(?:{'|'.join(_IPV6_FORMS)})(?:%\w+)?(?!\w|:[\w:]|\.\d)"
+    rf"(?:{_AFTER_LABEL}|(?<![\w.])(?<![0-9A-Fa-f:]:))(?=[A-Fa-f:]*\d)"
+    rf"(?:{'|'.join(_IPV6_FORMS)})(?:%\w+(?:[.-]\w+)*)?(?!\w|:[\w:]|\.\d)"
 )
 IP_ADDRESS_PATTERN = (
     _IPV6_ADDRESS,
