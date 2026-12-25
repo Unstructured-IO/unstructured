@@ -245,3 +245,51 @@ def test_extract_image_urls_from_html(text, expected):
 )
 def test_extract_image_urls_from_html_with_port_or_tilde(url):
     assert extract.extract_image_urls_from_html(f'<img src="{url}">') == [url]
+
+
+@pytest.mark.parametrize(
+    ("text", "url"),
+    [
+        ('<img src="https://x.test/a.png?w=800">', "https://x.test/a.png?w=800"),
+        (
+            '<img src="https://b.s3.test/a.png?X-Amz-Expires=60&X-Amz-Signature=ab12">',
+            "https://b.s3.test/a.png?X-Amz-Expires=60&X-Amz-Signature=ab12",
+        ),
+        ("<img src='https://x.test/a.jpg?w=1&amp;h=2'>", "https://x.test/a.jpg?w=1&h=2"),
+        ('<img src="https://x.test/a.jpg?sig=Zm9v%3D=">', "https://x.test/a.jpg?sig=Zm9v%3D="),
+        ('<img src="https://x.test/a.gif?v=2#frag">', "https://x.test/a.gif?v=2"),
+        ("See https://x.test/a.png?v=2.", "https://x.test/a.png?v=2"),
+        ("Is it https://x.test/a.png?", "https://x.test/a.png"),
+        ("(https://x.test/a.png?v=2)", "https://x.test/a.png?v=2"),
+    ],
+)
+def test_extract_image_urls_from_html_keeps_the_query_string(text, url):
+    assert extract.extract_image_urls_from_html(text) == [url]
+
+
+@pytest.mark.parametrize(
+    ("text", "urls"),
+    [
+        ("url(https://x.test/a.png?v=1);color:red", ["https://x.test/a.png?v=1"]),
+        ("url(&quot;https://x.test/a.png?w=800&quot;);", ["https://x.test/a.png?w=800"]),
+        ("url(https://x.test/a.png?v=1)}.b{color:red}", ["https://x.test/a.png?v=1"]),
+        ("[![b](https://x.test/a.png?v=1)](https://ci.test/job)", ["https://x.test/a.png?v=1"]),
+        (
+            "![a](https://x.test/a.png?v=1)![b](https://y.test/b.png)",
+            ["https://x.test/a.png?v=1", "https://y.test/b.png"],
+        ),
+        (
+            "https://x.test/a.png?v=1,https://y.test/b.png",
+            ["https://x.test/a.png?v=1", "https://y.test/b.png"],
+        ),
+        ("**https://x.test/a.png?v=1**", ["https://x.test/a.png?v=1"]),
+        ('{\\"src\\": \\"https://x.test/a.png?v=1\\"}', ["https://x.test/a.png?v=1"]),
+        ("\u201chttps://x.test/a.png?v=1\u201d", ["https://x.test/a.png?v=1"]),
+        ("https://x.test/a.png?a=1&#038;b=2&#x26;c=3", ["https://x.test/a.png?a=1&b=2&c=3"]),
+        ("https://x.test/a.png?crop=(0,0,10,10)", ["https://x.test/a.png?crop=(0,0,10,10)"]),
+        ("https://x.test/a.png?tag[]", ["https://x.test/a.png?tag[]"]),
+        ("https://x.test/a.png?a=1&copy=2", ["https://x.test/a.png?a=1&copy=2"]),
+    ],
+)
+def test_extract_image_urls_from_html_stops_the_query_at_surrounding_text(text, urls):
+    assert extract.extract_image_urls_from_html(text) == urls

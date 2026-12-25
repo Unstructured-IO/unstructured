@@ -190,12 +190,19 @@ JSON_PATTERN = r"(?s)\{(?=.*:).*?(?:\}|$)|\[(?s:.*?)\](?:$|,|\])"
 # taken from https://stackoverflow.com/a/3845829/12406158
 VALID_JSON_CHARACTERS = r"[,:{}\[\]0-9.\-+Eaeflnr-u \n\r\t]"
 
+# a query string character, stopping where a comma or semicolon separates the next URL
+_IMAGE_QUERY_CHAR = r"(?:(?![,;]https?://)[a-z0-9\-._~%!$&*+,;=:@/?])"
+
 IMAGE_URL_PATTERN = (
     r"(?i)https?://"
     r"(?:[a-z0-9$_@.&+!*\\(\\),%-])+"
     r"(?::\d+)?"  # optional port
     r"(?:/[a-z0-9$_@.&+!*\\(\\),%~-]*)*"
     r"\.(?:jpg|jpeg|png|gif|bmp|heic)"
+    # optional query string, such as the signature of a signed URL. Brackets are kept only in
+    # pairs, and it does not end in punctuation, which belongs to the surrounding text
+    rf"(?:\?(?:{_IMAGE_QUERY_CHAR}|\({_IMAGE_QUERY_CHAR}*\)|\[{_IMAGE_QUERY_CHAR}*\])*"
+    r"(?<![.,;:!?*]))?"
 )
 
 # NOTE(klaijan) - only supports one level numbered list for now
