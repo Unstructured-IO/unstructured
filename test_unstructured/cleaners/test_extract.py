@@ -80,6 +80,45 @@ def test_extract_ip_address_does_not_cut_numbers_out_of_longer_ones(text, expect
     assert extract.extract_ip_address(text) == expected
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("2001:db8::1", ["2001:db8::1"]),
+        ("::1", ["::1"]),
+        ("2001:db8::/32", ["2001:db8::"]),
+        ("1:2:3:4:5:6:7::", ["1:2:3:4:5:6:7::"]),
+        ("fe80::1%eth0", ["fe80::1%eth0"]),
+        (
+            "2001:0DB8:85A3:0000:0000:8A2E:0370:7334",
+            ["2001:0DB8:85A3:0000:0000:8A2E:0370:7334"],
+        ),
+        ("from x.org (x.org [IPv6:2a00:1450:4864:20::22d])", ["2a00:1450:4864:20::22d"]),
+        ("[2001:db8::1]:443 or 10.0.0.1:443", ["2001:db8::1", "10.0.0.1"]),
+        ("2001:db8::1: refused by ip:2001:db8::2.", ["2001:db8::1", "2001:db8::2"]),
+        ("::ffff:192.0.2.1", ["192.0.2.1"]),
+    ],
+)
+def test_extract_ip_address_finds_ipv6_addresses(text, expected):
+    assert extract.extract_ip_address(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "12:34:56",
+        "00:1B:44:11:3A:B7",
+        "std::vector and Ada::Cafe",
+        "a note :: another",
+        "1:2:3:4:5:6:7:8:9",
+        "1::2::3",
+        "12345::1",
+        "2001:db8::12345",
+    ],
+)
+def test_extract_ip_address_ignores_text_that_is_not_an_ipv6_address(text):
+    assert extract.extract_ip_address(text) == []
+
+
 def test_extract_ip_address_name():
     assert extract.extract_ip_address_name(EMAIL_META_DATA_INPUT) == [
         "ABC.DEF.local",
