@@ -19,6 +19,7 @@ from unstructured.documents.elements import (
     TYPE_TO_TEXT_ELEMENT_MAP,
     CheckBox,
     CoordinatesMetadata,
+    ElementMetadata,
     ElementType,
     FigureCaption,
     Header,
@@ -454,6 +455,25 @@ def test_normalize_layout_element_bulleted_list():
     ]
 
 
+def test_layout_list_items_do_not_share_metadata():
+    """Each split list item must own its metadata so later updates stay local."""
+    metadata = ElementMetadata(page_number=1, filename="scan.png")
+    items = common.layout_list_to_list_items(
+        "• alpha item\n• beta item",
+        coordinates=None,
+        coordinate_system=None,
+        metadata=metadata,
+        detection_origin=None,
+    )
+
+    assert len(items) == 2
+    assert items[0].metadata is not items[1].metadata
+    items[0].metadata.filename = "changed.png"
+    assert items[1].metadata.filename == "scan.png"
+    assert items[0].metadata.page_number == 1
+    assert items[1].metadata.page_number == 1
+
+
 class MockRunOutput:
     def __init__(self, returncode, stdout, stderr):
         self.returncode = returncode
@@ -556,6 +576,28 @@ def test_get_page_image_metadata_and_coordinate_system():
     doc = MockDocumentLayout()
     metadata = common.get_page_image_metadata(doc.pages[0])
     assert isinstance(metadata, dict)
+
+
+def test_ocr_data_to_elements_expands_an_inferred_list_element_into_one_element_per_item():
+    """An inferred ``List`` yields one ``ListItem`` per item, each carrying the common metadata."""
+    box = ((0, 0), (30, 0), (30, 12), (0, 12))
+    ocr_data = [
+        {"type": "List", "text": "1. foo\n2. bar", "coordinates": box},
+        {"type": "Title", "text": "a title", "coordinates": box},
+    ]
+
+    elements = common.ocr_data_to_elements(
+        ocr_data=ocr_data,
+        image_size=(100, 100),
+        common_metadata=ElementMetadata(filetype="png"),
+    )
+
+    assert [(element.category, element.text) for element in elements] == [
+        (ElementType.LIST_ITEM, "foo"),
+        (ElementType.LIST_ITEM, "bar"),
+        (ElementType.TITLE, "a title"),
+    ]
+    assert all(element.metadata.filetype == "png" for element in elements)
 
 
 def test_ocr_data_to_elements():

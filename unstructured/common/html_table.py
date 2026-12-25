@@ -14,6 +14,8 @@ from lxml import etree
 from lxml.html import fragment_fromstring
 from typing_extensions import TypeAlias
 
+from unstructured.documents.html_sanitization import sanitize_html_tree
+
 if TYPE_CHECKING:
     from lxml.html import HtmlElement
 
@@ -40,8 +42,9 @@ def normalize_html_cell_text(cell: HtmlElement) -> str:
 def _format_td(cell_text: str, colspan: int = 1, rowspan: int = 1) -> str:
     """Format a single `<td>` element, escaping and normalizing `cell_text`.
 
-    `colspan`/`rowspan` attributes are only emitted when greater than 1 (the implicit default),
-    to minimize character overhead in the common no-span case.
+    `colspan`/`rowspan` attributes are only omitted when they have their implicit default of 1, to
+    minimize character overhead in the common no-span case. A `rowspan` of 0 is emitted since
+    `rowspan="0"` is HTML's spelling for "span every remaining row".
     """
     # -- take care of things like '<' and '>' in the text --
     s = html.escape(cell_text)
@@ -53,7 +56,7 @@ def _format_td(cell_text: str, colspan: int = 1, rowspan: int = 1) -> str:
     attrs = ""
     if colspan > 1:
         attrs += f' colspan="{colspan}"'
-    if rowspan > 1:
+    if rowspan != 1:
         attrs += f' rowspan="{rowspan}"'
 
     # -- emit void `<td/>` when cell text is empty string --
@@ -177,6 +180,9 @@ class HtmlTable:
         if not tables:
             raise ValueError("`html_text` contains no `<table>` element")
         table = tables[0]
+        # -- The source row HTML captured below is re-emitted as the repeated header of every
+        # -- continuation chunk, so the tree is sanitized before anything is captured. --
+        sanitize_html_tree(table)
 
         # -- capture header semantics, source row HTML, and row-group identity before
         # -- compactification strips those details --
@@ -258,6 +264,18 @@ class HtmlTable:
         """
         return etree.tostring(self._table, encoding=str)
 
+    @cached_property
+    def caption_html(self) -> str:
+        """Like "<caption>Lab Panel</caption>"; the empty string when the table has no caption."""
+        captions = cast("list[HtmlElement]", self._table.xpath("./caption"))
+        return etree.tostring(captions[0], encoding=str, with_tail=False) if captions else ""
+
+    @cached_property
+    def caption_text(self) -> str:
+        """The normalized text of the table `<caption>`, the empty string when there is none."""
+        captions = cast("list[HtmlElement]", self._table.xpath("./caption"))
+        return normalize_html_cell_text(captions[0]) if captions else ""
+
     def iter_rows(self) -> Iterator[HtmlRow]:
         rows = cast("list[HtmlElement]", self._table.xpath("./tr"))
         for idx, tr in enumerate(rows):
@@ -326,11 +344,16 @@ class HtmlRow:
 
         A cell that is empty or contains only whitespace does not generate a string.
         """
-        for td in self._tr:
-            text = normalize_html_cell_text(td)
-            if not text:
-                continue
-            yield text
+        return iter(self._cell_texts)
+
+    @cached_property
+    def _cell_texts(self) -> tuple[str, ...]:
+        """Normalized text of each non-empty cell in this row.
+
+        Computed once because chunking reads a row's cell texts several times: to see whether the
+        row fits, to add it, and to form the chunk text.
+        """
+        return tuple(text for td in self._tr if (text := normalize_html_cell_text(td)))
 
     @cached_property
     def text_len(self) -> int:
@@ -397,7 +420,9 @@ class HtmlCell:
         """Like  "<td>foo bar baz</td>"."""
         if self.text:
             return etree.tostring(self._td, encoding=str)
-        return _format_td("", self.colspan, self.rowspan or 1)
+        # -- `rowspan` is `None` for `rowspan="0"` (span every remaining row), and
+        # -- `_format_td()` emits it as `rowspan="0"`; `or 1` would downgrade to one row.
+        return _format_td("", self.colspan, 0 if self.rowspan is None else self.rowspan)
 
     @cached_property
     def text(self) -> str:

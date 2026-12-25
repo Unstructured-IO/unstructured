@@ -6,8 +6,9 @@ import collections
 import copy
 import heapq
 import itertools
+import math
 import uuid
-from functools import cached_property
+from functools import cached_property, lru_cache
 from typing import Any, Callable, DefaultDict, Iterable, Iterator, NamedTuple, Sequence, cast
 
 import regex
@@ -16,17 +17,22 @@ from lxml.html import fragment_fromstring
 from typing_extensions import Self, TypeAlias
 
 from unstructured.common.html_table import HtmlCell, HtmlRow, HtmlTable, _format_td
+from unstructured.documents.coordinates import Orientation
 from unstructured.documents.elements import (
     CodeSnippet,
     CompositeElement,
     ConsolidationStrategy,
+    CoordinatesMetadata,
     Element,
     ElementMetadata,
     Image,
+    PageBreak,
+    Point,
     Table,
     TableChunk,
     Title,
 )
+from unstructured.file_utils.model import FileType
 from unstructured.logger import logger
 
 # ================================================================================================
@@ -87,6 +93,21 @@ class TokenCounter:
         """Return the number of tokens in `text`."""
         return len(self._encoder.encode_ordinary(text))
 
+    @cached_property
+    def max_token_bytes(self) -> int:
+        """Longest byte length of any single token in this encoding.
+
+        Tokens partition the encoded text with at most `max_token_bytes` characters per token
+        (each character occupies at least one byte), so `ceil(len(text) / max_token_bytes)` is a
+        valid lower bound on its token count. That bound lets a caller reject an oversized text
+        without tokenizing or encoding it, even though a prefix's token count is not an upper
+        bound on the whole (see `_fits_token_budget`).
+
+        The vocabulary traversal is shared process-wide per resolved encoding, so counters built
+        repeatedly for the same tokenizer (e.g. one per oversized HTML cell) traverse it once.
+        """
+        return _max_token_bytes_for_encoding(self._encoder)
+
     def validate(self) -> None:
         """Resolve the tokenizer now, raising if it is unknown or tiktoken is not installed.
 
@@ -96,6 +117,26 @@ class TokenCounter:
         both forms raising at the same call site.
         """
         _ = self._encoder
+
+
+@lru_cache(maxsize=None)
+def _max_token_bytes_for_encoding(_encoder: Any) -> int:
+    """Longest byte length of any single token in `_encoder`'s vocabulary.
+
+    Keyed by the encoding object, which tiktoken caches and returns as a process-wide singleton
+    for a given encoding name, so every counter for that tokenizer shares one traversal. The
+    bound is immutable for a resolved encoding, which makes the shared cache safe.
+
+    `_encoder` is excluded from the public name because lru_cache keys on the object itself and
+    the parameter is only used to reach the vocabulary.
+    """
+    longest = 1
+    for token_id in range(_encoder.n_vocab):
+        try:
+            longest = max(longest, len(_encoder.decode_single_token_bytes(token_id)))
+        except KeyError:
+            continue  # -- special-token ids are not part of the ordinary byte tokens --
+    return longest
 
 
 # ================================================================================================
@@ -183,6 +224,16 @@ class ChunkingOptions:
         """
         return ()
 
+    @property
+    def clear_overlap_on_semantic_boundary(self) -> bool:
+        """When True, drop carried overlap_prefix whenever a semantic boundary triggers a flush."""
+        return False
+
+    @property
+    def combine_across_pages(self) -> bool:
+        """When False, `PreChunkCombiner` never combines pre-chunks from different pages."""
+        return True
+
     @cached_property
     def combine_text_under_n_chars(self) -> int:
         """Combine two consecutive text pre-chunks if first is smaller than this and both will fit.
@@ -216,6 +267,12 @@ class ChunkingOptions:
         """
         arg_value = self._kwargs.get("include_orig_elements")
         return True if arg_value is None else bool(arg_value)
+
+    @cached_property
+    def multipage_sections(self) -> bool:
+        """Whether by-title chunking allows a section to span pages."""
+        arg_value = self._kwargs.get("multipage_sections")
+        return CHUNK_MULTI_PAGE_DEFAULT if arg_value is None else bool(arg_value)
 
     @cached_property
     def repeat_table_headers(self) -> bool:
@@ -299,7 +356,7 @@ class ChunkingOptions:
         return new_after_n_chars_arg
 
     @cached_property
-    def split(self) -> Callable[[str], tuple[str, str]]:
+    def split(self) -> _TextSplitter:
         """A text-splitting function suitable for splitting the text of an oversized pre-chunk.
 
         The function is pre-configured with the chosen chunking window size and any other applicable
@@ -512,14 +569,16 @@ class PreChunker:
         pre_chunk_builder = PreChunkBuilder(self._opts)
 
         for element in self._elements:
+            is_semantic_boundary = self._is_in_new_semantic_unit(element)
             # -- start new pre-chunk when necessary to uphold segregation guarantees --
             if (
-                # -- start new pre-chunk when necessary to uphold segregation guarantees --
-                self._is_in_new_semantic_unit(element)
+                is_semantic_boundary
                 # -- or when next element won't fit --
                 or not pre_chunk_builder.will_fit(element)
             ):
                 yield from pre_chunk_builder.flush()
+                if is_semantic_boundary and self._opts.clear_overlap_on_semantic_boundary:
+                    pre_chunk_builder.clear_overlap()
 
             # -- add this element to the work-in-progress (WIP) pre-chunk --
             pre_chunk_builder.add_element(element)
@@ -563,6 +622,12 @@ class _MetadataOnlyImage(Image):
                 continue
             if strategy is CS.FIRST:
                 self.field_values.setdefault(name, [value])
+            elif strategy is CS.MIN:
+                kept = self.field_values.setdefault(name, [value])
+                kept[0] = min(kept[0], value)
+            elif strategy is CS.MAX:
+                kept = self.field_values.setdefault(name, [value])
+                kept[0] = max(kept[0], value)
             elif strategy is CS.LIST_CONCATENATE:
                 self.field_values.setdefault(name, [[]])[0].extend(value)
             elif strategy is CS.LIST_UNIQUE:
@@ -591,6 +656,37 @@ class _MetadataOnlyImage(Image):
                 raise NotImplementedError(f"metadata field {name!r} has no consolidation strategy")
 
 
+class _SegmentTimeRange(NamedTuple):
+    """Source-segment bounds, without carrying unrelated element metadata."""
+
+    start: float | None = None
+    end: float | None = None
+
+    def merge(self, other: _SegmentTimeRange) -> _SegmentTimeRange:
+        """Return the enclosing range, retaining zero and independently absent bounds."""
+        starts = (value for value in (self.start, other.start) if value is not None)
+        ends = (value for value in (self.end, other.end) if value is not None)
+        return _SegmentTimeRange(min(starts, default=None), max(ends, default=None))
+
+    @classmethod
+    def from_element(cls, element: Element) -> _SegmentTimeRange:
+        """Read bounds from an ordinary element or a compressed empty-image run."""
+        if isinstance(element, _MetadataOnlyImage):
+            return cls(
+                element.field_values.get("segment_start_seconds", [None])[0],
+                element.field_values.get("segment_end_seconds", [None])[0],
+            )
+        return cls(element.metadata.segment_start_seconds, element.metadata.segment_end_seconds)
+
+
+class _SegmentTimeSpan(NamedTuple):
+    """The text offsets covered by one source interval in an overlap prefix."""
+
+    start: int
+    end: int
+    time_range: _SegmentTimeRange
+
+
 class PreChunkBuilder:
     """An element accumulator suitable for incrementally forming a pre-chunk.
 
@@ -609,10 +705,15 @@ class PreChunkBuilder:
     def __init__(self, opts: ChunkingOptions) -> None:
         self._opts = opts
         self._separator_len = len(opts.text_separator)
+        # The last trial prefix becomes the current prefix after admission. Reuse its exact
+        # count without assuming token counts are additive; retain only one entry per builder.
+        self._measure_token_text = lru_cache(maxsize=1)(opts.measure)
         self._elements: list[Element] = []
+        self._contains_table = False
 
         # -- overlap is only between pre-chunks so starts empty --
         self._overlap_prefix: str = ""
+        self._overlap_time_spans: tuple[_SegmentTimeSpan, ...] = ()
         # -- only includes non-empty element text, e.g. PageBreak.text=="" is not included --
         self._text_segments: list[str] = []
         # -- combined length of text-segments, not including separators --
@@ -620,15 +721,14 @@ class PreChunkBuilder:
 
     def add_element(self, element: Element) -> None:
         """Add `element` to this section."""
+        self._contains_table = self._contains_table or _element_is_table_family(element)
         # -- do not prefix a table-only pre-chunk with narrative overlap from the prior chunk --
         if (
             self._opts.isolate_table
             and len(self._elements) == 0
             and _element_is_table_family(element)
         ):
-            self._overlap_prefix = ""
-            self._text_segments = []
-            self._text_len = 0
+            self.clear_overlap()
 
         if (
             not self._opts.include_orig_elements
@@ -646,6 +746,13 @@ class PreChunkBuilder:
             # -- only track char-based length; token-based length computed on demand --
             self._text_len += len(element.text)
 
+    def clear_overlap(self) -> None:
+        """Discard any pending overlap tail carried from the previous pre-chunk."""
+        self._overlap_prefix = ""
+        self._overlap_time_spans = ()
+        self._text_segments = []
+        self._text_len = 0
+
     def flush(self) -> Iterator[PreChunk]:
         """Generate zero-or-one `PreChunk` object and clear the accumulator.
 
@@ -659,7 +766,12 @@ class PreChunkBuilder:
             return
 
         # -- copy element list, don't use original or it may change contents as builder proceeds --
-        pre_chunk = PreChunk(elements, self._overlap_prefix, self._opts)
+        pre_chunk = PreChunk(
+            elements,
+            self._overlap_prefix,
+            self._opts,
+            overlap_time_spans=self._overlap_time_spans,
+        )
         # -- clear builder before yield so we're not sensitive to the timing of how/when this
         # -- iterator is exhausted and can add elements for the next pre-chunk immediately.
         overlap_for_next = pre_chunk.overlap_tail
@@ -671,6 +783,7 @@ class PreChunkBuilder:
         ):
             overlap_for_next = ""
         self._reset_state(overlap_for_next)
+        self._overlap_time_spans = pre_chunk.overlap_time_spans if overlap_for_next else ()
         yield pre_chunk
 
     def will_fit(self, element: Element) -> bool:
@@ -692,7 +805,7 @@ class PreChunkBuilder:
                 return len(self._elements) == 0
 
             # -- no non-table element may share a pre-chunk with a `Table` --
-            if _elements_contain_table_family(self._elements):
+            if self._contains_table:
                 return False
 
         # -- an empty pre-chunk will accept any element (including an oversized-element) --
@@ -707,7 +820,7 @@ class PreChunkBuilder:
             new_text = self._opts.text_separator.join(
                 self._text_segments + ([element.text] if element.text else [])
             )
-            return self._opts.measure(new_text) <= self._opts.hard_max
+            return self._measure_token_text(new_text) <= self._opts.hard_max
         # -- for character counting, use the efficient incremental approach --
         return not self._remaining_space < len(element.text or "")
 
@@ -720,8 +833,10 @@ class PreChunkBuilder:
 
     def _reset_state(self, overlap_prefix: str) -> None:
         """Set working-state values back to "empty", ready to accumulate next pre-chunk."""
+        self._measure_token_text.cache_clear()
         self._overlap_prefix = overlap_prefix
         self._elements.clear()
+        self._contains_table = False
         self._text_segments = [overlap_prefix] if overlap_prefix else []
         self._text_len = len(overlap_prefix)
 
@@ -740,7 +855,7 @@ class PreChunkBuilder:
             if not self._text_segments:
                 return 0
             text = self._opts.text_separator.join(self._text_segments)
-            return self._opts.measure(text)
+            return self._measure_token_text(text)
 
         # -- for character counting, use the efficient incremental approach --
         # -- number of text separators present in joined text of elements. This includes only
@@ -763,16 +878,26 @@ class PreChunk:
     """
 
     def __init__(
-        self, elements: Iterable[Element], overlap_prefix: str, opts: ChunkingOptions
+        self,
+        elements: Iterable[Element],
+        overlap_prefix: str,
+        opts: ChunkingOptions,
+        *,
+        overlap_time_spans: tuple[_SegmentTimeSpan, ...] = (),
     ) -> None:
         self._elements = list(elements)
         self._overlap_prefix = overlap_prefix
         self._opts = opts
+        self._overlap_time_spans = overlap_time_spans
 
     def __eq__(self, other: Any) -> bool:
         if not isinstance(other, PreChunk):
             return False
-        return self._overlap_prefix == other._overlap_prefix and self._elements == other._elements
+        return (
+            self._overlap_prefix == other._overlap_prefix
+            and self._elements == other._elements
+            and self._overlap_time_spans == other._overlap_time_spans
+        )
 
     def can_combine(self, pre_chunk: PreChunk) -> bool:
         """True when `pre_chunk` can be combined with this one without exceeding size limits."""
@@ -780,13 +905,15 @@ class PreChunk:
             self._elements, pre_chunk._elements
         ):
             return False
-        if len(self._text) >= self._opts.combine_text_under_n_chars:
+        # -- both thresholds below are expressed in the configured units, so the text has to be
+        # -- sized in those units too; `measure()` is `len()` in character mode --
+        if self._opts.measure(self._text) >= self._opts.combine_text_under_n_chars:
             return False
         # -- avoid duplicating length computations by doing a trial-combine which is just as
         # -- efficient and definitely more robust than hoping two different computations of combined
         # -- length continue to get the same answer as the code evolves. Only possible because
         # -- `.combine()` is non-mutating.
-        combined_len = len(self.combine(pre_chunk)._text)
+        combined_len = self._opts.measure(self.combine(pre_chunk)._text)
 
         return combined_len <= self._opts.hard_max
 
@@ -798,9 +925,12 @@ class PreChunk:
             self._elements + other_pre_chunk._elements,
             overlap_prefix=self._overlap_prefix,
             opts=self._opts,
+            overlap_time_spans=self._overlap_time_spans,
         )
 
-    def iter_chunks(self) -> Iterator[CompositeElement | Table | TableChunk]:
+    def iter_chunks(
+        self, *, carried_time_range: _SegmentTimeRange = _SegmentTimeRange()
+    ) -> Iterator[CompositeElement | Table | TableChunk]:
         """Form this pre-chunk into one or more chunk elements maxlen or smaller.
 
         When the total size of the pre-chunk will fit in the chunking window, a single chunk it
@@ -808,18 +938,65 @@ class PreChunk:
         into two or more chunks that each fit the chunking window.
         """
 
+        overlap_range = _SegmentTimeRange()
+        for span in self._overlap_time_spans:
+            overlap_range = overlap_range.merge(span.time_range)
+        prefix_dropped = False
+
+        def on_prefix_dropped() -> None:
+            """Discard only the time provenance of a prefix the splitter actually removed."""
+            nonlocal prefix_dropped
+            prefix_dropped = True
+
+        for chunk in self._iter_chunks(on_prefix_dropped=on_prefix_dropped):
+            supplemental_range = carried_time_range
+            if not prefix_dropped:
+                supplemental_range = supplemental_range.merge(overlap_range)
+            time_range = _SegmentTimeRange.from_element(chunk).merge(supplemental_range)
+            if time_range != _SegmentTimeRange.from_element(chunk):
+                # -- skip_table_chunking may return the caller's original Table --
+                chunk = copy.copy(chunk)
+                chunk.metadata = copy.copy(chunk.metadata)
+                chunk.metadata.segment_start_seconds = time_range.start
+                chunk.metadata.segment_end_seconds = time_range.end
+            yield chunk
+
+    def _iter_chunks(
+        self, *, on_prefix_dropped: Callable[[], None] | None = None
+    ) -> Iterator[CompositeElement | Table | TableChunk]:
+        """Generate chunks before adding overlap and textless-run time bounds."""
         # -- a one-table-only pre-chunk is handled specially, by `TablePreChunk`, mainly because
         # -- it may need to be split into multiple `TableChunk` elements and that operation is
         # -- quite specialized.
         if len(self._elements) == 1 and isinstance(self._elements[0], Table):
             if self._opts.skip_table_chunking:
-                yield self._elements[0]
+                table = self._elements[0]
+                # -- chunking replaces the table's parent so `parent_id` can no longer resolve, like
+                # -- `_TableChunker` drops it. Use a copy because this `Table` doesn't belong to us.
+                if table.metadata.parent_id is not None:
+                    table = copy.deepcopy(table)
+                    table.metadata.parent_id = None
+                yield table
             else:
                 yield from _TableChunker.iter_chunks(
-                    self._elements[0], self._overlap_prefix, self._opts
+                    self._elements[0],
+                    self._overlap_prefix,
+                    self._opts,
+                    on_prefix_dropped=on_prefix_dropped,
                 )
         else:
-            yield from _Chunker.iter_chunks(self._elements, self._text, self._opts)
+            prefix_len = (
+                len(self._overlap_prefix) + len(self._opts.text_separator)
+                if self._overlap_prefix
+                else 0
+            )
+            yield from _Chunker.iter_chunks(
+                self._elements,
+                self._text,
+                self._opts,
+                prefix_len,
+                on_prefix_dropped=on_prefix_dropped,
+            )
 
     @cached_property
     def overlap_tail(self) -> str:
@@ -832,23 +1009,71 @@ class PreChunk:
         overlap = self._opts.inter_chunk_overlap
         return self._text[-overlap:].strip() if overlap else ""
 
-    def _iter_text_segments(self) -> Iterator[str]:
-        """Generate overlap text and each element text segment in order.
+    @property
+    def last_page_number(self) -> int | None:
+        """Last explicit `page_number` among elements in this pre-chunk, if any."""
+        for e in reversed(self._elements):
+            if isinstance(e, _MetadataOnlyImage):
+                page_numbers = e.field_values.get("page_number")
+                if page_numbers:
+                    return cast("int", page_numbers[-1])
+            elif e.metadata.page_number is not None:
+                return e.metadata.page_number
+        return None
 
-        Empty text segments are not included. CodeSnippet elements preserve their
-        original whitespace (including newlines) to maintain code formatting.
-        """
+    @cached_property
+    def segment_time_range(self) -> _SegmentTimeRange:
+        """Bounds of this pre-chunk's own elements, excluding its synthetic overlap prefix."""
+        time_range = _SegmentTimeRange()
+        for element in self._elements:
+            time_range = time_range.merge(_SegmentTimeRange.from_element(element))
+        return time_range
+
+    @cached_property
+    def overlap_time_spans(self) -> tuple[_SegmentTimeSpan, ...]:
+        """Time provenance clipped to the actual overlap tail, relative to that tail."""
+        if not self.overlap_tail:
+            return ()
+        untrimmed = self._text[-self._opts.inter_chunk_overlap :]
+        start = max(0, len(self._text) - self._opts.inter_chunk_overlap)
+        start += len(untrimmed) - len(untrimmed.lstrip())
+        end = start + len(self.overlap_tail)
+        spans = list(self._overlap_time_spans)
+        offset = len(self._overlap_prefix)
+        for text, element in self._iter_element_text_segments():
+            if offset:
+                offset += len(self._opts.text_separator)
+            time_range = _SegmentTimeRange.from_element(element)
+            if time_range != _SegmentTimeRange():
+                spans.append(_SegmentTimeSpan(offset, offset + len(text), time_range))
+            offset += len(text)
+        return tuple(
+            _SegmentTimeSpan(
+                max(span.start, start) - start, min(span.end, end) - start, span.time_range
+            )
+            for span in spans
+            if span.start < end and span.end > start
+        )
+
+    def _iter_element_text_segments(self) -> Iterator[tuple[str, Element]]:
+        """Generate normalized text and its source, retaining CodeSnippet whitespace."""
+        for element in self._elements:
+            if not element.text:
+                continue
+            text = (
+                element.text
+                if isinstance(element, CodeSnippet)
+                else " ".join(element.text.strip().split())
+            )
+            if text:
+                yield text, element
+
+    def _iter_text_segments(self) -> Iterator[str]:
+        """Generate overlap text and each non-empty element text segment in order."""
         if self._overlap_prefix:
             yield self._overlap_prefix
-        for e in self._elements:
-            if e.text and len(e.text):
-                # -- preserve all whitespace for code snippets to maintain formatting --
-                if isinstance(e, CodeSnippet):
-                    yield e.text
-                else:
-                    text = " ".join(e.text.strip().split())
-                    if text:
-                        yield text
+        for text, _ in self._iter_element_text_segments():
+            yield text
 
     @cached_property
     def _text(self) -> str:
@@ -863,6 +1088,22 @@ class PreChunk:
 # ================================================================================================
 # CHUNKING HELPER/SPLITTERS
 # ================================================================================================
+
+
+def _iter_pre_chunk_outputs(
+    pre_chunks: Iterable[PreChunk],
+) -> Iterator[CompositeElement | Table | TableChunk]:
+    """Carry source time bounds across pre-chunks that actually emit no output."""
+    pending = _SegmentTimeRange()
+    for pre_chunk in pre_chunks:
+        emitted = False
+        for chunk in pre_chunk.iter_chunks(carried_time_range=pending):
+            emitted = True
+            yield chunk
+            del chunk
+        pending = _SegmentTimeRange() if emitted else pending.merge(pre_chunk.segment_time_range)
+        # -- keep only scalar bounds, releasing source elements before filling the next pre-chunk --
+        del pre_chunk
 
 
 def _payload_size(element: Element) -> int:
@@ -889,48 +1130,131 @@ class _Chunker:
     Produces zero-or-more `CompositeElement` objects.
     """
 
-    def __init__(self, elements: Iterable[Element], text: str, opts: ChunkingOptions) -> None:
+    def __init__(
+        self,
+        elements: Iterable[Element],
+        text: str,
+        opts: ChunkingOptions,
+        prefix_len: int = 0,
+        *,
+        on_prefix_dropped: Callable[[], None] | None = None,
+    ) -> None:
         self._elements = list(elements)
         self._text = text
         self._opts = opts
+        self._prefix_len = prefix_len
+        self._on_prefix_dropped = on_prefix_dropped
         self._omit_orig_elements = False
 
     @classmethod
     def iter_chunks(
-        cls, elements: Iterable[Element], text: str, opts: ChunkingOptions
+        cls,
+        elements: Iterable[Element],
+        text: str,
+        opts: ChunkingOptions,
+        prefix_len: int = 0,
+        *,
+        on_prefix_dropped: Callable[[], None] | None = None,
     ) -> Iterator[CompositeElement]:
         """Form zero or more chunks from `elements`.
 
         One `CompositeElement` is produced when all `elements` will fit. Otherwise there is a
         single `Text`-subtype element and chunks are formed by splitting.
         """
-        return cls(elements, text, opts)._iter_chunks()
+        return cls(
+            elements, text, opts, prefix_len, on_prefix_dropped=on_prefix_dropped
+        )._iter_chunks()
 
     def _iter_chunks(self) -> Iterator[CompositeElement]:
         """Form zero or more chunks from `elements`."""
-        # -- a pre-chunk containing no text (maybe only a PageBreak element for example) does not
-        # -- generate any chunks.
-        if not self._text:
+        # -- a pre-chunk containing no text of its own (maybe only a PageBreak element, even when
+        # -- carrying an overlap prefix from the preceding chunk) does not generate any chunks.
+        if not self._text or len(self._text) <= self._prefix_len:
             return
 
         # -- `split()` is the text-splitting function used to split an oversized element --
         split = self._opts.split
 
         # -- emit first chunk --
-        s, remainder = split(self._text)
+        if self._prefix_len and not self._opts.use_token_counting:
+            s, remainder = split(
+                self._text, self._prefix_len, on_prefix_dropped=self._on_prefix_dropped
+            )
+        else:
+            s, remainder = split(self._text)
+        # -- Leading code indentation can fill a whole window, with or without overlap.
+        # -- Keep first-chunk metadata for the first fragment actually emitted.
+        while not s and remainder:
+            s, remainder = split(remainder)
+        if not s:
+            return
         # -- each chunk split from a very large element would repeat it in `.orig_elements` --
         if remainder and self._opts.include_orig_elements and len(self._elements) == 1:
             size = _payload_size(self._elements[0])
             if size > SPLIT_ORIG_ELEMENTS_MAX_CHARS:
                 _warn_orig_elements_omitted(size)
                 self._omit_orig_elements = True
-        yield CompositeElement(text=s, metadata=self._chunk_metadata())
+        metadata = self._chunk_metadata()
+        if not self._opts.multipage_sections and not remainder and not self._prefix_len:
+            metadata.coordinates = self._single_page_coordinates(metadata)
+        yield CompositeElement(text=s, metadata=metadata)
 
         # -- an oversized pre-chunk will have a remainder, split that up into additional chunks.
         # -- Note these get continuation_metadata which includes is_continuation=True.
         while remainder:
             s, remainder = split(remainder)
             yield CompositeElement(text=s, metadata=self._continuation_metadata())
+
+    def _single_page_coordinates(
+        self, chunk_metadata: ElementMetadata
+    ) -> CoordinatesMetadata | None:
+        """Enclose all contributing text on the chunk's page in its original coordinate system."""
+        if chunk_metadata.page_number is None:
+            return None
+
+        system = None
+        points: list[Point] = []
+        for element in self._elements:
+            if not element.text.strip():  # Page breaks, for example, contribute no text.
+                continue
+
+            metadata = element.metadata
+            coords = metadata.coordinates
+            if (
+                metadata.page_number != chunk_metadata.page_number
+                or metadata.filename != chunk_metadata.filename
+                or metadata.file_directory != chunk_metadata.file_directory
+                or metadata.attached_to_filename != chunk_metadata.attached_to_filename
+                or metadata.url != chunk_metadata.url
+                or metadata.data_source != chunk_metadata.data_source
+                or coords is None
+                or not coords.points
+                or coords.system is None
+            ):
+                return None
+            if system is None:
+                system = coords.system
+            elif coords.system != system:
+                return None
+            points.extend(coords.points)
+
+        if system is None:
+            return None
+        try:
+            if not all(math.isfinite(x) and math.isfinite(y) for x, y in points):
+                return None
+        except (TypeError, ValueError, OverflowError):
+            # Serialized metadata may contain incomplete or nonnumeric points.
+            return None
+        xs, ys = zip(*points)
+        left, right = min(xs), max(xs)
+        top, bottom = min(ys), max(ys)
+        if system.orientation is Orientation.CARTESIAN:
+            top, bottom = bottom, top
+        return CoordinatesMetadata(
+            points=((left, top), (left, bottom), (right, bottom), (right, top)),
+            system=copy.copy(system),
+        )
 
     @cached_property
     def _all_metadata_values(self) -> dict[str, list[Any]]:
@@ -962,6 +1286,13 @@ class _Chunker:
 
         # -- collect all non-None field values in a list for each field, in element-order --
         for e in self._elements:
+            # -- A page-break only marks the end of a page, and a partitioner like
+            # -- `partition_pptx()` gives it the number of the page it ends. It has no content,
+            # -- so it must not supply metadata, like the first `page_number`, to the chunk. When
+            # -- it opens a pre-chunk, for example after a table that is isolated in its own
+            # -- chunk, the chunk would otherwise be labeled with the page before its text.
+            if isinstance(e, PageBreak):
+                continue
             if isinstance(e, _MetadataOnlyImage):
                 for field_name, values in e.field_values.items():
                     field_values[field_name].extend(values)
@@ -1029,6 +1360,10 @@ class _Chunker:
                 strategy = field_consolidation_strategies.get(field_name)
                 if strategy is CS.FIRST:
                     yield field_name, values[0]
+                elif strategy is CS.MIN:
+                    yield field_name, min(values)
+                elif strategy is CS.MAX:
+                    yield field_name, max(values)
                 # -- concatenate lists from each element that had one, in order --
                 elif strategy is CS.LIST_CONCATENATE:
                     yield field_name, sum(values, cast("list[Any]", []))
@@ -1073,11 +1408,9 @@ class _Chunker:
                 if e.metadata.orig_elements is None:
                     yield e
                     continue
-                # -- make copy of any element we're going to mutate because these elements don't
-                # -- belong to us (the user may have downstream purposes for them).
+                # Detach the metadata so dropping nested ancestry preserves the caller's chunk.
                 orig_element = copy.copy(e)
-                # -- prevent recursive .orig_elements when element is a chunk (has orig-elements of
-                # -- its own)
+                orig_element.metadata = copy.copy(e.metadata)
                 orig_element.metadata.orig_elements = None
                 yield orig_element
 
@@ -1091,17 +1424,30 @@ class _TableChunker:
     boundary. This object encapsulate those details.
     """
 
-    def __init__(self, table: Table, overlap_prefix: str, opts: ChunkingOptions) -> None:
+    def __init__(
+        self,
+        table: Table,
+        overlap_prefix: str,
+        opts: ChunkingOptions,
+        *,
+        on_prefix_dropped: Callable[[], None] | None = None,
+    ) -> None:
         self._table = table
         self._overlap_prefix = overlap_prefix
         self._opts = opts
+        self._on_prefix_dropped = on_prefix_dropped
 
     @classmethod
     def iter_chunks(
-        cls, table: Table, overlap_prefix: str, opts: ChunkingOptions
+        cls,
+        table: Table,
+        overlap_prefix: str,
+        opts: ChunkingOptions,
+        *,
+        on_prefix_dropped: Callable[[], None] | None = None,
     ) -> Iterator[Table | TableChunk]:
         """Split this pre-chunk into `Table` or `TableChunk` objects maxlen or smaller."""
-        return cls(table, overlap_prefix, opts)._iter_chunks()
+        return cls(table, overlap_prefix, opts, on_prefix_dropped=on_prefix_dropped)._iter_chunks()
 
     def _iter_chunks(self) -> Iterator[Table | TableChunk]:
         """Split this pre-chunk into `Table` or `TableChunk` objects maxlen or smaller."""
@@ -1129,6 +1475,16 @@ class _TableChunker:
         # -- 33 characters of HTML overhead for each chunk would produce many very small chunks.
         min_html_threshold = 15 if self._opts.use_token_counting else 50
         if not self._html or self._opts.hard_max < min_html_threshold:
+            yield from self._iter_text_only_table_chunks()
+            return
+
+        # A merged PowerPoint cell can cover text that has no visible HTML cell.
+        # Splitting that table by HTML rows would discard part of its extracted text.
+        if (
+            self._table.metadata.filetype in (FileType.PPT.mime_type, FileType.PPTX.mime_type)
+            and self._html_table is not None
+            and self._html_table.text != self._table_text
+        ):
             yield from self._iter_text_only_table_chunks()
             return
 
@@ -1198,8 +1554,14 @@ class _TableChunker:
             self._opts,
             header_row_count=header_row_count,
         )
+        subtables = splitter._iter_subtables()
+        # -- every split is skipped as blank when the HTML has none of the table's text; chunk the
+        # -- text alone rather than drop the table --
+        if (first_subtable := next(subtables, None)) is None:
+            yield from self._iter_text_only_table_chunks()
+            return
         yield from self._make_table_chunks(
-            splitter._iter_subtables(),
+            itertools.chain((first_subtable,), subtables),
             num_carried_over_header_rows=splitter.carried_over_header_row_count,
         )
 
@@ -1213,9 +1575,16 @@ class _TableChunker:
         def _iter_text_splits() -> Iterator[tuple[str, None]]:
             text_remainder = self._text_with_overlap
             split = self._opts.split
+            prefix_len = len(self._overlap_prefix) + 1 if self._overlap_prefix else 0
             while text_remainder:
                 # -- split off the next chunk-worth of characters into a TableChunk --
-                chunk_text, text_remainder = split(text_remainder)
+                if prefix_len and not self._opts.use_token_counting:
+                    chunk_text, text_remainder = split(
+                        text_remainder, prefix_len, on_prefix_dropped=self._on_prefix_dropped
+                    )
+                else:
+                    chunk_text, text_remainder = split(text_remainder)
+                prefix_len = 0
                 yield chunk_text, None
 
         yield from self._make_table_chunks(_iter_text_splits())
@@ -1693,6 +2062,29 @@ class _HtmlTableSplitter:
         """
         is_first_chunk = True
         accum = _RowAccumulator(maxlen=self._maxlen(is_first_chunk), measure=self._opts.measure)
+        # -- index of the first row of `group` and of the first row accumulated in `accum` --
+        row_idx = accum_row_idx = 0
+
+        def iter_nonblank_chunks(
+            pairs: Iterable[TextAndHtml], first_row_idx: int
+        ) -> Iterator[TextAndHtml]:
+            """Generate chunk for each `pairs` item that has text, skipping blank fragments.
+
+            A run of empty cells flushed ahead of an oversized cell, or trailing empty rows, has
+            no text to chunk and would otherwise become an empty `TableChunk`. Skipped leading
+            fragments can hold header rows though, like an image-only header, so the first chunk
+            kept gets back the header rows ahead of `first_row_idx`, the first row `pairs` covers.
+            """
+            nonlocal is_first_chunk
+            for text, html in pairs:
+                if not text.strip():
+                    continue
+                if is_first_chunk and (skipped := min(first_row_idx, len(self._header_rows))):
+                    html = self._prepend_header_rows_html(
+                        html, self._original_header_rows_html(skipped)
+                    )
+                yield self._prepend_repeated_headers(text, html, is_first_chunk)
+                is_first_chunk = False
 
         for group, group_bounds, group_is_clipped in self._iter_rowspan_bound_row_groups():
             # -- flush before crossing a row-group boundary only if a clipped span is already
@@ -1703,19 +2095,17 @@ class _HtmlTableSplitter:
                 and group[0].row_group_key is not accum.last_row_group_key
                 and accum.crosses_a_row_group_unsafely_if_extended
             ):
-                for text, html in accum.flush():
-                    yield self._prepend_repeated_headers(text, html, is_first_chunk)
-                    is_first_chunk = False
+                yield from iter_nonblank_chunks(accum.flush(), accum_row_idx)
                 accum = _RowAccumulator(
                     maxlen=self._maxlen(is_first_chunk), measure=self._opts.measure
                 )
+                accum_row_idx = row_idx
             if not accum.will_fit(group):
-                for text, html in accum.flush():
-                    yield self._prepend_repeated_headers(text, html, is_first_chunk)
-                    is_first_chunk = False
+                yield from iter_nonblank_chunks(accum.flush(), accum_row_idx)
                 accum = _RowAccumulator(
                     maxlen=self._maxlen(is_first_chunk), measure=self._opts.measure
                 )
+                accum_row_idx = row_idx
             if accum.will_fit(group):
                 accum.add_rows(group, group_bounds, is_clipped=group_is_clipped)
             elif len(group) == 1:  # -- a single row is bigger than the chunking window --
@@ -1723,36 +2113,37 @@ class _HtmlTableSplitter:
                 # -- chunks later (`reconstruct_table_from_chunks()`) would otherwise see it reach
                 # -- into whatever rows follow in the reassembled table --
                 bounded_row = group[0].row_clipped_to_rows(group_bounds[0])
-                for text, html in self._iter_row_splits(
-                    # -- this generator can yield multiple fragments; size every fragment for
-                    # -- the continuation case because all but its first yield carry headers --
-                    bounded_row,
-                    maxlen=self._maxlen(False),
-                ):
-                    yield self._prepend_repeated_headers(text, html, is_first_chunk)
-                    is_first_chunk = False
+                yield from iter_nonblank_chunks(
+                    self._iter_row_splits(
+                        # -- this generator can yield multiple fragments; size every fragment for
+                        # -- the continuation case because all but its first yield carry headers --
+                        bounded_row,
+                        maxlen=self._maxlen(False),
+                    ),
+                    row_idx,
+                )
                 accum = _RowAccumulator(
                     maxlen=self._maxlen(is_first_chunk), measure=self._opts.measure
                 )
+                accum_row_idx = row_idx + 1
             else:
                 # -- A rowspan-bound group doesn't fit even in an empty chunking window; split it
                 # -- like an ordinary oversized row, re-materializing any covered column a
                 # -- fragment boundary separates from the row whose rowspan declares it.
-                for text, html in self._iter_oversized_group_splits(
+                for text, html, first_row_offset in self._iter_oversized_group_splits(
                     # -- this generator can yield multiple fragments; size every fragment for
                     # -- the continuation case because all but its first yield carry headers --
                     group,
                     maxlen=self._maxlen(False),
                 ):
-                    yield self._prepend_repeated_headers(text, html, is_first_chunk)
-                    is_first_chunk = False
+                    yield from iter_nonblank_chunks(((text, html),), row_idx + first_row_offset)
                 accum = _RowAccumulator(
                     maxlen=self._maxlen(is_first_chunk), measure=self._opts.measure
                 )
+                accum_row_idx = row_idx + len(group)
+            row_idx += len(group)
 
-        for text, html in accum.flush():
-            yield self._prepend_repeated_headers(text, html, is_first_chunk)
-            is_first_chunk = False
+        yield from iter_nonblank_chunks(accum.flush(), accum_row_idx)
 
     def _iter_rowspan_bound_row_groups(
         self,
@@ -1825,8 +2216,11 @@ class _HtmlTableSplitter:
 
     def _iter_oversized_group_splits(
         self, group: tuple[HtmlRow, ...], maxlen: int
-    ) -> Iterator[TextAndHtml]:
+    ) -> Iterator[tuple[str, str, int]]:
         """Split a rowspan-bound `group` too big to fit even an empty chunking window.
+
+        Generates (text, html, first_row_offset) triples, where `first_row_offset` is the index
+        within `group` of the first source row the fragment represents.
 
         Rows are packed in order like an ordinary sequence, falling back to `_iter_row_splits`
         for a single row still too big alone. A column covered only by an earlier row's
@@ -1851,6 +2245,7 @@ class _HtmlTableSplitter:
         fragment_blank_index = _GapIndex()
         fragment_text_expiry: list[tuple[int, int, int]] = []
         fragment_width = 0
+        fragment_first_idx = 0
         carry_measure_version = -1
         carry_measure_value = 0
         carry_probe_budget = 2 * max(maxlen, 256)
@@ -2171,7 +2566,7 @@ class _HtmlTableSplitter:
             candidate = f"{joined} {' '.join(texts)}" if joined else " ".join(texts)
             return self._opts.measure(candidate) <= maxlen
 
-        def flush_fragment() -> Iterator[TextAndHtml]:
+        def flush_fragment() -> Iterator[tuple[str, str, int]]:
             nonlocal fragment_cells, fragment_texts, fragment_text_count, fragment_char_len
             nonlocal fragment_blank_per_row
             nonlocal fragment_text_cover_per_row
@@ -2204,7 +2599,7 @@ class _HtmlTableSplitter:
             fragment_blank_index = _GapIndex()
             fragment_text_expiry = []
             fragment_width = 0
-            yield text, html
+            yield text, html, fragment_first_idx
 
         for idx, row in enumerate(group):
             for expired_col in active.expire(idx):
@@ -2240,6 +2635,8 @@ class _HtmlTableSplitter:
                 continue
 
             yield from flush_fragment()
+            # -- every path below starts a new fragment with this row --
+            fragment_first_idx = idx
 
             own_measure = self._opts.measure(" ".join(texts))
             own_fits = own_measure <= maxlen
@@ -2398,7 +2795,7 @@ class _HtmlTableSplitter:
                             pending_empty_cells += html[len("<table><tr>") : -len("</tr></table>")]
                             continue
                         if pending_output is not None:
-                            yield pending_output
+                            yield *pending_output, idx
                         if pending_empty_cells:
                             html = html.replace(
                                 "<table><tr>", f"<table><tr>{pending_empty_cells}", 1
@@ -2411,7 +2808,7 @@ class _HtmlTableSplitter:
                             html = html.replace(
                                 "</tr></table>", f"{pending_empty_cells}</tr></table>", 1
                             )
-                        yield text, html
+                        yield text, html, idx
             commit_spans(new_spans)
             if fragment_blank_per_row and not fragment_text_cover_per_row and new_spans:
                 yield from flush_fragment()
@@ -2725,23 +3122,108 @@ class _HtmlTableSplitter:
 
     def _maxlen(self, is_first_chunk: bool) -> int:
         """Available size for non-header row content of the next chunk."""
-        if is_first_chunk or not self._should_repeat_headers:
+        if is_first_chunk:
+            if not self._caption_text:
+                return self._opts.hard_max
+            # -- the first chunk carries the table caption, plus one separator --
+            return self._first_chunk_maxlen_with_caption
+
+        if not self._should_repeat_headers:
             return self._opts.hard_max
 
         # -- reserve one separator between repeated header text and chunk body text --
         return max(1, self._opts.hard_max - self._header_text_len - 1)
 
+    @cached_property
+    def _first_chunk_maxlen_with_caption(self) -> int:
+        """Row budget of the first chunk once the caption and its separator are reserved."""
+        return self._opts.hard_max - self._opts.measure(self._table_element.caption_text) - 1
+
+    @cached_property
+    def _caption_text(self) -> str:
+        """Caption text carried by the first chunk, or the empty string when not carried.
+
+        The caption is carried only when it fits beside the first rows: the first chunk must still
+        hold the leading rowspan-bound row group as whole rows, plus every header row repeated on
+        later chunks, within the hard limit. Otherwise the caption is omitted from every chunk,
+        for example when the first row is oversized, the caption itself is long, or the header
+        block is a `rowspan="0"` group clipped to its row-group. Carrying it would either exceed
+        the hard limit, starve an oversized first row into tiny fragments, or split the header
+        block that continuation chunks repeat (which reconstruction relies on).
+        """
+        caption_text = self._table_element.caption_text
+        if not caption_text:
+            return ""
+        if not self._caption_fits_with_first_rows:
+            logger.debug(
+                "Omitting the table caption from the chunks of a split table because it does not"
+                " fit beside the first rows within the chunk size limit."
+            )
+            return ""
+        return caption_text
+
+    @cached_property
+    def _caption_fits_with_first_rows(self) -> bool:
+        """True when the caption leaves room for the leading row group and the header block."""
+        maxlen = self._first_chunk_maxlen_with_caption
+        if maxlen < 1:
+            return False
+
+        accum = _RowAccumulator(maxlen=maxlen, measure=self._opts.measure)
+        row_count = 0
+        for group, group_bounds, group_is_clipped in self._iter_rowspan_bound_row_groups():
+            if not accum.will_fit(group) or (
+                accum.last_row_group_key is not None
+                and group[0].row_group_key is not accum.last_row_group_key
+                and accum.crosses_a_row_group_unsafely_if_extended
+            ):
+                return False
+            accum.add_rows(group, group_bounds, is_clipped=group_is_clipped)
+            row_count += len(group)
+            if row_count >= self.carried_over_header_row_count:
+                break
+        return True
+
+    def _prepend_caption(self, text: str, html: str) -> TextAndHtml:
+        """Prepend the table caption, if carried, to the first chunk."""
+        caption_text = self._caption_text
+        if not caption_text:
+            return text, html
+
+        chunk_text = f"{caption_text} {text}" if text else caption_text
+        html_inner = html.removeprefix("<table>")
+        return chunk_text, f"<table>{self._table_element.caption_html}{html_inner}"
+
     def _prepend_repeated_headers(self, text: str, html: str, is_first_chunk: bool) -> TextAndHtml:
-        """Prepend repeated header rows to continuation chunk when enabled."""
-        if is_first_chunk or not self._should_repeat_headers:
+        """Prepend the caption to the first chunk and repeated header rows to the others."""
+        if is_first_chunk:
+            return self._prepend_caption(text, html)
+        if not self._should_repeat_headers:
             return text, html
 
         header_text = self._header_text
         chunk_text = f"{header_text} {text}" if header_text and text else (header_text or text)
+        return chunk_text, self._prepend_header_rows_html(html, self._header_rows_html)
 
+    @staticmethod
+    def _prepend_header_rows_html(html: str, header_rows_html: str) -> str:
+        """Insert `header_rows_html` ahead of the rows in `html`, a `<table>` fragment."""
         html_inner = html.removeprefix("<table>").removesuffix("</table>")
-        chunk_html = f"<table>{self._header_rows_html}{html_inner}</table>"
-        return chunk_text, chunk_html
+        return f"<table>{header_rows_html}{html_inner}</table>"
+
+    def _original_header_rows_html(self, n: int) -> str:
+        """HTML for the first `n` header rows when the first chunk must carry them itself.
+
+        Matches the repeated copies on continuation chunks so reconstruction can pair them up. When
+        the header markup is too big to repeat, uses the compact row HTML a chunk's own rows have.
+        """
+        rows = self._header_rows[:n]
+        if not self._should_repeat_headers:
+            return "".join(row.html_clipped_to_rows(n - i) for i, row in enumerate(rows))
+        rows_html = "".join(
+            self._as_header_row_html(row, max_rowspan=n - i) for i, row in enumerate(rows)
+        )
+        return f"<thead>{rows_html}</thead>"
 
     @staticmethod
     def _as_header_row_html(row: HtmlRow, max_rowspan: int) -> str:
@@ -2806,8 +3288,15 @@ class _TextSplitter:
 
     def __init__(self, opts: ChunkingOptions):
         self._opts = opts
+        self._max_token_chars: int | None = None
 
-    def __call__(self, s: str) -> tuple[str, str]:
+    def __call__(
+        self,
+        s: str,
+        prefix_len: int = 0,
+        *,
+        on_prefix_dropped: Callable[[], None] | None = None,
+    ) -> tuple[str, str]:
         """Return pair of strings split from `s` on the best match of configured patterns.
 
         The first string is the split, the second is the remainder of the string. The split string
@@ -2820,12 +3309,15 @@ class _TextSplitter:
         An `s` that is already less than the maximum length is returned unchanged with no remainder.
         This allows this function to be called repeatedly with the remainder until it is consumed
         and returns a remainder of "".
+
+        `on_prefix_dropped`, when supplied, is called only when the synthetic prefix is discarded.
+        This lets the caller discard that prefix's time provenance without comparing text values.
         """
         maxlen = self._opts.hard_max
 
         # -- for token counting, use the measurement abstraction for size check --
         if self._opts.use_token_counting:
-            if self._opts.measure(s) <= maxlen:
+            if self._fits_token_budget(s):
                 return s, ""
             return self._split_by_tokens(s)
 
@@ -2840,6 +3332,8 @@ class _TextSplitter:
             if (
                 # -- no available split with this separator --
                 not fragment
+                # -- the first split must include text beyond a carried prefix --
+                or (prefix_len and len(fragment) <= prefix_len)
                 # -- split did not progress, consuming part of the string --
                 or len(remainder) >= len(s)
             ):
@@ -2849,7 +3343,65 @@ class _TextSplitter:
         # -- the terminal "" pattern is not actually executed via regex since its implementation is
         # -- trivial and provides a hard back-stop here in this method. No separator is used between
         # -- tail and remainder on arb-char split.
+        # The prefix and separator are synthetic. Drop them when they leave no room for source
+        # text; otherwise a hard split can emit only the carried overlap.
+        if prefix_len and len(s[:maxlen].rstrip()) <= prefix_len:
+            if on_prefix_dropped is not None:
+                on_prefix_dropped()
+            return self(s[prefix_len:])
         return s[:maxlen].rstrip(), s[maxlen - self._opts.overlap :].lstrip()
+
+    def _fits_token_budget(self, s: str) -> bool:
+        """True when `s` fits within the configured token budget.
+
+        Doubling prefixes of `s` are measured before the whole string, and the whole `s` is
+        measured only when every probe fits or when the character-length bound leaves a whole
+        measurement possible. A text-only table routes its complete flattened text through here,
+        which made this check quadratic when the whole remainder was processed for every chunk;
+        both probes and the bound keep per-call work independent of the suffix length.
+
+        Token counts are not monotone in prefix length -- truncating a run can make the prefix
+        tokenize to one more token than the completed run (``'0' * 15`` is two GPT-2 tokens but
+        ``'0' * 16`` is one). A prefix overflow therefore does not reject `s` by itself: token
+        counting is done on the whole string unless the character-length bound already exceeds
+        the budget, in which case no unread suffix can bring the count under. The bound needs no
+        encoding of the suffix, so it stays consistent with the tokenizer's accepted input
+        (e.g. lone surrogate code units) and linear in the suffix length.
+        """
+        maxlen = self._opts.hard_max
+        measure = self._opts.measure
+        token_counter = self._opts.token_counter
+        n = len(s)
+        end = min(n, 256)
+
+        while True:
+            if measure(s[:end]) > maxlen:
+                if end == n:
+                    return False
+                # -- conservative rejection that does not touch the unread suffix: each --
+                # -- character occupies at least one byte and a token covers at most --
+                # -- `max_token_bytes` of them, so this floor holds for the whole string -- #
+                # -- without encoding it (a text-only table re-splits a barely shorter -- #
+                # -- suffix per chunk, so encoding the suffix here is quadratic) -- #
+                assert token_counter is not None  # token mode is the only caller
+                self._max_token_chars = maxlen * token_counter.max_token_bytes
+                if n > self._max_token_chars:
+                    return False
+                return measure(s) <= maxlen
+            if end == n:
+                return True
+            end = min(n, 2 * end)
+
+    def _measure_token_candidate(self, text: str) -> int:
+        """Count a split candidate, returning an over-budget value for impossible fits.
+
+        A probe just past a long whitespace run can turn previously trimmed whitespace into
+        internal text. Reuse the bound from `_fits_token_budget` on the actual candidate,
+        without forcing a vocabulary scan for small inputs.
+        """
+        if self._max_token_chars is not None and len(text) > self._max_token_chars:
+            return self._opts.hard_max + 1
+        return self._opts.measure(text)
 
     def _split_by_tokens(self, s: str) -> tuple[str, str]:
         """Split text `s` on a separator boundary while respecting token limits.
@@ -2861,67 +3413,178 @@ class _TextSplitter:
         maxlen = self._opts.hard_max
         overlap = self._opts.overlap
         measure = self._opts.measure
+        if self._max_token_chars is not None and len(s) > self._max_token_chars:
+            measure = self._measure_token_candidate
+
+        # -- bound the prospective chunk window: the last prefix position probed as fitting,
+        # -- padded by a short margin so partial-token effects cannot hide a fitting candidate
+        # -- just beyond it. The separator search is restricted to this window; without it a
+        # -- separator-dense string makes the search quadratic in its length (a text-only table
+        # -- routes its whole flattened text through here when HTML is disabled).
+        window_end = self._token_window_end(s, maxlen, measure)
+        search_end = min(len(s), window_end + 16)
 
         # -- try each separator in order of preference --
-        for pattern, _ in self._patterns:
-            # -- find all matches of this separator in the string --
-            # -- note: (?r) flag makes finditer return matches right-to-left --
-            matches = list(pattern.finditer(s))
-            # -- iterate through matches (already right-to-left due to (?r) flag) --
-            for match in matches:
+        for pattern, sep_len in self._patterns:
+            # -- candidates inside one whitespace run all trim to the same fragment and --
+            # -- lstrip to the same remainder; evaluate the run once and skip the rest -- #
+            skip_from = -1
+            # -- note: the (?r) flag makes finditer return matches right-to-left; the endpos
+            # -- restriction means only candidates inside the token window are visited --
+            for match in pattern.finditer(s, 0, min(len(s), search_end + sep_len)):
                 match_start, match_end = match.span()
-                fragment = s[:match_start].rstrip()
-                # -- check if fragment fits within token limit --
-                if measure(fragment) <= maxlen:
-                    # -- skip if fragment is too short (needs at least some content) --
-                    if measure(fragment) == 0:
-                        continue
+                if skip_from >= 0 and match_start >= skip_from:
+                    continue
+                fragment = self._trimmed_prefix(s, match_start)
+                fragment_tokens = measure(fragment)
+                # -- a prefix wholly covered by overlap cannot make progress -- #
+                if (
+                    fragment
+                    and fragment_tokens <= maxlen
+                    and (overlap == 0 or fragment_tokens > overlap)
+                ):
                     raw_remainder = s[match_end:].lstrip()
                     # -- add overlap if configured --
                     if overlap > 0:
                         # -- token-based overlap: find tail with ~overlap tokens --
                         tail = self._get_token_overlap_tail(fragment, overlap)
-                        overlapped_remainder = tail + " " + raw_remainder
-                        return fragment, overlapped_remainder
-                    return fragment, raw_remainder
+                        overlapped_remainder = (
+                            (tail + " " + raw_remainder) if tail else raw_remainder
+                        )
+                        if len(overlapped_remainder) < len(s):
+                            return fragment, overlapped_remainder
+                    elif len(raw_remainder) < len(s):
+                        return fragment, raw_remainder
+                # -- every separator in this whitespace run produces the same fragment and --
+                # -- remainder, so the next candidate can start left of the whole run -- #
+                run_start = match_start
+                while run_start > 0 and s[run_start - 1].isspace():
+                    run_start -= 1
+                skip_from = run_start
 
-        # -- fallback: split on whitespace boundary using binary search to find token limit --
-        # -- find the approximate character position that corresponds to maxlen tokens --
+        # -- fallback: split on a whitespace boundary near the end of the token window --
         # -- Position zero cannot make progress. If even the first code point exceeds the token
-        # -- budget, retain `best_pos == 1` and tolerate that indivisible overflow.
-        low, high = 1, len(s)
-        best_pos = max(overlap + 1, 1)  # -- minimum viable position --
+        # -- budget, `_token_window_end()` retains `1` and tolerates that indivisible overflow.
+        best_pos = window_end
 
-        while low <= high:
-            mid = (low + high) // 2
-            if measure(s[:mid]) <= maxlen:
-                best_pos = mid
-                low = mid + 1
-            else:
-                high = mid - 1
-
-        # -- try to find a whitespace boundary near best_pos, searching backwards --
+        # -- Try whitespace positions right-to-left, but evaluate each whitespace run once: --
+        # -- above position zero every position in a run emits the same candidate (`rstrip` -- #
+        # -- removes the whole trailing run), and slicing a prefix per position makes this -- #
+        # -- scan quadratic on a long indentation run. A run starting at position zero is the -- #
+        # -- one exception: its prefixes are all whitespace, which `_emitted_prefix` keeps as -- #
+        # -- content, so each position there emits a different candidate and is visited one -- #
+        # -- at a time (the window probe keeps their count small, since an all-whitespace -- #
+        # -- prefix is never stripped and overflows within a short length) -- #
         split_pos = best_pos
-        for i in range(best_pos, max(overlap, 0), -1):
-            if i < len(s) and s[i].isspace():
+        i = min(best_pos, len(s) - 1)
+        while i > 0:
+            if not s[i].isspace():
+                i -= 1
+                continue
+            cand_fragment = self._emitted_prefix(s, i)
+            measure_value = measure(cand_fragment)
+            if cand_fragment and measure_value > 0 and (overlap == 0 or measure_value > overlap):
                 split_pos = i
                 break
+            run_start = i
+            while run_start > 0 and s[run_start - 1].isspace():
+                run_start -= 1
+            if run_start > 0:
+                i = run_start - 1
+            else:
+                i -= 1
 
         # -- ensure the fragment still fits after whitespace adjustment --
-        fragment = s[:split_pos].rstrip()
-        if measure(fragment) > maxlen and split_pos > overlap + 1:
-            # -- whitespace boundary pushed us over; use the binary search result directly --
-            fragment = s[:best_pos].rstrip()
+        fragment = self._emitted_prefix(s, split_pos)
+        if not fragment or measure(fragment) > maxlen:
+            fragment = self._emitted_prefix(s, best_pos)
             split_pos = best_pos
 
-        raw_remainder = s[split_pos:].lstrip()
+        if not fragment:
+            fragment = s[: max(1, best_pos)]
+            split_pos = len(fragment)
+
+        is_whitespace_split = split_pos < len(s) and s[split_pos].isspace()
+        # -- A trailing whitespace run is trimmed from the fragment, so the cut has --
+        # -- whitespace on the left even when the next source character is not space -- #
+        left_trimmed = split_pos > len(fragment)
+        # -- A whitespace-only fragment is content here (long code indentation), not a -- #
+        # -- separator, so the rest of that whitespace must stay in the remainder. -- #
+        if is_whitespace_split and fragment.strip():
+            raw_remainder = s[split_pos:].lstrip()
+        else:
+            raw_remainder = s[split_pos:]
 
         if overlap > 0 and fragment:
             tail = self._get_token_overlap_tail(fragment, overlap)
-            overlapped_remainder = tail + " " + raw_remainder
-            return fragment, overlapped_remainder
+            # -- do not fuse words across whitespace the split discarded on either side -- #
+            sep = " " if (is_whitespace_split or left_trimmed) else ""
+            overlapped_remainder = (tail + sep + raw_remainder) if tail else raw_remainder
+            if len(overlapped_remainder) < len(s):
+                return fragment, overlapped_remainder
 
-        return fragment, raw_remainder
+        # -- progress guarantee: remainder must strictly consume content from s --
+        remainder = raw_remainder
+        if len(remainder) >= len(s):
+            # -- fallback to hard back-stop: consume at least one character --
+            remainder = s[max(1, split_pos) :]
+
+        return fragment, remainder
+
+    def _token_window_end(self, s: str, maxlen: int, measure: Callable[[str], int]) -> int:
+        """Last prefix length probed as fitting within `maxlen` tokens, at least 1.
+
+        1 is the minimum so position zero cannot cause a non-progressing split; when even
+        `s[:1]` exceeds the budget, `1` is returned and that indivisible overflow is tolerated,
+        matching the fallback in `_split_by_tokens()`.
+
+        Probes by doubling, then binary search, so the number of tokenizer calls is logarithmic
+        in `len(s)`. Prefix token counts are not strictly monotone in prefix length (a trailing
+        partial word can tokenize into more tokens than the completed word), so this is a
+        consistent approximation like the fallback's; callers pad it by a short margin before
+        bounding a search so a fitting candidate just beyond the probe cannot be lost.
+
+        Each probe measures the text a split there would actually emit (see `_emitted_prefix`),
+        not the raw slice. Measuring a raw leading-whitespace prefix as `""` would let the window
+        grow across a long indentation run and make the fallback scan quadratic.
+        """
+        n = len(s)
+        low, high = 1, 1
+
+        # -- exponential probe: find a prefix length whose emitted text overflows the budget --
+        while high < n:
+            high = min(n, max(2 * high, 256))
+            if measure(self._emitted_prefix(s, high)) > maxlen:
+                break
+            low = high
+
+        if low == n:
+            return n
+
+        # -- refine between the last fitting length and the first overflowing one --
+        while high - low > 1:
+            mid = (low + high) // 2
+            if measure(self._emitted_prefix(s, mid)) <= maxlen:
+                low = mid
+            else:
+                high = mid
+
+        return low
+
+    @staticmethod
+    def _trimmed_prefix(s: str, end: int) -> str:
+        """Text before `end` after the trailing whitespace every split removes."""
+        return s[:end].rstrip()
+
+    @staticmethod
+    def _emitted_prefix(s: str, end: int) -> str:
+        """Text a split at `end` would emit before whitespace trimming.
+
+        Splits strip trailing whitespace, but a prefix made only of whitespace must not become
+        an empty chunk: long code indentation is content and is emitted as-is. No prefix of a
+        non-empty string is empty, which keeps splits making progress.
+        """
+        return _TextSplitter._trimmed_prefix(s, end) or s[:end]
 
     def _get_token_overlap_tail(self, text: str, target_tokens: int) -> str:
         """Extract tail of text containing approximately `target_tokens` tokens.
@@ -3187,19 +3850,39 @@ class PreChunkCombiner:
     def __init__(self, pre_chunks: Iterable[PreChunk], opts: ChunkingOptions):
         self._pre_chunks = pre_chunks
         self._opts = opts
+        self._current_page_number: int | None = None
 
     def iter_combined_pre_chunks(self) -> Iterator[PreChunk]:
         """Generate pre-chunk objects, combining `PreChunk` objects when they'll fit in window."""
         accum = _PreChunkAccumulator(self._opts)
 
         for pre_chunk in self._pre_chunks:
-            # -- finish accumulating pre-chunk when it's full --
-            if not accum.will_fit(pre_chunk):
+            # -- finish accumulating pre-chunk when it's full or the next one is on a new page --
+            if self._is_on_new_page(pre_chunk) or not accum.will_fit(pre_chunk):
                 yield from accum.flush()
 
             accum.add_pre_chunk(pre_chunk)
 
         yield from accum.flush()
+
+    def _is_on_new_page(self, pre_chunk: PreChunk) -> bool:
+        """True when `pre_chunk` starts a page that must not be combined with the prior page.
+
+        Must be called exactly once for each pre-chunk because it tracks the current page. Pages are
+        tracked like `is_on_next_page()` does, such that the page-boundaries respected here are the
+        ones the pre-chunker broke on: a document that starts without a page-number starts on page 1
+        and a pre-chunk without a page-number continues the current page.
+        """
+        if self._opts.combine_across_pages:
+            return False
+
+        prior_page_number = self._current_page_number
+        page_number = pre_chunk.last_page_number
+        if page_number is None:
+            page_number = 1 if prior_page_number is None else prior_page_number
+        self._current_page_number = page_number
+
+        return prior_page_number is not None and page_number != prior_page_number
 
 
 class _PreChunkAccumulator:
@@ -3225,9 +3908,31 @@ class _PreChunkAccumulator:
     def __init__(self, opts: ChunkingOptions) -> None:
         self._opts = opts
         self._pre_chunk: PreChunk | None = None
+        self._pending_elements: list[Element] = []
+        self._character_length: int | None = None
+        self._contains_table = False
+        # -- token counts (and custom measures) are not additive across text boundaries --
+        self._incremental_characters = (
+            not opts.use_token_counting
+            and getattr(opts.measure, "__func__", None) is ChunkingOptions.measure
+        )
+        self._use_incremental_characters = self._incremental_characters
 
     def add_pre_chunk(self, pre_chunk: PreChunk) -> None:
         """Add a pre-chunk to the accumulator for possible combination with next pre-chunk."""
+        self._prepare_for(pre_chunk)
+        if self._use_incremental_characters:
+            if self._pre_chunk is None:
+                self._pre_chunk = pre_chunk
+            else:
+                self._character_length = self._combined_character_length(pre_chunk)
+                self._pending_elements.extend(pre_chunk._elements)
+            if self._opts.isolate_table:
+                self._contains_table = self._contains_table or _elements_contain_table_family(
+                    pre_chunk._elements
+                )
+            return
+
         self._pre_chunk = (
             pre_chunk if self._pre_chunk is None else self._pre_chunk.combine(pre_chunk)
         )
@@ -3241,9 +3946,13 @@ class _PreChunkAccumulator:
         if not self._pre_chunk:
             return
         # -- otherwise generate the combined pre-chunk --
+        self._combine_pending_elements()
         yield self._pre_chunk
         # -- and reset the accumulator (to empty) --
         self._pre_chunk = None
+        self._character_length = None
+        self._contains_table = False
+        self._use_incremental_characters = self._incremental_characters
 
     def will_fit(self, pre_chunk: PreChunk) -> bool:
         """True when there is room for `pre_chunk` in accumulator.
@@ -3256,7 +3965,57 @@ class _PreChunkAccumulator:
         if self._pre_chunk is None:
             return True
 
+        self._prepare_for(pre_chunk)
+        if self._use_incremental_characters:
+            if self._opts.isolate_table and (
+                self._contains_table or _elements_contain_table_family(pre_chunk._elements)
+            ):
+                return False
+            if self._current_character_length >= self._opts.combine_text_under_n_chars:
+                return False
+            return self._combined_character_length(pre_chunk) <= self._opts.hard_max
+
         return self._pre_chunk.can_combine(pre_chunk)
+
+    def _combine_pending_elements(self) -> None:
+        """Flatten the accepted sections once, retaining the first pre-chunk's overlap state."""
+        if not self._pending_elements:
+            return
+        assert self._pre_chunk is not None
+        self._pre_chunk = self._pre_chunk.combine(
+            PreChunk(self._pending_elements, overlap_prefix="", opts=self._opts)
+        )
+        self._pending_elements = []
+
+    def _combined_character_length(self, pre_chunk: PreChunk) -> int:
+        """Size after adding the new section's text, without its redundant overlap prefix."""
+        segments = pre_chunk._iter_text_segments()
+        if pre_chunk._overlap_prefix:
+            next(segments)
+        size = count = 0
+        for segment in segments:
+            size += len(segment)
+            count += 1
+        separator_count = max(0, count - 1) + bool(count and self._current_character_length)
+        return (
+            self._current_character_length + size + separator_count * len(self._opts.text_separator)
+        )
+
+    @property
+    def _current_character_length(self) -> int:
+        """Length of accepted text, including only the first section's overlap prefix."""
+        if self._character_length is None:
+            assert self._pre_chunk is not None
+            self._character_length = len(self._pre_chunk._text)
+        return self._character_length
+
+    def _prepare_for(self, pre_chunk: PreChunk) -> None:
+        """Keep custom pre-chunks or differing option objects on their original combine path."""
+        if self._use_incremental_characters and (
+            type(pre_chunk) is not PreChunk or pre_chunk._opts is not self._opts
+        ):
+            self._combine_pending_elements()
+            self._use_incremental_characters = False
 
 
 # ================================================================================================
@@ -3303,7 +4062,7 @@ def is_on_next_page() -> BoundaryPredicate:
         # -- document. That page could be numbered (page_number is non-None) or not. If it is not
         # -- numbered we assign it page-number 1.
         if is_first:
-            current_page_number = page_number or 1
+            current_page_number = 1 if page_number is None else page_number
             is_first = False
             return False
 
