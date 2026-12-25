@@ -69,6 +69,7 @@ from unstructured.partition.pdf_image.pdfminer_processing import (
 )
 from unstructured.partition.pdf_image.pdfminer_utils import (
     PDFMinerConfig,
+    drop_offpage_text_lines,
     get_text_with_deduplication,
     open_pdfminer_pages_generator,
     overlaps_page,
@@ -594,6 +595,7 @@ def _process_pdfminer_pages(
             metadata_last_modified=metadata_last_modified,
             languages=languages,
             annotation_threshold=annotation_threshold,
+            pdfminer_config=pdfminer_config,
         )
         for page_number, (page, page_layout) in enumerate(
             open_pdfminer_pages_generator(fp, password=password, pdfminer_config=pdfminer_config),
@@ -632,6 +634,7 @@ def _pdfminer_pages_have_text(
             metadata_last_modified=metadata_last_modified,
             languages=languages,
             annotation_threshold=annotation_threshold,
+            pdfminer_config=pdfminer_config,
         )
         if _has_text_element(page_elements):
             return True
@@ -650,6 +653,7 @@ def _pdfminer_page_elements(
     metadata_last_modified: Optional[str],
     languages: Optional[list[str]],
     annotation_threshold: Optional[float],
+    pdfminer_config: Optional[PDFMinerConfig] = None,
 ) -> list[Element]:
     """Builds the elements of one page from its pdfminer page and layout."""
     width, height = page_layout.width, page_layout.height
@@ -667,6 +671,7 @@ def _pdfminer_page_elements(
     for obj in page_layout:
         if not overlaps_page(obj, page_layout):
             continue
+        obj = drop_offpage_text_lines(obj, page_layout, pdfminer_config)
         x1, y1, x2, y2 = rect_to_bbox(obj.bbox, height)
         bbox = (x1, y1, x2, y2)
 

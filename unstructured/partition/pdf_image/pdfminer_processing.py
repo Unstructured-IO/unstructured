@@ -17,6 +17,7 @@ from unstructured.documents.elements import CoordinatesMetadata, ElementType
 from unstructured.partition.pdf_image.pdfminer_utils import (
     PDFMinerConfig,
     _is_duplicate_char,
+    drop_offpage_text_lines,
     extract_image_objects,
     extract_text_objects,
     get_text_with_deduplication,
@@ -492,6 +493,9 @@ def process_page_layout_from_pdfminer(
     annotation_threshold = env_config.PDF_ANNOTATION_THRESHOLD
 
     for obj in page_layout:
+        if isinstance(obj, LTTextBox):
+            # -- link offsets count the text of the whole box, so leave out what is not returned --
+            obj = drop_offpage_text_lines(obj, page_layout)
         x1, y1, x2, y2 = rect_to_bbox(obj.bbox, page_height)
         bbox = (x1, y1, x2, y2)
 

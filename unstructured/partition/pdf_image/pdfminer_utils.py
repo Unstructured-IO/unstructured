@@ -1,3 +1,4 @@
+import copy
 import os
 import re
 import tempfile
@@ -9,6 +10,7 @@ from pdfminer.cmapdb import CMap, CMapDB
 from pdfminer.converter import PDFPageAggregator
 from pdfminer.layout import (
     LAParams,
+    LTAnno,
     LTChar,
     LTComponent,
     LTContainer,
@@ -16,6 +18,7 @@ from pdfminer.layout import (
     LTImage,
     LTItem,
     LTPage,
+    LTTextBox,
     LTTextLine,
 )
 from pdfminer.pdffont import PDFCIDFont, PDFFontError
@@ -289,12 +292,15 @@ class CustomPDFResourceManager(PDFResourceManager):
         return super().get_font(objid, spec)
 
 
+US_LETTER = (0.0, 0.0, 612.0, 792.0)
+
+
 class CustomPDFPageInterpreter(PDFPageInterpreter):
     """a custom pdfminer page interpreter that adds character render mode information to LTChar
     object as `rendermode` attribute. This is intended to be used to detect invisible text.
 
-    It also interprets each page with its MediaBox endpoints ordered (lower-left first), see
-    `process_page`."""
+    It also interprets each page with a usable MediaBox whose endpoints are ordered (lower-left
+    first), see `process_page`."""
 
     def process_page(self, page: PDFPage) -> None:
         """Interpret `page` after ordering its MediaBox endpoints.
@@ -304,8 +310,14 @@ class CustomPDFPageInterpreter(PDFPageInterpreter):
         but builds the `LTPage` box from the absolute width and height at the origin, so
         reversed endpoints would shift every item away from the page box. Ordering the endpoints
         first keeps content and page box in the same frame.
+
+        A MediaBox without any area becomes US Letter, the size PDFium renders such a page at and
+        pdfminer's own default for a missing or malformed MediaBox. Otherwise all of the page's
+        text would count as off the page.
         """
         x0, y0, x1, y1 = page.mediabox
+        if x0 == x1 or y0 == y1:
+            x0, y0, x1, y1 = US_LETTER
         page.mediabox = (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
         super().process_page(page)
 
@@ -351,13 +363,14 @@ class PDFMinerConfig(BaseModel):
     detect_vertical: Optional[bool] = None
 
 
+def _get_laparams(pdfminer_config: Optional[PDFMinerConfig] = None) -> LAParams:
+    return LAParams(**(pdfminer_config.model_dump(exclude_none=True) if pdfminer_config else {}))
+
+
 def init_pdfminer(pdfminer_config: Optional[PDFMinerConfig] = None):
     rsrcmgr = CustomPDFResourceManager()
 
-    laparams_kwargs = pdfminer_config.model_dump(exclude_none=True) if pdfminer_config else {}
-    laparams = LAParams(**laparams_kwargs)
-
-    device = CustomPDFPageAggregator(rsrcmgr, laparams=laparams)
+    device = CustomPDFPageAggregator(rsrcmgr, laparams=_get_laparams(pdfminer_config))
     interpreter = CustomPDFPageInterpreter(rsrcmgr, device)
 
     return device, interpreter
@@ -412,6 +425,53 @@ def overlaps_page(item: LTComponent, page_layout: LTPage) -> bool:
         and item.y0 < page_layout.y1
         and item.y1 > page_layout.y0
     )
+
+
+def drop_offpage_text_lines(
+    item: LTItem, page_layout: LTPage, pdfminer_config: Optional[PDFMinerConfig] = None
+) -> LTItem:
+    """Return `item` without the text lines that lie entirely outside the page.
+
+    A text box or figure can hold both visible and off-page text. Whole lines are kept or dropped,
+    so a line that straddles a page edge keeps all of its text. The rest keeps its order, and
+    `item` itself is returned when nothing has to be dropped; it is never modified.
+
+    A text box is rebuilt from its remaining lines, so its box spans only those. The characters
+    directly inside a figure are not grouped into lines by pdfminer's page analysis, so they are
+    grouped here with the same settings. A space takes the place of each dropped line, because the
+    text before and after it was not adjacent. Everything else in the figure stays, since its
+    images and shapes separate paragraphs.
+    """
+    if isinstance(item, LTTextBox):
+        lines = [line for line in item if overlaps_page(line, page_layout)]
+        if len(lines) == len(item):
+            return item
+        text_box = type(item)()
+        text_box.index = item.index
+        text_box.extend(lines)
+        return text_box
+
+    if not isinstance(item, LTFigure):
+        return item
+
+    chars = [child for child in item if isinstance(child, LTChar)]
+    replacements: dict[int, List[LTItem]] = {}
+    if not all(overlaps_page(char, page_layout) for char in chars):
+        for line in item.group_objects(_get_laparams(pdfminer_config), chars):
+            if not overlaps_page(line, page_layout):
+                line_chars = [char for char in line if isinstance(char, LTChar)]
+                replacements.update({id(char): [] for char in line_chars})
+                replacements[id(line_chars[0])] = [LTAnno(" ")]
+    for child in item:
+        if isinstance(child, LTFigure):
+            visible_child = drop_offpage_text_lines(child, page_layout, pdfminer_config)
+            if visible_child is not child:
+                replacements[id(child)] = [visible_child]
+    if not replacements:
+        return item
+    figure = copy.copy(item)
+    figure._objs = [new for child in item for new in replacements.get(id(child), [child])]
+    return figure
 
 
 def rect_to_bbox(
