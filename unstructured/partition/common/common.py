@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import copy
 import numbers
 import os
@@ -276,6 +277,47 @@ def _decode_soffice_output(raw: bytes) -> str:
     return raw.decode("utf-8", errors="backslashreplace").strip()
 
 
+# -- conversions take seconds, minutes for a huge file; past this `soffice` is considered hung --
+_SOFFICE_TIMEOUT_SECONDS = 600
+
+
+def _run_soffice(command: list[str]) -> subprocess.CompletedProcess[bytes]:
+    """Run a `soffice` command and capture its output, giving up on a `soffice` that hangs.
+
+    `subprocess.run(..., timeout=...)` is not enough because `soffice` is only a launcher and the
+    timeout would leave the `soffice.bin` it started running. LibreOffice forwards all later
+    conversions to that process, so they would hang as well.
+    """
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=_SOFFICE_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired as e:
+            raise TimeoutError(
+                f"soffice did not finish within {_SOFFICE_TIMEOUT_SECONDS} seconds and was stopped"
+            ) from e
+        finally:
+            _kill_process_tree(process)
+    return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+
+def _kill_process_tree(process: subprocess.Popen[bytes]) -> None:
+    """Kill `process` and everything it started, unless it has already finished."""
+    if process.poll() is not None:
+        return
+    descendants: list[psutil.Process] = []
+    with contextlib.suppress(psutil.Error):
+        descendants = psutil.Process(process.pid).children(recursive=True)
+    for descendant in descendants:
+        with contextlib.suppress(psutil.Error):
+            descendant.kill()
+    if descendants:
+        # -- `soffice` reaps `soffice.bin` and ends by itself. Killing it first would leave a zombie
+        # -- in containers without an init process, and `_is_soffice_running()` counts zombies --
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            process.wait(timeout=5)
+    process.kill()
+
+
 def convert_office_doc(
     input_filename: str,
     output_directory: str,
@@ -298,6 +340,14 @@ def convert_office_doc(
         for details.
     wait_for_soffice_ready_time_out: int
         The max wait time in seconds for soffice to become available to run
+
+    Raises
+    ------
+    FileNotFoundError
+        If soffice is not installed.
+    TimeoutError
+        If soffice does not finish within ten minutes, for example because it hangs. The processes
+        that this call started are killed, so they do not block the conversions that follow.
 
     References
     ----------
@@ -324,7 +374,7 @@ def convert_office_doc(
         # only one soffice process can be ran
         wait_time = 0
         sleep_time = 0.1
-        output = subprocess.run(command, capture_output=True)
+        output = _run_soffice(command)
         message = _decode_soffice_output(output.stdout)
         # we can't rely on returncode unfortunately because on macOS it would return 0 even when the
         # command failed to run; instead we have to rely on the stdout being empty as a sign of the
@@ -334,7 +384,7 @@ def convert_office_doc(
             if _is_soffice_running():
                 sleep(sleep_time)
             else:
-                output = subprocess.run(command, capture_output=True)
+                output = _run_soffice(command)
                 message = _decode_soffice_output(output.stdout)
     except FileNotFoundError:
         raise FileNotFoundError(
