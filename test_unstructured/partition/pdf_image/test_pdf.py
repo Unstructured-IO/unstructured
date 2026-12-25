@@ -2744,9 +2744,6 @@ def test_scan_pdf_complexity_does_not_trust_the_page_count_or_an_interrupted_sca
     class MiscountedPages:
         length_reads = 0
 
-        def __bool__(self):
-            return True
-
         def __len__(self):
             self.length_reads += 1
             return 3
@@ -2759,7 +2756,7 @@ def test_scan_pdf_complexity_does_not_trust_the_page_count_or_an_interrupted_sca
     pages = MiscountedPages()
 
     assert _scan_stub_pages(pages) == (pdf.PdfComplexity.VECTOR_HEAVY, None)
-    assert pages.length_reads == 0
+    assert pages.length_reads == 1  # only to see whether the PDF has any pages
 
 
 @pytest.mark.parametrize("vector_heavy_first", [True, False])

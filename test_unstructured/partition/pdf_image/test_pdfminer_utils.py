@@ -887,6 +887,26 @@ def test_open_pdfminer_pages_generator_rejects_pages_that_were_not_checked(check
         list(open_pdfminer_pages_generator(file, skip_pages=skip_pages))
 
 
+def test_open_pdfminer_pages_generator_repairs_the_right_page_beside_a_skipped_one(monkeypatch):
+    file, page_object_numbers, _ = _pdf_with_one_font_per_page(rotations=[0, 0, 0])
+    skip_pages = PagesToSkip(frozenset({0}), page_object_numbers)
+    process_page = CustomPDFPageInterpreter.process_page
+    failures = [PSSyntaxError]
+
+    def failing_once(self, page):
+        if failures:
+            raise failures.pop()
+        process_page(self, page)
+
+    monkeypatch.setattr(CustomPDFPageInterpreter, "process_page", failing_once)
+
+    layouts = [layout for _, layout in open_pdfminer_pages_generator(file, skip_pages=skip_pages)]
+
+    assert failures == []
+    texts = ["".join(obj.get_text() for obj in layout).strip() for layout in layouts]
+    assert texts == ["", "Page 1", "Page 2"]
+
+
 def test_open_pdfminer_pages_generator_does_not_read_a_repaired_copy_when_skipping_pages():
     """The repaired copy has other object numbers, so the skipped page cannot be found in it."""
     file, page_object_numbers, _ = _pdf_with_one_font_per_page(rotations=[0, 0])
