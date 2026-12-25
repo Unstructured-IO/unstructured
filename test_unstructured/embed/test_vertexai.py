@@ -1,3 +1,9 @@
+import json
+import os
+import stat
+
+import pytest
+
 from unstructured.documents.elements import Text
 from unstructured.embed.vertexai import VertexAIEmbeddingConfig, VertexAIEmbeddingEncoder
 
@@ -49,3 +55,39 @@ def test_other_models_keep_batched_requests(mocker):
     encoder.embed_documents(elements=[Text("one"), Text("three")])
 
     mock_client.embed_documents.assert_called_once_with(["one", "three"])
+
+
+@pytest.fixture
+def credentials_path(tmp_path, monkeypatch):
+    """Redirect the key file from "/tmp" to `tmp_path`."""
+    name = "google-vertex-app-credentials.json"
+    path = tmp_path / name
+    original_join = os.path.join
+
+    def redirected_join(*parts):
+        return str(path) if parts == ("/tmp", name) else original_join(*parts)
+
+    monkeypatch.setattr("unstructured.embed.vertexai.os.path.join", redirected_join)
+    monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", "/existing/application-defaults.json")
+    return path
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file permissions")
+def test_registered_credentials_can_only_be_read_by_the_current_user(credentials_path):
+    credentials_path.write_text("a key that an older version left there")
+    credentials_path.chmod(0o644)
+
+    VertexAIEmbeddingConfig(api_key='{"private_key": "x"}').register_application_credentials()
+
+    assert os.environ["GOOGLE_APPLICATION_CREDENTIALS"] == str(credentials_path)
+    assert json.loads(credentials_path.read_text()) == {"private_key": "x"}
+    assert stat.S_IMODE(credentials_path.stat().st_mode) == 0o600
+    assert list(credentials_path.parent.iterdir()) == [credentials_path]
+
+
+def test_registering_malformed_credentials_changes_nothing(credentials_path):
+    with pytest.raises(json.JSONDecodeError):
+        VertexAIEmbeddingConfig(api_key="{invalid").register_application_credentials()
+
+    assert os.environ["GOOGLE_APPLICATION_CREDENTIALS"] == "/existing/application-defaults.json"
+    assert list(credentials_path.parent.iterdir()) == []
