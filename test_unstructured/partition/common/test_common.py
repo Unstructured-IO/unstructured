@@ -628,6 +628,42 @@ def _make_directory(root, **kwargs):
     return TemporaryDirectory(dir=root, **kwargs)
 
 
+def test_convert_office_doc_reports_failed_profile_setup(monkeypatch):
+    monkeypatch.setattr(common, "_initialized_profile_directory", None)
+    monkeypatch.setattr(
+        common.subprocess, "run", lambda *args, **kwargs: MockRunOutput(1, b"", b"setup failed")
+    )
+
+    with pytest.raises(
+        RuntimeError, match="could not initialize a LibreOffice profile.*setup failed"
+    ):
+        common.convert_office_doc("example.doc", "output")
+
+    assert common._initialized_profile_directory is None
+
+
+def test_interrupted_profile_setup_is_retried_with_a_fresh_directory(monkeypatch):
+    monkeypatch.setattr(common, "_initialized_profile_directory", None)
+    profiles = []
+
+    def mock_run(command, *, capture_output):
+        profile = _profile_path(command)
+        profiles.append(profile)
+        (profile / "user").mkdir()
+        assert common._initialized_profile_directory is None
+        if len(profiles) == 1:
+            raise InterruptedError
+        return MockRunOutput(1, b"", b"missing input")
+
+    monkeypatch.setattr(common.subprocess, "run", mock_run)
+    with pytest.raises(InterruptedError):
+        common._initialized_profile()
+
+    ready = common._initialized_profile()
+    assert len(profiles) == 2
+    assert profiles[0] != ready == profiles[1]
+
+
 def test_convert_office_doc_reports_missing_soffice(monkeypatch, tmp_path):
     """A missing binary during profile initialization gets the same install instructions."""
     monkeypatch.setattr(common, "_initialized_profile_directory", None)
@@ -650,7 +686,6 @@ def test_convert_office_doc_retries_when_soffice_prints_nothing_then_succeeds(
     """On macOS a conversion that has not finished yet exits 0 with no stdout."""
     monkeypatch.setattr(common, "_initialized_profile", lambda: initialized_profile)
 
-    """On macOS a conversion that has not finished yet exits 0 with no stdout."""
     outputs = iter(
         [
             MockRunOutput(0, b"", b""),
@@ -691,7 +726,8 @@ def test_convert_office_doc_gives_up_when_soffice_never_prints_anything(
     assert "soffice failed to convert to format docx with code 0" in caplog.text
 
 
-def test_convert_office_docs_can_run_concurrently_without_retries(tmp_path):
+def test_convert_office_docs_can_run_concurrently_without_retries(tmp_path, monkeypatch):
+    monkeypatch.setattr(common, "_initialized_profile_directory", None)
     conversions = [("simple.doc", "docx"), ("fake-power-point.ppt", "pptx")]
     start = Barrier(len(conversions))
 

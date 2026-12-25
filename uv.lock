@@ -8537,7 +8537,6 @@ dependencies = [
     { name = "nh3" },
     { name = "numba" },
     { name = "numpy" },
-    { name = "psutil" },
     { name = "python-iso639" },
     { name = "python-magic" },
     { name = "python-oxmsg" },

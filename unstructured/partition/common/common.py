@@ -7,8 +7,10 @@ import shutil
 import subprocess
 from enum import Enum
 from io import BufferedReader, BytesIO, TextIOWrapper
+from multiprocessing.util import Finalize
 from pathlib import Path
 from tempfile import SpooledTemporaryFile, TemporaryDirectory
+from threading import Lock
 from time import monotonic, sleep
 from typing import IO, TYPE_CHECKING, Any, Optional, TypeVar
 
@@ -271,6 +273,7 @@ _SOFFICE_PROFILE_SUBDIRECTORY = "user"
 
 # -- process-wide home of the initialized profile every conversion is copied from. Created on
 # -- first use so that a process that never converts an Office document does not pay for it.
+_profile_lock = Lock()
 _initialized_profile_directory: Optional[TemporaryDirectory] = None
 
 
@@ -301,15 +304,14 @@ def _initialized_profile() -> Path:
     """
     global _initialized_profile_directory
 
-    if _initialized_profile_directory is None:
-        # -- `ignore_cleanup_errors` so a locked file at interpreter exit cannot turn into a
-        # -- traceback after the conversion it belonged to already succeeded.
-        _initialized_profile_directory = TemporaryDirectory(
-            prefix="unstructured-soffice-", ignore_cleanup_errors=True
-        )
-    profile_path = Path(_initialized_profile_directory.name)
-    user_directory = profile_path / _SOFFICE_PROFILE_SUBDIRECTORY
-    if not user_directory.is_dir():
+    with _profile_lock:
+        if _initialized_profile_directory is not None:
+            return Path(_initialized_profile_directory.name)
+
+        # LibreOffice creates user/ early. Publish the template only after setup exits.
+        directory = TemporaryDirectory(prefix="unstructured-soffice-", ignore_cleanup_errors=True)
+        profile_path = Path(directory.name)
+        user_directory = profile_path / _SOFFICE_PROFILE_SUBDIRECTORY
         # -- A conversion is what makes LibreOffice write `user/`, and it has run since long before
         # -- newer flags like `--terminate_after_init` existed, so this initializes on every
         # -- version we support. The output is thrown away; only the profile is wanted.
@@ -334,17 +336,15 @@ def _initialized_profile() -> Path:
                     continue
                 break
         if not user_directory.is_dir():
-            raise FileNotFoundError(
-                f"""soffice could not initialize a LibreOffice profile with {command[0]}.
-Please make sure LibreOffice is installed and can run on this system.
-
-- Install instructions: https://www.libreoffice.org/get-help/install-howto/
-- Mac: https://formulae.brew.sh/cask/libreoffice
-- Debian: https://wiki.debian.org/LibreOffice
-
-{_decode_soffice_output(output.stderr)}""",
+            raise RuntimeError(
+                "soffice could not initialize a LibreOffice profile. "
+                f"{_decode_soffice_output(output.stderr)}"
             )
-    return profile_path
+
+        # Fork and forkserver workers may skip TemporaryDirectory's interpreter cleanup.
+        Finalize(None, directory.cleanup, exitpriority=0)
+        _initialized_profile_directory = directory
+        return profile_path
 
 
 def convert_office_doc(
@@ -356,11 +356,9 @@ def convert_office_doc(
 ):
     """Converts a .doc/.ppt file to a .docx/.pptx file using the libreoffice CLI.
 
-    Each call converts with its own LibreOffice profile, copied from an initialized template. A
-    shared profile is what made concurrent conversions fail -- LibreOffice reuses the instance
-    already running on a profile -- and a profile created from scratch for every call makes every
-    call pay LibreOffice's first-start setup. The copy keeps the isolation without that cost; a
-    1000 file batch pays the setup once, not 1000 times.
+    The first conversion in each process runs LibreOffice once for profile setup before
+    converting the file, even for a single-file batch. Each conversion uses a separate copy
+    of that template so concurrent calls cannot share a running LibreOffice instance.
 
     Settings in the default LibreOffice profile -- macro security, font replacements, locale,
     user-installed extensions -- do not apply, because every conversion uses a copy of the
