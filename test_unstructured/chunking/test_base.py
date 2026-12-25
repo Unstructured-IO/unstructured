@@ -38,6 +38,7 @@ from unstructured.chunking.base import (
     is_title,
 )
 from unstructured.chunking.basic import chunk_elements, iter_chunk_elements
+from unstructured.chunking.by_page import chunk_by_page
 from unstructured.chunking.dispatch import reconstruct_table_from_chunks
 from unstructured.chunking.title import (
     _ByTitleChunkingOptions,
@@ -45,10 +46,12 @@ from unstructured.chunking.title import (
     iter_chunks_by_title,
 )
 from unstructured.common.html_table import HtmlCell, HtmlRow, HtmlTable
+from unstructured.documents.coordinates import PixelSpace
 from unstructured.documents.elements import (
     CheckBox,
     CodeSnippet,
     CompositeElement,
+    CoordinatesMetadata,
     Element,
     ElementMetadata,
     Image,
@@ -1318,6 +1321,28 @@ class DescribeInterChunkOverlapInTokenMode:
 
         assert texts == ["a b", "a new word"]
 
+    @pytest.mark.parametrize(
+        "chunker", [chunk_elements, iter_chunk_elements, chunk_by_title, iter_chunks_by_title]
+    )
+    @pytest.mark.parametrize("isolate_table", [True, False])
+    def it_preserves_unused_overlap_across_empty_tables_unless_isolated(
+        self,
+        chunker: Callable[..., Iterable[Element]],
+        isolate_table: bool,
+        _tiktoken_installed: None,
+    ):
+        """A table that emits nothing consumes no prefix unless isolation clears it."""
+        chunks = chunker(
+            [Text("a b"), Table(""), Table("  \n "), Text("omega")],
+            max_tokens=12,
+            new_after_n_tokens=1,
+            tokenizer="cl100k_base",
+            overlap=2,
+            overlap_all=True,
+            isolate_table=isolate_table,
+        )
+        assert [c.text for c in chunks] == ["a b", "omega" if isolate_table else "a b\n\nomega"]
+
     @pytest.mark.parametrize("without_text", [Image(None), Text("  \n  ")])
     @pytest.mark.parametrize(
         "chunker",
@@ -1341,7 +1366,18 @@ class DescribeInterChunkOverlapInTokenMode:
             )
         )
 
-        assert [chunk.text for chunk in chunks] == ["a b", "omega"]
+        assert [chunk.text for chunk in chunks] == ["a b", "a b\n\nomega"]
+
+        # -- Multiple empty pre-chunks must neither multiply nor lose the original tail. --
+        chunks = chunker(
+            [Text("a b"), without_text, PageBreak(""), Text("omega")],
+            max_tokens=12,
+            new_after_n_tokens=1,
+            tokenizer="cl100k_base",
+            overlap=2,
+            overlap_all=True,
+        )
+        assert [chunk.text for chunk in chunks] == ["a b", "a b\n\nomega"]
 
         # -- HTML text cannot supply a tail when the table emits no chunks. This covers a table
         # -- having no text of its own and one whose HTML has no rows for the splitter to emit.
@@ -1402,6 +1438,67 @@ class DescribeInterChunkOverlapInTokenMode:
             assert len(words) > overlap
             reconstructed.extend(words[overlap:])
         assert reconstructed == source.split()
+
+    @pytest.mark.parametrize("chunker", [chunk_elements, chunk_by_title, chunk_by_page])
+    @pytest.mark.parametrize("soft", [0, 1])
+    def it_protects_html_rows_when_no_identifier_suffix_fits(
+        self, chunker: Callable[..., list[Element]], soft: int, _tiktoken_installed: None
+    ):
+        """An omitted prefix must not turn a row-split table into short narrative text."""
+        html = "<table>" + "<tr><td>row text</td></tr>" * 20 + "</table>"
+        table = Table("short", metadata=ElementMetadata(text_as_html=html))
+        chunks = chunker(
+            [Text("antidisestablishmentarianism"), Text("a") if soft else Image(None), table],
+            max_tokens=30,
+            new_after_n_tokens=soft,
+            tokenizer="cl100k_base",
+            overlap=1,
+            overlap_all=True,
+            isolate_table=False,
+        )
+        assert sum(c.text.count("row text") for c in chunks) == 20
+        assert len(reconstruct_table_from_chunks(chunks)) == 1
+
+    @pytest.mark.parametrize("chunker", [chunk_elements, chunk_by_title])
+    @pytest.mark.parametrize("size", [4, 12])
+    def it_tracks_timed_token_prefixes_only_when_retained(
+        self, chunker: Callable[..., list[Element]], size: int, _tiktoken_installed: None
+    ):
+        """Use the intervals of both source elements only if their suffix was emitted."""
+        chunks = chunker(
+            [
+                Text("alpha", metadata=ElementMetadata(segment_start_seconds=1.0)),
+                Text("beta", metadata=ElementMetadata(segment_start_seconds=2.0)),
+                Text("one two three", metadata=ElementMetadata(segment_start_seconds=3.0)),
+            ],
+            max_tokens=size,
+            new_after_n_tokens=1,
+            tokenizer="cl100k_base",
+            overlap=3,
+            overlap_all=True,
+        )
+        assert chunks[-1].text == ("alpha\n\nbeta\n\n" if size == 12 else "") + "one two three"
+        assert chunks[-1].metadata.segment_start_seconds == (1.0 if size == 12 else 3.0)
+
+    @pytest.mark.parametrize("chunker", [chunk_by_title, iter_chunks_by_title])
+    @pytest.mark.parametrize("size", [4, 12])
+    def it_omits_page_coordinates_only_for_a_retained_token_prefix(
+        self, chunker: Callable[..., Iterable[Element]], size: int, _tiktoken_installed: None
+    ):
+        """A dropped prefix leaves the whole source text inside its original page box."""
+        box = CoordinatesMetadata(((1, 1), (1, 2), (2, 2), (2, 1)), PixelSpace(10, 10))
+        source = Text("one two three", metadata=ElementMetadata(page_number=1, coordinates=box))
+        _, last = chunker(
+            [CodeSnippet("alpha beta  "), source],
+            max_tokens=size,
+            new_after_n_tokens=0,
+            tokenizer="cl100k_base",
+            multipage_sections=False,
+            overlap=2,
+            overlap_all=True,
+        )
+        assert last.text == ("alpha beta\n\n" if size == 12 else "") + source.text
+        assert last.metadata.coordinates == (None if size == 12 else box)
 
     @pytest.mark.parametrize(
         "chunker", [chunk_elements, iter_chunk_elements, chunk_by_title, iter_chunks_by_title]
@@ -2415,6 +2512,13 @@ class DescribePreChunkBuilder:
         # -- the pre-chunk that was flushed is unaffected -- #
         assert pre_chunk._overlap_prefix == ""
 
+        for element in (PageBreak(""), Table(" ")):
+            builder.add_element(element)
+            (empty,) = list(builder.flush())
+            assert not list(empty.iter_chunks())
+            assert builder._overlap_prefix == expected_prefix
+            assert builder._overlap_reserve == expected_reserve
+
         builder.add_element(Text("seven eight nine"))
         # -- three words and a five-word element make eight tokens. The one-token prefix that -- #
         # -- was sized leaves room for them in a ten-token window; four reserved tokens do not. -- #
@@ -2789,14 +2893,14 @@ class DescribePreChunk:
                 [Text(" ".join(f"word{index:02d}" for index in range(40)))],
                 "word32 word33 word34 word35 word36 word37 word38 word39",
             ),
-            # -- nothing of its own to hand on --
-            ([Image(None)], ""),
+            # -- no output: the incoming prefix has not been used yet --
+            ([Image(None)], "seven eight nine ten eleven twelve"),
         ],
     )
     def and_it_draws_that_token_overlap_tail_only_from_its_own_text(
         self, elements: list[Element], expected_value: str, word_overlap_counter_: Mock
     ):
-        """Text a pre-chunk received as overlap is not handed on to the next one a second time."""
+        """Only a pre-chunk that emits nothing passes its incoming overlap through."""
         opts = ChunkingOptions(max_tokens=200, tokenizer="cl100k_base", overlap=8, overlap_all=True)
         pre_chunk = PreChunk(
             elements, overlap_prefix="seven eight nine ten eleven twelve", opts=opts

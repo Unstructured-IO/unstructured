@@ -14,6 +14,7 @@ from typing import IO, Any, Callable, Iterable, Iterator, Protocol, Type
 import docx
 from docx.document import Document
 from docx.enum.section import WD_SECTION_START
+from docx.exceptions import InvalidXmlError
 from docx.oxml.ns import nsmap, qn
 from docx.oxml.table import CT_Tbl
 from docx.oxml.text.hyperlink import CT_Hyperlink
@@ -1011,15 +1012,21 @@ class _DocxPartitioner:
                 )
 
     def _iter_paragraph_emphasis(self, paragraph: Paragraph) -> Iterator[dict[str, str]]:
-        """Generate e.g. {"text": "MUST", "tag": "b"} for each emphasis in `paragraph`."""
-        for run in paragraph.runs:
-            text = run.text.strip() if run.text else ""
-            if not text:
-                continue
-            if run.bold:
-                yield {"text": text, "tag": "b"}
-            if run.italic:
-                yield {"text": text, "tag": "i"}
+        """Generate e.g. {"text": "MUST", "tag": "b"} for emphasis, including hyperlink runs."""
+        for item in paragraph.iter_inner_content():
+            for run in item.runs if isinstance(item, Hyperlink) else (item,):
+                text = run.text.strip() if run.text else ""
+                if not text:
+                    continue
+                for attribute, tag in (("bold", "b"), ("italic", "i")):
+                    try:
+                        enabled = getattr(run, attribute)
+                    except InvalidXmlError:
+                        if not isinstance(item, Hyperlink):
+                            raise
+                        continue
+                    if enabled:
+                        yield {"text": text, "tag": tag}
 
     def _iter_paragraph_images(self, paragraph: Paragraph) -> Iterator[Image]:
         """Generate `Image` element for each picture shape in `paragraph` when so configured."""
