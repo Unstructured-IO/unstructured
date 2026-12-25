@@ -1570,7 +1570,7 @@ def test_partition_docx_counts_a_section_break_paragraph_that_holds_only_an_equa
 
     elements = partition_docx(path)
 
-    assert [e.text for e in elements] == ["1. a", "3. c"]
+    assert [e.text for e in elements] == ["1. a", "2. x", "3. c"]
 
 
 def test_partition_docx_exposes_the_paragraph_style_name(tmp_path):

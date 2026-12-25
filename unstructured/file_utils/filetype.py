@@ -38,6 +38,7 @@ import re
 import tempfile
 import warnings
 import zipfile
+import zlib
 from functools import cached_property
 from typing import IO, Callable, Iterator, Optional, cast
 
@@ -543,7 +544,8 @@ class _FileTypeDetectionContext:
     def file_head(self) -> bytes:
         """The initial bytes of the file to be recognized, for use with libmagic detection."""
         with self.open() as file:
-            return file.read(8192)
+            # Long CSV and NDJSON records need more than one row for identification.
+            return file.read(1024 * 1024)
 
     @cached_property
     def file_path(self) -> str | None:
@@ -1044,9 +1046,7 @@ class _ZipFileDetector:
         if not self._ctx.is_zipfile:
             return None
 
-        with self._ctx.open() as file:
-            zip = zipfile.ZipFile(file)
-
+        with self._ctx.open() as file, zipfile.ZipFile(file) as zip:
             filenames = zip.namelist()
 
             if any(re.match(r"word/document.*\.xml$", filename) for filename in filenames):
@@ -1060,9 +1060,18 @@ class _ZipFileDetector:
 
             # -- ODT and EPUB files place their MIME-type in `mimetype` in the archive root --
             if "mimetype" in filenames:
-                with zip.open("mimetype") as f:
-                    mime_type = f.read().decode("utf-8").strip()
-                    return FileType.from_mime_type(mime_type)
+                try:
+                    with zip.open("mimetype") as f:
+                        mime_type = f.read().decode("utf-8").strip()
+                except (
+                    UnicodeDecodeError,
+                    RuntimeError,
+                    zipfile.BadZipFile,
+                    NotImplementedError,
+                    zlib.error,
+                ):
+                    return FileType.ZIP
+                return FileType.from_mime_type(mime_type)
 
         return FileType.ZIP
 

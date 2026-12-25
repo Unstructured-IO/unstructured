@@ -260,7 +260,7 @@ def sentence_count(text: str, min_length: Optional[int] = None) -> int:
 
 
 def under_non_alpha_ratio(text: str, threshold: float = 0.5):
-    """Checks if the proportion of non-alpha characters in the text snippet exceeds a given
+    """Checks if the proportion of letters in the text snippet is under a given
     threshold. This helps prevent text like "-----------BREAK---------" from being tagged
     as a title or narrative text. The ratio does not count spaces.
 
@@ -269,8 +269,8 @@ def under_non_alpha_ratio(text: str, threshold: float = 0.5):
     text
         The input string to test
     threshold
-        If the proportion of non-alpha characters exceeds this threshold, the function
-        returns False
+        If the proportion of letters is below this threshold, the function
+        returns True. Empty and whitespace-only text returns False.
     """
     if not text:
         return False

@@ -10,6 +10,8 @@ import json
 import os
 import shutil
 import tempfile
+import zipfile
+import zlib
 from pathlib import Path
 
 import pytest
@@ -155,6 +157,14 @@ def test_it_detects_correct_file_type_from_file_no_name_with_correct_asserted_co
     # -- not fall-back to strategy 2 for any of these test cases.
     ctx_mime_type_.assert_not_called()
     assert file_type is expected_value
+
+
+def test_long_first_ndjson_record_matches_stream_and_path(tmp_path: Path):
+    payload = (json.dumps({"text": "x" * 9000}) + '\n{"text": "second"}\n').encode()
+    path = tmp_path / "unknown"
+    path.write_bytes(payload)
+    assert detect_filetype(file_path=str(path)) == FileType.NDJSON
+    assert detect_filetype(file=io.BytesIO(payload)) == FileType.NDJSON
 
 
 def test_it_identifies_NDJSON_for_file_like_object_with_no_name_but_NDJSON_content_type():
@@ -1179,14 +1189,12 @@ class Describe_FileTypeDetectionContext:
 
     # -- .file_head ---------------------------------------------
 
-    def it_grabs_the_first_8k_bytes_of_the_file_for_use_by_magic(self):
-        ctx = _FileTypeDetectionContext(file_path=example_doc_path("norwich-city.txt"))
+    def it_limits_the_detection_sample_to_one_mib(self):
+        limit = 1024 * 1024
+        payload = b"prefix" + b"x" * limit
+        ctx = _FileTypeDetectionContext(file=io.BytesIO(payload))
 
-        head = ctx.file_head
-
-        assert isinstance(head, bytes)
-        assert len(head) == 8192
-        assert head.startswith(b"Iwan Roberts\nRoberts celebrating after")
+        assert ctx.file_head == payload[:limit]
 
     # -- .file_path ---------------------------------------------
 
@@ -1563,6 +1571,68 @@ class Describe_ZipFileDetector:
     ):
         ctx = _FileTypeDetectionContext(example_doc_path(file_name))
         assert _ZipFileDetector.file_type(ctx) is expected_value
+
+    def it_falls_back_to_zip_when_mimetype_entry_is_non_utf8(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("mimetype", b"\xff\xfe\x00invalid")
+            zf.writestr("readme.txt", b"hi")
+        buf.seek(0)
+
+        ctx = _FileTypeDetectionContext(file=buf)
+        assert _ZipFileDetector.file_type(ctx) is FileType.ZIP
+        assert detect_filetype(file=buf) is FileType.ZIP
+
+    @pytest.mark.parametrize(
+        "exc",
+        [
+            RuntimeError("File 'mimetype' is encrypted, password required for extraction"),
+            zipfile.BadZipFile("Bad CRC-32 for file 'mimetype'"),
+            NotImplementedError("That compression method is not supported"),
+            zlib.error("Error -3 while decompressing data"),
+        ],
+    )
+    def it_falls_back_to_zip_when_mimetype_entry_cannot_be_read(self, exc: Exception):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("mimetype", b"application/epub+zip")
+        buf.seek(0)
+
+        ctx = _FileTypeDetectionContext(file=buf)
+        with patch.object(zipfile.ZipFile, "open", side_effect=exc):
+            assert _ZipFileDetector.file_type(ctx) is FileType.ZIP
+
+    @pytest.mark.parametrize(
+        "exc",
+        [
+            zipfile.BadZipFile("Bad CRC-32 for file 'mimetype'"),
+            zlib.error("Error -3 while decompressing data"),
+        ],
+    )
+    def it_falls_back_to_zip_when_reading_opened_mimetype_entry_fails(self, exc: Exception):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("mimetype", b"application/epub+zip")
+        buf.seek(0)
+
+        member = Mock()
+        member.read.side_effect = exc
+        cm = Mock()
+        cm.__enter__ = Mock(return_value=member)
+        cm.__exit__ = Mock(return_value=False)
+
+        with patch.object(zipfile.ZipFile, "open", return_value=cm):
+            assert _ZipFileDetector.file_type(_FileTypeDetectionContext(file=buf)) is FileType.ZIP
+            assert detect_filetype(file=buf) is FileType.ZIP
+
+    def it_returns_none_for_valid_utf8_unsupported_opendocument_mimetype(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("mimetype", b"application/vnd.oasis.opendocument.spreadsheet")
+        buf.seek(0)
+
+        ctx = _FileTypeDetectionContext(file=buf)
+        assert _ZipFileDetector.file_type(ctx) is None
 
 
 def test_mimetype_magic_detection_is_used_before_filename_when_filetype_is_detected_for_json():
