@@ -602,6 +602,49 @@ def test_partition_csv_finds_the_delimiter_outside_quoted_cells(sep: str, includ
     )
 
 
+@pytest.mark.parametrize("sep", [";", "|", "\t"])
+@pytest.mark.parametrize("header", ["", "Name{sep}Price\n", "Name{sep}Price (EUR, net)\n"])
+@pytest.mark.parametrize("number", ["1,5", "-1.234,56", "$1,234", "1,50 €"])
+def test_partition_csv_keeps_a_number_with_a_comma_in_one_cell(sep: str, header: str, number: str):
+    # -- the comma of the numbers is on every row, as regular as the delimiter --
+    data = header.format(sep=sep) + f"A{sep}{number}\n" * 30 + f"B{sep}2\nC{sep}\n"
+
+    (table,) = partition_csv(file=io.BytesIO(data.encode()))
+
+    assert table.metadata.text_as_html == (
+        "<table>"
+        + "".join(
+            f"<tr><td>{name}</td>{f'<td>{price}</td>' if price else '<td/>'}</tr>"
+            for name, price in (line.split(sep) for line in data.splitlines())
+        )
+        + "</table>"
+    )
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        # -- the header has no ";", so the ones on the rows are part of a cell --
+        "id,pair\n" + "1,2;3\n" * 30,
+        # -- the pieces between the ";" are not a column of numbers --
+        "1,x;y\n2,z;w\n",
+        "1,2,x;y\n3,4,z;w\n",
+        "x;1,2\ny;z,3\n4;5,6\n",
+    ],
+)
+def test_partition_csv_keeps_other_punctuation_in_a_cell_of_a_comma_delimited_file(content: str):
+    (table,) = partition_csv(file=io.BytesIO(content.encode()))
+
+    assert table.metadata.text_as_html == (
+        "<table>"
+        + "".join(
+            "<tr>" + "".join(f"<td>{cell}</td>" for cell in line.split(",")) + "</tr>"
+            for line in content.splitlines()
+        )
+        + "</table>"
+    )
+
+
 def test_partition_csv_preserves_a_literal_quote_after_punctuation_in_an_unquoted_cell():
     (table,) = partition_csv(file=io.BytesIO(b'first,second\nsay;"hi,2\n'))
 
