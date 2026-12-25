@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import xml.etree.ElementTree as etree
 from typing import IO, Any, Optional
 
 import markdown
@@ -33,11 +34,22 @@ class _LinkReferenceProcessor(ReferenceProcessor):
 
     Python-Markdown reads a footnote whose text is a single word or URL as a link definition, which
     removes that text from the document and turns each `[^1]` marker into a link.
+
+    A footnote that is only a URL has it wrapped in "<>", so that it is read as a link and the "_"
+    or "*" in it are not read as emphasis.
     """
 
     RE = re.compile(
         ReferenceProcessor.RE.pattern.replace(r"\[", r"\[(?!\^)", 1), ReferenceProcessor.RE.flags
     )
+    URL_FOOTNOTE_RE = re.compile(
+        r"^([ ]{0,3}\[\^[^\[\]]+\]:[ ]*\n?[ ]*)(https?://[^\s<>]+)(?=[ ]*$)",
+        re.IGNORECASE | re.MULTILINE,
+    )
+
+    def run(self, parent: etree.Element, blocks: list[str]) -> bool:
+        blocks[0] = self.URL_FOOTNOTE_RE.sub(r"\1<\2>", blocks[0])
+        return super().run(parent, blocks)
 
 
 class _KeepFootnotesExtension(Extension):
@@ -49,7 +61,10 @@ class _KeepFootnotesExtension(Extension):
     """
 
     def extendMarkdown(self, md: markdown.Markdown) -> None:
-        md.parser.blockprocessors.register(_LinkReferenceProcessor(md.parser), "reference", 15)
+        processors = md.parser.blockprocessors
+        # -- leave a "reference" processor registered or removed by a caller's extension alone --
+        if "reference" in processors and type(processors["reference"]) is ReferenceProcessor:
+            processors.register(_LinkReferenceProcessor(md.parser), "reference", 15)
 
 
 def _validate_markdown_extensions(extensions: Any) -> list[Any]:
