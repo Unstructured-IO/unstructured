@@ -50,6 +50,7 @@ from typing_extensions import ParamSpec
 from unstructured.documents.elements import Element
 from unstructured.file_utils.encoding import detect_file_encoding, format_encoding_str
 from unstructured.file_utils.model import FileType
+from unstructured.file_utils.ndjson import parse_line, split_lines
 from unstructured.logger import logger
 from unstructured.nlp.patterns import EMAIL_HEAD_RE, LIST_OF_DICTS_PATTERN
 from unstructured.partition.common.common import add_element_metadata, exactly_one
@@ -336,8 +337,7 @@ class _FileTypeDetector:
             # -- pretty-printed JSON still classifies JSON -- its first line `{` or `[` does not
             # -- parse) --
             file_text = file_text.rpartition("\n")[0]
-            lines = [line for line in file_text.splitlines() if line.strip()]
-            if lines and self._all_lines_are_json_values(lines):
+            if self._count_ndjson_records(file_text) >= 1:
                 return FileType.NDJSON
             return FileType.JSON
 
@@ -349,8 +349,7 @@ class _FileTypeDetector:
             pass
 
         # -- two or more newline-delimited JSON values indicate NDJSON --
-        lines = [line for line in file_text.splitlines() if line.strip()]
-        if len(lines) >= 2 and self._all_lines_are_json_values(lines):
+        if self._count_ndjson_records(file_text) >= 2:
             return FileType.NDJSON
 
         return FileType.JSON
@@ -368,18 +367,22 @@ class _FileTypeDetector:
 
     def _is_ndjson_shaped(self, file_text: str) -> bool:
         """True when `file_text` is at least one non-blank line, each a valid JSON value."""
-        lines = [line for line in file_text.splitlines() if line.strip()]
-        return bool(lines) and self._all_lines_are_json_values(lines)
+        return self._count_ndjson_records(file_text) >= 1
 
     @staticmethod
-    def _all_lines_are_json_values(lines: list[str]) -> bool:
-        """True when every line strictly parses as a JSON value."""
+    def _count_ndjson_records(file_text: str) -> int:
+        """Number of records in newline-delimited JSON `file_text`, ignoring blank lines.
+
+        This is 0 when any line doesn't strictly parse as JSON.
+        """
+        count = 0
         try:
-            for line in lines:
-                loads_strict_json(line)
-            return True
+            for line in split_lines(file_text):
+                if line.strip():
+                    count += len(parse_line(line, loads_strict_json))
         except (json.JSONDecodeError, RecursionError):
-            return False
+            return 0
+        return count
 
     @property
     def _file_type_from_guessed_mime_type(self) -> FileType | None:
