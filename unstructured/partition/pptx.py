@@ -7,13 +7,17 @@ unlike the `.ppt` format which was binary and proprietary.
 from __future__ import annotations
 
 import math
+from collections import defaultdict
 from copy import copy
 from functools import cached_property
 from typing import IO, Any, Iterator, NamedTuple, Protocol, Sequence, cast
 
 import pptx
+from lxml import etree
 from pptx.exc import PythonPptxError
 from pptx.opc.constants import RELATIONSHIP_TYPE as RT
+from pptx.opc.package import Part
+from pptx.oxml import parse_xml
 from pptx.oxml.ns import qn
 from pptx.presentation import Presentation
 from pptx.shapes.autoshape import Shape
@@ -57,6 +61,7 @@ from unstructured.telemetry import partition_runtime_telemetry
 from unstructured.utils import is_temp_file_path
 
 DETECTION_ORIGIN = "pptx"
+_DGM = "{http://schemas.openxmlformats.org/drawingml/2006/diagram}"
 _MAX_CHART_CELLS = 100_000
 _MAX_CHART_CHARS = 12_000_000
 _MAX_CHART_POINTS = 300_000
@@ -209,6 +214,53 @@ def _chart_plot_rows(plot: Any, budget: _ChartBudget) -> list[list[str]]:
     return rows
 
 
+class _SmartArtText:
+    """Stands in for the text-frame of SmartArt paragraphs, which finds their hyperlinks."""
+
+    def __init__(self, part: Part):
+        self.part = part
+
+
+def _iter_smart_art_paragraphs(data_part: Part) -> Iterator[tuple[_Paragraph, int]]:
+    """Generate (paragraph, level) for each paragraph in the SmartArt stored in `data_part`.
+
+    The text is stored as a set of points (`dgm:pt`), in no fixed order. A "parent-of" connection
+    (`dgm:cxn`) places one point below another, and following those connections from the document
+    point gives the outline shown in the SmartArt text pane.
+
+    A connection also has two points of its own, `parTrans` and `sibTrans`. Those hold the text
+    typed on an arrow, or the job title in a "Name and Title" organization chart.
+    """
+    data_model = parse_xml(data_part.blob)
+    # -- a point with an equation is present twice under the same id, and the last one, meant for
+    # -- older applications, has the equation as plain text --
+    points = {pt.get("modelId"): pt for pt in data_model.iter(f"{_DGM}pt")}
+    connections: defaultdict[str | None, list[Any]] = defaultdict(list)
+    for cxn in data_model.iter(f"{_DGM}cxn"):
+        if cxn.get("type", "parOf") == "parOf":
+            connections[cxn.get("srcId")].append(cxn)
+    for siblings in connections.values():
+        # -- reversed because the last item added to the stack is the first one visited --
+        siblings.sort(key=lambda cxn: int(cxn.get("srcOrd", 0)), reverse=True)
+
+    def iter_point_paragraphs(point_id: str | None) -> Iterator[_Paragraph]:
+        # -- each point is used once, so a malformed diagram with a loop cannot repeat it --
+        point = points.pop(point_id, None)
+        text = point.find(f"{_DGM}t") if point is not None else None
+        if text is not None:
+            for p in text.findall(qn("a:p")):
+                yield _Paragraph(p, cast(Any, _SmartArtText(data_part)))
+
+    document_ids = [point_id for point_id, pt in points.items() if pt.get("type") == "doc"]
+    stack = [(cxn, 0) for point_id in document_ids for cxn in connections.pop(point_id, [])]
+    while stack:
+        cxn, level = stack.pop()
+        for point_id in (cxn.get("parTransId"), cxn.get("destId"), cxn.get("sibTransId")):
+            for paragraph in iter_point_paragraphs(point_id):
+                yield paragraph, level
+        stack.extend((child, level + 1) for child in connections.pop(cxn.get("destId"), []))
+
+
 class _GroupTransform(NamedTuple):
     """Parsed `a:xfrm` geometry for a `p:grpSp` group shape."""
 
@@ -328,7 +380,7 @@ def _unwrap_alternate_content(shape_tree: Any) -> None:
     that contains an equation. python-pptx does not look inside the wrapper, so it does not see the
     shape at all. `mc:Choice` holds the shape as authored and `mc:Fallback` a substitute for older
     applications, usually a picture of the shape. Only that picture is used, and only when the
-    choice has no text or chart, like an ink drawing or a 3D model.
+    choice has no text, chart or SmartArt, like an ink drawing or a 3D model.
 
     Ink (`p:contentPart`) is removed because python-pptx lists it as a shape but cannot read its
     position.
@@ -351,9 +403,11 @@ def _unwrap_alternate_content(shape_tree: Any) -> None:
 
 
 def _has_content(shape_tree: Any) -> bool:
-    """True when a shape in `shape_tree` has text or a chart."""
-    return shape_tree.find(f".//{qn('c:chart')}") is not None or any(
-        (t.text or "").strip() for t in shape_tree.iter(qn("a:t"))
+    """True when a shape in `shape_tree` has text, a chart or SmartArt."""
+    return (
+        shape_tree.find(f".//{qn('c:chart')}") is not None
+        or shape_tree.find(f".//{_DGM}relIds") is not None
+        or any((t.text or "").strip() for t in shape_tree.iter(qn("a:t")))
     )
 
 
@@ -408,6 +462,8 @@ def partition_pptx(
 
     External click hyperlinks in title and body paragraphs are retained in link metadata,
     with character offsets into the emitted element text. Internal slide actions remain text.
+
+    Each paragraph of a SmartArt graphic becomes a `ListItem`, in the order of its text pane.
 
     Parameters
     ----------
@@ -510,6 +566,8 @@ class _PptxPartitioner:
                 elif shape.has_chart:
                     assert isinstance(shape, GraphicFrame)
                     yield from self._iter_chart_elements(shape)
+                elif isinstance(shape, GraphicFrame):
+                    yield from self._iter_smart_art_elements(shape)
                 elif shape.has_text_frame:
                     assert isinstance(shape, Shape)
                     if shape == title_shape:
@@ -690,6 +748,31 @@ class _PptxPartitioner:
                 yield Title(text=text, metadata=metadata, detection_origin=DETECTION_ORIGIN)
             else:
                 yield Text(text=text, metadata=metadata, detection_origin=DETECTION_ORIGIN)
+
+    def _iter_smart_art_elements(self, graphfrm: GraphicFrame) -> Iterator[ListItem]:
+        """Generate a ListItem for each paragraph when `graphfrm` holds a SmartArt graphic.
+
+        The slide only refers to the graphic; its text is in a separate diagram-data part.
+        """
+        rel_ids = graphfrm._element.find(f".//{_DGM}relIds")
+        if rel_ids is None or self._shape_is_off_slide(graphfrm):
+            return
+        try:
+            data_part = graphfrm.part.related_part(rel_ids.get(qn("r:dm")))
+            paragraphs = list(_iter_smart_art_paragraphs(data_part))
+        except (KeyError, ValueError, etree.LxmlError):
+            logger.warning("Skipping malformed PPTX SmartArt")
+            return
+
+        for paragraph, level in paragraphs:
+            text = _break_lines(paragraph.text)
+            if text.strip() == "":
+                continue
+            yield ListItem(
+                text=text,
+                metadata=self._paragraph_metadata(paragraph, category_depth=level),
+                detection_origin=DETECTION_ORIGIN,
+            )
 
     def _iter_table_element(self, graphfrm: GraphicFrame) -> Iterator[Table]:
         """Generate zero-or-one Table element for the table in `shape`.
