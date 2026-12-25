@@ -13,9 +13,17 @@ TABLE_HTML = _html("Item|2022|2021", "Revenue|100|90", "Costs|40|35")
 
 
 def test_column_ordered_text_is_read_by_rows():
-    text = "Item\nRevenue\nCosts  2022 100 40  2021 90 35"
+    text = "Item  Revenue  Costs  2022  100  40  2021  90  35 "
 
     assert table_text_in_row_order(text, TABLE_HTML) == "Item 2022 2021 Revenue 100 90 Costs 40 35"
+
+
+def test_text_with_line_breaks_gets_one_line_per_row():
+    text = "Item\nRevenue\nCosts\n2022\n100\n40\n2021\n90\n35\n"
+
+    assert (
+        table_text_in_row_order(text, TABLE_HTML) == "Item 2022 2021\nRevenue 100 90\nCosts 40 35"
+    )
 
 
 @pytest.mark.parametrize(

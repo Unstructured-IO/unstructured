@@ -18,7 +18,7 @@ def table_text_in_row_order(text: str, text_as_html: str) -> str:
     tables runs column by column. The cells are in row order (rows top to bottom, cells left to
     right) but their characters can come from a separate OCR pass over the table image, so they
     only decide the order. The result always holds exactly the whitespace-separated words of
-    `text`, joined by single spaces.
+    `text`, joined by single spaces, or with one line per row when `text` has line breaks.
 
     `text` is returned unchanged unless each of its words occurs exactly as often in the cells,
     ignoring case and punctuation. When several words of `text` differ only in those, like "40" and
@@ -27,13 +27,14 @@ def table_text_in_row_order(text: str, text_as_html: str) -> str:
     mark from its number, like "- 40". Cell words that `text` does not have are left out.
     """
     try:
-        cell_words = HtmlTable.from_html_text(text_as_html).text.split()
+        table = HtmlTable.from_html_text(text_as_html)
     except (ParserError, ValueError):
         return text
 
+    cell_rows = [" ".join(row.iter_cell_texts()).split() for row in table.iter_rows()]
     words = text.split()
     spellings = _spellings_by_key(words)
-    cell_spellings = _spellings_by_key(cell_words)
+    cell_spellings = _spellings_by_key([word for row in cell_rows for word in row])
     for key, counts in spellings.items():
         cell_counts = cell_spellings.get(key, Counter())
         if sum(counts.values()) != sum(cell_counts.values()):
@@ -41,15 +42,20 @@ def table_text_in_row_order(text: str, text_as_html: str) -> str:
         if len(counts) > 1 and counts != cell_counts:
             return text
 
-    row_words: list[str] = []
-    for cell_word in cell_words:
-        counts = spellings.get(_key(cell_word))
-        if counts:
-            row_words.append(next(iter(counts)) if len(counts) == 1 else cell_word)
+    rows: list[list[str]] = []
+    for cell_row in cell_rows:
+        row: list[str] = []
+        for cell_word in cell_row:
+            counts = spellings.get(_key(cell_word))
+            if counts:
+                row.append(next(iter(counts)) if len(counts) == 1 else cell_word)
+        if row:
+            rows.append(row)
 
+    row_words = [word for row in rows for word in row]
     if row_words == words or _marks_beside_numbers(row_words) != _marks_beside_numbers(words):
         return text
-    return " ".join(row_words)
+    return ("\n" if "\n" in text.strip() else " ").join(" ".join(row) for row in rows)
 
 
 def _key(word: str) -> str:
