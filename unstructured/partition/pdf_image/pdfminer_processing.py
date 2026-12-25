@@ -2,17 +2,7 @@ from __future__ import annotations
 
 import math
 import os
-from typing import (
-    TYPE_CHECKING,
-    Any,
-    BinaryIO,
-    Collection,
-    Iterable,
-    List,
-    Optional,
-    Union,
-    cast,
-)
+from typing import TYPE_CHECKING, Any, BinaryIO, Iterable, List, Optional, Union, cast
 
 import numpy as np
 from pdfminer.layout import LAParams, LTChar, LTContainer, LTTextBox
@@ -25,6 +15,7 @@ from unstructured_inference.inference.elements import Rectangle
 from unstructured.documents.coordinates import PixelSpace, PointSpace
 from unstructured.documents.elements import CoordinatesMetadata, ElementType
 from unstructured.partition.pdf_image.pdfminer_utils import (
+    PagesToSkip,
     PDFMinerConfig,
     _is_duplicate_char,
     extract_image_objects,
@@ -66,7 +57,7 @@ def process_file_with_pdfminer(
     password: Optional[str] = None,
     pdfminer_config: Optional[PDFMinerConfig] = None,
     rotation_corrections: Optional[List[int]] = None,
-    skip_pages: Optional[Collection[int]] = None,
+    skip_pages: Optional[PagesToSkip] = None,
 ) -> tuple[List[List["TextRegion"]], List[List]]:
     with open_filename(filename, "rb") as fp:
         fp = cast(BinaryIO, fp)
@@ -594,7 +585,7 @@ def process_data_with_pdfminer(
     password: Optional[str] = None,
     pdfminer_config: Optional[PDFMinerConfig] = None,
     rotation_corrections: Optional[List[int]] = None,
-    skip_pages: Optional[Collection[int]] = None,
+    skip_pages: Optional[PagesToSkip] = None,
 ) -> tuple[List[LayoutElements], List[List]]:
     """Loads the image and word objects from a pdf using pdfplumber and the image renderings of the
     pdf pages using pdf2image
@@ -604,8 +595,8 @@ def process_data_with_pdfminer(
     make their text upright. Mirroring those rotations onto the extracted coordinates keeps
     the pdfminer layer aligned with the object-detection layer.
 
-    ``skip_pages`` holds zero-based indexes of pages whose content is not interpreted; they
-    still yield an empty layout so the result stays aligned with the document's pages.
+    The pages in ``skip_pages`` are not read. Each still yields an empty layout, so the result
+    stays aligned with the document's pages.
     """
 
     from unstructured_inference.inference.layoutelement import LayoutElements

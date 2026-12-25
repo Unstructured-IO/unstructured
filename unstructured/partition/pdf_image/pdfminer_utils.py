@@ -2,12 +2,13 @@ import os
 import re
 import tempfile
 import zlib
-from typing import BinaryIO, Collection, List, Mapping, Optional, Tuple, Union
+from dataclasses import dataclass
+from typing import BinaryIO, List, Mapping, Optional, Tuple, Union
 
 from pdfminer import settings as pdfminer_settings
 from pdfminer.cmapdb import CMap, CMapDB
 from pdfminer.converter import PDFPageAggregator
-from pdfminer.layout import LAParams, LTChar, LTContainer, LTImage, LTItem, LTTextLine
+from pdfminer.layout import LAParams, LTChar, LTContainer, LTImage, LTItem, LTPage, LTTextLine
 from pdfminer.pdffont import PDFCIDFont, PDFFontError
 from pdfminer.pdfinterp import LITERAL_FONT, PDFPageInterpreter, PDFResourceManager
 from pdfminer.pdfpage import PDFPage
@@ -490,41 +491,70 @@ def get_text_with_deduplication(
     return ""
 
 
+@dataclass(frozen=True)
+class PagesToSkip:
+    """Pages PDFMiner must not read, tied to the exact pages that decision was made on.
+
+    pypdf checks the pages and PDFMiner reads them, and the two can list the pages of a damaged
+    or crafted PDF differently. An index alone could then skip the wrong page, so PDFMiner reads
+    the document only while it finds the same page objects in the same order.
+    """
+
+    indexes: frozenset[int]
+    """Zero-based indexes of the pages to skip."""
+    page_object_numbers: tuple[int, ...]
+    """PDF object number of every page that was checked, in document order."""
+
+    def is_skipped(self, index: int, page_object_number: Optional[int]) -> bool:
+        """Whether to skip the page PDFMiner found at `index`; raises if it was not checked."""
+        if self.page_object_numbers[index : index + 1] != (page_object_number,):
+            raise ValueError(f"PDFMiner page {index + 1} is not the page that was checked")
+        return index in self.indexes
+
+
+def _empty_page_layout(page: PDFPage, page_number: int) -> LTPage:
+    """A layout of the page's size with nothing on it.
+
+    This does not go through the interpreter, which loads a page's fonts, decompressing their
+    streams, even when the page has no content to draw.
+    """
+    x0, y0, x1, y1 = page.mediabox
+    width, height = abs(x1 - x0), abs(y1 - y0)
+    if page.rotate in (90, 270):
+        width, height = height, width
+    return LTPage(page_number, (0, 0, width, height))
+
+
 @requires_dependencies(["pikepdf", "pypdf"])
-def _layout_without_contents(interpreter: PDFPageInterpreter, device: PDFPageAggregator, page):
-    """Produce the page's layout with its geometry (media box, rotation) but none of its
-    content stream interpreted, so a skipped page still occupies its slot in the output."""
-    page.contents = []
-    interpreter.process_page(page)
-    return device.get_result()
-
-
 def open_pdfminer_pages_generator(
     fp: BinaryIO,
     password: Optional[str] = None,
     pdfminer_config: Optional[PDFMinerConfig] = None,
-    skip_pages: Optional[Collection[int]] = None,
+    skip_pages: Optional[PagesToSkip] = None,
 ):
     """Open PDF pages using PDFMiner, handling and repairing invalid dictionary constructs.
 
-    Pages whose zero-based index is in ``skip_pages`` are yielded with an empty layout
-    instead of being interpreted.
+    A page in `skip_pages` is yielded with an empty layout of its size and no annotations, and
+    nothing it refers to is read. Raises if the pages are not the ones `skip_pages` was made for.
     """
 
     import pikepdf
 
     from unstructured.partition.pdf_image.pypdf_utils import get_page_data
 
-    skip_pages = frozenset(skip_pages or ())
     device, interpreter = init_pdfminer(pdfminer_config=pdfminer_config)
     with tempfile.TemporaryDirectory() as tmp_dir_path:
         tmp_file_path = os.path.join(tmp_dir_path, "tmp_file")
         try:
             pages = PDFPage.get_pages(fp, password=password or "")
+            page_count = 0
             # Detect invalid dictionary construct for entire PDF
             for i, page in enumerate(pages):
-                if i in skip_pages:
-                    yield page, _layout_without_contents(interpreter, device, page)
+                page_count += 1
+                if skip_pages is not None and skip_pages.is_skipped(i, page.pageid):
+                    page.annots = None
+                    yield page, _empty_page_layout(page, page_number=device.pageno)
+                    device.pageno += 1
                     continue
                 try:
                     # Detect invalid dictionary construct for one page
@@ -542,17 +572,20 @@ def open_pdfminer_pages_generator(
                     interpreter.process_page(page)
                     page_layout = device.get_result()
                 yield page, page_layout
+            if skip_pages is not None and page_count != len(skip_pages.page_object_numbers):
+                raise ValueError("PDFMiner found fewer pages than were checked")
         except PSSyntaxError:
+            if skip_pages is not None:
+                # -- the repaired copy renumbers its objects, so its pages can no longer be
+                # -- matched to the ones that were checked --
+                raise
             logger.info("Detected invalid dictionary construct for PDFminer")
             logger.info("Repairing the PDF document ...")
             # repair the entire doc with pikepdf
             with pikepdf.Pdf.open(fp) as pdf:
                 pdf.save(tmp_file_path)
             pages = PDFPage.get_pages(open(tmp_file_path, "rb"))  # noqa: SIM115
-            for i, page in enumerate(pages):
-                if i in skip_pages:
-                    yield page, _layout_without_contents(interpreter, device, page)
-                    continue
+            for page in pages:
                 interpreter.process_page(page)
                 page_layout = device.get_result()
                 yield page, page_layout

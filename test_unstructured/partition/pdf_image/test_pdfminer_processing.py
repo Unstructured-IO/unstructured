@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 from pdfminer.layout import LAParams, LTChar, LTContainer
 from PIL import Image
+from pypdf import PdfReader, PdfWriter
 from unstructured_inference.constants import IsExtracted
 from unstructured_inference.constants import Source as InferenceSource
 from unstructured_inference.inference.elements import (
@@ -32,6 +33,7 @@ from unstructured.partition.pdf_image.pdfminer_processing import (
     remove_duplicate_elements,
     text_is_embedded,
 )
+from unstructured.partition.pdf_image.pdfminer_utils import PagesToSkip
 from unstructured.partition.utils.constants import Source
 
 # A set of elements with pdfminer elements inside tables
@@ -509,6 +511,24 @@ def test_process_file_with_pdfminer_recovers_form_field_text():
     assert IsExtracted.TRUE in list(layout[0].is_extracted_array)
 
 
+def test_process_file_with_pdfminer_reads_no_form_field_of_a_skipped_page(tmp_path):
+    form_path, pdf_path = str(tmp_path / "form.pdf"), str(tmp_path / "two-forms.pdf")
+    _build_synthetic_form_pdf(form_path)
+    writer = PdfWriter()
+    writer.append(form_path)
+    writer.append(form_path)
+    writer.write(pdf_path)
+    page_object_numbers = tuple(p.indirect_reference.idnum for p in PdfReader(pdf_path).pages)
+
+    layouts, links = process_file_with_pdfminer(
+        pdf_path, skip_pages=PagesToSkip(frozenset({0}), page_object_numbers)
+    )
+
+    assert len(layouts) == len(links) == 2
+    assert len(layouts[0]) == 0
+    assert "Jane Doe" in layouts[1].texts
+
+
 def test_partition_pdf_fast_recovers_form_field_text():
     """End-to-end: the fast strategy emits elements for filled form fields."""
     from unstructured.partition.pdf import partition_pdf
@@ -680,13 +700,3 @@ class TestDeduplicateLtchars:
         assert len(result) == 5
         text = "".join(c.get_text() for c in result)
         assert text == "HELLO"
-
-
-def test_process_file_with_pdfminer_skip_pages_yields_empty_aligned_layouts():
-    filename = example_doc_path("pdf/layout-parser-paper-fast.pdf")
-    layouts, links = process_file_with_pdfminer(filename=filename, skip_pages={0})
-
-    assert len(layouts) == 2
-    assert len(links) == 2
-    assert len(layouts[0]) == 0
-    assert len(layouts[1]) > 0
