@@ -455,6 +455,25 @@ def test_normalize_layout_element_bulleted_list():
     ]
 
 
+def test_layout_list_items_do_not_share_metadata():
+    """Each split list item must own its metadata so later updates stay local."""
+    metadata = ElementMetadata(page_number=1, filename="scan.png")
+    items = common.layout_list_to_list_items(
+        "• alpha item\n• beta item",
+        coordinates=None,
+        coordinate_system=None,
+        metadata=metadata,
+        detection_origin=None,
+    )
+
+    assert len(items) == 2
+    assert items[0].metadata is not items[1].metadata
+    items[0].metadata.filename = "changed.png"
+    assert items[1].metadata.filename == "scan.png"
+    assert items[0].metadata.page_number == 1
+    assert items[1].metadata.page_number == 1
+
+
 class MockRunOutput:
     def __init__(self, returncode, stdout, stderr):
         self.returncode = returncode
