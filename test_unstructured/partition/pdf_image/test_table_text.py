@@ -53,6 +53,12 @@ def test_text_with_line_breaks_gets_one_line_per_row():
             "Item 2022 2021 Revenue $ 100 $ 90 Costs ( 40 ) - 35",
             id="standalone-signs",
         ),
+        pytest.param(
+            "Item R & D Tax ( net ) 2022 100 40",
+            _html("Item|2022", "R & D|100", "Tax ( net )|40"),
+            "Item 2022 R & D 100 Tax ( net ) 40",
+            id="standalone-marks-inside-a-label",
+        ),
     ],
 )
 def test_reordered_text_keeps_its_own_spelling(text, html, expected):
@@ -92,6 +98,21 @@ def test_reordered_text_keeps_its_own_spelling(text, html, expected):
             "Item Revenue Costs 2022 100 ( 40 ) 2021 90 35",
             _html("Item|2022|2021", "Revenue|100|90", "Costs|40|( 35 )"),
             id="standalone-parentheses-would-move-to-another-number",
+        ),
+        pytest.param(
+            "Item Revenue * Costs Status Open Closed",
+            _html("Item|Status", "Revenue|Open", "Costs *|Closed"),
+            id="standalone-mark-would-move-to-another-word",
+        ),
+        pytest.param(
+            "Item Costs * 2022 40",
+            _html("Item *|2022", "Costs|40"),
+            id="standalone-mark-beside-a-number-would-move-to-another-word",
+        ),
+        pytest.param(
+            "Item Tax ( net ) Fees Status Open Closed",
+            _html("Item|Status", "Tax net|Open", "( Fees )|Closed"),
+            id="standalone-parentheses-would-move-to-another-word",
         ),
         pytest.param("Item  2022\nRevenue  100", _html("Item|2022", "Revenue|100"), id="in-order"),
         pytest.param("Item Revenue 2022 100", "<div>Item 2022 Revenue 100</div>", id="no-table"),

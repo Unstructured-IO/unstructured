@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections import Counter, defaultdict
 from itertools import takewhile
 
@@ -24,7 +25,8 @@ def table_text_in_row_order(text: str, text_as_html: str) -> str:
     ignoring case and punctuation. When several words of `text` differ only in those, like "40" and
     "-40", the cells must spell all of them the same way because otherwise there is no telling
     which one belongs where. `text` is also kept when the new order would separate a standalone
-    mark from its number, like "- 40". Cell words that `text` does not have are left out.
+    mark from its word, like "- 40", or when the mark could belong to either of its neighbors and
+    one of them changes. Cell words that `text` does not have are left out.
     """
     try:
         table = HtmlTable.from_html_text(text_as_html)
@@ -53,7 +55,7 @@ def table_text_in_row_order(text: str, text_as_html: str) -> str:
             rows.append(row)
 
     row_words = [word for row in rows for word in row]
-    if row_words == words or _marks_beside_numbers(row_words) != _marks_beside_numbers(words):
+    if row_words == words or _marks_with_neighbors(row_words) != _marks_with_neighbors(words):
         return text
     return ("\n" if "\n" in text.strip() else " ").join(" ".join(row) for row in rows)
 
@@ -71,32 +73,40 @@ def _spellings_by_key(words: list[str]) -> dict[str, Counter[str]]:
     return dict(spellings)
 
 
-def _marks_beside_numbers(words: list[str]) -> Counter[tuple[str, ...]]:
-    """Count each run of standalone marks together with the number it belongs to.
+def _marks_with_neighbors(words: list[str]) -> Counter[tuple[str, ...]]:
+    """Count each run of standalone marks together with the words it belongs to.
 
     "( 40 ) - 35" gives `("(", "40")`, `("40", ")")` and `("-", "35")`. Closing marks belong to
-    the number before them and other marks to the number after them or, without one, to the number
-    before them.
+    the word before them. Signs, currency symbols and opening brackets belong to the number after
+    them or, without one, to the number before them. Any other mark, like the "*" in
+    "Revenue * Costs", could belong to either side, so it is counted with both.
     """
 
     def is_number(word: str) -> bool:
         return any(c.isdigit() for c in word)
 
+    def is_number_prefix(mark: str) -> bool:
+        return all(unicodedata.category(c) in ("Pd", "Ps", "Sc", "Sm") for c in mark)
+
     marks: Counter[tuple[str, ...]] = Counter()
     run: list[str] = []
     before = ""
-    for word in [*words, "end"]:
+    for word in [*words, "<end>"]:
         if not any(c.isalnum() for c in word):
             run.append(word)
             continue
         closing = list(takewhile(lambda mark: not mark.strip(")]}%"), run))
         opening = run[len(closing) :]
-        if closing and is_number(before):
+        if closing:
             marks[(before, *closing)] += 1
-        if opening and is_number(word):
-            marks[(*opening, word)] += 1
-        elif opening and is_number(before):
-            marks[(before, *opening)] += 1
+        if opening:
+            belongs_to_number = all(is_number_prefix(mark) for mark in opening)
+            if belongs_to_number and is_number(word):
+                marks[(*opening, word)] += 1
+            elif belongs_to_number and is_number(before):
+                marks[(before, *opening)] += 1
+            else:
+                marks[(before, *opening, word)] += 1
         run = []
         before = word
     return marks
