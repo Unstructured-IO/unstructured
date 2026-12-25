@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import contextlib
+import copy
 import datetime as dt
 import difflib
+import json
 import pathlib
+import sys
 import types
-from typing import Any, List, Optional
+from typing import Any, Iterator, List, Optional
 from unittest.mock import (
     ANY,
     MagicMock,
@@ -21,6 +25,7 @@ from unittest.mock import (
 from pytest import CaptureFixture, FixtureRequest, LogCaptureFixture, MonkeyPatch  # noqa: PT013
 
 from unstructured.documents.elements import Element
+from unstructured.documents.html_sanitization import sanitize_html_markup
 from unstructured.staging.base import elements_from_json, elements_to_json
 
 __all__ = (
@@ -51,6 +56,8 @@ def assert_round_trips_through_JSON(elements: List[Element]) -> None:
         3. Serialize that `List[Element]` to JSON.
         3. Compare the original and round-tripped JSON, raise if they are different.
 
+    Deserializing sanitizes `metadata.text_as_html`, which can rewrite its markup (an entity such
+    as `&#x27;` comes back as `'`), so the original side is compared in its sanitized form.
     """
     original_json = elements_to_json(elements)
     assert original_json is not None
@@ -60,9 +67,32 @@ def assert_round_trips_through_JSON(elements: List[Element]) -> None:
     round_tripped_json = elements_to_json(round_tripped_elements)
     assert round_tripped_json is not None
 
-    assert round_tripped_json == original_json, _diff(
-        "JSON differs:", round_tripped_json, original_json
+    expected_elements = copy.deepcopy(elements)
+    _normalize_text_as_html(expected_elements)
+    expected_json = elements_to_json(expected_elements)
+    assert expected_json is not None
+
+    assert round_tripped_json == expected_json, _diff(
+        "JSON differs:", round_tripped_json, expected_json
     )
+
+
+def _normalize_text_as_html(elements: List[Element]) -> None:
+    """Rewrite `text_as_html` as rehydration does, including nested elements.
+
+    A value that is not a string is dropped on rehydration, so it is `None` here.
+    """
+    for element in elements:
+        value = element.metadata.text_as_html
+        element.metadata.text_as_html = (
+            sanitize_html_markup(value) if isinstance(value, str) else None
+        )
+        if element.metadata.orig_elements:
+            _normalize_text_as_html(element.metadata.orig_elements)
+        for pair in element.metadata.key_value_pairs or []:
+            for part in (pair["key"], pair["value"]):
+                if part is not None and part["custom_element"] is not None:
+                    _normalize_text_as_html([part["custom_element"]])
 
 
 def assign_hash_ids(elements: list[Element]) -> list[Element]:
@@ -81,6 +111,34 @@ def _diff(heading: str, actual: str, expected: str):
     actual_lines = actual.splitlines(keepends=True)
     heading = "diff: '+': unexpected lines in actual, '-': lines missing from actual\n"
     return heading + "".join(difflib.Differ().compare(actual_lines, expected_lines))
+
+
+@contextlib.contextmanager
+def default_recursion_limit() -> Iterator[None]:
+    """Run the block under CPython's default recursion limit, whatever earlier code set."""
+    original_limit = sys.getrecursionlimit()
+    sys.setrecursionlimit(1000)
+    try:
+        yield
+    finally:
+        sys.setrecursionlimit(original_limit)
+
+
+def json_parses_deeper_than_it_pretty_prints(text: str) -> bool:
+    """True when `json.loads()` accepts `text` but pretty-printing the result exceeds recursion.
+
+    Whether this happens depends on the interpreter's JSON scanner and encoder implementation,
+    which differs across Python versions and patch releases.
+    """
+    try:
+        value = json.loads(text)
+    except RecursionError:
+        return False
+    try:
+        json.dumps(value, indent=2, sort_keys=True)
+    except RecursionError:
+        return True
+    return False
 
 
 def example_doc_path(file_name: str) -> str:

@@ -1,5 +1,6 @@
 """Test encoding detection error handling (PR #4071)."""
 
+import io
 import os
 import pickle
 import sys
@@ -9,12 +10,12 @@ from unittest.mock import patch
 import pytest
 
 from unstructured.errors import UnprocessableEntityError
-from unstructured.file_utils.encoding import detect_file_encoding
+from unstructured.file_utils.encoding import detect_file_encoding, read_txt_file
 
 
 def test_charset_detection_failure():
     """Test encoding detection failure with memory safety checks."""
-    large_data = b"\x80\x81\x82\x83" * 250_000  # 1MB of invalid UTF-8
+    large_data = bytes(range(256)) * 4096  # 1MiB of deterministic binary data
 
     with tempfile.NamedTemporaryFile(mode="wb", delete=False) as f:
         f.write(large_data)
@@ -23,24 +24,23 @@ def test_charset_detection_failure():
     try:
         detect_result = {"encoding": None, "confidence": None}
         with patch("unstructured.file_utils.encoding.detect", return_value=detect_result):
-            with patch("unstructured.file_utils.encoding.COMMON_ENCODINGS", ["utf_8"]):  # Will fail
-                with pytest.raises(UnprocessableEntityError) as exc_info:
-                    detect_file_encoding(filename=temp_file_path)
+            with pytest.raises(UnprocessableEntityError) as exc_info:
+                detect_file_encoding(filename=temp_file_path)
 
-                exception = exc_info.value
+            exception = exc_info.value
 
-                assert "Unable to determine file encoding" in str(exception)
+            assert "Unable to determine file encoding" in str(exception)
 
-                # Ensure no .object attribute that would store file content (prevents memory bloat)
-                # See: https://docs.python.org/3/library/exceptions.html#UnicodeError.object
-                assert not hasattr(exception, "object")
+            # Ensure no .object attribute that would store file content (prevents memory bloat)
+            # See: https://docs.python.org/3/library/exceptions.html#UnicodeError.object
+            assert not hasattr(exception, "object")
 
-                # Exception should be lightweight regardless of file size
-                exception_memory = sys.getsizeof(exception)
-                serialized_size = len(pickle.dumps(exception))
+            # Exception should be lightweight regardless of file size
+            exception_memory = sys.getsizeof(exception)
+            serialized_size = len(pickle.dumps(exception))
 
-                assert exception_memory < 10_000  # Small in-memory footprint
-                assert serialized_size < 10_000  # Small serialization footprint
+            assert exception_memory < 10_000  # Small in-memory footprint
+            assert serialized_size < 10_000  # Small serialization footprint
     finally:
         os.unlink(temp_file_path)
 
@@ -69,3 +69,43 @@ def test_decode_failure():
 
         assert exception_memory < 10_000  # Small in-memory footprint
         assert serialized_size < 10_000  # Small serialization footprint
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "UTF_8", "utf8"])
+@pytest.mark.parametrize("from_file", [False, True])
+def test_read_txt_file_drops_a_utf8_bom_when_utf8_is_given_explicitly(
+    tmp_path, encoding: str, from_file: bool
+):
+    data = b"\xef\xbb\xbfFirst line\nSecond line\n"
+    path = tmp_path / "bom.txt"
+    path.write_bytes(data)
+
+    if from_file:
+        _, text = read_txt_file(file=data, encoding=encoding)
+    else:
+        _, text = read_txt_file(filename=str(path), encoding=encoding)
+
+    assert text == "First line\nSecond line\n"
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "unknown-codec"])
+def test_read_txt_file_leaves_already_decoded_text_alone(encoding: str):
+    stream = io.StringIO("first\ufeffsecond")
+    stream.read(5)
+
+    assert read_txt_file(file=stream, encoding=encoding) == (encoding, "\ufeffsecond")
+
+
+def test_read_txt_file_accepts_the_locale_encoding_for_a_file_with_a_bom(tmp_path):
+    path = tmp_path / "bom.txt"
+    path.write_bytes(b"\xef\xbb\xbfFirst line\n")
+
+    encoding, text = read_txt_file(filename=str(path), encoding="locale")
+
+    assert encoding == "locale"
+    assert text.endswith("First line\n")
+
+
+@pytest.mark.parametrize("file", [b"", io.BytesIO(b"")])
+def test_read_txt_file_does_not_look_up_the_codec_of_empty_content(file):
+    assert read_txt_file(file=file, encoding="unknown-codec") == ("unknown-codec", "")

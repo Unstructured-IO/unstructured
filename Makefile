@@ -45,6 +45,20 @@ test-no-extras:
 		test_${PACKAGE_NAME}/partition/html/test_partition.py \
 		test_${PACKAGE_NAME}/partition/test_xml.py
 
+.PHONY: test-langdetect-rs
+test-langdetect-rs:
+	UNSTRUCTURED_USE_LANGDETECT_RS=true uv run --no-sync python -c \
+		'import langdetect_rs as rs; from unstructured.partition.common import lang; assert lang.detect_langs is rs.detect_langs'
+	CI=$(CI) \
+	UNSTRUCTURED_INCLUDE_DEBUG_METADATA=$(UNSTRUCTURED_INCLUDE_DEBUG_METADATA) \
+	UNSTRUCTURED_USE_LANGDETECT_RS=true \
+	uv run --no-sync pytest -n auto \
+		test_${PACKAGE_NAME}/partition/common/test_lang.py \
+		test_${PACKAGE_NAME}/partition/test_text.py \
+		test_${PACKAGE_NAME}/partition/test_email.py \
+		test_${PACKAGE_NAME}/partition/html/test_partition.py \
+		test_${PACKAGE_NAME}/partition/test_xml.py
+
 .PHONY: test-extra-csv
 test-extra-csv:
 	CI=$(CI) uv run --no-sync pytest -n auto \
@@ -77,7 +91,8 @@ test-extra-pdf-image:
 test-extra-pptx:
 	CI=$(CI) uv run --no-sync pytest -n auto \
 		test_unstructured/partition/test_ppt.py \
-		test_unstructured/partition/test_pptx.py
+		test_unstructured/partition/test_pptx.py \
+		test_unstructured/partition/test_pptx_chart_data.py
 
 .PHONY: test-extra-pypandoc
 test-extra-pypandoc:
@@ -92,7 +107,7 @@ test-extra-xlsx:
 
 ## check:                   runs all linters and checks
 .PHONY: check
-check: check-ruff check-version
+check: check-ruff
 
 ## check-ruff:              runs ruff linter and formatter check
 .PHONY: check-ruff
@@ -104,13 +119,6 @@ check-ruff:
 check-licenses:
 	@scripts/check-licenses.sh
 
-## check-version:           run check to ensure version in CHANGELOG.md matches version in package
-.PHONY: check-version
-check-version:
-    # Fail if syncing version would produce changes
-	scripts/version-sync.sh -c \
-		-f "unstructured/__version__.py" semver
-
 ## tidy:                    auto-format and fix lint issues
 .PHONY: tidy
 tidy:
@@ -120,12 +128,6 @@ tidy:
 .PHONY: tidy-shell
 tidy-shell:
 	shfmt -i 2 -l -w .
-
-## version-sync:            update __version__.py with most recent version from CHANGELOG.md
-.PHONY: version-sync
-version-sync:
-	scripts/version-sync.sh \
-		-f "unstructured/__version__.py" semver
 
 ## check-coverage:          check test coverage meets threshold
 .PHONY: check-coverage
@@ -154,14 +156,21 @@ docker-start-dev:
 	-v ${CURRENT_DIR}:/mnt/local_unstructured \
 	-ti ${DOCKER_IMAGE}
 
+# Dockerfile supplies a source-built contrib-headless wheel without FFmpeg for all cv2 users.
+# Exclude every PyPI variant so test setup cannot overwrite it; --inexact also retains
+# the image's project and preloaded model packages while adding test dependencies.
+DOCKER_TEST_OPENCV_PACKAGES := opencv-python opencv-python-headless opencv-contrib-python opencv-contrib-python-headless
+
 .PHONY: docker-test
 docker-test:
 	docker run --rm \
 	-v ${CURRENT_DIR}/test_unstructured:/home/notebook-user/test_unstructured \
 	-v ${CURRENT_DIR}/test_unstructured_ingest:/home/notebook-user/test_unstructured_ingest \
 	$(if $(wildcard uns_test_env_file),--env-file uns_test_env_file,) \
+	--env DO_NOT_TRACK=1 \
 	$(DOCKER_IMAGE) \
-	bash -c "uv sync --locked --all-extras --group test --no-install-project && \
+	bash -c "uv sync --locked --all-extras --group test --no-install-project --inexact \
+	$(addprefix --no-install-package ,$(DOCKER_TEST_OPENCV_PACKAGES)) && \
 	CI=$(CI) \
 	UNSTRUCTURED_INCLUDE_DEBUG_METADATA=$(UNSTRUCTURED_INCLUDE_DEBUG_METADATA) \
 	uv run --no-sync pytest -n auto $(if $(TEST_FILE),$(TEST_FILE),test_unstructured)"

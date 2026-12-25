@@ -9,10 +9,11 @@ import hashlib
 import os
 import pathlib
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import cached_property
-from itertools import groupby
 from types import MappingProxyType
-from typing import Any, Callable, FrozenSet, Optional, Sequence, cast
+from typing import Any, Callable, FrozenSet, Iterator, Optional, Sequence, cast
 
 from typing_extensions import ParamSpec, TypeAlias, TypedDict
 
@@ -21,6 +22,7 @@ from unstructured.documents.coordinates import (
     CoordinateSystem,
     RelativeCoordinateSystem,
 )
+from unstructured.documents.html_sanitization import sanitize_html_markup
 from unstructured.partition.utils.constants import UNSTRUCTURED_INCLUDE_DEBUG_METADATA
 from unstructured.utils import get_call_args_applying_defaults
 
@@ -40,8 +42,19 @@ class DataSourceMetadata:
     date_processed: Optional[str] = None
     permissions_data: Optional[list[dict[str, Any]]] = None
 
-    def to_dict(self):
-        return {key: value for key, value in self.__dict__.items() if value is not None}
+    def to_dict(self) -> dict[str, Any]:
+        """Detach populated fields, preserving aliases within one bulk export.
+
+        Standalone calls have independent copies. ``elements_to_dicts()`` shares the detached
+        graph across its results, retaining sibling aliasing without sharing with the source.
+        Each call still returns its own field dictionary.
+        """
+        state = _DATA_SOURCE_COPY_STATE.get() or _DataSourceCopyState()
+        return {
+            key: _copy_data_source_value(value, state)
+            for key, value in self.__dict__.items()
+            if value is not None
+        }
 
     @classmethod
     def from_dict(cls, input_dict: dict[str, Any]):
@@ -50,6 +63,85 @@ class DataSourceMetadata:
         args = {k: v for k, v in input_dict.items() if k in supported_fields}
 
         return cls(**args)
+
+
+@dc.dataclass
+class _DataSourceCopyState:
+    """Memo for one export, retaining originals so their ids cannot be reused."""
+
+    memo: dict[int, Any] = dc.field(default_factory=dict)
+    originals: list[Any] = dc.field(default_factory=list)
+
+
+_DATA_SOURCE_COPY_STATE: ContextVar[_DataSourceCopyState | None] = ContextVar(
+    "data_source_copy_state", default=None
+)
+
+
+@contextmanager
+def _data_source_copy_scope(state: _DataSourceCopyState | None) -> Iterator[None]:
+    """Set a private copy scope without changing element subclasses' ``to_dict()`` API."""
+    token = _DATA_SOURCE_COPY_STATE.set(state)
+    try:
+        yield
+    finally:
+        _DATA_SOURCE_COPY_STATE.reset(token)
+
+
+def _copy_data_source_value(value: Any, state: _DataSourceCopyState) -> Any:
+    """Copy ordinary JSON containers with an explicit stack and preserve shared references.
+
+    Tuples retain their type. Other objects and container subclasses keep ``deepcopy`` semantics;
+    this does not extend the supported nesting of custom objects. Mutable cycles are memoized as
+    before, leaving rejection of non-JSON circular graphs to the serializer.
+    """
+    if type(value) in (str, int, float, bool, type(None)):
+        return value
+    result = [None]
+    # Tasks carry (finish_tuple, source, destination, key); dictionaries/lists are allocated
+    # before their children, while immutable tuples are assembled after their children.
+    tasks: list[tuple[bool, Any, Any, Any]] = [(False, value, result, 0)]
+    tuple_items: dict[int, list[Any]] = {}
+    while tasks:
+        finish_tuple, source, destination, key = tasks.pop()
+        source_id = id(source)
+        if finish_tuple:
+            items = tuple_items.pop(source_id)
+            if source_id not in state.memo:
+                state.memo[source_id] = (
+                    source if all(a is b for a, b in zip(source, items)) else tuple(items)
+                )
+            destination[key] = state.memo[source_id]
+        elif type(source) in (str, int, float, bool, type(None)):
+            destination[key] = source
+        elif source_id in state.memo:
+            destination[key] = state.memo[source_id]
+        elif type(source) is dict:
+            copied: dict[Any, Any] = {}
+            state.memo[source_id] = destination[key] = copied
+            state.originals.append(source)
+            for item_key, item in reversed(tuple(source.items())):
+                tasks.append((False, item, copied, copy.deepcopy(item_key, state.memo)))
+        elif type(source) is list:
+            copied_items: list[Any] = [None] * len(source)
+            state.memo[source_id] = destination[key] = copied_items
+            state.originals.append(source)
+            tasks.extend(
+                (False, source[index], copied_items, index)
+                for index in range(len(source) - 1, -1, -1)
+            )
+        elif type(source) is tuple and source_id not in tuple_items:
+            tuple_items[source_id] = items = [None] * len(source)
+            state.originals.append(source)
+            tasks.append((True, source, destination, key))
+            tasks.extend(
+                (False, source[index], items, index) for index in range(len(source) - 1, -1, -1)
+            )
+        else:
+            # An active tuple can only be revisited through a mutable child already in the
+            # memo. deepcopy uses that child to close the cycle without walking it again.
+            destination[key] = copy.deepcopy(source, state.memo)
+    return result[0]
 
 
 @dc.dataclass
@@ -159,6 +251,8 @@ class ElementMetadata:
     #   to consolidate this new metadata field from each pre-chunk element during chunking.
     # - Add field-name to DEBUG_FIELD_NAMES if it shouldn't appear in dict/JSON or participate in
     #   equality comparison.
+    # - Add field-name to SEPARATELY_SERIALIZED_FIELD_NAMES if `.to_dict()` replaces its value
+    #   with a serialized form, so it is not deep-copied first.
 
     attached_to_filename: Optional[str]
     category_depth: Optional[int]
@@ -213,6 +307,10 @@ class ElementMetadata:
     sent_to: Optional[list[str]]
     subject: Optional[str]
     signature: Optional[str]
+    # -- name of the paragraph-style in the source document, e.g. "Title" or "Heading 1".
+    # -- DOCX only for now, where `category_depth` alone cannot tell a document title from a
+    # -- first-level heading (both are 0). See `partition.docx` and issue #4557. --
+    style_name: Optional[str]
 
     # -- used for Table elements to capture rows/col structure --
     text_as_html: Optional[str]
@@ -234,6 +332,13 @@ class ElementMetadata:
     # -- to dict/JSON, do not participate in equality comparison, and are not included in the
     # -- `.fields` dict used by other parts of the library like chunking and weaviate.
     DEBUG_FIELD_NAMES = frozenset(["detection_origin"])
+
+    #: Fields that `.to_dict()` replaces with their serialized form. Deep-copying them there
+    #: would only build a copy that is thrown away on the next few lines, and `orig_elements` on
+    #: a chunk holds every source element of that chunk.
+    SEPARATELY_SERIALIZED_FIELD_NAMES = frozenset(
+        ["coordinates", "data_source", "orig_elements", "key_value_pairs"]
+    )
 
     def __init__(
         self,
@@ -282,6 +387,7 @@ class ElementMetadata:
         url: Optional[str] = None,
         segment_end_seconds: Optional[float] = None,
         segment_start_seconds: Optional[float] = None,
+        style_name: Optional[str] = None,
     ) -> None:
         self.attached_to_filename = attached_to_filename
         self.bcc_recipient = bcc_recipient
@@ -336,6 +442,7 @@ class ElementMetadata:
         self.url = url
         self.segment_end_seconds = segment_end_seconds
         self.segment_start_seconds = segment_start_seconds
+        self.style_name = style_name
 
     def __eq__(self, other: object) -> bool:
         """Implments equivalence, like meta == other_meta.
@@ -376,6 +483,9 @@ class ElementMetadata:
         meta_dict = copy.deepcopy(meta_dict)
         self = ElementMetadata()
         for field_name, field_value in meta_dict.items():
+            # Optional fields may be explicitly null instead of omitted from serialized data.
+            if field_value is None:
+                continue
             if field_name == "coordinates":
                 self.coordinates = CoordinatesMetadata.from_dict(field_value)
             elif field_name == "data_source":
@@ -384,6 +494,12 @@ class ElementMetadata:
                 self.orig_elements = elements_from_base64_gzipped_json(field_value)
             elif field_name == "key_value_pairs":
                 self.key_value_pairs = _kvform_rehydrate_internal_elements(field_value)
+            elif field_name == "text_as_html":
+                # -- serialized elements are untrusted input and this field is an HTML sink, so a
+                # -- value that is not a string cannot be sanitized and is not kept --
+                self.text_as_html = (
+                    sanitize_html_markup(field_value) if isinstance(field_value, str) else None
+                )
             else:
                 setattr(self, field_name, field_value)
 
@@ -429,7 +545,14 @@ class ElementMetadata:
         """
         from unstructured.staging.base import elements_to_base64_gzipped_json
 
-        meta_dict = copy.deepcopy(dict(self.fields))
+        # -- copy the fields a caller could mutate to reach back into this metadata, but not the
+        # -- ones replaced by their serialized form below. Those stay in place as placeholders so
+        # -- the reassignments keep their original key position --
+        fields = self.fields
+        copied = copy.deepcopy(
+            {k: v for k, v in fields.items() if k not in self.SEPARATELY_SERIALIZED_FIELD_NAMES}
+        )
+        meta_dict = {k: copied.get(k, v) for k, v in fields.items()}
 
         # -- remove fields that should not be serialized --
         for field_name in self.DEBUG_FIELD_NAMES:
@@ -500,6 +623,12 @@ class ConsolidationStrategy(enum.Enum):
     FIRST = "first"
     """Use the first value encountered, omit if not present in any elements."""
 
+    MIN = "min"
+    """Use the minimum non-None value, omit if not present in any elements."""
+
+    MAX = "max"
+    """Use the maximum non-None value, omit if not present in any elements."""
+
     STRING_CONCATENATE = "string_concatenate"
     """Combine the values of this field across elements. Only suitable for fields of `str` type."""
 
@@ -561,6 +690,7 @@ class ConsolidationStrategy(enum.Enum):
             "sent_from": cls.FIRST,
             "sent_to": cls.FIRST,
             "signature": cls.FIRST,
+            "style_name": cls.DROP,  # -- DROP like category_depth: a chunk spans mixed styles --
             "subject": cls.FIRST,
             "text_as_html": cls.STRING_CONCATENATE,
             "table_as_cells": cls.FIRST,  # -- only occurs in Table --
@@ -569,12 +699,8 @@ class ConsolidationStrategy(enum.Enum):
             "chunk_index": cls.DROP,  # -- added by chunking, not before --
             "num_carried_over_header_rows": cls.DROP,  # -- added by chunking, not before --
             "url": cls.FIRST,
-            # TODO: ideally a chunk spanning multiple audio segments would keep min(start) and
-            # max(end) across its constituent elements. ConsolidationStrategy currently has no
-            # MIN/MAX variants, so DROP is the safe fallback for now. Add MIN/MAX strategies
-            # and switch these to cls.MIN / cls.MAX when that work is done.
-            "segment_start_seconds": cls.DROP,
-            "segment_end_seconds": cls.DROP,
+            "segment_start_seconds": cls.MIN,
+            "segment_end_seconds": cls.MAX,
             "key_value_pairs": cls.DROP,  # -- only occurs in FormKeysValues --
         }
 
@@ -596,10 +722,15 @@ def assign_and_map_hash_ids(elements: list[Element]) -> list[Element]:
         List of updated Element objects with hashes for `id` and `parent_id`.
     """
     # -- generate sequence number for each element on a page --
+    # -- Count per page number, not per contiguous run of equal page numbers: otherwise the
+    # -- sequence number of an element depends on which elements precede it and two elements that
+    # -- share their text on a page that is not contiguous in this list collide.
     page_numbers = [e.metadata.page_number for e in elements]
-    page_seq_pairs = [
-        seq_on_page for _, group in groupby(page_numbers) for seq_on_page, _ in enumerate(group)
-    ]
+    page_seq_counts: dict[int | None, int] = {}
+    page_seq_pairs: list[int] = []
+    for page_number in page_numbers:
+        page_seq_pairs.append(page_seq_counts.get(page_number, 0))
+        page_seq_counts[page_number] = page_seq_pairs[-1] + 1
 
     # -- assign hash IDs to elements --
     old_to_new_mapping = {
@@ -808,6 +939,10 @@ class Element(abc.ABC):
         return self._element_id
 
     def to_dict(self) -> dict[str, Any]:
+        """Export this element with its own copy of nested data-source values.
+
+        Use ``elements_to_dicts()`` to share one detached copy across a batch.
+        """
         return {
             "type": None,
             "element_id": self.id,
@@ -874,7 +1009,7 @@ class Text(Element):
         embeddings: Optional[list[float]] = None,
     ):
         metadata = metadata if metadata else ElementMetadata()
-        self.text: str = text
+        self.text: str = "" if text is None else text
         self.embeddings: Optional[list[float]] = embeddings
 
         super().__init__(
@@ -898,7 +1033,7 @@ class Text(Element):
         )
 
     def __str__(self):
-        return self.text
+        return "" if self.text is None else self.text
 
     def apply(self, *cleaners: Callable[[str], str]):
         """Applies a cleaning brick to the text element.
@@ -922,7 +1057,7 @@ class Text(Element):
         out["type"] = self.category
         out["text"] = self.text
         if self.embeddings:
-            out["embeddings"] = self.embeddings
+            out["embeddings"] = copy.copy(self.embeddings)
         return out
 
 

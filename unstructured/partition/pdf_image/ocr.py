@@ -12,7 +12,9 @@ from PIL import Image as PILImage
 from PIL import ImageSequence
 
 from unstructured.documents.elements import ElementType
+from unstructured.logger import logger
 from unstructured.metrics.table.table_formats import SimpleTableCell
+from unstructured.partition.common.common import copy_file_to_stream
 from unstructured.partition.common.lang import tesseract_to_paddle_language
 from unstructured.partition.pdf_image.analysis.layout_dump import OCRLayoutDumper
 from unstructured.partition.pdf_image.pdf_image_utils import convert_pdf_to_image, valid_text
@@ -23,6 +25,12 @@ from unstructured.partition.pdf_image.pdfminer_processing import (
 from unstructured.partition.utils.config import env_config
 from unstructured.partition.utils.constants import OCR_AGENT_PADDLE, OCR_AGENT_TESSERACT, OCRMode
 from unstructured.partition.utils.ocr_models.ocr_interface import OCRAgent
+from unstructured.partition.utils.progress import (
+    STAGE_OCR,
+    ProgressCallback,
+    report_page_progress,
+)
+from unstructured.telemetry import mark_partition_ocr_used, mark_partition_table_extraction
 from unstructured.utils import requires_dependencies
 
 if TYPE_CHECKING:
@@ -45,6 +53,9 @@ def process_data_with_ocr(
     ocr_layout_dumper: Optional[OCRLayoutDumper] = None,
     password: Optional[str] = None,
     table_ocr_agent: str = OCR_AGENT_TESSERACT,
+    image_paths: Optional[List[str]] = None,
+    progress_callback: Optional[ProgressCallback] = None,
+    show_progress: bool = False,
 ) -> "DocumentLayout":
     """
     Process OCR data from a given data and supplement the output DocumentLayout
@@ -71,17 +82,24 @@ def process_data_with_ocr(
     - pdf_image_dpi (int, optional): DPI (dots per inch) for processing PDF images. Defaults to
       env_config.PDF_RENDER_DPI's value.
 
+    - image_paths (List[str], optional): Page images already rendered from the PDF at
+      `pdf_image_dpi`. When given, the PDF is not rendered again.
+
     - ocr_layout_dumper (OCRLayoutDumper, optional): The OCR layout dumper to save the OCR layout.
+
+    - progress_callback (ProgressCallback, optional): Called with a `PartitionProgress` after
+      each page is OCR'd. Defaults to None.
+
+    - show_progress (bool, optional): If True, draw a tqdm progress bar while pages are OCR'd.
+      Defaults to False.
 
     Returns:
         DocumentLayout: The merged layout information obtained after OCR processing.
     """
-    data_bytes = data if isinstance(data, bytes) else data.read()
-
     with tempfile.TemporaryDirectory() as tmp_dir_path:
         tmp_file_path = os.path.join(tmp_dir_path, "tmp_file")
         with open(tmp_file_path, "wb") as tmp_file:
-            tmp_file.write(data_bytes)
+            copy_file_to_stream(data, tmp_file)
 
         merged_layouts = process_file_with_ocr(
             filename=tmp_file_path,
@@ -96,6 +114,9 @@ def process_data_with_ocr(
             ocr_layout_dumper=ocr_layout_dumper,
             password=password,
             table_ocr_agent=table_ocr_agent,
+            image_paths=image_paths,
+            progress_callback=progress_callback,
+            show_progress=show_progress,
         )
 
     return merged_layouts
@@ -115,6 +136,9 @@ def process_file_with_ocr(
     ocr_layout_dumper: Optional[OCRLayoutDumper] = None,
     password: Optional[str] = None,
     table_ocr_agent: str = OCR_AGENT_TESSERACT,
+    image_paths: Optional[List[str]] = None,
+    progress_callback: Optional[ProgressCallback] = None,
+    show_progress: bool = False,
 ) -> "DocumentLayout":
     """
     Process OCR data from a given file and supplement the output DocumentLayout
@@ -143,6 +167,15 @@ def process_file_with_ocr(
     - pdf_image_dpi (int, optional): DPI (dots per inch) for processing PDF images. Defaults to
       env_config.PDF_RENDER_DPI.
 
+    - image_paths (List[str], optional): Page images already rendered from the PDF at
+      `pdf_image_dpi`. When given, the PDF is not rendered again.
+
+    - progress_callback (ProgressCallback, optional): Called with a `PartitionProgress` after
+      each page is OCR'd. Defaults to None.
+
+    - show_progress (bool, optional): If True, draw a tqdm progress bar while pages are OCR'd.
+      Defaults to False.
+
     Returns:
         DocumentLayout: The merged layout information obtained after OCR processing.
     """
@@ -152,7 +185,12 @@ def process_file_with_ocr(
     merged_page_layouts: list[PageLayout] = []
     try:
         if is_image:
-            with PILImage.open(filename) as images:
+            with (
+                PILImage.open(filename) as images,
+                report_page_progress(
+                    STAGE_OCR, getattr(images, "n_frames", 1), progress_callback, show_progress
+                ) as reporter,
+            ):
                 image_format = images.format
                 for i, image in enumerate(ImageSequence.Iterator(images)):
                     image = image.convert("RGB")
@@ -170,33 +208,43 @@ def process_file_with_ocr(
                         table_ocr_agent=table_ocr_agent,
                     )
                     merged_page_layouts.append(merged_page_layout)
+                    if reporter:
+                        reporter.page_done()
                 return DocumentLayout.from_pages(merged_page_layouts)
         else:
             with tempfile.TemporaryDirectory() as temp_dir:
-                _image_paths = convert_pdf_to_image(
-                    filename,
-                    dpi=pdf_image_dpi,
-                    output_folder=temp_dir,
-                    path_only=True,
-                    password=password,
-                )
-                image_paths = cast(List[str], _image_paths)
+                if image_paths is None:
+                    _image_paths = convert_pdf_to_image(
+                        filename,
+                        dpi=pdf_image_dpi,
+                        output_folder=temp_dir,
+                        path_only=True,
+                        password=password,
+                    )
+                    image_paths = cast(List[str], _image_paths)
 
-                for i, image_path in enumerate(image_paths):
-                    extracted_regions = extracted_layout[i] if i < len(extracted_layout) else None
-                    with PILImage.open(image_path) as image:
-                        merged_page_layout = supplement_page_layout_with_ocr(
-                            page_layout=out_layout.pages[i],
-                            image=image,
-                            infer_table_structure=infer_table_structure,
-                            ocr_agent=ocr_agent,
-                            ocr_languages=ocr_languages,
-                            ocr_mode=ocr_mode,
-                            extracted_regions=extracted_regions,
-                            ocr_layout_dumper=ocr_layout_dumper,
-                            table_ocr_agent=table_ocr_agent,
+                with report_page_progress(
+                    STAGE_OCR, len(image_paths), progress_callback, show_progress
+                ) as reporter:
+                    for i, image_path in enumerate(image_paths):
+                        extracted_regions = (
+                            extracted_layout[i] if i < len(extracted_layout) else None
                         )
-                        merged_page_layouts.append(merged_page_layout)
+                        with PILImage.open(image_path) as image:
+                            merged_page_layout = supplement_page_layout_with_ocr(
+                                page_layout=out_layout.pages[i],
+                                image=image,
+                                infer_table_structure=infer_table_structure,
+                                ocr_agent=ocr_agent,
+                                ocr_languages=ocr_languages,
+                                ocr_mode=ocr_mode,
+                                extracted_regions=extracted_regions,
+                                ocr_layout_dumper=ocr_layout_dumper,
+                                table_ocr_agent=table_ocr_agent,
+                            )
+                            merged_page_layouts.append(merged_page_layout)
+                        if reporter:
+                            reporter.page_done()
 
                 return DocumentLayout.from_pages(merged_page_layouts)
     except Exception as e:
@@ -230,7 +278,32 @@ def supplement_page_layout_with_ocr(
     if ocr_agent == OCR_AGENT_PADDLE:
         language = tesseract_to_paddle_language(ocr_languages)
     _ocr_agent = OCRAgent.get_instance(ocr_agent_module=ocr_agent, language=language)
+
+    # Reject an incompatible table agent before sending OCR requests or changing the page.
+    _table_ocr_agent = None
+    if infer_table_structure:
+        table_language = ocr_languages
+        if table_ocr_agent == OCR_AGENT_PADDLE:
+            table_language = tesseract_to_paddle_language(ocr_languages)
+        _table_ocr_agent = OCRAgent.get_instance(
+            ocr_agent_module=table_ocr_agent, language=table_language
+        )
+        if not _table_ocr_agent.page_layout_supported:
+            raise ValueError(
+                f"OCR agent {table_ocr_agent} cannot be used for table OCR: it does not "
+                "return text regions with coordinates, so table tokens would lose the "
+                "locations needed to assign text to cells. Use a spatial OCR agent such "
+                "as tesseract or paddle for `table_ocr_agent`."
+            )
+
+    if ocr_mode == OCRMode.FULL_PAGE.value and not _ocr_agent.page_layout_supported:
+        logger.warning(
+            "OCR agent %s does not return page layout; using individual-block OCR",
+            ocr_agent,
+        )
+        ocr_mode = OCRMode.INDIVIDUAL_BLOCKS.value
     if ocr_mode == OCRMode.FULL_PAGE.value:
+        mark_partition_ocr_used()
         ocr_layout = _ocr_agent.get_layout_from_image(image)
         if ocr_layout_dumper:
             ocr_layout_dumper.add_ocred_page(ocr_layout.as_list())
@@ -242,7 +315,9 @@ def supplement_page_layout_with_ocr(
         # individual block mode still keeps using the list data structure for elements instead of
         # the vectorized page_layout.elements_array data structure
         for i, text in enumerate(page_layout.elements_array.texts):
-            if text:
+            # Block-only agents recover invalid text here because they cannot use the
+            # full-page merge. Spatial agents historically only fill empty blocks in this mode.
+            if text and (_ocr_agent.page_layout_supported or valid_text(text)):
                 continue
             padding = env_config.IMAGE_CROP_PAD
             cropped_image = image.crop(
@@ -255,6 +330,7 @@ def supplement_page_layout_with_ocr(
             )
             # Note(yuming): instead of getting OCR layout, we just need
             # the text extraced from OCR for individual elements
+            mark_partition_ocr_used()
             text_from_ocr = _ocr_agent.get_text_from_image(cropped_image)
             page_layout.elements_array.texts[i] = text_from_ocr
     else:
@@ -263,14 +339,7 @@ def supplement_page_layout_with_ocr(
             "must be set to `entire_page` or `individual_blocks`.",
         )
 
-    # Note(yuming): use the OCR data from entire page OCR for table extraction
-    if infer_table_structure:
-        language = ocr_languages
-        if table_ocr_agent == OCR_AGENT_PADDLE:
-            language = tesseract_to_paddle_language(ocr_languages)
-        _table_ocr_agent = OCRAgent.get_instance(
-            ocr_agent_module=table_ocr_agent, language=language
-        )
+    if _table_ocr_agent is not None:
         from unstructured_inference.models import tables
 
         tables.load_agent()
@@ -324,6 +393,7 @@ def supplement_element_with_table_extraction(
             table_element_image=cropped_image,
             ocr_agent=ocr_agent,
         )
+        mark_partition_table_extraction()
         tatr_cells = tables_agent.predict(
             cropped_image, ocr_tokens=table_tokens, result_format="cells"
         )
@@ -347,6 +417,7 @@ def get_table_tokens(
 ) -> List[dict[str, Any]]:
     """Get OCR tokens from either paddleocr or tesseract"""
 
+    mark_partition_ocr_used()
     ocr_layout = ocr_agent.get_layout_from_image(image=table_element_image)
     table_tokens = []
     for i, text in enumerate(ocr_layout.texts):

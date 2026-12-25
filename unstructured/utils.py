@@ -12,6 +12,7 @@ import tempfile
 import threading
 from functools import lru_cache, wraps
 from itertools import combinations
+from pathlib import Path
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -64,7 +65,10 @@ def is_temp_file_path(file_path: str) -> bool:
     The Python-defined temp directory is platform dependent (macOS != Linux != Windows)
     and can also be determined by an environment variable (TMPDIR, TEMP, or TMP).
     """
-    return file_path.startswith(tempfile.gettempdir())
+    # -- Compare path components, not a raw string prefix: `startswith()` also matches a
+    # -- path that merely begins with the temp-dir name, e.g. "/tmpdata/report.csv" when
+    # -- the temp dir is "/tmp", which would drop `filename`/`last_modified` metadata.
+    return Path(file_path).is_relative_to(tempfile.gettempdir())
 
 
 def save_as_jsonl(data: list[dict[str, Any]], filename: str) -> None:
@@ -93,6 +97,16 @@ def loads_strict_json(text: str) -> Any:
     `partition.common.json_partitioning` can share it without an import cycle.
     """
     return json.loads(text, parse_constant=_reject_json_constant)
+
+
+# Before `inspect.markcoroutinefunction` (Python 3.12), libraries such as asgiref marked a sync
+# callable that returns an awaitable with this attribute. The deprecated
+# `asyncio.iscoroutinefunction` honours it and `inspect.iscoroutinefunction` does not.
+_LEGACY_COROUTINE_MARKER = getattr(asyncio.coroutines, "_is_coroutine", object())
+
+
+def _has_legacy_coroutine_marker(func: Callable[..., Any]) -> bool:
+    return getattr(func, "_is_coroutine", None) is _LEGACY_COROUTINE_MARKER
 
 
 def requires_dependencies(
@@ -128,7 +142,7 @@ def requires_dependencies(
             run_check()
             return await func(*args, **kwargs)
 
-        if asyncio.iscoroutinefunction(func):
+        if inspect.iscoroutinefunction(func) or _has_legacy_coroutine_marker(func):
             return wrapper_async
         return wrapper
 
@@ -177,6 +191,9 @@ def only(it: Iterable[Any]) -> Any:
     return out
 
 
+_NVIDIA_SMI_TIMEOUT_SECONDS = 1.0
+
+
 def _telemetry_opt_out() -> bool:
     """True if telemetry should be disabled via env.
 
@@ -188,27 +205,25 @@ def _telemetry_opt_out() -> bool:
     )
 
 
-def _telemetry_opt_in() -> bool:
-    """True if telemetry is explicitly enabled via env. Only 'true' and '1' opt in."""
-    return (os.getenv("UNSTRUCTURED_TELEMETRY_ENABLED") or "").strip().lower() in (
-        "true",
-        "1",
-    )
-
-
 def scarf_analytics():
-    """Send a lightweight analytics ping. Off by default.
+    """Send a lightweight library-load analytics ping unless it is opted out.
 
-    Set UNSTRUCTURED_TELEMETRY_ENABLED=true to opt in.
     Opt-out env vars (DO_NOT_TRACK, SCARF_NO_ANALYTICS): any non-empty value opts out.
     """
-    if _telemetry_opt_out() or not _telemetry_opt_in():
+    if _telemetry_opt_out():
         return
 
     try:
-        subprocess.check_output(["nvidia-smi"], stderr=subprocess.DEVNULL)
+        subprocess.run(
+            ["nvidia-smi"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=True,
+            timeout=_NVIDIA_SMI_TIMEOUT_SECONDS,
+        )
         gpu_present = True
-    except (OSError, subprocess.CalledProcessError):
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
         gpu_present = False
 
     python_version = ".".join(platform.python_version().split(".")[:2])
@@ -266,10 +281,13 @@ def calculate_largest_ngram_percentage(
         - A string representation of the size of the largest shared n-grams found.
     """
     shared_ngrams: set[tuple[str, ...]] = set()
-    if len(first_string.split()) < len(second_string.split()):
-        n = len(first_string.split()) - 1
+    first_length, second_length = len(first_string.split()), len(second_string.split())
+    if not first_length or not second_length:
+        return 0, shared_ngrams, "0"
+    if first_length < second_length:
+        n = first_length - 1
     else:
-        n = len(second_string.split()) - 1
+        n = second_length - 1
         first_string, second_string = second_string, first_string
     ngram_percentage = 0
     # Start from the biggest ngram possible (`n`) until the ngram_percentage is >0.0% or n == 0
@@ -294,9 +312,9 @@ def is_parent_box(parent_target: Box, child_target: Box, add: float = 0.0) -> bo
     """
     if len(parent_target) != 4:
         return False
-    parent_targets = [0, 0, 0, 0]
-    if add and len(parent_target) == 4:
-        parent_targets = list(parent_target)
+    # Zero tolerance is exact containment. Leave the parent coordinates in place.
+    parent_targets = list(parent_target)
+    if add:
         parent_targets[0] -= add
         parent_targets[1] -= add
         parent_targets[2] += add
@@ -499,8 +517,9 @@ def identify_overlapping_or_nesting_case(
     type1, type2 = label_pair
     ix_element1 = "".join([ch for ch in type1 if ch.isnumeric()])
     ix_element2 = "".join([ch for ch in type2 if ch.isnumeric()])
-    type1 = type1[3:].strip()
-    type2 = type2[3:].strip()
+    # Labels are "{ix}. {category}", and ix can have any number of digits.
+    type1 = type1.split(". ", 1)[-1]
+    type2 = type2.split(". ", 1)[-1]
     box1_corners = _convert_coordinates_to_box(box1)
     box2_corners = _convert_coordinates_to_box(box2)
     x_bottom_left_1, y_bottom_left_1, x_top_right_1, y_top_right_1 = box1_corners
@@ -591,7 +610,10 @@ def catch_overlapping_and_nested_bboxes(
 ) -> tuple[bool, list[dict[str, Any]]]:
     """Catch overlapping and nested bounding boxes cases across a list of elements."""
 
-    num_pages = elements[-1].metadata.page_number or 0
+    # -- page-numbers are 1-based and an element without one is on page 1, like the per-element
+    # -- default below, so an empty element-list has no pages to compare and every element above
+    # -- page 1 gets its own page-bucket --
+    num_pages = max((element.metadata.page_number or 1 for element in elements), default=0)
     pages_of_bboxes: list[list[Points]] = [[] for _ in range(num_pages)]
 
     text_labels: list[list[str]] = [[] for _ in range(num_pages)]
@@ -603,8 +625,8 @@ def catch_overlapping_and_nested_bboxes(
         if element.metadata.coordinates:
             box = cast(Points, element.metadata.coordinates.to_dict()["points"])
             pages_of_bboxes[n_page_to_ix].append(box)
-        text_labels[n_page_to_ix].append(f"{ix}. {element.category}")
-        text_content[n_page_to_ix].append(element.text)
+            text_labels[n_page_to_ix].append(f"{ix}. {element.category}")
+            text_content[n_page_to_ix].append(element.text)
 
     document_with_overlapping_flag = False
     overlapping_cases: list[dict[str, Any]] = []
@@ -612,9 +634,9 @@ def catch_overlapping_and_nested_bboxes(
         zip(pages_of_bboxes, text_labels, text_content),
         start=1,
     ):
-        page_bboxes_combinations = list(combinations(page_bboxes, 2))
-        page_labels_combinations = list(combinations(page_labels, 2))
-        text_content_combinations = list(combinations(page_text, 2))
+        page_bboxes_combinations = combinations(page_bboxes, 2)
+        page_labels_combinations = combinations(page_labels, 2)
+        text_content_combinations = combinations(page_text, 2)
 
         for box_pair, label_pair, text_pair in zip(
             page_bboxes_combinations,

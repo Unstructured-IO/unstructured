@@ -16,6 +16,17 @@ if TYPE_CHECKING:
     from unstructured_inference.inference.layoutelement import LayoutElements
 
 
+def _as_png_bytes(image: PILImage.Image) -> bytes:
+    """Encode a page without mutating it, converting non-PNG color modes to RGB first."""
+    with BytesIO() as buffer:
+        if image.mode in {"CMYK", "RGBX", "YCbCr", "HSV"}:
+            with image.convert("RGB") as rgb_image:
+                rgb_image.save(buffer, format="PNG")
+        else:
+            image.save(buffer, format="PNG")
+        return buffer.getvalue()
+
+
 class OCRAgentGoogleVision(OCRAgent):
     """OCR service implementation for Google Vision API."""
 
@@ -34,26 +45,25 @@ class OCRAgentGoogleVision(OCRAgent):
         return True
 
     def get_text_from_image(self, image: PILImage.Image) -> str:
+        return self._detect_document(image).text
+
+    def _detect_document(self, image: PILImage.Image) -> TextAnnotation:
+        """Request OCR once and reject service errors before interpreting the annotation."""
         image_context = ImageContext(language_hints=[self.language]) if self.language else None
-        with BytesIO() as buffer:
-            image.save(buffer, format="PNG")
-            response = self.client.document_text_detection(
-                image=Image(content=buffer.getvalue()), image_context=image_context
+        response = self.client.document_text_detection(
+            image=Image(content=_as_png_bytes(image)), image_context=image_context
+        )
+        if response.error.code:
+            raise RuntimeError(
+                f"Google Vision OCR failed ({response.error.code}): {response.error.message}"
             )
         document = response.full_text_annotation
         assert isinstance(document, TextAnnotation)
-        return document.text
+        return document
 
     def get_layout_from_image(self, image: PILImage.Image) -> TextRegions:
         trace_logger.detail("Processing entire page OCR with Google Vision API...")
-        image_context = ImageContext(language_hints=[self.language]) if self.language else None
-        with BytesIO() as buffer:
-            image.save(buffer, format="PNG")
-            response = self.client.document_text_detection(
-                image=Image(content=buffer.getvalue()), image_context=image_context
-            )
-        document = response.full_text_annotation
-        assert isinstance(document, TextAnnotation)
+        document = self._detect_document(image)
         regions = self._parse_regions(document)
         return regions
 
@@ -62,15 +72,11 @@ class OCRAgentGoogleVision(OCRAgent):
             build_layout_elements_from_ocr_regions,
         )
 
-        ocr_regions = self.get_layout_from_image(
-            image,
-        )
-        ocr_text = self.get_text_from_image(
-            image,
-        )
+        document = self._detect_document(image)
+        ocr_regions = self._parse_regions(document)
         return build_layout_elements_from_ocr_regions(
             ocr_regions=ocr_regions,
-            ocr_text=ocr_text,
+            ocr_text=document.text,
             group_by_ocr_text=False,
         )
 
@@ -84,8 +90,10 @@ class OCRAgentGoogleVision(OCRAgent):
             for block in page.blocks:
                 for paragraph in block.paragraphs:
                     vertices = paragraph.bounding_box.vertices
-                    x1, y1 = vertices[0].x, vertices[0].y
-                    x2, y2 = vertices[2].x, vertices[2].y
+                    # Vertex order follows the text's orientation, not the image axes. Taking
+                    # only opposite corners crops rotated text and reverses 180-degree boxes.
+                    x1, y1 = min(v.x for v in vertices), min(v.y for v in vertices)
+                    x2, y2 = max(v.x for v in vertices), max(v.y for v in vertices)
                     text_region = build_text_region_from_coords(
                         x1,
                         y1,
@@ -98,19 +106,23 @@ class OCRAgentGoogleVision(OCRAgent):
         return TextRegions.from_list(text_regions)
 
     def _get_text_from_paragraph(self, paragraph: Paragraph) -> str:
+        """Retain every symbol, applying the response's leading or trailing break hints."""
         breaks = TextAnnotation.DetectedBreak.BreakType
-        para = ""
-        line = ""
+        separators = {
+            breaks.SPACE: " ",
+            breaks.SURE_SPACE: " ",
+            breaks.EOL_SURE_SPACE: " ",
+            breaks.HYPHEN: "-\n",
+            breaks.LINE_BREAK: "\n",
+        }
+        parts: list[str] = []
         for word in paragraph.words:
             for symbol in word.symbols:
-                line += symbol.text
-                if symbol.property.detected_break.type_ == breaks.SPACE:
-                    line += " "
-                if symbol.property.detected_break.type_ == breaks.EOL_SURE_SPACE:
-                    line += " "
-                    para += line
-                    line = ""
-                if symbol.property.detected_break.type_ == breaks.LINE_BREAK:
-                    para += line
-                    line = ""
-        return para
+                detected_break = symbol.property.detected_break
+                separator = separators.get(detected_break.type_, "")
+                if detected_break.is_prefix:
+                    parts.append(separator)
+                parts.append(symbol.text)
+                if not detected_break.is_prefix:
+                    parts.append(separator)
+        return "".join(parts).rstrip()

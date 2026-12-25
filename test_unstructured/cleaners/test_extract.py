@@ -19,6 +19,31 @@ def test_get_indexed_match_raises_with_index_too_high():
         extract._get_indexed_match("BLAH BLAH BLAH", "BLAH", 4)
 
 
+def test_get_indexed_match_no_match_raises_clear_error():
+    with pytest.raises(ValueError, match="not found"):
+        extract._get_indexed_match("BLAH BLAH BLAH", "XYZ")
+
+
+def test_extract_text_before_no_match_raises_clear_error():
+    with pytest.raises(ValueError, match="not found"):
+        extract.extract_text_before("BLAH BLAH BLAH", "XYZ")
+
+
+def test_extract_text_after_no_match_raises_clear_error():
+    with pytest.raises(ValueError, match="not found"):
+        extract.extract_text_after("BLAH BLAH BLAH", "XYZ")
+
+
+def test_get_indexed_match_reports_no_matches():
+    with pytest.raises(ValueError, match="The largest index was -1"):
+        extract._get_indexed_match("BLAH BLAH BLAH", "XYZ")
+
+
+def test_get_indexed_match_reports_largest_index():
+    with pytest.raises(ValueError, match="The largest index was 2"):
+        extract._get_indexed_match("BLAH BLAH BLAH", "BLAH", 7)
+
+
 def test_extract_text_before():
     text = "Teacher: BLAH BLAH BLAH; Student: BLAH BLAH BLAH!"
     assert extract.extract_text_before(text, "BLAH", 1) == "Teacher: BLAH"
@@ -39,6 +64,20 @@ def test_extract_ip_address():
         "ba23::58b5:2236:45g2:88h2",
         "68.183.71.12",
     ]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("from 192.168.1.1.", ["192.168.1.1"]),
+        ("0.0.0.0 and 255.255.255.255", ["0.0.0.0", "255.255.255.255"]),
+        ("256.1.1.1", []),
+        ("1234.5.6.7", []),
+        ("1.2.3.4567", []),
+    ],
+)
+def test_extract_ip_address_does_not_cut_numbers_out_of_longer_ones(text, expected):
+    assert extract.extract_ip_address(text) == expected
 
 
 def test_extract_ip_address_name():
@@ -84,6 +123,43 @@ def test_extract_us_phone_number(text, expected):
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
+        ("Call 215-867-5309 today.", "215-867-5309"),
+        ("Reach us at (215) 867-5309.", "(215) 867-5309"),
+        ("+1 215.867.5309 is our main line", "+1 215.867.5309"),
+        ("Dial 215-867-5309 x12, then wait", "215-867-5309 x12"),
+        ("Order 2158675309 shipped on Monday", ""),
+        ("Invoice 215-867-5309-22 is overdue", ""),
+        ("Serial AB215-867-5309 was recalled", ""),
+        ("Read pages 100 to 200 of the manual", ""),
+        ("Contact +44 212-555-0100 tomorrow", ""),
+        ("Ref 12 345 678 9012 filed", ""),
+        ("5555 123 456 7890 ok", ""),
+        ("Contact +44  212-555-0100 tomorrow", ""),
+        ("Contact +44\t212-555-0100 tomorrow", ""),
+        ("Contact +44\xa0212-555-0100 tomorrow", ""),
+        ("Contact (+44) 212-555-0100 tomorrow", ""),
+        ("Contact +44 (0) 212-555-0100 tomorrow", ""),
+        ("Contact +44 (0)212-555-0100 tomorrow", ""),
+        ("Call +44 (0)207 946 0958 today", ""),
+        ("Contact (+44)212-555-0100 tomorrow", ""),
+        ("Ref 12  345 678 9012 filed", ""),
+        ("Ref 234 567 8901  2345 filed", ""),
+        ("Call (+1) 215-867-5309 today", "215-867-5309"),
+        ("Call (+1)215-867-5309 today", "215-867-5309"),
+        ("Call 215-867-5309 24 hours a day", "215-867-5309"),
+        ("Page 3\n215-867-5309 is our number", "215-867-5309"),
+        ("Sizes 100 200 3000 mm. Call 215-867-5309.", "215-867-5309"),
+        ("Call 215-867-5309 or 610-555-0199", "610-555-0199"),
+        ("Call 215-867-5309 or 610-555-0199.", "215-867-5309"),
+    ],
+)
+def test_extract_us_phone_number_inside_text(text, expected):
+    assert extract.extract_us_phone_number(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
         ("1. Introduction:", ("1", None, None)),
         ("a. Introduction:", ("a", None, None)),
         ("20.3 Morse code ●●●", ("20", "3", None)),
@@ -100,6 +176,9 @@ def test_extract_us_phone_number(text, expected):
         ("1..2.3 four", (None, None, None)),
         ("Fig. 2: The relationship", (None, None, None)),
         ("23 is everywhere", (None, None, None)),
+        ("", (None, None, None)),
+        ("   ", (None, None, None)),
+        ("\n", (None, None, None)),
     ],
 )
 def test_extract_ordered_bullets(text, expected):
@@ -154,3 +233,15 @@ def test_extract_ordered_bullets(text, expected):
 )
 def test_extract_image_urls_from_html(text, expected):
     assert extract.extract_image_urls_from_html(text=text) == expected
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://localhost:8000/static/logo.png",
+        "https://example.com:8443/assets/photo.jpg",
+        "https://example.edu/~jdoe/figure.gif",
+    ],
+)
+def test_extract_image_urls_from_html_with_port_or_tilde(url):
+    assert extract.extract_image_urls_from_html(f'<img src="{url}">') == [url]
