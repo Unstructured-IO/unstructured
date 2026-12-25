@@ -540,6 +540,21 @@ def test_convert_office_docs_use_separate_profiles(monkeypatch):
     assert len(set(profiles)) == 2
 
 
+def test_convert_office_doc_restarts_with_initialized_profile(monkeypatch):
+    commands = []
+    outputs = iter([MockRunOutput(81, b"", b""), MockRunOutput(0, b"converted", b"")])
+
+    def mock_run(command, *, capture_output):
+        commands.append(command)
+        return next(outputs)
+
+    monkeypatch.setattr(common.subprocess, "run", mock_run)
+    common.convert_office_doc("example.doc", "output", wait_for_soffice_ready_time_out=0)
+
+    assert len(commands) == 2
+    assert commands[0] == commands[1]
+
+
 def test_convert_office_docs_can_run_concurrently_without_retries(tmp_path):
     conversions = [("simple.doc", "docx"), ("fake-power-point.ppt", "pptx")]
     start = Barrier(len(conversions))

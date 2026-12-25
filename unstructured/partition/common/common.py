@@ -316,6 +316,10 @@ def convert_office_doc(
                 input_filename,
             ]
             output = subprocess.run(command, capture_output=True)
+            # A direct soffice.bin launch can request a normal restart on first profile use.
+            # The LibreOffice launcher normally handles EXITHELPER_NORMAL_RESTART (81).
+            if output.returncode == 81:
+                output = subprocess.run(command, capture_output=True)
             message = _decode_soffice_output(output.stdout)
             deadline = monotonic() + wait_for_soffice_ready_time_out
             # On macOS a failed conversion may exit successfully with no stdout.
