@@ -726,6 +726,18 @@ def test_partition_pdf_fast_drops_text_outside_the_page():
         assert text not in blob
 
 
+def test_pdf_with_only_offpage_text_has_no_extractable_text():
+    """So the "auto" strategy does not pick "fast" for it."""
+    from unstructured.partition.pdf import _pdfminer_pages_have_text
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        pdf_path = os.path.join(tmp_dir, "test.pdf")
+        content = "".join(_show_text(text, x, y) for text, x, y in OFF_PAGE_TEXT)
+        _build_text_pdf(pdf_path, [{"content": content}])
+        with open(pdf_path, "rb") as f:
+            assert not _pdfminer_pages_have_text(f, pdf_path, metadata_last_modified=None)
+
+
 # A page whose visible text is mostly drawn through Form XObjects. Read as origin, width and
 # height rather than as corners, the /BBox of each of the first three forms would put the form
 # entirely off the page. "OffPageContent" has a box covering the page but draws only above it.

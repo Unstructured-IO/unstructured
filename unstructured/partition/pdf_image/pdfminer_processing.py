@@ -493,6 +493,8 @@ def process_page_layout_from_pdfminer(
     annotation_threshold = env_config.PDF_ANNOTATION_THRESHOLD
 
     for obj in page_layout:
+        if not overlaps_page(obj, page_layout):
+            continue
         # -- Drop off-page lines first: link offsets count all the text of a text box, and text far
         # -- off the page makes the layout analysis of a figure below slow.
         obj = drop_offpage_text_lines(obj, page_layout, pdfminer_config)
