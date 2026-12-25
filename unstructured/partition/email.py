@@ -103,6 +103,42 @@ def _part_content(part: MIMEPart) -> str | bytes | Message:
         return content
 
 
+def _unwrap_flowed_text(text: str, delete_space: bool) -> str:
+    """Join the soft-wrapped lines of `text`, the content of a `format=flowed` part (RFC 3676).
+
+    Mail programs such as Apple Mail and Thunderbird wrap a paragraph by ending each of its lines
+    but the last with a space. That space belongs to the text, unless `delete_space` is True (the
+    part says `delsp=yes`), when it was only added to mark the wrap, e.g. inside a long URL.
+
+    A line is joined only to one with the same quote depth, the number of ">" it starts with, and
+    the joined line keeps a single quote prefix. The "-- " above a signature is not a wrapped line.
+    A blank line always ends the paragraph, even when the line before it ends with a space. A line
+    of only spaces counts as blank.
+    """
+    lines: list[list[str]] = []  # -- the pieces of each unwrapped line --
+    open_depth: int | None = None  # -- quote depth of the last line when it's wrapped, or None --
+
+    for raw_line in text.replace("\r\n", "\n").split("\n"):
+        line = raw_line.lstrip(">")
+        depth = len(raw_line) - len(line)
+        # -- a line that starts with a space, ">" or "From " is sent with an extra leading space --
+        line = line[1:] if line.startswith(" ") else line
+        line = line if line.strip() else ""
+
+        is_signature_separator = line == "-- "
+        is_wrapped = line.endswith(" ") and not is_signature_separator
+        content = line[:-1] if is_wrapped and delete_space else line
+
+        if line and depth == open_depth and not is_signature_separator:
+            lines[-1].append(content)
+        else:
+            lines.append([f"{'>' * depth} ", content] if depth else [content])
+
+        open_depth = depth if is_wrapped else None
+
+    return "\n".join("".join(pieces) for pieces in lines)
+
+
 def _format_address(name: str, address: str) -> str:
     """Format `name` and `address` like `email.utils.formataddr()`, leaving non-ASCII text as is.
 
@@ -503,12 +539,18 @@ class _EmailPartitioner:
                 **self._ctx.partitioning_kwargs,
             )
         else:
+            partitioning_kwargs = self._ctx.partitioning_kwargs
+            if str(body_part.get_param("format", "")).lower() == "flowed":
+                delete_space = str(body_part.get_param("delsp", "")).lower() == "yes"
+                content = _unwrap_flowed_text(content, delete_space)
+                # -- each line break left is a real one, so don't group lines into paragraphs --
+                partitioning_kwargs = {"paragraph_grouper": False, **partitioning_kwargs}
             yield from partition_text(
                 text=content,
                 metadata_filename=self._ctx.metadata_file_path,
                 metadata_file_type=FileType.EML,
                 metadata_last_modified=self._ctx.metadata_last_modified,
-                **self._ctx.partitioning_kwargs,
+                **partitioning_kwargs,
             )
 
 
