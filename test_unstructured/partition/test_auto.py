@@ -11,7 +11,7 @@ import warnings
 from importlib import import_module
 from types import SimpleNamespace
 from typing import Iterator
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 from PIL import Image
@@ -54,6 +54,27 @@ from unstructured.partition.utils.constants import PartitionStrategy
 from unstructured.staging.base import elements_from_json, elements_to_dicts, elements_to_json
 
 is_in_docker = os.path.exists("/.dockerenv")
+
+LICENSE_CONTENT = (
+    b"                                 Apache License\n"
+    b"                           Version 2.0, January 2004\n"
+    b"                        http://www.apache.org/licenses/\n"
+)
+
+
+def _mock_safe_get(request: FixtureRequest, content: bytes) -> Mock:
+    """Serve `content` as plain text, the way GitHub raw does, without using the network."""
+    return function_mock(
+        request,
+        "unstructured.partition.auto.safe_get",
+        return_value=SimpleNamespace(
+            status_code=200,
+            ok=True,
+            headers={"Content-Type": "text/plain; charset=utf-8"},
+            content=content,
+            encoding="utf-8",
+        ),
+    )
 
 
 # ================================================================================================
@@ -613,9 +634,25 @@ def test_auto_partition_raises_ValueError_for_json_with_NaN(tmp_path: pathlib.Pa
 # ================================================================================================
 
 
-def test_partition_md_from_url_works_with_embedded_html():
-    url = "https://raw.githubusercontent.com/Unstructured-IO/unstructured/main/README.md"
+def test_partition_md_from_url_works_with_embedded_html(request: FixtureRequest):
+    url = "https://example.com/README.md"
+    content = (
+        b'<h3 align="center">\n'
+        b'  <img src="https://example.com/logo.png" height="200">\n'
+        b"</h3>\n"
+        b"\n"
+        b'<div align="center">\n'
+        b"\n"
+        b'  <a href="https://example.com/license">'
+        b"![unstructured license](https://example.com/license.svg)</a>\n"
+        b"\n"
+        b"</div>\n"
+    )
+    safe_get_ = _mock_safe_get(request, content)
+
     elements = partition(url=url, content_type="text/markdown", strategy=PartitionStrategy.HI_RES)
+
+    safe_get_.assert_called_once_with(url, headers={}, verify=True, timeout=None)
     assert "unstructured" in elements[1].text
 
 
@@ -1149,31 +1186,37 @@ def test_auto_partition_raises_with_bad_type(request: FixtureRequest):
 # ================================================================================================
 
 
-def test_auto_partition_from_url():
-    url = "https://raw.githubusercontent.com/Unstructured-IO/unstructured/main/LICENSE.md"
+def test_auto_partition_from_url(request: FixtureRequest):
+    url = "https://example.com/LICENSE.md"
+    safe_get_ = _mock_safe_get(request, LICENSE_CONTENT)
 
     elements = partition(url=url, content_type="text/plain", strategy=PartitionStrategy.HI_RES)
 
+    safe_get_.assert_called_once_with(url, headers={}, verify=True, timeout=None)
     assert elements[0] == Title("Apache License")
     assert all(e.metadata.url == url for e in elements)
 
 
-def test_auto_partition_from_url_with_rfc9110_content_type():
-    url = "https://raw.githubusercontent.com/Unstructured-IO/unstructured/main/LICENSE.md"
+def test_auto_partition_from_url_with_rfc9110_content_type(request: FixtureRequest):
+    url = "https://example.com/LICENSE.md"
+    safe_get_ = _mock_safe_get(request, LICENSE_CONTENT)
 
     elements = partition(
         url=url, content_type="text/plain; charset=utf-8", strategy=PartitionStrategy.HI_RES
     )
 
+    safe_get_.assert_called_once_with(url, headers={}, verify=True, timeout=None)
     assert elements[0] == Title("Apache License")
     assert all(e.metadata.url == url for e in elements)
 
 
-def test_auto_partition_from_url_without_providing_content_type():
-    url = "https://raw.githubusercontent.com/Unstructured-IO/unstructured/main/LICENSE.md"
+def test_auto_partition_from_url_without_providing_content_type(request: FixtureRequest):
+    url = "https://example.com/LICENSE.md"
+    safe_get_ = _mock_safe_get(request, LICENSE_CONTENT)
 
     elements = partition(url=url, strategy=PartitionStrategy.HI_RES)
 
+    safe_get_.assert_called_once_with(url, headers={}, verify=True, timeout=None)
     assert elements[0] == Title("Apache License")
     assert all(e.metadata.url == url for e in elements)
 
