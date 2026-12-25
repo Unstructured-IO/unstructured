@@ -112,9 +112,10 @@ def _unwrap_flowed_text(text: str, delete_space: bool) -> str:
 
     A line is joined only to one with the same quote depth, the number of ">" it starts with, and
     the joined line keeps a single quote prefix. The "-- " above a signature is not a wrapped line.
-    A blank line always ends the paragraph, even when the line before it ends with a space.
+    A blank line always ends the paragraph, even when the line before it ends with a space. A line
+    of only spaces counts as blank.
     """
-    lines: list[str] = []
+    lines: list[list[str]] = []  # -- the pieces of each unwrapped line --
     open_depth: int | None = None  # -- quote depth of the last line when it's wrapped, or None --
 
     for raw_line in text.replace("\r\n", "\n").split("\n"):
@@ -122,19 +123,20 @@ def _unwrap_flowed_text(text: str, delete_space: bool) -> str:
         depth = len(raw_line) - len(line)
         # -- a line that starts with a space, ">" or "From " is sent with an extra leading space --
         line = line[1:] if line.startswith(" ") else line
+        line = line if line.strip() else ""
 
         is_signature_separator = line == "-- "
         is_wrapped = line.endswith(" ") and not is_signature_separator
         content = line[:-1] if is_wrapped and delete_space else line
 
         if line and depth == open_depth and not is_signature_separator:
-            lines[-1] += content
+            lines[-1].append(content)
         else:
-            lines.append(f"{'>' * depth} {content}" if depth else content)
+            lines.append([f"{'>' * depth} ", content] if depth else [content])
 
         open_depth = depth if is_wrapped else None
 
-    return "\n".join(lines)
+    return "\n".join("".join(pieces) for pieces in lines)
 
 
 def _format_address(name: str, address: str) -> str:
@@ -537,15 +539,18 @@ class _EmailPartitioner:
                 **self._ctx.partitioning_kwargs,
             )
         else:
+            partitioning_kwargs = self._ctx.partitioning_kwargs
             if str(body_part.get_param("format", "")).lower() == "flowed":
                 delete_space = str(body_part.get_param("delsp", "")).lower() == "yes"
                 content = _unwrap_flowed_text(content, delete_space)
+                # -- each line break left is a real one, so don't group lines into paragraphs --
+                partitioning_kwargs = {"paragraph_grouper": False, **partitioning_kwargs}
             yield from partition_text(
                 text=content,
                 metadata_filename=self._ctx.metadata_file_path,
                 metadata_file_type=FileType.EML,
                 metadata_last_modified=self._ctx.metadata_last_modified,
-                **self._ctx.partitioning_kwargs,
+                **partitioning_kwargs,
             )
 
 
