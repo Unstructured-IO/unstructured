@@ -13,6 +13,7 @@ from unstructured.documents.elements import (
     NarrativeText,
     Table,
 )
+from unstructured.partition.html import partition_html
 from unstructured.partition.html.convert import elements_to_html
 
 INTRO = NarrativeText("Prices for <March> & April.")
@@ -152,15 +153,66 @@ def test_tags_that_only_start_like_a_paragraph_do_not_swallow_it():
     assert _exported(chunk) == [("b", "One"), ("i", "two"), ("u", "four"), ("p", "One two three")]
 
 
-def test_chunks_of_an_oversized_element_export_only_their_own_text():
+def _body_text(chunk: Element) -> str:
+    html = elements_to_html([chunk], no_group_by_page=True)
+    return " ".join(BeautifulSoup(html, "html.parser").body.get_text(" ").split())
+
+
+@pytest.mark.parametrize("overlap", [0, 20])
+def test_chunks_of_an_oversized_element_export_only_their_own_text(overlap: int):
     words = " ".join(f"word{i}" for i in range(60))
     element = NarrativeText(words, metadata=ElementMetadata(text_as_html=f"<p>{words}</p>"))
-    chunks = chunk_elements([element], max_characters=100)
-    assert len(chunks) > 1
+    chunks = chunk_elements(
+        [INTRO, element], max_characters=100, overlap=overlap, overlap_all=bool(overlap)
+    )
+    assert len(chunks) > 2
 
     for chunk in chunks:
-        soup = BeautifulSoup(elements_to_html([chunk], no_group_by_page=True), "html.parser")
-        assert soup.body.get_text(strip=True) == chunk.text
+        assert _body_text(chunk) == " ".join(chunk.text.split())
+
+
+def test_first_chunk_without_orig_elements_keeps_the_html_of_the_element():
+    """Nothing shows that this chunk was split, so its HTML is kept, but not repeated as text."""
+    words = " ".join(f"word{i}" for i in range(60))
+    element = NarrativeText(words, metadata=ElementMetadata(text_as_html=f"<p>{words}</p>"))
+    first, *others = chunk_elements([element], max_characters=100, include_orig_elements=False)
+
+    assert _exported(first) == [("p", words)]
+    for chunk in others:
+        assert _body_text(chunk) == chunk.text
+
+
+def test_chunk_that_was_not_split_keeps_html_with_more_text_than_the_chunk():
+    """The v2 HTML parser drops `<command>` from the text of the list, but not from its HTML."""
+    elements = partition_html(
+        text=(
+            '<div class="Page"><ul class="UnorderedList">'
+            '<li class="ListItem">First item in the list here</li>'
+            '<li class="ListItem">Usage: run &lt;command&gt;</li></ul></div>'
+        ),
+        html_parser_version="v2",
+    )
+    chunks = [c for c in chunk_elements(elements) if "Usage" in c.text]
+    (chunk,) = chunks
+    assert "<command>" not in chunk.text
+
+    html = elements_to_html([chunk], no_group_by_page=True)
+    items = BeautifulSoup(html, "html.parser").find_all("li")
+    assert [" ".join(item.get_text(" ").split()) for item in items] == [
+        "First item in the list here",
+        "Usage: run <command>",
+    ]
+    assert _body_text(chunk).count("First item") == 1
+
+
+def test_chunks_of_an_oversized_element_with_an_image_keep_the_image():
+    caption = " ".join(f"word{i}" for i in range(60))
+    html = f'<figure><img alt="Sales" src="sales.png"/><p>{caption}</p></figure>'
+    element = NarrativeText(caption, metadata=ElementMetadata(text_as_html=html))
+
+    for chunk in chunk_elements([element], max_characters=100):
+        exported = BeautifulSoup(elements_to_html([chunk], no_group_by_page=True), "html.parser")
+        assert len(exported.find_all("img")) == 1
 
 
 def test_a_table_is_kept_when_its_html_has_more_text_than_the_chunk():
@@ -169,4 +221,4 @@ def test_a_table_is_kept_when_its_html_has_more_text_than_the_chunk():
         metadata=ElementMetadata(text_as_html="<table><tr><td>Item</td><td>5</td></tr></table>"),
     )
 
-    assert "Item 5" in [text for name, text in _exported(chunk) if name == "table"]
+    assert _exported(chunk) == [("table", "Item 5")]

@@ -231,14 +231,22 @@ class CompositeElementHtml(ElementHtml):
         tag_ends = list(accumulate(len(tag_text) for tag_text in tag_texts))
 
         # -- Each chunk of an oversized element has the HTML of the whole element. Export only the
-        # -- text of this chunk then. A table is kept because its text can differ from its HTML.
+        # -- text of this chunk then. A table or image is kept because the text can't replace it.
         html_text = "".join(tag_texts)
         if (
             len(text.compact) < len(html_text)
-            and text.compact in html_text
-            and fragment.find("table") is None
+            and self._is_split_from_larger_element(len(text.compact))
+            and fragment.find(["table", "img"]) is None
         ):
             return None
+
+        # -- the HTML has all the text, and possibly some that is missing in the text --
+        if text.compact in html_text:
+            if len(tags) == 1:
+                return tags[0].extract()
+            wrapper = fragment.new_tag(name="div")
+            wrapper.extend(tags)
+            return wrapper
 
         wrapper = fragment.new_tag(name="div")
         position = 0
@@ -259,6 +267,17 @@ class CompositeElementHtml(ElementHtml):
         if len(wrapper.contents) == 1:
             return tags[0].extract()
         return wrapper
+
+    def _is_split_from_larger_element(self, text_length: int) -> bool:
+        """True when this chunk is known to have only a part of an element's text.
+
+        The first chunk of a split element can only be recognized by its `orig_elements`.
+        `text_length` is the length of the chunk's text without whitespace.
+        """
+        metadata = self.element.metadata
+        return bool(metadata.is_continuation) or any(
+            len(_without_whitespace(e.text)) > text_length for e in metadata.orig_elements or []
+        )
 
     @staticmethod
     def _append_paragraphs(wrapper: Tag, text: str) -> None:
