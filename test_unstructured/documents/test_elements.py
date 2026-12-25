@@ -9,10 +9,15 @@ import io
 import json
 import pathlib
 from functools import partial
+from unittest.mock import patch
 
 import pytest
 
-from test_unstructured.unit_utils import assign_hash_ids, example_doc_path
+from test_unstructured.unit_utils import (
+    assert_round_trips_through_JSON,
+    assign_hash_ids,
+    example_doc_path,
+)
 from unstructured.cleaners.core import clean_bullets, clean_prefix
 from unstructured.documents.coordinates import (
     CoordinateSystem,
@@ -26,6 +31,7 @@ from unstructured.documents.elements import (
     DataSourceMetadata,
     Element,
     ElementMetadata,
+    Image,
     Points,
     Text,
     Title,
@@ -57,6 +63,32 @@ def test_Element_autoassigns_a_UUID_then_becomes_an_idempotent_and_deterministic
 def test_Text_is_JSON_serializable():
     # -- This shold run without an error --
     json.dumps(Text(text="hello there!", element_id=None).to_dict())
+
+
+def test_Image_text_none_str_returns_empty_string():
+    # https://github.com/Unstructured-IO/unstructured/issues/4084
+    # -- `Image` elements whose `text` was normalized to `None` should still
+    # -- render as a string when `__str__` is called.
+    image = Image(text=None)
+    assert image.text == ""
+    assert str(image) == ""
+
+
+@pytest.mark.parametrize("element_cls", [Text, Image])
+@pytest.mark.parametrize("text", [None, "", "hello", " \u2603 ", "None"])
+def test_Text_normalizes_only_none(element_cls, text):
+    element = element_cls(text=text)
+    expected = "" if text is None else text
+    assert element.text == expected
+    assert str(element) == expected
+    assert element.to_dict()["text"] == expected
+
+
+def test_Image_str_handles_later_none_assignment_without_mutation():
+    image = Image(text="hello")
+    image.text = None
+    assert str(image) == ""
+    assert image.text is None
 
 
 @pytest.mark.parametrize(
@@ -426,6 +458,99 @@ class DescribeElementMetadata:
         assert restored[0].text == "Lorem"
         assert restored[1].text == "Lorem Ipsum"
 
+    def and_it_does_not_deep_copy_the_sub_objects_it_reserializes(self):
+        """`to_dict()` replaces `orig_elements` with its base64 form, so copying it first is waste.
+
+        On a chunk, `orig_elements` holds every source element of that chunk, so the discarded copy
+        dominated the cost of serializing it.
+        """
+        meta = ElementMetadata(
+            orig_elements=assign_hash_ids([Title("Lorem"), Text("Lorem Ipsum")]),
+            page_number=2,
+        )
+        copied_dicts = []
+        real_deepcopy = copy.deepcopy
+
+        def recording_deepcopy(x, memo=None):
+            if isinstance(x, dict):
+                copied_dicts.append(x)
+            return real_deepcopy(x, memo)
+
+        with patch.object(copy, "deepcopy", recording_deepcopy):
+            meta.to_dict()
+
+        assert copied_dicts, "expected `to_dict()` to copy its remaining fields"
+        assert all(
+            separately_serialized_field not in copied
+            for copied in copied_dicts
+            for separately_serialized_field in ElementMetadata.SEPARATELY_SERIALIZED_FIELD_NAMES
+        )
+
+    def and_it_emits_the_separately_serialized_fields_in_their_declared_position(self):
+        """A field's key position must not depend on whether it gets a separate serialized form.
+
+        `Element.to_dict()` output is written verbatim by consumers that do not sort keys, so
+        moving `coordinates`, `data_source`, `orig_elements` or `key_value_pairs` to the end of the
+        dict changes the bytes they write.
+        """
+        meta = ElementMetadata(
+            coordinates=CoordinatesMetadata(
+                points=((2, 2), (1, 4), (3, 4), (3, 2)), system=RelativeCoordinateSystem()
+            ),
+            data_source=DataSourceMetadata(url="https://example.com"),
+            filetype="text/plain",
+            languages=["eng"],
+            orig_elements=assign_hash_ids([Title("Lorem"), Text("Lorem Ipsum")]),
+            page_number=2,
+        )
+
+        assert list(meta.to_dict()) == [
+            "coordinates",
+            "data_source",
+            "filetype",
+            "languages",
+            "orig_elements",
+            "page_number",
+        ]
+
+    def and_it_serializes_orig_elements_the_same_way_on_every_call(self):
+        """Two `to_dict()` calls on one metadata must agree on the ids of its `orig_elements`.
+
+        `Element.id` mints a uuid on first access and caches it on that instance. Copying the
+        elements meant each call materialized ids on throwaway copies, so consecutive
+        serializations of one chunk reported different ids for the same source elements.
+        """
+        meta = ElementMetadata(orig_elements=[Title("Lorem"), Text("Lorem Ipsum")])
+
+        assert meta.to_dict()["orig_elements"] == meta.to_dict()["orig_elements"]
+
+    @pytest.mark.parametrize(
+        "orig_element",
+        [
+            Text(
+                "Lorem",
+                metadata=ElementMetadata(
+                    coordinates=CoordinatesMetadata(
+                        points=((1.234, 2.345), (1.234, 4.567), (3.456, 4.567), (3.456, 2.345)),
+                        system=RelativeCoordinateSystem(),
+                    )
+                ),
+            ),
+            Text("Lorem", metadata=ElementMetadata(detection_class_prob=0.123456)),
+        ],
+        ids=["coordinates", "detection_class_prob"],
+    )
+    def and_that_holds_for_elements_whose_precision_still_has_to_be_rounded(self, orig_element):
+        """Rounding an element's precision requires a copy, and the copy must not take the id.
+
+        `Element.id` caches on first access, so an element that still goes through the copy would
+        otherwise mint a new uuid on the throwaway each time. Every hi_res-partitioned element
+        carries coordinates, so this is the common case rather than the corner one.
+        """
+        meta = ElementMetadata(orig_elements=[orig_element])
+
+        assert meta.to_dict()["orig_elements"] == meta.to_dict()["orig_elements"]
+
     def but_unlike_in_ElementMetadata_unknown_fields_in_sub_objects_are_ignored(self):
         """Metadata sub-objects ignore fields they do not explicitly define.
 
@@ -679,6 +804,24 @@ class DescribeElementMetadata:
             )
 
 
+def test_hash_ids_are_unique_when_a_page_is_not_contiguous_in_the_element_list():
+    # GIVEN -- a list whose page numbers are not sorted, as happens when elements of two
+    # partitions of the same document are combined
+    elements: list[Element] = [
+        Text(text="Section", metadata=ElementMetadata(page_number=1)),
+        Text(text="Interlude", metadata=ElementMetadata(page_number=2)),
+        Text(text="Section", metadata=ElementMetadata(page_number=1)),
+    ]
+
+    # WHEN
+    updated_elements = assign_and_map_hash_ids(copy.deepcopy(elements))
+
+    # THEN -- the third element is the second element of page 1 and must not collide with the
+    # first element of page 1, which also says "Section"
+    ids = [element.id for element in updated_elements]
+    assert len(ids) == len(set(ids)), "Recalculated IDs must be unique."
+
+
 def test_hash_ids_are_unique_for_duplicate_elements():
     # GIVEN
     parent = Text(text="Parent", metadata=ElementMetadata(page_number=1))
@@ -774,3 +917,97 @@ def test_formskeysvalues_reads_saves():
     tmp_file.seek(0)
     as_read_2 = partition_json(file=tmp_file)  # type: ignore[arg-type]
     assert as_read == as_read_2
+
+
+class DescribeElementMetadataFromDictSanitization:
+    """`text_as_html` is an HTML sink, so rehydrating it from a dict sanitizes it."""
+
+    @pytest.mark.parametrize(
+        ("payload", "marker"),
+        [
+            ('<img src="x" onerror="alert(1)">', "onerror"),
+            ('<svg onload="alert(1)"></svg>', "onload"),
+            ('<a href="javascript:alert(1)">x</a>', "javascript:"),
+            ('<span onmouseover="alert(1)">x</span>', "onmouseover"),
+            ("<script>alert(1)</script>", "<script"),
+        ],
+    )
+    def it_sanitizes_text_as_html(self, payload: str, marker: str):
+        meta = ElementMetadata.from_dict(
+            {"text_as_html": f"<table><tr><th>{payload}H</th></tr><tr><td>b</td></tr></table>"}
+        )
+
+        assert meta.text_as_html is not None
+        assert marker not in meta.text_as_html
+        assert "<th>" in meta.text_as_html
+        assert "<td>b</td>" in meta.text_as_html
+
+    def it_keeps_the_structure_of_a_clean_table(self):
+        table = (
+            '<table><thead><tr><th colspan="2">H</th></tr></thead>'
+            '<tbody><tr><td rowspan="2">a</td><td>b</td></tr></tbody></table>'
+        )
+        assert ElementMetadata.from_dict({"text_as_html": table}).text_as_html == table
+
+    @pytest.mark.parametrize("value", [["<img src=x onerror=alert(1)>"], {"x": "<script>"}, 7])
+    def it_does_not_keep_a_text_as_html_that_is_not_a_string(self, value: object):
+        assert ElementMetadata.from_dict({"text_as_html": value}).text_as_html is None
+
+    def and_the_round_trip_helper_expects_the_same_rewrite_including_in_orig_elements(self):
+        nested = Text("n", metadata=ElementMetadata(text_as_html="<p>it&#x27;s</p>"))
+        outer = Text("o", metadata=ElementMetadata(orig_elements=[nested]))
+        outer.metadata.text_as_html = 7  # pyright: ignore[reportAttributeAccessIssue]
+
+        assert_round_trips_through_JSON([outer])
+
+    def and_the_round_trip_helper_expects_the_same_rewrite_in_key_value_pair_custom_elements(self):
+        def kv_text(html: str) -> Text:
+            return Text(
+                "c", element_id=html[:3] + "id", metadata=ElementMetadata(text_as_html=html)
+            )
+
+        form = Text("f")
+        form.metadata.key_value_pairs = [
+            {
+                "key": {
+                    "text": "k",
+                    "layout_element_id": None,
+                    "custom_element": kv_text("<p>it&#x27;s</p>"),
+                },
+                "value": {
+                    "text": "v",
+                    "layout_element_id": None,
+                    "custom_element": kv_text("<p>a&#x27;b</p>"),
+                },
+                "confidence": 0.5,
+            }
+        ]
+
+        assert_round_trips_through_JSON([form])
+
+    def it_leaves_a_text_as_html_of_None_alone(self):
+        assert ElementMetadata.from_dict({"text_as_html": None}).text_as_html is None
+
+    def it_sanitizes_text_as_html_when_partition_json_rehydrates_a_table(self):
+        payload = json.dumps(
+            [
+                {
+                    "type": "Table",
+                    "element_id": "a1",
+                    "text": "x b",
+                    "metadata": {
+                        "text_as_html": (
+                            "<table><thead><tr><th>"
+                            '<img src="x" onerror="alert(document.cookie)">'
+                            "</th></tr></thead><tr><td>b</td></tr></table>"
+                        )
+                    },
+                }
+            ]
+        )
+
+        (table,) = partition_json(text=payload)
+
+        assert table.metadata.text_as_html is not None
+        assert "onerror" not in table.metadata.text_as_html
+        assert '<img src="x"/>' in table.metadata.text_as_html

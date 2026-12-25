@@ -75,17 +75,19 @@ Other background
 
 from __future__ import annotations
 
+import html
+import itertools
 import re
 from collections import defaultdict, deque
 from functools import cached_property
 from types import MappingProxyType
 from typing import Any, Iterable, Iterator, Mapping, NamedTuple, Sequence, cast
+from urllib.parse import unquote
 
 from lxml import etree
 from typing_extensions import TypeAlias
 
 from unstructured.cleaners.core import clean_bullets
-from unstructured.common.html_table import htmlify_matrix_of_cell_texts
 from unstructured.documents.elements import (
     Address,
     CodeSnippet,
@@ -106,6 +108,19 @@ from unstructured.partition.text_type import (
     is_possible_narrative_text,
     is_us_city_state_zip,
 )
+
+TEX_ENCODINGS = (
+    "application/x-tex",
+    "tex",
+    "latex",
+    "application/x-latex",
+)
+"""TeX/LaTeX annotation encodings recognized in MathML `<annotation>` elements.
+
+The order is significant. More specific MIME-style encodings are preferred over
+legacy shorthand values when multiple supported annotations are present.
+"""
+
 
 # ------------------------------------------------------------------------------------------------
 # DOMAIN MODEL
@@ -146,6 +161,64 @@ def _normalize_text(text: str) -> str:
     Produces the empty string when `text` contains only whitespace.
     """
     return " ".join(text.strip().split())
+
+
+def _list_item_depth(node: etree._Element) -> int:
+    """The number of list items `node` is in, counting `node` itself when it's a list item.
+
+    A list item is an `<li>` or a `<dd>`. Counting list items rather than the lists that contain
+    them gives an `<li>` outside any list depth 1, and gives a bulleted paragraph, like
+    `<p>• text</p>`, the depth of the list item it's in. Only content outside every list item has
+    depth 0.
+
+    Content of a list nested in a list item, outside that list's own items, is one level deeper
+    than the content of the list item itself. This includes a definition term, like the
+    `<dt>• term</dt>` of a nested `<dl>`, and text placed directly in a nested `<ul>`. So only the
+    list item's own content can be taken as one of its list items.
+    """
+    ancestors = list(node.iterancestors())
+    depth = sum(1 for e in ancestors if e.tag in _LIST_ITEM_TAGS)
+    if node.tag in _LIST_ITEM_TAGS:
+        return depth + 1
+    if depth:
+        for e in [node, *ancestors]:
+            if e.tag in _LIST_ITEM_TAGS:
+                break
+            if e.tag in _NESTED_LIST_TAGS:
+                return depth + 1
+    return depth
+
+
+_LIST_ITEM_TAGS = ("li", "dd")
+_NESTED_LIST_TAGS = ("dl", "dt", "menu", "ol", "ul")
+
+
+def iter_elements_with_list_item_depths(elements: Iterable[Element]) -> Iterator[Element]:
+    """Generate `elements` with the depth of each list item set from the list items containing it.
+
+    Each list item is linked to the list item containing it while parsing, so its depth is one
+    more than the depth of that list item, and a list item contained in no list item has depth 1.
+    The depth from parsing counts the list items enclosing it, including ones that formed no
+    `ListItem`, like an `<li>` with no text. The hierarchy rules, which can't tell where a list
+    ends, would then link a deeper item to an item of an earlier list.
+
+    A list item from bulleted text, like `<p>• text</p>`, is nested the same way, and outside
+    every list item it has depth 1 too. At depth 0 the hierarchy rules would take it as the parent
+    of the next list item, even of a separate list after it.
+
+    So every list item not contained in a list item has depth 1, and a list item is only ever
+    nested in a list item that contains it in the HTML.
+
+    `elements` must be in document order, so a list item comes before the elements linked to it.
+    """
+    depths: dict[str, int] = {}
+    for element in elements:
+        if isinstance(element, ListItem):
+            parent_id = element.metadata.parent_id
+            parent_depth = depths.get(parent_id) if parent_id is not None else None
+            depth = 1 if parent_depth is None else parent_depth + 1
+            element.metadata.category_depth = depths[element.id] = depth
+        yield element
 
 
 class TextSegment(NamedTuple):
@@ -281,13 +354,8 @@ class _ElementAccumulator:
         Delegates to the shared `category_depth_from_html_tag` helper so the v1 and v2 (ontology)
         HTML parsers compute `category_depth` identically.
         """
-        list_ancestor_count = (
-            len([e for e in self._element.iterancestors() if e.tag in ("dl", "ol", "ul")])
-            if self._element.tag in ("li", "dd")
-            else 0
-        )
         return category_depth_from_html_tag(
-            ElementCls, self._element.tag, list_ancestor_count=list_ancestor_count
+            ElementCls, self._element.tag, list_ancestor_count=_list_item_depth(self._element)
         )
 
     @property
@@ -350,16 +418,18 @@ class Flow(etree.ElementBase):
 
     @cached_property
     def _page_number(self) -> int | None:
-        """Page number from nearest ancestor (or self) with a valid `data-page-number` attribute."""
-        page_attr = self.get("data-page-number")
-        if page_attr is not None:
-            try:
-                return int(page_attr)
-            except (ValueError, TypeError):
-                pass
-        parent = self.getparent()
-        if parent is not None and isinstance(parent, Flow):
-            return parent._page_number
+        """Read the nearest page number, including `data-page_number` from `elements_to_html`."""
+        # -- iterative, not recursive, because this can be called from deep inside nested
+        # -- unrecognized elements (which are Flow) where the call stack is already deep --
+        element: etree._Element | None = self
+        while isinstance(element, Flow):
+            page_attr = element.get("data-page-number", element.get("data-page_number"))
+            if page_attr is not None:
+                try:
+                    return int(page_attr)
+                except (ValueError, TypeError):
+                    pass
+            element = element.getparent()
         return None
 
     def iter_elements(self) -> Iterator[Element]:
@@ -369,6 +439,17 @@ class Flow(etree.ElementBase):
 
         yield from self._element_from_text_or_tail(self.text or "", q, self._ElementCls)
 
+        # -- the same loop as `._iter_block_items()`, repeated so each level of nesting adds one
+        # -- generator to the stack rather than two, which would halve the nesting depth that
+        # -- can be traversed before reaching Python's recursion limit --
+        while q:
+            assert not q[0].is_phrasing
+            block_item = cast(Flow, q.popleft())
+            yield from block_item.iter_elements()
+            yield from self._element_from_text_or_tail(block_item.tail or "", q)
+
+    def _iter_block_items(self, q: deque[Flow | Phrasing]) -> Iterator[Element]:
+        """Generate elements for each block in `q`, along with its tail and contiguous phrasing."""
         while q:
             assert not q[0].is_phrasing
             block_item = cast(Flow, q.popleft())
@@ -480,6 +561,146 @@ class ListItemBlock(Flow):
 
     _ElementCls = ListItem
 
+    def iter_elements(self) -> Iterator[Element]:
+        """Generate a `ListItem` for leading text, then the item's other blocks as its children.
+
+        Blocks other than the leading text, like a continuation paragraph or an image, keep their
+        own type and are linked to the `ListItem` using `parent_id`. The hierarchy rules can't form
+        this link because they have no way to distinguish a block inside this list item from one
+        that follows the list.
+
+        An item led by anything other than text, like a heading or an image, gets the normal
+        traversal. It can still form a `ListItem` of its own later, like one from bulleted text
+        after an image, directly or in a block like `<p>`. The first one is linked to like a leading
+        `ListItem`: the blocks after it, including a nested list and any later `ListItem` of this
+        item, are linked to it before an enclosing list item can claim them. A `ListItem` of a list
+        nested in this item is deeper than this item, so it's never taken to be one of its own.
+
+        Both cases are traversed in this one generator, so each level of list nesting adds no more
+        generators to the stack than the normal traversal does.
+        """
+        found = self._find_leading_text(self)
+        own_item_depth: int | None = None
+        if isinstance(found, tuple):
+            list_item, continuations = found
+            yield list_item
+            elements: Iterator[Element] = itertools.chain.from_iterable(continuations)
+        else:
+            list_item = None
+            elements = super().iter_elements()
+            own_item_depth = _list_item_depth(self)
+
+        for element in elements:
+            if (
+                own_item_depth is not None
+                and list_item is None
+                and isinstance(element, ListItem)
+                and (element.metadata.category_depth or 0) <= own_item_depth
+                and element.metadata.parent_id is None
+            ):
+                list_item = element
+            elif list_item is None:
+                pass
+            # -- a heading starts a section, the hierarchy rules link it and what follows it --
+            elif isinstance(element, Title):
+                yield element
+                yield from elements
+                return
+            # -- a block inside a nested list item is already linked to that item --
+            elif element.metadata.parent_id is None:
+                element.metadata.parent_id = list_item.id
+            yield element
+
+    def _find_leading_text(self, block: Flow) -> tuple[Element, list[Iterator[Element]]] | bool:
+        """The `ListItem` for the text `block` starts with, and generators of the elements after it.
+
+        The generators, in order, generate the rest of `block`, including the rest of each wrapper
+        the text was found in. They are returned rather than run here so the caller runs them at
+        its own level of the stack.
+
+        Returns True instead when `block` is blank, and False when something other than text comes
+        first. Only removed blocks and blank blocks like an empty paragraph can be skipped to reach
+        the leading text, and wrappers like `<div>` are searched recursively. Blankness is decided
+        by this same search, so each block is examined once however deeply blank blocks are
+        nested. Any text, including text after an empty block, is not blank.
+
+        What leads is decided from the HTML tree, without generating the elements of a child that
+        doesn't lead. The caller falls back to the normal traversal when there's no leading text, so
+        generating them here would double the work at each level of list nesting.
+        """
+        q: deque[Flow | Phrasing] = deque(block)
+        text = block.text or ""
+        is_own_text = block is self
+
+        while True:
+            # -- a block nested in phrasing is not valid HTML; it can't be told apart from the text
+            # -- around it here, so such an item gets the normal traversal.
+            if self._starts_with_block_in_phrasing(q):
+                return False
+
+            # -- use the accumulator of this list item to retain its list-nesting depth --
+            list_item = next(self._element_from_text_or_tail(text, q, ListItem), None)
+
+            # -- the normal traversal removes a leading bullet, like "•", from text other than this
+            # -- item's own first text or the text of a sole block, so the text is the same here.
+            # -- A bullet alone is dropped, as there. --
+            if list_item is not None and not is_own_text and not self._is_sole_text_block:
+                list_item.text = clean_bullets(list_item.text)
+                if not list_item.text:
+                    list_item = None
+
+            if list_item is not None:
+                list_item.metadata.page_number = block._page_number
+                return list_item, [block._iter_block_items(q)]
+
+            # -- every text, phrasing and child so far was blank or removed --
+            if not q:
+                return True
+
+            child = cast(Flow, q.popleft())
+
+            # -- only an ordinary text block can provide the leading text, not a table, image,
+            # -- heading, code block, or nested list --
+            if type(child) in (Flow, BlockItem):
+                found = self._find_leading_text(child)
+                if isinstance(found, tuple):
+                    list_item, continuations = found
+                    continuations.append(block._element_from_text_or_tail(child.tail or "", q))
+                    continuations.append(block._iter_block_items(q))
+                    return list_item, continuations
+                if not found:
+                    return False
+            elif not isinstance(child, RemovedBlock):
+                return False
+
+            text = child.tail or ""
+            is_own_text = False
+
+    @cached_property
+    def _is_sole_text_block(self) -> bool:
+        """True when this item holds only one ordinary block of text, like `<li><p>text</p></li>`.
+
+        The normal traversal uses the text of such a block as this item's own text.
+        """
+        if len(self) != 1 or (self.text or "").strip():
+            return False
+        child = self[0]
+        return (
+            type(child) in (Flow, BlockItem)
+            and not (child.tail or "").strip()
+            and all(node.is_phrasing for node in child.iterdescendants())
+        )
+
+    @staticmethod
+    def _starts_with_block_in_phrasing(q: deque[Flow | Phrasing]) -> bool:
+        """True when a phrasing element at the start of `q` contains a block element."""
+        for node in q:
+            if not node.is_phrasing:
+                return False
+            if not all(descendant.is_phrasing for descendant in node.iterdescendants()):
+                return True
+        return False
+
 
 class Pre(BlockItem):
     """Custom element-class for `<pre>` element.
@@ -499,7 +720,10 @@ class Pre(BlockItem):
 class ImageBlock(Flow):
     """Custom element-class for `<img>` elements."""
 
-    BASE64_IMAGE_REGEX = re.compile(r"^data:(image/[^;]+);base64,(.*)")
+    BASE64_IMAGE_REGEX = re.compile(
+        r"^data:\s*(image/[^;,]+)(?:;[^,]*)?;\s*base64\s*,(.*)",
+        re.IGNORECASE | re.DOTALL | re.ASCII,
+    )
 
     def iter_elements(self) -> Iterator[Element]:
         """Generate an Image element based on `src`, `data-src`, and `alt`."""
@@ -510,16 +734,20 @@ class ImageBlock(Flow):
             return
 
         mime_match = self.BASE64_IMAGE_REGEX.match(img_src)
-        img_mime_type = mime_match.group(1) if mime_match else None
-        img_base64 = mime_match.group(2) if mime_match else None
-        img_url = None if img_base64 else img_src
+        img_mime_type = (
+            re.sub(r"[\t\n\f\r ]+", "", mime_match.group(1)).lower() if mime_match else None
+        )
+        img_base64 = None
+        if mime_match:
+            payload = unquote(mime_match.group(2).split("#", 1)[0])
+            img_base64 = re.sub(r"[\t\n\f\r ]+", "", payload)
 
         yield Image(
             text=img_alt,
             metadata=ElementMetadata(
                 image_mime_type=img_mime_type,
                 image_base64=img_base64,
-                image_url=img_url,
+                image_url=None if mime_match else img_src,
                 page_number=self._page_number,
             ),
         )
@@ -535,32 +763,123 @@ class TableBlock(Flow):
         # -- for the _cell_ containing the table (and this is recursive, so a table nested within
         # -- a cell within a table within a cell too.)
 
-        trs = cast(list[etree._Element], self.xpath("./tr | ./thead/tr | ./tbody/tr | ./tfoot/tr"))
+        html_parts = ["<table>"]
+        caption_texts: list[str] = []
+        row_texts: list[str] = []
 
-        if not trs:
+        def text_nodes(node: etree._Element) -> Iterator[str]:
+            """Text of `node` in document order, like `.itertext()`, plus each image's `alt`.
+
+            An image in a cell, such as a check mark with `alt="Yes"`, is often all the cell
+            holds, so its alt text is the cell's text. A `<select>` with options marked `selected`
+            contributes only those options, each by its `label` when set, as a browser shows it, so
+            a seat picker set to 10 reads "10 seats".
+            """
+            if node.text:
+                yield node.text
+            for child in node:
+                if child.tag == "img":
+                    if alt := child.get("alt"):
+                        yield alt
+                elif child.tag == "select" and (
+                    selected := [o for o in child.iter("option") if o.get("selected") is not None]
+                ):
+                    for option in selected:
+                        if label := option.get("label"):
+                            yield label
+                        else:
+                            yield from text_nodes(option)
+                elif isinstance(child.tag, str):
+                    # -- comments and processing instructions contribute no text, as with
+                    # -- `.itertext()`, but their tail still does
+                    yield from text_nodes(child)
+                if child.tail:
+                    yield child.tail
+
+        def sanitized_text_and_html(node: etree._Element, attrs: str = "") -> tuple[str, str]:
+            """Text of a cell or caption, and the tag wrapping that escaped text.
+
+            `attrs` contains the validated span attributes for a cell.
+            """
+            # -- a cell can contain other elements like spans etc. so we can't count on the
+            # -- text being directly below the cell. `text_nodes()` gets all of it recursively.
+            # -- Filter out whitespace text nodes resulting from HTML formatting.
+            stripped_text_nodes = (t.strip() for t in text_nodes(node))
+            text = " ".join(t for t in stripped_text_nodes if t)
+
+            # -- Reconstruct the recognized tag, validated attributes, and escaped text.
+            escaped_text = html.escape(text)
+            body = " ".join("<br/>".join(escaped_text.split("\n")).split())
+            tag = f"{node.tag}{attrs}"
+            return text, f"<{tag}>{body}</{node.tag}>" if body else f"<{tag}/>"
+
+        span_pattern = re.compile(r"^[ \t\n\f\r]*\+?([0-9]+)")
+
+        def span_attrs(cell: etree._Element) -> str:
+            """`colspan`/`rowspan` attributes of `cell`, keeping only valid non-default values.
+
+            Follows HTML's non-negative integer parsing rules (leading ASCII whitespace, optional
+            `+`, and an ASCII digit prefix) and caps spans at the HTML limits.
+            """
+            attrs = ""
+            for name, minimum, maximum in (("colspan", 2, 1000), ("rowspan", 0, 65534)):
+                raw = cell.get(name)
+                if not raw:
+                    continue
+                match = span_pattern.match(raw)
+                if match is None:
+                    continue
+                digits = match.group(1).lstrip("0") or "0"
+                span = maximum if len(digits) > 5 else min(int(digits), maximum)
+                if span >= minimum and span != 1:
+                    attrs += f' {name}="{span}"'
+            return attrs
+
+        def append_row(tr: etree._Element) -> None:
+            """Append the text and sanitized HTML for one recognized table row."""
+            cell_htmls: list[str] = []
+            cell_texts: list[str] = []
+
+            for cell in tr:
+                if cell.tag not in ("th", "td"):
+                    continue
+
+                cell_text, cell_html = sanitized_text_and_html(cell, span_attrs(cell))
+                cell_texts.append(cell_text)
+                cell_htmls.append(cell_html)
+
+            # -- Retain empty rows in both plain text and HTML so rowspans spanning across
+            # -- an empty `<tr>` keep subsequent rows aligned.
+            row_texts.append(" ".join(t for t in cell_texts if t))
+            html_parts.extend(("<tr>", "".join(cell_htmls), "</tr>"))
+
+        for child in self:
+            if child.tag == "caption":
+                caption_text, caption_html = sanitized_text_and_html(child)
+                if caption_text:
+                    caption_texts.append(caption_text)
+                    html_parts.append(caption_html)
+            elif child.tag == "tr":
+                append_row(child)
+            elif child.tag in ("thead", "tbody", "tfoot"):
+                html_parts.append(f"<{child.tag}>")
+                for tr in child:
+                    if tr.tag == "tr":
+                        append_row(tr)
+                html_parts.append(f"</{child.tag}>")
+
+        # -- a caption alone does not make a table worth emitting --
+        if " ".join(row_texts).strip() == "":
             return
 
-        def iter_cell_texts(tr: etree._Element) -> Iterator[str]:
-            """Generate the text of each cell in `tr`."""
-            # -- a cell can be either a "data" cell (td) or a "heading" cell (th) --
-            tds = cast(list[etree._Element], tr.xpath("./td | ./th"))
-            for td in tds:
-                # -- a cell can contain other elements like spans etc. so we can't count on the
-                # -- text being directly below the `<td>` element. `.itertext()` gets all of it
-                # -- recursively. Filter out whitespace text nodes resulting from HTML formatting.
-                stripped_text_nodes = (t.strip() for t in td.itertext())
-                yield " ".join(t for t in stripped_text_nodes if t)
+        table_text = " ".join(caption_texts + row_texts).strip()
 
-        table_data = [list(iter_cell_texts(tr)) for tr in trs]
-        html_table = htmlify_matrix_of_cell_texts(table_data)
-        table_text = " ".join(" ".join(t for t in row if t) for row in table_data).strip()
-
-        if table_text == "":
-            return
-
+        html_parts.append("</table>")
         yield Table(
             table_text,
-            metadata=ElementMetadata(text_as_html=html_table, page_number=self._page_number),
+            metadata=ElementMetadata(
+                text_as_html="".join(html_parts), page_number=self._page_number
+            ),
         )
 
 
@@ -684,6 +1003,124 @@ class Phrasing(etree.ElementBase):
         while q and q[0].is_phrasing:
             e = cast(Phrasing, q.popleft())
             yield from e.iter_text_segments(emphasis)
+
+
+class Math(Flow, Phrasing):
+    """Custom element-class for `<math>` element.
+
+    Provides basic math annotations.
+    """
+
+    @property
+    def is_phrasing(self) -> bool:
+        return (self.get("display") or "").strip().lower() != "block"
+
+    @property
+    def _latex(self) -> str | None:
+        """Parse basic MathML/Latex"""
+        if len(self) == 1 and not (self.text or "").strip() and not (self[0].tail or "").strip():
+            semantics = self.find("./semantics")
+            if semantics is not None:
+                for child in semantics:
+                    if child.tag != "annotation":
+                        continue
+
+                    encoding = child.get("encoding")
+
+                    if encoding is None:
+                        continue
+
+                    encoding = encoding.strip().lower()
+                    if encoding not in TEX_ENCODINGS:
+                        continue
+
+                    annotations_latex = child.text
+
+                    if annotations_latex is not None and annotations_latex.strip():
+                        return annotations_latex.strip()
+
+        alt_text = self.get("alttext")
+        if alt_text is not None and alt_text.strip():
+            return alt_text
+
+        return None
+
+    @cached_property
+    def _page_number(self) -> int | None:
+        """Page number from the nearest valid ancestor, including phrasing wrappers."""
+        element: etree._Element | None = self
+        while element is not None:
+            page_attr = element.get("data-page-number", element.get("data-page_number"))
+            if page_attr is not None:
+                try:
+                    return int(page_attr)
+                except (ValueError, TypeError):
+                    pass
+            element = element.getparent()
+
+        return None
+
+    def iter_text_segments(self, enclosing_emphasis: str = "") -> Iterator[TextSegment | Element]:
+        """Emit inline math as phrasing content."""
+        if latex := self._latex:
+            yield TextSegment(
+                latex,
+                self._annotation(latex, enclosing_emphasis),
+            )
+
+        yield from self._iter_tail_segment(enclosing_emphasis)
+
+    def iter_elements(self) -> Iterator[Element]:
+        """Emit display math as its own document element."""
+        if latex := self._latex:
+            yield Text(
+                latex,
+                metadata=ElementMetadata(page_number=self._page_number),
+            )
+
+    @staticmethod
+    def _normalize_katex(root: etree._Element) -> None:
+        """Remove redundant KaTeX visual HTML when usable MathML is present."""
+
+        for katex in root.xpath(
+            ".//*[contains(concat(' ', normalize-space(@class), ' '), ' katex ')]"
+        ):
+            mathml = None
+            visual = None
+
+            for child in katex:
+                classes = child.get("class")
+                if classes is None:
+                    continue
+
+                classes = classes.split()
+
+                if "katex-mathml" in classes:
+                    mathml = child
+                elif "katex-html" in classes:
+                    visual = child
+
+            if mathml is None or visual is None:
+                continue
+
+            if katex.xpath("ancestor::table"):
+                continue
+
+            math = mathml.find(".//math")
+
+            if math is None or not math._latex:
+                continue
+
+            tail = visual.tail
+            previous = visual.getprevious()
+
+            katex.remove(visual)
+
+            if tail:
+                if previous is not None:
+                    previous.tail = (previous.tail or "") + tail
+                else:
+                    katex.text = (katex.text or "") + tail
 
 
 class Anchor(Phrasing):
@@ -872,12 +1309,18 @@ class RemovedPhrasing(Phrasing):
 class DefaultElement(Flow, Phrasing):
     """Custom element-class used for any element without an assigned custom element class.
 
-    An unrecognized element is given both Flow (block) and Phrasing (inline) behaviors. It behaves
-    like a Flow element When nested in a Flow element like a Phrasing element when nested in a
-    Phrasing element.
+    This includes custom elements like `<my-widget>`, obsolete elements like `<font>`, and elements
+    from other vocabularies embedded in the HTML, like Inline XBRL `<ix:nonFraction>`.
 
-    The contents of the element is skipped in either case, but its tail is not when it behaves as a
-    Phrasing element. The tail is processed by its parent when that is a Flow element.
+    An unrecognized element is _transparent_. Its text, children, and tail are processed as though
+    its tags were not there. It is given both Flow (block) and Phrasing (inline) behaviors. It
+    identifies as phrasing, so its text is part of the paragraph it appears in, while any block
+    items it contains, like `<p>` or `<table>`, each still produce their own document-elements,
+    just as they would inside a `<span>`. Its Flow `.iter_elements()` is only called when it is the
+    root of the parsed document, like an `<html>` element that has no `<body>`.
+
+    An element whose content should not appear in the document, like `<select>` or `<svg>`, must be
+    assigned a removed element-class like `RemovedPhrasing`.
     """
 
     @property
@@ -885,32 +1328,10 @@ class DefaultElement(Flow, Phrasing):
         """If asked (by a parent Flow element), identify as a phrasing element.
 
         It's not possible to determine the display intent (block|inline) of an unknown element
-        (like `<foobar>`) and phrasing is less disruptive, adding the tail of this element to any
+        (like `<foobar>`) and phrasing is less disruptive, adding the text of this element to any
         text or phrasing content before and after it without starting a new paragraph.
         """
         return True
-
-    def iter_elements(self) -> Iterator[Element]:
-        """Don't generate any document-elements when behaving like a Flow element.
-
-        Because the element identifies as phrasing and will always be enclosed by at least a
-        `<body>` element, this method should never be called. However, it's easier to prove it does
-        the appropriate thing if it is called than prove that it can never happen.
-        """
-        return
-        yield
-
-    def iter_text_segments(self, enclosing_emphasis: str = "") -> Iterator[TextSegment]:
-        """Generate text segment for tail of this element only.
-
-        This method is only called on Phrasing elements and their children. In that case, act like a
-        Phrasing element but don't generate a text segment for this element or any children. Do
-        however generate a tail text-segment.
-        """
-        # -- It is the phrasing element's job to emit its tail when it has one (there is no one
-        # -- else who can do it). Note that the tail gets the _enclosing-emphasis_, not the
-        # -- _inside-emphasis_ since the tail occurs after this phrasing element's closing tag.
-        yield from self._iter_tail_segment(enclosing_emphasis)
 
 
 # ------------------------------------------------------------------------------------------------
@@ -943,12 +1364,21 @@ def derive_element_type_from_text(text: str) -> type[Text] | None:
 # ------------------------------------------------------------------------------------------------
 
 
-html_parser = etree.HTMLParser(remove_comments=True)
 # -- elements that don't have a registered class get DefaultElement --
 fallback = etree.ElementDefaultClassLookup(element=DefaultElement)
 # -- elements that do have a registered class are assigned that class via lookup --
 element_class_lookup = etree.ElementNamespaceClassLookup(fallback)
-html_parser.set_element_class_lookup(element_class_lookup)
+
+
+def create_html_parser(*, huge_tree: bool = False) -> etree.HTMLParser:
+    """Create a parser with a document-local error log and the partitioner's tag classes."""
+    # Bare comments and processing instructions have no is_phrasing attribute (#4358).
+    parser = etree.HTMLParser(remove_comments=True, remove_pis=True, huge_tree=huge_tree)
+    parser.set_element_class_lookup(element_class_lookup)
+    return parser
+
+
+html_parser = create_html_parser()
 
 # -- register classes --
 element_class_lookup.get_namespace(None).update(
@@ -976,13 +1406,18 @@ element_class_lookup.get_namespace(None).update(
         "p": BlockItem,
         "pre": Pre,
         # -- list blocks --
+        "dl": ListBlock,
         "ol": ListBlock,
         "ul": ListBlock,
+        "dd": ListItemBlock,
+        "dt": BlockItem,
         "li": ListItemBlock,
         # -- image --
         "img": ImageBlock,
         # -- table --
         "table": TableBlock,
+        # -- math --
+        "math": Math,
         # -- annotated phrasing --
         "a": Anchor,
         "b": Bold,
@@ -1018,11 +1453,28 @@ element_class_lookup.get_namespace(None).update(
         # -- removed phrasing --
         "button": RemovedPhrasing,
         "label": RemovedPhrasing,
+        # -- removed phrasing, content is not rendered as text --
+        "audio": RemovedPhrasing,  # -- content is fallback for browsers without audio support --
+        "canvas": RemovedPhrasing,  # -- content is fallback for browsers without canvas support --
+        "datalist": RemovedPhrasing,  # -- predefined options for an `<input>`; not displayed --
+        "dialog": RemovedPhrasing,  # -- popup UI; hidden until opened, likely boilerplate --
+        "head": RemovedPhrasing,  # -- document metadata; only reached when there's no `<body>` --
+        "iframe": RemovedPhrasing,  # -- displays another document; its own content is not shown --
+        # -- Inline XBRL hidden facts, contexts, and units. The HTML parser has no namespaces so
+        # -- this matches the conventional `ix` prefix only, not another prefix bound to the same
+        # -- Inline XBRL namespace.
+        "ix:header": RemovedPhrasing,
+        "noembed": RemovedPhrasing,  # -- obsolete; fallback content for `<embed>` --
+        "noframes": RemovedPhrasing,  # -- obsolete; fallback content for frames --
+        "object": RemovedPhrasing,  # -- content is fallback for when the object can't be shown --
+        "select": RemovedPhrasing,  # -- form control; its option list is not document text --
+        "svg": RemovedPhrasing,  # -- graphics; `<title>` and `<desc>` inside it are metadata --
+        "textarea": RemovedPhrasing,  # -- form control; its content is the editable value --
+        "title": RemovedPhrasing,  # -- document metadata; lands in `<body>` in malformed HTML --
+        "video": RemovedPhrasing,  # -- content is fallback for browsers without video support --
+        "xml": RemovedPhrasing,  # -- legacy "data island", like Office document-properties --
         # -- removed block --
         "details": RemovedBlock,  # -- likely boilerplate --
-        "dl": RemovedBlock,
-        "dd": RemovedBlock,
-        "dt": RemovedBlock,
         "figure": RemovedBlock,
         "hr": RemovedBlock,
         "nav": RemovedBlock,

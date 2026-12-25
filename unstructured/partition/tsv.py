@@ -1,8 +1,10 @@
 from __future__ import annotations
 
-from typing import IO, Any, Optional
-
-import pandas as pd
+import contextlib
+import shutil
+import tempfile
+from functools import partial
+from typing import IO, Any, Iterator, Optional, cast
 
 from unstructured.chunking import add_chunking_strategy
 from unstructured.common.html_table import HtmlTable
@@ -10,9 +12,10 @@ from unstructured.documents.elements import Element, ElementMetadata, Table
 from unstructured.file_utils.model import FileType
 from unstructured.partition.common.common import (
     exactly_one,
-    spooled_to_bytes_io_if_needed,
+    rewind_if_spooled,
 )
 from unstructured.partition.common.metadata import apply_metadata, get_last_modified_date
+from unstructured.partition.csv import dataframe_to_html, open_file_path, read_delimited_table
 from unstructured.telemetry import partition_runtime_telemetry
 
 DETECTION_ORIGIN: str = "tsv"
@@ -25,7 +28,9 @@ def partition_tsv(
     filename: Optional[str] = None,
     *,
     file: Optional[IO[bytes]] = None,
+    encoding: Optional[str] = None,
     include_header: bool = False,
+    infer_table_structure: bool = True,
     **kwargs: Any,
 ) -> list[Element]:
     """Partitions TSV files into document elements.
@@ -33,34 +38,87 @@ def partition_tsv(
     Parameters
     ----------
     filename
-        A string defining the target filename path.
+        The OS opens this path through its filesystem API. Pandas receives only the open file
+        handle. For example, "https://host/x.tsv" is treated as a filesystem path. Compression
+        is inferred from the filename, such as "x.tsv.gz". To fetch an HTTP(S) document, pass
+        its address as `url` to `partition()`.
     file
-        A file-like object using "rb" mode --> open(filename, "rb").
+        A file-like object using "rb" mode --> open(filename, "rb"). Exactly one of `filename`
+        and `file` must be provided.
+    encoding
+        An explicit encoding is used to decode the file. If omitted, detection is best-effort.
+        Malformed UTF-8 may decode as a legacy encoding with a warning. Pass `encoding="utf-8"`
+        for strict UTF-8 decoding.
     include_header
         Determines whether or not header info info is included in text and medatada.text_as_html.
+    infer_table_structure
+        If True, any Table elements that are extracted will also have a metadata field
+        named "text_as_html" where the table's text content is rendered into an html string.
+        I.e., rows and cells are preserved.
+        Whether True or False, the "text" field is always present in any Table element
+        and is the text content of the table (no structure).
     """
     exactly_one(filename=filename, file=file)
 
     header = 0 if include_header else None
-
     if filename:
-        dataframe = pd.read_csv(filename, sep="\t", header=header)
+        dataframe = read_delimited_table(
+            partial(open_file_path, filename),
+            delimiter="\t",
+            header=header,
+            encoding=encoding,
+        )
     else:
         assert file is not None
         # -- Note(scanny): `SpooledTemporaryFile` on Python<3.11 does not implement `.readable()`
         # -- which triggers an exception on `pd.DataFrame.read_csv()` call.
-        f = spooled_to_bytes_io_if_needed(file)
-        dataframe = pd.read_csv(f, sep="\t", header=header)
+        f = rewind_if_spooled(file)
+        with _rereadable(f) as f:
+            start = f.tell()
 
-    html_table = HtmlTable.from_html_text(
-        dataframe.to_html(index=False, header=include_header, na_rep="")
-    )
+            @contextlib.contextmanager
+            def open_stream() -> Iterator[IO[bytes]]:
+                f.seek(start)
+                yield f
+
+            dataframe = read_delimited_table(
+                open_stream, delimiter="\t", header=header, encoding=encoding
+            )
+
+    if not len(dataframe.columns):
+        # -- an empty file holds no table --
+        return []
+
+    html_table = HtmlTable.from_html_text(dataframe_to_html(dataframe, header=include_header))
 
     metadata = ElementMetadata(
         filename=filename,
         last_modified=get_last_modified_date(filename) if filename else None,
-        text_as_html=html_table.html,
+        text_as_html=html_table.html if infer_table_structure else None,
     )
     metadata.detection_origin = DETECTION_ORIGIN
 
     return [Table(text=html_table.text, metadata=metadata)]
+
+
+@contextlib.contextmanager
+def _rereadable(file: IO[bytes]) -> Iterator[IO[bytes]]:
+    """`file` itself if it can seek, otherwise a spooled copy of the rest of it.
+
+    The size check and the read each read the file, so a stream that cannot seek back (e.g. a
+    pipe or socket) is copied once to a temporary file, which spills to disk when large.
+    """
+    try:
+        seekable = file.seekable()
+    except (AttributeError, ValueError):
+        seekable = False
+    if seekable:
+        yield file
+        return
+    with tempfile.SpooledTemporaryFile(max_size=_SPOOL_MAX_MEMORY_BYTES) as copy:
+        shutil.copyfileobj(file, copy)
+        copy.seek(0)
+        yield cast(IO[bytes], copy)
+
+
+_SPOOL_MAX_MEMORY_BYTES = 64 * 1024 * 1024

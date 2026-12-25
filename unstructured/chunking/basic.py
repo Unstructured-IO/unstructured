@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import Iterable, Iterator, Optional
 
-from unstructured.chunking.base import ChunkingOptions, PreChunker
+from unstructured.chunking.base import ChunkingOptions, PreChunker, _iter_pre_chunk_outputs
 from unstructured.documents.elements import Element
 
 
@@ -48,7 +48,9 @@ def chunk_elements(
         When `True` (default), add elements from pre-chunk to the `.metadata.orig_elements` field
         of the chunk(s) formed from that pre-chunk. Among other things, this allows access to
         original-element metadata that cannot be consolidated and is dropped in the course of
-        chunking.
+        chunking. Chunks split from an element larger than `SPLIT_ORIG_ELEMENTS_MAX_CHARS`
+        (1,000,000 characters of text, HTML and image data) get no `.metadata.orig_elements`,
+        since each of them would repeat the whole element.
     max_characters
         Hard maximum chunk length. No chunk will exceed this length. A single element that exceeds
         this length will be divided into two or more chunks using text-splitting. Mutually
@@ -174,12 +176,7 @@ def _iter_chunk_elements(
     elements: Iterable[Element], opts: _BasicChunkingOptions
 ) -> Iterator[Element]:
     """Lazy implementation of actual basic chunking, shared with `_chunk_elements`."""
-    for pre_chunk in PreChunker.iter_pre_chunks(elements, opts):
-        yield from pre_chunk.iter_chunks()
-        # -- release the emitted pre-chunk before advancing. The loop variable would otherwise
-        # -- keep its elements alive while the next pre-chunk fills, so a streaming caller would
-        # -- hold two pre-chunks' worth of elements at each transition instead of one.
-        del pre_chunk
+    yield from _iter_pre_chunk_outputs(PreChunker.iter_pre_chunks(elements, opts))
 
 
 class _BasicChunkingOptions(ChunkingOptions):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import enum
+import inspect
 from typing import TYPE_CHECKING, Callable, Iterable, Type, cast
 
 from typing_extensions import ParamSpec
@@ -230,7 +231,7 @@ class FileType(enum.Enum):
     def partitioner_shortname(self) -> str | None:
         """Familiar name of partitioner, like "image" for file-types that use `partition_image()`.
 
-        One use is to determine whether a file-type is one of the five image types, all of which
+        One use is to determine whether a file-type is one of the image types, all of which
         are processed by `partition_image()`.
 
         `None` for file-types that are not partitionable, although `.is_partitionable` is the
@@ -347,7 +348,15 @@ class FileType(enum.Enum):
         "audio/mp4",
         ["audio/x-m4a"],
     )
-    MD = ("md", "md", ["markdown"], "md", [".md"], "text/markdown", ["text/x-markdown"])
+    MD = (
+        "md",
+        "md",
+        ["markdown"],
+        "md",
+        [".md", ".markdown"],
+        "text/markdown",
+        ["text/x-markdown"],
+    )
     MP3 = (
         "mp3",
         "audio",
@@ -511,6 +520,15 @@ class FileType(enum.Enum):
         "audio/webm",
         [],  # Do not alias video/webm: WebM is a container; this type is for audio-only.
     )
+    WEBP = (
+        "webp",
+        "image",
+        ["unstructured_inference"],
+        "image",
+        [".webp"],
+        "image/webp",
+        cast(list[str], []),
+    )
     XLS = (
         "xls",
         "xlsx",
@@ -561,7 +579,26 @@ def create_file_type(
     extensions: Iterable[str] | None = None,
     alias_mime_types: Iterable[str] | None = None,
 ) -> FileType:
-    """Register a new FileType member."""
+    """Register a new FileType member for detection, enumeration, and value lookup.
+
+    Register the type in each process before unpickling values of that type there.
+    Re-registering a custom name replaces that member. Names colliding with a built-in member,
+    another member's value, or an existing class attribute raise `ValueError`.
+
+    Registration is not synchronized. Configure custom types during process startup, before
+    starting workers, or coordinate updates with all registry users. Unpickling resolves to the
+    receiving process's current registration, including replacements made after serialization.
+    """
+    previous = FileType._member_map_.get(name)
+    if previous is not None and previous.value != name:
+        raise ValueError(f"Cannot replace built-in FileType member {name!r}")
+    missing = object()
+    if previous is None and (
+        inspect.getattr_static(FileType, name, missing) is not missing
+        or name in FileType._value2member_map_
+    ):
+        raise ValueError(f"FileType name {name!r} conflicts with an existing attribute or value")
+
     type_ = _create_file_type_enum(
         FileType,
         name,
@@ -574,7 +611,11 @@ def create_file_type(
         None,
     )
     type_._name_ = name
+    type.__setattr__(FileType, name, type_)
     FileType._member_map_[name] = type_
+    FileType._value2member_map_[name] = type_
+    if name not in FileType._member_names_:
+        FileType._member_names_.append(name)
     return type_
 
 

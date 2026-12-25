@@ -1,13 +1,20 @@
 [
   {
-    "type": "NarrativeText",
-    "element_id": "5835e40a6e30be7b3e1359cd1338fcc9",
-    "text": "<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Transitional//EN\" \"http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd\"> <html xmlns=\"http://www.w3.org/1999/xhtml\"> <head> <link rel=\"schema.DC\" href=\"http://purl.org/dc/elements/1.1/\" /><title>Are You Weather-Ready for the Spring?</title><meta name=\"DC.title\" content=\"Are You Weather-Ready for the Spring?\" /><meta name=\"DC.description\" content=\"Are You Weather-Ready for the Spring?\" /><meta name=\"DC.creator\" content=\"US Department of Commerce, NOAA, National Weather Service\" /><meta name=\"DC.date.created\" scheme=\"ISO8601\" content=\"March 3rd 2023 9:28 PM\" /><meta name=\"DC.language\" scheme=\"DCTERMS.RFC1766\" content=\"EN-US\" /><meta name=\"DC.keywords\" content=\"Are You Weather-Ready for the Spring?\" /><meta name=\"DC.publisher\" content=\"NOAA's National Weather Service\" /><meta name=\"DC.contributor\" content=\"National Weather Service\" /><meta name=\"DC.rights\" content=\"http://www.weather.gov/disclaimer.php\" /><meta name=\"rating\" content=\"General\" /><meta name=\"robots\" content=\"index,follow\" />",
+    "type": "Image",
+    "element_id": "0d591849d38087378b7e9f078ce2d40f",
+    "text": "National Weather Service",
     "metadata": {
+      "image_url": "/css/images/header.png",
+      "link_texts": [
+        "National Weather Service"
+      ],
+      "link_urls": [
+        "http://www.weather.gov"
+      ],
       "languages": [
         "eng"
       ],
-      "filetype": "text/plain",
+      "filetype": "text/html",
       "data_source": {
         "url": "abfs://container1/spring-weather.html",
         "version": "0x8DB214B74525BB6",
@@ -21,35 +28,21 @@
     }
   },
   {
-    "type": "NarrativeText",
-    "element_id": "f3441a1bac67b38c03803df74a169aa3",
-    "text": "<link href=\"/css/weatherstyle.css\" rel=\"stylesheet\" type=\"text/css\" /> <link href=\"/css/template.css\" rel=\"stylesheet\" type=\"text/css\" /> <link href=\"/css/myfcst.css\" rel=\"stylesheet\" type=\"text/css\" /> <link href=\"/css/ForecastSearch.css\" rel=\"stylesheet\" type=\"text/css\" /> <link href=\"/css/pointforecast.css\" rel=\"stylesheet\" type=\"text/css\" /> <link href=\"/css/jqueryui10_3_1custom/jquery-ui-1.10.3.custom.min.css\" rel=\"stylesheet\" type=\"text/css\" /> <link href=\"/css/widgets.css\" rel=\"stylesheet\" type=\"text/css\" /> <link href=\"/css/colorbox/colorbox.css\" rel=\"stylesheet\" type=\"text/css\" />",
+    "type": "Image",
+    "element_id": "0656e79f949578c1381a24fca46105d0",
+    "text": "United States Department of Commerce",
     "metadata": {
+      "image_url": "/css/images/header_doc.png",
+      "link_texts": [
+        "United States Department of Commerce"
+      ],
+      "link_urls": [
+        "http://www.commerce.gov"
+      ],
       "languages": [
         "eng"
       ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "445b47f3cc4f04f6b8b9da24855e76cf",
-    "text": "<script type=\"text/javascript\" src=\"/js/jquery",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
+      "filetype": "text/html",
       "data_source": {
         "url": "abfs://container1/spring-weather.html",
         "version": "0x8DB214B74525BB6",
@@ -64,13 +57,34 @@
   },
   {
     "type": "UncategorizedText",
-    "element_id": "0b73906495af04e7c587a8bf22265232",
-    "text": "1.10.2.min.js\"></script>",
+    "element_id": "b881808a7b1e36fd4ce3814379543fab",
+    "text": "News Around NOAA",
     "metadata": {
       "languages": [
         "eng"
       ],
-      "filetype": "text/plain",
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "UncategorizedText",
+    "element_id": "eeddf4948f9e0d83471706959860a946",
+    "text": "National Program",
+    "metadata": {
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
       "data_source": {
         "url": "abfs://container1/spring-weather.html",
         "version": "0x8DB214B74525BB6",
@@ -85,97 +99,13 @@
   },
   {
     "type": "Title",
-    "element_id": "1634cb186076af08e14f857e22d7ae7b",
-    "text": "<script type=\"text/javascript\" src=\"/js/jquery",
+    "element_id": "499aeca011010704d8640722be57a8d5",
+    "text": "Are You Weather-Ready for the Spring?",
     "metadata": {
       "languages": [
         "eng"
       ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "300374301078305e87bb7b588daf5350",
-    "text": "ui",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "51adf1c31b8480606b1b09052a6cafeb",
-    "text": "1.10.3.custom.min.js\"></script>",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "e17529bc8ddbdb07c9b9866b2edd1245",
-    "text": "<script type=\"text/javascript\" src=\"/js/jquery.hoverIntent.minified.js\"></script>",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "2ab7c89d3768b3afd25d0f45a656170b",
-    "text": "<script type=\"text/javascript\" src=\"/js/ForecastSearch.js\"></script>",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
+      "filetype": "text/html",
       "data_source": {
         "url": "abfs://container1/spring-weather.html",
         "version": "0x8DB214B74525BB6",
@@ -190,13 +120,21 @@
   },
   {
     "type": "NarrativeText",
-    "element_id": "9e441bed864a786b7ca26bd9a4b35a48",
-    "text": "<script type=\"text/javascript\" src=\"/js/federated",
+    "element_id": "37843b26c234a9a15523999fe20c424f",
+    "text": "Weather.gov > News Around NOAA > Are You Weather-Ready for the Spring?",
     "metadata": {
+      "link_texts": [
+        "Weather.gov",
+        "News Around NOAA"
+      ],
+      "link_urls": [
+        "https://www.weather.gov",
+        "https://www.weather.gov/news"
+      ],
       "languages": [
         "eng"
       ],
-      "filetype": "text/plain",
+      "filetype": "text/html",
       "data_source": {
         "url": "abfs://container1/spring-weather.html",
         "version": "0x8DB214B74525BB6",
@@ -210,14 +148,20 @@
     }
   },
   {
-    "type": "Title",
-    "element_id": "38df42a514040f358eb74aefa797ca8d",
-    "text": "analytics.js\"></script>",
+    "type": "ListItem",
+    "element_id": "19b28665899d344543f9f9a9e2966979",
+    "text": "Weather Safety",
     "metadata": {
+      "link_texts": [
+        "Weather Safety"
+      ],
+      "link_urls": [
+        "http://www.weather.gov/safetycampaign"
+      ],
       "languages": [
         "eng"
       ],
-      "filetype": "text/plain",
+      "filetype": "text/html",
       "data_source": {
         "url": "abfs://container1/spring-weather.html",
         "version": "0x8DB214B74525BB6",
@@ -231,14 +175,20 @@
     }
   },
   {
-    "type": "Title",
-    "element_id": "1c6d7384c2fc24684c5b84a248df766f",
-    "text": "<script type=\"text/javascript\" src=\"/js/topNavMenu.js\"></script>",
+    "type": "ListItem",
+    "element_id": "e00973512d667f78ff655d3a76daa162",
+    "text": "Air Quality",
     "metadata": {
+      "link_texts": [
+        "Air Quality"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/safety/airquality"
+      ],
       "languages": [
         "eng"
       ],
-      "filetype": "text/plain",
+      "filetype": "text/html",
       "data_source": {
         "url": "abfs://container1/spring-weather.html",
         "version": "0x8DB214B74525BB6",
@@ -252,14 +202,20 @@
     }
   },
   {
-    "type": "Title",
-    "element_id": "0d7afafb632a629afe6e992173fa8516",
-    "text": "<script type=\"text/javascript\" src=\"/js/NidsESRI.js\"></script>",
+    "type": "ListItem",
+    "element_id": "0a9d7f6eef8d5eb0f8f0b25d7b8cc8ee",
+    "text": "Beach Hazards",
     "metadata": {
+      "link_texts": [
+        "Beach Hazards"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/safety/beachhazards"
+      ],
       "languages": [
         "eng"
       ],
-      "filetype": "text/plain",
+      "filetype": "text/html",
       "data_source": {
         "url": "abfs://container1/spring-weather.html",
         "version": "0x8DB214B74525BB6",
@@ -273,14 +229,20 @@
     }
   },
   {
-    "type": "Title",
-    "element_id": "276639f79cb51278fa63390304bff7ab",
-    "text": "<script type=\"text/javascript\" src=\"/js/widgets.js\"></script>",
+    "type": "ListItem",
+    "element_id": "1cc5071f8fce1869eb59cc0c376bd21b",
+    "text": "Cold",
     "metadata": {
+      "link_texts": [
+        "Cold"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/safety/cold"
+      ],
       "languages": [
         "eng"
       ],
-      "filetype": "text/plain",
+      "filetype": "text/html",
       "data_source": {
         "url": "abfs://container1/spring-weather.html",
         "version": "0x8DB214B74525BB6",
@@ -294,14 +256,20 @@
     }
   },
   {
-    "type": "Title",
-    "element_id": "5af6bddcd24eee0c4fdaf20f42f240e0",
-    "text": "<script type=\"text/javascript\" src=\"/js/jquery.cycle2.min.js\"></script>",
+    "type": "ListItem",
+    "element_id": "f5cfb9f37e20f88ee1716a75f7782ab8",
+    "text": "Cold Water",
     "metadata": {
+      "link_texts": [
+        "Cold Water"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/safety/coldwater"
+      ],
       "languages": [
         "eng"
       ],
-      "filetype": "text/plain",
+      "filetype": "text/html",
       "data_source": {
         "url": "abfs://container1/spring-weather.html",
         "version": "0x8DB214B74525BB6",
@@ -315,14 +283,20 @@
     }
   },
   {
-    "type": "Title",
-    "element_id": "33c77c4cba96cd90b9b8f29f1b08e978",
-    "text": "<script type=\"text/javascript\" src=\"/js/jquery.colorbox",
+    "type": "ListItem",
+    "element_id": "2878208d3c04a3708028577e7a9ed00a",
+    "text": "Drought",
     "metadata": {
+      "link_texts": [
+        "Drought"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/safety/drought"
+      ],
       "languages": [
         "eng"
       ],
-      "filetype": "text/plain",
+      "filetype": "text/html",
       "data_source": {
         "url": "abfs://container1/spring-weather.html",
         "version": "0x8DB214B74525BB6",
@@ -336,14 +310,20 @@
     }
   },
   {
-    "type": "Title",
-    "element_id": "ff24ee2c0f8f980392aaae4fa673a211",
-    "text": "min.js\"></script>",
+    "type": "ListItem",
+    "element_id": "e139b13df219a150bcadb4f884a6de19",
+    "text": "Floods",
     "metadata": {
+      "link_texts": [
+        "Floods"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/safety/flood"
+      ],
       "languages": [
         "eng"
       ],
-      "filetype": "text/plain",
+      "filetype": "text/html",
       "data_source": {
         "url": "abfs://container1/spring-weather.html",
         "version": "0x8DB214B74525BB6",
@@ -357,14 +337,1937 @@
     }
   },
   {
-    "type": "Title",
-    "element_id": "0a7dc8f1940b9dd8f006f789984c937a",
-    "text": "<script type=\"text/javascript\" src=\"/js/nwsexit.js\"></script>",
+    "type": "ListItem",
+    "element_id": "a463c3a8f718473f2618221dc41ec3df",
+    "text": "Fog",
     "metadata": {
+      "link_texts": [
+        "Fog"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/safety/fog"
+      ],
       "languages": [
         "eng"
       ],
-      "filetype": "text/plain",
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "1daba87d764d189313123a6d1e360fb5",
+    "text": "Heat",
+    "metadata": {
+      "link_texts": [
+        "Heat"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/safety/heat"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "26c5b33d6ce9b330ed53d7122529c5af",
+    "text": "Hurricanes",
+    "metadata": {
+      "link_texts": [
+        "Hurricanes"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/safety/hurricane"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "6182ad7ab4bd12a997ab815746deec95",
+    "text": "Lightning Safety",
+    "metadata": {
+      "link_texts": [
+        "Lightning Safety"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/safety/lightning"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "d0c89a74b74372690b18263ab073574f",
+    "text": "Rip Currents",
+    "metadata": {
+      "link_texts": [
+        "Rip Currents"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/safety/ripcurrent"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "348b2d1c16dbc611282c4fda6a2429b1",
+    "text": "Safe Boating",
+    "metadata": {
+      "link_texts": [
+        "Safe Boating"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/safety/safeboating"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "3dd1a723832a129ce3b58efb28a05359",
+    "text": "Space Weather",
+    "metadata": {
+      "link_texts": [
+        "Space Weather"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/safety/space"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "95bbf3aaec8905e72ef2dd53894ce6d2",
+    "text": "Sun (Ultraviolet Radiation)",
+    "metadata": {
+      "link_texts": [
+        "Sun (Ultraviolet Radiation)"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/safety/heat-uv"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "139140ae53410c298546dcb8eab08586",
+    "text": "Thunderstorms & Tornadoes",
+    "metadata": {
+      "link_texts": [
+        "Thunderstorms & Tornadoes"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/safety/thunderstorm"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "3147bdc3553333648f47a7f92ebb74c9",
+    "text": "Tornado",
+    "metadata": {
+      "link_texts": [
+        "Tornado"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/safety/tornado"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "4427b1043d154ef9dcc064aca9faa6b2",
+    "text": "Tsunami",
+    "metadata": {
+      "link_texts": [
+        "Tsunami"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/safety/tsunami"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "f49481f137b3c0d4a28cc41dd7c3f703",
+    "text": "Wildfire",
+    "metadata": {
+      "link_texts": [
+        "Wildfire"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/safety/wildfire"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "3761cf264107f0334ce3c6e3c93d84c0",
+    "text": "Wind",
+    "metadata": {
+      "link_texts": [
+        "Wind"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/safety/wind"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "99719859ceac80488a09b6d40c4217c3",
+    "text": "Winter",
+    "metadata": {
+      "link_texts": [
+        "Winter"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/safety/winter "
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "5889df58e410789d0052732f0c36dea3",
+    "text": "Safety Campaigns",
+    "metadata": {
+      "link_texts": [
+        "Safety Campaigns"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/safetycampaign"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "e24cf2981f3299b66419e1316ae9090a",
+    "text": "Seasonal Safety Campaigns",
+    "metadata": {
+      "link_texts": [
+        "Seasonal Safety Campaigns"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/safetycampaign"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "c9c94268c878bdade9720dcf937d8116",
+    "text": "#SafePlaceSelfie",
+    "metadata": {
+      "link_texts": [
+        "#SafePlaceSelfie"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/wrn/safeplaceselfie"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "3c6b8ee8dc32528c698aa8c0fd968104",
+    "text": "Deaf & Hard of Hearing",
+    "metadata": {
+      "link_texts": [
+        "Deaf & Hard of Hearing"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/wrn/dhh-safety"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "c9f1fd3344ac453da925cf5ca3aee9f3",
+    "text": "Intellectual Disabilities",
+    "metadata": {
+      "link_texts": [
+        "Intellectual Disabilities"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/wrn/intellectualdisabilities"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "5f0a33a6ebbeccc27a1be540ea76932f",
+    "text": "Spanish-language Content",
+    "metadata": {
+      "link_texts": [
+        "Spanish-language Content"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/wrn/fall2020-espanol-sm"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "5a4ed8327ea088be8b66ee7c4e9f6e31",
+    "text": "The Great Outdoors",
+    "metadata": {
+      "link_texts": [
+        "The Great Outdoors"
+      ],
+      "link_urls": [
+        "https://www.noaa.gov/explainers/great-outdoors-weather-safety"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "463203feaa5cf4acc61715783d81e884",
+    "text": "Ambassador",
+    "metadata": {
+      "link_texts": [
+        "Ambassador"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/wrn/ambassadors"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "fe20c1027fadde64384dda13abd70241",
+    "text": "About WRN Ambassadors",
+    "metadata": {
+      "link_texts": [
+        "About WRN Ambassadors"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/wrn/ambassadors"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "9e6ebabad00dbe330c682e121e2f2ee3",
+    "text": "Become an Ambassador",
+    "metadata": {
+      "link_texts": [
+        "Become an Ambassador"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/wrn/amb-tou"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "19c424aa5d3bdee85344e3110f816a99",
+    "text": "Ambassadors of Excellence",
+    "metadata": {
+      "link_texts": [
+        "Ambassadors of Excellence"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/wrn/ambassador_recognition"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "6e35c9c79ab21dfa15467c2ffda3f688",
+    "text": "People of WRN",
+    "metadata": {
+      "link_texts": [
+        "People of WRN"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/people/"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "3d5eb37b7f238c8b98ea2192523b5c55",
+    "text": "FAQS",
+    "metadata": {
+      "link_texts": [
+        "FAQS"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/wrn/amb-faqs"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "67acf65c135f997062908965d2a97c45",
+    "text": "Tell Your Success Story",
+    "metadata": {
+      "link_texts": [
+        "Tell Your Success Story"
+      ],
+      "link_urls": [
+        "https://docs.google.com/forms/d/e/1FAIpQLScPHee5WAyC5K1LZ3pWLa2zjaM1HZSKN4_AxGUc6RaCy_gxLA/viewform"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "a4a527dc80d8af83c17fc4ad37944a2e",
+    "text": "Success Stories",
+    "metadata": {
+      "link_texts": [
+        "Success Stories"
+      ],
+      "link_urls": [
+        " https://www.weather.gov/wrn/success-stories"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "c450b58a8835fadaa7d9fe8c2b111bf4",
+    "text": "Tri-fold",
+    "metadata": {
+      "link_texts": [
+        "Tri-fold"
+      ],
+      "link_urls": [
+        "http://www.weather.gov/media/wrn/WRN_Ambassador_Trifold.pdf"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "b539eccff996120a0b7b94dc5def0900",
+    "text": "Aviation",
+    "metadata": {
+      "link_texts": [
+        "Aviation"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/wrn/aviation"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "629f1a381158245da9f568e08df916d2",
+    "text": "Current Ambassadors",
+    "metadata": {
+      "link_texts": [
+        "Current Ambassadors"
+      ],
+      "link_urls": [
+        " http://www.weather.gov/wrn/current-ambassadors"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "956cfee093aab0e664d6fba7cc68a54f",
+    "text": "Brochure",
+    "metadata": {
+      "link_texts": [
+        "Brochure"
+      ],
+      "link_urls": [
+        "http://www.weather.gov/media/wrn/WRN_Ambassador_Flyer.pdf"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "df6f8b42901633b446d22ae33a7275af",
+    "text": "En Español",
+    "metadata": {
+      "link_texts": [
+        "En Español"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/wrn/en-espanol"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "708a3ae53eff20f6102b5318c29d40dd",
+    "text": "Education",
+    "metadata": {
+      "link_texts": [
+        "Education"
+      ],
+      "link_urls": [
+        "http://www.weather.gov/owlie/"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "256016fc4a606e10ab9408a4a6824ea4",
+    "text": "NWS Education Home",
+    "metadata": {
+      "link_texts": [
+        "NWS Education Home"
+      ],
+      "link_urls": [
+        "http://www.weather.gov/owlie/"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "25e0c30259b10a7bcea63d71d25916c8",
+    "text": "Be A Force Of Nature",
+    "metadata": {
+      "link_texts": [
+        "Be A Force Of Nature"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/wrn/force"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "bf3af6c50471a5276eaa6eda8c5aff3a",
+    "text": "WRN Kids Flyer",
+    "metadata": {
+      "link_texts": [
+        "WRN Kids Flyer"
+      ],
+      "link_urls": [
+        " http://www.weather.gov/media/owlie/nws_kids_fact_sheet2.pdf"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "c60daf01593b5538a37ff20821cf7db5",
+    "text": "Wireless Emergency Alerts",
+    "metadata": {
+      "link_texts": [
+        "Wireless Emergency Alerts"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/wrn/wea"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "ba8dbb5fe6bca2ec9390700f4e404914",
+    "text": "NOAA Weather Radio",
+    "metadata": {
+      "link_texts": [
+        "NOAA Weather Radio"
+      ],
+      "link_urls": [
+        "http://www.nws.noaa.gov/nwr/"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "4c8a81dbb3fa74f53c67b35a519b82d0",
+    "text": "Mobile Weather",
+    "metadata": {
+      "link_texts": [
+        "Mobile Weather"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/wrn/mobile-phone"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "843ed03c5d1ba6e30a8c8a3970b08770",
+    "text": "Brochures",
+    "metadata": {
+      "link_texts": [
+        "Brochures"
+      ],
+      "link_urls": [
+        "http://www.weather.gov/owlie/publication_brochures"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "e092d40f4d25bc96aaf13364930d92b1",
+    "text": "Hourly Weather Forecast",
+    "metadata": {
+      "link_texts": [
+        "Hourly Weather Forecast"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/wrn/hourly-weather-graph"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "81ec7fa727e7029264e531e64dcb3097",
+    "text": "Citizen Science",
+    "metadata": {
+      "link_texts": [
+        "Citizen Science"
+      ],
+      "link_urls": [
+        "http://www.weather.gov/media/wrn/citizen_science_page.pdf"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "5ab80557e7f090f5f66c5f02636687a5",
+    "text": "Intellectual Disabilities",
+    "metadata": {
+      "link_texts": [
+        "Intellectual Disabilities"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/wrn/intellectualdisabilities"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "d5da77dea756abfa89c1abc296f68d09",
+    "text": "Collaboration",
+    "metadata": {
+      "link_texts": [
+        "Collaboration"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/wrn/collaborate"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "dd680b92379cc3cb2077f8120e1afbb6",
+    "text": "Get Involved",
+    "metadata": {
+      "link_texts": [
+        "Get Involved"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/wrn/get-involved"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "7bb5f1a38949b2ee3cce452f88e77ee8",
+    "text": "Social Media",
+    "metadata": {
+      "link_texts": [
+        "Social Media"
+      ],
+      "link_urls": [
+        "http://www.weather.gov/socialmedia"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "6b763b6b69aa9543b4d512aa588ffb60",
+    "text": "WRN Ambassadors ​",
+    "metadata": {
+      "link_texts": [
+        "WRN Ambassadors ​"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/wrn/ambassadors"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "f7e43789f7f74d878785ec557fcaec19",
+    "text": "Enterprise Resources",
+    "metadata": {
+      "link_texts": [
+        "Enterprise Resources"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/enterprise/"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "c411ab9ea34f335f94a2fb54df0fb733",
+    "text": "StormReady",
+    "metadata": {
+      "link_texts": [
+        "StormReady"
+      ],
+      "link_urls": [
+        "http://www.weather.gov/stormready/"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "978db2093197d7f03d5514808977af25",
+    "text": "TsunamiReady",
+    "metadata": {
+      "link_texts": [
+        "TsunamiReady"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/tsunamiready/"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "44bdd4fc052211c475fd86d345636427",
+    "text": "NWSChat (core partners only)",
+    "metadata": {
+      "link_texts": [
+        "NWSChat (core partners only)"
+      ],
+      "link_urls": [
+        "https://nwschat.weather.gov/"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "7b4375e9c162e6e8e3e68f534d91e7dc",
+    "text": "InteractiveNWS (iNWS) (core partners only)​",
+    "metadata": {
+      "link_texts": [
+        "InteractiveNWS (iNWS) (core partners only)​"
+      ],
+      "link_urls": [
+        "https://inws.ncep.noaa.gov/"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "9cecaf70e25708315e26830f94d2919c",
+    "text": "SKYWARN",
+    "metadata": {
+      "link_texts": [
+        "SKYWARN"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/SKYWARN"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "06532fe91e703b6b400d5f9ff31dd9e8",
+    "text": "News & Events",
+    "metadata": {
+      "link_texts": [
+        "News & Events"
+      ],
+      "link_urls": [
+        "http://www.weather.gov/news/"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "6f003c7c0b9a267944c24adda3b914d5",
+    "text": "Latest News",
+    "metadata": {
+      "link_texts": [
+        "Latest News"
+      ],
+      "link_urls": [
+        " http://www.weather.gov/news/"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "c8e5e83eb87c8cd52e756b606fee2187",
+    "text": "Calendar",
+    "metadata": {
+      "link_texts": [
+        "Calendar"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/wrn/calendar"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "4b6357d4cd2e4a25c4caab02b59d4283",
+    "text": "Meetings & Workshops",
+    "metadata": {
+      "link_texts": [
+        "Meetings & Workshops"
+      ],
+      "link_urls": [
+        " https://www.weather.gov/wrn/workshops"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "f5d95af7e38d15a5097c20e0840af80d",
+    "text": "NWS Aware Newsletter",
+    "metadata": {
+      "link_texts": [
+        "NWS Aware Newsletter"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/publications/aware"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "2d24a6ae0b625a2dad08c2b8fbe406c4",
+    "text": "International",
+    "metadata": {
+      "link_texts": [
+        "International"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/wrn/wrns"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "e0997c1e5f9263ef4a3b65ce4968aafd",
+    "text": "About",
+    "metadata": {
+      "link_texts": [
+        "About"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/wrn/about"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "3f5bc444181cb88436cfc24499a7b2e7",
+    "text": "Contact Us",
+    "metadata": {
+      "link_texts": [
+        "Contact Us"
+      ],
+      "link_urls": [
+        " https://www.weather.gov/wrn/contact"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "534039a3ec707215d30cdc01920ec755",
+    "text": "What is WRN?",
+    "metadata": {
+      "link_texts": [
+        "What is WRN?"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/wrn/about"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "e1a581c8c319523e24b889abfa33172b",
+    "text": "WRN FAQ",
+    "metadata": {
+      "link_texts": [
+        "WRN FAQ"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/wrn/faqs"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "38c67671a5bbdafd3b63b4a3d1b876cf",
+    "text": "WRN Brochure",
+    "metadata": {
+      "link_texts": [
+        "WRN Brochure"
+      ],
+      "link_urls": [
+        "http://www.weather.gov/media/wrn/WRN_Ambassador_Flyer.pdf"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "45828ad47207ec24b28fcd1718db57b3",
+    "text": "Hazard Simplification",
+    "metadata": {
+      "link_texts": [
+        "Hazard Simplification"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/hazardsimplification/"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "7f8bb8906ed1f75e973b26ce2ebb8b77",
+    "text": "IDSS Brochure",
+    "metadata": {
+      "link_texts": [
+        "IDSS Brochure"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/media/wrn/2018-IDSS2-Pager.pdf"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "c3a979d405bb3fec06297e6407935129",
+    "text": "Roadmap",
+    "metadata": {
+      "link_texts": [
+        "Roadmap"
+      ],
+      "link_urls": [
+        "http://www.weather.gov/media/wrn/nws_wrn_roadmap_final_april17.pdf"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "9078397a59d8c1e162e9afc48d310d2d",
+    "text": "Strategic Plan",
+    "metadata": {
+      "link_texts": [
+        "Strategic Plan"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/media/wrn/NWS_Weather-Ready-Nation_Strategic_Plan_2019-2022.pdf"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "28e3563022e36b7ce18c4de87cbca574",
+    "text": "WRN International",
+    "metadata": {
+      "link_texts": [
+        "WRN International"
+      ],
+      "link_urls": [
+        " https://www.weather.gov/wrn/international"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "ListItem",
+    "element_id": "967b37f09dbd521fe86887450e7e8e8e",
+    "text": "Social Science",
+    "metadata": {
+      "link_texts": [
+        "Social Science"
+      ],
+      "link_urls": [
+        "https://vlab.noaa.gov/web/nws-social-science"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
       "data_source": {
         "url": "abfs://container1/spring-weather.html",
         "version": "0x8DB214B74525BB6",
@@ -379,13 +2282,13 @@
   },
   {
     "type": "NarrativeText",
-    "element_id": "1a0aae68189c5b41a14a0bf787c2403d",
-    "text": "<script type=\"text/javascript\"> var _gaq = _gaq || []; _gaq.push(['_setAccount', ' UA-40768555-2']); _gaq.push(['_anonymizeIp']); _gaq.push(['_trackPageview']);",
+    "element_id": "4ac0670891c3454935433d8774027c8b",
+    "text": "The spring season is all about change – a rebirth both literally and figuratively. Even though the spring season doesn’t officially (astronomically, that is) begin until March 20 this year, climatologically, it starts March 1.",
     "metadata": {
       "languages": [
         "eng"
       ],
-      "filetype": "text/plain",
+      "filetype": "text/html",
       "data_source": {
         "url": "abfs://container1/spring-weather.html",
         "version": "0x8DB214B74525BB6",
@@ -400,13 +2303,13 @@
   },
   {
     "type": "NarrativeText",
-    "element_id": "4efd5d41d8f7ea9c8eb1ebd86a32bd0a",
-    "text": "(function() { var ga = document.createElement('script'); ga.type = 'text/javascript'; ga.async = true; ga.src = ('https:' == document.location.protocol ? 'https://ssl' : 'http://www') + '.google-analytics.com/ga.js'; var s = document.getElementsByTagName('script')[0]; s.parentNode.insertBefore(ga, s); })();</script> </head>",
+    "element_id": "0dd051a4564abc636e202c2b9f7512f5",
+    "text": "As cold winter nights are replaced by the warmth of longer daylight hours, the National Weather Service invites you to do two important things that may save your life or the life of a loved one.",
     "metadata": {
       "languages": [
         "eng"
       ],
-      "filetype": "text/plain",
+      "filetype": "text/html",
       "data_source": {
         "url": "abfs://container1/spring-weather.html",
         "version": "0x8DB214B74525BB6",
@@ -421,349 +2324,19 @@
   },
   {
     "type": "NarrativeText",
-    "element_id": "10f1f24c9b8bf4f8576b67982032e0e4",
-    "text": "<body> <div class=\"header\"> <div class=\"header-content\"> <a href=\"http://www.weather.gov\" class=\"header-nws\"><img src=\"/css/images/header.png\"  alt=\"National Weather Service\"/></a> <a href=\"http://www.commerce.gov\" class=\"header-doc\"><img src=\"/css/images/header_doc.png\" alt=\"United States Department of Commerce\"/></a> <a href=\"http://www.noaa.gov\" class=\"header-noaa\" title=\"National Oceanic and Atmospheric Administration\"></a> </div> <div style=\"clear:both\"></div> </div>",
+    "element_id": "46b15767951ae9fc4c601b8e36cc33ab",
+    "text": "First, take steps to better prepare for the seasonal hazards weather can throw at you. This could include a spring cleaning of your storm shelter or ensuring your emergency kit is fully stocked. Take a look at our infographics and social media posts to help you become “weather-ready.”",
     "metadata": {
+      "emphasized_text_contents": [
+        "First, take steps to better prepare for the seasonal hazards weather can throw at you."
+      ],
+      "emphasized_text_tags": [
+        "b"
+      ],
       "languages": [
         "eng"
       ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "a97047158b0ab4da25a4bb3e2a823407",
-    "text": "<div class=\"header",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "975eccff694c8796198585963991bfac",
-    "text": "shadow\">",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "3de309029a05beee28d23d3ebb1e9fb8",
-    "text": "<div class=\"header",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "407a4e9fcd85573f34313a0094543837",
-    "text": "shadow",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "dbbae9eeda7e10456346e7c52a760fa5",
-    "text": "content\"></div>",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "10b8c322251fef79f5eacfb7c76e0527",
-    "text": "</div>",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "500c93326fb603fd9723a8a461bfb132",
-    "text": "<div class=\"center\">",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "6b2f673d931f2747fac5382941eb3b3e",
-    "text": "<div class=\"center",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "4175e0e1fd2d1050228c9cd2bac1d3c3",
-    "text": "content\">",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "25119f5e62d4715d54fb086dc9b4c2f7",
-    "text": "<div class=\"full",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "6825b556ff248a97ef8ffb9759f5bce9",
-    "text": "width",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "cde62c49541d45e67dc84b15ba780791",
-    "text": "border\">",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "7f1bf539696c092955704fe84c2e0f6c",
-    "text": "<div class=\"partial",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "91d3cafa06aebf4c4f1680c017192b67",
-    "text": "width",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "55516174ae98c5506a24d2ce8f26b309",
-    "text": "borderbottom\">",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "59fbcb3f868911e2c1ebd83a61e92e27",
-    "text": "<!-- area for the myforecast widget and wwamap data -->",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
+      "filetype": "text/html",
       "data_source": {
         "url": "abfs://container1/spring-weather.html",
         "version": "0x8DB214B74525BB6",
@@ -778,13 +2351,25 @@
   },
   {
     "type": "NarrativeText",
-    "element_id": "c86708b570205221afc715f7f6a4ca3f",
-    "text": "<div class=\"div-full\"> <div class=\"div-full breadcrumb\">    <div class=\"sitename\">        <p class=\"sitename-name\">News Around NOAA</p>        <p class=\"sitename-class\">National Program</p>    </div>    <div class=\"location\">        <h1 class='location-pagetitle'>Are You Weather-Ready for the Spring?</h1>        <div class='location-breadcrumb'>            <a href=\"https://www.weather.gov\">Weather.gov</a> &gt; <a href=\"https://www.weather.gov/news\">News Around NOAA</a> &gt; Are You Weather-Ready for the Spring?        </div>    </div></div> <div class=\"div-full\">    <div class=\"subMenuNav\">        <ul id=\"subMenuNav\">            <li>                <div class=\"subMenuNavList section-link\">                    <a href=\"http://www.weather.gov/safetycampaign\">Weather Safety</a>                </div>                <div class=\"sub\">                    <ul>                        <li>                            <a href=\"https://www.weather.gov/safety/airquality\">Air Quality</a>                        </li>                        <li>                            <a href=\"https://www.weather.gov/safety/beachhazards\">Beach Hazards</a>                        </li>                        <li>                            <a href=\"https://www.weather.gov/safety/cold\">Cold</a>                        </li>                        <li>                            <a href=\"https://www.weather.gov/safety/coldwater\">Cold Water</a>                        </li>                        <li>                            <a href=\"https://www.weather.gov/safety/drought\">Drought</a>                        </li>                        <li>                            <a href=\"https://www.weather.gov/safety/flood\">Floods</a>                        </li>                        <li>                            <a href=\"https://www.weather.gov/safety/fog\">Fog</a>                        </li>                        <li>                            <a href=\"https://www.weather.gov/safety/heat\">Heat</a>                        </li>                        <li>                            <a href=\"https://www.weather.gov/safety/hurricane\"> Hurricanes</a>                        </li>                        <li>                            <a href=\"https://www.weather.gov/safety/lightning\"> Lightning Safety</a>                        </li>                        <li>                            <a href=\"https://www.weather.gov/safety/ripcurrent\">Rip Currents</a>                        </li>                        <li>                            <a href=\"https://www.weather.gov/safety/safeboating\">Safe Boating</a>                        </li>                        <li>                            <a href=\"https://www.weather.gov/safety/space\">Space Weather</a>                        </li>                        <li>                            <a href=\"https://www.weather.gov/safety/heat-uv\">Sun (Ultraviolet Radiation)</a>                        </li>                        <li>                            <a href=\"https://www.weather.gov/safety/thunderstorm\"> Thunderstorms & Tornadoes</a>                        </li>                        <li>                            <a href=\"https://www.weather.gov/safety/tornado\">Tornado</a>                        </li>                        <li>                            <a href=\"https://www.weather.gov/safety/tsunami\">Tsunami</a>                        </li>                        <li>                            <a href=\"https://www.weather.gov/safety/wildfire\">Wildfire</a>                        </li>                        <li>                            <a href=\"https://www.weather.gov/safety/wind\">Wind</a>                        </li>                        <li>                            <a href=\"https://www.weather.gov/safety/winter \">Winter</a>                        </li>                    </ul>                </div>            </li>            <li>                <div class=\"subMenuNavList section-link\">                    <a href=\"https://www.weather.gov/safetycampaign\">Safety Campaigns</a>                </div>                <div class=\"sub\">                    <ul>                        <li>                            <a href=\"https://www.weather.gov/safetycampaign\">Seasonal Safety Campaigns</a>                        </li>                        <li>                            <a href=\"https://www.weather.gov/wrn/safeplaceselfie\">#SafePlaceSelfie</a>                        </li>                        <li>                            <a href=\"https://www.weather.gov/wrn/dhh-safety\">Deaf & Hard of Hearing</a>                        </li>                        <li>                            <a href=\"https://www.weather.gov/wrn/intellectualdisabilities\">Intellectual Disabilities</a>                        </li>                        <li>                            <a href=\"https://www.weather.gov/wrn/fall2020-espanol-sm\">Spanish-language Content</a>                        </li>                        <li>                            <a href=\"https://www.noaa.gov/explainers/great-outdoors-weather-safety\">The Great Outdoors</a>                        </li>                    </ul>                </div>            </li>            <li>                <div class=\"subMenuNavList section-link\">                    <a href=\"https://www.weather.gov/wrn/ambassadors\">Ambassador</a>                </div>                <div class=\"sub\">                    <ul>                        <li>                            <a href=\"https://www.weather.gov/wrn/ambassadors\">About WRN Ambassadors</a>                        </li>                        <li>                            <a href=\"https://www.weather.gov/wrn/amb-tou\">Become an Ambassador</a>                        </li>                        <li>                            <a href=\"https://www.weather.gov/wrn/ambassador_recognition\">Ambassadors of Excellence</a>                        </li>                        <li>                            <a href=\"https://www.weather.gov/people/\">People of WRN</a>                        </li>                        <li>                            <a href=\"https://www.weather.gov/wrn/amb-faqs\"> FAQS</a>                        </li>                        <li>                            <a href=\"https://docs.google.com/forms/d/e/1FAIpQLScPHee5WAyC5K1LZ3pWLa2zjaM1HZSKN4_AxGUc6RaCy_gxLA/viewform\">Tell Your Success Story</a>                        </li>                        <li>                            <a href=\" https://www.weather.gov/wrn/success-stories\"> Success Stories</a>                        </li>                        <li>                            <a href=\"http://www.weather.gov/media/wrn/WRN_Ambassador_Trifold.pdf\">Tri-fold</a>                        </li>                        <li>                            <a href=\"https://www.weather.gov/wrn/aviation\">Aviation</a>                        </li>                        <li>                            <a href=\" http://www.weather.gov/wrn/current-ambassadors\"> Current Ambassadors</a>                        </li>                        <li>                            <a href=\"http://www.weather.gov/media/wrn/WRN_Ambassador_Flyer.pdf\">Brochure</a>                        </li>                        <li>                            <a href=\"https://www.weather.gov/wrn/en-espanol\">En Español</a>                        </li>                    </ul>                </div>            </li>            <li>                <div class=\"subMenuNavList section-link\">                    <a href=\"http://www.weather.gov/owlie/\">Education</a>                </div>                <div class=\"sub\">                    <ul>                        <li>                            <a href=\"http://www.weather.gov/owlie/\">NWS Education Home</a>                        </li>                        <li>                            <a href=\"https://www.weather.gov/wrn/force\">Be A Force Of Nature</a>                        </li>                        <li>                            <a href=\" http://www.weather.gov/media/owlie/nws_kids_fact_sheet2.pdf\">WRN Kids Flyer</a>                        </li>                        <li>                            <a href=\"https://www.weather.gov/wrn/wea\">Wireless Emergency Alerts</a>                        </li>                        <li>                            <a href=\"http://www.nws.noaa.gov/nwr/\">NOAA Weather Radio</a>                        </li>                        <li>                            <a href=\"https://www.weather.gov/wrn/mobile-phone\">Mobile Weather</a>                        </li>                        <li>                            <a href=\"http://www.weather.gov/owlie/publication_brochures\">Brochures</a>                        </li>                        <li>                            <a href=\"https://www.weather.gov/wrn/hourly-weather-graph\">Hourly Weather Forecast</a>                        </li>                        <li>                            <a href=\"http://www.weather.gov/media/wrn/citizen_science_page.pdf\">Citizen Science</a>                        </li>                        <li>                            <a href=\"https://www.weather.gov/wrn/intellectualdisabilities\">Intellectual Disabilities</a>                        </li>                    </ul>                </div>            </li>            <li>                <div class=\"subMenuNavList section-link\">                    <a href=\"https://www.weather.gov/wrn/collaborate\">Collaboration</a>                </div>                <div class=\"sub\">                    <ul>                        <li>                            <a href=\"https://www.weather.gov/wrn/get-involved\">Get Involved </a>                        </li>                        <li>                            <a href=\"http://www.weather.gov/socialmedia\">Social Media</a>                        </li>                        <li>                            <a href=\"https://www.weather.gov/wrn/ambassadors\">WRN Ambassadors ​</a>                        </li>                        <li>                            <a href=\"https://www.weather.gov/enterprise/\">Enterprise Resources</a>                        </li>                        <li>                            <a href=\"http://www.weather.gov/stormready/\">StormReady</a>                        </li>                        <li>                            <a href=\"https://www.weather.gov/tsunamiready/\">TsunamiReady</a>                        </li>                        <li>                            <a href=\"https://nwschat.weather.gov/\">NWSChat (core partners only)</a>                        </li>                        <li>                            <a href=\"https://inws.ncep.noaa.gov/\">InteractiveNWS (iNWS) (core partners only)​</a>                        </li>                        <li>                            <a href=\"https://www.weather.gov/SKYWARN\">SKYWARN</a>                        </li>                    </ul>                </div>            </li>            <li>                <div class=\"subMenuNavList section-link\">                    <a href=\"http://www.weather.gov/news/\"> News & Events</a>                </div>                <div class=\"sub\">                    <ul>                        <li>                            <a href=\" http://www.weather.gov/news/\">Latest News</a>                        </li>                        <li>                            <a href=\"https://www.weather.gov/wrn/calendar\">Calendar</a>                        </li>                        <li>                            <a href=\" https://www.weather.gov/wrn/workshops\">Meetings & Workshops</a>                        </li>                        <li>                            <a href=\"https://www.weather.gov/publications/aware\">NWS Aware Newsletter</a>                        </li>                    </ul>                </div>            </li>            <li>                <div class=\"subMenuNavList section-link\">                    <a href=\"https://www.weather.gov/wrn/wrns\">International</a>                </div>            </li>            <li>                <div class=\"subMenuNavList section-link\">                    <a href=\"https://www.weather.gov/wrn/about\">About</a>                </div>                <div class=\"sub\">                    <ul>                        <li>                            <a href=\" https://www.weather.gov/wrn/contact\">Contact Us</a>                        </li>                        <li>                            <a href=\"https://www.weather.gov/wrn/about\"> What is WRN?</a>                        </li>                        <li>                            <a href=\"https://www.weather.gov/wrn/faqs\"> WRN FAQ</a>                        </li>                        <li>                            <a href=\"http://www.weather.gov/media/wrn/WRN_Ambassador_Flyer.pdf\">WRN Brochure</a>                        </li>                        <li>                            <a href=\"https://www.weather.gov/hazardsimplification/\">Hazard Simplification</a>                        </li>                        <li>                            <a href=\"https://www.weather.gov/media/wrn/2018-IDSS2-Pager.pdf\">IDSS Brochure</a>                        </li>                        <li>                            <a href=\"http://www.weather.gov/media/wrn/nws_wrn_roadmap_final_april17.pdf\">Roadmap</a>                        </li>                        <li>                            <a href=\"https://www.weather.gov/media/wrn/NWS_Weather-Ready-Nation_Strategic_Plan_2019-2022.pdf\">Strategic Plan</a>                        </li>                        <li>                            <a href=\" https://www.weather.gov/wrn/international\">WRN International</a>                        </li>                        <li>                            <a href=\"https://vlab.noaa.gov/web/nws-social-science\">Social Science</a>                        </li>                    </ul>                </div>            </li>        </ul>    </div></div>",
+    "element_id": "b1dc548e86e3f01fcf45898f24cbdf87",
+    "text": "Second, encourage others to become Weather-Ready as well. Share the message by taking advantage of our vast array of weather safety content – everything posted on our Spring Safety website is freely available, and we encourage sharing on social media networks. Also remember those who are most vulnerable, like an elderly family member or neighbor who might have limited mobility or is isolated. Reach out to those who are at higher risk of being impacted by extreme weather, and help them get prepared. This simple act of caring could become heroic.",
     "metadata": {
+      "emphasized_text_contents": [
+        "Second, encourage others to become Weather-Ready as well."
+      ],
+      "emphasized_text_tags": [
+        "b"
+      ],
+      "link_texts": [
+        "Spring Safety website"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/wrn/spring-safety"
+      ],
       "languages": [
         "eng"
       ],
-      "filetype": "text/plain",
+      "filetype": "text/html",
       "data_source": {
         "url": "abfs://container1/spring-weather.html",
         "version": "0x8DB214B74525BB6",
@@ -799,13 +2384,19 @@
   },
   {
     "type": "NarrativeText",
-    "element_id": "5aeaca5e353e7b028e94c0448203ec83",
-    "text": "<div class=\"div-full\"> <div class=\"cms-content\"><p>The spring season is all about change &ndash; a rebirth both literally and figuratively. Even though the spring season doesn&rsquo;t officially (astronomically, that is) begin until March 20 this year, climatologically, it starts March 1.&nbsp;</p>",
+    "element_id": "64d0bc7563e6ef8a6564b4e62153fe43",
+    "text": "This spring, the campaign is focused on heat dangers. Heat illness and death can occur even in spring’s moderately warm weather. The majority of all heat-related deaths occur outside of heat waves and roughly a third of child hot car deaths occur outside of the summer months. Learn more by viewing the infographics that are now available.",
     "metadata": {
+      "link_texts": [
+        "infographics"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/wrn/spring-infographics"
+      ],
       "languages": [
         "eng"
       ],
-      "filetype": "text/plain",
+      "filetype": "text/html",
       "data_source": {
         "url": "abfs://container1/spring-weather.html",
         "version": "0x8DB214B74525BB6",
@@ -820,13 +2411,63 @@
   },
   {
     "type": "NarrativeText",
-    "element_id": "a76c780d3cbd31ab6221f0d1932cc95f",
-    "text": "<p>As cold winter nights are replaced by the warmth of longer daylight hours, the National Weather Service invites you to do two important things that may save your life or the life of a loved one.&nbsp;</p>",
+    "element_id": "8297d050d6323c6da28d8766bd91d961",
+    "text": "Stay safe this spring, and every season, by being informed, prepared, and Weather-Ready.",
     "metadata": {
       "languages": [
         "eng"
       ],
-      "filetype": "text/plain",
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "Image",
+    "element_id": "7ba56f7bdf3e5a1acab250c00aaebab9",
+    "text": "",
+    "metadata": {
+      "image_url": "/images/wrn/Infographics/2023/outside-of-heatwaves.png",
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "Image",
+    "element_id": "81a3e31aa4cb3f2745bf23bae6127d95",
+    "text": "usa.gov",
+    "metadata": {
+      "image_url": "/css/images/usa_gov.png",
+      "link_texts": [
+        "usa.gov"
+      ],
+      "link_urls": [
+        "http://www.usa.gov"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
       "data_source": {
         "url": "abfs://container1/spring-weather.html",
         "version": "0x8DB214B74525BB6",
@@ -841,13 +2482,58 @@
   },
   {
     "type": "NarrativeText",
-    "element_id": "5f83fe5a17bbd235a4b617aca0b101af",
-    "text": "<p><strong>First, take steps to better prepare for the seasonal hazards weather can throw at you.</strong><br /> This could include a spring cleaning of your storm shelter or ensuring your emergency kit is fully stocked. Take a look at our infographics and social media posts to help you become &ldquo;weather-ready.&rdquo;&nbsp;</p>",
+    "element_id": "15d5c9cbc6113bec58a292c1e121dfcc",
+    "text": "US Dept of Commerce National Oceanic and Atmospheric Administration National Weather Service News Around NOAA 1325 East West Highway Silver Spring, MD 20910 Comments? Questions? Please Contact Us.",
     "metadata": {
+      "link_texts": [
+        "US Dept of Commerce",
+        "National Oceanic and Atmospheric Administration",
+        "National Weather Service",
+        "Comments? Questions? Please Contact Us."
+      ],
+      "link_urls": [
+        "http://www.commerce.gov",
+        "http://www.noaa.gov",
+        "https://www.weather.gov",
+        "https://www.weather.gov/news/contact"
+      ],
       "languages": [
         "eng"
       ],
-      "filetype": "text/plain",
+      "filetype": "text/html",
+      "data_source": {
+        "url": "abfs://container1/spring-weather.html",
+        "version": "0x8DB214B74525BB6",
+        "record_locator": {
+          "protocol": "abfs",
+          "remote_file_path": "abfs://container1/"
+        },
+        "date_created": "1678441216.0",
+        "date_modified": "1678441216.0"
+      }
+    }
+  },
+  {
+    "type": "UncategorizedText",
+    "element_id": "bb350f3f5bb0eb82a0a37245f6a44bcc",
+    "text": "Disclaimer Information Quality Help Glossary",
+    "metadata": {
+      "link_texts": [
+        "Disclaimer",
+        "Information Quality",
+        "Help",
+        "Glossary"
+      ],
+      "link_urls": [
+        "https://www.weather.gov/disclaimer",
+        "http://www.cio.noaa.gov/services_programs/info_quality.html",
+        "https://www.weather.gov/help",
+        "http://www.weather.gov/glossary"
+      ],
+      "languages": [
+        "eng"
+      ],
+      "filetype": "text/html",
       "data_source": {
         "url": "abfs://container1/spring-weather.html",
         "version": "0x8DB214B74525BB6",
@@ -862,1735 +2548,25 @@
   },
   {
     "type": "NarrativeText",
-    "element_id": "cb0ac2014b92ca27eec15e9c9659e01b",
-    "text": "<p><strong>Second, encourage others to become Weather-Ready as well.</strong> Share the message by taking advantage of our vast array of weather safety content &ndash; everything posted on our <a href=\"https://www.weather.gov/wrn/spring-safety\">Spring Safety website</a> is freely available, and we encourage sharing on social media networks. Also remember those who are most vulnerable, like an elderly family member or neighbor who might have limited mobility or is isolated. Reach out to those who are at higher risk of being impacted by extreme weather, and help them get prepared. This simple act of caring could become heroic.&nbsp;</p>",
+    "element_id": "32930e044c327b706f9c1fa4482e85c4",
+    "text": "Privacy Policy Freedom of Information Act (FOIA) About Us Career Opportunities",
     "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "NarrativeText",
-    "element_id": "c80df934fdcf6867dfcd6f59f208430f",
-    "text": "<p>This spring, the campaign is focused on heat dangers. Heat illness and death can occur even in spring&rsquo;s moderately warm weather. The majority of all heat-related deaths occur outside of heat waves and roughly a third of child hot car deaths occur outside of the summer months. Learn more by viewing the <a href=\"https://www.weather.gov/wrn/spring-infographics\">infographics</a> that are now available.&nbsp;</p>",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "NarrativeText",
-    "element_id": "d47f1bb8cc8049e33e6fcce145b9df20",
-    "text": "<p>Stay safe this spring, and every season, by being informed, prepared, and Weather-Ready.</p>",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "0fc8ae01dfca85f1ff00d87a46bf2807",
-    "text": "<p><a href=\"/images/wrn/Infographics/2023/outside",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "36cb2c24b1208a24570090ae5e316d67",
-    "text": "of",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "NarrativeText",
-    "element_id": "d82eec893eefede84bd6a7d36f28e8c8",
-    "text": "heatwaves.png\"><img alt=\"\" src=\"/images/wrn/Infographics/2023/outside",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "59f683a26c9a57c0d6a9b5d376933710",
-    "text": "of",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "48c15092cb73e94e251c91509f81edbd",
-    "text": "heatwaves.png\" style=\"width: 700px;\" /></a></p>",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "12716355230d27cd514ef2ef6de59a11",
-    "text": "</div>",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "2316e1682dc56945e8a76d5f07253e16",
-    "text": "</div>",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "b82b418afd7813168bb95d0ce0807de9",
-    "text": "<div style=\"clear:both\"></div>",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "5983a368f575329e5e8b137b2ac33a37",
-    "text": "</div>",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "UncategorizedText",
-    "element_id": "ad1e4d310c983556478fe72b4aa1283e",
-    "text": "</div><!-",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "dd54f3cf37851c80cbc5eb643b52dc2a",
-    "text": "end of <div class=\"partial",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "ce22f99e9e88c71c78b2b462e61edf29",
-    "text": "width",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "a9a96a2347b32359386e03d895041af5",
-    "text": "borderbottom\"> -",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "UncategorizedText",
-    "element_id": "61ae13fc3592da0c0141d1b8139fe7d4",
-    "text": ">",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "UncategorizedText",
-    "element_id": "f35dfb76bf37688a0ba00315750aa3d2",
-    "text": "</div><!-",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "d5e1eae7addef05ace2e51aefc866598",
-    "text": "<div class=\"full",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "a20a179f5e8d6d37c0d0901ea4bf2ed1",
-    "text": "width",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "4b89a03b8ee54098ca3861641ae68d77",
-    "text": "border\"> -",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "UncategorizedText",
-    "element_id": "682d00858c38a903bd12b55a7ce0f7e0",
-    "text": ">",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "UncategorizedText",
-    "element_id": "614942125138bd6b375d66e16dd22a0b",
-    "text": "<div class=\"partial-width-borderbottom feature-block\"> <!-- area for features, frontpage thumbs, and custom page -->",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "UncategorizedText",
-    "element_id": "f9abf64570ca09664fedcb92678258c7",
-    "text": "</div><!-",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "7b8db241f50852d6030999fd5c031489",
-    "text": "end of <div class=\"partial",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "f87ae6a60cffeb700c1f433cf2dd8c0f",
-    "text": "width",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "4eb1fd093aeabaa655648a0ae0d82f93",
-    "text": "borderbottom feature",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "394e081d993e38f061a90e5d4802ba16",
-    "text": "block\"> -",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "UncategorizedText",
-    "element_id": "61287dca36454aec1ffeef2ab1c0dad6",
-    "text": ">",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "199303272c0a96e4b77d1e203b762601",
-    "text": "<div class=\"full",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "ecd14a7a631d791b89e5aabab934268e",
-    "text": "width",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "e70ba7770a2edce471803bc80725d6ae",
-    "text": "first\">",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "f87bd03c5086e1f50f5095c952002d8b",
-    "text": "</div>",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "87503c16b4fe103ab69be8733b775307",
-    "text": "<div style=\"clear:both;\"></div>",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "UncategorizedText",
-    "element_id": "6cb35ab5d0e3833ae1c9a1bccd171983",
-    "text": "</div><!-",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "349f2239104249528002b3fe27638ac7",
-    "text": "<div class=\"center",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "a3798ebbfb39c52d607d2e9814ab0707",
-    "text": "content\"> -",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "UncategorizedText",
-    "element_id": "bae4b74d467785ef24a27d95ba95c49c",
-    "text": ">",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "9f668a0da57517b853b76e6a1e9017fc",
-    "text": "</div><!-- end of <div class=\"center\"> -->",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "UncategorizedText",
-    "element_id": "57103668fdc8a9351e1510bf49ecd7a5",
-    "text": "<!-",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "589aabd4398a722496c148c3fdfe6fa5",
-    "text": "sitemap area -",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "UncategorizedText",
-    "element_id": "476c499df26384546664defc9d85fef3",
-    "text": ">",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "425b1c622f20a14fffe7c702332223d6",
-    "text": "<div class=\"footer\">",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "cf6c98ada72f3cb2050d5f7d3fe73196",
-    "text": "</div><!-- end of <div class=\"footer\"> -->",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "UncategorizedText",
-    "element_id": "ac8328046c0ec4bc0ecc1695fb17cc7c",
-    "text": "<!-",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "fb00e5075c2eaa9c6b5b3a1e4e552ced",
-    "text": "legal footer area -",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "UncategorizedText",
-    "element_id": "8732ddd5108e5e1600a60beb30dd9a36",
-    "text": ">",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "f1bcb321d1e66d13c631c77a2d25e803",
-    "text": "<div class=\"footer",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "7971dbae021d9716ef349fbbc1424b97",
-    "text": "legal\">",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "db42bd8b827221a4bc3e5f3e90579975",
-    "text": "<div class=\"footer",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "edb4bb7bbd33e07553541019f7d03647",
-    "text": "legal\">",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "400dce0e4c893e276ab6b04faf19d357",
-    "text": "<div class=\"footer",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "3f5848d193d140c09707fef4c21473e4",
-    "text": "legal",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "e7907f8cad6d86eb36f1ecb7075fa82a",
-    "text": "content\">",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "6a8eb99f44eff676ed1c0cb4ea926ec8",
-    "text": "<div class=\"one-sixth-first\" id=\"footer_legal_gov\"> <a href=\"http://www.usa.gov\"><img src=\"/css/images/usa_gov.png\" alt=\"usa.gov\" width=\"110\" height=\"30\" /></a> </div>",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "NarrativeText",
-    "element_id": "8bdec54526b875f17d93cd36ae336f99",
-    "text": "<div class=\"one-half-first\" id=\"footer_legal_info\"> <p> <a href=\"http://www.commerce.gov\">US Dept of Commerce</a><br /> <a href=\"http://www.noaa.gov\">National Oceanic and Atmospheric Administration</a><br /> <a href=\"https://www.weather.gov\" >National Weather Service</a><br /> News Around NOAA<br>1325 East West Highway<br />Silver Spring, MD 20910<br /><br /><br /><a href=\"https://www.weather.gov/news/contact\">Comments? Questions? Please Contact Us.</a>                    </p> </div><!-- end of <div class=\"one-half-first\" id=\"footer_legal_info\"> -->",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "ba6895acd23e698ca4f5ebcac1158771",
-    "text": "<div class=\"one",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "684f9d94a4d8c57c0d80eb40a9ee9e1d",
-    "text": "third",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "NarrativeText",
-    "element_id": "0dfd9b4b4a0bf6f0fe6f9986a53a1a15",
-    "text": "last\" id=\"footer_required_links\">",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "5f743b4dd4a6d409b5e8bfab8e6f1e94",
-    "text": "<div class=\"div",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "567169fc50a06bad2eb5d30cfbec9ada",
-    "text": "half\">",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "67332029e0e66f28a68ea872a7ed0159",
-    "text": "<a href=\"https://www.weather.gov/disclaimer\">Disclaimer</a><br />",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "7c32f18a3fe3c13e1deb9bba5c6bbeb7",
-    "text": "<a href=\"http://www.cio.noaa.gov/services_programs/info_quality.html\">Information Quality</a><br />",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "b07ff82d18a73b9a23500dc69571d2df",
-    "text": "<a href=\"https://www.weather.gov/help\">Help</a><br />",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "129651a1e7fbec392cc6e8d30d453ff6",
-    "text": "<a href=\"http://www.weather.gov/glossary\">Glossary</a>",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "e8377cb924a6625d3e455bbff4ddb37e",
-    "text": "</div>",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "NarrativeText",
-    "element_id": "4b6abbca97b80140a8d8c5a988bcd294",
-    "text": "<div class=\"div-half\"> <a href=\"https://www.weather.gov/privacy\">Privacy Policy</a><br /> <a href=\"https://www.noaa.gov/foia-freedom-of-information-act\">Freedom of Information Act (FOIA)</a><br /> <a href=\"https://www.weather.gov/about\">About Us</a><br /> <a href=\"https://www.weather.gov/careers\">Career Opportunities</a> </div> </div><!-- end of <div class=\"one-third-last\" id=\"footer_required_links\"> -->",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "UncategorizedText",
-    "element_id": "d86df7184413151dc4bc70b5883214ca",
-    "text": "</div><!-",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "77216ee668bcb2b85f36cbcd99ed2aa3",
-    "text": "end of <div class=\"footer",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "9d9640adbb62b6147f4df0b66178ab6d",
-    "text": "legal",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "a1adda083fab638927be8b0476ca93ca",
-    "text": "content\"> -",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "UncategorizedText",
-    "element_id": "3cb0913461fa90dcc19c09609ba2dc84",
-    "text": ">",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "UncategorizedText",
-    "element_id": "b0ac2ad3c874cc3d05b0003fac86e7c3",
-    "text": "</div><!-",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "56074c71782942623c03a5952c80c4b7",
-    "text": "end of <div class=\"footer",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "890a649e568bae720bb806c17e83d41f",
-    "text": "legal\"> -",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "UncategorizedText",
-    "element_id": "e9742537e3e470d0459a92404c551487",
-    "text": ">",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "UncategorizedText",
-    "element_id": "1b52d2763ddb9077c1b89db85a0dce74",
-    "text": "</div><!-",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "007da9ecd1b105a467ddad4fe521826f",
-    "text": "end of <div class=\"footer",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "ba4413baf66bd9fa4f5e349b2c4fac25",
-    "text": "legal\"> -",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "UncategorizedText",
-    "element_id": "34c5e41fa3072334e67ca2ac962fd3a9",
-    "text": ">",
-    "metadata": {
-      "languages": [
-        "eng"
-      ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "578a379ef0b59fbc3a8978acc21adbb6",
-    "text": "<script type=\"text/javascript\" src=\"//www.weather.gov/js/govshutdown.js\"></script>",
-    "metadata": {
-      "languages": [
-        "eng"
+      "link_texts": [
+        "Privacy Policy",
+        "Freedom of Information Act (FOIA)",
+        "About Us",
+        "Career Opportunities"
       ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "51984e62ea77193a2af3064e5ce6c2a5",
-    "text": "</body>",
-    "metadata": {
-      "languages": [
-        "eng"
+      "link_urls": [
+        "https://www.weather.gov/privacy",
+        "https://www.noaa.gov/foia-freedom-of-information-act",
+        "https://www.weather.gov/about",
+        "https://www.weather.gov/careers"
       ],
-      "filetype": "text/plain",
-      "data_source": {
-        "url": "abfs://container1/spring-weather.html",
-        "version": "0x8DB214B74525BB6",
-        "record_locator": {
-          "protocol": "abfs",
-          "remote_file_path": "abfs://container1/"
-        },
-        "date_created": "1678441216.0",
-        "date_modified": "1678441216.0"
-      }
-    }
-  },
-  {
-    "type": "Title",
-    "element_id": "c6ac536319a95dbca73cd08946891ee7",
-    "text": "</html>",
-    "metadata": {
       "languages": [
         "eng"
       ],
-      "filetype": "text/plain",
+      "filetype": "text/html",
       "data_source": {
         "url": "abfs://container1/spring-weather.html",
         "version": "0x8DB214B74525BB6",

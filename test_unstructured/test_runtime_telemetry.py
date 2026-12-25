@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import io
 import os
 import subprocess
 import sys
@@ -28,6 +29,7 @@ from unstructured.documents.elements import (
     Text,
     Title,
 )
+from unstructured.partition.audio import partition_audio
 
 
 @pytest.fixture(autouse=True)
@@ -390,7 +392,7 @@ def test_nested_strategy_marker_cannot_change_strategyless_root(captured_events)
 
 @pytest.mark.parametrize(
     ("detected_type", "expected_strategy"),
-    [("eml", "not_applicable"), ("pdf", "ocr_only")],
+    [("eml", "not_applicable"), ("pdf", "ocr_only"), ("webp", "ocr_only")],
 )
 def test_auto_root_accepts_strategy_only_for_pdf_or_image(
     detected_type, expected_strategy, captured_events
@@ -461,6 +463,21 @@ def test_inferred_image_type_is_available_to_later_error_event(captured_events):
 
     assert exc_info.value is expected
     assert captured_events[0]["document_type"] == "heic"
+
+
+def test_audio_type_is_available_to_error_event_when_copying_the_file_fails(
+    captured_events, monkeypatch
+):
+    def disk_full(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("unstructured.partition.audio.tempfile.NamedTemporaryFile", disk_full)
+
+    with pytest.raises(OSError, match="disk full"):
+        partition_audio(file=io.BytesIO(b"fLaC" + b"\x00" * 60))
+
+    assert captured_events[0]["outcome"] == "error"
+    assert captured_events[0]["document_type"] == "flac"
 
 
 def test_structured_remote_or_serialized_table_does_not_claim_local_extraction(captured_events):
