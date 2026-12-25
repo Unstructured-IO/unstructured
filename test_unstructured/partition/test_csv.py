@@ -604,7 +604,7 @@ def test_partition_csv_finds_the_delimiter_outside_quoted_cells(sep: str, includ
 
 @pytest.mark.parametrize("sep", [";", "|", "\t"])
 @pytest.mark.parametrize("header", ["", "Name{sep}Price\n", "Name{sep}Price (EUR, net)\n"])
-@pytest.mark.parametrize("number", ["1,5", "-1.234,56", "$1,234", "1,50 €"])
+@pytest.mark.parametrize("number", ["1,5", "-1.234,56", "$1,234", "1,50 €", "1 234,50"])
 def test_partition_csv_keeps_a_number_with_a_comma_in_one_cell(sep: str, header: str, number: str):
     # -- the comma of the numbers is on every row, as regular as the delimiter --
     data = header.format(sep=sep) + f"A{sep}{number}\n" * 30 + f"B{sep}2\nC{sep}\n"
@@ -643,6 +643,49 @@ def test_partition_csv_keeps_other_punctuation_in_a_cell_of_a_comma_delimited_fi
         )
         + "</table>"
     )
+
+
+@pytest.mark.parametrize(
+    ("content", "rows"),
+    [
+        # -- a delimiter at the end of every line leaves nothing beside the numbers --
+        (
+            "10,20,30;\n40,50,60;\n70,80,90;\n",
+            [["10", "20", "30;"], ["40", "50", "60;"], ["70", "80", "90;"]],
+        ),
+        ("a,b,c;\n1,2,3;\n4,5,6;\n", [["a", "b", "c;"], ["1", "2", "3;"], ["4", "5", "6;"]]),
+        ("1,2,3\t\n4,5,6\t\n", [["1", "2", "3"], ["4", "5", "6"]]),
+        ("1,5;\n2,5;\n", [["1", "5;"], ["2", "5;"]]),
+        # -- a list of numbers is not a number, and neither is a number with a comma at its end --
+        ("1,2,3;x\n4,5,6;y\n", [["1", "2", "3;x"], ["4", "5", "6;y"]]),
+        ("id,\tname\n1,\tfoo\n2,\tbar\n", [["id", "name"], ["1", "foo"], ["2", "bar"]]),
+        # -- one line does not show which of the two is the delimiter --
+        ("1,5;2\n3,4\n5\n", [["1", "5;2"], ["3", "4"], ["5", ""]]),
+        ("1,5;2\n", [["1", "5;2"]]),
+    ],
+)
+def test_partition_csv_keeps_the_comma_of_a_file_without_a_column_of_numbers(
+    content: str, rows: list[list[str]]
+):
+    (table,) = partition_csv(file=io.BytesIO(content.encode()))
+
+    assert table.metadata.text_as_html == (
+        "<table>"
+        + "".join(
+            "<tr>" + "".join(f"<td>{cell}</td>" if cell else "<td/>" for cell in row) + "</tr>"
+            for row in rows
+        )
+        + "</table>"
+    )
+
+
+def test_delimiter_beside_numbers_does_not_split_a_sample_with_a_very_long_line():
+    # -- a sample is about 64 KB, but its first line is kept whole however long it is --
+    line = ";".join(["1,5"] * 100)
+    long_line = ";".join(["1,5"] * 100_000)
+
+    assert csv_module._delimiter_beside_numbers(f"{line}\n{line}\n") == ";"
+    assert csv_module._delimiter_beside_numbers(f"{long_line}\n{long_line}\n") is None
 
 
 def test_partition_csv_preserves_a_literal_quote_after_punctuation_in_an_unquoted_cell():
