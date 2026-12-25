@@ -879,6 +879,25 @@ def test_process_file_with_pdfminer_drops_offpage_text_from_a_form_with_visible_
     )
 
 
+def test_form_text_is_grouped_into_lines_with_the_callers_pdfminer_settings():
+    from unstructured.partition.pdf import partition_pdf
+
+    content = _show_text("Visible", 500, 700) + _show_text("far right", 700, 700)
+    page = {
+        "content": "q /Fm Do Q\n",
+        "forms": {"Fm": {"bbox": (0, 0, 2000, 792), "content": content}},
+    }
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        pdf_path = os.path.join(tmp_dir, "test.pdf")
+        _build_text_pdf(pdf_path, [page])
+        [default] = partition_pdf(pdf_path, strategy="fast")
+        [wide_margin] = partition_pdf(pdf_path, strategy="fast", pdfminer_char_margin=50)
+
+    assert default.text == "Visible"
+    # -- with this margin both runs are one line, and that line straddles the page edge --
+    assert "far right" in wide_margin.text
+
+
 # Lines spaced closely enough for pdfminer to group them into one text box. The first is above the
 # page and the second straddles its top edge. Each link covers the first word of a line.
 MIXED_TEXT_BOX_PAGE = {

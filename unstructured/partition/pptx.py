@@ -7,10 +7,13 @@ unlike the `.ppt` format which was binary and proprietary.
 from __future__ import annotations
 
 import math
+from copy import copy
 from functools import cached_property
-from typing import IO, Any, Iterator, Protocol, Sequence, cast
+from typing import IO, Any, Iterator, NamedTuple, Protocol, Sequence, cast
 
 import pptx
+from pptx.exc import PythonPptxError
+from pptx.opc.constants import RELATIONSHIP_TYPE as RT
 from pptx.oxml.ns import qn
 from pptx.presentation import Presentation
 from pptx.shapes.autoshape import Shape
@@ -23,11 +26,16 @@ from pptx.slide import Slide
 from pptx.text.text import _Paragraph  # pyright: ignore [reportPrivateUsage]
 
 from unstructured.chunking import add_chunking_strategy
-from unstructured.common.html_table import HtmlTable, htmlify_matrix_of_spanned_cell_texts
+from unstructured.common.html_table import (
+    HtmlTable,
+    htmlify_matrix_of_cell_texts,
+    htmlify_matrix_of_spanned_cell_texts,
+)
 from unstructured.documents.elements import (
     Element,
     ElementMetadata,
     EmailAddress,
+    Link,
     ListItem,
     NarrativeText,
     PageBreak,
@@ -36,6 +44,7 @@ from unstructured.documents.elements import (
     Title,
 )
 from unstructured.file_utils.model import FileType
+from unstructured.logger import logger
 from unstructured.partition.common.common import rewind_if_spooled
 from unstructured.partition.common.metadata import apply_metadata, get_last_modified_date
 from unstructured.partition.text_type import (
@@ -48,6 +57,40 @@ from unstructured.telemetry import partition_runtime_telemetry
 from unstructured.utils import is_temp_file_path
 
 DETECTION_ORIGIN = "pptx"
+_MAX_CHART_CELLS = 100_000
+_MAX_CHART_CHARS = 12_000_000
+_MAX_CHART_POINTS = 300_000
+
+
+class _ChartLimit(Exception):
+    """A chart would exceed the presentation's remaining extraction budget."""
+
+
+class _ChartOutput(NamedTuple):
+    text: str
+    html: str | None
+    cells: int
+    chars: int
+
+
+class _ChartBudget:
+    def __init__(self) -> None:
+        self.cells = _MAX_CHART_CELLS
+        self.chars = _MAX_CHART_CHARS
+        self.points = _MAX_CHART_POINTS
+        self.warned = False
+
+    def warn(self) -> None:
+        if not self.warned:
+            logger.warning("Skipping PPTX chart content exceeding presentation budget")
+            self.warned = True
+
+    def charge(self, text: str, copies: int = 1) -> None:
+        # Reserve room for HTML escaping, including six-character numeric entities.
+        cost = 6 * len(text) * copies
+        if cost > self.chars:
+            raise _ChartLimit
+        self.chars -= cost
 
 
 def _break_lines(text: str) -> str:
@@ -59,23 +102,171 @@ def _break_lines(text: str) -> str:
     return text.replace("\v", "\n")
 
 
-def _group_transform(group: Any) -> tuple[int, int, int, int, int, int, int, int] | None:
-    """The `a:xfrm` values of `group` as `(off_x, off_y, ext_cx, ext_cy, chOff_x, chOff_y,
-    chExt_cx, chExt_cy)`.
+def _chart_cache(source: Any) -> Any:
+    """Return locally cached chart data without resolving a workbook reference."""
+    if source is None:
+        return None
+    caches = source.xpath(
+        "./c:strRef/c:strCache | ./c:numRef/c:numCache | "
+        "./c:multiLvlStrRef/c:multiLvlStrCache | ./c:strLit | ./c:numLit"
+    )
+    return caches[0] if caches else None
 
-    A group shape's `a:off`/`a:ext` position it on the slide while its `a:chOff`/`a:chExt` define
-    the coordinate system of the shapes it contains. Returns `None` when any of those values is
-    missing, the child coordinate system has no area, or the group carries a rotation or flip.
-    Those are not part of the translation and scaling this mapping applies, so the caller uses the
-    shape's own coordinates for the whole group instead of a partial box.
+
+def _chart_cache_extent(cache: Any, limit: int) -> int:
+    """Validate declared sizes and sparse indices before allocating chart rows."""
+    if cache is None:
+        return 0
+    extent = 0
+    for count in cache.iter(qn("c:ptCount")):
+        size = int(count.get("val"))
+        if size < 0 or size > _MAX_CHART_CELLS:
+            raise ValueError("chart cache exceeds the output cell limit")
+    for point in cache.iter(qn("c:pt")):
+        index = int(point.get("idx"))
+        if index >= limit:
+            raise _ChartLimit
+        if index < 0:
+            raise ValueError("chart point index exceeds the output cell limit")
+        extent = max(extent, index + 1)
+    return extent
+
+
+def _chart_cache_points(cache: Any) -> dict[int, str]:
+    """Read explicit points by their original index, keeping empty values empty."""
+    if cache is None:
+        return {}
+    points: dict[int, str] = {}
+    for point in cache.findall(qn("c:pt")):
+        index = int(point.get("idx"))
+        if index in points:
+            raise ValueError("chart cache contains duplicate point indices")
+        value = point.find(qn("c:v"))
+        points[index] = _break_lines(value.text or "") if value is not None else ""
+    return points
+
+
+def _chart_cached_text(source: Any) -> str:
+    """Read a literal string or a locally cached single-cell chart reference."""
+    if source is None:
+        return ""
+    values = source.xpath("./c:v | ./c:strRef/c:strCache/c:pt[@idx='0']/c:v")
+    return _break_lines(values[0].text or "") if values else ""
+
+
+def _chart_plot_rows(plot: Any, budget: _ChartBudget) -> list[list[str]]:
+    """Build a bounded category table with index-aligned cached series values."""
+    cell_limit = budget.cells
+    if not cell_limit or not budget.points:
+        raise _ChartLimit
+    # Charge the scan even when a duplicate index or invalid cache later rejects the plot.
+    for _ in plot.iter(qn("c:pt")):
+        if not budget.points:
+            raise _ChartLimit
+        budget.points -= 1
+    series = plot.findall(qn("c:ser"))
+    if not series:
+        return []
+    categories = _chart_cache(series[0].find(qn("c:cat")))
+    category_count = _chart_cache_extent(categories, cell_limit)
+    levels = categories.findall(qn("c:lvl")) if categories is not None else []
+    levels = levels or [categories]
+    value_caches = [_chart_cache(item.find(qn("c:val"))) for item in series]
+    row_count = max(
+        category_count, *(_chart_cache_extent(cache, cell_limit) for cache in value_caches)
+    )
+    if not row_count:
+        return []
+    depth = len(levels)
+    if (row_count + 1) * (depth + len(series)) > cell_limit:
+        raise _ChartLimit
+    budget.cells -= (row_count + 1) * (depth + len(series))
+
+    labels = [_chart_cache_points(level) for level in reversed(levels)]
+    values = [_chart_cache_points(cache) for cache in value_caches]
+    headers = ["Category"] if depth == 1 else [f"Category {i + 1}" for i in range(depth)]
+    headers.extend(_chart_cached_text(item.find(qn("c:tx"))) for item in series)
+    for header in headers:
+        budget.charge(header)
+    for points in labels[:-1]:
+        end = row_count
+        for start in sorted(points, reverse=True):
+            budget.charge(points[start], end - start)
+            end = start
+    for points in [labels[-1], *values]:
+        for value in points.values():
+            budget.charge(value)
+    rows = [headers]
+    parents = [""] * (depth - 1)
+    for index in range(row_count):
+        for level, points in enumerate(labels[:-1]):
+            if index in points:
+                parents[level] = points[index]
+        row = [*parents, labels[-1].get(index, "")]
+        for points in values:
+            row.append(points.get(index, ""))
+        rows.append(row)
+    return rows
+
+
+class _GroupTransform(NamedTuple):
+    """Parsed `a:xfrm` geometry for a `p:grpSp` group shape."""
+
+    off_x: int
+    off_y: int
+    ext_cx: int
+    ext_cy: int
+    ch_off_x: int
+    ch_off_y: int
+    ch_ext_cx: int
+    ch_ext_cy: int
+    rotation: float
+    flip_h: bool
+    flip_v: bool
+
+
+_QUARTER_TURN_COS_SIN: dict[float, tuple[float, float]] = {
+    0.0: (1.0, 0.0),
+    90.0: (0.0, 1.0),
+    180.0: (-1.0, 0.0),
+    270.0: (0.0, -1.0),
+}
+_AXIS_ALIGNED_EMU_TOL = 1.0
+_UNIFORM_SCALE_REL_TOL = 1e-3
+
+
+def _is_uniform_scale(scale_x: float, scale_y: float) -> bool:
+    """True when `scale_x` and `scale_y` are close enough to treat scaling as uniform."""
+    return math.isclose(scale_x, scale_y, rel_tol=_UNIFORM_SCALE_REL_TOL)
+
+
+def _parse_xml_bool(value: str | None) -> bool | None:
+    """Parse an XML Schema boolean (`1`/`true`/`0`/`false`), returning `None` if malformed."""
+    if value is None:
+        return False
+    stripped = value.strip(" \t\r\n")
+    if stripped in ("1", "true"):
+        return True
+    if stripped in ("0", "false"):
+        return False
+    return None
+
+
+def _group_transform(group: Any) -> _GroupTransform | None:
+    """The `a:xfrm` values of `group` as a `_GroupTransform`.
+
+    A group shape's `a:off`/`a:ext` position it on its parent while its `a:chOff`/`a:chExt` define
+    the coordinate system of the shapes it contains, with optional center `flipH`/`flipV` and
+    clockwise `rot` (in 60,000ths of a degree). Returns `None` when any required value is missing
+    or malformed, the child coordinate system has no area, or the group extent is negative.
     """
     grpSpPr = group.find(qn("p:grpSpPr"))
     xfrm = grpSpPr.find(qn("a:xfrm")) if grpSpPr is not None else None
     if xfrm is None:
         return None
-    if xfrm.get("rot") not in (None, "0"):
-        return None
-    if any(xfrm.get(axis, "").strip(" \t\r\n") in ("1", "true") for axis in ("flipH", "flipV")):
+    flip_h = _parse_xml_bool(xfrm.get("flipH"))
+    flip_v = _parse_xml_bool(xfrm.get("flipV"))
+    if flip_h is None or flip_v is None:
         return None
     off = xfrm.find(qn("a:off"))
     ext = xfrm.find(qn("a:ext"))
@@ -88,11 +279,82 @@ def _group_transform(group: Any) -> tuple[int, int, int, int, int, int, int, int
         ext_cx, ext_cy = int(ext.get("cx")), int(ext.get("cy"))
         ch_off_x, ch_off_y = int(chOff.get("x")), int(chOff.get("y"))
         ch_ext_cx, ch_ext_cy = int(chExt.get("cx")), int(chExt.get("cy"))
+        rot_attr = xfrm.get("rot")
+        rotation = (
+            0.0 if rot_attr is None else (int(rot_attr.strip(" \t\r\n")) % (360 * 60000)) / 60000.0
+        )
     except (TypeError, ValueError):
         return None
-    if ch_ext_cx <= 0 or ch_ext_cy <= 0:
+    if ch_ext_cx <= 0 or ch_ext_cy <= 0 or ext_cx < 0 or ext_cy < 0:
         return None
-    return off_x, off_y, ext_cx, ext_cy, ch_off_x, ch_off_y, ch_ext_cx, ch_ext_cy
+    return _GroupTransform(
+        off_x,
+        off_y,
+        ext_cx,
+        ext_cy,
+        ch_off_x,
+        ch_off_y,
+        ch_ext_cx,
+        ch_ext_cy,
+        rotation,
+        flip_h,
+        flip_v,
+    )
+
+
+def _apply_group_transform(x: float, y: float, transform: _GroupTransform) -> tuple[float, float]:
+    """Map `(x, y)` from `transform`'s child coordinates to parent coordinates (`T_rf * T_st`)."""
+    mapped_x = transform.off_x + (x - transform.ch_off_x) * (transform.ext_cx / transform.ch_ext_cx)
+    mapped_y = transform.off_y + (y - transform.ch_off_y) * (transform.ext_cy / transform.ch_ext_cy)
+    if not (transform.flip_h or transform.flip_v or transform.rotation):
+        return mapped_x, mapped_y
+    center_x = transform.off_x + transform.ext_cx / 2
+    center_y = transform.off_y + transform.ext_cy / 2
+    dx = -(mapped_x - center_x) if transform.flip_h else mapped_x - center_x
+    dy = -(mapped_y - center_y) if transform.flip_v else mapped_y - center_y
+    if transform.rotation:
+        cos, sin = _QUARTER_TURN_COS_SIN.get(transform.rotation) or (
+            math.cos(math.radians(transform.rotation)),
+            math.sin(math.radians(transform.rotation)),
+        )
+        dx, dy = dx * cos - dy * sin, dx * sin + dy * cos
+    return center_x + dx, center_y + dy
+
+
+def _unwrap_alternate_content(shape_tree: Any) -> None:
+    """Replace each `mc:AlternateContent` in `shape_tree` with the shapes it stands for.
+
+    PowerPoint wraps a shape this way when it uses a newer feature, for example a text box or title
+    that contains an equation. python-pptx does not look inside the wrapper, so it does not see the
+    shape at all. `mc:Choice` holds the shape as authored and `mc:Fallback` a substitute for older
+    applications, usually a picture of the shape. Only that picture is used, and only when the
+    choice has no text or chart, like an ink drawing or a 3D model.
+
+    Ink (`p:contentPart`) is removed because python-pptx lists it as a shape but cannot read its
+    position.
+    """
+    for child in list(shape_tree):
+        if child.tag == qn("p:contentPart"):
+            shape_tree.remove(child)
+        elif child.tag == qn("p:grpSp"):
+            _unwrap_alternate_content(child)
+        elif child.tag == qn("ve:AlternateContent"):
+            choice = next((c for c in child.findall(qn("ve:Choice")) if _has_content(c)), None)
+            if choice is not None:
+                _unwrap_alternate_content(choice)
+                shapes = list(choice)
+            else:
+                shapes = child.findall(f"{qn('ve:Fallback')}/{qn('p:pic')}")
+            for shape in shapes:
+                child.addprevious(shape)
+            shape_tree.remove(child)
+
+
+def _has_content(shape_tree: Any) -> bool:
+    """True when a shape in `shape_tree` has text or a chart."""
+    return shape_tree.find(f".//{qn('c:chart')}") is not None or any(
+        (t.text or "").strip() for t in shape_tree.iter(qn("a:t"))
+    )
 
 
 def register_picture_partitioner(picture_partitioner: AbstractPicturePartitioner) -> None:
@@ -135,6 +397,7 @@ def partition_pptx(
     include_page_breaks: bool = True,
     include_slide_notes: bool | None = None,
     include_hidden_slides: bool = True,
+    include_chart_data: bool = True,
     include_off_slide_shapes: bool = False,
     infer_table_structure: bool = True,
     starting_page_number: int = 1,
@@ -142,6 +405,9 @@ def partition_pptx(
     **kwargs: Any,
 ) -> list[Element]:
     """Partition PowerPoint document in .pptx format into its document elements.
+
+    External click hyperlinks in title and body paragraphs are retained in link metadata,
+    with character offsets into the emitted element text. Internal slide actions remain text.
 
     Parameters
     ----------
@@ -157,6 +423,13 @@ def partition_pptx(
         If False, skip slides marked hidden, including their notes and pictures. Page numbers
         retain the original slide positions, including any starting_page_number offset.
         Defaults to True to retain content from all slides.
+    include_chart_data
+        If True, include chart titles and cached category-chart data as tables. Chart output is
+        limited per presentation to 100,000 cells, 300,000 scanned points and 2 million text
+        characters including titles and repeated labels. Oversized or malformed chart content
+        is skipped with a warning while other slide content is retained. Category labels,
+        series names and raw numeric values are read from the presentation; external workbooks
+        are not opened. XY/scatter and bubble data are not interpreted as category tables.
     include_off_slide_shapes
         If True, also include text from shapes that are mostly outside the slide.
     infer_table_structure
@@ -176,6 +449,7 @@ def partition_pptx(
         include_page_breaks=include_page_breaks,
         include_slide_notes=include_slide_notes,
         include_hidden_slides=include_hidden_slides,
+        include_chart_data=include_chart_data,
         include_off_slide_shapes=include_off_slide_shapes,
         infer_table_structure=infer_table_structure,
         strategy=strategy,
@@ -190,6 +464,8 @@ class _PptxPartitioner:
 
     def __init__(self, opts: PptxPartitionerOptions):
         self._opts = opts
+        self._chart_budget = _ChartBudget()
+        self._chart_parts: dict[object, list[_ChartOutput]] = {}
 
     @classmethod
     def iter_presentation_elements(cls, opts: PptxPartitionerOptions) -> Iterator[Element]:
@@ -224,12 +500,16 @@ class _PptxPartitioner:
             previous_page = self._opts.page_number
             yield from self._iter_maybe_slide_notes(slide)
 
+            _unwrap_alternate_content(slide.shapes._spTree)
             title_shape, shapes = self._order_shapes(slide)
 
             for shape in shapes:
                 if shape.has_table:
                     assert isinstance(shape, GraphicFrame)
                     yield from self._iter_table_element(shape)
+                elif shape.has_chart:
+                    assert isinstance(shape, GraphicFrame)
+                    yield from self._iter_chart_elements(shape)
                 elif shape.has_text_frame:
                     assert isinstance(shape, Shape)
                     if shape == title_shape:
@@ -239,8 +519,107 @@ class _PptxPartitioner:
                 elif isinstance(shape, Picture):
                     yield from self._iter_picture_elements(shape)
 
-                # -- otherwise ditch it, this would include charts, connectors (lines),
+                # -- otherwise ditch it, this would include connectors (lines),
                 # -- and free-form shapes (squiggly lines). Lines don't have text.
+
+    def _iter_chart_elements(self, shape: GraphicFrame) -> Iterator[Element]:
+        """Read chart titles and category data from the chart's local cache."""
+        if not self._opts.include_chart_data or self._shape_is_off_slide(shape):
+            return
+        try:
+            chart = shape.chart
+            part = chart.part
+        except (AttributeError, KeyError, IndexError, TypeError, ValueError, PythonPptxError):
+            logger.warning("Skipping malformed PPTX chart")
+            return
+
+        # Cache content only. Each frame needs its own slide metadata and output charge.
+        if part not in self._chart_parts:
+            self._chart_parts[part] = list(self._read_chart_part(chart))
+        for item in self._chart_parts[part]:
+            budget = self._chart_budget
+            if item.cells > budget.cells or item.chars > budget.chars:
+                budget.warn()
+                continue
+            try:
+                element: Element
+                if item.cells:
+                    metadata = self._opts.table_metadata(
+                        item.html if self._opts.infer_table_structure else None
+                    )
+                    element = Table(
+                        text=item.text, metadata=metadata, detection_origin=DETECTION_ORIGIN
+                    )
+                else:
+                    element = Title(
+                        text=item.text,
+                        metadata=self._opts.text_metadata(category_depth=1),
+                        detection_origin=DETECTION_ORIGIN,
+                    )
+            except (TypeError, ValueError, NotImplementedError, PythonPptxError, IndexError):
+                logger.warning("Skipping unsupported PPTX chart plot")
+                continue
+            budget.cells -= item.cells
+            budget.chars -= item.chars
+            yield element
+
+    def _read_chart_part(self, chart: Any) -> Iterator[_ChartOutput]:
+        """Bound cached output by available space without charging rejected plots."""
+        remaining = copy(self._chart_budget)
+        try:
+            if chart.has_title:
+                chart_title = chart.chart_title
+                title = (
+                    _break_lines(chart_title.text_frame.text)
+                    if chart_title.has_text_frame
+                    else _chart_cached_text(chart_title._element.find(qn("c:tx")))
+                ).strip()
+                if title:
+                    try:
+                        remaining.charge(title)
+                    except _ChartLimit:
+                        self._chart_budget.warn()
+                    else:
+                        cost = self._chart_budget.chars - remaining.chars
+                        yield _ChartOutput(title, None, 0, cost)
+            area = chart._chartSpace.find(f"{qn('c:chart')}/{qn('c:plotArea')}")
+            if area is None:
+                raise ValueError("missing plot area")
+        except (AttributeError, KeyError, IndexError, TypeError, ValueError, PythonPptxError):
+            logger.warning("Skipping malformed PPTX chart")
+            return
+
+        for plot in area:
+            if not isinstance(plot.tag, str) or not plot.tag.endswith("Chart"):
+                continue
+            if plot.tag in (qn("c:scatterChart"), qn("c:bubbleChart")):
+                continue
+            if plot.tag in (qn("c:surfaceChart"), qn("c:surface3DChart")):
+                logger.warning("Skipping unsupported PPTX chart plot")
+                continue
+            trial = copy(remaining)
+            try:
+                rows = _chart_plot_rows(plot, trial)
+                if not rows:
+                    continue
+                html_table = HtmlTable.from_html_text(htmlify_matrix_of_cell_texts(rows))
+                item = _ChartOutput(
+                    html_table.text,
+                    html_table.html if self._opts.infer_table_structure else None,
+                    remaining.cells - trial.cells,
+                    remaining.chars - trial.chars,
+                )
+            except _ChartLimit:
+                self._chart_budget.warn()
+                continue
+            except (TypeError, ValueError, NotImplementedError, PythonPptxError, IndexError):
+                logger.warning("Skipping unsupported PPTX chart plot")
+                continue
+            finally:
+                # A rejected plot still required a scan, but produced no cells or text.
+                self._chart_budget.points = remaining.points = trial.points
+            remaining = trial
+            yield item
 
     def _is_bulleted_paragraph(self, paragraph: _Paragraph) -> bool:
         """True when `paragraph` has a bullet-charcter prefix.
@@ -293,7 +672,7 @@ class _PptxPartitioner:
                 continue
 
             level = paragraph.level or 0
-            metadata = self._opts.text_metadata(category_depth=level)
+            metadata = self._paragraph_metadata(paragraph, category_depth=level)
 
             if self._is_bulleted_paragraph(paragraph):
                 yield ListItem(text=text, metadata=metadata, detection_origin=DETECTION_ORIGIN)
@@ -307,7 +686,7 @@ class _PptxPartitioner:
                 )
             elif is_possible_title(text):
                 # If text is a title but not the title shape increment the category depth)
-                metadata = self._opts.text_metadata(category_depth=level + 1)
+                metadata.category_depth = level + 1
                 yield Title(text=text, metadata=metadata, detection_origin=DETECTION_ORIGIN)
             else:
                 yield Text(text=text, metadata=metadata, detection_origin=DETECTION_ORIGIN)
@@ -358,23 +737,90 @@ class _PptxPartitioner:
                 bullet_depth = paragraph.level or 0
                 yield ListItem(
                     text=text,
-                    metadata=self._opts.text_metadata(category_depth=bullet_depth),
+                    metadata=self._paragraph_metadata(paragraph, category_depth=bullet_depth),
                     detection_origin=DETECTION_ORIGIN,
                 )
             elif is_email_address(text):
                 yield EmailAddress(
                     text=text,
-                    metadata=self._opts.text_metadata(category_depth=depth),
+                    metadata=self._paragraph_metadata(paragraph, category_depth=depth),
                     detection_origin=DETECTION_ORIGIN,
                 )
             else:
                 # increment the category depth by the paragraph increment in the shape
                 yield Title(
                     text=text,
-                    metadata=self._opts.text_metadata(category_depth=depth),
+                    metadata=self._paragraph_metadata(paragraph, category_depth=depth),
                     detection_origin=DETECTION_ORIGIN,
                 )
                 depth += 1  # Cannot enumerate because we want to skip empty paragraphs
+
+    def _paragraph_metadata(self, paragraph: _Paragraph, category_depth: int) -> ElementMetadata:
+        """Record bold and italic text and align external click links to the emitted text.
+
+        Walk the same runs, fields and breaks used by `paragraph.text`. Looking for a run's
+        visible text in the paragraph would misplace repeated labels and skip field/break offsets.
+        Adjacent runs sharing a target form one link even when their formatting differs.
+        """
+        metadata = self._opts.text_metadata(category_depth=category_depth)
+        contents: list[str] = []
+        tags: list[str] = []
+        for run in paragraph.runs:
+            text = _break_lines(run.text).strip()
+            if not text:
+                continue
+            for attribute, tag in (("bold", "b"), ("italic", "i")):
+                emphasized = getattr(run.font, attribute)
+                if emphasized is None:
+                    emphasized = getattr(paragraph.font, attribute)
+                if emphasized:
+                    contents.append(text)
+                    tags.append(tag)
+        metadata.emphasized_text_contents = contents or None
+        metadata.emphasized_text_tags = tags or None
+
+        links: list[Link] = []
+        offset = 0
+        active_url: str | None = None
+        active_start = 0
+        active_parts: list[str] = []
+
+        for item in paragraph._p.content_children:
+            text = _break_lines(item.text)
+            if not text:
+                continue
+            rPr = item.find(qn("a:rPr"))
+            hlink = rPr.find(qn("a:hlinkClick")) if rPr is not None else None
+            # An external relationship may launch a program instead of navigating to a link.
+            rel_id = None
+            if hlink is not None:
+                action = hlink.get("action", "").partition("?")[0]
+                if action in ("", "ppaction://hlinkfile", "ppaction://hlinkpres"):
+                    rel_id = hlink.get(qn("r:id"))
+            rel = paragraph.part.rels.get(rel_id) if rel_id else None
+            url = (
+                rel.target_ref
+                if rel is not None and rel.is_external and rel.reltype == RT.HYPERLINK
+                else None
+            )
+            if url != active_url:
+                if active_url:
+                    links.append(
+                        Link(text="".join(active_parts), url=active_url, start_index=active_start)
+                    )
+                active_url, active_start, active_parts = url, offset, []
+            if url:
+                active_parts.append(text)
+            offset += len(text)
+
+        if active_url:
+            links.append(Link(text="".join(active_parts), url=active_url, start_index=active_start))
+        if links:
+            metadata.links = links
+            metadata.link_texts = [link["text"] or "" for link in links]
+            metadata.link_urls = [link["url"] for link in links]
+            metadata.link_start_indexes = [link["start_index"] for link in links]
+        return metadata
 
     def _order_shapes(self, slide: Slide) -> tuple[Shape | None, Sequence[BaseShape]]:
         """Orders the shapes on `slide` from top to bottom and left to right.
@@ -398,7 +844,25 @@ class _PptxPartitioner:
         """The python-pptx `Presentation` object loaded from the provided source file."""
         return pptx.Presentation(self._opts.pptx_file)
 
-    def _shape_is_off_slide(self, shape: Shape) -> bool:
+    def _point_is_on_slide(self, x: float, y: float) -> bool:
+        """True when `(x, y)` lies on the slide (or in the non-negative quadrant if unsized)."""
+        slide_width = self._presentation.slide_width
+        slide_height = self._presentation.slide_height
+        if slide_width is None or slide_height is None:
+            return x >= 0 and y >= 0
+        return 0 <= x <= slide_width and 0 <= y <= slide_height
+
+    def _box_is_mostly_on_slide(self, left: float, top: float, width: float, height: float) -> bool:
+        """True when at least half of `(left, top, width, height)` overlaps the slide."""
+        slide_width = self._presentation.slide_width
+        slide_height = self._presentation.slide_height
+        if slide_width is None or slide_height is None:
+            return left >= 0 and top >= 0
+        visible_width = max(0.0, min(left + width, slide_width) - max(left, 0.0))
+        visible_height = max(0.0, min(top + height, slide_height) - max(top, 0.0))
+        return visible_width * visible_height >= 0.5 * width * height
+
+    def _shape_is_off_slide(self, shape: BaseShape) -> bool:
         # NOTE(robinson) - avoid processing shapes that are not on the actual slide
         if self._opts.include_off_slide_shapes:
             return False
@@ -406,29 +870,26 @@ class _PptxPartitioner:
         # -- a shape with no position is placed at the top-left of the slide, so it is on-slide --
         if left is None or top is None:
             return False
-        slide_width = self._presentation.slide_width
-        slide_height = self._presentation.slide_height
-        if slide_width is None or slide_height is None:
-            return left < 0 or top < 0
         # -- a zero-area shape is on-slide when its origin is --
         if not width or not height:
-            return not (0 <= left <= slide_width and 0 <= top <= slide_height)
-        visible_width = max(0, min(left + width, slide_width) - max(left, 0))
-        visible_height = max(0, min(top + height, slide_height) - max(top, 0))
-        return visible_width * visible_height < 0.5 * width * height
+            return not self._point_is_on_slide(left, top)
+        return not self._box_is_mostly_on_slide(left, top, width, height)
 
     def _shape_slide_box(
-        self, shape: Shape
+        self, shape: BaseShape
     ) -> tuple[float | None, float | None, float | None, float | None]:
         """The bounding box of `shape` in slide coordinates.
 
         A shape inside a group shape is positioned in the group's child coordinate system
-        (`a:chOff`/`a:chExt`), which the group's own `a:off`/`a:ext` translate and scale onto the
-        slide. Walks up the group hierarchy and maps the box through each group. A rotated leaf
-        maps to the bounding box of its rotated corners; under nonuniform accumulated scaling it
-        keeps its own box instead, since that combination is order-sensitive. Falls back to the
-        shape's own coordinates when a group does not provide a usable transform (including a
-        rotated or flipped group), preserving the previous behavior for those groups.
+        (`a:chOff`/`a:chExt`), which the group's own `a:off`/`a:ext`, `flipH`/`flipV`, and `rot`
+        map onto its parent. Walks up the group hierarchy and maps point/sizeless shapes by their
+        origin, single-zero-dimension segments by both rotated endpoints (taking the minimum
+        mapped corner when the result is horizontal or vertical, else an on-slide endpoint or a
+        clamped on-slide point when the segment's bounding box is mostly on-slide), and
+        positive-area shapes by their corners through each group. Falls back to the shape's own
+        coordinates when any ancestor group does not provide a valid transform, or when net
+        nonuniform scaling wraps a rotated leaf or rotated inner group, preserving the previous
+        behavior for those order-sensitive cases.
         """
         shape_left = cast("int | None", shape.left)
         shape_top = cast("int | None", shape.top)
@@ -437,54 +898,118 @@ class _PptxPartitioner:
         if shape_left is None or shape_top is None:
             return shape_left, shape_top, shape_width, shape_height
 
-        scale_x, scale_y = 1.0, 1.0
-        offset_x, offset_y = 0.0, 0.0
+        transforms: list[_GroupTransform] = []
         element = shape._element
-        grouped = False
         while (parent := element.getparent()) is not None and parent.tag == qn("p:grpSp"):
             transform = _group_transform(parent)
             if transform is None:
                 return shape_left, shape_top, shape_width, shape_height
-            off_x, off_y, ext_cx, ext_cy, ch_off_x, ch_off_y, ch_ext_cx, ch_ext_cy = transform
-            group_scale_x = ext_cx / ch_ext_cx
-            group_scale_y = ext_cy / ch_ext_cy
-            offset_x = off_x + (offset_x - ch_off_x) * group_scale_x
-            offset_y = off_y + (offset_y - ch_off_y) * group_scale_y
-            scale_x *= group_scale_x
-            scale_y *= group_scale_y
-            grouped = True
+            transforms.append(transform)
             element = parent
 
-        if not grouped:
+        if not transforms:
             return shape_left, shape_top, shape_width, shape_height
-        left = offset_x + shape_left * scale_x
-        top = offset_y + shape_top * scale_y
-        if shape_width is None or shape_height is None:
-            return left, top, shape_width, shape_height
-        rotation = shape.rotation
-        if not rotation:
-            return left, top, shape_width * scale_x, shape_height * scale_y
-        if not math.isclose(scale_x, scale_y, rel_tol=1e-9):
-            # -- nonuniform scaling and rotation do not commute; keep the leaf's own box instead
-            # -- of one computed in an order the group transform does not follow --
+
+        if (shape_width is not None and shape_width < 0) or (
+            shape_height is not None and shape_height < 0
+        ):
             return shape_left, shape_top, shape_width, shape_height
-        # -- rotation is about the shape's center, so the mapped box is the bounding box of the
-        # -- rotated corners, mapped in turn through the group transforms --
-        radians = math.radians(rotation)
-        cos, sin = math.cos(radians), math.sin(radians)
-        center_x = shape_left + shape_width / 2
-        center_y = shape_top + shape_height / 2
-        half_width, half_height = shape_width / 2, shape_height / 2
-        corners = [
-            (
-                center_x + sign_x * half_width * cos - sign_y * half_height * sin,
-                center_y + sign_x * half_width * sin + sign_y * half_height * cos,
+
+        is_point = (
+            shape_width is None or shape_height is None or (shape_width == 0 and shape_height == 0)
+        )
+        rotation = 0.0 if is_point else shape.rotation
+        normalized_rotation = rotation % 360.0
+        has_rotation = abs(math.sin(math.radians(rotation))) >= 1e-9
+        acc_scale_x, acc_scale_y = 1.0, 1.0
+        for transform in transforms:
+            acc_scale_x *= transform.ext_cx / transform.ch_ext_cx
+            acc_scale_y *= transform.ext_cy / transform.ch_ext_cy
+            if abs(math.sin(math.radians(transform.rotation))) >= 1e-9:
+                if has_rotation and not _is_uniform_scale(acc_scale_x, acc_scale_y):
+                    # -- nonuniform scaling and an inner rotation do not commute; keep the leaf's
+                    # -- own box instead of one computed in an order the group transform does not
+                    # -- follow --
+                    return shape_left, shape_top, shape_width, shape_height
+                has_rotation = True
+                acc_scale_x, acc_scale_y = 1.0, 1.0
+        if has_rotation and not _is_uniform_scale(acc_scale_x, acc_scale_y):
+            return shape_left, shape_top, shape_width, shape_height
+
+        if not shape_width or not shape_height:
+            if (
+                shape_width is None
+                or shape_height is None
+                or (shape_width == 0 and shape_height == 0)
+            ):
+                mapped_x, mapped_y = float(shape_left), float(shape_top)
+                for transform in transforms:
+                    mapped_x, mapped_y = _apply_group_transform(mapped_x, mapped_y, transform)
+                return mapped_x, mapped_y, shape_width, shape_height
+
+            if normalized_rotation:
+                cos, sin = _QUARTER_TURN_COS_SIN.get(normalized_rotation) or (
+                    math.cos(math.radians(normalized_rotation)),
+                    math.sin(math.radians(normalized_rotation)),
+                )
+                center_x = shape_left + shape_width / 2
+                center_y = shape_top + shape_height / 2
+                half_width, half_height = shape_width / 2, shape_height / 2
+                half_dx = half_width * cos - half_height * sin
+                half_dy = half_width * sin + half_height * cos
+                endpoints = [
+                    (center_x - half_dx, center_y - half_dy),
+                    (center_x + half_dx, center_y + half_dy),
+                ]
+            else:
+                endpoints = [
+                    (float(shape_left), float(shape_top)),
+                    (float(shape_left + shape_width), float(shape_top + shape_height)),
+                ]
+
+            for transform in transforms:
+                endpoints = [_apply_group_transform(x, y, transform) for x, y in endpoints]
+            (x1, y1), (x2, y2) = endpoints
+            if abs(x1 - x2) <= _AXIS_ALIGNED_EMU_TOL or abs(y1 - y2) <= _AXIS_ALIGNED_EMU_TOL:
+                return min(x1, x2), min(y1, y2), shape_width, shape_height
+            for x, y in endpoints:
+                if self._point_is_on_slide(x, y):
+                    return x, y, shape_width, shape_height
+            left, top = min(x1, x2), min(y1, y2)
+            width, height = max(x1, x2) - left, max(y1, y2) - top
+            if self._box_is_mostly_on_slide(left, top, width, height):
+                return max(left, 0.0), max(top, 0.0), shape_width, shape_height
+            return x1, y1, shape_width, shape_height
+
+        if normalized_rotation:
+            cos, sin = _QUARTER_TURN_COS_SIN.get(normalized_rotation) or (
+                math.cos(math.radians(normalized_rotation)),
+                math.sin(math.radians(normalized_rotation)),
             )
-            for sign_x in (-1, 1)
-            for sign_y in (-1, 1)
-        ]
-        mapped_xs = [offset_x + corner_x * scale_x for corner_x, _ in corners]
-        mapped_ys = [offset_y + corner_y * scale_y for _, corner_y in corners]
+            center_x = shape_left + shape_width / 2
+            center_y = shape_top + shape_height / 2
+            half_width, half_height = shape_width / 2, shape_height / 2
+            corners = [
+                (
+                    center_x + sign_x * half_width * cos - sign_y * half_height * sin,
+                    center_y + sign_x * half_width * sin + sign_y * half_height * cos,
+                )
+                for sign_x in (-1, 1)
+                for sign_y in (-1, 1)
+            ]
+        else:
+            corners = [
+                (float(shape_left), float(shape_top)),
+                (float(shape_left + shape_width), float(shape_top)),
+                (float(shape_left), float(shape_top + shape_height)),
+                (float(shape_left + shape_width), float(shape_top + shape_height)),
+            ]
+
+        for transform in transforms:
+            corners = [_apply_group_transform(x, y, transform) for x, y in corners]
+
+        mapped_xs = [x for x, _ in corners]
+        mapped_ys = [y for _, y in corners]
         left, top = min(mapped_xs), min(mapped_ys)
         return left, top, max(mapped_xs) - left, max(mapped_ys) - top
 
@@ -510,6 +1035,7 @@ class PptxPartitionerOptions:
         include_page_breaks: bool,
         include_slide_notes: bool | None,
         include_hidden_slides: bool = True,
+        include_chart_data: bool = True,
         include_off_slide_shapes: bool = False,
         infer_table_structure: bool,
         strategy: str,
@@ -520,6 +1046,7 @@ class PptxPartitionerOptions:
         self._include_page_breaks = include_page_breaks
         self._include_slide_notes = include_slide_notes
         self._include_hidden_slides = include_hidden_slides
+        self._include_chart_data = include_chart_data
         self._include_off_slide_shapes = include_off_slide_shapes
         self._infer_table_structure = infer_table_structure
         self._strategy = strategy
@@ -551,6 +1078,11 @@ class PptxPartitionerOptions:
     def include_hidden_slides(self) -> bool:
         """When True, include slides marked hidden in the presentation."""
         return self._include_hidden_slides
+
+    @cached_property
+    def include_chart_data(self) -> bool:
+        """When True, include chart titles and locally cached category data."""
+        return self._include_chart_data
 
     @cached_property
     def include_off_slide_shapes(self) -> bool:

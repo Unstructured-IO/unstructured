@@ -21,6 +21,7 @@ from test_unstructured.unit_utils import (
     example_doc_path,
     example_doc_text,
     function_mock,
+    http_response,
 )
 from unstructured.chunking.dispatch import reconstruct_table_from_chunks
 from unstructured.chunking.title import chunk_by_title
@@ -364,6 +365,46 @@ def test_partition_from_url_includes_provided_headers_in_request(safe_get_: Mock
     safe_get_.assert_called_once_with(
         "https://example.com", headers={"User-Agent": "test"}, verify=True
     )
+
+
+def test_partition_html_from_url_reads_a_UTF_8_page_that_declares_no_charset(safe_get_: Mock):
+    # -- `requests` decodes a `text/*` response without a charset as ISO-8859-1 --
+    text = "It’s a naïve “quote” — 中文 … résumé"
+    safe_get_.return_value = http_response(
+        f"<h1>Café menü</h1><p>{text}</p>".encode("utf-8"), "text/html"
+    )
+
+    elements = partition_html(url="https://example.com")
+
+    assert [e.text for e in elements] == ["Café menü", text]
+
+
+def test_partition_html_from_url_decodes_with_an_explicit_encoding(safe_get_: Mock):
+    text = "It’s a naïve “quote” — résumé…"
+    safe_get_.return_value = http_response(f"<p>{text}</p>".encode("cp1252"), "text/html")
+
+    elements = partition_html(url="https://example.com", encoding="cp1252")
+
+    assert [e.text for e in elements] == [text]
+
+
+@pytest.mark.parametrize(
+    ("content_type", "codec", "text"),
+    [
+        # -- a declared charset is used --
+        ("text/html; charset=windows-1252", "cp1252", "It’s a naïve “quote” — résumé…"),
+        # -- a page that declares no charset and is not UTF-8 is still read as ISO-8859-1 --
+        ("text/html", "latin-1", "Le café de la gare est fermé le dimanche."),
+    ],
+)
+def test_partition_html_from_url_keeps_decoding_a_page_that_is_not_UTF_8_as_before(
+    safe_get_: Mock, content_type: str, codec: str, text: str
+):
+    safe_get_.return_value = http_response(f"<p>{text}</p>".encode(codec), content_type)
+
+    elements = partition_html(url="https://example.com")
+
+    assert [e.text for e in elements] == [text]
 
 
 # ================================================================================================
@@ -807,26 +848,26 @@ def test_partition_html_parses_table_without_tbody(tag: str, expected_text_as_ht
     assert elements[0].metadata.text_as_html == expected_text_as_html
 
 
-def test_partition_html_preserves_table_structure_in_source_order_without_attributes():
+def test_partition_html_preserves_table_structure_in_source_order_without_other_attributes():
     html_text = (
         '<table class="source-table">'
         '<tfoot id="foot"><tr><th scope="row">F</th></tr></tfoot>'
         '<tr class="direct"><td onclick="alert(1)">D &amp; &lt;x&gt;</td></tr>'
         '<tbody><tr><td colspan="2">B1</td></tr></tbody>'
-        '<tbody style="color:red"><tr><th rowspan="2">B2</th></tr></tbody>'
+        '<tbody style="color:red"><tr></tr><tr><th rowspan="2">B2</th></tr></tbody>'
         "<thead><tr><td>H</td></tr></thead>"
         "</table>"
     )
 
     (element,) = partition_html(text=html_text)
 
-    assert element.text == "F D & <x> B1 B2 H"
+    assert element.text == "F D & <x> B1  B2 H"
     assert element.metadata.text_as_html == (
         "<table>"
         "<tfoot><tr><th>F</th></tr></tfoot>"
         "<tr><td>D &amp; &lt;x&gt;</td></tr>"
-        "<tbody><tr><td>B1</td></tr></tbody>"
-        "<tbody><tr><th>B2</th></tr></tbody>"
+        '<tbody><tr><td colspan="2">B1</td></tr></tbody>'
+        '<tbody><tr></tr><tr><th rowspan="2">B2</th></tr></tbody>'
         "<thead><tr><td>H</td></tr></thead>"
         "</table>"
     )
@@ -843,12 +884,74 @@ def test_partition_html_preserves_table_structure_in_source_order_without_attrib
         "td",
         "tbody",
         "tr",
+        "tr",
         "th",
         "thead",
         "tr",
         "td",
     ]
-    assert all(not node.attrib for node in reconstructed.iter())
+    assert all(set(node.attrib) <= {"colspan", "rowspan"} for node in reconstructed.iter())
+
+
+def test_partition_html_keeps_empty_rows_covered_by_rowspans_in_text_as_html():
+    html_text = (
+        "<table>"
+        '<tr><td rowspan="2">A</td><td rowspan="2">B</td></tr>'
+        "<tr></tr>"
+        "<tr><td>C</td><td>D</td></tr>"
+        "</table>"
+    )
+
+    (element,) = partition_html(text=html_text)
+
+    assert element.text == "A B  C D"
+    assert element.metadata.text_as_html == (
+        "<table>"
+        '<tr><td rowspan="2">A</td><td rowspan="2">B</td></tr>'
+        "<tr></tr>"
+        "<tr><td>C</td><td>D</td></tr>"
+        "</table>"
+    )
+
+
+def test_partition_html_keeps_colspan_and_rowspan_of_merged_cells_in_text_as_html():
+    html_text = (
+        "<table>"
+        '<tr><th colspan="2">Name</th><th rowspan=" 2 ">Total</th></tr>'
+        "<tr><th>First</th><th>Last</th></tr>"
+        '<tr><td colspan="1">Ada</td><td rowspan="0">Lovelace</td><td colspan="x">10</td></tr>'
+        '<tr><td colspan="-3">Alan</td><td colspan="99999">20</td></tr>'
+        '<tr><td colspan="+2">Grace</td><td rowspan="3px">Hopper</td></tr>'
+        '<tr><td colspan="\t2.5">Katherine</td><td rowspan="004abc">Johnson</td></tr>'
+        "</table>"
+    )
+
+    (element,) = partition_html(text=html_text)
+
+    assert element.metadata.text_as_html == (
+        "<table>"
+        '<tr><th colspan="2">Name</th><th rowspan="2">Total</th></tr>'
+        "<tr><th>First</th><th>Last</th></tr>"
+        '<tr><td>Ada</td><td rowspan="0">Lovelace</td><td>10</td></tr>'
+        '<tr><td>Alan</td><td colspan="1000">20</td></tr>'
+        '<tr><td colspan="2">Grace</td><td rowspan="3">Hopper</td></tr>'
+        '<tr><td colspan="2">Katherine</td><td rowspan="4">Johnson</td></tr>'
+        "</table>"
+    )
+
+
+def test_partition_html_ignores_non_ascii_and_invalid_table_spans():
+    html_text = (
+        "<table>"
+        '<tr><td colspan="٢" rowspan="²">Name</td>'
+        '<td colspan="\u00a02" rowspan="+ 2">Value</td></tr>'
+        "</table>"
+    )
+
+    (element,) = partition_html(text=html_text)
+
+    assert element.text == "Name Value"
+    assert element.metadata.text_as_html == "<table><tr><td>Name</td><td>Value</td></tr></table>"
 
 
 def test_partition_html_reduces_a_nested_table_to_its_text_placed_in_the_cell_that_contains_it():
@@ -1180,6 +1283,13 @@ def test_partition_html_keeps_display_math_boundaries_inside_an_unrecognized_ele
 
 def test_partition_html_from_text_works_with_empty_string():
     assert partition_html(text="") == []
+
+
+@pytest.mark.parametrize(
+    "html", ["<!-- c -->", "<?php echo 1 ?>", "  <!-- a --> <!-- b -->  ", "<!DOCTYPE html>"]
+)
+def test_partition_html_from_text_works_with_a_document_without_a_root_element(html: str):
+    assert partition_html(text=html) == []
 
 
 def test_partition_html_accommodates_block_item_nested_inside_phrasing_element():
@@ -2144,6 +2254,7 @@ EXPECTED_OUTPUT_LANGUAGE_DE = [
 class FakeResponse:
     def __init__(self, text: str, status_code: int, headers: dict[str, str] = {}):
         self.text = text
+        self.content = text.encode("utf-8")
         self.status_code = status_code
         self.ok = status_code < 300
         self.headers = headers

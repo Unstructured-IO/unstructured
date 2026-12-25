@@ -82,6 +82,7 @@ from collections import defaultdict, deque
 from functools import cached_property
 from types import MappingProxyType
 from typing import Any, Iterable, Iterator, Mapping, NamedTuple, Sequence, cast
+from urllib.parse import unquote
 
 from lxml import etree
 from typing_extensions import TypeAlias
@@ -417,12 +418,12 @@ class Flow(etree.ElementBase):
 
     @cached_property
     def _page_number(self) -> int | None:
-        """Page number from nearest ancestor (or self) with a valid `data-page-number` attribute."""
+        """Read the nearest page number, including `data-page_number` from `elements_to_html`."""
         # -- iterative, not recursive, because this can be called from deep inside nested
         # -- unrecognized elements (which are Flow) where the call stack is already deep --
         element: etree._Element | None = self
         while isinstance(element, Flow):
-            page_attr = element.get("data-page-number")
+            page_attr = element.get("data-page-number", element.get("data-page_number"))
             if page_attr is not None:
                 try:
                     return int(page_attr)
@@ -719,7 +720,10 @@ class Pre(BlockItem):
 class ImageBlock(Flow):
     """Custom element-class for `<img>` elements."""
 
-    BASE64_IMAGE_REGEX = re.compile(r"^data:(image/[^;]+);base64,(.*)")
+    BASE64_IMAGE_REGEX = re.compile(
+        r"^data:\s*(image/[^;,]+)(?:;[^,]*)?;\s*base64\s*,(.*)",
+        re.IGNORECASE | re.DOTALL | re.ASCII,
+    )
 
     def iter_elements(self) -> Iterator[Element]:
         """Generate an Image element based on `src`, `data-src`, and `alt`."""
@@ -730,16 +734,20 @@ class ImageBlock(Flow):
             return
 
         mime_match = self.BASE64_IMAGE_REGEX.match(img_src)
-        img_mime_type = mime_match.group(1) if mime_match else None
-        img_base64 = mime_match.group(2) if mime_match else None
-        img_url = None if img_base64 else img_src
+        img_mime_type = (
+            re.sub(r"[\t\n\f\r ]+", "", mime_match.group(1)).lower() if mime_match else None
+        )
+        img_base64 = None
+        if mime_match:
+            payload = unquote(mime_match.group(2).split("#", 1)[0])
+            img_base64 = re.sub(r"[\t\n\f\r ]+", "", payload)
 
         yield Image(
             text=img_alt,
             metadata=ElementMetadata(
                 image_mime_type=img_mime_type,
                 image_base64=img_base64,
-                image_url=img_url,
+                image_url=None if mime_match else img_src,
                 page_number=self._page_number,
             ),
         )
@@ -788,19 +796,44 @@ class TableBlock(Flow):
                 if child.tail:
                     yield child.tail
 
-        def sanitized_text_and_html(node: etree._Element) -> tuple[str, str]:
-            """Text of a cell or caption, and the bare tag wrapping that escaped text."""
+        def sanitized_text_and_html(node: etree._Element, attrs: str = "") -> tuple[str, str]:
+            """Text of a cell or caption, and the tag wrapping that escaped text.
+
+            `attrs` contains the validated span attributes for a cell.
+            """
             # -- a cell can contain other elements like spans etc. so we can't count on the
             # -- text being directly below the cell. `text_nodes()` gets all of it recursively.
             # -- Filter out whitespace text nodes resulting from HTML formatting.
             stripped_text_nodes = (t.strip() for t in text_nodes(node))
             text = " ".join(t for t in stripped_text_nodes if t)
 
-            # -- Reconstruct only the recognized tag and escaped text. Source attributes and
-            # -- nested markup are intentionally excluded from this sanitized representation.
+            # -- Reconstruct the recognized tag, validated attributes, and escaped text.
             escaped_text = html.escape(text)
             body = " ".join("<br/>".join(escaped_text.split("\n")).split())
-            return text, f"<{node.tag}>{body}</{node.tag}>" if body else f"<{node.tag}/>"
+            tag = f"{node.tag}{attrs}"
+            return text, f"<{tag}>{body}</{node.tag}>" if body else f"<{tag}/>"
+
+        span_pattern = re.compile(r"^[ \t\n\f\r]*\+?([0-9]+)")
+
+        def span_attrs(cell: etree._Element) -> str:
+            """`colspan`/`rowspan` attributes of `cell`, keeping only valid non-default values.
+
+            Follows HTML's non-negative integer parsing rules (leading ASCII whitespace, optional
+            `+`, and an ASCII digit prefix) and caps spans at the HTML limits.
+            """
+            attrs = ""
+            for name, minimum, maximum in (("colspan", 2, 1000), ("rowspan", 0, 65534)):
+                raw = cell.get(name)
+                if not raw:
+                    continue
+                match = span_pattern.match(raw)
+                if match is None:
+                    continue
+                digits = match.group(1).lstrip("0") or "0"
+                span = maximum if len(digits) > 5 else min(int(digits), maximum)
+                if span >= minimum and span != 1:
+                    attrs += f' {name}="{span}"'
+            return attrs
 
         def append_row(tr: etree._Element) -> None:
             """Append the text and sanitized HTML for one recognized table row."""
@@ -811,14 +844,14 @@ class TableBlock(Flow):
                 if cell.tag not in ("th", "td"):
                     continue
 
-                cell_text, cell_html = sanitized_text_and_html(cell)
+                cell_text, cell_html = sanitized_text_and_html(cell, span_attrs(cell))
                 cell_texts.append(cell_text)
                 cell_htmls.append(cell_html)
 
-            # -- Retain an entry for empty rows to preserve the existing plain-text join behavior.
+            # -- Retain empty rows in both plain text and HTML so rowspans spanning across
+            # -- an empty `<tr>` keep subsequent rows aligned.
             row_texts.append(" ".join(t for t in cell_texts if t))
-            if cell_htmls:
-                html_parts.extend(("<tr>", "".join(cell_htmls), "</tr>"))
+            html_parts.extend(("<tr>", "".join(cell_htmls), "</tr>"))
 
         for child in self:
             if child.tag == "caption":
@@ -1017,7 +1050,7 @@ class Math(Flow, Phrasing):
         """Page number from the nearest valid ancestor, including phrasing wrappers."""
         element: etree._Element | None = self
         while element is not None:
-            page_attr = element.get("data-page-number")
+            page_attr = element.get("data-page-number", element.get("data-page_number"))
             if page_attr is not None:
                 try:
                     return int(page_attr)
