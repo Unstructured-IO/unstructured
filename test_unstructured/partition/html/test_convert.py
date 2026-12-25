@@ -19,6 +19,7 @@ from unstructured.documents.elements import (
     Image,
     NarrativeText,
     PageNumber,
+    TableChunk,
     Title,
 )
 from unstructured.partition.common.metadata import set_element_hierarchy
@@ -405,6 +406,33 @@ def test_table_element_html_wraps_raw_text_in_a_cell(
     assert cell.get_text() == "cell text"
 
 
+def test_elements_to_html_renders_plain_table_chunks_as_tables() -> None:
+    """Each plain-text chunk should keep its table structure and content."""
+    chunks = [TableChunk("North 12"), TableChunk("South 34")]
+
+    soup = BeautifulSoup(elements_to_html(chunks, no_group_by_page=True), HTML_PARSER)
+
+    assert [cell.get_text(strip=True) for cell in soup.select("table.TableChunk td")] == [
+        "North 12",
+        "South 34",
+    ]
+
+
+def test_elements_to_html_preserves_existing_cells_in_table_chunks() -> None:
+    """A chunk that already has markup should not get an extra wrapper cell."""
+    chunk = TableChunk(
+        "North 12",
+        metadata=ElementMetadata(text_as_html="<table><tr><td>North</td><td>12</td></tr></table>"),
+    )
+
+    soup = BeautifulSoup(elements_to_html([chunk], no_group_by_page=True), HTML_PARSER)
+
+    assert [cell.get_text(strip=True) for cell in soup.select("table.TableChunk td")] == [
+        "North",
+        "12",
+    ]
+
+
 def test_table_element_html_leaves_empty_table_without_a_cell(
     table_element_html: TableElementHtml,
 ) -> None:
@@ -501,6 +529,26 @@ def test_elements_to_html_tags_by_parent(
     assert result[3].children[2].element.id == "test-element-10"
 
 
+def test_elements_to_html_tags_by_parent_keeps_an_element_whose_parent_is_absent() -> None:
+    child = TextElementHtml(Element(metadata=ElementMetadata(parent_id="not-in-these-elements")))
+    root = TextElementHtml(Element())
+
+    assert _elements_to_html_tags_by_parent([root, child]) == [root, child]
+
+
+def test_elements_to_html_keeps_a_heading_child_on_a_later_page() -> None:
+    elements = partition_html(
+        text=(
+            '<h1 data-page-number="1">Heading on page one</h1>'
+            '<p data-page-number="2">Paragraph on page two.</p>'
+        ),
+        languages=[""],
+    )
+    assert elements[1].metadata.parent_id == elements[0].id
+
+    assert "Paragraph on page two." in elements_to_html(elements)
+
+
 def test_elements_to_html_tags(mocker: MockerFixture, elements: list[Element]) -> None:
     def _mock_get_html_element(self: ElementHtml, **kwargs: Any):
         return BeautifulSoup(f"<div>{self.element.id}</div>", HTML_PARSER).find()
@@ -558,6 +606,22 @@ def test_elements_to_html_tags_by_page(mocker: MockerFixture, elements: list[Ele
     assert len(result[2].contents) == 5
     for i, el in enumerate(result[2].contents, start=6):
         assert el.string == f"test-element-{i}"
+
+
+def test_elements_to_html_tags_by_page_uses_the_real_page_numbers() -> None:
+    elements: list[Element] = [
+        Title("On page five", metadata=ElementMetadata(page_number=5)),
+        Title("On page three", metadata=ElementMetadata(page_number=3)),
+        Title("Also on page five", metadata=ElementMetadata(page_number=5)),
+    ]
+
+    result = _elements_to_html_tags_by_page(elements)
+
+    assert [tag["data-page_number"] for tag in result] == [5, 3]
+    assert [[child.get_text() for child in tag.contents] for tag in result] == [
+        ["On page five", "Also on page five"],
+        ["On page three"],
+    ]
 
 
 def test_group_elements_by_page(caplog: pytest.LogCaptureFixture, elements: list[Element]) -> None:
@@ -626,6 +690,21 @@ def test_elements_to_html_group_by_page(
     assert soup.find("div", {"data-page_number": "2"}).string.strip() == "test-element-2"
     mock_elements_to_html_tags_by_page.assert_called_once_with(elements_small, True)
     mock_elements_to_html_tags.assert_not_called()
+
+
+def test_elements_to_html_preserves_page_numbers_when_repartitioned() -> None:
+    """Reading a grouped export should recover its original page numbers."""
+    elements = [
+        Title("First topic", metadata=ElementMetadata(page_number=3)),
+        Title("Second topic", metadata=ElementMetadata(page_number=5)),
+    ]
+
+    result = partition_html(text=elements_to_html(elements), languages=["eng"])
+
+    assert [(e.text, e.metadata.page_number) for e in result] == [
+        ("First topic", 3),
+        ("Second topic", 5),
+    ]
 
 
 def test_elements_to_html_invalid_html_template(

@@ -1,6 +1,7 @@
 """Test encoding detection error handling (PR #4071)."""
 
 import codecs
+import io
 import os
 import pickle
 import sys
@@ -11,7 +12,11 @@ import pytest
 
 from test_unstructured.unit_utils import http_response
 from unstructured.errors import UnprocessableEntityError
-from unstructured.file_utils.encoding import detect_file_encoding, read_response_text
+from unstructured.file_utils.encoding import (
+    detect_file_encoding,
+    read_response_text,
+    read_txt_file,
+)
 
 
 def test_charset_detection_failure():
@@ -70,6 +75,46 @@ def test_decode_failure():
 
         assert exception_memory < 10_000  # Small in-memory footprint
         assert serialized_size < 10_000  # Small serialization footprint
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "UTF_8", "utf8"])
+@pytest.mark.parametrize("from_file", [False, True])
+def test_read_txt_file_drops_a_utf8_bom_when_utf8_is_given_explicitly(
+    tmp_path, encoding: str, from_file: bool
+):
+    data = b"\xef\xbb\xbfFirst line\nSecond line\n"
+    path = tmp_path / "bom.txt"
+    path.write_bytes(data)
+
+    if from_file:
+        _, text = read_txt_file(file=data, encoding=encoding)
+    else:
+        _, text = read_txt_file(filename=str(path), encoding=encoding)
+
+    assert text == "First line\nSecond line\n"
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "unknown-codec"])
+def test_read_txt_file_leaves_already_decoded_text_alone(encoding: str):
+    stream = io.StringIO("first\ufeffsecond")
+    stream.read(5)
+
+    assert read_txt_file(file=stream, encoding=encoding) == (encoding, "\ufeffsecond")
+
+
+def test_read_txt_file_accepts_the_locale_encoding_for_a_file_with_a_bom(tmp_path):
+    path = tmp_path / "bom.txt"
+    path.write_bytes(b"\xef\xbb\xbfFirst line\n")
+
+    encoding, text = read_txt_file(filename=str(path), encoding="locale")
+
+    assert encoding == "locale"
+    assert text.endswith("First line\n")
+
+
+@pytest.mark.parametrize("file", [b"", io.BytesIO(b"")])
+def test_read_txt_file_does_not_look_up_the_codec_of_empty_content(file):
+    assert read_txt_file(file=file, encoding="unknown-codec") == ("unknown-codec", "")
 
 
 # -- read_response_text() ------------------------------------------------------------------------
