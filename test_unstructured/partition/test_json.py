@@ -6,14 +6,18 @@ import io
 import json
 import os
 import pathlib
-import sys
 import tempfile
 from collections.abc import Iterable
+from types import SimpleNamespace
 
 import pytest
 from pytest_mock import MockFixture
 
-from test_unstructured.unit_utils import example_doc_path
+from test_unstructured.unit_utils import (
+    default_recursion_limit,
+    example_doc_path,
+    json_parses_deeper_than_it_pretty_prints,
+)
 from unstructured.chunking import register_chunking_strategy
 from unstructured.chunking.dispatch import reconstruct_table_from_chunks
 from unstructured.chunking.title import chunk_by_title
@@ -28,6 +32,7 @@ from unstructured.documents.elements import (
 )
 from unstructured.file_utils.filetype import detect_filetype
 from unstructured.file_utils.model import FileType
+from unstructured.partition.common import json_partitioning
 from unstructured.partition.email import partition_email
 from unstructured.partition.html import partition_html
 from unstructured.partition.json import partition_json
@@ -707,17 +712,26 @@ def it_rejects_non_standard_json_constants(payload: str):
         partition_json(text=payload)
 
 
-@pytest.mark.skipif(
-    sys.version_info >= (3, 14),
-    reason="Python 3.14+ json encoder no longer hits a RecursionError at this depth",
-)
 def and_it_raises_ValueError_when_a_valid_payload_is_too_deep_to_pretty_print():
-    # -- json.loads() (C scanner) parses deeper than json.dumps() (pure Python) can serialize,
+    # -- some interpreters parse nesting deeper than json.dumps() can pretty-print,
     # -- so a valid payload can still fail pretty-printing; that surfaces as ValueError too --
     text = "[" * 5000 + "1" + "]" * 5000
 
+    with default_recursion_limit():
+        if not json_parses_deeper_than_it_pretty_prints(text):
+            pytest.skip("this interpreter cannot parse deeper JSON than it can pretty-print")
+        with pytest.raises(ValueError, match="nested too deeply"):
+            partition_json(text=text)
+
+
+def and_it_raises_ValueError_when_pretty_printing_a_valid_payload_exceeds_the_recursion_limit(
+    mocker: MockFixture,
+):
+    json_module = SimpleNamespace(dumps=mocker.Mock(side_effect=RecursionError))
+    mocker.patch.object(json_partitioning, "json", json_module)
+
     with pytest.raises(ValueError, match="nested too deeply"):
-        partition_json(text=text)
+        partition_json(text='{"make": "Fabrikam", "specs": [1, 2]}')
 
 
 # -- file= routing --------------------------------------------------------------------------------
@@ -824,6 +838,43 @@ def and_it_preserves_that_text_when_reading_from_a_filename_too():
         elements = partition_json(filename=path)
 
     assert elements[0].text == _ZWS_TEXT
+
+
+# -- non-ASCII text in arbitrary JSON --------------------------------------------------------------
+
+_NON_ASCII_RECORD = {"title": "東京の天気", "city": "São Paulo", "mood": "🙂"}
+_NON_ASCII_RECORD_TEXT = '{\n  "city": "São Paulo",\n  "mood": "🙂",\n  "title": "東京の天気"\n}'
+
+
+@pytest.mark.parametrize("ensure_ascii", [False, True])
+def it_keeps_non_ASCII_characters_in_the_text_of_an_arbitrary_payload(ensure_ascii: bool):
+    # -- the same text whether the payload holds the UTF-8 characters or the escapes that
+    # -- `json.dumps()` writes by default --
+    payload = json.dumps([_NON_ASCII_RECORD], ensure_ascii=ensure_ascii)
+
+    elements = partition_json(file=io.BytesIO(payload.encode("utf-8")))
+
+    assert [e.text for e in elements] == [_NON_ASCII_RECORD_TEXT]
+
+
+def and_it_keeps_them_when_reading_an_arbitrary_payload_from_a_filename(tmp_path: pathlib.Path):
+    path = tmp_path / "record.json"
+    path.write_bytes(json.dumps(_NON_ASCII_RECORD, ensure_ascii=False).encode("utf-8"))
+
+    elements = partition_json(filename=str(path))
+
+    assert [e.text for e in elements] == [_NON_ASCII_RECORD_TEXT]
+
+
+def it_partitions_an_arbitrary_payload_holding_a_lone_surrogate_escape():
+    # -- UTF-8 cannot encode a lone surrogate, so it stays escaped and the element id, hashed
+    # -- from the UTF-8 bytes of the text, can still be computed --
+    value = {"city": "São Paulo", "key": chr(0xD800)}
+
+    elements = partition_json(text=json.dumps(value))
+
+    assert len(elements) == 1
+    assert json.loads(elements[0].text) == value
 
 
 # -- the file-like contract ------------------------------------------------------------------------

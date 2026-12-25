@@ -6,21 +6,32 @@ import io
 import json
 import os
 import pathlib
-import sys
 import tempfile
+from types import SimpleNamespace
 
 import pytest
 from pytest_mock import MockFixture
 
-from test_unstructured.unit_utils import example_doc_path
-from unstructured.documents.elements import CompositeElement, TableChunk, Text, Title
+from test_unstructured.unit_utils import (
+    default_recursion_limit,
+    example_doc_path,
+    json_parses_deeper_than_it_pretty_prints,
+)
+from unstructured.documents.elements import (
+    CompositeElement,
+    ElementMetadata,
+    TableChunk,
+    Text,
+    Title,
+)
 from unstructured.file_utils.model import FileType
+from unstructured.partition.common import json_partitioning
 from unstructured.partition.email import partition_email
 from unstructured.partition.html import partition_html
 from unstructured.partition.ndjson import partition_ndjson
 from unstructured.partition.text import partition_text
 from unstructured.partition.xml import partition_xml
-from unstructured.staging.base import elements_to_ndjson
+from unstructured.staging.base import elements_to_dicts, elements_to_ndjson
 
 DIRECTORY = pathlib.Path(__file__).parent.resolve()
 
@@ -241,16 +252,55 @@ def test_partition_ndjson_raises_with_too_many_specified():
 # -- .metadata.last_modified ---------------------------------------------------------------------
 
 
-def test_partition_ndjson_from_file_path_gets_last_modified_from_filesystem(mocker: MockFixture):
+@pytest.mark.parametrize("source_last_modified", ["2001-02-03T04:05:06", None])
+@pytest.mark.parametrize("metadata_last_modified", [None, "2020-07-05T09:24:28"])
+def test_partition_ndjson_from_serialized_file_preserves_source_timestamp_unless_overridden(
+    tmp_path: pathlib.Path,
+    mocker: MockFixture,
+    source_last_modified,
+    metadata_last_modified,
+):
+    """Rehydration preserves stored or absent timestamps unless explicitly overridden."""
     filesystem_last_modified = "2029-07-05T09:24:28"
     mocker.patch(
         "unstructured.partition.ndjson.get_last_modified_date",
         return_value=filesystem_last_modified,
     )
+    path = str(tmp_path / "serialized.ndjson")
+    originals = [
+        Text(text, metadata=ElementMetadata(last_modified=source_last_modified))
+        for text in ("First source paragraph", "Second source paragraph")
+    ]
+    elements_to_ndjson(originals, filename=path)
 
-    elements = partition_ndjson(example_doc_path("spring-weather.html.ndjson"))
+    elements = partition_ndjson(filename=path, metadata_last_modified=metadata_last_modified)
 
-    assert all(e.metadata.last_modified == filesystem_last_modified for e in elements)
+    assert [e.text for e in elements] == [e.text for e in originals]
+    expected = metadata_last_modified or source_last_modified
+    assert all(e.metadata.last_modified == expected for e in elements)
+
+
+@pytest.mark.parametrize("metadata_last_modified", [None, "2020-07-05T09:24:28"])
+def test_partition_ndjson_from_arbitrary_file_uses_filesystem_timestamp_unless_overridden(
+    tmp_path: pathlib.Path, mocker: MockFixture, metadata_last_modified
+):
+    """Ordinary records receive the container timestamp or an explicit override."""
+    filesystem_last_modified = "2029-07-05T09:24:28"
+    mocker.patch(
+        "unstructured.partition.ndjson.get_last_modified_date",
+        return_value=filesystem_last_modified,
+    )
+    path = tmp_path / "records.ndjson"
+    path.write_text('{"customer": "first"}\n{"customer": "second"}\n', encoding="utf-8")
+
+    elements = partition_ndjson(filename=str(path), metadata_last_modified=metadata_last_modified)
+
+    assert [json.loads(e.text) for e in elements] == [
+        {"customer": "first"},
+        {"customer": "second"},
+    ]
+    expected = metadata_last_modified or filesystem_last_modified
+    assert all(e.metadata.last_modified == expected for e in elements)
 
 
 def test_partition_ndjson_from_file_gets_last_modified_None():
@@ -437,17 +487,26 @@ def it_rejects_non_standard_json_constants_on_a_line(payload: str):
         partition_ndjson(text=payload + "\n")
 
 
-@pytest.mark.skipif(
-    sys.version_info >= (3, 14),
-    reason="Python 3.14+ json encoder no longer hits a RecursionError at this depth",
-)
 def and_it_raises_ValueError_when_a_valid_line_is_too_deep_to_pretty_print():
-    # -- json.loads() (C scanner) parses deeper than json.dumps() (pure Python) can serialize,
+    # -- some interpreters parse nesting deeper than json.dumps() can pretty-print,
     # -- so a valid line can still fail pretty-printing; that surfaces as ValueError too --
     text = "[" * 5000 + "1" + "]" * 5000
 
+    with default_recursion_limit():
+        if not json_parses_deeper_than_it_pretty_prints(text):
+            pytest.skip("this interpreter cannot parse deeper JSON than it can pretty-print")
+        with pytest.raises(ValueError, match="nested too deeply"):
+            partition_ndjson(text=text)
+
+
+def and_it_raises_ValueError_when_pretty_printing_a_valid_line_exceeds_the_recursion_limit(
+    mocker: MockFixture,
+):
+    json_module = SimpleNamespace(dumps=mocker.Mock(side_effect=RecursionError))
+    mocker.patch.object(json_partitioning, "json", json_module)
+
     with pytest.raises(ValueError, match="nested too deeply"):
-        partition_ndjson(text=text)
+        partition_ndjson(text='{"make": "Fabrikam", "specs": [1, 2]}\n')
 
 
 # -- file= routing --------------------------------------------------------------------------------
@@ -524,6 +583,92 @@ def and_it_preserves_that_text_when_reading_from_a_filename_too():
         elements = partition_ndjson(filename=path)
 
     assert elements[0].text == _ZWS_TEXT
+
+
+# -- non-ASCII text in arbitrary NDJSON ------------------------------------------------------------
+
+_NON_ASCII_RECORD = {"title": "東京の天気", "city": "São Paulo", "mood": "🙂"}
+_NON_ASCII_RECORD_TEXT = '{\n  "city": "São Paulo",\n  "mood": "🙂",\n  "title": "東京の天気"\n}'
+
+
+@pytest.mark.parametrize("ensure_ascii", [False, True])
+def it_keeps_non_ASCII_characters_in_the_text_of_arbitrary_lines(ensure_ascii: bool):
+    # -- the same text whether a line holds the UTF-8 characters or the escapes that
+    # -- `json.dumps()` writes by default --
+    line = json.dumps(_NON_ASCII_RECORD, ensure_ascii=ensure_ascii)
+
+    elements = partition_ndjson(file=io.BytesIO(f"{line}\n{line}\n".encode("utf-8")))
+
+    assert [e.text for e in elements] == [_NON_ASCII_RECORD_TEXT, _NON_ASCII_RECORD_TEXT]
+
+
+def and_it_keeps_them_when_reading_arbitrary_lines_from_a_filename(tmp_path: pathlib.Path):
+    path = tmp_path / "records.ndjson"
+    path.write_bytes(f"{json.dumps(_NON_ASCII_RECORD, ensure_ascii=False)}\n".encode("utf-8"))
+
+    elements = partition_ndjson(filename=str(path))
+
+    assert [e.text for e in elements] == [_NON_ASCII_RECORD_TEXT]
+
+
+def it_partitions_an_arbitrary_line_holding_a_lone_surrogate_escape():
+    # -- UTF-8 cannot encode a lone surrogate, so it stays escaped and the element id, hashed
+    # -- from the UTF-8 bytes of the text, can still be computed --
+    value = {"city": "São Paulo", "key": chr(0xD800)}
+
+    elements = partition_ndjson(text=f"{json.dumps(value)}\n")
+
+    assert len(elements) == 1
+    assert json.loads(elements[0].text) == value
+
+
+# -- Unicode line separators inside JSON strings --------------------------------------------------
+
+# -- JSON allows U+0085, U+2028 and U+2029 unescaped inside a string, so they don't end a line --
+_UNICODE_LINE_SEPARATORS = [chr(0x85), chr(0x2028), chr(0x2029)]
+
+
+@pytest.mark.parametrize("separator", _UNICODE_LINE_SEPARATORS)
+def it_keeps_a_line_whole_when_a_string_in_it_holds_a_Unicode_line_separator(separator: str):
+    lines = [json.dumps({"key": f"a{separator}b"}, ensure_ascii=False), json.dumps({"key": "c"})]
+
+    elements = partition_ndjson(text="\n".join(lines))
+
+    assert [json.loads(e.text) for e in elements] == [{"key": f"a{separator}b"}, {"key": "c"}]
+
+
+@pytest.mark.parametrize("separator", _UNICODE_LINE_SEPARATORS)
+def and_its_elements_round_trip_through_NDJSON_written_without_escapes(separator: str):
+    elements = partition_ndjson(text=json.dumps({"key": f"a{separator}b"}))
+    ndjson = "\n".join(
+        json.dumps(element_dict, ensure_ascii=False) for element_dict in elements_to_dicts(elements)
+    )
+
+    rehydrated = partition_ndjson(text=ndjson)
+
+    assert [e.text for e in rehydrated] == [e.text for e in elements]
+
+
+def it_still_splits_lines_on_a_lone_carriage_return():
+    elements = partition_ndjson(text='{"key": "a"}\r{"key": "b"}\r')
+
+    assert [json.loads(e.text) for e in elements] == [{"key": "a"}, {"key": "b"}]
+
+
+@pytest.mark.parametrize("line_feed", ["", "\n"], ids=["alone", "before-LF"])
+@pytest.mark.parametrize("separator", _UNICODE_LINE_SEPARATORS)
+def it_accepts_a_Unicode_line_separator_between_records(separator: str, line_feed: str):
+    delimiter = separator + line_feed
+
+    elements = partition_ndjson(text=f'{{"key": "a"}}{delimiter}{{"key": "b"}}{delimiter}')
+
+    assert [json.loads(e.text) for e in elements] == [{"key": "a"}, {"key": "b"}]
+
+
+@pytest.mark.parametrize("separator", _UNICODE_LINE_SEPARATORS)
+def but_it_rejects_them_when_one_of_the_records_is_not_valid_JSON(separator: str):
+    with pytest.raises(ValueError, match="Not a valid ndjson"):
+        partition_ndjson(text=f'{{"key": "a"}}{separator}{{"key": ')
 
 
 # -- the file-like contract ------------------------------------------------------------------------
