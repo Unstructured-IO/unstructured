@@ -2,8 +2,9 @@ import io
 import logging
 import os
 import pathlib
+import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
-from tempfile import SpooledTemporaryFile, TemporaryFile
+from tempfile import SpooledTemporaryFile, TemporaryDirectory, TemporaryFile
 from threading import Barrier
 
 import pytest
@@ -481,8 +482,19 @@ class MockRunOutput:
         self.stderr = stderr
 
 
-def test_convert_office_doc_captures_errors(monkeypatch, caplog):
+@pytest.fixture
+def initialized_profile(tmp_path):
+    """A template profile that already has LibreOffice's `user/` directory, so no setup runs."""
+    template = tmp_path / "template"
+    (template / "user").mkdir(parents=True)
+    (template / "user" / "registrymodifications.xcu").write_text("initialized")
+    return template
+
+
+def test_convert_office_doc_captures_errors(monkeypatch, caplog, initialized_profile):
     from unstructured.partition.common.common import subprocess
+
+    monkeypatch.setattr(common, "_initialized_profile", lambda: initialized_profile)
 
     def mock_run(*args, **kwargs):
         return MockRunOutput(1, "an error occurred".encode(), "error details".encode())
@@ -493,7 +505,9 @@ def test_convert_office_doc_captures_errors(monkeypatch, caplog):
 
 
 @pytest.mark.parametrize("stream", ["stdout", "stderr"])
-def test_convert_office_doc_survives_non_utf8_soffice_output(stream, monkeypatch, caplog):
+def test_convert_office_doc_survives_non_utf8_soffice_output(
+    stream, monkeypatch, caplog, initialized_profile
+):
     """A non-UTF-8 console must not abort the call, on either captured stream.
 
     LibreOffice echoes the input path using the console encoding, which on Windows is the
@@ -502,6 +516,8 @@ def test_convert_office_doc_survives_non_utf8_soffice_output(stream, monkeypatch
     done. `stderr` goes through the same decode on the failure branch.
     """
     from unstructured.partition.common.common import subprocess
+
+    monkeypatch.setattr(common, "_initialized_profile", lambda: initialized_profile)
 
     caplog.set_level(logging.INFO, logger="unstructured")
     # -- "convert 文章.doc -> 文章.docx" as a Japanese console would emit it --
@@ -526,11 +542,15 @@ def test_convert_office_doc_survives_non_utf8_soffice_output(stream, monkeypatch
     caplog.text.encode("ascii")
 
 
-def test_convert_office_docs_use_separate_profiles(monkeypatch):
+def test_convert_office_docs_use_separate_profiles(monkeypatch, initialized_profile):
     profiles = []
+    monkeypatch.setattr(common, "_initialized_profile", lambda: initialized_profile)
 
     def mock_run(command, *, capture_output):
         profiles.append(next(arg for arg in command if arg.startswith("-env:UserInstallation=")))
+        # -- each call must be handed a copy that carries the initialized profile --
+        profile_path = pathlib.Path(urllib.parse.urlparse(profiles[-1].split("=", 1)[1]).path)
+        assert (profile_path / "user" / "registrymodifications.xcu").read_text() == "initialized"
         return MockRunOutput(0, b"converted", b"")
 
     monkeypatch.setattr(common.subprocess, "run", mock_run)
@@ -540,19 +560,135 @@ def test_convert_office_docs_use_separate_profiles(monkeypatch):
     assert len(set(profiles)) == 2
 
 
-def test_convert_office_doc_restarts_with_initialized_profile(monkeypatch):
+def _profile_path(command) -> pathlib.Path:
+    """The directory passed as `-env:UserInstallation=...` in a `soffice` command."""
+    uri = next(arg for arg in command if arg.startswith("-env:UserInstallation="))
+    return pathlib.Path(urllib.parse.urlparse(uri.split("=", 1)[1]).path)
+
+
+def test_convert_office_doc_reuses_an_initialized_profile_across_calls(monkeypatch, tmp_path):
+    """LibreOffice's first-start setup is paid once per process, not once per conversion.
+
+    A new profile per call isolated concurrent conversions but made every call start LibreOffice
+    cold. The template is initialized once and copied, so the first-start setup does not repeat.
+    """
+    monkeypatch.setattr(common, "_initialized_profile_directory", None)
+    monkeypatch.setattr(
+        common, "TemporaryDirectory", lambda **kwargs: _make_directory(tmp_path / "tmp", **kwargs)
+    )
     commands = []
-    outputs = iter([MockRunOutput(81, b"", b""), MockRunOutput(0, b"converted", b"")])
 
     def mock_run(command, *, capture_output):
         commands.append(command)
-        return next(outputs)
+        # -- initializing a fresh profile leaves the `user/` directory behind --
+        (_profile_path(command) / "user").mkdir(parents=True, exist_ok=True)
+        return MockRunOutput(0, b"converted", b"")
+
+    monkeypatch.setattr(common.subprocess, "run", mock_run)
+    common.convert_office_doc("first.doc", "output")
+    common.convert_office_doc("second.doc", "output")
+
+    initializations = [
+        command
+        for command in commands
+        if "first.doc" not in command and "second.doc" not in command
+    ]
+    assert len(initializations) == 1
+
+
+def test_convert_office_doc_restarts_when_the_profile_initialization_restarts(
+    monkeypatch, tmp_path
+):
+    """Initializing the template itself can request the restart a first profile use triggers."""
+    monkeypatch.setattr(common, "_initialized_profile_directory", None)
+    monkeypatch.setattr(
+        common, "TemporaryDirectory", lambda **kwargs: _make_directory(tmp_path / "tmp", **kwargs)
+    )
+    commands = []
+    outputs = iter([MockRunOutput(81, b"", b""), MockRunOutput(0, b"", b"")])
+
+    def mock_run(command, *, capture_output):
+        commands.append(command)
+        output = next(outputs, MockRunOutput(0, b"converted", b""))
+        if output.returncode == 0:
+            (_profile_path(command) / "user").mkdir(parents=True, exist_ok=True)
+        return output
 
     monkeypatch.setattr(common.subprocess, "run", mock_run)
     common.convert_office_doc("example.doc", "output", wait_for_soffice_ready_time_out=0)
 
-    assert len(commands) == 2
-    assert commands[0] == commands[1]
+    initializations = [command for command in commands if "example.doc" not in command]
+    assert len(initializations) == 2
+    assert initializations[0] == initializations[1]
+
+
+def _make_directory(root, **kwargs):
+    """Return a `TemporaryDirectory` under `root` that stays alive for the whole test."""
+    root.mkdir(parents=True, exist_ok=True)
+    return TemporaryDirectory(dir=root, **kwargs)
+
+
+def test_convert_office_doc_reports_missing_soffice(monkeypatch, tmp_path):
+    """A missing binary during profile initialization gets the same install instructions."""
+    monkeypatch.setattr(common, "_initialized_profile_directory", None)
+    monkeypatch.setattr(
+        common, "TemporaryDirectory", lambda **kwargs: _make_directory(tmp_path / "tmp", **kwargs)
+    )
+
+    def mock_run(command, *, capture_output):
+        raise FileNotFoundError("soffice")
+
+    monkeypatch.setattr(common.subprocess, "run", mock_run)
+
+    with pytest.raises(FileNotFoundError, match="Please install libreoffice"):
+        common.convert_office_doc("example.doc", "output")
+
+
+def test_convert_office_doc_retries_when_soffice_prints_nothing_then_succeeds(
+    monkeypatch, initialized_profile
+):
+    """On macOS a conversion that has not finished yet exits 0 with no stdout."""
+    monkeypatch.setattr(common, "_initialized_profile", lambda: initialized_profile)
+
+    """On macOS a conversion that has not finished yet exits 0 with no stdout."""
+    outputs = iter(
+        [
+            MockRunOutput(0, b"", b""),
+            MockRunOutput(0, b"", b""),
+            MockRunOutput(0, b"converted", b""),
+        ]
+    )
+
+    def mock_run(command, *, capture_output):
+        return next(outputs)
+
+    monkeypatch.setattr(common.subprocess, "run", mock_run)
+    monkeypatch.setattr(common, "sleep", lambda _: None)
+
+    common.convert_office_doc("example.doc", "output", wait_for_soffice_ready_time_out=10)
+
+
+def test_convert_office_doc_gives_up_when_soffice_never_prints_anything(
+    monkeypatch, caplog, initialized_profile
+):
+    """The retry loop is bounded by `wait_for_soffice_ready_time_out` rather than spinning."""
+    monkeypatch.setattr(common, "_initialized_profile", lambda: initialized_profile)
+    calls = []
+    clock = iter([0.0, 0.0, 0.5, 2.0, 3.0, 4.0])
+
+    def mock_run(command, *, capture_output):
+        calls.append(command)
+        return MockRunOutput(0, b"", b"")
+
+    monkeypatch.setattr(common.subprocess, "run", mock_run)
+    monkeypatch.setattr(common, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(common, "sleep", lambda _: None)
+
+    common.convert_office_doc("example.doc", "output", wait_for_soffice_ready_time_out=1)
+
+    # -- the first run, then retries only while the clock is still short of the deadline --
+    assert len(calls) == 3
+    assert "soffice failed to convert to format docx with code 0" in caplog.text
 
 
 def test_convert_office_docs_can_run_concurrently_without_retries(tmp_path):

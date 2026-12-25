@@ -8759,7 +8759,6 @@ requires-dist = [
     { name = "pikepdf", marker = "extra == 'image'", specifier = ">=10.3.0,<11.0.0" },
     { name = "pikepdf", marker = "extra == 'local-inference'", specifier = ">=10.3.0,<11.0.0" },
     { name = "pikepdf", marker = "extra == 'pdf'", specifier = ">=10.3.0,<11.0.0" },
-    { name = "psutil", specifier = ">=7.2.2,<8.0.0" },
     { name = "pypandoc-binary", marker = "python_full_version < '3.13' and sys_platform == 'win32' and extra == 'all-docs'", specifier = ">=1.16.2,<2.0.0" },
     { name = "pypandoc-binary", marker = "python_full_version < '3.13' and sys_platform == 'win32' and extra == 'epub'", specifier = ">=1.16.2,<2.0.0" },
     { name = "pypandoc-binary", marker = "python_full_version < '3.13' and sys_platform == 'win32' and extra == 'local-inference'", specifier = ">=1.16.2,<2.0.0" },
