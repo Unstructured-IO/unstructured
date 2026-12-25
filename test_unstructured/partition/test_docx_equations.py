@@ -32,6 +32,7 @@ def _partition(document):
     return partition_docx(file=file)
 
 
+_UNDERBRACE = f"<m:limLow>{_arg('e', 'a+b')}{_arg('lim', '⏟')}</m:limLow>"
 _SQUARE = f"<m:sSup>{_arg('e', 'r')}{_arg('sup', '2')}</m:sSup>"
 
 
@@ -138,7 +139,7 @@ def test_partition_docx_leaves_out_a_deleted_structure(structure: str):
             f"</m:fName>{_arg('e', 'x')}</m:func>",
             r"\lim_{x→0} x",
         ),
-        (f"<m:limUpp>{_arg('e', '=')}{_arg('lim', 'def')}</m:limUpp>", "=^{def}"),
+        (f"<m:limUpp>{_arg('e', '=')}{_arg('lim', 'def')}</m:limUpp>", r"\overset{def}{=}"),
         (f"<m:d>{_arg('e', 'a')}{_arg('e', 'b')}</m:d>", "(a|b)"),
         (
             f'<m:d><m:dPr><m:begChr m:val="{{"/><m:endChr m:val=""/></m:dPr>'
@@ -150,8 +151,29 @@ def test_partition_docx_leaves_out_a_deleted_structure(structure: str):
         (
             f"<m:limLow><m:e><m:sSub>{_arg('e', 'x')}{_arg('sub', '1')}</m:sSub></m:e>"
             f"{_arg('lim', 'k')}</m:limLow>",
-            "{x_{1}}_{k}",
+            r"\underset{k}{x_{1}}",
         ),
+        (
+            f"<m:limLow>{_arg('e', 'a+b')}{_arg('lim', 'k')}</m:limLow>",
+            r"\underset{k}{a+b}",
+        ),
+        (f"<m:limLow>{_arg('e', 'a+b')}<m:lim/></m:limLow>", "a+b"),
+        # -- pandoc writes `\underbrace` as a limit, without `m:groupChr` --
+        (_UNDERBRACE, r"\underbrace{a+b}"),
+        (
+            f"<m:limLow><m:e>{_UNDERBRACE}</m:e>{_arg('lim', 'n')}</m:limLow>",
+            r"\underbrace{a+b}_{n}",
+        ),
+        (
+            f"<m:limLow><m:e>{_UNDERBRACE}{_run('+c')}</m:e>{_arg('lim', 'n')}</m:limLow>",
+            r"\underset{n}{\underbrace{a+b}+c}",
+        ),
+        (
+            f"<m:limLow><m:e><m:limLow><m:e>{_UNDERBRACE}</m:e>{_arg('lim', 'n')}</m:limLow>"
+            f"</m:e>{_arg('lim', 'k')}</m:limLow>",
+            r"\underset{k}{\underbrace{a+b}_{n}}",
+        ),
+        (f"<m:limUpp>{_arg('e', 'a+b')}{_arg('lim', '⏞')}</m:limUpp>", r"\overbrace{a+b}"),
         (f"<m:sSub><m:e/>{_arg('sub', 'i')}</m:sSub>", "{}_{i}"),
         (f"<m:acc>{_arg('e', 'y')}</m:acc>", r"\hat{y}"),
         (
@@ -203,3 +225,27 @@ def test_partition_docx_writes_an_equation_as_latex(content: str, expected: str)
     document.add_paragraph("= ")._p.append(_math(content))
 
     assert [e.text for e in _partition(document)] == [f"= {expected}"]
+
+
+@pytest.mark.parametrize(
+    ("char", "command"),
+    [
+        ("^", "hat"),
+        ("~", "tilde"),
+        ("´", "acute"),
+        ("`", "grave"),
+        ("˙", "dot"),
+        ("¨", "ddot"),
+        ("ˇ", "check"),
+        ("˘", "breve"),
+        ("‾", "bar"),
+        ("\u20ef", "underrightarrow"),
+        ("#", r"overset{\#}"),
+    ],
+)
+def test_partition_docx_reads_an_accent_character(char: str, command: str):
+    accent = f'<m:acc><m:accPr><m:chr m:val="{char}"/></m:accPr>{_arg("e", "x")}</m:acc>'
+    document = docx.Document()
+    document.add_paragraph()._p.append(_math(accent))
+
+    assert [e.text for e in _partition(document)] == [f"\\{command}{{x}}"]

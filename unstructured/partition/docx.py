@@ -1600,6 +1600,18 @@ _LATEX_ACCENTS = {
     "\u20d7": "vec",
     "\u20db": "dddot",
     "\u20e1": "overleftrightarrow",
+    "\u20ee": "underleftarrow",
+    "\u20ef": "underrightarrow",
+    # -- LibreOffice and pandoc write these in place of the combining mark --
+    "`": "grave",
+    "´": "acute",
+    "^": "hat",
+    "~": "tilde",
+    "‾": "bar",
+    "˘": "breve",
+    "˙": "dot",
+    "¨": "ddot",
+    "ˇ": "check",
 }
 
 _LATEX_GROUP_CHARS = {
@@ -1637,6 +1649,16 @@ def _latex(e: etree._Element) -> str:
         base = f"{{{base}}}" if "_" in base or "^" in base else base or "{}"
         return base + (f"_{{{sub}}}" if sub else "") + (f"^{{{sup}}}" if sup else "")
 
+    def is_brace(base: str) -> bool:
+        """True when `base`, the LaTeX of `m:e`, is a brace without a label, and nothing else."""
+        content = [c for c in e.iterfind(f"{qn('m:e')}/*") if not c.tag.endswith("Pr")]
+        if len(content) != 1 or not base.startswith(("\\underbrace{", "\\overbrace{")):
+            return False
+        limit = content[0].find(qn("m:lim"))
+        return content[0].tag == qn("m:groupChr") or (
+            limit is not None and "".join(limit.itertext()).strip() in ("⏟", "⏞")
+        )
+
     # -- a tracked deletion of the structure itself, where the runs in it are deleted too --
     if e.find(f"{qn(f'm:{tag}Pr')}/{qn('m:ctrlPr')}/{qn('w:del')}") is not None:
         return ""
@@ -1668,11 +1690,16 @@ def _latex(e: etree._Element) -> str:
         case "sPre":
             return with_scripts("", arg("sub"), arg("sup")) + arg("e")
         case "limLow" | "limUpp":
-            script = f"{'_' if tag == 'limLow' else '^'}{{{arg('lim')}}}"
-            # -- the label of a brace is a script on the brace command itself --
-            if [child.tag for child in e.iterfind(f"{qn('m:e')}/*")] == [qn("m:groupChr")]:
-                return arg("e") + script
-            return with_scripts(arg("e")) + script
+            base, limit = arg("e"), arg("lim")
+            script, brace, stack = ("_", "⏟", "under") if tag == "limLow" else ("^", "⏞", "over")
+            if not limit:
+                return base
+            if limit == brace:
+                return f"\\{stack}brace{{{base}}}"
+            # -- the limit of an operator and the label of a brace are scripts on the command --
+            if base[:1] == "\\" and base[1:] in _LATEX_FUNCTIONS or is_brace(base):
+                return f"{base}{script}{{{limit}}}"
+            return f"\\{stack}set{{{limit}}}{{{base}}}"
         case "nary":
             return with_scripts(prop("chr", "∫"), arg("sub"), arg("sup")) + f" {arg('e')}"
         case "func":
@@ -1687,13 +1714,14 @@ def _latex(e: etree._Element) -> str:
             char = prop("chr", "\u0302")
             if not char:
                 return arg("e")
-            command = _LATEX_ACCENTS.get(char, f"overset{{{char}}}")
+            command = _LATEX_ACCENTS.get(char, f"overset{{{char.translate(_LATEX_ESCAPES)}}}")
             return f"\\{command}{{{arg('e')}}}"
         case "groupChr":
             char, position = prop("chr", "⏟"), prop("pos", "bot")
             if not char:
                 return arg("e")
-            stack = f"{'overset' if position == 'top' else 'underset'}{{{char}}}"
+            stack = "overset" if position == "top" else "underset"
+            stack += f"{{{char.translate(_LATEX_ESCAPES)}}}"
             command = _LATEX_GROUP_CHARS.get((char, position), stack)
             return f"\\{command}{{{arg('e')}}}"
         case "phant" if prop("show", "1") in ("0", "off", "false"):
