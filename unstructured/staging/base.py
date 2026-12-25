@@ -232,10 +232,12 @@ def elements_from_dicts(element_dicts: Iterable[dict[str, Any]]) -> list[Element
                 CheckBox(checked=item["checked"], element_id=element_id, metadata=metadata)
             )
         else:
-            skipped[repr(item["type"]) if item.get("type") is not None else "missing"] += 1
+            skipped[_skipped_type_label(item.get("type"))] += 1
 
     if skipped:
-        # -- one warning per call, not per element: a version skew can affect thousands of them --
+        # -- one warning per call, not per element: a version skew can affect thousands of them.
+        # -- Nested elements (`orig_elements`, key-value pairs) are read by calls of their own, so
+        # -- each of those calls can log a warning too. --
         logger.warning(
             "Skipped %d element(s) with a missing or unrecognized type: %s",
             sum(skipped.values()),
@@ -243,6 +245,18 @@ def elements_from_dicts(element_dicts: Iterable[dict[str, Any]]) -> list[Element
         )
 
     return elements
+
+
+def _skipped_type_label(type_: Any) -> str:
+    """Short label for the `type` of a skipped element-dict, for use in a log message.
+
+    `type` is input data and can be any size, so only the start of a long one is kept.
+    """
+    if type_ is None:
+        return "missing"
+    if isinstance(type_, str):
+        return repr(type_[:64]) + ("..." if len(type_) > 64 else "")
+    return type(type_).__name__
 
 
 # -- legacy aliases for elements_from_dicts() --
