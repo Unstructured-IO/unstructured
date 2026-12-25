@@ -173,10 +173,14 @@ def is_nlp_candidate(text: str) -> bool:
     """
     if not text or text.isnumeric():
         return False
-    narrative_threshold = float(
-        os.environ.get("UNSTRUCTURED_NARRATIVE_TEXT_NON_ALPHA_THRESHOLD", 0.5)
-    )
-    title_threshold = float(os.environ.get("UNSTRUCTURED_TITLE_NON_ALPHA_THRESHOLD", 0.5))
+    try:
+        narrative_threshold = float(
+            os.environ.get("UNSTRUCTURED_NARRATIVE_TEXT_NON_ALPHA_THRESHOLD", 0.5)
+        )
+        title_threshold = float(os.environ.get("UNSTRUCTURED_TITLE_NON_ALPHA_THRESHOLD", 0.5))
+    except ValueError:
+        # -- Leave an invalid setting to the check that uses it, which may not run for this text --
+        return True
     if under_non_alpha_ratio(text, threshold=min(narrative_threshold, title_threshold)):
         return False
     language_checks = os.environ.get("UNSTRUCTURED_LANGUAGE_CHECKS", "").lower() == "true"

@@ -1622,6 +1622,64 @@ def test_partition_pdf_with_fast_reuses_docs_for_text_repeated_on_later_pages(tm
     assert [type(e) for e in elements] == page_types * 3
 
 
+def _pdf_with_text_blocks(*texts: str) -> io.BytesIO:
+    """One-page PDF with each text in its own block, clear of the header and footer areas."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=612, height=792)
+    font = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+        }
+    )
+    page[NameObject("/Resources")] = DictionaryObject(
+        {NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})}
+    )
+    stream = DecodedStreamObject()
+    stream.set_data(
+        "\n".join(
+            f"BT /F1 12 Tf 72 {600 - 80 * i} Td ({text}) Tj ET" for i, text in enumerate(texts)
+        ).encode()
+    )
+    page[NameObject("/Contents")] = writer._add_object(stream)
+    file = io.BytesIO()
+    writer.write(file)
+    file.seek(0)
+    return file
+
+
+def test_partition_pdf_with_fast_keeps_symbolic_text_out_of_the_nlp_batch():
+    file = _pdf_with_text_blocks("The total is shown below.", "$ 1,234.00 / 5.2%", "$ 99.50")
+
+    batches = []
+
+    def recording_batch_process_texts(texts):
+        batches.append(list(texts))
+        return tokenize.batch_process_texts(batches[-1])
+
+    with mock.patch.object(pdf, "batch_process_texts", recording_batch_process_texts):
+        elements = pdf.partition_pdf(file=file, strategy="fast")
+
+    assert batches == [["The total is shown below."]]
+    assert [(type(e), e.text) for e in elements] == [
+        (NarrativeText, "The total is shown below."),
+        (Text, "$ 1,234.00 / 5.2%"),
+        (Text, "$ 99.50"),
+    ]
+
+
+def test_partition_pdf_with_fast_ignores_an_invalid_title_threshold_when_no_title_check_runs(
+    monkeypatch,
+):
+    monkeypatch.setenv("UNSTRUCTURED_TITLE_NON_ALPHA_THRESHOLD", "not a number")
+    file = _pdf_with_text_blocks("The total is shown below.", "This is the second paragraph.")
+
+    elements = pdf.partition_pdf(file=file, strategy="fast")
+
+    assert [type(e) for e in elements] == [NarrativeText, NarrativeText]
+
+
 def test_partition_pdf_with_fast_batches_only_nlp_candidates(monkeypatch):
     filename = example_doc_path("pdf/header-test-doc.pdf")
     real_batch_process_texts = pdf.batch_process_texts

@@ -394,3 +394,16 @@ def test_is_nlp_candidate_agrees_with_the_checks_that_run_spacy(text, env, expec
 
     assert sent_tokenize.called is expected
     assert text_type.is_nlp_candidate(text) is expected
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "UNSTRUCTURED_NARRATIVE_TEXT_NON_ALPHA_THRESHOLD",
+        "UNSTRUCTURED_TITLE_NON_ALPHA_THRESHOLD",
+    ],
+)
+def test_is_nlp_candidate_leaves_an_invalid_threshold_to_the_checks(name, monkeypatch):
+    monkeypatch.setenv(name, "not a number")
+
+    assert text_type.is_nlp_candidate("This is a sentence.") is True
