@@ -73,6 +73,7 @@ from unstructured.partition.pdf_image.pdfminer_utils import (
     open_pdfminer_pages_generator,
     rect_to_bbox,
 )
+from unstructured.partition.pdf_image.table_text import table_text_in_row_order
 from unstructured.partition.strategies import (
     determine_pdf_or_image_strategy,
     pdf_strategy_can_resolve_to_fast,
@@ -2064,6 +2065,17 @@ def document_to_element_list(
                 if last_modification_date:
                     element.metadata.last_modified = last_modification_date
                 element.metadata.text_as_html = getattr(layout_element, "text_as_html", None)
+                # -- a link locates its text by an offset into the element text, which reordering
+                # -- would invalidate, so the text of a table with links is left alone
+                if (
+                    isinstance(element, Table)
+                    and element.text
+                    and element.metadata.text_as_html
+                    and not element.metadata.links
+                ):
+                    element.text = table_text_in_row_order(
+                        element.text, element.metadata.text_as_html
+                    )
                 element.metadata.table_as_cells = getattr(layout_element, "table_as_cells", None)
                 element.metadata.table_extraction_method = getattr(
                     layout_element, "table_extraction_method", None

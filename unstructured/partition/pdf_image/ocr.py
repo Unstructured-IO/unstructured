@@ -1,20 +1,16 @@
 from __future__ import annotations
 
 import os
-import re
 import tempfile
-from collections import Counter
 from typing import IO, TYPE_CHECKING, Any, List, Optional, cast
 
 import numpy as np
-from lxml.etree import ParserError
 
 # NOTE(yuming): Rename PIL.Image to avoid conflict with
 # unstructured.documents.elements.Image
 from PIL import Image as PILImage
 from PIL import ImageSequence
 
-from unstructured.common.html_table import HtmlTable
 from unstructured.documents.elements import ElementType
 from unstructured.logger import logger
 from unstructured.metrics.table.table_formats import SimpleTableCell
@@ -372,9 +368,7 @@ def supplement_element_with_table_extraction(
     """Supplement the existing layout with table extraction. Any Table elements
     that are extracted will have a metadata fields "text_as_html" where
     the table's text content is rendered into a html string and "table_as_cells"
-    with the raw table cells output from table agent if env_config.EXTRACT_TABLE_AS_CELLS is True.
-    The text of each such element is re-read row by row from its cells as described in
-    `table_text_in_row_order`.
+    with the raw table cells output from table agent if env_config.EXTRACT_TABLE_AS_CELLS is True
     """
     from unstructured_inference.models.tables import cells_to_html
 
@@ -386,7 +380,6 @@ def supplement_element_with_table_extraction(
     table_ele_indices = np.where(elements.element_class_ids == table_id)[0]
     table_elements = elements.slice(table_ele_indices)
     padding = env_config.TABLE_IMAGE_CROP_PAD
-    elements.texts = elements.texts.astype(object)
     for i, element_coords in enumerate(table_elements.element_coords):
         cropped_image = image.crop(
             (
@@ -408,10 +401,6 @@ def supplement_element_with_table_extraction(
         # NOTE(christine): `tatr_cells == ""` means that the table was not recognized
         text_as_html = "" if tatr_cells == "" else cells_to_html(tatr_cells)
         elements.text_as_html[table_ele_indices[i]] = text_as_html
-        if text_as_html:
-            elements.texts[table_ele_indices[i]] = table_text_in_row_order(
-                elements.texts[table_ele_indices[i]], text_as_html
-            )
 
         if env_config.EXTRACT_TABLE_AS_CELLS:
             simple_table_cells = [
@@ -420,82 +409,6 @@ def supplement_element_with_table_extraction(
             elements.table_as_cells[table_ele_indices[i]] = simple_table_cells
 
     return elements
-
-
-def table_text_in_row_order(text: str | None, text_as_html: str) -> str | None:
-    """Return the text of a table read row by row from its inferred cells, when that is safe.
-
-    The aggregated text of a table region follows the order of the text blocks inside it, which
-    for many tables runs column by column. The cells in `text_as_html` are in row order (rows top
-    to bottom, cells left to right), so their text, joined by single spaces as in
-    `HtmlTable.text`, replaces `text` when both of these hold:
-
-    - The cells contain at least `TABLE_TEXT_MIN_WORD_COVERAGE` of the words of `text`. Below
-      that the inferred structure dropped part of the table and `text` is more complete.
-    - The word-order similarity between `text` and the cells (see `_word_order_similarity`) is
-      below `TABLE_TEXT_MAX_ORDER_SIMILARITY`. Cell text comes from a separate OCR pass over the
-      table image, so when `text` already lists its words in about the same order, replacing it
-      would only trade its characters for OCR characters.
-
-    Otherwise `text` is returned unchanged. That includes `text` without words, `text_as_html`
-    that cannot be parsed, and tables with more than `_MAX_ORDER_COMPARISON_WORDS` words on
-    either side whose word sequences differ, for which the order comparison is not run.
-    """
-    words = _words(text or "")
-    if not words:
-        return text
-
-    try:
-        cells_text = HtmlTable.from_html_text(text_as_html).text
-    except (ParserError, ValueError):
-        return text
-
-    cell_words = _words(cells_text)
-    coverage = sum((Counter(words) & Counter(cell_words)).values()) / len(words)
-    if coverage < env_config.TABLE_TEXT_MIN_WORD_COVERAGE:
-        return text
-
-    if words == cell_words:
-        order_similarity = 1.0
-    elif max(len(words), len(cell_words)) > _MAX_ORDER_COMPARISON_WORDS:
-        return text
-    else:
-        order_similarity = _word_order_similarity(words, cell_words)
-    if order_similarity >= env_config.TABLE_TEXT_MAX_ORDER_SIMILARITY:
-        return text
-
-    return cells_text
-
-
-# -- The order comparison costs about len(a) * len(b) / 30 machine-word operations, roughly 50ms
-# -- for two 20,000-word sequences. Real tables are far smaller.
-_MAX_ORDER_COMPARISON_WORDS = 20_000
-
-
-def _word_order_similarity(a: list[str], b: list[str]) -> float:
-    """Return 2 * LCS(a, b) / (len(a) + len(b)), where LCS is the longest common subsequence.
-
-    1.0 means both sequences hold the same words in the same order. The LCS length is computed
-    with the bit-parallel algorithm of Hyyrö (2004), which processes one word of `a` per step
-    against all of `b` held as bits of one integer. Its cost depends only on the two lengths, not
-    on how often words repeat.
-    """
-    if not a and not b:
-        return 1.0
-    positions_in_b: dict[str, int] = {}
-    for j, word in enumerate(b):
-        positions_in_b[word] = positions_in_b.get(word, 0) | (1 << j)
-    all_b = (1 << len(b)) - 1
-    v = all_b
-    for word in a:
-        u = v & positions_in_b.get(word, 0)
-        v = ((v + u) | (v - u)) & all_b
-    lcs_length = len(b) - v.bit_count()
-    return 2 * lcs_length / (len(a) + len(b))
-
-
-def _words(text: str) -> list[str]:
-    return re.findall(r"\w+", text.lower())
 
 
 def get_table_tokens(
