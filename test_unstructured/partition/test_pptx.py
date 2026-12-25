@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import io
 import pathlib
@@ -12,8 +13,10 @@ from typing import Any, Iterator, cast
 
 import pptx
 import pytest
+from pptx.chart.data import CategoryChartData
+from pptx.enum.chart import XL_CHART_TYPE
 from pptx.oxml import parse_xml
-from pptx.oxml.ns import nsdecls
+from pptx.oxml.ns import nsdecls, qn
 from pptx.shapes.picture import Picture
 from pptx.util import Inches
 from pytest_mock import MockFixture
@@ -2260,6 +2263,210 @@ def test_partition_pptx_uses_registered_picture_partitioner():
     image = elements[0]
     assert type(image) is Image
     assert image.text == "Image with hash b0a1e6cf904691e6fa42bd9e72acc2b05280dc86, strategy: fast"
+
+
+def _wrap_in_alternate_content(shape: Any, equation: bool = True) -> None:
+    """Wrap the `shape` XML element in `mc:AlternateContent` the way PowerPoint saves it.
+
+    The fallback PowerPoint writes for a shape with an equation is a copy that shows a picture of
+    the shape and has a single space as its text. With `equation`, one is added to the end of the
+    first paragraph of `shape`.
+    """
+    if equation:
+        shape.find(f".//{qn('a:p')}").append(
+            parse_xml(
+                '<a14:m xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main">'
+                '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">'
+                "<m:r><m:t>E=mc^2</m:t></m:r></m:oMath></a14:m>"
+            )
+        )
+    wrapper = parse_xml(
+        f"<ve:AlternateContent {nsdecls('ve')}>"
+        '<ve:Choice xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main"'
+        ' Requires="a14"/><ve:Fallback/></ve:AlternateContent>'
+    )
+    shape.addprevious(wrapper)
+    choice, fallback = wrapper
+    substitute = copy.deepcopy(shape)
+    for text in substitute.iter(qn("a:t")):
+        text.text = " "
+    choice.append(shape)
+    fallback.append(substitute)
+
+
+def test_partition_pptx_reads_a_text_box_and_title_that_contain_an_equation(
+    tmp_path: pathlib.Path,
+):
+    filename = str(tmp_path / "test-equations.pptx")
+    prs = pptx.Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[5])
+    title_shape = slide.shapes.title
+    assert title_shape is not None
+    title_shape.text = "Mass and energy"
+    before = slide.shapes.add_textbox(Inches(1), Inches(2), Inches(5), Inches(1))
+    before.text_frame.text = "This text box comes first."
+    wrapped = slide.shapes.add_textbox(Inches(1), Inches(3), Inches(5), Inches(1))
+    wrapped.text_frame.text = "Energy at rest is given by "
+    wrapped.text_frame.add_paragraph().text = "Here c is the speed of light."
+    after = slide.shapes.add_textbox(Inches(1), Inches(4), Inches(5), Inches(1))
+    after.text_frame.text = "This text box comes last."
+    _wrap_in_alternate_content(title_shape._element)
+    _wrap_in_alternate_content(wrapped._element)
+    prs.save(filename)
+
+    elements = partition_pptx(filename)
+
+    assert [e.text for e in elements] == [
+        "Mass and energy",
+        "This text box comes first.",
+        "Energy at rest is given by ",
+        "Here c is the speed of light.",
+        "This text box comes last.",
+    ]
+    assert isinstance(elements[0], Title)
+    assert elements[0].metadata.category_depth == 0
+
+
+def test_partition_pptx_reads_a_table_that_contains_an_equation(tmp_path: pathlib.Path):
+    filename = str(tmp_path / "test-equation-table.pptx")
+    prs = pptx.Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    frame = slide.shapes.add_table(1, 2, Inches(1), Inches(1), Inches(6), Inches(1))
+    frame.table.cell(0, 0).text = "Rest energy"
+    frame.table.cell(0, 1).text = "in joules"
+    _wrap_in_alternate_content(frame._element)
+    prs.save(filename)
+
+    elements = partition_pptx(filename)
+
+    assert [(type(e), e.text) for e in elements] == [(Table, "Rest energy in joules")]
+
+
+@pytest.mark.parametrize("wrap_group", [True, False])
+def test_partition_pptx_reads_alternate_content_with_group_shapes(
+    tmp_path: pathlib.Path, wrap_group: bool
+):
+    """The wrapper can be around a group or around one of the shapes in a group."""
+    filename = str(tmp_path / "test-equation-group.pptx")
+    prs = pptx.Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    # -- on the slide only when the group transform is applied --
+    visible = slide.shapes.add_textbox(Inches(21), Inches(21), Inches(4), Inches(1))
+    visible.text_frame.text = "This text box is in a group."
+    parked = slide.shapes.add_textbox(Inches(60), Inches(21), Inches(4), Inches(1))
+    parked.text_frame.text = "This text box is off the slide."
+    group = _add_group(
+        slide.shapes._spTree,
+        [visible._element, parked._element],
+        offset=(0, 0),
+        extent=(Inches(6), Inches(6)),
+        child_offset=(Inches(20), Inches(20)),
+        child_extent=(Inches(6), Inches(6)),
+        shape_id=10,
+    )
+    for shape in [group] if wrap_group else [visible._element, parked._element]:
+        _wrap_in_alternate_content(shape)
+    prs.save(filename)
+
+    assert [e.text for e in partition_pptx(filename)] == ["This text box is in a group."]
+
+
+def test_partition_pptx_uses_the_fallback_picture_of_a_shape_it_cannot_read(
+    mocker: MockFixture, tmp_path: pathlib.Path
+):
+    """An ink drawing is a `p:contentPart` that python-pptx does not read as a shape."""
+
+    class FakePicturePartitioner:
+        @classmethod
+        def iter_elements(cls, picture: Picture, opts: PptxPartitionerOptions) -> Iterator[Element]:
+            yield Image(hashlib.sha1(picture.image.blob).hexdigest())
+
+    mocker.patch.object(PptxPartitionerOptions, "_PicturePartitionerCls", FakePicturePartitioner)
+    filename = str(tmp_path / "test-ink.pptx")
+    prs = pptx.Presentation(example_doc_path("picture.pptx"))
+    (picture,) = prs.slides[0].shapes
+    _wrap_in_alternate_content(picture._element, equation=False)
+    choice = prs.slides[0].shapes._spTree.find(f".//{qn('ve:Choice')}")
+    choice.replace(choice[0], parse_xml(f"<p:contentPart {nsdecls('p')}/>"))
+    prs.save(filename)
+
+    assert [e.text for e in partition_pptx(filename)] == [
+        "b0a1e6cf904691e6fa42bd9e72acc2b05280dc86"
+    ]
+
+
+def test_partition_pptx_reads_text_grouped_with_an_ink_drawing(tmp_path: pathlib.Path):
+    filename = str(tmp_path / "test-ink-group.pptx")
+    prs = pptx.Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    text_box = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(4), Inches(1))
+    text_box.text_frame.text = "This text box has ink on it."
+    extent = (Inches(6), Inches(6))
+    group = _add_group(
+        slide.shapes._spTree,
+        [text_box._element],
+        offset=(0, 0),
+        extent=extent,
+        child_offset=(0, 0),
+        child_extent=extent,
+        shape_id=10,
+    )
+    group.append(parse_xml(f"<p:contentPart {nsdecls('p')}/>"))
+    _wrap_in_alternate_content(group, equation=False)
+    prs.save(filename)
+
+    assert [e.text for e in partition_pptx(filename)] == ["This text box has ink on it."]
+
+
+def test_partition_pptx_reads_a_chart_in_alternate_content(tmp_path: pathlib.Path):
+    filename = str(tmp_path / "test-wrapped-chart.pptx")
+    prs = pptx.Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    data = CategoryChartData()
+    data.categories = ["East"]
+    data.add_series("Sales", (3,))
+    frame = slide.shapes.add_chart(
+        XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(1), Inches(1), Inches(6), Inches(4), data
+    )
+    _wrap_in_alternate_content(frame._element, equation=False)
+    prs.save(filename)
+
+    (table,) = partition_pptx(filename)
+
+    assert isinstance(table, Table)
+    assert "East" in table.text
+    assert "Sales" in table.text
+
+
+def test_partition_pptx_ignores_fallback_text(tmp_path: pathlib.Path):
+    """Text in a fallback can be a notice for older applications, not document content."""
+    filename = str(tmp_path / "test-fallback-text.pptx")
+    prs = pptx.Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    notice = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(4), Inches(1))
+    notice.text_frame.text = "This chart isn't available in your version of PowerPoint."
+    _wrap_in_alternate_content(notice._element, equation=False)
+    choice, fallback = slide.shapes._spTree.find(qn("ve:AlternateContent"))
+    fallback.replace(fallback[0], choice[0])
+    prs.save(filename)
+
+    assert partition_pptx(filename) == []
+
+
+def test_partition_pptx_skips_alternate_content_it_cannot_read(tmp_path: pathlib.Path):
+    """`mc:Fallback` is optional."""
+    filename = str(tmp_path / "test-no-fallback.pptx")
+    prs = pptx.Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    empty = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(4), Inches(1))
+    text_box = slide.shapes.add_textbox(Inches(1), Inches(2), Inches(4), Inches(1))
+    text_box.text_frame.text = "This text box is not wrapped."
+    _wrap_in_alternate_content(empty._element)
+    wrapper = slide.shapes._spTree.find(qn("ve:AlternateContent"))
+    wrapper.remove(wrapper.find(qn("ve:Fallback")))
+    prs.save(filename)
+
+    assert [e.text for e in partition_pptx(filename)] == ["This text box is not wrapped."]
 
 
 # == metadata behaviors ===================================================================

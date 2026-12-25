@@ -321,6 +321,42 @@ def _apply_group_transform(x: float, y: float, transform: _GroupTransform) -> tu
     return center_x + dx, center_y + dy
 
 
+def _unwrap_alternate_content(shape_tree: Any) -> None:
+    """Replace each `mc:AlternateContent` in `shape_tree` with the shapes it stands for.
+
+    PowerPoint wraps a shape this way when it uses a newer feature, for example a text box or title
+    that contains an equation. python-pptx does not look inside the wrapper, so it does not see the
+    shape at all. `mc:Choice` holds the shape as authored and `mc:Fallback` a substitute for older
+    applications, usually a picture of the shape. Only that picture is used, and only when the
+    choice has no text or chart, like an ink drawing or a 3D model.
+
+    Ink (`p:contentPart`) is removed because python-pptx lists it as a shape but cannot read its
+    position.
+    """
+    for child in list(shape_tree):
+        if child.tag == qn("p:contentPart"):
+            shape_tree.remove(child)
+        elif child.tag == qn("p:grpSp"):
+            _unwrap_alternate_content(child)
+        elif child.tag == qn("ve:AlternateContent"):
+            choice = next((c for c in child.findall(qn("ve:Choice")) if _has_content(c)), None)
+            if choice is not None:
+                _unwrap_alternate_content(choice)
+                shapes = list(choice)
+            else:
+                shapes = child.findall(f"{qn('ve:Fallback')}/{qn('p:pic')}")
+            for shape in shapes:
+                child.addprevious(shape)
+            shape_tree.remove(child)
+
+
+def _has_content(shape_tree: Any) -> bool:
+    """True when a shape in `shape_tree` has text or a chart."""
+    return shape_tree.find(f".//{qn('c:chart')}") is not None or any(
+        (t.text or "").strip() for t in shape_tree.iter(qn("a:t"))
+    )
+
+
 def register_picture_partitioner(picture_partitioner: AbstractPicturePartitioner) -> None:
     """Specify a pluggable sub-partitioner to be used for partitioning PPTX images."""
     PptxPartitionerOptions.register_picture_partitioner(picture_partitioner)
@@ -464,6 +500,7 @@ class _PptxPartitioner:
             previous_page = self._opts.page_number
             yield from self._iter_maybe_slide_notes(slide)
 
+            _unwrap_alternate_content(slide.shapes._spTree)
             title_shape, shapes = self._order_shapes(slide)
 
             for shape in shapes:
