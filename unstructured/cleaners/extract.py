@@ -75,6 +75,7 @@ def extract_email_address(text: str) -> List[str]:
 
 
 def extract_ip_address(text: str) -> List[str]:
+    """Extracts the IPv4 and IPv6 addresses in the text, in the order they appear."""
     return re.findall(IP_ADDRESS_PATTERN_RE, text)
 
 
