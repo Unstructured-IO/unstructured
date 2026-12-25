@@ -1531,6 +1531,82 @@ def _render_equations(root: BaseOxmlElement) -> None:
         parent.replace(math, run)
 
 
+_LATEX_ESCAPES = str.maketrans(
+    {
+        "\\": "\\backslash ",
+        "^": "\\text{\\textasciicircum}",
+        "~": "\\sim ",
+        **{char: f"\\{char}" for char in "{}%#&_$"},
+    }
+)
+
+_LATEX_FUNCTIONS = frozenset(
+    [
+        "arccos",
+        "arcsin",
+        "arctan",
+        "arg",
+        "cos",
+        "cosh",
+        "cot",
+        "coth",
+        "csc",
+        "deg",
+        "det",
+        "dim",
+        "exp",
+        "gcd",
+        "hom",
+        "inf",
+        "ker",
+        "lg",
+        "lim",
+        "liminf",
+        "limsup",
+        "ln",
+        "log",
+        "max",
+        "min",
+        "Pr",
+        "sec",
+        "sin",
+        "sinh",
+        "sup",
+        "tan",
+        "tanh",
+    ]
+)
+
+_LATEX_ACCENTS = {
+    "\u0300": "grave",
+    "\u0301": "acute",
+    "\u0302": "hat",
+    "\u0303": "tilde",
+    "\u0304": "bar",
+    "\u0305": "overline",
+    "\u0306": "breve",
+    "\u0307": "dot",
+    "\u0308": "ddot",
+    "\u030a": "mathring",
+    "\u030c": "check",
+    "\u20d6": "overleftarrow",
+    "\u20d7": "vec",
+    "\u20db": "dddot",
+    "\u20e1": "overleftrightarrow",
+}
+
+_LATEX_GROUP_CHARS = {
+    ("⏟", "bot"): "underbrace",
+    ("⏞", "top"): "overbrace",
+    ("→", "bot"): "underrightarrow",
+    ("→", "top"): "overrightarrow",
+    ("←", "bot"): "underleftarrow",
+    ("←", "top"): "overleftarrow",
+    ("↔", "bot"): "underleftrightarrow",
+    ("↔", "top"): "overleftrightarrow",
+}
+
+
 def _latex(e: etree._Element) -> str:
     """The LaTeX of Office Math element `e`, with each symbol kept as the character Word stores.
 
@@ -1550,11 +1626,26 @@ def _latex(e: etree._Element) -> str:
         return default if value is None else value.get(qn("m:val"), "")
 
     def with_scripts(base: str, sub: str = "", sup: str = "") -> str:
+        # -- LaTeX rejects a second script on the same base --
+        base = f"{{{base}}}" if "_" in base or "^" in base else base or "{}"
         return base + (f"_{{{sub}}}" if sub else "") + (f"^{{{sup}}}" if sup else "")
+
+    # -- a tracked deletion of the structure itself, where the runs in it are deleted too --
+    if e.find(f"{qn(f'm:{tag}Pr')}/{qn('m:ctrlPr')}/{qn('w:del')}") is not None:
+        return ""
 
     match tag:
         case "t":
-            return e.text or ""
+            text = e.text or ""
+            ancestors = [a.tag for a in e.iterancestors() if a.tag != qn("w:ins")]
+            if text.strip() in _LATEX_FUNCTIONS and qn("m:fName") in ancestors:
+                return f"\\{text.strip()}"
+            text = text.translate(_LATEX_ESCAPES)
+            # -- `&` in a row of an equation array is an alignment point, as it is in LaTeX --
+            is_row_text = ancestors[:3] == [qn("m:r"), qn("m:e"), qn("m:eqArr")]
+            return text.replace("\\&", "&") if is_row_text else text
+        case "br":
+            return "\n"
         case "del" | "moveFrom":  # -- tracked deletions, unread here as in the paragraph --
             return ""
         case "f" if prop("type", "bar") == "noBar":
@@ -1563,30 +1654,43 @@ def _latex(e: etree._Element) -> str:
             return f"\\frac{{{arg('num')}}}{{{arg('den')}}}"
         case "rad":
             degree = arg("deg")
+            degree = f"{{{degree}}}" if "]" in degree else degree
             return "\\sqrt" + (f"[{degree}]" if degree else "") + f"{{{arg('e')}}}"
         case "sSub" | "sSup" | "sSubSup":
-            base = arg("e")
-            # -- LaTeX rejects a second script on the same base --
-            base = f"{{{base}}}" if "_" in base or "^" in base else base
-            return with_scripts(base, arg("sub"), arg("sup"))
+            return with_scripts(arg("e"), arg("sub"), arg("sup"))
         case "sPre":
-            return with_scripts("{}", arg("sub"), arg("sup")) + arg("e")
-        case "limLow":
-            return with_scripts(arg("e"), sub=arg("lim"))
-        case "limUpp":
-            return with_scripts(arg("e"), sup=arg("lim"))
+            return with_scripts("", arg("sub"), arg("sup")) + arg("e")
+        case "limLow" | "limUpp":
+            script = f"{'_' if tag == 'limLow' else '^'}{{{arg('lim')}}}"
+            # -- the label of a brace is a script on the brace command itself --
+            if [child.tag for child in e.iterfind(f"{qn('m:e')}/*")] == [qn("m:groupChr")]:
+                return arg("e") + script
+            return with_scripts(arg("e")) + script
         case "nary":
             return with_scripts(prop("chr", "∫"), arg("sub"), arg("sup")) + f" {arg('e')}"
         case "func":
             return f"{arg('fName')} {arg('e')}"
         case "d":
             begin, separator, end = (
-                re.sub(r"([{}])", r"\\\1", prop(name, default))
+                prop(name, default).translate(_LATEX_ESCAPES)
                 for name, default in (("begChr", "("), ("sepChr", "|"), ("endChr", ")"))
             )
             return begin + separator.join(args("e")) + end
         case "acc":
-            return arg("e") + prop("chr", "\u0302")
+            char = prop("chr", "\u0302")
+            if not char:
+                return arg("e")
+            command = _LATEX_ACCENTS.get(char, f"overset{{{char}}}")
+            return f"\\{command}{{{arg('e')}}}"
+        case "groupChr":
+            char, position = prop("chr", "⏟"), prop("pos", "bot")
+            if not char:
+                return arg("e")
+            stack = f"{'overset' if position == 'top' else 'underset'}{{{char}}}"
+            command = _LATEX_GROUP_CHARS.get((char, position), stack)
+            return f"\\{command}{{{arg('e')}}}"
+        case "phant" if prop("show", "1") in ("0", "off", "false"):
+            return ""
         case "bar":
             line = "overline" if prop("pos", "bot") == "top" else "underline"
             return f"\\{line}{{{arg('e')}}}"

@@ -84,6 +84,28 @@ def test_partition_docx_leaves_out_a_deleted_equation():
 
 
 @pytest.mark.parametrize(
+    "structure",
+    [
+        "<m:f>{pr}<m:num>{x}</m:num><m:den>{x}</m:den></m:f>",
+        "<m:rad>{pr}<m:deg/><m:e>{x}</m:e></m:rad>",
+        "<m:d>{pr}<m:e>{x}</m:e></m:d>",
+        "<m:nary>{pr}<m:sub/><m:sup/><m:e>{x}</m:e></m:nary>",
+    ],
+)
+def test_partition_docx_leaves_out_a_deleted_structure(structure: str):
+    tag = structure[3 : structure.index(">")]
+    deletion = '<w:del w:id="1" w:author="a"'
+    content = structure.format(
+        pr=f"<m:{tag}Pr><m:ctrlPr>{deletion}/></m:ctrlPr></m:{tag}Pr>",
+        x=f"{deletion}>{_run('x')}</w:del>",
+    )
+    document = docx.Document()
+    document.add_paragraph("Kept")._p.append(_math(content + _run("+y")))
+
+    assert [e.text for e in _partition(document)] == ["Kept+y"]
+
+
+@pytest.mark.parametrize(
     ("content", "expected"),
     [
         (f"<m:f>{_arg('num', 'a')}{_arg('den', 'b')}</m:f>", r"\frac{a}{b}"),
@@ -94,6 +116,7 @@ def test_partition_docx_leaves_out_a_deleted_equation():
         ),
         (f"<m:rad><m:deg/>{_arg('e', 'x')}</m:rad>", r"\sqrt{x}"),
         (f"<m:rad>{_arg('deg', '3')}{_arg('e', 'x')}</m:rad>", r"\sqrt[3]{x}"),
+        (f"<m:rad>{_arg('deg', '[n]')}{_arg('e', 'x')}</m:rad>", r"\sqrt[{[n]}]{x}"),
         (f"<m:sSub>{_arg('e', 'x')}{_arg('sub', 'i')}</m:sSub>", "x_{i}"),
         (
             f"<m:sSubSup>{_arg('e', 'x')}{_arg('sub', 'i')}{_arg('sup', '2')}</m:sSubSup>",
@@ -113,7 +136,7 @@ def test_partition_docx_leaves_out_a_deleted_equation():
         (
             f"<m:func><m:fName><m:limLow>{_arg('e', 'lim')}{_arg('lim', 'x→0')}</m:limLow>"
             f"</m:fName>{_arg('e', 'x')}</m:func>",
-            "lim_{x→0} x",
+            r"\lim_{x→0} x",
         ),
         (f"<m:limUpp>{_arg('e', '=')}{_arg('lim', 'def')}</m:limUpp>", "=^{def}"),
         (f"<m:d>{_arg('e', 'a')}{_arg('e', 'b')}</m:d>", "(a|b)"),
@@ -122,7 +145,47 @@ def test_partition_docx_leaves_out_a_deleted_equation():
             f"<m:e><m:eqArr>{_arg('e', 'a')}{_arg('e', 'b')}</m:eqArr></m:e></m:d>",
             r"\{\begin{aligned}a \\ b\end{aligned}",
         ),
-        (f"<m:acc>{_arg('e', 'y')}</m:acc>", "y\u0302"),
+        (f"<m:func>{_arg('fName', 'sin')}{_arg('e', 'x')}</m:func>", r"\sin x"),
+        (f"<m:func>{_arg('fName', 'erf')}{_arg('e', 'x')}</m:func>", "erf x"),
+        (
+            f"<m:limLow><m:e><m:sSub>{_arg('e', 'x')}{_arg('sub', '1')}</m:sSub></m:e>"
+            f"{_arg('lim', 'k')}</m:limLow>",
+            "{x_{1}}_{k}",
+        ),
+        (f"<m:sSub><m:e/>{_arg('sub', 'i')}</m:sSub>", "{}_{i}"),
+        (f"<m:acc>{_arg('e', 'y')}</m:acc>", r"\hat{y}"),
+        (
+            f'<m:acc><m:accPr><m:chr m:val="\u20d7"/></m:accPr>{_arg("e", "AB")}</m:acc>',
+            r"\vec{AB}",
+        ),
+        (
+            f"<m:acc><m:e><m:f>{_arg('num', 'a')}{_arg('den', 'b')}</m:f></m:e></m:acc>",
+            r"\hat{\frac{a}{b}}",
+        ),
+        (f"<m:groupChr>{_arg('e', 'a+b')}</m:groupChr>", r"\underbrace{a+b}"),
+        (
+            f"<m:limLow><m:e><m:groupChr><m:e>{_SQUARE}</m:e></m:groupChr></m:e>"
+            f"{_arg('lim', 'n')}</m:limLow>",
+            r"\underbrace{r^{2}}_{n}",
+        ),
+        (
+            f'<m:groupChr><m:groupChrPr><m:chr m:val="→"/></m:groupChrPr>{_arg("e", "Δ")}'
+            "</m:groupChr>",
+            r"\underrightarrow{Δ}",
+        ),
+        (
+            f'<m:groupChr><m:groupChrPr><m:chr m:val="⇒"/><m:pos m:val="top"/></m:groupChrPr>'
+            f"{_arg('e', 'x')}</m:groupChr>",
+            r"\overset{⇒}{x}",
+        ),
+        (f'<m:phant><m:phantPr><m:show m:val="0"/></m:phantPr>{_arg("e", "x")}</m:phant>', ""),
+        (f"<m:phant>{_arg('e', 'x')}</m:phant>", "x"),
+        ("<m:r><m:t>a=b</m:t><w:br/><m:t>c=d</m:t></m:r>", "a=b\nc=d"),
+        (_run(r"50% #1 a&amp;b x_1 {y} \n"), r"50\% \#1 a\&b x\_1 \{y\} \backslash n"),
+        (
+            f"<m:eqArr>{_arg('e', 'a&amp;=b')}{_arg('e', 'c&amp;=d')}</m:eqArr>",
+            r"\begin{aligned}a&=b \\ c&=d\end{aligned}",
+        ),
         (
             f'<m:bar><m:barPr><m:pos m:val="top"/></m:barPr>{_arg("e", "x")}</m:bar>',
             r"\overline{x}",
