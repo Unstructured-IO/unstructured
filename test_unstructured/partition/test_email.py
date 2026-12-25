@@ -23,6 +23,7 @@ from test_unstructured.unit_utils import (
     function_mock,
 )
 from unstructured.chunking.title import chunk_by_title
+from unstructured.cleaners.core import group_broken_paragraphs
 from unstructured.documents.elements import (
     CompositeElement,
     Element,
@@ -453,6 +454,51 @@ def test_partition_email_keeps_a_url_wrapped_in_flowed_text_whole():
     ]
 
 
+def test_partition_email_keeps_a_list_after_a_wrapped_paragraph_as_separate_elements():
+    wrapped = "".join(f"This is line {i} of a long update \r\n" for i in range(15))
+    file = _flowed_email(
+        f"{wrapped}about the project.\r\n\r\n"
+        "Action items:\r\n- Book the room for Friday\r\n- Send the agenda to Sam\r\n"
+    )
+
+    elements = partition_email(file=file)
+
+    assert [e.text for e in elements[1:]] == [
+        "Action items:",
+        "Book the room for Friday",
+        "Send the agenda to Sam",
+    ]
+    assert [e.category for e in elements[2:]] == ["ListItem", "ListItem"]
+
+
+_FLOWED_SHORT_LINES = (
+    "Report is here: \r\nhttps://example.com/x now\r\n"
+    "Phone: 555-1234\r\nRoom: B12\r\n\r\nThanks\r\n"
+)
+
+
+def test_partition_email_keeps_short_lines_after_a_wrapped_line_separate():
+    elements = partition_email(file=_flowed_email(_FLOWED_SHORT_LINES))
+
+    assert [e.text for e in elements] == [
+        "Report is here: https://example.com/x now",
+        "Phone: 555-1234",
+        "Room: B12",
+        "Thanks",
+    ]
+
+
+def test_partition_email_uses_the_paragraph_grouper_of_the_caller_for_flowed_text():
+    elements = partition_email(
+        file=_flowed_email(_FLOWED_SHORT_LINES), paragraph_grouper=group_broken_paragraphs
+    )
+
+    assert [e.text for e in elements] == [
+        "Report is here: https://example.com/x now Phone: 555-1234 Room: B12",
+        "Thanks",
+    ]
+
+
 def test_partition_email_does_not_join_lines_of_text_that_is_not_flowed():
     file = _flowed_email("Room \r\nB12 \r\n", params="format=fixed")
 
@@ -468,6 +514,8 @@ def test_partition_email_does_not_join_lines_of_text_that_is_not_flowed():
         ("Bye \n-- \nAnn \nLee", "Bye \n-- \nAnn Lee"),
         # -- a blank line ends the paragraph --
         ("one \n\ntwo", "one \n\ntwo"),
+        # -- as does a line of only spaces --
+        ("one \n   \ntwo", "one \n\ntwo"),
         # -- the extra space before a line starting with "From " or ">" is removed --
         (" From here \non", "From here on"),
         (" >5 items \nleft", ">5 items left"),
