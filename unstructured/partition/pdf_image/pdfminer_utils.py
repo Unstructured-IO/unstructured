@@ -415,16 +415,27 @@ def overlaps_page(item: LTComponent, page_layout: LTPage) -> bool:
     A figure (a Form XObject or an image wrapper) is on the page when any of its contents is,
     matching how text and images inside figures are judged on their own elsewhere. A form's box
     is only the area it may draw in: it can overlap the page while everything the form draws
-    lies outside it.
+    lies outside it. A text box is likewise on the page when any of its lines is.
+
+    pdfminer derives a character's box from the descent its font declares, and a wrong value can
+    move the box of visible text off the page. Text is therefore also on the page when any of its
+    characters is drawn from a point inside it.
     """
-    if isinstance(item, LTFigure):
+    if isinstance(item, (LTFigure, LTTextBox)):
         return any(overlaps_page(child, page_layout) for child in item)
-    return (
+    if (
         item.x0 < page_layout.x1
         and item.x1 > page_layout.x0
         and item.y0 < page_layout.y1
         and item.y1 > page_layout.y0
-    )
+    ):
+        return True
+    if isinstance(item, LTTextLine):
+        return any(overlaps_page(char, page_layout) for char in item if isinstance(char, LTChar))
+    if isinstance(item, LTChar):
+        x, y = item.matrix[4:]
+        return page_layout.x0 < x < page_layout.x1 and page_layout.y0 < y < page_layout.y1
+    return False
 
 
 def drop_offpage_text_lines(

@@ -493,9 +493,9 @@ def process_page_layout_from_pdfminer(
     annotation_threshold = env_config.PDF_ANNOTATION_THRESHOLD
 
     for obj in page_layout:
-        if isinstance(obj, LTTextBox):
-            # -- link offsets count the text of the whole box, so leave out what is not returned --
-            obj = drop_offpage_text_lines(obj, page_layout)
+        # -- Drop off-page lines first: link offsets count all the text of a text box, and text far
+        # -- off the page makes the layout analysis of a figure below slow.
+        obj = drop_offpage_text_lines(obj, page_layout, pdfminer_config)
         x1, y1, x2, y2 = rect_to_bbox(obj.bbox, page_height)
         bbox = (x1, y1, x2, y2)
 

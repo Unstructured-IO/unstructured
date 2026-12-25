@@ -537,7 +537,8 @@ def _build_text_pdf(path: str, pages: list[dict], damaged: str | None = None) ->
     so its endpoints may be in any order), a ``rotate`` angle and ``forms``: Form XObjects keyed by
     resource name, each a dict with ``bbox``, ``content`` and optionally ``matrix`` and its own
     nested ``forms``. Every content stream can also draw ``/Im1``, a 1x1 grey image. ``links`` maps
-    a URI to the rectangle of its link annotation.
+    a URI to the rectangle of its link annotation. ``descent`` in the first page makes the font
+    declare that descent.
 
     ``damaged`` leaves a key without a value in the dictionary of the ``"font"`` or of each
     ``"page"``, which pdfminer rejects until the page or the whole document has been repaired.
@@ -564,6 +565,21 @@ def _build_text_pdf(path: str, pages: list[dict], damaged: str | None = None) ->
         )
     )
 
+    if "descent" in pages[0]:
+        font.get_object().update(
+            {
+                NameObject("/BaseFont"): NameObject("/Custom"),
+                NameObject("/FirstChar"): NumberObject(32),
+                NameObject("/Widths"): ArrayObject([NumberObject(500)] * 95),
+                NameObject("/FontDescriptor"): DictionaryObject(
+                    {
+                        NameObject("/Type"): NameObject("/FontDescriptor"),
+                        NameObject("/FontName"): NameObject("/Custom"),
+                        NameObject("/Descent"): NumberObject(pages[0]["descent"]),
+                    }
+                ),
+            }
+        )
     if damaged == "font":
         font.get_object()[NameObject("/Damaged")] = NameObject("/Value")
 
@@ -909,6 +925,8 @@ def test_offpage_text_is_dropped_from_mixed_forms_and_text_boxes_on_rotated_page
     text_box_text = ["Straddling line", "Linked words in a visible line"]
 
     fast = _fast_elements(pages)
+    # -- the form keeps its drawing order --
+    assert " ".join(form_text[1:]) in [text for _, text, _ in fast]
     for page_number, regions in enumerate(_hi_res_text_layer(pages), start=1):
         expected = _letters([form_text, text_box_text][page_number - 1])
         assert _letters(text for number, text, _ in fast if number == page_number) == expected
@@ -942,6 +960,29 @@ def test_offpage_text_is_dropped_from_repaired_pdfs(damaged, expected_log, media
     ):
         assert all(text in blob for text in visible_text)
         assert not any(text in blob for text in ["Hidden", *EXTERNAL_FORM_TEXT])
+
+
+def test_visible_text_is_kept_when_a_wrong_font_descent_moves_its_box_off_the_page():
+    page = {
+        "descent": -1200,
+        "content": (
+            _show_text("Visible heading", 72, 700)
+            + _show_text("Visible footer", 72, 2)
+            + _show_text("Hidden below", 72, -20)
+            + "q /Fm Do Q\n"
+        ),
+        "forms": {
+            "Fm": {
+                "bbox": (0, -100, 612, 792),
+                "content": _show_text("Form footer", 300, 2) + _show_text("Hidden form", 300, -20),
+            }
+        },
+    }
+    expected = ["Form footer", "Visible footer", "Visible heading"]
+
+    [regions] = _hi_res_text_layer([page])
+    assert sorted(text for text, _ in regions) == expected
+    assert sorted(text for _, text, _ in _fast_elements([page])) == expected
 
 
 def test_process_file_with_pdfminer_drops_images_outside_the_page():
