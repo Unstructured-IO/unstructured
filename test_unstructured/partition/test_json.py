@@ -1018,3 +1018,10 @@ def test_empty_json_custom_chunker_receives_final_metadata_and_ids(route, unique
 @pytest.mark.parametrize("text", ["", " \n"])
 def test_blank_json_text_with_empty_filename_is_empty(text):
     assert partition_json(filename="", text=text) == []
+
+
+def test_partition_json_assigns_ids_to_chunks_of_elements_with_a_non_integer_page_number():
+    text = json.dumps([{"type": "Title", "text": "A", "metadata": {"page_number": "iv"}}])
+    (chunk,) = partition_json(text=text, chunking_strategy="basic")
+    assert chunk.metadata.page_number == "iv"
+    assert len(chunk.id) == 32

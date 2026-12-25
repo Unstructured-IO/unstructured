@@ -1,7 +1,7 @@
 [
   {
     "type": "Title",
-    "element_id": "6e8d4e8762e9bec346ce9637a0efec16",
+    "element_id": "444d3835291ac49df1e0201afe259553",
     "text": "GSFC: Sciences and Exploration Directorate",
     "metadata": {
       "page_number": 1,
@@ -24,7 +24,7 @@
   },
   {
     "type": "Title",
-    "element_id": "4cfab7f060a22db4c90b2d0f75f72d5d",
+    "element_id": "6a3361ded5592163e3f6c0527d32df17",
     "text": "Virtual Machine Environment Scorecard",
     "metadata": {
       "page_number": 1,
@@ -47,7 +47,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "0f0ae8b6e925e38d5882b7881568baff",
+    "element_id": "a902d33b23ab7220455244d0d1123dc1",
     "text": "Code 600: Sciences and Exploration Directorate (SED)",
     "metadata": {
       "page_number": 1,
@@ -70,7 +70,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "2cee95c9665ecf4c0ef061df2c84269f",
+    "element_id": "35058cfb326e578439204f5736d4bb1b",
     "text": "Code 610: Earth Sciences Division",
     "metadata": {
       "page_number": 1,
@@ -93,7 +93,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "d462a5a89ab41204621103f923cb8816",
+    "element_id": "8c561bd30b0dd22ff562e97c85383fbb",
     "text": "Code 660: Astrophysics Science Division",
     "metadata": {
       "page_number": 1,
@@ -116,7 +116,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "6e72804e49ae9ddb285026b56e8a7c21",
+    "element_id": "f3fef4ea6f16df4d7af1840bb733f7d6",
     "text": "Code 670: Heliophysics Science Division",
     "metadata": {
       "page_number": 1,
@@ -139,7 +139,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "84304dd1bf3a8501d42c7cf06a10fc36",
+    "element_id": "f4c66b59d89d0a6734c70e31b9d15c36",
     "text": "Code 690: Solar System Exploration Division",
     "metadata": {
       "page_number": 1,
@@ -162,7 +162,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "606d67afd6257571bd3c1c9be25bf7d6",
+    "element_id": "251e8b99f73dbcd3ca9fc3bb6bbca2ff",
     "text": "Support offices",
     "metadata": {
       "page_number": 1,
@@ -185,7 +185,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "add73d98a4221ed85ac38e4b2ba85f28",
+    "element_id": "accce59b630ce66edcf2e99ce20b6c12",
     "text": "Code 603: Administration and Resources Management Office",
     "metadata": {
       "page_number": 1,
@@ -208,7 +208,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "f372bcfbba68a3fcbb1e3bdccd9f6c17",
+    "element_id": "9ec49a283255468d61fb4abc35ae0253",
     "text": "Code 605: Science Proposal Support Office",
     "metadata": {
       "page_number": 1,
@@ -231,7 +231,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "fd7b9fb95274e0dece5aedb70e2c2296",
+    "element_id": "0b04c3e70d3f5f2fc91c98389f6a8305",
     "text": "Code 606: Computational and Information Sciences and Technology Office  ( The SEDVME project is managed out of 606).",
     "metadata": {
       "page_number": 1,
@@ -254,7 +254,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "0463455f2b596a1181ce682c503431d0",
+    "element_id": "1f4efc26c13cdbdf8e63a8aa6fe668ed",
     "text": "Code 700: Information Technology and Communication Directorate",
     "metadata": {
       "page_number": 1,
@@ -277,7 +277,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "ce3c2479c2f2e0f0e2ede14da592480f",
+    "element_id": "557f9d56e0e802db1be292dfdf12cb37",
     "text": "Project management help, CNE, Zoned Architecture, IT Security,  Production SEDVME Service Manager",
     "metadata": {
       "page_number": 1,

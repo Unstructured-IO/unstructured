@@ -1,7 +1,7 @@
 [
   {
     "type": "Image",
-    "element_id": "0d591849d38087378b7e9f078ce2d40f",
+    "element_id": "0f03efa4aaa3d5949070bdc42955542d",
     "text": "National Weather Service",
     "metadata": {
       "image_url": "/css/images/header.png",
@@ -29,7 +29,7 @@
   },
   {
     "type": "Image",
-    "element_id": "0656e79f949578c1381a24fca46105d0",
+    "element_id": "48da3a818e9a131ee4393cadf753e4e0",
     "text": "United States Department of Commerce",
     "metadata": {
       "image_url": "/css/images/header_doc.png",
@@ -57,7 +57,7 @@
   },
   {
     "type": "UncategorizedText",
-    "element_id": "b881808a7b1e36fd4ce3814379543fab",
+    "element_id": "c6058c685954b7c3ab74f0e83d884410",
     "text": "News Around NOAA",
     "metadata": {
       "languages": [
@@ -78,7 +78,7 @@
   },
   {
     "type": "UncategorizedText",
-    "element_id": "eeddf4948f9e0d83471706959860a946",
+    "element_id": "f0d50d54488dc0874e84ddc2b86cadeb",
     "text": "National Program",
     "metadata": {
       "languages": [
@@ -99,7 +99,7 @@
   },
   {
     "type": "Title",
-    "element_id": "499aeca011010704d8640722be57a8d5",
+    "element_id": "014ba73205ca73b509c295fe418ee301",
     "text": "Are You Weather-Ready for the Spring?",
     "metadata": {
       "languages": [
@@ -120,7 +120,7 @@
   },
   {
     "type": "NarrativeText",
-    "element_id": "37843b26c234a9a15523999fe20c424f",
+    "element_id": "a803bf32b21643d639015ad5edbcffba",
     "text": "Weather.gov > News Around NOAA > Are You Weather-Ready for the Spring?",
     "metadata": {
       "link_texts": [
@@ -149,7 +149,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "19b28665899d344543f9f9a9e2966979",
+    "element_id": "9a2dfce08934e674569aceb652ab1783",
     "text": "Weather Safety",
     "metadata": {
       "link_texts": [
@@ -176,7 +176,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "e00973512d667f78ff655d3a76daa162",
+    "element_id": "3cb011d03df0f0d4275e59ccbc5ca6ca",
     "text": "Air Quality",
     "metadata": {
       "link_texts": [
@@ -203,7 +203,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "0a9d7f6eef8d5eb0f8f0b25d7b8cc8ee",
+    "element_id": "8663079b59a973b336c2d8ed85af1f6c",
     "text": "Beach Hazards",
     "metadata": {
       "link_texts": [
@@ -230,7 +230,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "1cc5071f8fce1869eb59cc0c376bd21b",
+    "element_id": "92100217470ac1f3d1eea1b3bd656d1a",
     "text": "Cold",
     "metadata": {
       "link_texts": [
@@ -257,7 +257,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "f5cfb9f37e20f88ee1716a75f7782ab8",
+    "element_id": "12c77477051e171789f39f3aa6ba8db0",
     "text": "Cold Water",
     "metadata": {
       "link_texts": [
@@ -284,7 +284,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "2878208d3c04a3708028577e7a9ed00a",
+    "element_id": "4354c97222e91d80a0049613e8d0700c",
     "text": "Drought",
     "metadata": {
       "link_texts": [
@@ -311,7 +311,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "e139b13df219a150bcadb4f884a6de19",
+    "element_id": "082a6ea3e3ef199272c24fe12d2f6879",
     "text": "Floods",
     "metadata": {
       "link_texts": [
@@ -338,7 +338,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "a463c3a8f718473f2618221dc41ec3df",
+    "element_id": "ad7c2b25cef53e031115dc87d7ccf23d",
     "text": "Fog",
     "metadata": {
       "link_texts": [
@@ -365,7 +365,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "1daba87d764d189313123a6d1e360fb5",
+    "element_id": "d5be898423fb795a931802af2532650c",
     "text": "Heat",
     "metadata": {
       "link_texts": [
@@ -392,7 +392,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "26c5b33d6ce9b330ed53d7122529c5af",
+    "element_id": "0e11997cd80a954d681104eb99f88017",
     "text": "Hurricanes",
     "metadata": {
       "link_texts": [
@@ -419,7 +419,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "6182ad7ab4bd12a997ab815746deec95",
+    "element_id": "058c5e7e19e7706b0e30ffe91839e0c0",
     "text": "Lightning Safety",
     "metadata": {
       "link_texts": [
@@ -446,7 +446,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "d0c89a74b74372690b18263ab073574f",
+    "element_id": "370d8177713131ec13fb10331d4e46f5",
     "text": "Rip Currents",
     "metadata": {
       "link_texts": [
@@ -473,7 +473,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "348b2d1c16dbc611282c4fda6a2429b1",
+    "element_id": "eaa0c86200dd1d557f9ae0331815f6c6",
     "text": "Safe Boating",
     "metadata": {
       "link_texts": [
@@ -500,7 +500,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "3dd1a723832a129ce3b58efb28a05359",
+    "element_id": "6d1f46a123b37f2302d59949c754b837",
     "text": "Space Weather",
     "metadata": {
       "link_texts": [
@@ -527,7 +527,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "95bbf3aaec8905e72ef2dd53894ce6d2",
+    "element_id": "18184bd3c398bda4048cba8a3990f618",
     "text": "Sun (Ultraviolet Radiation)",
     "metadata": {
       "link_texts": [
@@ -554,7 +554,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "139140ae53410c298546dcb8eab08586",
+    "element_id": "db2a85a5936634f8fa222e958110969b",
     "text": "Thunderstorms & Tornadoes",
     "metadata": {
       "link_texts": [
@@ -581,7 +581,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "3147bdc3553333648f47a7f92ebb74c9",
+    "element_id": "f313f4549559cde313f4796acaf40c10",
     "text": "Tornado",
     "metadata": {
       "link_texts": [
@@ -608,7 +608,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "4427b1043d154ef9dcc064aca9faa6b2",
+    "element_id": "02c74d5a8baeea4da001584006dc100a",
     "text": "Tsunami",
     "metadata": {
       "link_texts": [
@@ -635,7 +635,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "f49481f137b3c0d4a28cc41dd7c3f703",
+    "element_id": "90465a7bbba9b6b0212a581a07af8c62",
     "text": "Wildfire",
     "metadata": {
       "link_texts": [
@@ -662,7 +662,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "3761cf264107f0334ce3c6e3c93d84c0",
+    "element_id": "a413f9afd848ca477de1cbe785725c19",
     "text": "Wind",
     "metadata": {
       "link_texts": [
@@ -689,7 +689,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "99719859ceac80488a09b6d40c4217c3",
+    "element_id": "f64951eea93b9584cada2043e847d4ae",
     "text": "Winter",
     "metadata": {
       "link_texts": [
@@ -716,7 +716,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "5889df58e410789d0052732f0c36dea3",
+    "element_id": "6eec67681810164ce963d48d8f10834f",
     "text": "Safety Campaigns",
     "metadata": {
       "link_texts": [
@@ -743,7 +743,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "e24cf2981f3299b66419e1316ae9090a",
+    "element_id": "380ad284e2ee242fb05dda5a4df24834",
     "text": "Seasonal Safety Campaigns",
     "metadata": {
       "link_texts": [
@@ -770,7 +770,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "c9c94268c878bdade9720dcf937d8116",
+    "element_id": "c4739cc1215d6c64a8dbda35bf08869f",
     "text": "#SafePlaceSelfie",
     "metadata": {
       "link_texts": [
@@ -797,7 +797,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "3c6b8ee8dc32528c698aa8c0fd968104",
+    "element_id": "5fe756dadc45eb47813a7956bee10fb6",
     "text": "Deaf & Hard of Hearing",
     "metadata": {
       "link_texts": [
@@ -824,7 +824,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "c9f1fd3344ac453da925cf5ca3aee9f3",
+    "element_id": "461b22604004c88e3d3d50d7cf3f4fe8",
     "text": "Intellectual Disabilities",
     "metadata": {
       "link_texts": [
@@ -851,7 +851,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "5f0a33a6ebbeccc27a1be540ea76932f",
+    "element_id": "d9ca8749c32ee727de68144f4d3fa1c6",
     "text": "Spanish-language Content",
     "metadata": {
       "link_texts": [
@@ -878,7 +878,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "5a4ed8327ea088be8b66ee7c4e9f6e31",
+    "element_id": "d69a91d8327e665caf400a12e02018b8",
     "text": "The Great Outdoors",
     "metadata": {
       "link_texts": [
@@ -905,7 +905,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "463203feaa5cf4acc61715783d81e884",
+    "element_id": "773a748b73250bc9105ae57db4d50f29",
     "text": "Ambassador",
     "metadata": {
       "link_texts": [
@@ -932,7 +932,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "fe20c1027fadde64384dda13abd70241",
+    "element_id": "fe7f5ba9999941383b523927c8ac8a18",
     "text": "About WRN Ambassadors",
     "metadata": {
       "link_texts": [
@@ -959,7 +959,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "9e6ebabad00dbe330c682e121e2f2ee3",
+    "element_id": "a91f906020cdba8d7911e340a9ef1d56",
     "text": "Become an Ambassador",
     "metadata": {
       "link_texts": [
@@ -986,7 +986,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "19c424aa5d3bdee85344e3110f816a99",
+    "element_id": "1bea79d058fafcdbe45cdc070c5ce077",
     "text": "Ambassadors of Excellence",
     "metadata": {
       "link_texts": [
@@ -1013,7 +1013,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "6e35c9c79ab21dfa15467c2ffda3f688",
+    "element_id": "14871cc410d9e5bd660ba0493fa58b62",
     "text": "People of WRN",
     "metadata": {
       "link_texts": [
@@ -1040,7 +1040,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "3d5eb37b7f238c8b98ea2192523b5c55",
+    "element_id": "6cb866ed839e28091c79af74e116e795",
     "text": "FAQS",
     "metadata": {
       "link_texts": [
@@ -1067,7 +1067,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "67acf65c135f997062908965d2a97c45",
+    "element_id": "853fc30b6795b09c4c6226e03ee94313",
     "text": "Tell Your Success Story",
     "metadata": {
       "link_texts": [
@@ -1094,7 +1094,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "a4a527dc80d8af83c17fc4ad37944a2e",
+    "element_id": "cd6d49ea41621476560646ec87a2d336",
     "text": "Success Stories",
     "metadata": {
       "link_texts": [
@@ -1121,7 +1121,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "c450b58a8835fadaa7d9fe8c2b111bf4",
+    "element_id": "f099beaa5319cf82420e5e6fef0990a4",
     "text": "Tri-fold",
     "metadata": {
       "link_texts": [
@@ -1148,7 +1148,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "b539eccff996120a0b7b94dc5def0900",
+    "element_id": "bd10cd33780a3958c6d7f7ff86749a2a",
     "text": "Aviation",
     "metadata": {
       "link_texts": [
@@ -1175,7 +1175,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "629f1a381158245da9f568e08df916d2",
+    "element_id": "4d623aff72dcfc0debcadbc09bbb5a11",
     "text": "Current Ambassadors",
     "metadata": {
       "link_texts": [
@@ -1202,7 +1202,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "956cfee093aab0e664d6fba7cc68a54f",
+    "element_id": "39186fcdce9ead7292678e0bfc410acd",
     "text": "Brochure",
     "metadata": {
       "link_texts": [
@@ -1229,7 +1229,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "df6f8b42901633b446d22ae33a7275af",
+    "element_id": "c0d2a361a6ea93cec71ac8c2da01b075",
     "text": "En Español",
     "metadata": {
       "link_texts": [
@@ -1256,7 +1256,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "708a3ae53eff20f6102b5318c29d40dd",
+    "element_id": "0a82ae91f0b00b9190284880569f083a",
     "text": "Education",
     "metadata": {
       "link_texts": [
@@ -1283,7 +1283,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "256016fc4a606e10ab9408a4a6824ea4",
+    "element_id": "28fc84910917adde9a103b768ca79478",
     "text": "NWS Education Home",
     "metadata": {
       "link_texts": [
@@ -1310,7 +1310,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "25e0c30259b10a7bcea63d71d25916c8",
+    "element_id": "f20e7104860d9156dc3eef34ca44e638",
     "text": "Be A Force Of Nature",
     "metadata": {
       "link_texts": [
@@ -1337,7 +1337,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "bf3af6c50471a5276eaa6eda8c5aff3a",
+    "element_id": "301bf4d16e5ba9152b8c3f8738961652",
     "text": "WRN Kids Flyer",
     "metadata": {
       "link_texts": [
@@ -1364,7 +1364,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "c60daf01593b5538a37ff20821cf7db5",
+    "element_id": "287a1918a4ce7c1863bbd2b68c2cd062",
     "text": "Wireless Emergency Alerts",
     "metadata": {
       "link_texts": [
@@ -1391,7 +1391,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "ba8dbb5fe6bca2ec9390700f4e404914",
+    "element_id": "8856b7322f941844c35215ecb5dfa83d",
     "text": "NOAA Weather Radio",
     "metadata": {
       "link_texts": [
@@ -1418,7 +1418,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "4c8a81dbb3fa74f53c67b35a519b82d0",
+    "element_id": "dbe3906a1f8f9c0a88868b85bf2c4f5e",
     "text": "Mobile Weather",
     "metadata": {
       "link_texts": [
@@ -1445,7 +1445,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "843ed03c5d1ba6e30a8c8a3970b08770",
+    "element_id": "894c4a7df900fbb96024588d1c7a96c9",
     "text": "Brochures",
     "metadata": {
       "link_texts": [
@@ -1472,7 +1472,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "e092d40f4d25bc96aaf13364930d92b1",
+    "element_id": "6542c8f9b23f0b3c5403c2d61e74d19d",
     "text": "Hourly Weather Forecast",
     "metadata": {
       "link_texts": [
@@ -1499,7 +1499,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "81ec7fa727e7029264e531e64dcb3097",
+    "element_id": "c8bd10038a5e3169d5bdd055ce4a27fe",
     "text": "Citizen Science",
     "metadata": {
       "link_texts": [
@@ -1526,7 +1526,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "5ab80557e7f090f5f66c5f02636687a5",
+    "element_id": "2f4a26c2999f47f9e820e37a02f100dd",
     "text": "Intellectual Disabilities",
     "metadata": {
       "link_texts": [
@@ -1553,7 +1553,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "d5da77dea756abfa89c1abc296f68d09",
+    "element_id": "d333f57139faf8de68908ab638e5af73",
     "text": "Collaboration",
     "metadata": {
       "link_texts": [
@@ -1580,7 +1580,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "dd680b92379cc3cb2077f8120e1afbb6",
+    "element_id": "7035ba6792ab54b7a0803e82f82871e1",
     "text": "Get Involved",
     "metadata": {
       "link_texts": [
@@ -1607,7 +1607,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "7bb5f1a38949b2ee3cce452f88e77ee8",
+    "element_id": "0fb94ce7f413f1a48c1df0ce208b3a7b",
     "text": "Social Media",
     "metadata": {
       "link_texts": [
@@ -1634,7 +1634,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "6b763b6b69aa9543b4d512aa588ffb60",
+    "element_id": "1725ae7be502af3a0bef6c5418861ab1",
     "text": "WRN Ambassadors ​",
     "metadata": {
       "link_texts": [
@@ -1661,7 +1661,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "f7e43789f7f74d878785ec557fcaec19",
+    "element_id": "23f7a98d68a7b685bcabe8c39a2000bf",
     "text": "Enterprise Resources",
     "metadata": {
       "link_texts": [
@@ -1688,7 +1688,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "c411ab9ea34f335f94a2fb54df0fb733",
+    "element_id": "bc5d7e0cf991565c5cd9a1a8471207d2",
     "text": "StormReady",
     "metadata": {
       "link_texts": [
@@ -1715,7 +1715,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "978db2093197d7f03d5514808977af25",
+    "element_id": "05b0a4329dff10af08df48ccd7484bf2",
     "text": "TsunamiReady",
     "metadata": {
       "link_texts": [
@@ -1742,7 +1742,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "44bdd4fc052211c475fd86d345636427",
+    "element_id": "5811726b84919a26c8f4e051c423398b",
     "text": "NWSChat (core partners only)",
     "metadata": {
       "link_texts": [
@@ -1769,7 +1769,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "7b4375e9c162e6e8e3e68f534d91e7dc",
+    "element_id": "fa999d832991c29765be0fddc7f238a4",
     "text": "InteractiveNWS (iNWS) (core partners only)​",
     "metadata": {
       "link_texts": [
@@ -1796,7 +1796,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "9cecaf70e25708315e26830f94d2919c",
+    "element_id": "9580f6297c37211fb366f1e59d411503",
     "text": "SKYWARN",
     "metadata": {
       "link_texts": [
@@ -1823,7 +1823,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "06532fe91e703b6b400d5f9ff31dd9e8",
+    "element_id": "851ca66e2323458e9c924163bb99acd7",
     "text": "News & Events",
     "metadata": {
       "link_texts": [
@@ -1850,7 +1850,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "6f003c7c0b9a267944c24adda3b914d5",
+    "element_id": "795ac7ae3971bff294b721501d74dbf4",
     "text": "Latest News",
     "metadata": {
       "link_texts": [
@@ -1877,7 +1877,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "c8e5e83eb87c8cd52e756b606fee2187",
+    "element_id": "64b88bf207bc9e5be36f76dccbb6d0dd",
     "text": "Calendar",
     "metadata": {
       "link_texts": [
@@ -1904,7 +1904,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "4b6357d4cd2e4a25c4caab02b59d4283",
+    "element_id": "f172cb117585e3d4e7a8393a8a6519cf",
     "text": "Meetings & Workshops",
     "metadata": {
       "link_texts": [
@@ -1931,7 +1931,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "f5d95af7e38d15a5097c20e0840af80d",
+    "element_id": "74760141d0e41cd172564404b0b8960f",
     "text": "NWS Aware Newsletter",
     "metadata": {
       "link_texts": [
@@ -1958,7 +1958,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "2d24a6ae0b625a2dad08c2b8fbe406c4",
+    "element_id": "9733c9c38469dd23afd7b597dab49b99",
     "text": "International",
     "metadata": {
       "link_texts": [
@@ -1985,7 +1985,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "e0997c1e5f9263ef4a3b65ce4968aafd",
+    "element_id": "e5001fdacf394b7f9c4c3f9f34576146",
     "text": "About",
     "metadata": {
       "link_texts": [
@@ -2012,7 +2012,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "3f5bc444181cb88436cfc24499a7b2e7",
+    "element_id": "1f50ae78d0d114df4cf7b85ec4406d13",
     "text": "Contact Us",
     "metadata": {
       "link_texts": [
@@ -2039,7 +2039,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "534039a3ec707215d30cdc01920ec755",
+    "element_id": "e4ce63b8883bcd95ebd12e3fa96e8391",
     "text": "What is WRN?",
     "metadata": {
       "link_texts": [
@@ -2066,7 +2066,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "e1a581c8c319523e24b889abfa33172b",
+    "element_id": "73f0dba1f046c21ba868d1eb481730f7",
     "text": "WRN FAQ",
     "metadata": {
       "link_texts": [
@@ -2093,7 +2093,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "38c67671a5bbdafd3b63b4a3d1b876cf",
+    "element_id": "1742d59e1c2a4c9f6baf9f9aca1a743c",
     "text": "WRN Brochure",
     "metadata": {
       "link_texts": [
@@ -2120,7 +2120,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "45828ad47207ec24b28fcd1718db57b3",
+    "element_id": "cf28ed666b2b8eae1de258ecfcff703b",
     "text": "Hazard Simplification",
     "metadata": {
       "link_texts": [
@@ -2147,7 +2147,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "7f8bb8906ed1f75e973b26ce2ebb8b77",
+    "element_id": "cc92487cc140fa8b2f6b8f7f86286925",
     "text": "IDSS Brochure",
     "metadata": {
       "link_texts": [
@@ -2174,7 +2174,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "c3a979d405bb3fec06297e6407935129",
+    "element_id": "6065a5f0c639fa44470e0e1ddcdbed79",
     "text": "Roadmap",
     "metadata": {
       "link_texts": [
@@ -2201,7 +2201,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "9078397a59d8c1e162e9afc48d310d2d",
+    "element_id": "4b2c57bd588f134f1039a9ea08dcdeb0",
     "text": "Strategic Plan",
     "metadata": {
       "link_texts": [
@@ -2228,7 +2228,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "28e3563022e36b7ce18c4de87cbca574",
+    "element_id": "fd0c42991b1e1edd982ec86937669852",
     "text": "WRN International",
     "metadata": {
       "link_texts": [
@@ -2255,7 +2255,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "967b37f09dbd521fe86887450e7e8e8e",
+    "element_id": "09a0f7fdc2b112a46595ad7101454f55",
     "text": "Social Science",
     "metadata": {
       "link_texts": [
@@ -2282,7 +2282,7 @@
   },
   {
     "type": "NarrativeText",
-    "element_id": "4ac0670891c3454935433d8774027c8b",
+    "element_id": "61e332911986928dc1a3562bb80844f1",
     "text": "The spring season is all about change – a rebirth both literally and figuratively. Even though the spring season doesn’t officially (astronomically, that is) begin until March 20 this year, climatologically, it starts March 1.",
     "metadata": {
       "languages": [
@@ -2303,7 +2303,7 @@
   },
   {
     "type": "NarrativeText",
-    "element_id": "0dd051a4564abc636e202c2b9f7512f5",
+    "element_id": "105c77dc98d892e7c4f5c491e803bf8b",
     "text": "As cold winter nights are replaced by the warmth of longer daylight hours, the National Weather Service invites you to do two important things that may save your life or the life of a loved one.",
     "metadata": {
       "languages": [
@@ -2324,7 +2324,7 @@
   },
   {
     "type": "NarrativeText",
-    "element_id": "46b15767951ae9fc4c601b8e36cc33ab",
+    "element_id": "5ea5abec3cfddf9055b95a824a661c6e",
     "text": "First, take steps to better prepare for the seasonal hazards weather can throw at you. This could include a spring cleaning of your storm shelter or ensuring your emergency kit is fully stocked. Take a look at our infographics and social media posts to help you become “weather-ready.”",
     "metadata": {
       "emphasized_text_contents": [
@@ -2351,7 +2351,7 @@
   },
   {
     "type": "NarrativeText",
-    "element_id": "b1dc548e86e3f01fcf45898f24cbdf87",
+    "element_id": "6d8e1ae2c6ffb4e834f50fa340ca826c",
     "text": "Second, encourage others to become Weather-Ready as well. Share the message by taking advantage of our vast array of weather safety content – everything posted on our Spring Safety website is freely available, and we encourage sharing on social media networks. Also remember those who are most vulnerable, like an elderly family member or neighbor who might have limited mobility or is isolated. Reach out to those who are at higher risk of being impacted by extreme weather, and help them get prepared. This simple act of caring could become heroic.",
     "metadata": {
       "emphasized_text_contents": [
@@ -2384,7 +2384,7 @@
   },
   {
     "type": "NarrativeText",
-    "element_id": "64d0bc7563e6ef8a6564b4e62153fe43",
+    "element_id": "4f4b4f9aad68f9886b3d401132c4e969",
     "text": "This spring, the campaign is focused on heat dangers. Heat illness and death can occur even in spring’s moderately warm weather. The majority of all heat-related deaths occur outside of heat waves and roughly a third of child hot car deaths occur outside of the summer months. Learn more by viewing the infographics that are now available.",
     "metadata": {
       "link_texts": [
@@ -2411,7 +2411,7 @@
   },
   {
     "type": "NarrativeText",
-    "element_id": "8297d050d6323c6da28d8766bd91d961",
+    "element_id": "ee34e12a038d9c639a0b699ff8d44fd9",
     "text": "Stay safe this spring, and every season, by being informed, prepared, and Weather-Ready.",
     "metadata": {
       "languages": [
@@ -2432,7 +2432,7 @@
   },
   {
     "type": "Image",
-    "element_id": "7ba56f7bdf3e5a1acab250c00aaebab9",
+    "element_id": "6dd853303f023fdad45942a14df297d9",
     "text": "",
     "metadata": {
       "image_url": "/images/wrn/Infographics/2023/outside-of-heatwaves.png",
@@ -2454,7 +2454,7 @@
   },
   {
     "type": "Image",
-    "element_id": "81a3e31aa4cb3f2745bf23bae6127d95",
+    "element_id": "c42032da1ff63ca284611c8ff4ae2e85",
     "text": "usa.gov",
     "metadata": {
       "image_url": "/css/images/usa_gov.png",
@@ -2482,7 +2482,7 @@
   },
   {
     "type": "NarrativeText",
-    "element_id": "15d5c9cbc6113bec58a292c1e121dfcc",
+    "element_id": "b15a4e0cd4a2d64414415d43fa5e177b",
     "text": "US Dept of Commerce National Oceanic and Atmospheric Administration National Weather Service News Around NOAA 1325 East West Highway Silver Spring, MD 20910 Comments? Questions? Please Contact Us.",
     "metadata": {
       "link_texts": [
@@ -2515,7 +2515,7 @@
   },
   {
     "type": "UncategorizedText",
-    "element_id": "bb350f3f5bb0eb82a0a37245f6a44bcc",
+    "element_id": "722feca2f3b94765423b7e9fa426c318",
     "text": "Disclaimer Information Quality Help Glossary",
     "metadata": {
       "link_texts": [
@@ -2548,7 +2548,7 @@
   },
   {
     "type": "NarrativeText",
-    "element_id": "32930e044c327b706f9c1fa4482e85c4",
+    "element_id": "47750beaedb848d192d6e87edfa054ab",
     "text": "Privacy Policy Freedom of Information Act (FOIA) About Us Career Opportunities",
     "metadata": {
       "link_texts": [

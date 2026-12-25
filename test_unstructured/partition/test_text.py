@@ -714,9 +714,9 @@ def test_partition_text_from_text_prefers_metadata_last_modified():
 def test_Text_element_assigns_id_hashes_that_are_unique_and_deterministic():
     ids = [element.id for element in partition_text(text="hello\nhello\nhello")]
     assert ids == [
-        "b9e98f0dfd75f6b84f519ed0ca83dafd",
-        "ea34bddd31b7d1a5f2ed3192e05f2f93",
-        "a0e23438e99a3618c59248facda678dd",
+        "7029f0d172a24c304b9b93e76e502c64",
+        "d916f4a08f41370e1ea1ed6b3d518f64",
+        "66b70006b26b35b72a18f6375e5a8205",
     ]
 
 

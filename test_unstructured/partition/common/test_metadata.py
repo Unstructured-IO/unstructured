@@ -586,21 +586,27 @@ def test_partition_html_parent_child_relationships_preserved_with_hash_ids():
     assert child.metadata.parent_id == title.id
 
 
-def test_assign_hash_ids_gives_colliding_elements_distinct_ids():
+def test_assign_hash_ids_gives_the_same_ids_to_a_whole_document_and_to_its_separate_pages():
     """Element 12 of page 1 and element 2 of page 11 used to share one hash (see #4675)."""
-    page_1 = ElementMetadata(filename="foo.bar", page_number=1)
-    page_11 = ElementMetadata(filename="foo.bar", page_number=11)
-    elements: list[Element] = [Text(text=f"line {idx}", metadata=page_1) for idx in range(12)]
-    # -- "foo.bar" + "Repeated" + "1" + "12" and "foo.bar" + "Repeated" + "11" + "2" are both
-    # -- "foo.barRepeated112", so these two elements collide
-    elements.append(Text(text="Repeated", metadata=page_1))
-    elements.extend(Text(text=f"line {idx}", metadata=page_11) for idx in range(2))
-    elements.append(Text(text="Repeated", metadata=page_11))
 
-    # -- WHEN --
-    elements = _assign_hash_ids(elements)
-    ids = [e.id for e in elements]
+    def page(page_number: int, n_lines: int) -> list[Element]:
+        lines = [f"line {idx}" for idx in range(n_lines)]
+        elements: list[Element] = [
+            Text(text=text, metadata=ElementMetadata(filename="foo.bar", page_number=page_number))
+            for text in [*lines, "Repeated", "Child"]
+        ]
+        elements[-1].metadata.parent_id = elements[-2].id
+        return elements
 
-    # -- THEN -- every element of the document gets its own id, and the ids stay deterministic --
-    assert len(ids) == len(set(ids)), "Elements with colliding hash inputs must get unique ids"
-    assert ids == [e.id for e in _assign_hash_ids(copy.deepcopy(elements))]
+    def ids(elements: list[Element]) -> list[tuple[str, str | None]]:
+        return [(e.id, e.metadata.parent_id) for e in _assign_hash_ids(elements)]
+
+    whole_document = ids(page(1, 12) + page(11, 2))
+
+    assert len({id for id, _ in whole_document}) == 18
+    # -- each child refers to the "Repeated" element of its own page --
+    assert whole_document[13][1] == whole_document[12][0]
+    assert whole_document[17][1] == whole_document[16][0]
+    # -- and neither splitting the document nor reordering its pages changes an id --
+    assert ids(page(1, 12)) + ids(page(11, 2)) == whole_document
+    assert ids(page(11, 2) + page(1, 12)) == whole_document[14:] + whole_document[:14]

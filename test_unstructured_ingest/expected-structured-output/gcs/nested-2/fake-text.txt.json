@@ -1,7 +1,7 @@
 [
   {
     "type": "NarrativeText",
-    "element_id": "fc01503614e0f12f585427cccf81cf86",
+    "element_id": "43fd8327b799a65b630bde56ff6a2be7",
     "text": "This is a test document to use for unit tests.",
     "metadata": {
       "languages": [
@@ -23,7 +23,7 @@
   },
   {
     "type": "Address",
-    "element_id": "d06d10c0722ac08a2488076a48e858d5",
+    "element_id": "b26604b01ab06e21b9b21bb3d429f25e",
     "text": "Doylestown, PA 18901",
     "metadata": {
       "languages": [
@@ -45,7 +45,7 @@
   },
   {
     "type": "Title",
-    "element_id": "a190164de573571375ecf759a5027a3a",
+    "element_id": "a0c2ae4f7d612fdc00ce85b152664258",
     "text": "Important points:",
     "metadata": {
       "languages": [
@@ -67,7 +67,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "64c58eb106608ad05424e47bbcdef7dc",
+    "element_id": "9707d8b6406972cb312e1bc81b0f803e",
     "text": "Hamburgers are delicious",
     "metadata": {
       "languages": [
@@ -89,7 +89,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "9210d7882755a60fc82272a0e93df94f",
+    "element_id": "08e1ead7197f55e3052717cfb78d9c2c",
     "text": "Dogs are the best",
     "metadata": {
       "languages": [
@@ -111,7 +111,7 @@
   },
   {
     "type": "ListItem",
-    "element_id": "970dd4ac687529e2d2126e0a51cb7c27",
+    "element_id": "ee1123006541d45604e13776fe46e7ff",
     "text": "I love fuzzy blankets",
     "metadata": {
       "languages": [

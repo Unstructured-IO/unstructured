@@ -1,7 +1,7 @@
 [
   {
     "type": "NarrativeText",
-    "element_id": "4196fe41da19e8657761ecffcafd3d2f",
+    "element_id": "a140ada294294330bf92d20280ccdcee",
     "text": "Jane. This is a test of sending you an email from Salesforce! _____________________________________________________________________ Powered by Salesforce http://www.salesforce.com/",
     "metadata": {
       "languages": [
@@ -29,7 +29,7 @@
   },
   {
     "type": "Image",
-    "element_id": "f714fa214dac2f441515c4f28370d279",
+    "element_id": "eacaf8ce74c7d27717e20fca84a0e3cf",
     "text": "",
     "metadata": {
       "image_url": "https://unstructuredio-dev-ed.develop.my.salesforce.com/servlet/servlet.ImageServer?oid=00DHu0000018RDe&esid=018Hu00001JMmTZ&from=int",

@@ -6,6 +6,8 @@ import dataclasses as dc
 import enum
 import functools
 import hashlib
+import json
+import numbers
 import os
 import pathlib
 import uuid
@@ -922,23 +924,27 @@ class Element(abc.ABC):
         """Calculates and assigns a deterministic hash as an ID.
 
         The hash ID is based on element's text, sequence number on page,
-        page number and its filename.
+        page number and its filename. It is the first 32 hex digits of the SHA-256 of the compact
+        JSON array `[filename, text, page_number, sequence_number]`. Stored IDs depend on this
+        encoding, so any change to it is a breaking change.
 
         Args:
             sequence_number: index on page
 
         Returns: new ID value
         """
-        # -- concatenating the fields without a separator makes element 12 of page 1 and
-        # -- element 2 of page 11 hash the same input, so both get the same id (#4675). A
-        # -- separator alone still collides when a field holds it; repr() of the tuple is
-        # -- unambiguous for every field value and depends on this element only.
-        # -- str()/int() keep the hash input plain: OCR hands us numpy scalars, whose repr
-        # -- ("np.str_('...')") changes with the NumPy major version.
-        page = self.metadata.page_number
-        text, page = str(self.text), None if page is None else int(page)
-        data = repr((self.metadata.filename, text, page, sequence_number))
-        self._element_id = hashlib.sha256(data.encode()).hexdigest()[:32]
+        # -- JSON keeps the fields apart. Joined without a separator, element 12 of page 1 and
+        # -- element 2 of page 11 had the same hash input (#4675). `repr()` would keep them apart
+        # -- too, but its output changes with the Unicode tables of the Python version. Without
+        # -- `ensure_ascii=False`, two surrogates would encode the same as the character they form.
+        data = json.dumps(
+            [self.metadata.filename, self.text, self.metadata.page_number, sequence_number],
+            ensure_ascii=False,
+            separators=(",", ":"),
+            # -- only called for a value JSON has no type for, such as a NumPy integer from OCR --
+            default=lambda value: int(value) if isinstance(value, numbers.Integral) else str(value),
+        )
+        self._element_id = hashlib.sha256(data.encode("utf-8", "surrogatepass")).hexdigest()[:32]
         return self.id
 
     @property
