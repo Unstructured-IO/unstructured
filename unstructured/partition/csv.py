@@ -838,10 +838,36 @@ def _delimiter_sample(text: str) -> str:
     return _QUOTED_SAMPLE_FIELD.sub(r'"x\1', text) if '"' in text else text
 
 
+# -- a cell holding one number, such as "2", "1,5", "-1.234,56" or "$1,234", or no text at all --
+_NUMBER_CELL = re.compile(r"[^\w,]*(?:\d[\d.,]*[^\w.,]*)?")
+
+
+def _delimiter_beside_numbers(sample: str) -> str | None:
+    """The delimiter in `sample` when its commas belong to numbers, as in "A;1,5", else `None`.
+
+    `csv.Sniffer` prefers a comma to a delimiter that is as regular, and the comma of a number is
+    on every row that holds one. The delimiter found here is on every line equally often and has a
+    column of numbers beside it, some with a comma. The first line can be a header, so the column
+    is looked for below it.
+    """
+    lines = [line for line in sample.split("\n") if line.strip()]
+    for delimiter in _SNIFFED_DELIMITERS.replace(",", ""):
+        counts = {line.count(delimiter) for line in lines}
+        if len(counts) != 1 or 0 in counts:
+            continue
+        for column in zip(*(line.split(delimiter) for line in lines[1:] or lines)):
+            if any("," in cell for cell in column) and all(map(_NUMBER_CELL.fullmatch, column)):
+                return delimiter
+    return None
+
+
 def _sniff_delimiter(first_line: str) -> str:
     """Sniff common field separators on the first line, treating other text as one column."""
+    sample = _delimiter_sample(first_line)
+    if delimiter := _delimiter_beside_numbers(sample):
+        return delimiter
     try:
-        return csv.Sniffer().sniff(_delimiter_sample(first_line), _SNIFFED_DELIMITERS).delimiter
+        return csv.Sniffer().sniff(sample, _SNIFFED_DELIMITERS).delimiter
     except csv.Error:
         return _ONE_COLUMN_DELIMITER
 
@@ -1121,6 +1147,8 @@ class _CsvPartitioningContext:
 
         try:
             sample = _delimiter_sample(_normalize_line_endings(data))
+            if delimiter := _delimiter_beside_numbers(sample):
+                return delimiter
             return sniffer.sniff(sample, delimiters=_CSV_DELIMITERS).delimiter
         except csv.Error:
             # -- sniffing will fail on single-column csv as no default can be assumed --
