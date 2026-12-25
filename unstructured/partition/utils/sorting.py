@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from math import isfinite
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -16,7 +17,7 @@ if TYPE_CHECKING:
 
 def coordinates_to_bbox(coordinates: CoordinatesMetadata) -> tuple[int, int, int, int]:
     """
-    Convert coordinates to a bounding box representation.
+    Convert coordinates to an integer bounding box, keeping positive extents at least one pixel.
 
     Parameters:
         coordinates (CoordinatesMetadata): Metadata containing points to represent the bounding box.
@@ -29,15 +30,24 @@ def coordinates_to_bbox(coordinates: CoordinatesMetadata) -> tuple[int, int, int
     points = coordinates.points
     left, top = points[0]
     right, bottom = points[2]
-    return int(left), int(top), int(right), int(bottom)
+    new_left, new_top, new_right, new_bottom = int(left), int(top), int(right), int(bottom)
+    # Truncation can collapse a thin fractional box, so restore one pixel where it had an extent.
+    if right > left:
+        new_right = max(new_left + 1, new_right)
+    if bottom > top:
+        new_bottom = max(new_top + 1, new_bottom)
+    return new_left, new_top, new_right, new_bottom
 
 
-def shrink_bbox(bbox: tuple[int, int, int, int], shrink_factor) -> tuple[int, int, int, int]:
+def shrink_bbox(
+    bbox: tuple[float, float, float, float],
+    shrink_factor,
+) -> tuple[int, int, int, int]:
     """
     Shrink a bounding box by a given shrink factor while maintaining its top and left.
 
     Parameters:
-        bbox (tuple[int, int, int, int]): The original bounding box represented by
+        bbox (tuple[float, float, float, float]): The original bounding box represented by
         (left, top, right, bottom).
         shrink_factor (float): The factor by which to shrink the bounding box (0.0 to 1.0).
 
@@ -56,12 +66,17 @@ def shrink_bbox(bbox: tuple[int, int, int, int], shrink_factor) -> tuple[int, in
 
     new_right = right - dw
     new_bottom = bottom - dh
+    # A positive scaled extent must occupy at least one pixel in the projection grid.
+    if new_width > 0:
+        new_right = max(int(left) + 1, new_right)
+    if new_height > 0:
+        new_bottom = max(int(top) + 1, new_bottom)
     return int(left), int(top), int(new_right), int(new_bottom)
 
 
 def coord_has_valid_points(coordinates: CoordinatesMetadata) -> bool:
     """
-    Verifies all 4 points in a coordinate exist and are positive.
+    Verifies all 4 points in a coordinate exist and are finite and nonnegative.
     """
     if not coordinates:
         return False
@@ -71,9 +86,9 @@ def coord_has_valid_points(coordinates: CoordinatesMetadata) -> bool:
         if len(point) != 2:
             return False
         try:
-            if point[0] < 0 or point[1] < 0:
+            if not all(isfinite(value) and value >= 0 for value in point):
                 return False
-        except TypeError:
+        except (TypeError, OverflowError):
             return False
     return True
 
@@ -94,6 +109,17 @@ def bbox_is_valid(bbox: Any) -> bool:
         except TypeError:
             return False
     return True
+
+
+def _xy_cut_order(
+    boxes: list[tuple[int, int, int, int]], shrink_factor: float, direction: str
+) -> list[int]:
+    if not boxes or shrink_factor == 0:
+        return sorted(range(len(boxes)), key=lambda i: (boxes[i][1], boxes[i][0]))
+    cut = recursive_xy_cut_swapped if direction == "x" else recursive_xy_cut
+    order: list[int] = []
+    cut(np.asarray(boxes, dtype=int), np.arange(len(boxes)), order)
+    return order
 
 
 def sort_page_elements(
@@ -161,15 +187,7 @@ def sort_page_elements(
             shrunken_bbox = shrink_bbox(bbox, shrink_factor)
             shrunken_bboxes.append(shrunken_bbox)
 
-        res: list[int] = []
-        xy_cut_sorting_func = (
-            recursive_xy_cut_swapped if xy_cut_primary_direction == "x" else recursive_xy_cut
-        )
-        xy_cut_sorting_func(
-            np.asarray(shrunken_bboxes).astype(int),
-            np.arange(len(shrunken_bboxes)),
-            res,
-        )
+        res = _xy_cut_order(shrunken_bboxes, shrink_factor, xy_cut_primary_direction)
         sorted_page_elements = [page_elements[i] for i in res]
     elif sort_mode == SORT_MODE_BASIC:
         if not _coords_ok(strict_points=False):
@@ -199,15 +217,7 @@ def sort_bboxes_by_xy_cut(
         shrunken_bbox = shrink_bbox(bbox, shrink_factor)
         shrunken_bboxes.append(shrunken_bbox)
 
-    res: list[int] = []
-    xy_cut_sorting_func = (
-        recursive_xy_cut_swapped if xy_cut_primary_direction == "x" else recursive_xy_cut
-    )
-    xy_cut_sorting_func(
-        np.asarray(shrunken_bboxes).astype(int),
-        np.arange(len(shrunken_bboxes)),
-        res,
-    )
+    res = _xy_cut_order(shrunken_bboxes, shrink_factor, xy_cut_primary_direction)
     return res
 
 
@@ -225,9 +235,9 @@ def sort_text_regions(
     bboxes = elements.element_coords
 
     def _bboxes_ok(strict_points: bool):
-        if np.isnan(bboxes).any():
+        if not np.isfinite(bboxes).all():
             trace_logger.detail(  # type: ignore
-                "some or all elements are missing bboxes, skipping sort",
+                "some or all elements have nonfinite bboxes, skipping sort",
             )
             return False
 
