@@ -142,6 +142,22 @@ def test_read_response_text_without_an_explicit_encoding(content_type: str, body
     assert read_response_text(http_response(body, content_type)) == text
 
 
+@pytest.mark.parametrize(
+    "content_type",
+    [
+        # -- `Message.get_content_charset()` raises `TypeError` on Python 3.11 and 3.12 --
+        "text/html; charset*=x; charset*0=y",
+        # -- and `ValueError` for an index with more digits than `int()` converts --
+        f"text/html; charset*{'1' * 4301}=x",
+    ],
+    ids=["mixed-charset-parameters", "huge-continuation-index"],
+)
+def test_read_response_text_ignores_a_malformed_charset_parameter(content_type: str):
+    response = http_response("Le café est fermé.".encode("latin-1"), content_type)
+
+    assert read_response_text(response) == "Le café est fermé."
+
+
 def test_read_response_text_prefers_an_explicit_encoding_to_the_declared_charset():
     body = "Türkçe bir cümle: şu güzel çiçekler.".encode("cp1254")
 

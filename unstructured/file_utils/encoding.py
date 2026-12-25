@@ -243,7 +243,12 @@ def read_response_text(response: "requests.Response", encoding: Optional[str] = 
     # charset and when it declares none, so read the charset from the header itself.
     header = Message()
     header["Content-Type"] = response.headers.get("Content-Type", "")
-    if not header.get_content_charset():
+    try:
+        declared_charset = header.get_content_charset()
+    except (TypeError, ValueError):  # -- malformed charset parameter, which `requests` ignores --
+        return response.text
+
+    if not declared_charset:
         try:
             return response.content.decode("utf-8-sig")
         except UnicodeDecodeError:
