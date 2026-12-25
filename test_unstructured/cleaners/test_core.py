@@ -1,4 +1,5 @@
 import re
+import sys
 
 import pytest
 
@@ -67,6 +68,9 @@ def test_clean_bullets(text, expected):
         ("1..2.3 four", "1..2.3 four"),
         ("Fig. 2: The relationship", "Fig. 2: The relationship"),
         ("23 is everywhere", "23 is everywhere"),
+        ("", ""),
+        ("   ", "   "),
+        ("\n", "\n"),
     ],
 )
 def test_clean_ordered_bullets(text, expected):
@@ -83,7 +87,7 @@ def test_clean_ordered_bullets(text, expected):
         ("She had a ﬂower in her hair.", "She had a flower in her hair."),
         ("The coﬃn was placed in the grave.", "The coffin was placed in the grave."),
         ("The buﬄe zone was clearly marked.", "The buffle zone was clearly marked."),
-        ("The craﬅsman worked with dedication.", "The craftsman worked with dedication."),
+        ("The laﬅ chapter was the best.", "The last chapter was the best."),
         ("The symbol ʪ is very rare.", "The symbol ls is very rare."),
         ("The word 'cœur' means 'heart' in French.", "The word 'coeur' means 'heart' in French."),
         ("The word 'Œuvre' refers to the works", "The word 'OEuvre' refers to the works"),
@@ -105,6 +109,12 @@ def test_clean_ligatures(text, expected):
         ("\x93A lovely quote!\x94", "“A lovely quote!”"),
         ("\x91A lovely quote!\x92", "‘A lovely quote!’"),
         ("Our dog&apos;s bowl.", "Our dog's bowl."),
+        # UTF-8 en dash (E2 80 93) and em dash (E2 80 94) decoded with the wrong codec
+        ("pages 10â\x80“12", "pages 10–12"),
+        ("wait â\x80” no", "wait — no"),
+        # The same dashes as they arrive: UTF-8 bytes decoded as Latin-1
+        ("pages 10–12".encode().decode("latin-1"), "pages 10–12"),
+        ("wait — no".encode().decode("latin-1"), "wait — no"),
     ],
 )
 def test_replace_unicode_quotes(text, expected):
@@ -142,12 +152,27 @@ def test_remove_punctuation(text, expected):
 
 
 @pytest.mark.parametrize(
+    ("exclude_punctuation", "expected"),
+    [
+        (["!"], "Hello world! 3 + 4 ~ 7"),
+        (["~", "+"], "Hello world 3 + 4 ~ 7"),
+        (["!", "!"], "Hello world! 3 + 4 ~ 7"),
+    ],
+)
+def test_remove_sentence_punctuation_excludes(exclude_punctuation, expected):
+    text = "Hello, world! 3 + 4 ~ 7."
+    assert core.remove_sentence_punctuation(text, exclude_punctuation) == expected
+
+
+@pytest.mark.parametrize(
     ("text", "expected"),
     [
         ("RISK\n\nFACTORS", "RISK FACTORS"),
         ("Item\xa01A", "Item 1A"),
         ("  Risk factors ", "Risk factors"),
         ("Risk   factors ", "Risk factors"),
+        ("RISK\r\nFACTORS", "RISK FACTORS"),
+        ("RISK\rFACTORS", "RISK FACTORS"),
     ],
 )
 def test_clean_extra_whitespace(text, expected):
@@ -191,6 +216,14 @@ def test_clean_trailing_punctuation(text, expected):
         ("DESC: A great SUMMARY", r"(SUMMARY|DESC):", False, True, "A great SUMMARY"),
         ("SUMMARY: A great SUMMARY", r"(SUMMARY|DESC):", False, False, " A great SUMMARY"),
         ("summary: A great SUMMARY", r"(SUMMARY|DESC):", True, True, "A great SUMMARY"),
+        ("SUMMARY: A great DESC: line", r"SUMMARY:|DESC:", False, True, "A great DESC: line"),
+        ("A great DESC: line", r"SUMMARY:|DESC:", False, True, "A great DESC: line"),
+        ("summary: A great SUMMARY", r"(?i)summary:", False, True, "A great SUMMARY"),
+        ("A great SUMMARY", r"(?i)summary:", False, True, "A great SUMMARY"),
+        ("desc: A SUMMARY: line", r"(?i)summary:|desc:", False, True, "A SUMMARY: line"),
+        ("summary: A great SUMMARY", r"(?# prefix)(?i)summary:", False, True, "A great SUMMARY"),
+        ("A great SUMMARY", r"(?# prefix)(?i)summary:", False, True, "A great SUMMARY"),
+        ("desc: A SUMMARY: x", "(?x) # label\n(?i) summary: | desc:", False, True, "A SUMMARY: x"),
     ],
 )
 def test_clean_prefix(text, pattern, ignore_case, strip, expected):
@@ -204,10 +237,67 @@ def test_clean_prefix(text, pattern, ignore_case, strip, expected):
         ("The END! STOP", r"(END|STOP)", False, True, "The END!"),
         ("The END! END", r"(END|STOP)", False, False, "The END! "),
         ("The END! end", r"(END|STOP)", True, True, "The END!"),
+        ("The END sign. STOP", r"END|STOP", False, True, "The END sign."),
+        ("The END sign.", r"END|STOP", False, True, "The END sign."),
+        ("Report END", r"(?i)end", False, True, "Report"),
+        ("Report", r"(?i)end", False, True, "Report"),
+        ("The end sign. stop", r"(?i)end|stop", False, True, "The end sign."),
+        ("Report END\nNext", r"(?m)END", False, True, "Report \nNext"),
+        ("Report END", r"(?i)(?s)end", False, True, "Report"),
+        ("Report END", r"(?i:end)", False, True, "Report"),
+        ("Report END end", r"(?x) end  # lower-case only", False, True, "Report END"),
+        ("Report END", r"(?# suffix)(?i)end", False, True, "Report"),
+        ("Report", r"(?# suffix)(?i)end", False, True, "Report"),
+        ("Report END", r"(?i)(?# between)(?s)end", False, True, "Report"),
+        ("Report END", "(?x)  # readable expression\n(?i) end", False, True, "Report"),
+        ("Report", "(?x)  # readable expression\n(?i) end", False, True, "Report"),
+        ("The end sign. stop", "(?x) (?i) end | stop", False, True, "The end sign."),
+        ("Report END", r"(?#\))(?i)end", False, False, "Report "),
+        ("Report", r"(?#\))(?i)end", False, False, "Report"),
+        ("Report END", r"(?#\\)(?i)end", False, False, "Report "),
+        ("Report END", r"(?#\\\))(?i)end", False, False, "Report "),
+        ("Report END end", "(?x) # continued \\\n(?i) end", False, False, "Report END end"),
+        ("Report END", "(?x) # ends here \\\\\n(?i) end", False, False, "Report "),
     ],
 )
 def test_clean_postfix(text, pattern, ignore_case, strip, expected):
     assert core.clean_postfix(text, pattern, ignore_case, strip) == expected
+
+
+@pytest.mark.parametrize(
+    ("cleaner", "text", "pattern", "expected"),
+    [
+        (core.clean_prefix, "END Report", r"(?t)END", " Report"),
+        (core.clean_prefix, "Report", r"(?t)END", "Report"),
+        (core.clean_postfix, "Report END", r"(?t)END", "Report "),
+        (core.clean_postfix, "Report", r"(?t)END", "Report"),
+    ],
+)
+def test_clean_prefix_and_postfix_keep_the_template_flag(cleaner, text, pattern, expected):
+    if sys.version_info >= (3, 13):
+        with pytest.raises(re.error):
+            cleaner(text, pattern, strip=False)
+    else:
+        assert cleaner(text, pattern, strip=False) == expected
+
+
+@pytest.mark.parametrize("text", ["keep DELETE here", "nothing to remove"])
+@pytest.mark.parametrize(
+    ("cleaner", "pattern"),
+    [(core.clean_prefix, r")|DELETE("), (core.clean_postfix, r"DELETE)|(")],
+)
+def test_clean_prefix_and_postfix_reject_malformed_patterns(cleaner, pattern, text):
+    with pytest.raises(re.error):
+        cleaner(text, pattern, strip=False)
+
+
+def test_malformed_pattern_leaves_text_element_unchanged():
+    from unstructured.documents.elements import Text
+
+    element = Text("keep DELETE here")
+    with pytest.raises(re.error):
+        element.apply(lambda s: core.clean_postfix(s, r"DELETE)|(", strip=False))
+    assert element.text == "keep DELETE here"
 
 
 def test_group_broken_paragraphs():
@@ -246,6 +336,41 @@ At the end of the lane the fox met a friendly bear."""
     )
 
 
+def test_blank_line_grouper_splits_on_the_default_blank_line():
+    text = """The big red fox
+is walking down the lane.
+
+At the end of the lane
+the fox met a friendly bear."""
+
+    assert (
+        core.blank_line_grouper(text)
+        == """The big red fox is walking down the lane.
+
+At the end of the lane the fox met a friendly bear."""
+    )
+
+
+def test_blank_line_grouper_splits_on_the_paragraph_split_it_is_given():
+    text = """The big red fox
+
+is walking down the lane.
+
+
+At the end of the lane
+
+the fox met a friendly bear."""
+
+    para_split_re = re.compile(r"(\s*\n\s*){3}")
+
+    assert (
+        core.blank_line_grouper(text, paragraph_split=para_split_re)
+        == """The big red fox is walking down the lane.
+
+At the end of the lane the fox met a friendly bear."""
+    )
+
+
 def test_group_broken_paragraphs_with_bullets():
     text = """○The big red fox
 is walking down the lane.
@@ -256,6 +381,172 @@ the fox met a friendly bear."""
         "○The big red fox is walking down the lane. ",
         "○At the end of the lane the fox met a friendly bear.",
     ]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # -- short items, which used to lose their bullets to the short-lines split --
+        ("Shopping list:\n• milk\n• bread", "Shopping list:\n\n• milk \n\n• bread"),
+        (
+            "Tasks:\n\u25cf write the tests\n\u25cf ship it",
+            "Tasks:\n\n\u25cf write the tests \n\n\u25cf ship it",
+        ),
+        ("Items:\n\u25cbitem one\n\u25cbitem two", "Items:\n\n\u25cbitem one \n\n\u25cbitem two"),
+        # -- long items, which used to be joined into the lead-in line --
+        (
+            "Shopping list:\n• fresh milk and cheese from the farm market\n• bread",
+            "Shopping list:\n\n• fresh milk and cheese from the farm market \n\n• bread",
+        ),
+        # -- a spaced sign after the bullet stays part of the item --
+        (
+            "Allowed temperature offsets for this process:\n• - 5 \u00b0C\n• 0 \u00b0C",
+            "Allowed temperature offsets for this process:\n\n• - 5 \u00b0C \n\n• 0 \u00b0C",
+        ),
+        # -- the next lead-in starts a part of its own, also with indented bullets --
+        (
+            "Fruits:\n• apple\nVegetables:\n• carrot",
+            "Fruits:\n\n• apple\n\nVegetables:\n\n• carrot",
+        ),
+        (
+            "Fruits:\n  • Buy fresh apples from the local orchard\nVegetables:\n  • carrot",
+            "Fruits:\n\n• Buy fresh apples from the local orchard\n\nVegetables:\n\n• carrot",
+        ),
+    ],
+)
+def test_group_broken_paragraphs_keeps_a_bulleted_list_after_its_lead_in_line(
+    text: str, expected: str
+):
+    assert core.group_broken_paragraphs(text) == expected
+
+
+@pytest.mark.parametrize(
+    "paragraph",
+    [
+        # -- "-", "*" and "·" can also start a line as a sign, emphasis or an operator --
+        "Steps:\n- first\n- second\n",
+        "Steps:\n* first\n* second\n",
+        "Shopping list:\n\u00b7 milk\n\u00b7 bread\n",
+        "Shopping list:\n• milk\n- bread\n",
+        "These rules must be followed\n*without exception* in all deployments.\n",
+        # -- a bullet inside a line can be an inline item --
+        "Shopping list:\n• milk • eggs • bread\n",
+        "Shopping list: • fresh milk and eggs\n• bread\n",
+        # -- a line that starts with "e " can be an OCR bullet --
+        "Steps:\n• first\ne second\n",
+        # -- a bullet line without a lead-in line --
+        "The results of the experiment were clear\n• nobody in the lab had expected them.\n",
+        # -- a line after an item that is not the next lead-in can continue the item or prose --
+        "Observations:\n• Ice formed on the lake\nThe temperature dropped overnight.\n",
+        "Requirements:\n• install the latest Python release and then\n  configure it\n• pip\n",
+    ],
+)
+def test_split_off_bullet_lists_keeps_an_ambiguous_paragraph_whole(paragraph: str):
+    assert core._split_off_bullet_lists(paragraph) == [paragraph]
+
+
+@pytest.mark.parametrize("sep", ["\n", "\r\n"])
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # -- the bullet splitters downstream would cut at a glyph inside an item or a lead-in --
+        (
+            "Requirements:\n• Tighten the bolt to 10 N\u00b7m of torque\n",
+            "Requirements: • Tighten the bolt to 10 N\u00b7m of torque ",
+        ),
+        (
+            "Requirements:\n• This installation must always be *really* safe\n",
+            "Requirements: • This installation must always be *really* safe ",
+        ),
+        (
+            "Required *production* settings:\n• Install the latest Python version first and"
+            " keep it updated\n",
+            "Required *production* settings: • Install the latest Python version first and keep"
+            " it updated ",
+        ),
+        (
+            "Calculations:\n• Multiply the two numbers 3 \u00b7 4 to get twelve\n",
+            "Calculations: • Multiply the two numbers 3 \u00b7 4 to get twelve ",
+        ),
+        (
+            "Calculations:\n• Multiply the two numbers 3 \u2219 4 to get twelve\n",
+            "Calculations: • Multiply the two numbers 3 \u2219 4 to get twelve ",
+        ),
+        # -- also when an earlier list in the paragraph would have been split off --
+        (
+            "Fruits:\n• apple\nVegetables:\n• carrots, about 2 \u00b7 3 kg of them from the"
+            " farm market\n",
+            "Fruits: • apple Vegetables: • carrots, about 2 \u00b7 3 kg of them from the farm"
+            " market ",
+        ),
+    ],
+)
+def test_group_broken_paragraphs_keeps_a_lead_in_list_with_an_inline_bullet_glyph_as_before(
+    text: str, expected: str, sep: str
+):
+    text = text.replace("\n", sep)
+
+    assert core._split_off_bullet_lists(text) == [text]
+    assert core.group_broken_paragraphs(text) == expected
+
+
+@pytest.mark.parametrize("sep", ["\n", "\r\n"])
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # -- the bullet matcher downstream reads no bullet when another glyph follows it --
+        (
+            "Allowed temperature offsets for this process:\n•- 5 \u00b0C\n• 0 \u00b0C\n",
+            "Allowed temperature offsets for this process: •- 5 \u00b0C • 0 \u00b0C ",
+        ),
+        (
+            "Allowed temperature offsets for this process:\n•\u2013 5 \u00b0C\n• 0 \u00b0C\n",
+            "Allowed temperature offsets for this process: •\u2013 5 \u00b0C • 0 \u00b0C ",
+        ),
+        # -- also when an earlier list in the paragraph would have been split off --
+        (
+            "Fruits:\n• apple\nAllowed temperature offsets for this process:\n•- 5 \u00b0C\n",
+            "Fruits: • apple Allowed temperature offsets for this process: •- 5 \u00b0C ",
+        ),
+    ],
+)
+def test_group_broken_paragraphs_keeps_a_lead_in_list_with_a_glyph_after_its_bullet_as_before(
+    text: str, expected: str, sep: str
+):
+    text = text.replace("\n", sep)
+
+    assert core._split_off_bullet_lists(text) == [text]
+    assert core.group_broken_paragraphs(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "Document title\fDocument subtitle\n• check\n",
+            "Document title\n\nDocument subtitle\n\n• check",
+        ),
+        ("Document title\fDocument subtitle\n", "Document title\n\nDocument subtitle"),
+        # -- a custom line_split keeps its own split, inside a list too --
+        ("Items:\n• first\f• second\n", "Items:\n\n• first\n\n• second"),
+        (
+            "Items:\n• first\fNotes after the list\n",
+            "Items:\n\n• first\n\nNotes after the list",
+        ),
+    ],
+)
+def test_group_broken_paragraphs_splits_the_lines_around_a_list_with_a_custom_line_split(
+    text: str, expected: str
+):
+    line_split = re.compile(r"\s*[\n\f]\s*")
+    assert core.group_broken_paragraphs(text, line_split=line_split) == expected
+
+
+def test_split_off_bullet_lists_keeps_a_long_wrapped_list_item_whole():
+    continuation = "\n".join(f"and then wrapped line {i} of the item" for i in range(20000))
+    text = f"Steps:\n• the first item starts here\n{continuation}\n• second"
+
+    assert core._split_off_bullet_lists(text) == [text]
 
 
 def test_group_bullet_paragraph_with_e_bullets():
@@ -406,6 +697,28 @@ def test_clean(text, extra_whitespace, dashes, bullets, lowercase, trailing_punc
         )
         == expected
     )
+
+
+def test_clean_extra_whitespace_with_index_run_treats_carriage_return_as_whitespace():
+    text = "BOLD\rLINK  https://example.com"
+    cleaned, moved_indices = core.clean_extra_whitespace_with_index_run(text)
+
+    assert cleaned == "BOLD LINK https://example.com"
+    assert core.index_adjustment_after_clean_extra_whitespace(
+        text.index("https://example.com"), moved_indices
+    ) == cleaned.index("https://example.com")
+
+
+def test_clean_extra_whitespace_with_index_run_maps_offsets_across_crlf():
+    # Collapses before and just after the target: the mapping must be read at the original
+    # position, or the offset lands on the space before "GO".
+    text = "a\r\nb\r\nc\r\nGO\r\nd"
+    cleaned, moved_indices = core.clean_extra_whitespace_with_index_run(text)
+
+    assert cleaned == "a b c GO d"
+    assert core.index_adjustment_after_clean_extra_whitespace(
+        text.index("GO"), moved_indices
+    ) == cleaned.index("GO")
 
 
 def test_bytes_string_to_string():

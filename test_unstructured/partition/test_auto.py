@@ -9,6 +9,7 @@ import tempfile
 import time
 import warnings
 from importlib import import_module
+from types import SimpleNamespace
 from typing import Iterator
 from unittest.mock import MagicMock, patch
 
@@ -1177,6 +1178,58 @@ def test_auto_partition_from_url_without_providing_content_type():
     assert all(e.metadata.url == url for e in elements)
 
 
+def test_auto_partition_from_url_detects_file_type_when_served_as_octet_stream(
+    request: FixtureRequest,
+):
+    # -- many servers, GitHub raw among them, send a PDF as "application/octet-stream" --
+    with open(example_doc_path("pdf/layout-parser-paper-fast.pdf"), "rb") as f:
+        content = f.read()
+    function_mock(
+        request,
+        "unstructured.partition.auto.safe_get",
+        return_value=SimpleNamespace(
+            status_code=200,
+            ok=True,
+            headers={"Content-Type": "application/octet-stream"},
+            content=content,
+            encoding=None,
+        ),
+    )
+
+    elements = partition(url="https://example.com/files/12345", strategy=PartitionStrategy.FAST)
+
+    assert len(elements) > 0
+    assert all(e.metadata.filetype == "application/pdf" for e in elements)
+
+
+@pytest.mark.parametrize(
+    ("file_name", "content_type", "filetype"),
+    [("stanley-cups.csv", "text/csv", "text/csv"), ("stanley-cups.tsv", "text/tsv", "text/tsv")],
+)
+def test_auto_partition_fetches_a_CSV_or_TSV_document_from_url_with_one_safe_fetch(
+    request: FixtureRequest, file_name: str, content_type: str, filetype: str
+):
+    with open(example_doc_path(file_name), "rb") as f:
+        content = f.read()
+    safe_get_ = function_mock(
+        request,
+        "unstructured.partition.auto.safe_get",
+        return_value=SimpleNamespace(
+            status_code=200, ok=True, headers={}, content=content, encoding="utf-8"
+        ),
+    )
+    url = f"https://example.com/documents/{file_name}"
+
+    (table,) = partition(url=url, content_type=content_type)
+
+    safe_get_.assert_called_once_with(url, headers={}, verify=True, timeout=None)
+    assert isinstance(table, Table)
+    assert table.text.startswith("Stanley Cups Team Location Stanley Cups Blues STL 1")
+    assert table.metadata.url == url
+    assert table.metadata.filetype == filetype
+    assert table.metadata.filename is None
+
+
 def test_auto_partition_warns_if_header_set_and_not_url(caplog: LogCaptureFixture):
     partition(
         example_doc_path("eml/fake-email.eml"),
@@ -1203,16 +1256,53 @@ def test_auto_partition_from_url_routes_timeout_to_HTTP_request(request: Fixture
     )
 
 
-@pytest.mark.parametrize("status_code", [400, 401, 403, 404, 429, 500, 503])
-def test_file_and_type_from_url_rejects_an_error_response(request: FixtureRequest, status_code):
+def test_auto_partition_from_url_rejects_error_before_dispatch(request: FixtureRequest):
     function_mock(
         request,
         "unstructured.partition.auto.safe_get",
-        return_value=MagicMock(ok=False, status_code=status_code),
+        return_value=SimpleNamespace(ok=False, status_code=404),
+    )
+    get_partitioner = method_mock(request, _PartitionerLoader, "get")
+
+    with pytest.raises(ValueError, match="URL returned an error: 404"):
+        partition(url="https://example.com/missing")
+
+    get_partitioner.assert_not_called()
+
+
+@pytest.mark.parametrize("status_code", [400, 401, 403, 404, 429, 500, 503])
+def test_file_and_type_from_url_rejects_an_error_response(
+    request: FixtureRequest, status_code: int
+):
+    function_mock(
+        request,
+        "unstructured.partition.auto.safe_get",
+        return_value=SimpleNamespace(ok=False, status_code=status_code),
     )
 
     with pytest.raises(ValueError, match=f"URL returned an error: {status_code}"):
         file_and_type_from_url("https://example.com/missing")
+
+
+@pytest.mark.parametrize("status_code", [200, 206])
+def test_file_and_type_from_url_preserves_successful_response(
+    request: FixtureRequest, status_code: int
+):
+    response = SimpleNamespace(
+        ok=True,
+        status_code=status_code,
+        content=b"sample text",
+        headers={"Content-Type": "text/plain; charset=utf-8"},
+        encoding="utf-8",
+    )
+    function_mock(request, "unstructured.partition.auto.safe_get", return_value=response)
+    detector = function_mock(
+        request, "unstructured.partition.auto.detect_filetype", return_value=FileType.TXT
+    )
+    file, filetype = file_and_type_from_url("https://example.com/document")
+    assert file.getvalue() == b"sample text"
+    assert filetype == FileType.TXT
+    detector.assert_called_once_with(file=file, encoding="utf-8", content_type="text/plain")
 
 
 # ================================================================================================
@@ -1684,22 +1774,3 @@ def test_auto_partition_works_with_custom_types(
     register_partitioner(file_type)(_test_partition_foo)
     loader = _PartitionerLoader()
     assert loader.get(file_type) is _test_partition_foo
-
-
-@pytest.mark.parametrize("status_code", [200, 206])
-def test_file_and_type_from_url_preserves_successful_response(request, status_code):
-    response = MagicMock(
-        ok=True,
-        status_code=status_code,
-        content=b"sample text",
-        headers={"Content-Type": "text/plain; charset=utf-8"},
-        encoding="utf-8",
-    )
-    function_mock(request, "unstructured.partition.auto.safe_get", return_value=response)
-    detector = function_mock(
-        request, "unstructured.partition.auto.detect_filetype", return_value=FileType.TXT
-    )
-    file, filetype = file_and_type_from_url("https://example.com/document")
-    assert file.getvalue() == b"sample text"
-    assert filetype == FileType.TXT
-    detector.assert_called_once_with(file=file, encoding="utf-8", content_type="text/plain")

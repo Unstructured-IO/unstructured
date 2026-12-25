@@ -38,6 +38,7 @@ import re
 import tempfile
 import warnings
 import zipfile
+import zlib
 from functools import cached_property
 from typing import IO, Callable, Iterator, Optional, cast
 
@@ -276,7 +277,11 @@ class _FileTypeDetector:
             return None
 
         # -- otherwise we trust the passed `content_type` as long as `FileType` recognizes it --
-        return FileType.from_mime_type(self._ctx.content_type)
+        file_type = FileType.from_mime_type(self._ctx.content_type)
+
+        # -- except "application/octet-stream", which maps to `FileType.UNK`. Servers commonly send
+        # -- it for any binary download, so it says nothing about the file-type --
+        return None if file_type is FileType.UNK else file_type
 
     @property
     def _disambiguate_json_file_type(self) -> FileType:
@@ -395,6 +400,14 @@ class _FileTypeDetector:
 
         if mime_type.endswith("xml"):
             return FileType.HTML if extension in (".html", ".htm") else FileType.XML
+
+        # -- libmagic reports JSON content as application/json, which the text differentiator
+        # -- never sees; a ".txt" source is not reclassified by its content here either --
+        if extension in (".text", ".txt") and mime_type in (
+            "application/json",
+            "application/x-ndjson",
+        ):
+            return FileType.TXT
 
         if differentiator := _TextFileDifferentiator.applies(self._ctx):
             return differentiator.file_type
@@ -531,7 +544,8 @@ class _FileTypeDetectionContext:
     def file_head(self) -> bytes:
         """The initial bytes of the file to be recognized, for use with libmagic detection."""
         with self.open() as file:
-            return file.read(8192)
+            # Long CSV and NDJSON records need more than one row for identification.
+            return file.read(1024 * 1024)
 
     @cached_property
     def file_path(self) -> str | None:
@@ -685,7 +699,15 @@ class _FileTypeDetectionContext:
             UnprocessableEntityError when the file cannot be decoded with the declared
             encoding or any of the common fallback encodings.
         """
+        # -- a leading UTF-8 BOM survives a plain "utf-8" decode as a literal U+FEFF character,
+        # -- which defeats content-shape checks (e.g. JSON's leading "[" or "{" test) that assume
+        # -- the text starts with actual content. Only one BOM can ever be produced by decoding,
+        # -- so remove at most one; `.lstrip()` would also strip a legitimate U+FEFF appearing in
+        # -- the actual content immediately after it. --
+        return self._read_text_head().removeprefix("\ufeff")
 
+    def _read_text_head(self) -> str:
+        """Decoded initial characters of the file, as read; see `.text_head`."""
         if file := self._file_arg:
             file.seek(0)
             content = file.read(4096)
@@ -899,6 +921,7 @@ class _TextFileDifferentiator:
         if extension in [
             ".csv",
             ".eml",
+            ".htm",
             ".html",
             ".json",
             ".markdown",
@@ -917,6 +940,13 @@ class _TextFileDifferentiator:
             # -- partitioner rather than being misclassified as TXT --
             return FileType.from_extension(extension) or FileType.TXT
 
+        # -- a ".txt"/".text" source is trusted by extension too. The content sniffs below are
+        # -- for files without a telling extension; applied to a named text file they turn a
+        # -- letter or a list of "Last, First" lines into a CSV table and drop the commas --
+        # -- an email saved as ".txt" stays EML, so email detection precedes the extension rule --
+        if extension in (".text", ".txt"):
+            return FileType.EML if self._is_eml else FileType.TXT
+
         # NOTE(crag): for older versions of the OS libmagic package, such as is currently
         # installed on the Unstructured docker image, .json files resolve to "text/plain"
         # rather than "application/json". this corrects for that case.
@@ -928,9 +958,6 @@ class _TextFileDifferentiator:
 
         if self._is_eml:
             return FileType.EML
-
-        if extension in (".text", ".txt"):
-            return FileType.TXT
 
         # Safety catch
         if file_type := FileType.from_mime_type(self._ctx.mime_type):
@@ -989,7 +1016,7 @@ class _TextFileDifferentiator:
             with self._ctx.open() as file:
                 json.load(file)
             return True
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, UnicodeDecodeError):
             return False
 
 
@@ -1019,9 +1046,7 @@ class _ZipFileDetector:
         if not self._ctx.is_zipfile:
             return None
 
-        with self._ctx.open() as file:
-            zip = zipfile.ZipFile(file)
-
+        with self._ctx.open() as file, zipfile.ZipFile(file) as zip:
             filenames = zip.namelist()
 
             if any(re.match(r"word/document.*\.xml$", filename) for filename in filenames):
@@ -1035,9 +1060,18 @@ class _ZipFileDetector:
 
             # -- ODT and EPUB files place their MIME-type in `mimetype` in the archive root --
             if "mimetype" in filenames:
-                with zip.open("mimetype") as f:
-                    mime_type = f.read().decode("utf-8").strip()
-                    return FileType.from_mime_type(mime_type)
+                try:
+                    with zip.open("mimetype") as f:
+                        mime_type = f.read().decode("utf-8").strip()
+                except (
+                    UnicodeDecodeError,
+                    RuntimeError,
+                    zipfile.BadZipFile,
+                    NotImplementedError,
+                    zlib.error,
+                ):
+                    return FileType.ZIP
+                return FileType.from_mime_type(mime_type)
 
         return FileType.ZIP
 
