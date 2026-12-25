@@ -598,6 +598,33 @@ def test_partition_email_preserves_nested_mime_ownership(
     ] == expected
 
 
+@pytest.mark.parametrize("content_source", ["text/html", "text/plain"])
+@pytest.mark.parametrize("html_first", [False, True])
+def test_partition_email_reads_two_versions_of_a_mixed_body_once(
+    content_source: str, html_first: bool
+):
+    versions = [
+        MIMEText("Status\n\nAll systems\nare up."),
+        _html("Status</p><p>All <b>systems</b> are up."),
+    ]
+    message = _mixed(*(reversed(versions) if html_first else versions), MIMEText("The footer."))
+
+    elements = partition_email(file=io.BytesIO(message.as_bytes()), content_source=content_source)
+
+    assert " ".join(e.text for e in elements) == "Status All systems are up. The footer."
+    # -- only the HTML version has emphasis --
+    has_emphasis = any(e.metadata.emphasized_text_contents for e in elements)
+    assert has_emphasis is (content_source == "text/html")
+
+
+def test_partition_email_keeps_neighboring_plain_and_html_parts_whose_text_differs():
+    message = _mixed(MIMEText("The message."), _html("The message. And one more thing."))
+
+    elements = partition_email(file=io.BytesIO(message.as_bytes()))
+
+    assert " ".join(e.text for e in elements) == "The message. The message. And one more thing."
+
+
 def _split_by_a_file(later_part: bytes) -> bytes:
     """A message with an HTML part, an inline CSV file, and then `later_part`."""
     return b"\n".join(

@@ -19,6 +19,7 @@ import re
 from dataclasses import dataclass, field, replace
 from email.message import EmailMessage, Message, MIMEPart
 from functools import cached_property
+from itertools import zip_longest
 from typing import IO, Any, Final, Iterator, cast
 
 from dateutil import parser
@@ -188,7 +189,8 @@ def partition_email(
             HTML version of the message body. By default, the HTML version will be used when
             available. Specifying "text/plain" will cause the plain-text version to be preferred.
             Within multipart/alternative, try renditions in preference order until one produces
-            elements. Within multipart/mixed, read anonymous body fragments in MIME order.
+            elements. Within multipart/mixed, read anonymous body fragments in MIME order, except
+            that neighboring plain-text and HTML parts with the same text are read once.
             When the message has an anonymous body, a separate group of named text renditions
             represents one attached document. Its first usable rendition supplies the filename.
             A named primary can supply the body when the message has no anonymous body part.
@@ -498,6 +500,7 @@ class _EmailPartitioner:
         self._ctx = ctx
         self._consumed_files = consumed_files if consumed_files is not None else set[MIMEPart]()
         self._seen_ids: set[str] = set()
+        self._part_elements: dict[MIMEPart, list[Element]] = {}
 
     @classmethod
     def iter_elements(cls, ctx: EmailPartitioningContext) -> Iterator[Element]:
@@ -534,10 +537,18 @@ class _EmailPartitioner:
         yield from self.iter_body(self._ctx.parts)
 
     def iter_body(self, parts: _MessageParts) -> Iterator[Element]:
-        for fragment in parts.body:
+        repeated: MIMEPart | None = None
+        for fragment, following in zip_longest(parts.body, parts.body[1:]):
             if isinstance(fragment, MIMEPart):
+                if fragment is repeated:
+                    continue
+                if isinstance(following, MIMEPart) and self._is_same_text(fragment, following):
+                    if following.get_content_subtype() == self._ctx.content_type_preference[0]:
+                        continue
+                    repeated = following
                 yield from self._iter_body_part_elements(fragment)
                 continue
+            assert fragment is not None
             # A mixed rendition can begin with an empty fragment and still contain text.
             for choice in fragment.choices:
                 elements = self.iter_body(choice)
@@ -549,8 +560,33 @@ class _EmailPartitioner:
                     yield from elements
                     break
 
+    def _is_same_text(self, part: MIMEPart, other: MIMEPart) -> bool:
+        """Whether two neighboring parts are the plain-text and HTML versions of the same text.
+
+        Some mailers put both versions directly in a `multipart/mixed` rather than in a
+        `multipart/alternative`. Only an exact match, ignoring whitespace, counts, so that no text
+        is lost.
+        """
+        if part.get_content_type() == other.get_content_type():
+            return False
+        text, other_text = (
+            "".join("".join(e.text.split()) for e in self._partition_body_part(p))
+            for p in (part, other)
+        )
+        return text == other_text
+
     def _iter_body_part_elements(self, body_part: MIMEPart) -> Iterator[Element]:
         """Partition a single body fragment and apply the enclosing message metadata."""
+        elements = self._partition_body_part(body_part)
+        for element in elements:
+            element.metadata.update(self._ctx.email_metadata)
+        yield from self._elements_with_unique_ids(elements)
+
+    def _partition_body_part(self, body_part: MIMEPart) -> list[Element]:
+        """The elements of a single body fragment, partitioned once however often it's read."""
+        if body_part in self._part_elements:
+            return self._part_elements[body_part]
+
         content_type = body_part.get_content_type()
         content = _part_content(body_part)
         assert isinstance(content, str)
@@ -577,9 +613,8 @@ class _EmailPartitioner:
                 metadata_last_modified=self._ctx.metadata_last_modified,
                 **partitioning_kwargs,
             )
-        for element in elements:
-            element.metadata.update(self._ctx.email_metadata)
-        yield from self._elements_with_unique_ids(elements)
+        self._part_elements[body_part] = elements
+        return elements
 
 
 def _resolve_part_id_collisions(elements: list[Element], seen_ids: set[str]) -> None:
