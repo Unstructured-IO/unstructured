@@ -2050,7 +2050,12 @@ def _starts_with_page_break(p: CT_P) -> bool:
 
 
 def _run_content(p: CT_P) -> list[BaseOxmlElement]:
-    """The content of each run in `p`, including those in a hyperlink, in document order."""
+    """The content of each run in `p`, including those in a hyperlink, in document order.
+
+    Leaves out what renders nothing: run properties, empty text, and the characters and instruction
+    of a field.
+    """
     return p.xpath(
-        "(./w:r | ./w:hyperlink/w:r)/*[not(self::w:rPr) and not(self::w:t[not(node())])]"
+        "(./w:r | ./w:hyperlink/w:r)/*[not(self::w:rPr) and not(self::w:t[not(node())])"
+        " and not(self::w:fldChar) and not(self::w:instrText)]"
     )

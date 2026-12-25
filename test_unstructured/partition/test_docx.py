@@ -524,6 +524,13 @@ def _paged_table(*rows: list[str]) -> str:
     return f"<w:tbl {_W_NS}>{''.join(f'<w:tr>{tr}</w:tr>' for tr in trs)}</w:tbl>"
 
 
+_FIELD_START = (
+    '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+    "<w:r><w:instrText> REF t1 </w:instrText></w:r>"
+    '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+)
+
+
 # -- the page-breaks follow the pattern Word writes, see `_table_page_breaks()` --
 @pytest.mark.parametrize(
     ("body_xml", "expected"),
@@ -573,6 +580,26 @@ def _paged_table(*rows: list[str]) -> str:
             ],
             [("a bb", 1), ("", None), ("After.", 2), ("Next.", 2)],
             id="hyperlink-starting-with-the-break-after-a-split-row",
+        ),
+        pytest.param(
+            [
+                _paged_table(["a", "b|b"]),
+                _p(f"{_FIELD_START}<w:r><w:lastRenderedPageBreak/><w:t>Table 1</w:t></w:r>"),
+                _paged_p("Next."),
+            ],
+            [("a bb", 1), ("", None), ("Table 1", 2), ("Next.", 2)],
+            id="field-starting-with-the-break-after-a-split-row",
+        ),
+        pytest.param(
+            [
+                _paged_table(
+                    ["a", "b|b"],
+                    [_p(f"{_FIELD_START}<w:r><w:lastRenderedPageBreak/><w:t>c</w:t></w:r>"), "d"],
+                ),
+                _paged_p("After."),
+            ],
+            [("a bb c d", 1), ("", None), ("After.", 2)],
+            id="cell-field-starting-with-the-break-after-a-split-row",
         ),
         pytest.param(
             [_paged_table(["a", "b|b"]), _paged_p("|Af|ter."), _paged_p("Next.")],
