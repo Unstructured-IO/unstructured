@@ -1186,25 +1186,31 @@ def test_partition_html_still_skips_a_single_character_outside_the_ruby_annotati
     assert [e.text for e in elements] == ["嘘"]
 
 
-def test_partition_html_walks_a_block_for_ruby_base_text_only_once(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("html", "expected_texts"),
+    [
+        # -- an image in the annotation, like one for a character outside the character set --
+        ('<div><ruby><img src="g.png">野<rt>の</rt></ruby></div>', ["", "野"]),
+        ('<p><ruby>東<img src="g.png">京<rt>とうきょう</rt></ruby></p>', ["東", "", "京"]),
+        ('<p><a href="/a"><ruby>嘘<rt>うそ</rt></ruby></a></p>', ["嘘"]),
+        ("<p><ruby><ruby>嘘<rt>うそ</rt></ruby><rt>lie</rt></ruby></p>", ["嘘"]),
+        # -- truncated markup leaves the text after the block inside the `<ruby>` --
+        ("<div><ruby>東<rt>とう<p>次の段落です</p>|</div>", ["東", "次の段落です"]),
+    ],
+)
+def test_partition_html_keeps_a_single_annotated_character_next_to_other_content(
+    html: str, expected_texts: list[str]
 ):
-    walked: list[str] = []
-    iterwalk = etree.iterwalk
+    assert [e.text for e in partition_html(text=html)] == expected_texts
 
-    def counting_iterwalk(element: etree._Element, *args: Any, **kwargs: Any):
-        walked.append(element.tag)
-        return iterwalk(element, *args, **kwargs)
 
-    monkeypatch.setattr(etree, "iterwalk", counting_iterwalk)
+def test_table_parts_nested_in_many_ruby_parts_are_each_listed_once():
+    root = etree.fromstring("<rt>" * 50 + "<td>x" * 20, parser_module.html_parser)
 
-    elements = partition_html(
-        text="<body><p><ruby>嘘<rt>うそ</rt></ruby></p>" + "a<hr>" * 50 + "</body>"
-    )
+    table_parts = parser_module._table_parts_in_ruby(root)
 
-    assert [e.text for e in elements] == ["嘘"]
-    # -- once for `<p>` and once for `<body>`, however many one-character fragments it has --
-    assert walked == ["ruby", "ruby"]
+    assert len(table_parts) == 20
+    assert table_parts == list(root.iter("td"))
 
 
 def test_partition_html_leaves_ruby_text_out_of_table_cells():

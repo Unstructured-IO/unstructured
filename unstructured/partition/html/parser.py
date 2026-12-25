@@ -236,6 +236,15 @@ class TextSegment(NamedTuple):
     annotation: Annotation
 
 
+class RubyBaseTextSegment(TextSegment):
+    """A text-segment from inside a `<ruby>`, which had a reading next to it."""
+
+
+def _has_ruby_base_text(text_segments: Iterable[TextSegment]) -> bool:
+    """True when any of `text_segments` is ruby base text other than whitespace."""
+    return any(isinstance(ts, RubyBaseTextSegment) and ts.text.strip() for ts in text_segments)
+
+
 Phrase: TypeAlias = Sequence[TextSegment]
 """Contiguous text-segments formed from text and contiguous phrasing.
 
@@ -329,7 +338,7 @@ class _ElementAccumulator:
             # -- normalized text that contains only a single character is skipped unless it
             # -- identifies as a list-item or is ruby base text, which had a reading next to it --
             if ElementCls is None:
-                if normalized_text not in self._ruby_base_texts:
+                if not _has_ruby_base_text(text_segments):
                     return
                 ElementCls = Text
             # -- derived ListItem means text starts with a bullet character that needs removing --
@@ -348,25 +357,6 @@ class _ElementAccumulator:
                 page_number=self._element._page_number,
             ),
         )
-
-    @cached_property
-    def _ruby_base_texts(self) -> frozenset[str]:
-        """The text left of each `<ruby>` in this block without its reading.
-
-        Truncated markup can leave whole blocks inside a `<ruby>`; its base text ends at the first.
-        Computed once per block because a block can have any number of one-character fragments.
-        """
-
-        def iter_base_text(ruby: etree._Element) -> Iterator[str]:
-            for event, e in etree.iterwalk(ruby, events=("start", "end")):
-                if event == "start":
-                    if isinstance(e, Flow) and not isinstance(e, Phrasing):
-                        return
-                    yield e.text or ""
-                elif e is not ruby:
-                    yield e.tail or ""
-
-        return frozenset("".join(iter_base_text(r)).strip() for r in self._element.iter("ruby"))
 
     def _category_depth(self, ElementCls: type[Element]) -> int | None:
         """`category_depth` from heading level (Title) or list-nesting (ListItem).
@@ -1235,7 +1225,8 @@ class Anchor(Phrasing):
             )
         )
 
-        return TextSegment(consolidated_text, consolidated_annotations)
+        SegmentCls = RubyBaseTextSegment if _has_ruby_base_text(phrase) else TextSegment
+        return SegmentCls(consolidated_text, consolidated_annotations)
 
 
 class Bold(Phrasing):
@@ -1322,6 +1313,34 @@ class DefaultElement(Flow, Phrasing):
         return True
 
 
+class Ruby(DefaultElement):
+    """A `<ruby>` element, base text annotated with a reading like furigana.
+
+    Transparent like any other unrecognized element, but marks the text it contains as ruby base
+    text so a block holding a single annotated character is not skipped. The readings are removed
+    before parsing.
+    """
+
+    def iter_text_segments(self, enclosing_emphasis: str = "") -> Iterator[TextSegment | Element]:
+        """Generate text segments for contents, marked as ruby base text, and then the tail."""
+        inside_emphasis = self._inside_emphasis(enclosing_emphasis)
+
+        # -- truncated markup can leave whole blocks inside a `<ruby>`; the base text ends at the
+        # -- first. An image doesn't end it, it can stand for a character with no code point. --
+        in_base_text = True
+        for x in itertools.chain(
+            self._iter_text_segment(inside_emphasis),
+            self._iter_child_text_segments(inside_emphasis),
+        ):
+            if isinstance(x, TextSegment):
+                yield RubyBaseTextSegment(*x) if in_base_text else x
+            else:
+                in_base_text = in_base_text and isinstance(x, Image)
+                yield x
+
+        yield from self._iter_tail_segment(enclosing_emphasis)
+
+
 # ------------------------------------------------------------------------------------------------
 # RUBY NORMALIZER
 # ------------------------------------------------------------------------------------------------
@@ -1347,8 +1366,7 @@ def close_implied_ruby_ends(root: etree._Element) -> None:
     """
     ruby_parts = list(root.iter("rb", "rp", "rt"))
 
-    table_parts = [d for e in ruby_parts for d in e.iterdescendants(*_ENDED_BY_TABLE_PART)]
-    for part in table_parts:
+    for part in _table_parts_in_ruby(root) if ruby_parts else ():
         ancestors = itertools.takewhile(lambda a: a.tag != "table", part.iterancestors())
         ended = [a for a in ancestors if a.tag in _ENDED_BY_TABLE_PART[part.tag]]
         if ended:
@@ -1366,6 +1384,24 @@ def close_implied_ruby_ends(root: etree._Element) -> None:
         )
         if first is not None:
             _move_out(first, e)
+
+
+def _table_parts_in_ruby(root: etree._Element) -> list[etree._Element]:
+    """Each table part inside an `<rb>`, `<rp>` or `<rt>`, in document order.
+
+    Collected in one pass so a table part is listed once, however many ruby parts it is nested in.
+    """
+    ruby_tags = ("rb", "rp", "rt")
+    table_parts: list[etree._Element] = []
+    depth = 0
+    for event, e in etree.iterwalk(
+        root, events=("start", "end"), tag=(*ruby_tags, *_ENDED_BY_TABLE_PART)
+    ):
+        if e.tag in ruby_tags:
+            depth += 1 if event == "start" else -1
+        elif event == "start" and depth:
+            table_parts.append(e)
+    return table_parts
 
 
 def _move_out(first: etree._Element, e: etree._Element) -> None:
@@ -1477,6 +1513,8 @@ element_class_lookup.get_namespace(None).update(
         "em": Italic,
         "i": Italic,
         "strong": Bold,
+        # -- ruby annotation --
+        "ruby": Ruby,
         # -- transparent phrasing --
         "abbr": Phrasing,  # -- abbreviation, like "LLM (Large Language Model)"
         "bdi": Phrasing,  # -- Bidirectional Isolate - important for RTL languages
