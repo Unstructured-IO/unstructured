@@ -479,6 +479,16 @@ def test_partition_md_keeps_the_url_of_a_footnote_exactly_and_as_a_link(url: str
     assert elements[1].metadata.link_urls == [url]
 
 
+@pytest.mark.parametrize("title", ["(accessed 2024)", '"Annual report"', "'Annual report'"])
+def test_partition_md_keeps_the_url_of_a_footnote_followed_by_a_title(title: str):
+    url = "https://example.com/pkg/__init__.py"
+
+    elements = partition_md(text=f"See the code[^1].\n\n[^1]: {url} {title}\n")
+
+    assert [e.text for e in elements] == ["See the code[^1].", f"[^1]: {url} {title}"]
+    assert elements[1].metadata.link_urls == [url]
+
+
 def test_partition_md_does_not_change_a_url_footnote_in_a_code_block():
     text = "Write it like this:\n\n    [^1]: https://example.com/a\n"
 
