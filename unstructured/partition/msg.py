@@ -1,8 +1,8 @@
 from __future__ import annotations
 
+import io
 import os
 import re
-import tempfile
 from functools import cached_property
 from typing import IO, Any, Iterator, Optional
 
@@ -50,6 +50,12 @@ def partition_msg(
     process_attachments
         If True, partition_email will process email attachments in addition to
         processing the content of the email itself.
+
+    Notes
+    -----
+    The plain-text body is used when the HTML body is missing or produces no elements. HTML-only
+    options, including `skip_headers_and_footers`, do not filter the plain-text body, so it can
+    contain text that was removed from an HTML header or footer.
     """
     opts = MsgPartitionerOptions(
         file=file,
@@ -266,8 +272,10 @@ class _MsgPartitioner:
     def _iter_message_body_elements(self) -> Iterator[Element]:
         """Partition the message body (but not the attachments)."""
         msg = self._opts.msg
+        elements: list[Element] = []
 
-        if html_body := msg.html_body:
+        html_body = msg.html_body
+        if html_body:
             elements = partition_html(
                 text=html_body,
                 metadata_filename=self._opts.metadata_file_path,
@@ -275,16 +283,26 @@ class _MsgPartitioner:
                 metadata_last_modified=self._opts.metadata_last_modified,
                 **self._opts.partitioning_kwargs,
             )
-        elif msg.body:
-            elements = partition_text(
-                text=msg.body,
-                metadata_filename=self._opts.metadata_file_path,
-                metadata_file_type=FileType.MSG,
-                metadata_last_modified=self._opts.metadata_last_modified,
-                **self._opts.partitioning_kwargs,
-            )
-        else:
-            elements: list[Element] = []
+
+        # -- an HTML body that produces no elements must not hide the plain-text body --
+        if not elements:
+            try:
+                text_body = msg.body
+            except (UnicodeDecodeError, LookupError):
+                # -- an unreadable fallback must not lose the attachments of a message that has an
+                # -- HTML body, but it is an error when it's the only body the message has --
+                if not html_body:
+                    raise
+                logger.warning("Could not decode the plain-text body; skipping it.")
+                text_body = None
+            if text_body:
+                elements = partition_text(
+                    text=text_body,
+                    metadata_filename=self._opts.metadata_file_path,
+                    metadata_file_type=FileType.MSG,
+                    metadata_last_modified=self._opts.metadata_last_modified,
+                    **self._opts.partitioning_kwargs,
+                )
 
         # -- augment the element metadata with email-specific values --
         email_specific_metadata = self._opts.extra_msg_metadata
@@ -311,16 +329,11 @@ class _AttachmentPartitioner:
         """Partition the file in an `oxmsg.attachment.Attachment` into elements."""
         from unstructured.partition.auto import partition
 
-        with tempfile.TemporaryDirectory() as tmp_dir_path:
-            # -- save attachment as file in this temporary directory --
-            detached_file_path = os.path.join(tmp_dir_path, self._attachment_file_name)
-            with open(detached_file_path, "wb") as f:
-                f.write(self._file_bytes)
-
+        with io.BytesIO(self._file_bytes) as file:
             # -- partition the attachment --
             try:
                 elements = partition(
-                    detached_file_path,
+                    file=file,
                     metadata_filename=self._attachment_file_name,
                     metadata_last_modified=self._attachment_last_modified,
                     **self._opts.partitioning_kwargs,

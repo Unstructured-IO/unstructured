@@ -692,7 +692,7 @@ class DescribeTextSplitterTokenMode:
             chunking_base._TextSplitter, "_trimmed_prefix", staticmethod(counting_trimmed_prefix)
         )
 
-        text = "a" + "\t" * 100_000 + "print(1)"
+        text = "a" + "\t" * 16_384 + "print(1)"
         fragment, remainder = split(text)
 
         assert fragment == "a"
@@ -700,8 +700,8 @@ class DescribeTextSplitterTokenMode:
         # -- the words it would otherwise fuse -- #
         assert remainder == "a print(1)"
         assert opts.measure(fragment) <= 100
-        # -- the old scan sliced a prefix at every tab position (~5e9 characters); each -- #
-        # -- whitespace run now contributes one candidate evaluation -- #
+        # -- scanning every position in this 16,384-tab run would slice about 134 million -- #
+        # -- characters; evaluating the whitespace run as one candidate bounds the work -- #
         assert candidate_work[0] <= 64
         assert candidate_work[1] <= 64 * len(text)
 
@@ -739,7 +739,7 @@ class DescribeTextSplitterTokenMode:
             chunking_base._TextSplitter, "_trimmed_prefix", staticmethod(counting_trimmed_prefix)
         )
 
-        text = "a" + run * 100_000 + "print(1)"
+        text = "a" + run * 16_384 + "print(1)"
         fragment, remainder = split(text)
 
         assert fragment == "a"
@@ -822,7 +822,7 @@ class DescribePublicTokenChunking:
     ):
         import tiktoken
 
-        text = "a" + run * 100_000 + "print(1)"
+        text = "a" + run * 16_384 + "print(1)"
         chunks = list(
             chunker([CodeSnippet(text)], max_tokens=100, tokenizer="cl100k_base", overlap=20)
         )

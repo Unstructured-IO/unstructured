@@ -13,13 +13,14 @@ from lxml import etree
 
 from unstructured.chunking import add_chunking_strategy
 from unstructured.documents.elements import Element, ElementType
-from unstructured.file_utils.encoding import read_txt_file
+from unstructured.file_utils.encoding import read_response_text, read_txt_file
 from unstructured.file_utils.model import FileType
 from unstructured.logger import logger
 from unstructured.partition.common.metadata import apply_metadata, get_last_modified_date
 from unstructured.partition.html.parser import (
     Flow,
     Math,
+    close_implied_ruby_ends,
     create_html_parser,
     iter_elements_with_list_item_depths,
 )
@@ -76,7 +77,11 @@ def partition_html(
         If the URL parameter is set, determines whether or not SSL verification is performed
         on the HTTP request.
     encoding
-        The encoding method used to decode the text input. If None, utf-8 will be used.
+        The source encoding for filename, file, or URL bytes. When None, local files use
+        best-effort detection, and URLs use the charset in the response's Content-Type header.
+        A response that declares no charset is read as UTF-8 when it is valid UTF-8, and as
+        ISO-8859-1 otherwise. An explicit encoding is decoded strictly and is never replaced by
+        an automatic guess.
     skip_headers_and_footers
         If True, ignores any content that is within <header> or <footer> tags
 
@@ -167,52 +172,21 @@ class HtmlPartitionerOptions:
         """Trace of initial partitioner to be included in metadata for debugging purposes."""
         return self._detection_origin
 
-    @cached_property
-    def html_text(self) -> str:
-        """Loaded HTML, optionally with link and image references made absolute."""
-        text = self._raw_html_text
-        if not self._resolve_relative_urls or not text.strip():
-            return text
-        huge_tree = os.environ.get("UNSTRUCTURED_HTML_HUGE_TREE", "").lower() in (
-            "1",
-            "true",
-            "yes",
-        )
-        parser = create_html_parser(huge_tree=huge_tree)
+    def resolve_reference(self, base_href: str, value: str) -> str:
+        """Resolve a single attribute without serializing or reparsing the document."""
+        if not self._resolve_relative_urls or not value:
+            return value
         try:
-            root = etree.fromstring(text, parser)
+            base = urljoin(self._document_url or "", base_href)
+            parsed = urlsplit(base)
+            if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+                return value
+            return urljoin(base, value.strip(" \t\r\n\f"))
         except ValueError:
-            root = etree.fromstring(text.encode("utf-8"), parser)
-        if root is None:
-            return text
-        if any(e.message.startswith("Excessive depth in document") for e in parser.error_log):
-            # Let the normal parser report the limit against the original, untruncated source.
-            return text
-        bases = root.xpath("//base[@href]")
-        base_url = self._document_url or ""
-        try:
-            if bases:
-                base_url = urljoin(base_url, bases[0].get("href", ""))
-            base = urlsplit(base_url)
-            if base.scheme.lower() not in ("http", "https") or not base.hostname:
-                return text
-        except ValueError:
-            return text
-        for element in root.iter():
-            if element.tag == "base":
-                continue
-            for attribute in ("href", "src", "data-src"):
-                value = element.get(attribute)
-                if value:
-                    try:
-                        resolved = urljoin(base_url, value)
-                    except ValueError:
-                        continue
-                    element.set(attribute, resolved)
-        return etree.tostring(root, encoding="unicode", method="html")
+            return value
 
     @cached_property
-    def _raw_html_text(self) -> str:
+    def html_text(self) -> str:
         """The HTML document as a string, loaded from wherever the caller specified."""
         if self._file_path:
             return read_txt_file(filename=self._file_path, encoding=self._encoding)[1]
@@ -230,11 +204,11 @@ class HtmlPartitionerOptions:
                     f"Error status code on GET of provided URL: {response.status_code}"
                 )
             content_type = response.headers.get("Content-Type", "")
-            if not content_type.startswith("text/html"):
+            if content_type.partition(",")[0].partition(";")[0].strip().lower() != "text/html":
                 raise ValueError(f"Expected content type text/html. Got {content_type}.")
 
             self._document_url = getattr(response, "url", None) or self._url
-            return response.text
+            return read_response_text(response, encoding=self._encoding)
 
         raise ValueError("Exactly one of filename, file, text, or url must be specified.")
 
@@ -356,12 +330,33 @@ class _HtmlPartitioner:
                 message += " For trusted inputs only, you can set UNSTRUCTURED_HTML_HUGE_TREE=1."
             logger.warning(message)
 
+        if self._opts._resolve_relative_urls:
+            base = root.xpath("string((//base[@href])[1]/@href)")
+            for node in root.iter():
+                if node.tag == "base":
+                    continue
+                for attribute in ("href", "src", "data-src"):
+                    value = node.get(attribute)
+                    if not value:
+                        continue
+                    resolved = self._opts.resolve_reference(base, value)
+                    if resolved != value:
+                        try:
+                            node.set(attribute, resolved)
+                        except ValueError:
+                            # XML attribute values cannot contain some HTML control characters.
+                            continue
+
         Math._normalize_katex(root)
+        close_implied_ruby_ends(root)
 
         # -- remove a variety of HTML element types like <script> and <style> that we prefer not
-        # -- to encounter while parsing.
+        # -- to encounter while parsing. `<rt>` is a reading aid like furigana for ruby base text
+        # -- and `<rp>` is its fallback parentheses.
         etree.strip_elements(
-            root, ["del", "link", "meta", "noscript", "script", "style"], with_tail=False
+            root,
+            ["del", "link", "meta", "noscript", "rp", "rt", "script", "style"],
+            with_tail=False,
         )
 
         # -- remove <header> and <footer> tags if the caller doesn't want their contents --
@@ -384,7 +379,13 @@ class _HtmlPartitioner:
         if not html_text or html_text.strip() == "":
             return []
 
-        ontology = parse_html_to_ontology(html_text)
+        ontology = parse_html_to_ontology(
+            html_text,
+            skip_headers_and_footers=self._opts.skip_headers_and_footers,
+            resolve_reference=self._opts.resolve_reference
+            if self._opts._resolve_relative_urls
+            else None,
+        )
         unstructured_elements = ontology_to_unstructured_elements(
             ontology, add_img_alt_text=self._opts.add_img_alt_text
         )

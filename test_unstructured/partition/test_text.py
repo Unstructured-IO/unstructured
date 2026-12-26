@@ -566,6 +566,79 @@ def test_partition_text_keeps_signs_on_lines_wrapped_under_a_bullet():
     ]
 
 
+@pytest.mark.parametrize("sep", ["\n", "\r\n"])
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("SELECT * FROM users\n", ["SELECT * FROM users"]),
+        ("SELECT * FROM users WHERE id\n", ["SELECT * FROM users WHERE id"]),
+        ("Torque\n\n10 N\u00b7m\n\nEnd", ["Torque", "10 N\u00b7m", "End"]),
+        ("Area\n\n3 \u2219 4\n\nEnd", ["Area", "3 \u2219 4", "End"]),
+        (
+            "紹介\n\nレオナルド\u00b7ダ\u00b7ヴィンチはイタリアの芸術家です。\n\n終",
+            ["紹介", "レオナルド\u00b7ダ\u00b7ヴィンチはイタリアの芸術家です。", "終"],
+        ),
+        ("Price: 5 * 3 = 15\nTax: 2\n", ["Price: 5 * 3 = 15", "Tax: 2"]),
+        ("Total *\nTax: 2\n", ["Total *", "Tax: 2"]),
+        (
+            "Steps to follow:\n* multiply w * h first\n* done\n",
+            ["Steps to follow:", "multiply w * h first", "done"],
+        ),
+        # -- NOTE: declared behavior change. A "·" between the items of one line no longer
+        # -- splits it, because it can't be told from the "·" of "10 N·m"; "•" still does.
+        ("List: \u00b7 milk \u00b7 eggs\n", ["List: \u00b7 milk \u00b7 eggs"]),
+    ],
+)
+def test_partition_text_keeps_a_symbol_inside_a_short_line(
+    text: str, expected: list[str], sep: str
+):
+    """`*`, `·` and `∙` inside a line are content, not bullets."""
+    assert [e.text for e in partition_text(text=text.replace("\n", sep))] == expected
+
+
+@pytest.mark.parametrize("sep", ["\n", "\r\n"])
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "Steps:\n* first\n* second\n",
+            [("Title", "Steps:"), ("Title", "first"), ("Title", "second")],
+        ),
+        (
+            "Steps:\n  \u00b7 first\n  \u00b7 second\n",
+            [("Title", "Steps:"), ("Title", "first"), ("Title", "second")],
+        ),
+        ("• a\n• b\n", [("ListItem", "a"), ("ListItem", "b")]),
+        ("• milk • eggs\n", [("ListItem", "milk"), ("ListItem", "eggs")]),
+        ("List: • milk • eggs\n", [("Title", "List:"), ("Title", "milk"), ("Title", "eggs")]),
+        # -- a line that starts with "e " can be an OCR bullet --
+        ("e first\ne second\n", [("ListItem", "first"), ("ListItem", "second")]),
+        # -- a separator line directly under short text leaves no element --
+        ("Intro\n* * *\nMore text\n", [("Title", "Intro"), ("Title", "More text")]),
+        ("Intro\n***\nMore\n", [("Title", "Intro"), ("Text", "**"), ("Title", "More")]),
+        ("Intro\n** x\nMore\n", [("Title", "Intro"), ("Title", "x"), ("Title", "More")]),
+        # -- a paragraph that starts with a bullet is still split at each symbol --
+        ("*p = 2 * 3;\n", [("ListItem", "p = 2"), ("ListItem", "3;")]),
+    ],
+)
+def test_partition_text_still_reads_a_symbol_at_the_start_of_a_line_as_a_bullet(
+    text: str, expected: list[tuple[str, str]], sep: str
+):
+    elements = partition_text(text=text.replace("\n", sep))
+
+    assert [(type(e).__name__, e.text) for e in elements] == expected
+
+
+@pytest.mark.parametrize("sep", ["\n", "\r\n"])
+def test_partition_text_keeps_a_symbol_inside_a_short_line_of_a_file(tmp_path, sep: str):
+    path = tmp_path / "area.txt"
+    path.write_bytes("Area\n\nw * h\n\n10 N\u00b7m\n".replace("\n", sep).encode("utf-8"))
+
+    elements = partition_text(filename=str(path), encoding="utf-8")
+
+    assert [e.text for e in elements] == ["Area", "w * h", "10 N\u00b7m"]
+
+
 def test_partition_text_keeps_short_unrelated_lines_separate():
     """The Apache-License case the comment in `group_broken_paragraphs` cites."""
     text = "Apache License\nVersion 2.0, January 2004\nhttp://www.apache.org/licenses/\n\nEnd"

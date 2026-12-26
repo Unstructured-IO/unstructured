@@ -33,7 +33,7 @@ def test_url_input_resolves_against_the_final_response_url(monkeypatch):
             ok=True,
             headers={"Content-Type": "text/html"},
             url="https://example.com/final/article/",
-            text='<p><a href="../source">Source</a></p>',
+            content=b'<p><a href="../source">Source</a></p>',
         ),
     )
 
@@ -96,3 +96,33 @@ def test_resolution_honors_the_configured_parse_depth(monkeypatch):
     html += '<p><a href="source">Source</a></p>' + "</div>" * 300
     element = partition_html(text=html, resolve_relative_urls=True, languages=["eng"])[0]
     assert element.metadata.link_urls == ["https://example.com/source"]
+
+
+def test_control_character_does_not_abort_url_resolution():
+    html = (
+        '<base href="https://example.com/"><p><a href="a&#12;b">Bad</a> '
+        '<a href=" good ">Good</a></p>'
+    )
+    elements = partition_html(text=html, resolve_relative_urls=True, languages=["eng"])
+    assert elements[0].metadata.link_urls[-1] == "https://example.com/good"
+
+
+def test_v2_keeps_nested_table_in_the_original_paragraph():
+    html = (
+        '<base href="https://example.com/"><div class="Page">'
+        '<p class="NarrativeText">Totals follow.<table><tr><td>1</td></tr></table>'
+        "End of note.</p></div>"
+    )
+
+    def extract(resolve):
+        return [
+            (e.category, e.text)
+            for e in partition_html(
+                text=html,
+                resolve_relative_urls=resolve,
+                html_parser_version="v2",
+                languages=["eng"],
+            )
+        ]
+
+    assert extract(True) == extract(False)
