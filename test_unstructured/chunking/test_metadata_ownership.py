@@ -117,3 +117,17 @@ def test_chunk_keeps_data_source_subclass_and_detaches_extra_fields(chunker):
     assert isinstance(result, FileSource)
     assert result.to_dict()["filesize_bytes"] == 42
     assert result.record_locator is not source.record_locator
+
+
+def test_chunk_copies_fields_before_subclass_serialization():
+    @dataclass
+    class FileSource(DataSourceMetadata):
+        size: int = 42
+
+        def to_dict(self):
+            return {**super().to_dict(), "size": str(self.size)}
+
+    text = Text("example", metadata=ElementMetadata(data_source=FileSource()))
+    result = chunk_elements([text])[0].metadata.data_source
+    assert result.size == 42
+    assert result.to_dict()["size"] == "42"
