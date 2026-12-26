@@ -15,6 +15,8 @@ import docx
 from docx.document import Document
 from docx.enum.section import WD_SECTION_START
 from docx.exceptions import InvalidXmlError
+from docx.opc.constants import RELATIONSHIP_TYPE as RT
+from docx.opc.parts.coreprops import CorePropertiesPart
 from docx.oxml import OxmlElement
 from docx.oxml.ns import nsmap, qn
 from docx.oxml.table import CT_Tbl, CT_Tc
@@ -191,7 +193,8 @@ def partition_docx(
         The filename to use for the metadata. Relevant because partition_doc converts the document
         to .docx before partition. We want the original source filename in the metadata.
     metadata_last_modified
-        The last modified date for the document.
+        Override the last modified date for the document. Otherwise, use its embedded core-property
+        modification date, falling back to the source file's modification date when available.
     starting_page_number
         Assign this number to the first page of this document and increment the page number from
         there.
@@ -206,6 +209,7 @@ def partition_docx(
     opts = DocxPartitionerOptions.load(
         file=file,
         file_path=filename,
+        converted=kwargs.get("metadata_file_type") in (FileType.DOC, FileType.ODT),
         include_page_breaks=include_page_breaks,
         infer_table_structure=infer_table_structure,
         starting_page_number=starting_page_number,
@@ -239,11 +243,13 @@ class DocxPartitionerOptions:
         file_path: str | None,
         include_page_breaks: bool,
         infer_table_structure: bool,
+        converted: bool = False,
         starting_page_number: int = 1,
         strategy: str | None = None,
         languages: list[str] | None = None,
         language_fallback: Callable[[str], list[str] | None] | None = None,
     ):
+        self._converted = converted
         self._file = file
         self._file_path = file_path
         self._include_page_breaks = include_page_breaks
@@ -323,6 +329,28 @@ class DocxPartitionerOptions:
     @cached_property
     def last_modified(self) -> str | None:
         """The best last-modified date available, None if no sources are available."""
+        # -- Access the existing part directly: Document.core_properties creates one with the
+        # -- current time when it is absent, which is not the source document's modification date.
+        if not self._converted:
+            package = self.document.part.package
+            for relationship in (
+                RT.CORE_PROPERTIES,
+                "http://schemas.openxmlformats.org/officedocument/2006/relationships/"
+                "metadata/core-properties",
+            ):
+                try:
+                    part = package.part_related_by(relationship)
+                    if not isinstance(part, CorePropertiesPart):
+                        continue
+                    modified = part.core_properties.modified
+                except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+                    continue
+                if modified is not None:
+                    # Ignore the python-docx template date and sandboxed pandoc's epoch.
+                    timestamp = modified.isoformat(timespec="seconds")
+                    if timestamp not in ("2013-12-23T23:15:00+00:00", "1970-01-01T00:00:00+00:00"):
+                        return timestamp
+
         if not self._file_path:
             return None
 

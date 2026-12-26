@@ -3577,6 +3577,10 @@ class DescribeDocxPartitionerOptions:
         opts_args["file_path"] = "a/b/document.docx"
         get_last_modified_date_.return_value = "2024-04-02T20:32:35"
         opts = DocxPartitionerOptions(**opts_args)
+        opts.document = docx.Document()
+        opts.document.core_properties._element.remove(
+            opts.document.core_properties._element.find(qn("dcterms:modified"))
+        )
 
         last_modified = opts.last_modified
 
@@ -3586,9 +3590,11 @@ class DescribeDocxPartitionerOptions:
     def but_it_falls_back_to_None_for_the_last_modified_date_when_no_file_path_is_provided(
         self, opts_args: dict[str, Any]
     ):
-        file = io.BytesIO(b"abcdefg")
-        opts_args["file"] = file
         opts = DocxPartitionerOptions(**opts_args)
+        opts.document = docx.Document()
+        opts.document.core_properties._element.remove(
+            opts.document.core_properties._element.find(qn("dcterms:modified"))
+        )
 
         assert opts.last_modified is None
 
