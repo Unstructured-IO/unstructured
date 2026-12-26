@@ -50,6 +50,7 @@ from unstructured.documents.elements import (
     Text,
     Title,
 )
+from unstructured.partition.auto import partition
 from unstructured.partition.docx import (
     DocxPartitionerOptions,
     _DocxPartitioner,
@@ -351,6 +352,87 @@ def test_partition_docx_detects_lists():
 # -- auto-numbered list labels -------------------------------------------------------------------
 
 _W_NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+
+
+def _add_legacy_checkbox(paragraph, properties, instruction="FORMCHECKBOX", result=""):
+    """Append the field runs Word uses for a legacy checkbox."""
+    xml = (
+        f'<w:p {_W_NS}><w:r><w:fldChar w:fldCharType="begin"><w:ffData>'
+        f"<w:checkBox>{properties}</w:checkBox></w:ffData></w:fldChar></w:r>"
+        f"<w:r><w:instrText> {instruction} </w:instrText></w:r>"
+        '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+        f'{result}<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>'
+    )
+    for run in parse_xml(xml):
+        paragraph._p.append(run)
+
+
+def test_partition_docx_keeps_legacy_checkbox_states_inline(tmp_path):
+    document = docx.Document()
+    paragraph = document.add_paragraph("Approved ")
+    _add_legacy_checkbox(paragraph, '<w:default w:val="0"/><w:checked/>')
+    paragraph.add_run("; return required ")
+    _add_legacy_checkbox(paragraph, '<w:default w:val="1"/><w:checked w:val="0"/>')
+    paragraph.add_run(".")
+    path = tmp_path / "form.docx"
+    document.save(path)
+
+    (element,) = partition_docx(path)
+
+    assert element.text == "Approved ☒; return required ☐."
+
+
+def test_partition_docx_uses_legacy_checkbox_defaults_in_table_text_and_html(tmp_path):
+    document = docx.Document()
+    table = document.add_table(rows=1, cols=2)
+    for cell, default in zip(table.rows[0].cells, ("<w:default/>", "")):
+        _add_legacy_checkbox(cell.paragraphs[0], default)
+    path = tmp_path / "form.docx"
+    document.save(path)
+
+    (element,) = partition_docx(path)
+
+    assert element.text == "☒ ☐"
+    assert element.metadata.text_as_html == "<table><tr><td>☒</td><td>☐</td></tr></table>"
+
+
+@pytest.mark.parametrize(("removed", "added"), [("del", "ins"), ("moveFrom", "moveTo")])
+def test_partition_docx_reads_only_the_accepted_checkbox_result(tmp_path, removed, added):
+    document = docx.Document()
+    paragraph = document.add_paragraph()
+    cell = document.add_table(rows=1, cols=1).cell(0, 0)
+    for p in (paragraph, cell.paragraphs[0]):
+        p.add_run("Status ")
+        _add_legacy_checkbox(
+            p,
+            '<w:checked w:val="0"/>',
+            result=(
+                f'<w:{removed} w:id="1" w:author="Editor">'
+                f'<w:r><w:fldChar w:fldCharType="end"/></w:r></w:{removed}>'
+                f'<w:{added} w:id="2" w:author="Editor"><w:r><w:t>☐</w:t></w:r></w:{added}>'
+            ),
+        )
+    path = tmp_path / "reviewed-form.docx"
+    document.save(path)
+
+    body, table = partition_docx(path)
+
+    assert body.text == table.text == "Status ☐"
+    assert table.metadata.text_as_html == "<table><tr><td>Status ☐</td></tr></table>"
+
+
+def test_partition_docx_keeps_cached_checkbox_text_and_ignores_other_fields(tmp_path):
+    document = docx.Document()
+    paragraph = document.add_paragraph("Status ")
+    _add_legacy_checkbox(paragraph, "<w:checked/>", result="<w:r><w:t>☒</w:t></w:r>")
+    _add_legacy_checkbox(paragraph, "<w:checked/>", instruction="FORMTEXT")
+    paragraph.add_run(".")
+    path = tmp_path / "form.docx"
+    document.save(path)
+
+    (element,) = partition_docx(path)
+
+    assert element.text == "Status ☒."
 
 
 _SEQ_COMPLEX = (
@@ -1489,7 +1571,7 @@ def test_partition_docx_counts_a_section_break_paragraph_that_holds_only_an_equa
 
     elements = partition_docx(path)
 
-    assert [e.text for e in elements] == ["1. a", "3. c"]
+    assert [e.text for e in elements] == ["1. a", "2. x", "3. c"]
 
 
 def test_partition_docx_exposes_the_paragraph_style_name(tmp_path):
@@ -1633,6 +1715,83 @@ def test_partition_docx_shifts_link_offsets_past_the_generated_label(tmp_path):
     (link,) = element.metadata.links
     assert element.text == "1. example"
     assert element.text[link["start_index"] :][: len(link["text"])] == "example"
+
+
+@pytest.mark.parametrize(
+    ("before", "link_texts", "expected_text", "expected_links"),
+    [
+        ("\u2022 Read the ", ["guide"], "Read the guide", [("guide", 9, 0)]),
+        # -- the link itself contains the removed bullet --
+        ("", ["\u2022 guide"], "guide", [("guide", 0, 0)]),
+        ("\u2022", [" guide", " two"], "guide two", [("guide", 0, 0), (" two", 5, 1)]),
+        # -- nothing is left of a link on only the bullet --
+        ("", ["\u2022 ", "guide"], "guide", [("guide", 0, 1)]),
+        # -- the text that is left repeats the removed bullet --
+        ("", ["\u2022", " \u2022"], "\u2022", [("\u2022", 0, 1)]),
+        # -- trailing whitespace is removed from the text too --
+        ("\u2022 Read the ", ["guide  "], "Read the guide", [("guide", 9, 0)]),
+    ],
+)
+def test_partition_docx_fits_links_to_the_text_left_after_removing_a_bullet(
+    tmp_path, before, link_texts, expected_text, expected_links
+):
+    path = str(tmp_path / "bullet-link.docx")
+    document = docx.Document()
+    paragraph = document.add_paragraph(before, style="List Bullet")
+    for i, link_text in enumerate(link_texts):
+        url_id = document.part.relate_to(
+            f"https://example.com/{i}",
+            "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink",
+            is_external=True,
+        )
+        paragraph._p.append(
+            parse_xml(
+                f'<w:hyperlink {_W_NS} xmlns:r="http://schemas.openxmlformats.org/officeDocument/'
+                f'2006/relationships" r:id="{url_id}"><w:r><w:t xml:space="preserve">{link_text}'
+                "</w:t></w:r></w:hyperlink>"
+            )
+        )
+    document.save(path)
+
+    (element,) = partition_docx(path)
+
+    metadata = element.metadata
+    assert isinstance(element, ListItem)
+    assert element.text == expected_text
+    assert metadata.links == [
+        {"text": text, "url": f"https://example.com/{i}", "start_index": start_index}
+        for text, start_index, i in expected_links
+    ]
+    assert metadata.link_texts == [link["text"] for link in metadata.links]
+    assert metadata.link_urls == [link["url"] for link in metadata.links]
+    for text, start_index, _ in expected_links:
+        assert element.text[start_index:].startswith(text)
+
+
+def test_partition_docx_drops_the_link_metadata_of_a_link_on_only_the_removed_bullet(tmp_path):
+    path = str(tmp_path / "bullet-only-link.docx")
+    document = docx.Document()
+    paragraph = document.add_paragraph(style="List Bullet")
+    url_id = document.part.relate_to(
+        "https://example.com/",
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink",
+        is_external=True,
+    )
+    paragraph._p.append(
+        parse_xml(
+            f'<w:hyperlink {_W_NS} xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/'
+            f'relationships" r:id="{url_id}"><w:r><w:t>\u2022</w:t></w:r></w:hyperlink>'
+        )
+    )
+    paragraph.add_run(" guide")
+    document.save(path)
+
+    (element,) = partition_docx(path)
+
+    assert element.text == "guide"
+    assert element.metadata.links is None
+    assert element.metadata.link_texts is None
+    assert element.metadata.link_urls is None
 
 
 def test_partition_docx_ignores_a_list_level_outside_the_range_word_defines(tmp_path):
@@ -2111,6 +2270,121 @@ def test_partition_docx_raises_TypeError_for_invalid_languages():
     with pytest.raises(TypeError):
         filename = example_doc_path("handbook-1p.docx")
         partition_docx(filename=filename, languages="eng")
+
+
+def test_partition_docx_classifies_non_english_paragraph_as_narrative_text(tmp_path):
+    """Non-English narrative text is NarrativeText when `languages` is specified."""
+    document = docx.Document()
+    document.add_paragraph("Dette er et eksempel på en kort sætning.")
+    file_path = tmp_path / "danish.docx"
+    document.save(str(file_path))
+
+    elements = partition_docx(filename=str(file_path), languages=["dan"])
+
+    assert isinstance(elements[0], NarrativeText)
+
+
+@pytest.mark.parametrize("partitioner", [partition, partition_docx])
+def test_disabled_language_detection_does_not_change_the_element_types(
+    partitioner: Callable[..., list[Element]],
+):
+    texts = [
+        "Der Bericht wurde gestern von unserem Team sorgfältig geprüft.",
+        "Наши сотрудники работают в этом офисе уже много лет подряд.",
+    ]
+    document = docx.Document()
+    for text in texts:
+        document.add_paragraph(text)
+    file = io.BytesIO()
+    document.save(file)
+
+    elements = partitioner(file=file, languages=[""])
+
+    assert [(type(e), e.text) for e in elements] == [(NarrativeText, text) for text in texts]
+    assert all(e.metadata.languages is None for e in elements)
+
+
+def test_partition_docx_detects_languages_for_element_classification(tmp_path):
+    """Element classification uses detected document languages when `languages` is omitted."""
+    document = docx.Document()
+    document.add_paragraph("Dette er et eksempel på en kort sætning.")
+    file_path = tmp_path / "danish.docx"
+    document.save(str(file_path))
+
+    elements = partition_docx(filename=str(file_path))
+
+    assert isinstance(elements[0], NarrativeText)
+
+
+@pytest.mark.parametrize(
+    "runs",
+    [["regional sales data overview"], ["regional sales data over", "view"]],
+)
+def test_partition_docx_classification_does_not_depend_on_run_layout(runs: list[str]):
+    """A word split across formatting runs is one word for language detection."""
+    document = docx.Document()
+    paragraph = document.add_paragraph()
+    for text in runs:
+        paragraph.add_run(text)
+    file = io.BytesIO()
+    document.save(file)
+
+    (element,) = partition_docx(file=file)
+
+    assert element.text == "regional sales data overview"
+    assert element.metadata.languages == ["eng"]
+    assert type(element) is Text
+
+
+@pytest.mark.parametrize(
+    ("languages", "fallback_languages", "expected_languages", "expected_type"),
+    [
+        (None, ["fra"], ["fra"], NarrativeText),
+        (None, None, None, Text),
+        (["eng"], ["fra"], ["eng"], Text),
+        (["fra"], ["eng"], ["fra"], NarrativeText),
+    ],
+)
+def test_partition_docx_applies_language_fallback_to_element_classification(
+    languages: list[str] | None,
+    fallback_languages: list[str] | None,
+    expected_languages: list[str] | None,
+    expected_type: type[Text],
+):
+    """Classification and `metadata.languages` pass the same text to `language_fallback`."""
+    document = docx.Document()
+    document.add_paragraph("annual report for shareholders")
+    document.add_paragraph(" ")
+    fallback = {"annual report for shareholders": fallback_languages}.get
+    file = io.BytesIO()
+    document.save(file)
+
+    (element,) = partition_docx(file=file, languages=languages, language_fallback=fallback)
+
+    assert element.metadata.languages == expected_languages
+    assert type(element) is expected_type
+
+
+def test_document_text_reads_table_and_text_box_paragraphs_once(opts_args: dict[str, Any]):
+    """The detection text has each table and text-box paragraph once, with words kept whole."""
+    document = docx.Document()
+    document.add_paragraph("body")
+    document.add_table(rows=1, cols=1).cell(0, 0).text = "cell"
+    runs = "<w:r><w:t>bo</w:t></w:r><w:r><w:t>x</w:t></w:r>"
+    box = f"<w:txbxContent><w:p>{runs}</w:p></w:txbxContent>"
+    document.add_paragraph("anchor").add_run()._r.append(
+        parse_xml(
+            f"<mc:AlternateContent {nsdecls('w', 'wp')}"
+            ' xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">'
+            f'<mc:Choice Requires="wps"><w:drawing><wp:anchor>{box}</wp:anchor></w:drawing>'
+            f"</mc:Choice><mc:Fallback><w:pict>{box}</w:pict></mc:Fallback></mc:AlternateContent>"
+        )
+    )
+    file = io.BytesIO()
+    document.save(file)
+    opts_args["file"] = file
+
+    assert DocxPartitionerOptions(**opts_args)._document_text == "body cell anchor box"
 
 
 # ------------------------------------------------------------------------------------------------
@@ -2625,6 +2899,45 @@ def test_partition_docx_partitions_each_paragraph_of_nested_text_boxes_once(
 
 
 _INLINE_TEXT_BOX_XML = _drawingml_text_box_xml(_box_paragraph_xml("Inner."), placement="inline")
+
+
+@pytest.mark.parametrize(
+    ("style", "shape_text", "expected_text", "start_index"),
+    [
+        ("List Bullet", "\u2022 ", "guide", 0),
+        ("List Bullet", "\u2022 Read the ", "Read the guide", 9),
+        ("Normal", "Read the ", "Read the guide", 9),
+    ],
+)
+def test_partition_docx_counts_the_text_of_an_inline_shape_in_the_offset_of_a_link(
+    tmp_path: pathlib.Path, style: str, shape_text: str, expected_text: str, start_index: int
+):
+    path = str(tmp_path / "link-after-inline-shape.docx")
+    document = docx.Document()
+    paragraph = document.add_paragraph(style=style)
+    _add_shape_run(
+        paragraph, _drawingml_text_box_xml(_box_paragraph_xml(shape_text), placement="inline")
+    )
+    url_id = document.part.relate_to(
+        "https://example.com/",
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink",
+        is_external=True,
+    )
+    paragraph._p.append(
+        parse_xml(
+            f'<w:hyperlink {_W_NS} xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/'
+            f'relationships" r:id="{url_id}"><w:r><w:t>guide</w:t></w:r></w:hyperlink>'
+        )
+    )
+    document.save(path)
+
+    (element,) = partition_docx(path)
+
+    assert element.text == expected_text
+    assert element.metadata.links == [
+        {"text": "guide", "url": "https://example.com/", "start_index": start_index}
+    ]
+    assert element.text[start_index:] == "guide"
 
 
 @pytest.mark.parametrize("nested", [False, True], ids=["body", "nested-box"])

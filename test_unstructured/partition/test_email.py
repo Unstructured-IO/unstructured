@@ -7,6 +7,7 @@ from __future__ import annotations
 import base64
 import email.policy
 import io
+import os
 import tempfile
 from email.message import EmailMessage
 from typing import IO, Any
@@ -22,6 +23,7 @@ from test_unstructured.unit_utils import (
     function_mock,
 )
 from unstructured.chunking.title import chunk_by_title
+from unstructured.cleaners.core import group_broken_paragraphs
 from unstructured.documents.elements import (
     CompositeElement,
     Element,
@@ -34,7 +36,11 @@ from unstructured.documents.elements import (
 )
 from unstructured.file_utils.model import FileType
 from unstructured.partition.auto import _PartitionerLoader, partition
-from unstructured.partition.email import EmailPartitioningContext, partition_email
+from unstructured.partition.email import (
+    EmailPartitioningContext,
+    _unwrap_flowed_text,  # pyright: ignore[reportPrivateUsage]
+    partition_email,
+)
 
 EXPECTED_OUTPUT = [
     NarrativeText(text="This is a test email to use for unit tests."),
@@ -74,6 +80,109 @@ def test_partition_email_from_spooled_temp_file_can_partition_an_email():
         file.seek(0)
 
         assert partition_email(file=file) == EXPECTED_OUTPUT
+
+
+@pytest.mark.parametrize("buffering", [0, -1])
+def test_partition_email_reads_a_file_like_object_that_cannot_seek(buffering):
+    with open(example_doc_path("eml/fake-email.eml"), "rb") as f:
+        eml_bytes = f.read()
+
+    expected = partition_email(file=io.BytesIO(eml_bytes))
+
+    reader_fd, writer_fd = os.pipe()
+    with os.fdopen(writer_fd, "wb") as writer:
+        writer.write(eml_bytes)
+    with os.fdopen(reader_fd, "rb", buffering=buffering) as reader:
+        assert not reader.seekable()
+        elements = partition_email(file=reader)
+        assert reader.read() == b""
+        assert not reader.closed
+
+    assert elements == expected
+
+
+@pytest.mark.parametrize("buffering", [0, -1])
+def test_partition_email_does_not_parse_a_nonblocking_pipe_prefix(buffering):
+    reader_fd, writer_fd = os.pipe()
+    with (
+        os.fdopen(reader_fd, "rb", buffering=buffering) as reader,
+        os.fdopen(writer_fd, "wb") as writer,
+    ):
+        os.set_blocking(reader_fd, False)
+        writer.write(b"Subject: test\nContent-Type: text/plain\n\nPartial body.")
+        writer.flush()
+        with pytest.raises(ValueError, match="would block"):
+            partition_email(file=reader)
+        assert not reader.closed
+
+
+def test_partition_email_rewinds_io_base_with_inherited_seekable():
+    class RewindableAdapter(io.IOBase):
+        def __init__(self, data):
+            self.stream = io.BytesIO(data)
+
+        def read(self, size=-1):
+            return self.stream.read(size)
+
+        def seek(self, offset, whence=0):
+            return self.stream.seek(offset, whence)
+
+    with open(example_doc_path("eml/fake-email.eml"), "rb") as f:
+        eml_bytes = f.read()
+    expected = partition_email(file=io.BytesIO(eml_bytes))
+    stream = RewindableAdapter(eml_bytes)
+    assert not stream.seekable()
+    stream.read(350)
+    assert partition_email(file=stream) == expected
+
+
+def test_partition_email_propagates_unrelated_seek_error():
+    class BrokenSeek(io.BytesIO):
+        def seek(self, offset, whence=0):
+            raise OSError("seek failed")
+
+    with pytest.raises(OSError, match="seek failed"):
+        partition_email(file=BrokenSeek(b"Subject: test\n\nMessage"))
+
+
+def test_partition_email_still_rewinds_a_seekable_file():
+    with open(example_doc_path("eml/fake-email.eml"), "rb") as f:
+        eml_bytes = f.read()
+
+    expected = partition_email(file=io.BytesIO(eml_bytes))
+
+    stream = io.BytesIO(eml_bytes)
+    stream.read(7)  # -- like a caller that peeked at the first bytes before partitioning --
+    elements = partition_email(file=stream)
+
+    assert elements == expected
+
+
+class _StreamWithoutSeekableQuery:
+    """Readable, rewindable adapter without the optional seekable() query."""
+
+    def __init__(self, stream):
+        self.stream = stream
+
+    def read(self, *args):
+        return self.stream.read(*args)
+
+    def seek(self, *args):
+        return self.stream.seek(*args)
+
+
+def test_partition_email_still_rewinds_a_stream_without_a_seekable_query():
+    with open(example_doc_path("eml/fake-email.eml"), "rb") as f:
+        eml_bytes = f.read()
+
+    expected = partition_email(file=io.BytesIO(eml_bytes))
+
+    stream = io.BytesIO(eml_bytes)
+    stream.read(7)
+    elements = partition_email(file=_StreamWithoutSeekableQuery(stream))
+
+    assert elements == expected
+    assert stream.tell() == len(eml_bytes)
 
 
 def test_partition_email_can_partition_an_HTML_only_email_with_Base64_ISO_8859_1_charset():
@@ -123,6 +232,117 @@ def test_partition_email_partitions_a_text_plain_part_with_Base64_encoded_window
     assert elements[1].text.startswith("אני חושב שזה לא יהיה מקצועי והוגן שאני אראה לך היכן")
 
 
+@pytest.mark.parametrize("charset", ["ks_c_5601-1987", "euc-kr"])
+@pytest.mark.parametrize("subtype", ["plain", "html"])
+def test_partition_email_reads_cp949_hangul_in_a_part_labelled_as_euc_kr(
+    charset: str, subtype: str
+):
+    # -- "똠" and "뷁" are in code page 949 but not in KS X 1001, the strict EUC-KR set --
+    text = "똠방각하 뷁 회의 안내"
+    body = text if subtype == "plain" else f"<html><body><p>{text}</p></body></html>"
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content(body.encode("cp949"), maintype="text", subtype=subtype, cte="base64")
+    msg.set_param("charset", charset)
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()))
+
+    assert elements[0].text == text
+
+
+def test_partition_email_keeps_reading_valid_euc_kr_as_euc_kr():
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content("회의 안내".encode("euc_kr"), maintype="text", subtype="plain", cte="base64")
+    msg.set_param("charset", "euc-kr")
+
+    assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == "회의 안내"
+
+
+def test_partition_email_composes_a_euc_kr_makeup_sequence():
+    # -- Python's EUC-KR codec writes "똠" as a KS X 1001 makeup sequence; code page 949 would
+    # -- read those bytes as separate jamo, so strict EUC-KR must come first --
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content("똠 회의".encode("euc_kr"), maintype="text", subtype="plain", cte="base64")
+    msg.set_param("charset", "euc-kr")
+
+    assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == "똠 회의"
+
+
+def test_partition_email_replaces_only_the_undecodable_bytes_of_a_damaged_euc_kr_part():
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    payload = "똠방각하 ".encode("cp949") + b"\xff" + " 회의 안내".encode("cp949")
+    msg.set_content(payload, maintype="text", subtype="plain", cte="base64")
+    msg.set_param("charset", "ks_c_5601-1987")
+
+    assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == "똠방각하 \ufffd 회의 안내"
+
+
+def test_partition_email_reads_cp949_hangul_in_a_text_attachment_labelled_as_euc_kr():
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content("See the attached notes.")
+    msg.add_attachment(
+        "똠방각하 뷁 회의 안내".encode("cp949"),
+        maintype="text",
+        subtype="plain",
+        filename="notes.txt",
+    )
+    attachment = next(msg.iter_attachments())
+    attachment.set_param("charset", "ks_c_5601-1987")
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()), process_attachments=True)
+
+    attached = [e.text for e in elements if e.metadata.filename == "notes.txt"]
+    assert attached == ["똠방각하 뷁 회의 안내"]
+
+
+@pytest.mark.parametrize("charset", [None, "us-ascii"])
+def test_partition_email_reads_a_UTF_8_attachment_that_does_not_declare_its_charset(
+    charset: str | None,
+):
+    msg = EmailMessage()
+    msg["Subject"] = "Report"
+    msg.set_content("See the attached notes.")
+    msg.add_attachment(
+        "Réunion à Orléans avec Zoë".encode(),
+        maintype="text",
+        subtype="plain",
+        filename="notes.txt",
+    )
+    if charset:
+        next(msg.iter_attachments()).set_param("charset", charset)
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()), process_attachments=True)
+
+    attached = [e.text for e in elements if e.metadata.filename == "notes.txt"]
+    assert attached == ["Réunion à Orléans avec Zoë"]
+
+
+@pytest.mark.parametrize("cte", ["base64", "8bit"])
+@pytest.mark.parametrize("subtype", ["plain", "html"])
+def test_partition_email_reads_a_UTF_8_body_that_does_not_declare_its_charset(
+    subtype: str, cte: str
+):
+    text = "Réunion à Orléans avec Zoë"
+    body = text if subtype == "plain" else f"<html><body><p>{text}</p></body></html>"
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content(body.encode(), maintype="text", subtype=subtype, cte=cte)
+
+    assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == text
+
+
+def test_partition_email_does_not_guess_the_encoding_of_undeclared_text_that_is_not_UTF_8():
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content("Café at noon".encode("cp1252"), maintype="text", subtype="plain", cte="base64")
+
+    assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == "Caf\ufffd at noon"
+
+
 def test_partition_email_partitions_an_html_part_with_quoted_printable_encoded_ISO_8859_1_charset():
     elements = partition_email(
         example_doc_path("eml/email-no-utf8-2014-03-17.111517.eml"),
@@ -170,6 +390,19 @@ def test_partition_email_can_partition_an_empty_email():
     )
 
 
+def test_partition_email_falls_back_to_plain_text_when_the_html_part_is_only_a_comment():
+    msg = EmailMessage()
+    msg["Subject"] = "Hi"
+    msg["From"] = "a@example.com"
+    msg["To"] = "b@example.com"
+    msg.set_content("Hello there, the plain-text body is fine.")
+    msg.add_alternative("<!-- tracking pixel removed -->", subtype="html")
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()))
+
+    assert [e.text for e in elements] == ["Hello there, the plain-text body is fine."]
+
+
 def test_partition_email_does_not_break_on_an_encrypted_message():
     assert (
         partition_email(example_doc_path("eml/fake-encrypted.eml"), process_attachments=False) == []
@@ -190,6 +423,107 @@ def test_partition_email_finds_content_when_it_is_marked_with_content_dispositio
 def test_partition_email_from_filename_malformed_encoding():
     elements = partition_email(filename=example_doc_path("eml/fake-email-malformed-encoding.eml"))
     assert elements == EXPECTED_OUTPUT
+
+
+# -- format=flowed (RFC 3676) ----------------------------------------------------------------------
+
+
+def _flowed_email(body: str, params: str = "format=flowed") -> io.BytesIO:
+    content_type = f"text/plain; charset=utf-8; {params}"
+    return io.BytesIO(f"MIME-Version: 1.0\r\nContent-Type: {content_type}\r\n\r\n{body}".encode())
+
+
+def test_partition_email_joins_the_wrapped_lines_of_flowed_text():
+    file = _flowed_email("Hi Sam, \r\nthe room moved \r\nto B12.\r\n\r\nSee you there.\r\n")
+
+    assert [e.text for e in partition_email(file=file)] == [
+        "Hi Sam, the room moved to B12.",
+        "See you there.",
+    ]
+
+
+def test_partition_email_keeps_a_url_wrapped_in_flowed_text_whole():
+    """With `delsp=yes`, as Apple Mail sends, the space before each wrap is not part of the text."""
+    file = _flowed_email(
+        "Get it from https://example.com/reports/2026/ \r\nq4-summary.pdf before the call.\r\n",
+        params="delsp=yes; format=flowed",
+    )
+
+    assert [e.text for e in partition_email(file=file)] == [
+        "Get it from https://example.com/reports/2026/q4-summary.pdf before the call."
+    ]
+
+
+def test_partition_email_keeps_a_list_after_a_wrapped_paragraph_as_separate_elements():
+    wrapped = "".join(f"This is line {i} of a long update \r\n" for i in range(15))
+    file = _flowed_email(
+        f"{wrapped}about the project.\r\n\r\n"
+        "Action items:\r\n- Book the room for Friday\r\n- Send the agenda to Sam\r\n"
+    )
+
+    elements = partition_email(file=file)
+
+    assert [e.text for e in elements[1:]] == [
+        "Action items:",
+        "Book the room for Friday",
+        "Send the agenda to Sam",
+    ]
+    assert [e.category for e in elements[2:]] == ["ListItem", "ListItem"]
+
+
+_FLOWED_SHORT_LINES = (
+    "Report is here: \r\nhttps://example.com/x now\r\n"
+    "Phone: 555-1234\r\nRoom: B12\r\n\r\nThanks\r\n"
+)
+
+
+def test_partition_email_keeps_short_lines_after_a_wrapped_line_separate():
+    elements = partition_email(file=_flowed_email(_FLOWED_SHORT_LINES))
+
+    assert [e.text for e in elements] == [
+        "Report is here: https://example.com/x now",
+        "Phone: 555-1234",
+        "Room: B12",
+        "Thanks",
+    ]
+
+
+def test_partition_email_uses_the_paragraph_grouper_of_the_caller_for_flowed_text():
+    elements = partition_email(
+        file=_flowed_email(_FLOWED_SHORT_LINES), paragraph_grouper=group_broken_paragraphs
+    )
+
+    assert [e.text for e in elements] == [
+        "Report is here: https://example.com/x now Phone: 555-1234 Room: B12",
+        "Thanks",
+    ]
+
+
+def test_partition_email_does_not_join_lines_of_text_that_is_not_flowed():
+    file = _flowed_email("Room \r\nB12 \r\n", params="format=fixed")
+
+    assert [e.text for e in partition_email(file=file)] == ["Room", "B12"]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected_value"),
+    [
+        # -- quoted lines are joined within a quote depth, not across depths --
+        ("> one \n> two\n>> three \n> four", "> one two\n>> three \n> four"),
+        # -- a signature separator ends in a space but isn't wrapped --
+        ("Bye \n-- \nAnn \nLee", "Bye \n-- \nAnn Lee"),
+        # -- a blank line ends the paragraph --
+        ("one \n\ntwo", "one \n\ntwo"),
+        # -- as does a line of only spaces --
+        ("one \n   \ntwo", "one \n\ntwo"),
+        # -- the extra space before a line starting with "From " or ">" is removed --
+        (" From here \non", "From here on"),
+        (" >5 items \nleft", ">5 items left"),
+        ("one \r\ntwo\r\nthree", "one two\nthree"),
+    ],
+)
+def test_unwrap_flowed_text(text: str, expected_value: str):
+    assert _unwrap_flowed_text(text, delete_space=False) == expected_value
 
 
 # -- error behaviors -----------------------------------------------------------------------------
@@ -331,6 +665,20 @@ def test_partition_email_gets_the_EML_MIME_type_in_metadata_filetype_for_message
 def test_partition_email_element_metadata_has_languages():
     elements = partition_email(example_doc_path("eml/fake-email.eml"))
     assert all(e.metadata.languages == ["eng"] for e in elements)
+
+
+def test_partition_email_does_not_detect_languages_of_attachments_when_detection_is_disabled():
+    msg = EmailMessage()
+    msg["Subject"] = "Report"
+    msg.set_content("The report you asked for is attached to this message.")
+    msg.add_attachment("This is the full text of the annual report.", filename="report.txt")
+
+    elements = partition_email(
+        file=io.BytesIO(msg.as_bytes()), languages=[""], process_attachments=True
+    )
+
+    assert "This is the full text of the annual report." in [e.text for e in elements]
+    assert all(e.metadata.languages is None for e in elements)
 
 
 def test_partition_email_respects_languages_arg():

@@ -10,6 +10,8 @@ import json
 import os
 import shutil
 import tempfile
+import zipfile
+import zlib
 from pathlib import Path
 
 import pytest
@@ -155,6 +157,14 @@ def test_it_detects_correct_file_type_from_file_no_name_with_correct_asserted_co
     # -- not fall-back to strategy 2 for any of these test cases.
     ctx_mime_type_.assert_not_called()
     assert file_type is expected_value
+
+
+def test_long_first_ndjson_record_matches_stream_and_path(tmp_path: Path):
+    payload = (json.dumps({"text": "x" * 9000}) + '\n{"text": "second"}\n').encode()
+    path = tmp_path / "unknown"
+    path.write_bytes(payload)
+    assert detect_filetype(file_path=str(path)) == FileType.NDJSON
+    assert detect_filetype(file=io.BytesIO(payload)) == FileType.NDJSON
 
 
 def test_it_identifies_NDJSON_for_file_like_object_with_no_name_but_NDJSON_content_type():
@@ -600,6 +610,31 @@ def test_it_detects_MD_from_a_dot_markdown_extension(
     assert detect_filetype(file_path=str(file_path)) is FileType.MD
 
 
+@pytest.mark.parametrize("mime_type", ["text/plain", None])
+@pytest.mark.parametrize("extension", [".html", ".htm"])
+def test_it_detects_HTML_from_an_html_extension_when_libmagic_guesses_text_plain(
+    extension: str, mime_type: str | None, tmp_path: Path, ctx_mime_type_: Mock
+):
+    # -- `None` is the no-libmagic case --
+    ctx_mime_type_.return_value = mime_type
+    file_path = tmp_path / f"page{extension}"
+    file_path.write_text("<p>Quarterly revenue rose.</p>\n")
+
+    assert detect_filetype(file_path=str(file_path)) is FileType.HTML
+
+
+@pytest.mark.parametrize("mime_type", ["text/rtf", "message/rfc822"])
+@pytest.mark.parametrize("extension", [".html", ".htm"])
+def test_an_html_extension_takes_precedence_over_another_textual_mime_guess(
+    extension: str, mime_type: str, tmp_path: Path, ctx_mime_type_: Mock
+):
+    ctx_mime_type_.return_value = mime_type
+    file_path = tmp_path / f"page{extension}"
+    file_path.write_text("<p>Quarterly revenue rose.</p>\n")
+
+    assert detect_filetype(file_path=str(file_path)) is FileType.HTML
+
+
 def test_it_detect_CSV_from_path_and_file_when_content_contains_escaped_commas():
     file_path = example_doc_path("csv-with-escaped-commas.csv")
 
@@ -694,7 +729,7 @@ def it_rejects_a_multiline_single_json_object():
 def it_accepts_a_single_line_json_object_as_one_record_ndjson():
     """A single-line JSON object is a valid 1-record NDJSON payload.
 
-    `partition_ndjson` parses it via `splitlines()` and yields one record. Existing callers
+    `partition_ndjson` parses it via `split_lines()` and yields one record. Existing callers
     rely on this; only multi-line single objects are pathological.
     """
     assert is_ndjson_processable(file_text='{"a": 1}') is True
@@ -766,6 +801,28 @@ def and_it_falls_back_to_JSON_when_multiple_lines_are_not_all_JSON_values():
 def it_classifies_multiple_json_object_lines_as_NDJSON():
     payload = b'{"sku": "GRD-8842"}\n{"sku": "GRD-1290"}\n{"sku": "GRD-3317"}\n'
     assert detect_filetype(file=io.BytesIO(payload)) == FileType.NDJSON
+
+
+@pytest.mark.parametrize("separator", [chr(0x85), chr(0x2028), chr(0x2029)])
+def and_it_classifies_lines_whose_strings_hold_a_Unicode_line_separator_as_NDJSON(
+    separator: str, tmp_path: Path
+):
+    # -- JSON allows U+0085, U+2028 and U+2029 unescaped in a string, so they don't end a line --
+    lines = [json.dumps({"key": f"a{separator}b"}, ensure_ascii=False), json.dumps({"key": "c"})]
+    path = tmp_path / "records.json"
+    path.write_bytes("\n".join(lines).encode("utf-8"))
+
+    assert detect_filetype(str(path)) == FileType.NDJSON
+
+
+@pytest.mark.parametrize("separator", [chr(0x85), chr(0x2028), chr(0x2029)])
+def and_it_classifies_records_delimited_only_by_a_Unicode_line_separator_as_NDJSON(
+    separator: str, tmp_path: Path
+):
+    path = tmp_path / "records.json"
+    path.write_bytes(f'{{"key": "a"}}{separator}{{"key": "b"}}{separator}'.encode("utf-8"))
+
+    assert detect_filetype(str(path)) == FileType.NDJSON
 
 
 def and_it_classifies_an_arbitrary_ndjson_file_as_NDJSON():
@@ -964,6 +1021,57 @@ def but_a_genuinely_textual_txt_source_stays_TXT():
     assert detect_filetype(file=io.BytesIO(payload), metadata_file_path="notes.txt") == FileType.TXT
 
 
+@pytest.mark.parametrize(
+    ("payload", "mime_type"),
+    [
+        # -- a letter whose every line ends in a comma, and "Last, First" lines: both pass the
+        # -- CSV content sniff with equal comma counts --
+        (b"Dear Ann,\nThank you for the gift,\nSee you soon,\n", "text/plain"),
+        (b"Smith, John\nDoe, Jane\nRoe, Richard\n", "text/plain"),
+        (b"Smith, John\nDoe, Jane\nRoe, Richard\n", "text/csv"),
+        # -- libmagic reports JSON / JSON Lines as application/*, bypassing the text
+        # -- differentiator, so the ".txt" rule must hold on that path too --
+        (b'{"note": "keep the braces"}\n', "application/json"),
+        (b'{"a": 1}\n{"a": 2}\n', "application/x-ndjson"),
+    ],
+)
+def and_a_txt_source_is_not_reclassified_by_its_content(
+    payload: bytes, mime_type: str, ctx_mime_type_: Mock
+):
+    ctx_mime_type_.return_value = mime_type
+
+    assert detect_filetype(file=io.BytesIO(payload), metadata_file_path="notes.txt") == FileType.TXT
+    assert (
+        detect_filetype(file=io.BytesIO(payload), metadata_file_path="notes.text") == FileType.TXT
+    )
+
+
+@pytest.mark.parametrize("mime_type", ["text/plain", "message/rfc822"])
+def but_an_email_saved_as_txt_is_still_EML(mime_type: str, ctx_mime_type_: Mock):
+    # -- the repo fixtures example-docs/fake-email.txt and eml/fake-email.txt are emails saved
+    # -- with a ".txt" extension; email detection must precede the extension rule --
+    ctx_mime_type_.return_value = mime_type
+    with open(example_doc_path("fake-email.txt"), "rb") as f:
+        payload = f.read()
+
+    assert detect_filetype(file=io.BytesIO(payload), metadata_file_path="mail.txt") == FileType.EML
+
+
+@pytest.mark.parametrize(
+    ("payload", "mime_type", "expected"),
+    [
+        (b"id,name\n1,Ann\n2,Bob\n", "text/csv", FileType.CSV),
+        (b'{"a": 1}\n', "application/json", FileType.JSON),
+    ],
+)
+def but_a_source_without_an_extension_is_still_sniffed_by_its_content(
+    payload: bytes, mime_type: str, expected: FileType, ctx_mime_type_: Mock
+):
+    ctx_mime_type_.return_value = mime_type
+
+    assert detect_filetype(file=io.BytesIO(payload)) == expected
+
+
 def it_does_not_classify_a_json_source_containing_NaN_as_parseable_ndjson():
     # -- the detector uses the partitioners' strict parser, so `NaN` lines (which json.loads
     # -- accepts by default) are not treated as valid JSON values and do not flip to NDJSON --
@@ -1103,14 +1211,12 @@ class Describe_FileTypeDetectionContext:
 
     # -- .file_head ---------------------------------------------
 
-    def it_grabs_the_first_8k_bytes_of_the_file_for_use_by_magic(self):
-        ctx = _FileTypeDetectionContext(file_path=example_doc_path("norwich-city.txt"))
+    def it_limits_the_detection_sample_to_one_mib(self):
+        limit = 1024 * 1024
+        payload = b"prefix" + b"x" * limit
+        ctx = _FileTypeDetectionContext(file=io.BytesIO(payload))
 
-        head = ctx.file_head
-
-        assert isinstance(head, bytes)
-        assert len(head) == 8192
-        assert head.startswith(b"Iwan Roberts\nRoberts celebrating after")
+        assert ctx.file_head == payload[:limit]
 
     # -- .file_path ---------------------------------------------
 
@@ -1488,6 +1594,68 @@ class Describe_ZipFileDetector:
         ctx = _FileTypeDetectionContext(example_doc_path(file_name))
         assert _ZipFileDetector.file_type(ctx) is expected_value
 
+    def it_falls_back_to_zip_when_mimetype_entry_is_non_utf8(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("mimetype", b"\xff\xfe\x00invalid")
+            zf.writestr("readme.txt", b"hi")
+        buf.seek(0)
+
+        ctx = _FileTypeDetectionContext(file=buf)
+        assert _ZipFileDetector.file_type(ctx) is FileType.ZIP
+        assert detect_filetype(file=buf) is FileType.ZIP
+
+    @pytest.mark.parametrize(
+        "exc",
+        [
+            RuntimeError("File 'mimetype' is encrypted, password required for extraction"),
+            zipfile.BadZipFile("Bad CRC-32 for file 'mimetype'"),
+            NotImplementedError("That compression method is not supported"),
+            zlib.error("Error -3 while decompressing data"),
+        ],
+    )
+    def it_falls_back_to_zip_when_mimetype_entry_cannot_be_read(self, exc: Exception):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("mimetype", b"application/epub+zip")
+        buf.seek(0)
+
+        ctx = _FileTypeDetectionContext(file=buf)
+        with patch.object(zipfile.ZipFile, "open", side_effect=exc):
+            assert _ZipFileDetector.file_type(ctx) is FileType.ZIP
+
+    @pytest.mark.parametrize(
+        "exc",
+        [
+            zipfile.BadZipFile("Bad CRC-32 for file 'mimetype'"),
+            zlib.error("Error -3 while decompressing data"),
+        ],
+    )
+    def it_falls_back_to_zip_when_reading_opened_mimetype_entry_fails(self, exc: Exception):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("mimetype", b"application/epub+zip")
+        buf.seek(0)
+
+        member = Mock()
+        member.read.side_effect = exc
+        cm = Mock()
+        cm.__enter__ = Mock(return_value=member)
+        cm.__exit__ = Mock(return_value=False)
+
+        with patch.object(zipfile.ZipFile, "open", return_value=cm):
+            assert _ZipFileDetector.file_type(_FileTypeDetectionContext(file=buf)) is FileType.ZIP
+            assert detect_filetype(file=buf) is FileType.ZIP
+
+    def it_returns_none_for_valid_utf8_unsupported_opendocument_mimetype(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("mimetype", b"application/vnd.oasis.opendocument.spreadsheet")
+        buf.seek(0)
+
+        ctx = _FileTypeDetectionContext(file=buf)
+        assert _ZipFileDetector.file_type(ctx) is None
+
 
 def test_mimetype_magic_detection_is_used_before_filename_when_filetype_is_detected_for_json():
     json_bytes = json.dumps([{"example": "data"}]).encode("utf-8")
@@ -1541,6 +1709,15 @@ def test_it_identifies_json_with_a_leading_utf8_bom_and_no_extension():
     file_buffer.name = "filename.pdf"
     predicted_type = detect_filetype(file=file_buffer)
     assert predicted_type == FileType.JSON
+
+
+def test_it_does_not_crash_on_non_utf8_bracket_prefixed_text_with_no_extension():
+    non_utf8_bytes = b"{not json at all just braces \xe9 text} and more padding to fill the head"
+
+    file_buffer = io.BytesIO(non_utf8_bytes)
+    predicted_type = detect_filetype(file=file_buffer)
+
+    assert predicted_type == FileType.TXT
 
 
 def test_office_files_when_document_archive_has_non_standard_prefix():

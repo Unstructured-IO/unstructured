@@ -1,16 +1,23 @@
 import logging
 from abc import ABC
+from bisect import bisect_left
 from collections import defaultdict
+from heapq import merge
+from itertools import accumulate
 from typing import Any, Optional, Union
 
 from bs4 import BeautifulSoup, Tag
 
-from unstructured.documents.elements import Element, ElementType
-from unstructured.documents.html_sanitization import sanitize_html_fragment
+from unstructured.documents.elements import Element, ElementType, TableChunk
+from unstructured.documents.html_sanitization import is_data_url, sanitize_html_fragment
 
 logger = logging.getLogger(__name__)
 
 HTML_PARSER = "html.parser"
+_TAGS_WITH_MORE_THAN_TEXT = frozenset(
+    ["table", "img", "svg", "math", "audio", "video", "input", "select", "textarea", "button"]
+)
+_ATTRIBUTES_WITH_CONTENT = frozenset(["href", "id", "title", "datetime", "aria-label"])
 HTML_TEMPLATE = """
 <!DOCTYPE html>
 <html lang="en">
@@ -48,6 +55,8 @@ class ElementHtml(ABC):
         element_html.string = self.element.text
 
     def get_text_as_html(self) -> Union[Tag, None]:
+        if not self.element.metadata.text_as_html:
+            return None
         element_html = BeautifulSoup(self.element.metadata.text_as_html or "", HTML_PARSER).find()
         if not isinstance(element_html, Tag):
             return None
@@ -101,6 +110,10 @@ class ImageElementHtml(ElementHtml):
             element_html["src"] = (
                 f"data:{image_mime_type};base64,{self.element.metadata.image_base64}"
             )
+        elif (image_url := self.element.metadata.image_url) and (
+            not exclude_binary_image_data or not is_data_url(image_url)
+        ):
+            element_html["src"] = image_url
         element_html["alt"] = self.element.text
 
 
@@ -138,6 +151,18 @@ class LinkElementHtml(ElementHtml):
 
 class TextElementHtml(ElementHtml):
     _html_tag = "p"
+
+
+class CodeSnippetElementHtml(ElementHtml):
+    """Render code as literal, preformatted content."""
+
+    _html_tag = "pre"
+
+    def _inject_html_element_content(self, element_html: Tag, **kwargs: Any) -> None:
+        """Keep indentation and leading newlines inside a code child."""
+        code_html = Tag(name="code")
+        code_html.string = self.element.text
+        element_html.append(code_html)
 
 
 class UnorderedListElementHtml(ElementHtml):
@@ -192,6 +217,159 @@ class RadioCheckedElementHtml(InputElementHtml):
         element_html["checked"] = "true"
 
 
+def _is_not_replaceable_by_text(tag: Tag) -> bool:
+    """True for a tag with content that is lost when only its text is exported."""
+    return tag.name in _TAGS_WITH_MORE_THAN_TEXT or not _ATTRIBUTES_WITH_CONTENT.isdisjoint(
+        tag.attrs
+    )
+
+
+class CompositeElementHtml(ElementHtml):
+    """Render a chunk that combines several elements.
+
+    `text_as_html` only covers the elements that have an HTML representation, usually a table. The
+    text of the other elements in the chunk is only in `element.text`.
+    """
+
+    def get_text_as_html(self) -> Union[Tag, None]:
+        fragment = BeautifulSoup(self.element.metadata.text_as_html or "", HTML_PARSER)
+        tags = [node for node in fragment.contents if isinstance(node, Tag)]
+        if not tags:
+            return None
+
+        text = _ParagraphText(self.element.text)
+        tag_texts = [_without_whitespace(tag.get_text()) for tag in tags]
+        tag_ends = list(accumulate(len(tag_text) for tag_text in tag_texts))
+
+        # -- Each chunk of an oversized element has the HTML of the whole element. Export only the
+        # -- text of the chunk then. When the text can't replace the HTML, because of a link or an
+        # -- image for example, the first chunk keeps the HTML so nothing is lost.
+        html_text = "".join(tag_texts)
+        if self.element.metadata.is_continuation or self._is_first_chunk_replaceable_by_text(
+            fragment, html_text, len(text.compact)
+        ):
+            return None
+
+        # -- the HTML has all the text, and possibly some that is missing in the text --
+        if text.compact in html_text:
+            if len(tags) == 1:
+                return tags[0].extract()
+            wrapper = fragment.new_tag(name="div")
+            wrapper.extend(tags)
+            return wrapper
+
+        wrapper = fragment.new_tag(name="div")
+        position = 0
+        i = 0
+        while i < len(tags):
+            match = text.find_paragraphs(html_text, tag_ends, i, position)
+            next_i = i + 1
+            if match is not None:
+                start, end, next_i = match
+                self._append_paragraphs(wrapper, text.between(position, start))
+                position = end
+            for tag in tags[i:next_i]:
+                wrapper.append(tag)
+            i = next_i
+        self._append_paragraphs(wrapper, text.between(position, len(text.compact)))
+
+        # -- the chunk is just the one table, no wrapper required --
+        if len(wrapper.contents) == 1:
+            return tags[0].extract()
+        return wrapper
+
+    def _is_first_chunk_replaceable_by_text(
+        self, fragment: BeautifulSoup, html_text: str, text_length: int
+    ) -> bool:
+        """True when this is the first chunk of a split element that has nothing but text.
+
+        Such a chunk can only be recognized by its `orig_elements`. `text_length` is the length of
+        the chunk's text without whitespace.
+        """
+        if fragment.find(_is_not_replaceable_by_text) is not None:
+            return False
+        orig_texts = [
+            _without_whitespace(e.text) for e in self.element.metadata.orig_elements or []
+        ]
+        return text_length < len(html_text) and any(
+            len(orig) > text_length and html_text in orig for orig in orig_texts
+        )
+
+    @staticmethod
+    def _append_paragraphs(wrapper: Tag, text: str) -> None:
+        for paragraph in text.split("\n\n"):
+            if paragraph.strip():
+                paragraph_html = Tag(name="p")
+                paragraph_html.string = paragraph.strip()
+                wrapper.append(paragraph_html)
+
+
+class _ParagraphText:
+    """Text of a chunk, indexed to find whole paragraphs in it while ignoring whitespace.
+
+    Whitespace is ignored because the text of a table separates its cells differently than its HTML
+    does. Positions are offsets in `compact`, the text without whitespace.
+    """
+
+    def __init__(self, text: str):
+        self._text = text
+        self._offsets = [i for i, char in enumerate(text) if not char.isspace()]
+        self.compact = "".join(text[i] for i in self._offsets)
+        # -- positions where a paragraph starts, which is also where the one before it ends --
+        self._starts = [
+            position
+            for position, offset in enumerate(self._offsets)
+            if position == 0 or "\n\n" in text[self._offsets[position - 1] + 1 : offset]
+        ]
+        ends = [*self._starts[1:], len(self.compact)]
+        self._ends = set(ends)
+        self._starts_by_paragraph: dict[str, list[int]] = defaultdict(list)
+        for start, end in zip(self._starts, ends):
+            self._starts_by_paragraph[self.compact[start:end]].append(start)
+        self._paragraph_lengths = {len(paragraph) for paragraph in self._starts_by_paragraph}
+
+    def between(self, start: int, end: int) -> str:
+        if start >= end:
+            return ""
+        return self._text[self._offsets[start] : self._offsets[end - 1] + 1]
+
+    def find_paragraphs(
+        self, html_text: str, tag_ends: list[int], first: int, position: int
+    ) -> Optional[tuple[int, int, int]]:
+        """Find the first paragraphs from `position` on that equal the tags from `first` on.
+
+        `html_text` is the text of all tags without whitespace and `tag_ends` has the position in it
+        where each tag ends. As few tags as possible are used. Returns the start and end of the
+        paragraphs, and the index of the tag after the last one used.
+        """
+        html_start = tag_ends[first - 1] if first else 0
+        if html_start == tag_ends[first]:
+            return None
+
+        # -- a match has to begin with a whole paragraph, so only look where one of those is --
+        candidates: list[list[int]] = []
+        for length in self._paragraph_lengths:
+            starts = self._starts_by_paragraph.get(html_text[html_start : html_start + length])
+            if starts:
+                candidates.append(starts[bisect_left(starts, position) :])
+
+        for start in merge(*candidates):
+            for i in range(first, len(tag_ends)):
+                tag_start = tag_ends[i - 1] if i else 0
+                end = start + tag_ends[i] - html_start
+                if not self.compact.startswith(
+                    html_text[tag_start : tag_ends[i]], start + tag_start - html_start
+                ):
+                    break
+                if end in self._ends:
+                    return start, end, i + 1
+        return None
+
+
+def _without_whitespace(text: str) -> str:
+    return "".join(text.split())
+
+
 LIST_ELEMENTS = [ElementType.LIST_ITEM, ElementType.LIST_ITEM_OTHER]
 
 TYPE_TO_HTML_MAP = {
@@ -199,6 +377,7 @@ TYPE_TO_HTML_MAP = {
     ElementType.TITLE: TitleElementHtml,
     ElementType.IMAGE: ImageElementHtml,
     ElementType.TABLE: TableElementHtml,
+    TableChunk.category: TableElementHtml,
     ElementType.LINK: LinkElementHtml,
     ElementType.TEXT: TextElementHtml,
     ElementType.PARAGRAPH: TextElementHtml,
@@ -220,7 +399,7 @@ TYPE_TO_HTML_MAP = {
     ElementType.VALUE: InputElementHtml,
     ElementType.ABSTRACT: ElementHtml,
     ElementType.THREADING: ElementHtml,
-    ElementType.COMPOSITE_ELEMENT: ElementHtml,
+    ElementType.COMPOSITE_ELEMENT: CompositeElementHtml,
     ElementType.PICTURE: ElementHtml,
     ElementType.FIGURE: ElementHtml,
     ElementType.ADDRESS: ElementHtml,
@@ -236,7 +415,7 @@ TYPE_TO_HTML_MAP = {
     ElementType.FOOTNOTE: ElementHtml,
     ElementType.PAGE_FOOTER: ElementHtml,
     ElementType.PAGE_NUMBER: ElementHtml,
-    ElementType.CODE_SNIPPET: ElementHtml,
+    ElementType.CODE_SNIPPET: CodeSnippetElementHtml,
     ElementType.FORM_KEYS_VALUES: ElementHtml,
     ElementType.DOCUMENT_DATA: ElementHtml,
 }
@@ -263,22 +442,53 @@ def _group_element_children(children: list[ElementHtml]) -> list[ElementHtml]:
 
 
 def _elements_to_html_tags_by_parent(elements: list[ElementHtml]) -> list[ElementHtml]:
-    parent_to_children_map: dict[str, list[ElementHtml]] = defaultdict(list)
+    """Build a renderable parent forest, retaining elements with missing or cyclic parents."""
     elements_by_id: dict[str, ElementHtml] = {}
     for element in elements:
         elements_by_id.setdefault(element.element.id, element)
-        if element.element.metadata.parent_id is not None:
-            parent_to_children_map[element.element.metadata.parent_id].append(element)
-    for parent_id, children in parent_to_children_map.items():
-        grouped_children = _group_element_children(children)
-        parent = elements_by_id.get(parent_id)
-        if parent is None:
+
+    parents: dict[ElementHtml, ElementHtml | None] = {}
+    for element in elements:
+        parent_id = element.element.metadata.parent_id
+        parents[element] = elements_by_id.get(parent_id) if parent_id is not None else None
+    _break_parent_cycles(parents)
+
+    parent_to_children_map: dict[ElementHtml, list[ElementHtml]] = defaultdict(list)
+    missing_parent_ids: set[str] = set()
+    for element, parent in parents.items():
+        parent_id = element.element.metadata.parent_id
+        if parent is not None:
+            parent_to_children_map[parent].append(element)
+        elif (
+            parent_id is not None
+            and parent_id not in elements_by_id
+            and parent_id not in missing_parent_ids
+        ):
             logger.warning(
                 f"Parent element with id {parent_id} not found. Rendering children as roots."
             )
-            continue
-        parent.set_children(grouped_children)
-    return [el for el in elements if el.element.metadata.parent_id not in elements_by_id]
+            missing_parent_ids.add(parent_id)
+    for parent, children in parent_to_children_map.items():
+        parent.set_children(_group_element_children(children))
+    return [element for element in elements if parents[element] is None]
+
+
+def _break_parent_cycles(parents: dict[ElementHtml, ElementHtml | None]) -> None:
+    """Remove one render-time parent edge per cycle without changing source metadata."""
+    resolved: set[ElementHtml] = set()
+    for element in parents:
+        path: set[ElementHtml] = set()
+        current: ElementHtml | None = element
+        while current is not None and current not in resolved:
+            if current in path:
+                parents[current] = None
+                logger.warning(
+                    f"Cycle in parent IDs at element {current.element.id}. Rendering it as a root."
+                )
+                break
+            path.add(current)
+            current = parents[current]
+        resolved.update(path)
 
 
 def _elements_to_html_tags(
@@ -288,8 +498,13 @@ def _elements_to_html_tags(
         TYPE_TO_HTML_MAP.get(element.category, ElementHtml)(element) for element in elements
     ]
     elements_html = _elements_to_html_tags_by_parent(elements_html)
+    if not elements_html:
+        return []
+    soup = BeautifulSoup("", HTML_PARSER)
     return [
-        element_html.get_html_element(exclude_binary_image_data=exclude_binary_image_data)
+        element_html.get_html_element(
+            _soup=soup, exclude_binary_image_data=exclude_binary_image_data
+        )
         for element_html in elements_html
     ]
 
@@ -300,7 +515,8 @@ def _elements_to_html_tags_by_page(
     soup = BeautifulSoup("", HTML_PARSER)
     pages_tags: list[Tag] = []
     grouped_elements = group_elements_by_page(elements)
-    for page, g_elements in enumerate(grouped_elements, start=1):
+    for g_elements in grouped_elements:
+        page = g_elements[0].metadata.page_number
         page_html = soup.new_tag(name="div", attrs={"data-page_number": page})
         elements_html = _elements_to_html_tags(g_elements, exclude_binary_image_data)
         for element_html in elements_html:
@@ -330,6 +546,18 @@ def elements_to_html(
     exclude_binary_image_data: bool = False,
     no_group_by_page: bool = False,
 ) -> str:
+    """Render elements as HTML, preserving literal image references subject to sanitization.
+
+    Generated image sources prefer embedded bytes unless ``exclude_binary_image_data`` is True.
+    Otherwise ``metadata.image_url`` supplies the source; the exclusion also suppresses ``data:``
+    image URLs. Explicit ``text_as_html`` retains its existing precedence.
+
+    Relative image URLs remain relative to the exported document, so moving the output can change
+    which resource they identify. No source base is inferred from ``metadata.url``, filenames or
+    directories; those fields do not capture redirects or an HTML ``<base href>``. Callers needing
+    the same resource at another output location should supply absolute image URLs, or embedded
+    image data when binary output is enabled. This also applies to local and mixed-source elements.
+    """
     soup = BeautifulSoup(HTML_TEMPLATE, HTML_PARSER)
     if soup.body is None:
         raise ValueError("Body tag not found in the HTML template")
