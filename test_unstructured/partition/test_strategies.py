@@ -189,8 +189,8 @@ def test_pdf_strategy_can_resolve_to_fast(monkeypatch, strategy, installed, expe
         (
             "",
             {"unstructured_pytesseract"},
-            PartitionStrategy.FAST,
-            True,
+            PartitionStrategy.OCR_ONLY,
+            False,
         ),
     ],
 )
@@ -221,6 +221,24 @@ def test_fast_does_not_probe_ocr_dependencies(monkeypatch, mocker, strategy):
         == PartitionStrategy.FAST
     )
     probe.assert_not_called()
+
+
+def test_fast_rejects_unextractable_pdf_without_processing_dependencies(monkeypatch):
+    monkeypatch.setenv("OCR_AGENT", "not_allowed.Agent")
+    monkeypatch.setattr(strategies, "dependency_exists", lambda dep: False)
+
+    with pytest.raises(ValueError, match="text of the PDF is not extractable"):
+        strategies.determine_pdf_or_image_strategy(PartitionStrategy.FAST)
+
+
+@pytest.mark.parametrize("installed", ["unstructured_inference", "unstructured_pytesseract"])
+def test_fast_keeps_blank_pdf_when_a_processing_dependency_is_available(monkeypatch, installed):
+    monkeypatch.setenv("OCR_AGENT", "not_allowed.Agent")
+    monkeypatch.setattr(strategies, "dependency_exists", lambda dep: dep == installed)
+
+    assert (
+        strategies.determine_pdf_or_image_strategy(PartitionStrategy.FAST) == PartitionStrategy.FAST
+    )
 
 
 @pytest.mark.parametrize("explicit", [True, False])

@@ -2966,9 +2966,20 @@ def test_partition_pdf_hi_res_matches_a_failed_full_pass_when_a_later_page_fails
     assert [e.to_dict() for e in elements] == [e.to_dict() for e in expected]
 
 
+@pytest.mark.parametrize(
+    ("configured", "expected_agent", "language"),
+    [(OCR_AGENT_PADDLE, OCR_AGENT_PADDLE, "en"), ("", OCR_AGENT_TESSERACT, "eng")],
+)
 @pytest.mark.parametrize("reuses_page_images", [False, True])
 def test_partition_pdf_hi_res_defaults_to_env_ocr_agent(
-    monkeypatch, mock_ocr_get_instance, mocker, tmp_path, reuses_page_images
+    monkeypatch,
+    mock_ocr_get_instance,
+    mocker,
+    tmp_path,
+    reuses_page_images,
+    configured,
+    expected_agent,
+    language,
 ):
     import numpy as np
     from PIL import Image
@@ -2980,7 +2991,7 @@ def test_partition_pdf_hi_res_defaults_to_env_ocr_agent(
     from unstructured.partition.pdf_image import ocr as pdf_ocr
     from unstructured.partition.pdf_image import pdf_image_utils
 
-    monkeypatch.setenv("OCR_AGENT", OCR_AGENT_PADDLE)
+    monkeypatch.setenv("OCR_AGENT", configured)
     monkeypatch.setattr(pdf, "_inference_reuses_page_images", lambda: reuses_page_images)
     monkeypatch.setattr(
         strategies,
@@ -3026,9 +3037,25 @@ def test_partition_pdf_hi_res_defaults_to_env_ocr_agent(
     )
 
     assert mock_ocr_get_instance.call_args_list == [
-        mocker.call(ocr_agent_module=OCR_AGENT_PADDLE, language="en"),
-        mocker.call(ocr_agent_module=OCR_AGENT_PADDLE, language="en"),
+        mocker.call(ocr_agent_module=expected_agent, language=language),
+        mocker.call(ocr_agent_module=expected_agent, language=language),
     ]
+
+
+@pytest.mark.parametrize("table", [False, True])
+def test_hi_res_rejects_invalid_agent_before_layout_inference(monkeypatch, mocker, table):
+    monkeypatch.setenv("OCR_AGENT", "not_a_qualified_name")
+    infer = mocker.patch.object(layout, "process_file_with_model", side_effect=AssertionError)
+
+    with pytest.raises(ValueError, match="whitelisted module"):
+        pdf.partition_pdf_or_image(
+            filename=example_doc_path("img/layout-parser-paper-fast.jpg"),
+            is_image=True,
+            strategy=PartitionStrategy.HI_RES,
+            ocr_agent=OCR_AGENT_TESSERACT if table else None,
+            infer_table_structure=table,
+        )
+    infer.assert_not_called()
 
 
 # -- progress reporting (#2351) ---------------------------------------------------------------

@@ -1367,8 +1367,11 @@ def _partition_pdf_or_image_local(
 
     if ocr_agent is None:
         ocr_agent = OCRAgent.get_configured_ocr_agent_module()
-    if table_ocr_agent is None and infer_table_structure:
-        table_ocr_agent = OCRAgent.get_configured_ocr_agent_module()
+    OCRAgent.validate_agent_module(ocr_agent)
+    if infer_table_structure:
+        if table_ocr_agent is None:
+            table_ocr_agent = OCRAgent.get_configured_ocr_agent_module()
+        OCRAgent.validate_agent_module(table_ocr_agent)
 
     hi_res_model_name = hi_res_model_name or model_name or default_hi_res_model()
     if pdf_image_dpi is None:

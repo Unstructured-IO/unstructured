@@ -35,6 +35,15 @@ def _ocr_agent_dependency_label(resolved_ocr_agent: str) -> str:
     return resolved_ocr_agent
 
 
+def _unextractable_pdf_error(ocr_label: str) -> ValueError:
+    return ValueError(
+        f"unstructured_inference is not installed, {ocr_label} is not installed "
+        "and the text of the PDF is not extractable. "
+        f"To process this file, install unstructured_inference, install {ocr_label}, "
+        "or remove copy protection from the PDF.",
+    )
+
+
 def validate_strategy(strategy: str, is_image: bool = False):
     """Determines if the strategy is valid for the specified filetype."""
 
@@ -74,6 +83,12 @@ def determine_pdf_or_image_strategy(
             )
 
     if strategy == PartitionStrategy.FAST:
+        if (
+            not pdf_text_extractable
+            and not dependency_exists("unstructured_inference")
+            and not dependency_exists("unstructured_pytesseract")
+        ):
+            raise _unextractable_pdf_error("pytesseract")
         return strategy
     if strategy == PartitionStrategy.HI_RES and dependency_exists("unstructured_inference"):
         return strategy
@@ -91,12 +106,7 @@ def determine_pdf_or_image_strategy(
             strategy == PartitionStrategy.HI_RES or not dependency_exists("unstructured_inference")
         )
     ):
-        raise ValueError(
-            f"unstructured_inference is not installed, {ocr_label} is not installed "
-            "and the text of the PDF is not extractable. "
-            f"To process this file, install unstructured_inference, install {ocr_label}, "
-            "or remove copy protection from the PDF.",
-        )
+        raise _unextractable_pdf_error(ocr_label)
 
     if strategy == PartitionStrategy.HI_RES:
         logger.warning(

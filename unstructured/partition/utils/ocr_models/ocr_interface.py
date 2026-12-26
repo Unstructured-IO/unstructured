@@ -41,11 +41,11 @@ class OCRAgent(ABC):
     @staticmethod
     def validate_agent_module(ocr_agent_module: str) -> tuple[str, str]:
         """Validate the module before either probing its dependencies or loading the agent."""
-        module_name, class_name = ocr_agent_module.rsplit(".", 1)
-        if module_name not in OCR_AGENT_MODULES_WHITELIST:
+        module_name, _, class_name = ocr_agent_module.rpartition(".")
+        if not module_name or not class_name or module_name not in OCR_AGENT_MODULES_WHITELIST:
             raise ValueError(
-                f"Environment variable OCR_AGENT module name {module_name} must be set to a "
-                f"whitelisted module part of {OCR_AGENT_MODULES_WHITELIST}."
+                f"OCR agent {ocr_agent_module!r} must be set to a whitelisted module "
+                f"and class (module.ClassName). Allowed modules are {OCR_AGENT_MODULES_WHITELIST}."
             )
         return module_name, class_name
 
@@ -94,7 +94,7 @@ class OCRAgent(ABC):
 
         The qname provides the full module address and class name of the OCR agent.
         """
-        ocr_agent_qname = env_config.OCR_AGENT
+        ocr_agent_qname = env_config.OCR_AGENT or OCR_AGENT_TESSERACT
 
         # -- map legacy method of setting OCR agent by key-name to full qname --
         qnames_by_keyname = {
