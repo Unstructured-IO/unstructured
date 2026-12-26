@@ -258,7 +258,13 @@ def _first_carried_header_rows(chunks: list[TableChunk]) -> tuple[int, list[Any]
             continue
 
         carried_rows = rows[:carried_row_count]
-        if not _leading_row_texts_match(first_chunk_rows, carried_rows):
+        first_normalizer = _normalizer_for_chunk(chunks[0], first_chunk_rows, carried_row_count)
+        carried_normalizer = _normalizer_for_chunk(chunk, rows)
+        if first_normalizer is None or carried_normalizer is None:
+            continue
+        if not _leading_row_texts_match(
+            first_chunk_rows, carried_rows, first_normalizer, carried_normalizer
+        ):
             continue
 
         canonical_rows = [copy.deepcopy(row) for row in rows[:carried_row_count]]
@@ -291,21 +297,69 @@ def _top_level_table_rows(text_as_html: str | None) -> list[Any] | None:
     return parsed.xpath("./tr | ./thead/tr | ./tbody/tr | ./tfoot/tr")
 
 
-def _leading_row_texts_match(first_chunk_rows: list[Any], carried_rows: list[Any]) -> bool:
-    """True when carried rows match first chunk's leading rows by normalized cell text."""
+def _leading_row_texts_match(
+    first_chunk_rows: list[Any],
+    carried_rows: list[Any],
+    first_normalizer: Callable[[Any], str],
+    carried_normalizer: Callable[[Any], str],
+) -> bool:
+    """Compare each chunk's header cells using its verified text interpretation."""
     if len(first_chunk_rows) < len(carried_rows):
         return False
 
     for first_row, carried_row in zip(first_chunk_rows, carried_rows):
-        if _row_text_signature(first_row) != _row_text_signature(carried_row):
+        if _row_text_signature(first_row, first_normalizer) != _row_text_signature(
+            carried_row, carried_normalizer
+        ):
             return False
 
     return True
 
 
-def _row_text_signature(row: Any) -> tuple[str, ...]:
+def _row_text_signature(row: Any, normalizer: Callable[[Any], str]) -> tuple[str, ...]:
     """Normalized cell text tuple for a row."""
-    return tuple(normalize_html_cell_text(cell) for cell in row.xpath("./td | ./th"))
+    return tuple(normalizer(cell) for cell in row.xpath("./td | ./th"))
+
+
+def _legacy_normalize_html_cell_text(cell: Any) -> str:
+    """Interpret saved chunks from before input values and block boundaries were included."""
+    if next(cell.iterdescendants("br"), None) is None:
+        return " ".join(cell.text_content().split())
+    normalized_cell = copy.deepcopy(cell)
+    for br in normalized_cell.xpath(".//br"):
+        br.tail = f" {br.tail or ''}"
+    return " ".join(normalized_cell.text_content().split())
+
+
+def _normalizer_for_chunk(
+    chunk: TableChunk, rows: list[Any], header_count: int = 0
+) -> Callable[[Any], str] | None:
+    """Prefer a complete match, then allow saved chunks with edited data below the header."""
+    chunk_text = " ".join(chunk.text.split())
+    normalizers = (
+        normalize_html_cell_text,
+        functools.partial(normalize_html_cell_text, add_img_alt_text=False),
+        functools.partial(normalize_html_cell_text, strip_embedded_markup=True),
+        functools.partial(
+            normalize_html_cell_text, add_img_alt_text=False, strip_embedded_markup=True
+        ),
+        _legacy_normalize_html_cell_text,
+    )
+    captions = rows[0].xpath("ancestor::table[1]/caption") if rows else []
+    count = header_count or _num_carried_over_header_rows(chunk)
+    fallback = None
+    for normalizer in normalizers:
+        caption = normalizer(captions[0]) if captions else ""
+        parts = [
+            " ".join(text for cell in row.xpath("./td | ./th") if (text := normalizer(cell)))
+            for row in rows
+        ]
+        if " ".join(filter(None, [caption, *parts])) == chunk_text:
+            return normalizer
+        prefix = " ".join(filter(None, [caption, *parts[:count]]))
+        if count and prefix and chunk_text.startswith(prefix + " ") and fallback is None:
+            fallback = normalizer
+    return fallback
 
 
 def _strip_carried_over_header_text(chunk: TableChunk) -> str:
@@ -327,11 +381,14 @@ def _strip_carried_over_header_text(chunk: TableChunk) -> str:
     if carried_row_count > len(rows):
         return chunk.text
 
+    normalizer = _normalizer_for_chunk(chunk, rows)
+    if normalizer is None:
+        return chunk.text
     carried_header_text = " ".join(
         text
         for row in rows[:carried_row_count]
-        for text in (normalize_html_cell_text(cell) for cell in row.xpath("./td | ./th"))
-        if text
+        for cell in row.xpath("./td | ./th")
+        if (text := normalizer(cell))
     )
     if not carried_header_text:
         return chunk.text
