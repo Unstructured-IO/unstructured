@@ -527,8 +527,9 @@ def test_auto_partition_json_keeps_the_stored_filetype_when_content_type_is_pass
     assert elements[0].metadata.filetype == "application/pdf"
 
 
+@pytest.mark.parametrize("data_source_metadata", [None, DataSourceMetadata(version="2")])
 def test_auto_partition_email_does_not_take_url_or_data_source_from_an_attachment(
-    tmp_path: pathlib.Path,
+    tmp_path: pathlib.Path, data_source_metadata: DataSourceMetadata | None
 ):
     element = NarrativeText(
         "The quick brown fox jumps over the lazy dog.",
@@ -549,12 +550,12 @@ def test_auto_partition_email_does_not_take_url_or_data_source_from_an_attachmen
     file_path = tmp_path / "mail.eml"
     file_path.write_bytes(msg.as_bytes())
 
-    elements = partition(str(file_path))
+    elements = partition(str(file_path), data_source_metadata=data_source_metadata)
 
     attached = [e for e in elements if e.metadata.filename == "elements.json"]
     assert [e.text for e in attached] == [element.text]
     assert attached[0].metadata.url is None
-    assert attached[0].metadata.data_source is None
+    assert attached[0].metadata.data_source == data_source_metadata
 
 
 def test_auto_partition_forwards_encoding_to_the_json_partitioner(tmp_path: pathlib.Path):
