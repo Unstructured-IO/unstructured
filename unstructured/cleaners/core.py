@@ -13,11 +13,13 @@ from unstructured.file_utils.encoding import (
 )
 from unstructured.nlp.patterns import (
     BULLET_SPLIT_RE_0W,
+    BULLETS_PATTERN,
     DOUBLE_PARAGRAPH_PATTERN_RE,
     E_BULLET_PATTERN,
     LINE_BREAK_RE,
     PARAGRAPH_PATTERN,
     PARAGRAPH_PATTERN_RE,
+    UNAMBIGUOUS_BULLETS_PATTERN,
     UNAMBIGUOUS_BULLETS_RE,
     UNICODE_BULLETS_RE,
 )
@@ -201,6 +203,44 @@ def _split_off_bullet_lists(paragraph: str) -> list[str]:
     return parts
 
 
+# -- the bullet glyphs that are also ordinary symbols inside a line: "w * h", "10 N·m", "3 ∙ 4" --
+_SYMBOL_BULLETS = ("*", "\u00b7", "\u2219")
+# -- where a line or an inline item starts: after a line boundary (as in `str.splitlines()`), and
+#    after a bullet glyph that isn't one of the symbols above --
+_LINE_OR_ITEM_START_RE = re.compile(
+    r"[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]"
+    rf"|(?![{''.join(_SYMBOL_BULLETS)}])(?:{UNAMBIGUOUS_BULLETS_PATTERN})"
+)
+_NON_BULLET_CHAR_RE = re.compile(rf"(?!{BULLETS_PATTERN})\S")
+
+
+def _rejoin_lines_cut_at_a_symbol(pieces: list[str]) -> list[str]:
+    """Undo the cuts that `PARAGRAPH_PATTERN_RE` made at a "*", "·" or "∙" inside a line.
+
+    `pieces` is the result of `PARAGRAPH_PATTERN_RE.split()`: text at the even positions and the
+    delimiter between two texts at the odd ones. A symbol is inside a line when text other than
+    bullet glyphs stands before it in the same line or inline item. Every other cut stays: at a line
+    break, at another bullet glyph, and at a symbol that starts a line or an item, also in a run of
+    them such as "* * *".
+    """
+    # -- fragments are joined once at the end, so a line with many symbols takes linear time --
+    rejoined: list[list[str]] = []
+    follows_text = False
+    for delimiter, text in zip(["", *pieces[1::2]], pieces[::2]):
+        *earlier, last = _LINE_OR_ITEM_START_RE.split(text)
+        if not (follows_text and delimiter in _SYMBOL_BULLETS):
+            rejoined += [[delimiter], [text]]
+            follows_text = False
+        elif earlier and not earlier[0].strip():
+            # -- the symbol ends its line, so only the symbol is put back --
+            rejoined[-1].append(delimiter)
+            rejoined.append([text])
+        else:
+            rejoined[-1] += [delimiter, text]
+        follows_text = (follows_text and not earlier) or bool(_NON_BULLET_CHAR_RE.search(last))
+    return ["".join(fragments) for fragments in rejoined]
+
+
 def group_broken_paragraphs(
     text: str,
     line_split: re.Pattern[str] = PARAGRAPH_PATTERN_RE,
@@ -253,6 +293,8 @@ def group_broken_paragraphs(
         para_split = line_split.split(paragraph)
         all_lines_short = all(len(line.strip().split(" ")) < 5 for line in para_split)
         if all_lines_short:
+            if line_split is PARAGRAPH_PATTERN_RE:
+                para_split = _rejoin_lines_cut_at_a_symbol(para_split)
             clean_paragraphs.extend(line for line in para_split if line.strip())
         else:
             clean_paragraphs.append(paragraph_pattern_re.sub(" ", paragraph))

@@ -379,6 +379,23 @@ def test_partition_email_does_not_split_hyphenated_values_in_the_body():
     ]
 
 
+@pytest.mark.parametrize("sep", ["\n", "\r\n"])
+def test_partition_email_keeps_a_symbol_inside_a_short_line_of_the_body(sep: str):
+    """Plain-text bodies delegate to `partition_text`, so they get the same grouping."""
+    message = (
+        "MIME-Version: 1.0\nContent-Type: text/plain; charset=utf-8\n\n"
+        "Torque\n\n10 N\u00b7m\n\nSELECT * FROM users\n\nBye now.\n"
+    )
+    file = io.BytesIO(message.replace("\n", sep).encode("utf-8"))
+
+    assert [e.text for e in partition_email(file=file)] == [
+        "Torque",
+        "10 N\u00b7m",
+        "SELECT * FROM users",
+        "Bye now.",
+    ]
+
+
 def test_partition_email_accepts_a_whitespace_only_file():
     """Should produce no elements but should not raise an exception."""
     assert partition_email(example_doc_path("eml/empty.eml")) == []
