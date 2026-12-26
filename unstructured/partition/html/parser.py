@@ -756,6 +756,13 @@ class ImageBlock(Flow):
 class TableBlock(Flow):
     """Custom element-class for `<table>` element."""
 
+    # -- an inline style that raises an element, like `<sup>`, or lays it out as a block --
+    STANDS_APART_STYLE_REGEX = re.compile(
+        r"(?:^|;)\s*(?:vertical-align\s*:\s*(?:super|top|text-top)"
+        r"|display\s*:\s*(?:block|flow-root|flex|grid|list-item|table))\b",
+        re.IGNORECASE,
+    )
+
     def iter_elements(self) -> Iterator[Table]:
         """Generate paragraph string for each block item within."""
 
@@ -774,15 +781,26 @@ class TableBlock(Flow):
             apart. A block item does, as do a line break and an element whose content is removed
             from paragraphs, like a button. Cells of a nested table, options, and the parts of a
             fieldset or figure have no element-class of their own, and `<sup>` stands apart so
-            10<sup>6</sup> isn't "106".
+            10<sup>6</sup> isn't "106". An inline style can do the same as those tags.
             """
             return (
                 not cast("Flow | Phrasing", child).is_phrasing
                 or isinstance(child, (LineBreak, RemovedPhrasing))
                 or child.tag in ("fieldset", "figcaption", "legend", "option", "sup", "td", "th")
+                or self.STANDS_APART_STYLE_REGEX.search(child.get("style", "")) is not None
             )
 
-        def text_nodes(node: etree._Element) -> Iterator[str]:
+        def are_separate_numbers(before: str, after: str) -> bool:
+            """True when joining these texts would run two numbers together.
+
+            Like "1,234" and a footnote "1" becoming "1,2341", "26.1%" and "1" becoming "26.1%1",
+            or "$100" and "$200" becoming "$100$200".
+            """
+            if after[0].isdigit():
+                return before[-1].isdigit() or before[-1] in "%)"
+            return after[0] == "$" and before[-1].isdigit()
+
+        def text_nodes(node: etree._Element, in_math: bool = False) -> Iterator[str]:
             """Text of `node` in document order, like `.itertext()`, plus each image's `alt`.
 
             An image in a cell, such as a check mark with `alt="Yes"`, is often all the cell
@@ -790,23 +808,22 @@ class TableBlock(Flow):
             contributes only those options, each by its `label` when set, as a browser shows it, so
             a seat picker set to 10 reads "10 seats".
 
-            A " " is also generated on each side of an element that stands apart. The symbols of
-            MathML and KaTeX are separated by position rather than whitespace, so each gets a space.
+            A " " is also generated on each side of an element that stands apart, and of every
+            element of MathML or KaTeX, where position rather than whitespace separates symbols.
             """
             if node.text:
                 yield node.text
             for child in node:
                 # -- a comment or processing instruction has no `str` tag --
                 is_element = isinstance(child.tag, str)
-                is_math = is_element and (
-                    child.tag == "math" or "katex" in child.get("class", "").split()
+                is_math = in_math or (
+                    is_element
+                    and (child.tag == "math" or "katex" in child.get("class", "").split())
                 )
                 is_apart = is_math or (is_element and stands_apart(child))
                 if is_apart:
                     yield " "
-                if is_math:
-                    yield " ".join(" ".join(text_nodes(child)).split())
-                elif child.tag == "img":
+                if child.tag == "img":
                     if alt := child.get("alt"):
                         yield alt
                 elif child.tag == "select" and (
@@ -821,7 +838,7 @@ class TableBlock(Flow):
                 elif is_element:
                     # -- comments and processing instructions contribute no text, as with
                     # -- `.itertext()`, but their tail still does
-                    yield from text_nodes(child)
+                    yield from text_nodes(child, is_math)
                 if is_apart:
                     yield " "
                 if child.tail:
@@ -841,12 +858,10 @@ class TableBlock(Flow):
             space_pending = False
             for node_text in text_nodes(node):
                 if stripped := node_text.strip():
-                    # -- two digits stay apart: joined they would read as another number, like
-                    # -- "1,234" and a footnote "1" styled as superscript becoming "1,2341"
                     if parts and (
                         space_pending
                         or node_text[0].isspace()
-                        or (parts[-1][-1].isdigit() and stripped[0].isdigit())
+                        or are_separate_numbers(parts[-1], stripped)
                     ):
                         parts.append(" ")
                     parts.append(stripped)

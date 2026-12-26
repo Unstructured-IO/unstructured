@@ -1341,10 +1341,59 @@ class DescribeTableBlock:
             ("<s>100</s><b>80</b>", "100 80"),
             ("<span>2024</span><i></i><span>2025</span>", "2024 2025"),
             ("\u0967<b>\u0968</b>", "\u0967 \u0968"),
+            ("26.1%<span>1</span>", "26.1% 1"),
+            ("(64,879)<span>1</span>", "(64,879) 1"),
+            ("<span>$100</span><span>$200</span>", "$100 $200"),
         ],
     )
     def it_does_not_merge_two_numbers_split_by_inline_markup(self, cell: str, expected_text: str):
         assert self._table(cell).text == expected_text
+
+    @pytest.mark.parametrize(
+        ("cell", "expected_text"),
+        [
+            ('26.1%<span style="vertical-align:super">1</span>', "26.1% 1"),
+            ('(64,879)<span style="vertical-align:super">1</span>', "(64,879) 1"),
+            ('1,234.<span style="vertical-align:super">2</span>', "1,234. 2"),
+            ('Total<span style="font-size:7pt; Vertical-Align : TOP">a</span>', "Total a"),
+            (
+                '<span style="display:block">Total</span><span style="display:block">assets</span>',
+                "Total assets",
+            ),
+            ('Total<b style="color:red;display: table-cell">assets</b>', "Total assets"),
+        ],
+    )
+    def it_keeps_content_separate_that_only_its_style_sets_apart(
+        self, cell: str, expected_text: str
+    ):
+        table = self._table(cell)
+
+        assert table.text == expected_text
+        assert table.metadata.text_as_html == (f"<table><tr><td>{expected_text}</td></tr></table>")
+
+    @pytest.mark.parametrize(
+        ("cell", "expected_text"),
+        [
+            ('$<b style="vertical-align:baseline">1,200</b>.50', "$1,200.50"),
+            ('H<span style="vertical-align:sub">2</span>O', "H2O"),
+            ('e<span style="display:inline-block">mph</span>asis', "emphasis"),
+            ('e<span style="x-display:block">mph</span>asis', "emphasis"),
+        ],
+    )
+    def it_keeps_a_word_whole_when_its_style_does_not_set_a_part_apart(
+        self, cell: str, expected_text: str
+    ):
+        assert self._table(cell).text == expected_text
+
+    def it_separates_the_symbols_of_nested_math(self):
+        cell = '<span class="katex">x' * 100 + "</span>y" * 100
+
+        assert self._table(cell).text == " ".join("x" * 100 + "y" * 100)
+
+    def it_preserves_a_line_break_inside_math(self):
+        table = self._table("<math><annotation>x\ny</annotation></math>")
+
+        assert table.text == "x\ny"
 
     def it_escapes_the_joined_text_in_text_as_html(self):
         table = self._table("<b>&lt;i</b>&gt; &amp; <span>&quot;x&quot;</span>")
