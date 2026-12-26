@@ -40,10 +40,11 @@ class _IndentedFencePreprocessor(Preprocessor):
 
     # -- a fence can follow a list marker on the same line --
     FENCE_RE = re.compile(r"([ ]*(?:(?:[*+-]|\d+\.)[ ]+)?)(?:(`{3,})[^`]*|(~{3,}).*)$")
+    UNDERLINE_RE = re.compile(r"(?:-+|=+)[ ]*$")
 
     def __init__(self, md: markdown.Markdown):
         super().__init__(md)
-        self.blocks: list[list[str]] = []
+        self.blocks: list[tuple[int, list[str]]] = []  # -- the indentation and the lines --
 
     def run(self, lines: list[str]) -> list[str]:
         self.blocks = []
@@ -51,7 +52,7 @@ class _IndentedFencePreprocessor(Preprocessor):
         block: list[str] = []  # -- the lines of the open code block --
         prefix = fence = ""
 
-        for line in lines:
+        for i, line in enumerate(lines):
             text = line.strip()
             indent = len(line) - len(line.lstrip(" "))
 
@@ -59,8 +60,10 @@ class _IndentedFencePreprocessor(Preprocessor):
                 is_closing = len(text) >= len(fence) and not text.strip(fence[0])
                 if is_closing and indent < len(prefix) + 4:
                     out.append(f"{prefix}\x02fence{len(self.blocks)}\x03")
-                    self.blocks.append([*(code[len(prefix) :] for code in block), text])
+                    self.blocks.append((len(prefix), [*block, line]))
                     block = []
+                    if self.UNDERLINE_RE.match("".join(lines[i + 1 : i + 2])):
+                        out.append("")  # -- or the token would be read as a heading --
                     continue
                 if not text or indent >= len(prefix):
                     block.append(line)
@@ -79,8 +82,34 @@ class _IndentedFencePreprocessor(Preprocessor):
         return out + block
 
 
+class _RawHtmlFencePreprocessor(Preprocessor):
+    """Puts the original lines back in raw HTML, which is not Markdown."""
+
+    TOKEN_RE = re.compile(r"\x02fence(\d+)\x03")
+
+    def __init__(self, md: markdown.Markdown, preprocessor: _IndentedFencePreprocessor):
+        super().__init__(md)
+        self.preprocessor = preprocessor
+
+    def run(self, lines: list[str]) -> list[str]:
+        def restore(match: re.Match[str]) -> str:
+            indent, block = self.preprocessor.blocks[int(match.group(1))]
+            return "\n".join(block)[indent:]
+
+        stash = self.md.htmlStash.rawHtmlBlocks
+        for i, html in enumerate(stash):
+            # -- `md_in_html` also stores elements, whose content is still to be parsed --
+            if isinstance(html, str):
+                stash[i] = self.TOKEN_RE.sub(restore, html)
+        return lines
+
+
 class _IndentedFencePostprocessor(Postprocessor):
-    """Fills in the tokens of `_IndentedFencePreprocessor`."""
+    """Fills in the tokens of `_IndentedFencePreprocessor`.
+
+    Raw HTML is still in the stash when this runs, so its tags and comments cannot be mistaken for
+    those of the text around it.
+    """
 
     TAG_OR_TOKEN_RE = re.compile(r"<(/?)(pre|code)\b|\x02fence(\d+)\x03", re.IGNORECASE)
 
@@ -89,6 +118,13 @@ class _IndentedFencePostprocessor(Postprocessor):
         self.preprocessor = preprocessor
 
     def run(self, text: str) -> str:
+        # -- extensions can stash rendered code or elements, with a token in them --
+        raw_html: Any = self.md.postprocessors["raw_html"]
+        stash = self.md.htmlStash.rawHtmlBlocks
+        stash[:] = [self.fill_in(raw_html.stash_to_string(html)) for html in stash]
+        return self.fill_in(text)
+
+    def fill_in(self, text: str) -> str:
         literal = ""  # -- the open `pre` or `code` tag, in which a fence is part of the text --
 
         def replace(match: re.Match[str]) -> str:
@@ -102,13 +138,14 @@ class _IndentedFencePostprocessor(Postprocessor):
                     literal = ""
                 return match.group()
 
-            lines = self.preprocessor.blocks[int(number)]
+            width, block = self.preprocessor.blocks[int(number)]
+            lines = [line[width:] for line in block[:-1]]
             if not literal:
-                code = "\n".join(lines[1:-1])
+                code = "\n".join(lines[1:])
                 return f"<pre><code>{escape(code)}\n</code></pre>"
             before = text[text.rfind("\n", 0, match.start()) + 1 : match.start()]
             indent = " " * len(unescape(before.rpartition(">")[2]))
-            return escape(f"\n{indent}".join(lines))
+            return escape(f"\n{indent}".join([*lines, block[-1].strip()]))
 
         return self.TAG_OR_TOKEN_RE.sub(replace, text)
 
@@ -215,8 +252,10 @@ def partition_md(
         # -- right after `fenced_code` (25), so the fences it takes are already gone --
         fences = _IndentedFencePreprocessor(md)
         md.preprocessors.register(fences, "indented_fence", 24)
-        # -- after all others, so a token in raw HTML is filled in too --
-        md.postprocessors.register(_IndentedFencePostprocessor(md, fences), "indented_fence", -1)
+        # -- right after `html_block` (20), which stashes the raw HTML --
+        md.preprocessors.register(_RawHtmlFencePreprocessor(md, fences), "raw_html_fence", 19)
+        # -- before `raw_html` (30), which puts it back --
+        md.postprocessors.register(_IndentedFencePostprocessor(md, fences), "indented_fence", 31)
 
     html = md.convert(text)
 

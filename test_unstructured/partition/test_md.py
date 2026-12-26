@@ -491,6 +491,35 @@ def test_partition_md_keeps_the_text_around_indented_code_fences(text: str, expe
     assert [f"{e.category} {e.text}" for e in partition_md(text=text)] == expected
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # -- raw HTML is not Markdown, so its entities and tags are read as such --
+        (
+            "<pre>\n  ```\n  &lt;b&gt;\n\n  <b>x</b>\n  ```\n</pre>\n",
+            ["CodeSnippet   ```\n  <b>\n\n  x\n  ```"],
+        ),
+        (
+            "<pre>\n<!-- </pre> -->\n  ```\n  x\n  ```\n</pre>\n",
+            ["CodeSnippet \n  ```\n  x\n  ```"],
+        ),
+        # -- a tag in a comment does not affect the fences after it --
+        ("<!-- <pre> -->\n\n- a\n  ```\n  x\n  ```\n", ["ListItem a", "CodeSnippet x"]),
+        # -- a line below the fence does not make a heading of the list marker --
+        ("1. ```\n   x\n   ```\n---\n", ["CodeSnippet x"]),
+        ("1. ```\n   x\n   ```\n===\n", ["CodeSnippet x", "UncategorizedText ==="]),
+    ],
+)
+def test_partition_md_indented_code_fences_next_to_html_and_rules(text: str, expected: list[str]):
+    assert [f"{e.category} {e.text}" for e in partition_md(text=text)] == expected
+
+
+def test_partition_md_keeps_an_example_fence_that_another_extension_renders():
+    text = "a b\n\n    ```\n    x < y\n    ```\n"
+    elements = partition_md(text=text, extensions=["fenced_code", "codehilite"])
+    assert [e.text for e in elements] == ["a b", "```\nx < y\n```"]
+
+
 @pytest.mark.parametrize("extension", ["extra", "markdown.extensions.fenced_code"])
 def test_partition_md_reads_indented_code_fences_with_any_name_of_the_extension(extension: str):
     elements = partition_md(text="- a\n  ```\n  x\n  ```\n", extensions=[extension])
