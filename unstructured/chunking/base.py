@@ -2172,13 +2172,19 @@ class _HtmlTableSplitter:
         reach = [0] * n
         clipped = [False] * n
         for idx, row in enumerate(rows):
-            if row.max_rowspan is None:
-                reach[idx] = group_last_idx[idx]
+            spans = [cell.rowspan for cell in row.iter_cells()]
+            finite_span = max((span for span in spans if span is not None), default=1)
+            declared_reach = idx + finite_span - 1
+            reach[idx] = min(declared_reach, n - 1)
+            clipped[idx] = declared_reach > n - 1
+            if None in spans:
+                reach[idx] = max(reach[idx], group_last_idx[idx])
                 clipped[idx] = True
-            else:
-                declared_reach = idx + row.max_rowspan - 1
-                reach[idx] = min(declared_reach, n - 1)
-                clipped[idx] = declared_reach > n - 1
+                # -- Resolve zero spans before a longer finite span connects this row-group to
+                # -- the next one. The connected group's bound must not extend a zero span.
+                rows[idx] = row.row_clipped_to_rows(
+                    n - idx, max_zero_rowspan=group_last_idx[idx] - idx + 1
+                )
 
         group_start = 0
         group_end = -1  # -- index of the furthest row any span opened so far reaches --
@@ -2949,12 +2955,29 @@ class _HtmlTableSplitter:
         if not self._header_rows:
             return ""
 
-        n = len(self._header_rows)
-        rows_html = "".join(
-            self._as_header_row_html(row, max_rowspan=n - i)
-            for i, row in enumerate(self._header_rows)
-        )
-        return f"<thead>{rows_html}</thead>"
+        return self._render_header_rows(self._header_rows, compact=False)
+
+    def _render_header_rows(self, rows: Sequence[HtmlRow], *, compact: bool) -> str:
+        """Clip positive spans to the header and zero spans to the original group."""
+        n = len(rows)
+        rows_html: list[str] = []
+        group_key = object()
+        remaining_rows = 0
+        for i in range(n - 1, -1, -1):
+            row = rows[i]
+            if row.row_group_key is not group_key:
+                group_key = row.row_group_key
+                remaining_rows = 0
+            remaining_rows += 1
+            rows_html.append(
+                row.row_clipped_to_rows(n - i, max_zero_rowspan=remaining_rows).html
+                if compact
+                else self._as_header_row_html(
+                    row, max_rowspan=n - i, max_zero_rowspan=remaining_rows
+                )
+            )
+        html = "".join(reversed(rows_html))
+        return html if compact else f"<thead>{html}</thead>"
 
     @cached_property
     def carried_over_header_row_count(self) -> int:
@@ -3217,21 +3240,18 @@ class _HtmlTableSplitter:
         Matches the repeated copies on continuation chunks so reconstruction can pair them up. When
         the header markup is too big to repeat, uses the compact row HTML a chunk's own rows have.
         """
-        rows = self._header_rows[:n]
-        if not self._should_repeat_headers:
-            return "".join(row.html_clipped_to_rows(n - i) for i, row in enumerate(rows))
-        rows_html = "".join(
-            self._as_header_row_html(row, max_rowspan=n - i) for i, row in enumerate(rows)
+        return self._render_header_rows(
+            self._header_rows[:n], compact=not self._should_repeat_headers
         )
-        return f"<thead>{rows_html}</thead>"
 
     @staticmethod
-    def _as_header_row_html(row: HtmlRow, max_rowspan: int) -> str:
+    def _as_header_row_html(row: HtmlRow, max_rowspan: int, max_zero_rowspan: int) -> str:
         """Serialize `row` preserving source HTML while converting direct-child `<td>` to `<th>`.
 
         Clips any cell's `rowspan` down to `max_rowspan` -- the number of header rows actually
         being prepended -- so a repeated header can never claim rows beyond its own synthetic
-        `<thead>` and reach into the continuation chunk's body.
+        `<thead>` and reach into the continuation chunk's body. A zero rowspan also stops at
+        `max_zero_rowspan`, the number of repeated rows remaining in its original row group.
         """
         row_html = row.source_html or row.html
         tr = _HtmlTableSplitter._parse_row_fragment(row_html)
@@ -3242,11 +3262,12 @@ class _HtmlTableSplitter:
 
         for cell in tr:
             rowspan = HtmlCell(cell).rowspan
-            if rowspan is None or rowspan > max_rowspan:
-                if max_rowspan <= 1:
+            limit = max_zero_rowspan if rowspan is None else max_rowspan
+            if rowspan is None or rowspan > limit:
+                if limit <= 1:
                     cell.attrib.pop("rowspan", None)
                 else:
-                    cell.attrib["rowspan"] = str(max_rowspan)
+                    cell.attrib["rowspan"] = str(limit)
             if getattr(cell, "tag", None) == "td":
                 cell.tag = "th"
 

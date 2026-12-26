@@ -359,6 +359,16 @@ class ENVConfig:
         return self._get_int("XLSX_MAX_CELLS", 5_000_000)
 
     @property
+    def DOCX_ALT_CHUNK_MAX_ELEMENTS(self) -> int:
+        """Maximum elements imported across all altChunk anchors in a document."""
+        return self._get_int("DOCX_ALT_CHUNK_MAX_ELEMENTS", 100_000)
+
+    @property
+    def DOCX_ALT_CHUNK_MAX_CHARS(self) -> int:
+        """Maximum combined plain text and HTML characters across imported anchors."""
+        return self._get_int("DOCX_ALT_CHUNK_MAX_CHARS", 10_000_000)
+
+    @property
     def DOCX_TABLE_MAX_CELLS(self) -> int:
         """Maximum layout-grid cells, summed across a DOCX document's tables, rendered as HTML"""
         return self._get_int("DOCX_TABLE_MAX_CELLS", 5_000_000)
