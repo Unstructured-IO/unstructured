@@ -17,6 +17,7 @@ HTML_PARSER = "html.parser"
 _TAGS_WITH_MORE_THAN_TEXT = frozenset(
     ["table", "img", "svg", "math", "audio", "video", "input", "select", "textarea", "button"]
 )
+_ATTRIBUTES_WITH_CONTENT = frozenset(["href", "id", "title", "datetime", "aria-label"])
 HTML_TEMPLATE = """
 <!DOCTYPE html>
 <html lang="en">
@@ -218,7 +219,9 @@ class RadioCheckedElementHtml(InputElementHtml):
 
 def _is_not_replaceable_by_text(tag: Tag) -> bool:
     """True for a tag with content that is lost when only its text is exported."""
-    return tag.name in _TAGS_WITH_MORE_THAN_TEXT or (tag.name == "a" and tag.has_attr("href"))
+    return tag.name in _TAGS_WITH_MORE_THAN_TEXT or not _ATTRIBUTES_WITH_CONTENT.isdisjoint(
+        tag.attrs
+    )
 
 
 class CompositeElementHtml(ElementHtml):

@@ -213,6 +213,10 @@ def test_chunk_that_was_not_split_keeps_html_with_more_text_than_the_chunk():
         ('<figure><img alt="Sales" src="sales.png"/><p>{} terms</p></figure>', "img"),
         ('<p>{} terms<input type="checkbox" checked=""/></p>', "input[checked]"),
         ("<table><tr><td>{}</td><td>terms</td></tr></table>", "table"),
+        ('<p>{} <abbr title="Terms of Service">terms</abbr></p>', "abbr[title]"),
+        ('<p>{} <time datetime="2026-01-31">terms</time></p>', "time[datetime]"),
+        ('<p>{} <span aria-label="Terms of Service">terms</span></p>', "span[aria-label]"),
+        ('<p>{} <span id="terms">terms</span></p>', "span#terms"),
     ],
 )
 def test_content_that_text_cannot_replace_is_exported_once_for_a_split_element(
@@ -264,6 +268,24 @@ def test_every_link_of_a_split_list_from_the_v2_parser_is_exported_once():
     assert [a["href"] for a in exported.find_all("a")] == [
         f"https://example.com/{i}" for i in range(40)
     ]
+
+
+def test_the_title_and_datetime_of_a_split_list_from_the_v2_parser_are_exported_once():
+    items = "".join(f'<li class="ListItem">Step {i} of the list here</li>' for i in range(40))
+    elements = partition_html(
+        text=(
+            f'<div class="Page"><ul class="UnorderedList">{items}<li class="ListItem">Pay '
+            '<abbr title="Value Added Tax">VAT</abbr> by <time datetime="2026-01-31">January</time>'
+            "</li></ul></div>"
+        ),
+        html_parser_version="v2",
+    )
+    chunks = chunk_elements(elements)
+    assert len(chunks) > 1
+
+    exported = BeautifulSoup(elements_to_html(chunks, no_group_by_page=True), "html.parser")
+    assert [tag["title"] for tag in exported.select("[title]")] == ["Value Added Tax"]
+    assert [tag["datetime"] for tag in exported.select("[datetime]")] == ["2026-01-31"]
 
 
 def test_text_that_only_the_html_has_is_exported_for_a_split_element():
