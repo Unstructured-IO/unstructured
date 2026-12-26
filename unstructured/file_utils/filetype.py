@@ -977,6 +977,9 @@ class _TextFileDifferentiator:
         if self._is_csv:
             return FileType.CSV
 
+        if self._is_tsv:
+            return FileType.TSV
+
         if self._is_eml:
             return FileType.EML
 
@@ -1039,6 +1042,27 @@ class _TextFileDifferentiator:
             return True
         except (json.JSONDecodeError, UnicodeDecodeError):
             return False
+
+    @cached_property
+    def _is_tsv(self) -> bool:
+        """True when file is plausibly in Tab Separated Values (TSV) format."""
+
+        def count_tabs(text: str):
+            """Counts the number of tabs in a line, excluding tabs in quotes."""
+            pattern = r"(?=(?:[^\"]*\"[^\"]*\")*[^\"]*$)\t"
+            matches = re.findall(pattern, text)
+            return len(matches)
+
+        lines = self._ctx.text_head.strip().splitlines()
+        if len(lines) < 2:
+            return False
+        # -- check at most the first 10 lines --
+        lines = lines[: len(lines)] if len(lines) < 10 else lines[:10]
+        # -- any lines without at least one tab disqualifies the file --
+        if any("\t" not in line for line in lines):
+            return False
+        header_count = count_tabs(lines[0])
+        return all(count_tabs(line) == header_count for line in lines[1:])
 
 
 class _ZipFileDetector:

@@ -290,6 +290,7 @@ def test_it_detects_correct_file_type_by_guessed_MIME_when_libmagic_guesses_reco
         (FileType.PNG, "img/DA-1p.png"),
         (FileType.RTF, "fake-doc.rtf"),
         (FileType.TIFF, "img/layout-parser-paper-fast.tiff"),
+        (FileType.TSV, "stanley-cups.tsv"),
         (FileType.TXT, "norwich-city.txt"),
         (FileType.WAV, "CantinaBand3.wav"),
         (FileType.WEBP, "img/DA-1p.webp"),
@@ -301,9 +302,6 @@ def test_it_detects_most_file_types_using_mime_guessing_when_libmagic_guesses_mi
     file_name: str, expected_value: FileType
 ):
     """Does not work for all types, in particular:
-
-    TODOs:
-    - TSV is identified as TXT, maybe need an `.is_tsv` predicate in `_TextFileDifferentiator`
 
     NOCANDOs: w/o an extension I think these are the best we can do.
     - MD is identified as TXT
@@ -654,6 +652,46 @@ def test_it_detect_CSV_from_path_and_file_when_content_contains_escaped_commas()
     assert detect_filetype(file_path) == FileType.CSV
     with open(file_path, "rb") as f:
         assert detect_filetype(file=f) == FileType.CSV
+
+
+@pytest.mark.parametrize("file_name", ["inventory.txt", "inventory"])
+def test_it_detects_TSV_from_tab_separated_content_without_a_tsv_extension(
+    file_name: str, tmp_path: Path, ctx_mime_type_: Mock
+):
+    ctx_mime_type_.return_value = "text/plain"
+    file_path = tmp_path / file_name
+    file_path.write_text("fruit\tcolor\tquantity\napple\tred\t3\nbanana\tyellow\t12\n")
+
+    assert detect_filetype(file_path=str(file_path)) is FileType.TSV
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        # -- rows do not all have the same number of tabs --
+        "fruit\tcolor\tquantity\napple\tred\nbanana\tyellow\t12\n",
+        # -- a single line is not a table --
+        "fruit\tcolor\tquantity\n",
+    ],
+)
+def test_it_detects_TXT_from_a_txt_file_whose_tabs_do_not_form_a_table(
+    content: str, tmp_path: Path, ctx_mime_type_: Mock
+):
+    ctx_mime_type_.return_value = "text/plain"
+    file_path = tmp_path / "notes.txt"
+    file_path.write_text(content)
+
+    assert detect_filetype(file_path=str(file_path)) is FileType.TXT
+
+
+def test_it_still_detects_CSV_from_comma_separated_content_in_a_txt_file(
+    tmp_path: Path, ctx_mime_type_: Mock
+):
+    ctx_mime_type_.return_value = "text/plain"
+    file_path = tmp_path / "stanley-cups.txt"
+    file_path.write_bytes(Path(example_doc_path("stanley-cups.csv")).read_bytes())
+
+    assert detect_filetype(file_path=str(file_path)) is FileType.CSV
 
 
 def test_it_detects_correct_file_type_for_custom_types(tmp_path):
@@ -1584,6 +1622,36 @@ class Describe_TextFileDifferentiator:
         differentiator = _TextFileDifferentiator(ctx)
 
         assert differentiator._is_json is expected_value
+
+    # -- ._is_tsv -----------------------------------------------
+
+    @pytest.mark.parametrize(
+        ("content", "expected_value"),
+        [
+            # -- no tabs, too few lines --
+            (b"d\xe2\x80", False),
+            (b'[{"key": "value"}]', False),
+            # -- at least a header and one data row, at least two columns --
+            (b"column1\tcolumn2\tcolumn3\nvalue1\tvalue2\tvalue3\n", True),
+            # -- rows with a different number of tabs than the header --
+            (b"column1\tcolumn2\tcolumn3\nvalue1\tvalue2\n", False),
+            # -- a row without any tab --
+            (b"column1\tcolumn2\nvalue1 value2\n", False),
+            # -- comma-separated --
+            (b"column1,column2,column3\nvalue1,value2,value3\n", False),
+            # -- a single line --
+            (b"column1\tcolumn2\tcolumn3\n", False),
+            # -- no content --
+            (b"", False),
+        ],
+    )
+    def it_distinguishes_a_TSV_file_from_other_text_files(
+        self, content: bytes, expected_value: bool
+    ):
+        ctx = _FileTypeDetectionContext(file=io.BytesIO(content))
+        differentiator = _TextFileDifferentiator(ctx)
+
+        assert differentiator._is_tsv is expected_value
 
 
 class Describe_ZipFileDetector:
