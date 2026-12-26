@@ -2589,6 +2589,55 @@ def test_partition_pptx_reads_line_breaks_as_newlines(tmp_path: pathlib.Path):
     ]
 
 
+def test_partition_pptx_preserves_line_breaks_in_table_cell_html(tmp_path: pathlib.Path):
+    """A line break (Shift+Enter) in a table cell becomes `<br/>` in `text_as_html`."""
+    filename = str(tmp_path / "test-table-line-breaks.pptx")
+    prs = pptx.Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    table = slide.shapes.add_table(3, 2, Inches(1), Inches(1), Inches(6), Inches(3)).table
+
+    # -- Row 0: Shift+Enter line break vs paragraph break --
+    p_br = table.cell(0, 0).text_frame.paragraphs[0]
+    p_br.add_run().text = "Line 1"
+    p_br.add_line_break()
+    p_br.add_run().text = "Line 2"
+
+    tf_para = table.cell(0, 1).text_frame
+    tf_para.paragraphs[0].text = "Para 1"
+    tf_para.add_paragraph().text = "Para 2"
+
+    # -- Row 1: merged cell with multiple Shift+Enter breaks and HTML characters --
+    table.cell(1, 0).merge(table.cell(1, 1))
+    p_merged = table.cell(1, 0).text_frame.paragraphs[0]
+    p_merged.add_run().text = "a < b"
+    p_merged.add_line_break()
+    p_merged.add_run().text = "c & d"
+    p_merged.add_line_break()
+    p_merged.add_run().text = "end"
+
+    # -- Row 2: single-line cells without breaks remain unchanged --
+    table.cell(2, 0).text = "Plain"
+    table.cell(2, 1).text = "Cell"
+
+    prs.save(filename)
+
+    (element,) = partition_pptx(filename, infer_table_structure=True)
+
+    assert isinstance(element, Table)
+    assert element.text == "Line 1 Line 2 Para 1 Para 2 a < b c & d end Plain Cell"
+    assert element.metadata.text_as_html == (
+        "<table>"
+        "<tr><td>Line 1<br/>Line 2</td><td>Para 1<br/>Para 2</td></tr>"
+        '<tr><td colspan="2">a &lt; b<br/>c &amp; d<br/>end</td></tr>'
+        "<tr><td>Plain</td><td>Cell</td></tr>"
+        "</table>"
+    )
+
+    (text_only_element,) = partition_pptx(filename, infer_table_structure=False)
+    assert text_only_element.text == element.text
+    assert text_only_element.metadata.text_as_html is None
+
+
 def test_partition_pptx_title_shape_detection(tmp_path: pathlib.Path):
     """This tests if the title attribute of a shape is correctly categorized as a title"""
     filename = str(tmp_path / "test-title-shape.pptx")
