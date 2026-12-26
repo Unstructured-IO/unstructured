@@ -1,9 +1,11 @@
 import contextlib
+import hashlib
 import os
 import subprocess
 import sys
 import sysconfig
 from pathlib import Path
+from zipfile import ZipFile
 
 import pytest
 
@@ -52,10 +54,11 @@ def test_tokenizers_functions_run():
     tokenize.pos_tag(sentence)
 
 
-def test_process_truncates_text_exceeding_spacy_max_length(caplog):
-    # Build text well above spaCy's default 1,000,000-char limit, like the prod trace.
+def test_process_truncates_text_exceeding_spacy_max_length(caplog, monkeypatch):
     nlp = tokenize._get_nlp()
-    long_text = "This is a sentence. " * ((nlp.max_length // 20) + 10_000)
+    monkeypatch.setattr(nlp, "max_length", 1_000)
+    long_text = "This is a sentence. " * ((tokenize.MAX_CACHEABLE_CHARS // 20) + 10)
+    assert len(long_text) > tokenize.MAX_CACHEABLE_CHARS
     assert len(long_text) > nlp.max_length
 
     with caplog.at_level("WARNING", logger=tokenize.logger.name):
@@ -187,6 +190,47 @@ def test_auto_install_can_be_disabled(monkeypatch: pytest.MonkeyPatch):
         tokenize._load_spacy_model()
 
     assert installs == []
+
+
+def test_the_model_is_ready_when_spacy_can_discover_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A reader can call spacy.load as soon as the distribution metadata appears."""
+    site = tmp_path / "site-packages"
+    site.mkdir()
+    paths = {**sysconfig.get_paths(), "purelib": str(site), "platlib": str(site)}
+    monkeypatch.setattr(sysconfig, "get_paths", lambda *a, **kw: paths)
+
+    name = tokenize._SPACY_MODEL_NAME
+    info = f"{name}-{tokenize._SPACY_MODEL_VERSION}.dist-info"
+    wheel = tmp_path / "model.whl"
+    with ZipFile(wheel, "w") as package:
+        package.writestr(f"{name}/__init__.py", "def load(): pass")
+        package.writestr(f"{info}/WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\n")
+        package.writestr(f"{info}/RECORD", "")
+    monkeypatch.setattr(tokenize, "_SPACY_MODEL_URL", wheel.as_uri())
+    monkeypatch.setattr(
+        tokenize, "_SPACY_MODEL_SHA256", hashlib.sha256(wheel.read_bytes()).hexdigest()
+    )
+
+    # Directory iteration may return the metadata before the importable package.
+    listdir = os.listdir
+    monkeypatch.setattr(os, "listdir", lambda path: sorted(listdir(path), reverse=True))
+    rename = os.rename
+    ready = []
+
+    def publish(src: str, dst: str) -> None:
+        """Check what an unlocked reader sees when the metadata becomes visible."""
+        if Path(dst).parent == site:
+            # Temp and site-packages may be on different devices in a container.
+            assert site in Path(src).parents
+        rename(src, dst)
+        if Path(dst) == site / info:
+            ready.append((site / name / "__init__.py").is_file())
+
+    monkeypatch.setattr(os, "rename", publish)
+    tokenize._install_spacy_model()
+    assert ready == [True]
 
 
 def test_the_install_lock_sits_beside_the_model_it_guards():

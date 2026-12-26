@@ -4,9 +4,22 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from pdfminer.encodingdb import EncodingDB
-from pdfminer.layout import LTChar, LTContainer, LTFigure, LTLayoutContainer, LTTextBox, LTTextLine
+from pdfminer.layout import (
+    LTChar,
+    LTComponent,
+    LTContainer,
+    LTFigure,
+    LTLayoutContainer,
+    LTPage,
+    LTTextBox,
+    LTTextLine,
+)
+from pdfminer.pdfpage import PDFPage
 from pdfminer.pdftypes import PDFStream
+from pdfminer.psexceptions import PSSyntaxError
 from pdfminer.psparser import LIT
+from pypdf import PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject, NumberObject
 
 from test_unstructured.unit_utils import example_doc_path
 from unstructured.partition.pdf import partition_pdf
@@ -16,11 +29,13 @@ from unstructured.partition.pdf_image.pdfminer_utils import (
     CustomPDFTrueTypeFont,
     CustomPDFType1Font,
     CustomPDFType3Font,
+    PagesToSkip,
     _is_duplicate_char,
     deduplicate_chars_in_text_line,
     extract_text_objects,
     get_text_with_deduplication,
     open_pdfminer_pages_generator,
+    overlaps_page,
 )
 from unstructured.partition.utils import config as partition_config
 
@@ -1113,3 +1128,176 @@ def test_open_pdfminer_pages_generator_with_embedded_font_code_named_twice(
     pdf_bytes = _pdf_with_glyph_mapped_to_nul(glyph_names, embedded=True)
 
     assert _extracted_text(pdf_bytes) == expected_text
+
+
+@pytest.mark.parametrize(
+    ("bbox", "expected"),
+    [
+        ((72, 700, 300, 712), True),  # inside the page
+        ((0, 0, 612, 792), True),  # exactly the page box
+        ((72, -4, 300, 8), True),  # straddles the bottom edge
+        ((600, 700, 700, 712), True),  # straddles the right edge
+        ((72, -212, 300, -200), False),  # below the page
+        ((72, 1000, 300, 1012), False),  # above the page
+        ((-300, 700, -72, 712), False),  # left of the page
+        ((700, 700, 900, 712), False),  # right of the page
+        ((72, 792, 300, 804), False),  # touches the top edge from outside
+        ((-10, -10, 0, 0), False),  # touches a corner from outside
+    ],
+)
+def test_overlaps_page(bbox, expected):
+    page_layout = LTPage(1, (0, 0, 612, 792))
+    assert overlaps_page(LTComponent(bbox), page_layout) is expected
+
+
+@pytest.mark.parametrize(
+    ("child_bboxes", "expected"),
+    [
+        ([(20, 20, 80, 32)], True),  # content on the page, although the figure box is not
+        ([(-300, 20, -200, 32), (20, 20, 80, 32)], True),  # some content on the page
+        ([(-300, 20, -200, 32)], False),  # all content off the page
+        ([], False),  # nothing to show
+    ],
+)
+def test_overlaps_page_decides_figures_by_their_contents(child_bboxes, expected):
+    page_layout = LTPage(1, (0, 0, 612, 792))
+    # -- pdfminer reads this form /BBox as x=-100, y=0, width=100, height=100 --
+    figure = LTFigure("Fm1", (-100, 0, 100, 100), (1, 0, 0, 1, 0, 0))
+    assert figure.bbox == (-100, 0, 0, 100)
+    for bbox in child_bboxes:
+        figure.add(LTComponent(bbox))
+
+    assert overlaps_page(figure, page_layout) is expected
+
+
+def test_overlaps_page_decides_nested_figures_by_their_contents():
+    page_layout = LTPage(1, (0, 0, 612, 792))
+    outer = LTFigure("Outer", (-200, 0, 100, 100), (1, 0, 0, 1, 0, 0))
+    inner = LTFigure("Inner", (-100, 0, 100, 100), (1, 0, 0, 1, 0, 0))
+    inner.add(LTComponent((20, 20, 80, 32)))
+    outer.add(inner)
+
+    assert overlaps_page(outer, page_layout) is True
+
+
+def _pdf_with_one_font_per_page(rotations):
+    """A PDF whose pages differ in size and rotation. Each has its own font with a ToUnicode stream.
+
+    Returns the file, the object number of each page, and the object numbers of the streams each
+    page refers to.
+    """
+    writer = PdfWriter()
+    streams_by_page = []
+    for i, rotation in enumerate(rotations):
+        page = writer.add_blank_page(width=300 + 10 * i, height=500)
+        to_unicode, contents = DecodedStreamObject(), DecodedStreamObject()
+        to_unicode.set_data(b"1 beginbfchar <41> <0041> endbfchar")
+        contents.set_data(b"BT /F1 12 Tf 72 300 Td (Page %d) Tj ET" % i)
+        to_unicode_ref, contents_ref = writer._add_object(to_unicode), writer._add_object(contents)
+        font = DictionaryObject(
+            {
+                NameObject("/Type"): NameObject("/Font"),
+                NameObject("/Subtype"): NameObject("/Type1"),
+                NameObject("/BaseFont"): NameObject("/Helvetica"),
+                NameObject("/ToUnicode"): to_unicode_ref,
+            }
+        )
+        page[NameObject("/Resources")] = DictionaryObject(
+            {NameObject("/Font"): DictionaryObject({NameObject("/F1"): writer._add_object(font)})}
+        )
+        page[NameObject("/Contents")] = contents_ref
+        page[NameObject("/Rotate")] = NumberObject(rotation)
+        streams_by_page.append({to_unicode_ref.idnum, contents_ref.idnum})
+    buffer = io.BytesIO()
+    writer.write(buffer)
+    page_object_numbers = tuple(page.indirect_reference.idnum for page in writer.pages)
+    return buffer, page_object_numbers, streams_by_page
+
+
+@pytest.mark.parametrize("skipped", [0, 1, 2, 3])
+def test_open_pdfminer_pages_generator_keeps_the_geometry_and_position_of_a_skipped_page(skipped):
+    file, page_object_numbers, _ = _pdf_with_one_font_per_page(rotations=[0, 90, 180, 270])
+    skip_pages = PagesToSkip(frozenset({skipped}), page_object_numbers)
+
+    full = list(open_pdfminer_pages_generator(file))
+    partial = list(open_pdfminer_pages_generator(file, skip_pages=skip_pages))
+
+    assert [layout.bbox for _, layout in partial] == [layout.bbox for _, layout in full]
+    assert [layout.pageid for _, layout in partial] == [layout.pageid for _, layout in full]
+    n_objects = [len(layout) for _, layout in full]
+    assert min(n_objects) > 0
+    n_objects[skipped] = 0
+    assert [len(layout) for _, layout in partial] == n_objects
+
+
+def test_open_pdfminer_pages_generator_decodes_no_stream_of_a_skipped_page(monkeypatch):
+    file, page_object_numbers, (skipped_streams, other_streams) = _pdf_with_one_font_per_page(
+        rotations=[0, 0]
+    )
+    decoded = set()
+    decode = PDFStream.decode
+
+    def recording_decode(stream):
+        decoded.add(stream.objid)
+        decode(stream)
+
+    monkeypatch.setattr(PDFStream, "decode", recording_decode)
+
+    list(open_pdfminer_pages_generator(file))
+    assert decoded == skipped_streams | other_streams
+
+    decoded.clear()
+    skip_pages = PagesToSkip(frozenset({0}), page_object_numbers)
+    list(open_pdfminer_pages_generator(file, skip_pages=skip_pages))
+    assert decoded == other_streams
+
+
+@pytest.mark.parametrize(
+    "checked_pages",
+    [
+        pytest.param(lambda first, second: (first, first, second), id="another-page-at-the-index"),
+        pytest.param(lambda first, second: (first,), id="more-pages-than-were-checked"),
+        pytest.param(lambda first, second: (first, second, 99), id="fewer-pages-than-were-checked"),
+    ],
+)
+def test_open_pdfminer_pages_generator_rejects_pages_that_were_not_checked(checked_pages):
+    file, page_object_numbers, _ = _pdf_with_one_font_per_page(rotations=[0, 0])
+    skip_pages = PagesToSkip(frozenset({2}), checked_pages(*page_object_numbers))
+
+    with pytest.raises(ValueError, match="checked"):
+        list(open_pdfminer_pages_generator(file, skip_pages=skip_pages))
+
+
+def test_open_pdfminer_pages_generator_repairs_the_right_page_beside_a_skipped_one(monkeypatch):
+    file, page_object_numbers, _ = _pdf_with_one_font_per_page(rotations=[0, 0, 0])
+    skip_pages = PagesToSkip(frozenset({0}), page_object_numbers)
+    process_page = CustomPDFPageInterpreter.process_page
+    failures = [PSSyntaxError]
+
+    def failing_once(self, page):
+        if failures:
+            raise failures.pop()
+        process_page(self, page)
+
+    monkeypatch.setattr(CustomPDFPageInterpreter, "process_page", failing_once)
+
+    layouts = [layout for _, layout in open_pdfminer_pages_generator(file, skip_pages=skip_pages)]
+
+    assert failures == []
+    texts = ["".join(obj.get_text() for obj in layout).strip() for layout in layouts]
+    assert texts == ["", "Page 1", "Page 2"]
+
+
+def test_open_pdfminer_pages_generator_does_not_read_a_repaired_copy_when_skipping_pages():
+    """The repaired copy has other object numbers, so the skipped page cannot be found in it."""
+    file, page_object_numbers, _ = _pdf_with_one_font_per_page(rotations=[0, 0])
+    skip_pages = PagesToSkip(frozenset({0}), page_object_numbers)
+    get_pages = PDFPage.get_pages
+
+    def failing_once():
+        return patch.object(PDFPage, "get_pages", side_effect=[PSSyntaxError, get_pages(file)])
+
+    with failing_once():
+        assert len(list(open_pdfminer_pages_generator(file))) == 2
+    with failing_once(), pytest.raises(PSSyntaxError):
+        list(open_pdfminer_pages_generator(file, skip_pages=skip_pages))
