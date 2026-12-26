@@ -290,6 +290,15 @@ def test_partition_msg_element_metadata_has_languages():
     assert elements[0].metadata.languages == ["eng"]
 
 
+def test_partition_msg_does_not_detect_languages_of_attachments_when_detection_is_disabled():
+    elements = partition_msg(
+        example_doc_path("fake-email-attachment.msg"), languages=[""], process_attachments=True
+    )
+
+    assert any(e.metadata.attached_to_filename for e in elements)
+    assert all(e.metadata.languages is None for e in elements)
+
+
 def test_partition_msg_respects_languages_arg():
     filename = "example-docs/fake-email.msg"
     elements = partition_msg(filename=filename, languages=["deu"])

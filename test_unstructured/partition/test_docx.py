@@ -50,6 +50,7 @@ from unstructured.documents.elements import (
     Text,
     Title,
 )
+from unstructured.partition.auto import partition
 from unstructured.partition.docx import (
     DocxPartitionerOptions,
     _DocxPartitioner,
@@ -2281,6 +2282,26 @@ def test_partition_docx_classifies_non_english_paragraph_as_narrative_text(tmp_p
     elements = partition_docx(filename=str(file_path), languages=["dan"])
 
     assert isinstance(elements[0], NarrativeText)
+
+
+@pytest.mark.parametrize("partitioner", [partition, partition_docx])
+def test_disabled_language_detection_does_not_change_the_element_types(
+    partitioner: Callable[..., list[Element]],
+):
+    texts = [
+        "Der Bericht wurde gestern von unserem Team sorgfältig geprüft.",
+        "Наши сотрудники работают в этом офисе уже много лет подряд.",
+    ]
+    document = docx.Document()
+    for text in texts:
+        document.add_paragraph(text)
+    file = io.BytesIO()
+    document.save(file)
+
+    elements = partitioner(file=file, languages=[""])
+
+    assert [(type(e), e.text) for e in elements] == [(NarrativeText, text) for text in texts]
+    assert all(e.metadata.languages is None for e in elements)
 
 
 def test_partition_docx_detects_languages_for_element_classification(tmp_path):
