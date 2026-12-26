@@ -44,12 +44,12 @@ _SPECIALS_RE: Final[re.Pattern[str]] = re.compile(r'[][\\()<>@,:;".]')
 _ESCAPES_RE: Final[re.Pattern[str]] = re.compile(r'[\\"]')
 
 
-def _is_euc_kr(charset: str) -> bool:
-    """Whether Python reads the charset label `charset` as the strict EUC-KR codec."""
+def _windows_superset(charset: str) -> str | None:
+    """The Windows code page to fall back to when text labelled `charset` is not valid, if any."""
     try:
-        return codecs.lookup(charset).name == "euc_kr"
+        return {"euc_kr": "cp949", "gb2312": "gbk"}.get(codecs.lookup(charset).name)
     except LookupError:
-        return False
+        return None
 
 
 def _is_ascii(charset: str) -> bool:
@@ -69,19 +69,24 @@ def _part_content(part: MIMEPart) -> str | bytes | Message:
     as EUC-KR when it is valid EUC-KR, as before, and otherwise as cp949, its superset, the way
     browsers read these labels.
 
+    Chinese text written in code page 936 (GBK) and labelled `gb2312` is handled the same way,
+    because the strict GB 2312 codec lacks characters such as "镕". The fallback is not GB 18030,
+    which can read a damaged character and the digits after it as one character.
+
     A text part that declares no charset is US-ASCII (RFC 2045), so Python replaces each other byte
     in it with U+FFFD. Mail programs do leave out the charset of UTF-8 text, of a CSV attachment in
     particular, so such text is read as UTF-8, of which US-ASCII is a subset, when it is valid
     UTF-8. Other encodings cannot be told apart reliably, so their bytes are still replaced.
     """
     charset = part.get_content_charset()
-    if part.get_content_maintype() == "text" and charset and _is_euc_kr(charset):
+    superset = _windows_superset(charset) if charset else None
+    if part.get_content_maintype() == "text" and charset and superset:
         payload = part.get_payload(decode=True)
         if isinstance(payload, bytes):
             try:
-                return payload.decode("euc_kr")
+                return payload.decode(charset)
             except UnicodeDecodeError:
-                return payload.decode("cp949", errors="replace")
+                return payload.decode(superset, errors="replace")
     if part.get_content_maintype() == "text" and _is_ascii(charset or "us-ascii"):
         payload = part.get_payload(decode=True)
         if isinstance(payload, bytes):
