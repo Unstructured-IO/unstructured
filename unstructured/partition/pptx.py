@@ -224,12 +224,19 @@ class _SmartArtBudget:
         self.chars = _MAX_SMART_ART_CHARS
         self.warned = False
 
+    @property
+    def is_spent(self) -> bool:
+        """True when not even a paragraph with one character fits."""
+        return self.paragraphs < 1 or self.chars < 1
+
+    def warn(self) -> None:
+        if not self.warned:
+            logger.warning("Skipping PPTX SmartArt text exceeding presentation budget")
+            self.warned = True
+
     def charge(self, text: str) -> bool:
         """True when a paragraph with `text` still fits, in which case it is counted."""
         if self.paragraphs < 1 or len(text) > self.chars:
-            if not self.warned:
-                logger.warning("Skipping PPTX SmartArt text exceeding presentation budget")
-                self.warned = True
             return False
         self.paragraphs -= 1
         self.chars -= len(text)
@@ -499,6 +506,9 @@ def partition_pptx(
     with character offsets into the emitted element text. Internal slide actions remain text.
 
     Each paragraph of a SmartArt graphic becomes a `ListItem`, in the order of its text pane.
+    SmartArt output is limited per presentation to 100,000 paragraphs and 12 million text
+    characters. Text past the limit and malformed graphics are skipped with a warning while other
+    slide content is retained.
 
     Parameters
     ----------
@@ -798,6 +808,7 @@ class _PptxPartitioner:
             return
         for text, metadata in self._smart_art_paragraphs(graphfrm.part, rel_ids):
             if not self._smart_art_budget.charge(text):
+                self._smart_art_budget.warn()
                 return
             # -- a graphic is read once, but the same one can be on several slides --
             metadata = deepcopy(metadata)
@@ -809,8 +820,14 @@ class _PptxPartitioner:
     ) -> list[tuple[str, ElementMetadata]]:
         """The text and metadata of each paragraph in the SmartArt that `rel_ids` refers to.
 
-        Empty when the graphic has no text or cannot be read.
+        Reading stops at the first paragraph that no longer fits in the presentation's budget. Empty
+        when the graphic has no text, cannot be read, or nothing fits.
         """
+        budget = self._smart_art_budget
+        if budget.is_spent:
+            budget.warn()
+            return []
+
         try:
             data_part = slide_part.related_part(rel_ids.get(qn("r:dm")))
         except (KeyError, ValueError):
@@ -818,12 +835,19 @@ class _PptxPartitioner:
             return []
 
         if data_part not in self._smart_art_parts:
+            # -- the budget never grows, so what does not fit now will not fit later either --
+            remaining = copy(budget)
+            paragraphs: list[tuple[str, ElementMetadata]] = []
             try:
-                paragraphs = [
-                    (text, self._paragraph_metadata(paragraph, category_depth=level))
-                    for paragraph, level in _iter_smart_art_paragraphs(data_part)
-                    if (text := _break_lines(paragraph.text)).strip()
-                ]
+                for paragraph, level in _iter_smart_art_paragraphs(data_part):
+                    text = _break_lines(paragraph.text)
+                    if not text.strip():
+                        continue
+                    if not remaining.charge(text):
+                        budget.warn()
+                        break
+                    metadata = self._paragraph_metadata(paragraph, category_depth=level)
+                    paragraphs.append((text, metadata))
             except (KeyError, ValueError, etree.LxmlError, PythonPptxError):
                 logger.warning("Skipping malformed PPTX SmartArt")
                 paragraphs = []

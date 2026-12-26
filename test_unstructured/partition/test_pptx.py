@@ -2742,12 +2742,64 @@ def test_partition_pptx_limits_the_smart_art_text_of_a_presentation(
 
 
 @pytest.mark.parametrize(
-    ("paragraph", "expected"),
-    [(_run("One"), ["One"]), ("", ["fallback picture"]), ("<a:r/>", ["fallback picture"])],
-    ids=["readable", "empty", "malformed"],
+    ("limit", "value"), [("_MAX_SMART_ART_PARAGRAPHS", 2), ("_MAX_SMART_ART_CHARS", 3 + 3 + 4)]
+)
+def test_partition_pptx_stops_reading_smart_art_at_the_limit(
+    limit: str, value: int, mocker: MockFixture, caplog: pytest.LogCaptureFixture
+):
+    mocker.patch(f"unstructured.partition.pptx.{limit}", value)
+    prs = pptx.Presentation()
+    # -- the last paragraph is malformed, so the graphic is skipped when it is read to the end --
+    paragraphs = [_run("One"), _run("Two"), _run("Three"), _run("Four"), "<a:r/>"]
+    _add_smart_art(
+        prs.slides.add_slide(prs.slide_layouts[6]),
+        points=[_smart_art_point("doc", type_="doc"), _smart_art_point("p1", *paragraphs)],
+        connections=[_smart_art_connection("doc", "p1", 0)],
+    )
+
+    elements = partition_pptx(file=_saved(prs))
+
+    assert [e.text for e in elements] == ["One", "Two"]
+    assert caplog.text.count("SmartArt text exceeding presentation budget") == 1
+
+
+@pytest.mark.parametrize(
+    ("limit", "value"), [("_MAX_SMART_ART_PARAGRAPHS", 1), ("_MAX_SMART_ART_CHARS", 3)]
+)
+def test_partition_pptx_does_not_read_smart_art_after_the_limit(
+    limit: str, value: int, mocker: MockFixture, caplog: pytest.LogCaptureFixture
+):
+    mocker.patch(f"unstructured.partition.pptx.{limit}", value)
+    parse = mocker.patch("unstructured.partition.pptx.parse_xml", wraps=parse_xml)
+    prs = pptx.Presentation()
+    for number, text in enumerate(["One", "Two"], start=1):
+        data_part = _add_smart_art(
+            prs.slides.add_slide(prs.slide_layouts[6]),
+            points=[_smart_art_point("doc", type_="doc"), _smart_art_point("p1", _run(text))],
+            connections=[_smart_art_connection("doc", "p1", 0)],
+        )
+        data_part.partname = PackURI(f"/ppt/diagrams/data{number}.xml")
+
+    elements = partition_pptx(file=_saved(prs), include_page_breaks=False)
+
+    assert [e.text for e in elements] == ["One"]
+    assert parse.call_count == 1
+    assert caplog.text.count("SmartArt text exceeding presentation budget") == 1
+
+
+@pytest.mark.parametrize(
+    ("paragraph", "max_chars", "expected"),
+    [
+        (_run("One"), 3, ["One"]),
+        (_run("One"), 2, ["fallback picture"]),
+        (_run("One"), 0, ["fallback picture"]),
+        ("", 3, ["fallback picture"]),
+        ("<a:r/>", 3, ["fallback picture"]),
+    ],
+    ids=["readable", "too long", "limit reached", "empty", "malformed"],
 )
 def test_partition_pptx_uses_the_fallback_picture_of_smart_art_without_text(
-    paragraph: str, expected: list[str], mocker: MockFixture
+    paragraph: str, max_chars: int, expected: list[str], mocker: MockFixture
 ):
     class FakePicturePartitioner:
         @classmethod
@@ -2755,6 +2807,7 @@ def test_partition_pptx_uses_the_fallback_picture_of_smart_art_without_text(
             yield Image("fallback picture")
 
     mocker.patch.object(PptxPartitionerOptions, "_PicturePartitionerCls", FakePicturePartitioner)
+    mocker.patch("unstructured.partition.pptx._MAX_SMART_ART_CHARS", max_chars)
     prs = pptx.Presentation()
     slide = prs.slides.add_slide(prs.slide_layouts[6])
     _add_smart_art(
