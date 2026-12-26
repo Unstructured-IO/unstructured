@@ -756,10 +756,18 @@ class ImageBlock(Flow):
 class TableBlock(Flow):
     """Custom element-class for `<table>` element."""
 
-    # -- an inline style that raises an element, like `<sup>`, or lays it out as a block --
+    # -- an inline style that raises an element, like `<sup>`, or takes it out of the line, like a
+    # -- block. An element is raised by a keyword, a length above zero, or an offset like
+    # -- `position: relative; top: -3pt`. --
     STANDS_APART_STYLE_REGEX = re.compile(
-        r"(?:^|;)\s*(?:vertical-align\s*:\s*(?:super|top|text-top)"
-        r"|display\s*:\s*(?:block|flow-root|flex|grid|list-item|table))\b",
+        r"(?:^|;)\s*(?:"
+        r"vertical-align\s*:\s*(?:(?:super|top|text-top)\b|\+?[\d.]*[1-9])"
+        r"|top\s*:\s*-[\d.]*[1-9]"
+        r"|bottom\s*:\s*\+?[\d.]*[1-9]"
+        r"|display\s*:\s*(?:block|flow-root|flex|grid|list-item|table)\b"
+        r"|float\s*:\s*(?:left|right)\b"
+        r"|position\s*:\s*(?:absolute|fixed)\b"
+        r")",
         re.IGNORECASE,
     )
 
@@ -796,9 +804,9 @@ class TableBlock(Flow):
             Like "1,234" and a footnote "1" becoming "1,2341", "26.1%" and "1" becoming "26.1%1",
             or "$100" and "$200" becoming "$100$200".
             """
-            if after[0].isdigit():
-                return before[-1].isdigit() or before[-1] in "%)"
-            return after[0] == "$" and before[-1].isdigit()
+            return (after[0].isdigit() or after[0] in "$\u20ac\u00a3\u00a5") and (
+                before[-1].isdigit() or before[-1] in "%)"
+            )
 
         def text_nodes(node: etree._Element, in_math: bool = False) -> Iterator[str]:
             """Text of `node` in document order, like `.itertext()`, plus each image's `alt`.

@@ -1344,6 +1344,9 @@ class DescribeTableBlock:
             ("26.1%<span>1</span>", "26.1% 1"),
             ("(64,879)<span>1</span>", "(64,879) 1"),
             ("<span>$100</span><span>$200</span>", "$100 $200"),
+            ("<span>\u20ac100</span><span>\u20ac200</span>", "\u20ac100 \u20ac200"),
+            ("<span>12%</span><span>$200</span>", "12% $200"),
+            ("<span>(100)</span><span>$200</span>", "(100) $200"),
         ],
     )
     def it_does_not_merge_two_numbers_split_by_inline_markup(self, cell: str, expected_text: str):
@@ -1361,6 +1364,14 @@ class DescribeTableBlock:
                 "Total assets",
             ),
             ('Total<b style="color:red;display: table-cell">assets</b>', "Total assets"),
+            ('1,234.<span style="position:relative;top:-3.5pt">2</span>', "1,234. 2"),
+            ('1,234.<span style="position: relative; bottom: .5em">2</span>', "1,234. 2"),
+            ('1,234.<span style="vertical-align:4pt">2</span>', "1,234. 2"),
+            ('1,234.<span style="vertical-align: 0.5em">2</span>', "1,234. 2"),
+            (
+                '<span style="float:left">Total</span><span style="float:right">assets</span>',
+                "Total assets",
+            ),
         ],
     )
     def it_keeps_content_separate_that_only_its_style_sets_apart(
@@ -1377,6 +1388,10 @@ class DescribeTableBlock:
             ('$<b style="vertical-align:baseline">1,200</b>.50', "$1,200.50"),
             ('H<span style="vertical-align:sub">2</span>O', "H2O"),
             ('e<span style="display:inline-block">mph</span>asis', "emphasis"),
+            ('H<span style="vertical-align:-2pt">2</span>O', "H2O"),
+            ('H<span style="position:relative;top:2pt">2</span>O', "H2O"),
+            ('e<span style="vertical-align:0">mph</span>asis', "emphasis"),
+            ('e<span style="position:relative;top:0;bottom:0pt">mph</span>asis', "emphasis"),
             ('e<span style="x-display:block">mph</span>asis', "emphasis"),
         ],
     )
