@@ -266,3 +266,22 @@ def test_numbered_note_table_does_not_advance_body_list():
         return [e.text for e in elements if not e.metadata.header_footer_type]
 
     assert body(True) == body(False)
+
+
+@pytest.mark.parametrize("kind", ["footnote", "endnote"])
+def test_note_keeps_ruby_base_and_uncached_checkbox(kind):
+    document = docx.Document()
+    add_reference(document.add_paragraph("Body paragraph."), kind, 1)
+    part = add_notes(document, kind)
+    part._blob = part.blob.replace(
+        b"<w:t>First " + kind.encode() + b".</w:t>",
+        b"<w:ruby><w:rubyBase><w:r><w:t>Base</w:t></w:r></w:rubyBase></w:ruby>"
+        b'</w:r><w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:checkBox>'
+        b"<w:checked/></w:checkBox></w:ffData></w:fldChar></w:r>"
+        b"<w:r><w:instrText> FORMCHECKBOX </w:instrText></w:r>"
+        b'<w:r><w:fldChar w:fldCharType="end"/>',
+    )
+    stream = BytesIO()
+    document.save(stream)
+    elements = partition_docx(file=stream, languages=["eng"])
+    assert "Base☒" in [element.text for element in elements]
