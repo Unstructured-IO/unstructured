@@ -1483,7 +1483,7 @@ class _TableChunker:
         if (
             self._table.metadata.filetype in (FileType.PPT.mime_type, FileType.PPTX.mime_type)
             and self._html_table is not None
-            and self._html_table.text != self._table_text
+            and " ".join(self._html_table.text.split()) != self._table_text
         ):
             yield from self._iter_text_only_table_chunks()
             return

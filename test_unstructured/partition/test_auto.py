@@ -64,7 +64,7 @@ is_in_docker = os.path.exists("/.dockerenv")
 def test_auto_partition_csv_from_filename():
     elements = partition(example_doc_path("stanley-cups.csv"))
 
-    assert clean_extra_whitespace(elements[0].text) == EXPECTED_TEXT
+    assert elements[0].text == EXPECTED_TEXT
     assert elements[0].metadata.text_as_html == EXPECTED_TABLE
     assert elements[0].metadata.filetype == "text/csv"
 
@@ -73,7 +73,7 @@ def test_auto_partition_csv_from_file():
     with open(example_doc_path("stanley-cups.csv"), "rb") as f:
         elements = partition(file=f)
 
-    assert clean_extra_whitespace(elements[0].text) == EXPECTED_TEXT
+    assert elements[0].text == EXPECTED_TEXT
     assert isinstance(elements[0], Table)
     assert elements[0].metadata.text_as_html == EXPECTED_TABLE
     assert elements[0].metadata.filetype == "text/csv"
@@ -968,7 +968,7 @@ def test_auto_partition_rtf_from_filename():
 def test_auto_partition_tsv_from_filename():
     elements = partition(example_doc_path("stanley-cups.tsv"))
 
-    assert clean_extra_whitespace(elements[0].text) == EXPECTED_TEXT
+    assert elements[0].text == EXPECTED_TEXT
     assert elements[0].metadata.text_as_html == EXPECTED_TABLE
     assert elements[0].metadata.filetype == "text/tsv"
 
@@ -1031,7 +1031,7 @@ def test_auto_partition_xls_from_filename():
     assert len(elements) == 14
     assert sum(isinstance(e, Table) for e in elements) == 2
     assert elements[0].metadata.text_as_html == EXPECTED_XLS_TABLE
-    assert len(elements[0].text) == 507
+    assert len(elements[0].text) == 513
 
 
 # ================================================================================================
@@ -1048,8 +1048,8 @@ def test_auto_partition_xlsx_from_filename():
     assert sum(isinstance(e, Table) for e in elements) == 2
     assert sum(isinstance(e, Title) for e in elements) == 2
     assert clean_extra_whitespace(elements[0].text) == "Stanley Cups"
-    assert clean_extra_whitespace(elements[1].text) == (
-        "Team Location Stanley Cups Blues STL 1 Flyers PHI 2 Maple Leafs TOR 13"
+    assert elements[1].text == (
+        "Team Location Stanley Cups\n\nBlues STL 1\n\nFlyers PHI 2\n\nMaple Leafs TOR 13"
     )
     assert elements[1].metadata.text_as_html == EXPECTED_TABLE_XLSX
     assert all(e.metadata.page_number == 1 for e in elements[:2])
@@ -1068,8 +1068,8 @@ def test_auto_partition_xlsx_from_file():
     assert sum(isinstance(element, Table) for element in elements) == 2
     assert sum(isinstance(element, Title) for element in elements) == 2
     assert clean_extra_whitespace(elements[0].text) == "Stanley Cups"
-    assert clean_extra_whitespace(elements[1].text) == (
-        "Team Location Stanley Cups Blues STL 1 Flyers PHI 2 Maple Leafs TOR 13"
+    assert elements[1].text == (
+        "Team Location Stanley Cups\n\nBlues STL 1\n\nFlyers PHI 2\n\nMaple Leafs TOR 13"
     )
     assert elements[1].metadata.text_as_html == EXPECTED_TABLE_XLSX
     assert all(e.metadata.page_number == 1 for e in elements[:2])
@@ -1224,7 +1224,7 @@ def test_auto_partition_fetches_a_CSV_or_TSV_document_from_url_with_one_safe_fet
 
     safe_get_.assert_called_once_with(url, headers={}, verify=True, timeout=None)
     assert isinstance(table, Table)
-    assert table.text.startswith("Stanley Cups Team Location Stanley Cups Blues STL 1")
+    assert table.text.startswith("Stanley Cups\n\nTeam Location Stanley Cups\n\nBlues STL 1")
     assert table.metadata.url == url
     assert table.metadata.filetype == filetype
     assert table.metadata.filename is None

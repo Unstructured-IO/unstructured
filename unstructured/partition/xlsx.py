@@ -223,7 +223,7 @@ class _TableRowRenderer(HTMLFormatter):
             self._html.write(table.html[len("<table>") : -len("</table>")])
         if table.text:
             if self._text.tell():
-                self._text.write(" ")
+                self._text.write("\n\n")
             self._text.write(table.text)
 
     def table_text_and_html(self) -> tuple[str, str | None]:
