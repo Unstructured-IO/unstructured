@@ -142,10 +142,17 @@ def recursive_xy_cut(boxes: np.ndarray, indices: np.ndarray, res: List[int]):
     y_projection = projection_by_bboxes(boxes=y_sorted_boxes, axis=1)
     pos_y = split_projection_profile(y_projection, 0, 1)
     if not pos_y:
+        res.extend(y_sorted_indices)
         return
 
     arr_y0, arr_y1 = pos_y
+    # Keep zero-area boxes in the gaps of their own row or column.
+    y_starts = y_sorted_boxes[:, 1]
+    y_end = 0
     for r0, r1 in zip(arr_y0, arr_y1):
+        gap = (y_end <= y_starts) & (y_starts < r0)
+        res.extend(y_sorted_indices[gap])
+        y_end = r1
         # [r0, r1] means that the areas with bbox will be divided horizontally, and these areas
         # will be divided vertically.
         _indices = (r0 <= y_sorted_boxes[:, 1]) & (y_sorted_boxes[:, 1] < r1)
@@ -161,6 +168,7 @@ def recursive_xy_cut(boxes: np.ndarray, indices: np.ndarray, res: List[int]):
         x_projection = projection_by_bboxes(boxes=x_sorted_boxes_chunk, axis=0)
         pos_x = split_projection_profile(x_projection, 0, 1)
         if not pos_x:
+            res.extend(x_sorted_indices_chunk)
             continue
 
         arr_x0, arr_x1 = pos_x
@@ -170,13 +178,21 @@ def recursive_xy_cut(boxes: np.ndarray, indices: np.ndarray, res: List[int]):
             continue
 
         # can be separated in the x-direction and continue to call recursively
+        # Keep zero-area boxes in the gaps of their own row or column.
+        x_starts = x_sorted_boxes_chunk[:, 0]
+        x_end = 0
         for c0, c1 in zip(arr_x0, arr_x1):
+            gap = (x_end <= x_starts) & (x_starts < c0)
+            res.extend(x_sorted_indices_chunk[gap])
+            x_end = c1
             _indices = (c0 <= x_sorted_boxes_chunk[:, 0]) & (x_sorted_boxes_chunk[:, 0] < c1)
             recursive_xy_cut(
                 x_sorted_boxes_chunk[_indices],
                 x_sorted_indices_chunk[_indices],
                 res,
             )
+        res.extend(x_sorted_indices_chunk[x_starts >= x_end])
+    res.extend(y_sorted_indices[y_starts >= y_end])
 
 
 def recursive_xy_cut_swapped(boxes: np.ndarray, indices: np.ndarray, res: List[int]):
@@ -199,12 +215,19 @@ def recursive_xy_cut_swapped(boxes: np.ndarray, indices: np.ndarray, res: List[i
     pos_x = split_projection_profile(x_projection, 0, 1)
 
     if not pos_x:
+        res.extend(x_sorted_indices)
         return
 
     arr_x0, arr_x1 = pos_x
 
     # Loop over the segments obtained from the x-axis projection
+    # Keep zero-area boxes in the gaps of their own row or column.
+    x_starts = x_sorted_boxes[:, 0]
+    x_end = 0
     for c0, c1 in zip(arr_x0, arr_x1):
+        gap = (x_end <= x_starts) & (x_starts < c0)
+        res.extend(x_sorted_indices[gap])
+        x_end = c1
         # Obtain sub-boxes in the x-axis segment
         _indices = (c0 <= x_sorted_boxes[:, 0]) & (x_sorted_boxes[:, 0] < c1)
         x_sorted_boxes_chunk = x_sorted_boxes[_indices]
@@ -220,6 +243,7 @@ def recursive_xy_cut_swapped(boxes: np.ndarray, indices: np.ndarray, res: List[i
         pos_y = split_projection_profile(y_projection, 0, 1)
 
         if not pos_y:
+            res.extend(y_sorted_indices_chunk)
             continue
 
         arr_y0, arr_y1 = pos_y
@@ -230,13 +254,21 @@ def recursive_xy_cut_swapped(boxes: np.ndarray, indices: np.ndarray, res: List[i
             continue
 
         # Recursive call for sub-boxes along the y-axis segments
+        # Keep zero-area boxes in the gaps of their own row or column.
+        y_starts = y_sorted_boxes_chunk[:, 1]
+        y_end = 0
         for r0, r1 in zip(arr_y0, arr_y1):
+            gap = (y_end <= y_starts) & (y_starts < r0)
+            res.extend(y_sorted_indices_chunk[gap])
+            y_end = r1
             _indices = (r0 <= y_sorted_boxes_chunk[:, 1]) & (y_sorted_boxes_chunk[:, 1] < r1)
             recursive_xy_cut_swapped(
                 y_sorted_boxes_chunk[_indices],
                 y_sorted_indices_chunk[_indices],
                 res,
             )
+        res.extend(y_sorted_indices_chunk[y_starts >= y_end])
+    res.extend(x_sorted_indices[x_starts >= x_end])
 
 
 def points_to_bbox(points):

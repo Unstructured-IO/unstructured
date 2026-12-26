@@ -651,7 +651,13 @@ def elements_to_ndjson(
 
     def iter_dicts() -> Iterator[dict[str, Any]]:
         state = _DataSourceCopyState()
+        previous = None
         for element in elements:
+            # Only adjacent elements sharing the same source need a shared snapshot.
+            source = element.metadata.data_source
+            if source is not previous:
+                state = _DataSourceCopyState()
+                previous = source
             adjusted = _fix_metadata_field_precision((element,))[0]
             with _data_source_copy_scope(state):
                 item = adjusted.to_dict()

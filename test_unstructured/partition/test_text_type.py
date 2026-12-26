@@ -288,6 +288,23 @@ def test_set_narrative_text_non_alpha_threshold_with_environment_variable(monkey
     mock_exceeds.assert_called_once_with(text, threshold=0.8)
 
 
+@pytest.mark.parametrize(
+    ("text", "threshold", "expected"),
+    [
+        # -- 2 of 10 non-space characters are letters --
+        ("ab12345678", 0.1, False),
+        ("ab12345678", 0.3, True),
+        # -- 8 of 10 non-space characters are letters --
+        ("abcdefgh12", 0.5, False),
+        ("abcdefgh12", 0.9, True),
+    ],
+)
+def test_under_non_alpha_ratio_compares_the_letter_proportion_with_threshold(
+    text: str, threshold: float, expected: bool
+):
+    assert text_type.under_non_alpha_ratio(text, threshold=threshold) is expected
+
+
 def test_set_title_max_word_length_with_environment_variable(monkeypatch):
     monkeypatch.setattr(text_type, "word_tokenize", mock_word_tokenize)
     monkeypatch.setattr(text_type, "sent_tokenize", mock_sent_tokenize)

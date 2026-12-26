@@ -83,7 +83,7 @@ def test_ndjson_releases_consumed_elements():
     assert len(elements_to_ndjson(source()).splitlines()) == 2
 
 
-def test_shared_locator_is_snapshotted_once_per_export():
+def test_shared_locator_is_snapshotted_once_per_run():
     data = DataSourceMetadata(record_locator={"path": ["original"]})
 
     def source():
@@ -93,3 +93,16 @@ def test_shared_locator_is_snapshotted_once_per_export():
 
     for line in elements_to_ndjson(source()).splitlines():
         assert json.loads(line)["metadata"]["data_source"]["record_locator"]["path"] == ["original"]
+
+
+def test_snapshot_expires_when_the_source_changes():
+    data = DataSourceMetadata(record_locator={"path": ["original"]})
+
+    def source():
+        yield Text("first", metadata=ElementMetadata(data_source=data))
+        yield Text("other", metadata=ElementMetadata(data_source=DataSourceMetadata()))
+        data.record_locator["path"].append("later")
+        yield Text("last", metadata=ElementMetadata(data_source=data))
+
+    last = json.loads(elements_to_ndjson(source()).splitlines()[-1])
+    assert last["metadata"]["data_source"]["record_locator"]["path"] == ["original", "later"]
