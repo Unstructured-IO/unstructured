@@ -207,8 +207,9 @@ def partition_pdf(
         a layout detection model to identify document elements. When using the
         "ocr_only" strategy, partition_pdf simply extracts the text from the
         document using OCR and processes it. If the "fast" strategy is used, the text
-        is extracted directly from the PDF. The default strategy `auto` will determine
-        when a page can be extracted using `fast` mode, otherwise it will fall back to `hi_res`.
+        is extracted directly from the PDF. Fast groups near-vertical text runs separately
+        from horizontal text, taking both page rotation and font writing mode into account.
+        The default strategy `auto` uses `fast` when possible and falls back to `hi_res`.
     infer_table_structure
         Only applicable if `strategy=hi_res`.
         If True, any Table elements that are extracted will also have a metadata field
@@ -653,7 +654,9 @@ def _process_pdfminer_pages(
         STAGE_TEXT, progress_total_pages, progress_callback, show_progress
     ) as reporter:
         for page_number, (page, page_layout) in enumerate(
-            open_pdfminer_pages_generator(fp, password=password, pdfminer_config=pdfminer_config),
+            open_pdfminer_pages_generator(
+                fp, password=password, pdfminer_config=pdfminer_config, auto_detect_vertical=True
+            ),
             start=starting_page_number,
         ):
             elements.append(
