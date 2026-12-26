@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Iterator, Sequence, cast
 from bs4 import BeautifulSoup
 from lxml import etree
 from lxml.html import fragment_fromstring
-from lxml.html.defs import block_tags
+from lxml.html.defs import block_tags, tags
 from typing_extensions import TypeAlias
 
 from unstructured.documents.html_sanitization import sanitize_html_tree
@@ -54,7 +54,19 @@ def _input_value_is_text(element: HtmlElement) -> bool:
 
 def _plain_text_from_embedded_markup(text: str) -> str:
     """Use the ontology producer's plain-text interpretation of a collapsed subtree."""
-    return BeautifulSoup(text, "html.parser").get_text() if "<" in text else text
+    if "<" not in text or ">" not in text:
+        return text
+    parsed = BeautifulSoup(text, "html.parser")
+    # A literal comparison, incomplete tag or generic type is data, not a subtree.
+    elements = parsed.find_all(True)
+    if not elements or any(element.name not in tags for element in elements):
+        return text
+    if any(
+        not element.is_empty_element and f"</{element.name}>" not in text.lower()
+        for element in elements
+    ):
+        return text
+    return parsed.get_text()
 
 
 def normalize_html_cell_text(
@@ -291,14 +303,15 @@ class HtmlTable:
         if source_text is not None and (
             table.xpath(".//img[normalize-space(@alt)]") or has_embedded_markup
         ):
-            text = " ".join(source_text.split())
+            text = "".join(source_text.split())
             policies = ((True, False), (False, False), (True, True), (False, True))
             for include_alt, strip_markup in policies:
-                if text != normalize_html_cell_text(
+                candidate = normalize_html_cell_text(
                     policy_table,
                     add_img_alt_text=include_alt,
                     strip_embedded_markup=strip_markup,
-                ):
+                )
+                if text != "".join(candidate.split()):
                     continue
                 add_img_alt_text = include_alt
                 if strip_markup:

@@ -238,7 +238,8 @@ def test_unknown_table_image_text_policy_keeps_the_producers_text(chunker, max_c
         ),
         *[
             (
-                f"<{tag}>not-visible</{tag}>{'units ' * 12}<tr><td/><template>ignored</template></tr>",
+                f"<{tag}>not-visible</{tag}>{'units ' * 12}"
+                "<tr><td/><template>ignored</template></tr>",
                 "units " * 12,
             )
             for tag in ["script", "style", "template"]
@@ -651,7 +652,8 @@ def test_repeated_headers_do_not_restore_ignored_source_nodes(chunker, non_cell:
     table = Table("Header Amount " + " ".join(rows), metadata=ElementMetadata(text_as_html=html))
     source = copy.deepcopy(table.to_dict())
     source_header = next(HtmlTable.from_html_text(html).iter_rows()).source_html
-    assert source_header is not None and payload not in source_header
+    assert source_header is not None
+    assert payload not in source_header
 
     chunks = chunker([table], max_characters=100)
 

@@ -435,3 +435,26 @@ def test_legacy_chunk_with_non_cell_data_preserves_one_header():
     (table,) = reconstruct_table_from_chunks([chunk(1, 0), chunk(2, 1)])
     assert table.text.count("Item Amount") == 1
     assert "<thead>" in table.metadata.text_as_html
+
+
+@pytest.mark.parametrize("limit", [60, 5000])
+def test_literal_measurement_values_stay_in_table_html(limit):
+    rows = "<tr><td>&lt;LOQ</td><td>x&lt;y</td><td>List&lt;String&gt;</td></tr>" * 12
+    html = f'<body class="Document"><table>{rows}</table></body>'
+    (table,) = ontology_to_unstructured_elements(parse_html_to_ontology(html))
+    chunks = chunk_elements([table], max_characters=limit)
+    assert (len(chunks) > 1) is (limit == 60)
+    for chunk in chunks:
+        assert "&lt;LOQ" in chunk.metadata.text_as_html
+        assert "x&lt;y" in chunk.metadata.text_as_html
+        assert "List&lt;String" in chunk.metadata.text_as_html
+
+
+def test_adjacent_links_do_not_hide_the_image_text_policy():
+    rows = '<tr><td><a>Link1</a><a>Link2</a></td><td><img alt="logo"/></td></tr>' * 12
+    html = f"<table>{rows}</table>"
+    table = Table("Link1 Link2 logo " * 12, metadata=ElementMetadata(text_as_html=html))
+    chunks = chunk_elements([table], max_characters=60)
+    assert len(chunks) > 1
+    assert all(chunk.metadata.text_as_html for chunk in chunks)
+    assert all("logo" in chunk.text for chunk in chunks)
