@@ -27,6 +27,7 @@ from pytest import CaptureFixture, FixtureRequest, LogCaptureFixture, MonkeyPatc
 
 from unstructured.documents.elements import Element
 from unstructured.documents.html_sanitization import sanitize_html_markup
+from unstructured.partition.utils.constants import PartitionStrategy
 from unstructured.staging.base import elements_from_json, elements_to_json
 
 __all__ = (
@@ -45,6 +46,18 @@ __all__ = (
     "method_mock",
     "property_mock",
 )
+
+
+def pdf_language_doc_path(strategy: str) -> str:
+    """Use all French OLAP pages for FAST, or original pages 1 and 12 for OCR/HI_RES.
+
+    The reduced fixture numbers those original pages as 1 and 2, respectively.
+    """
+    return example_doc_path(
+        "language-docs/fr_olap.pdf"
+        if strategy == PartitionStrategy.FAST
+        else "language-docs/fr_olap-first-last.pdf"
+    )
 
 
 def assert_round_trips_through_JSON(elements: List[Element]) -> None:

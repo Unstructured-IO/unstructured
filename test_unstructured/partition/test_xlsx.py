@@ -792,6 +792,41 @@ def test_partition_xlsx_with_find_subtables_False_emits_one_Table_element_per_wo
     ]
 
 
+@pytest.mark.parametrize("infer_table_structure", [True, False])
+@pytest.mark.parametrize("find_subtable", [True, False])
+def test_partition_xlsx_emits_no_element_for_a_blank_worksheet(
+    find_subtable: bool, infer_table_structure: bool
+):
+    workbook = openpyxl.Workbook()
+    workbook.active.title = "Empty"
+    data_sheet = workbook.create_sheet("Data")
+    data_sheet.append(["Team", "Cups"])
+    data_sheet.append(["Blues", 1])
+    file = io.BytesIO()
+    workbook.save(file)
+    file.seek(0)
+
+    elements = partition_xlsx(
+        file=file, find_subtable=find_subtable, infer_table_structure=infer_table_structure
+    )
+
+    assert elements == [Table("Team Cups Blues 1")]
+    assert elements[0].metadata.page_name == "Data"
+    assert elements[0].metadata.page_number == 2
+
+
+def test_partition_xlsx_with_find_subtable_False_keeps_a_header_only_worksheet():
+    workbook = openpyxl.Workbook()
+    workbook.active.append(["Team", "Cups"])
+    file = io.BytesIO()
+    workbook.save(file)
+    file.seek(0)
+
+    elements = partition_xlsx(file=file, find_subtable=False, include_header=True)
+
+    assert elements == [Table("Team Cups")]
+
+
 def test_partition_xlsx_with_find_subtables_False_and_infer_table_structure_False_works():
     elements = partition_xlsx(
         "example-docs/stanley-cups.xlsx", find_subtable=False, infer_table_structure=False

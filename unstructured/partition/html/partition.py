@@ -19,6 +19,7 @@ from unstructured.partition.common.metadata import apply_metadata, get_last_modi
 from unstructured.partition.html.parser import (
     Flow,
     Math,
+    close_implied_ruby_ends,
     create_html_parser,
     iter_elements_with_list_item_depths,
 )
@@ -307,11 +308,15 @@ class _HtmlPartitioner:
             logger.warning(message)
 
         Math._normalize_katex(root)
+        close_implied_ruby_ends(root)
 
         # -- remove a variety of HTML element types like <script> and <style> that we prefer not
-        # -- to encounter while parsing.
+        # -- to encounter while parsing. `<rt>` is a reading aid like furigana for ruby base text
+        # -- and `<rp>` is its fallback parentheses.
         etree.strip_elements(
-            root, ["del", "link", "meta", "noscript", "script", "style"], with_tail=False
+            root,
+            ["del", "link", "meta", "noscript", "rp", "rt", "script", "style"],
+            with_tail=False,
         )
 
         # -- remove <header> and <footer> tags if the caller doesn't want their contents --
