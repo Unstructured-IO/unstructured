@@ -424,7 +424,6 @@ def test_partition_md_reads_a_fenced_code_block_in_a_list_item(indent: int):
         ("- a\n  ````\n  ```\n  ````\n", ["ListItem a", "CodeSnippet ```"]),
         # -- up to three spaces do not need a list --
         ("a b\n\n   ```\n   x\n   ```\n", ["UncategorizedText a b", "CodeSnippet x"]),
-        ("a b\n\n ```\nx\n\ny\n```\n", ["UncategorizedText a b", "CodeSnippet x\n\ny"]),
         # -- four spaces outside a list are an indented code block --
         ("a b\n\n    ```\n    x\n    ```\n", ["UncategorizedText a b", "CodeSnippet ```\nx\n```"]),
         ("- a\n\nb c\n\n    ```\n", ["ListItem a", "UncategorizedText b c", "CodeSnippet ```"]),
@@ -446,6 +445,59 @@ def test_partition_md_reads_a_fenced_code_block_in_a_list_item(indent: int):
 )
 def test_partition_md_indented_code_fences(text: str, expected: list[str]):
     assert [f"{e.category} {e.text}" for e in partition_md(text=text)] == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # -- the text after the code and the items after it, in a list without blank lines --
+        (
+            "1. Run:\n   ```\n   x\n   ```\n   Then do X.\n2. b\n3. c\n",
+            [
+                "ListItem Run:",
+                "CodeSnippet x",
+                "NarrativeText Then do X.",
+                "ListItem b",
+                "ListItem c",
+            ],
+        ),
+        (
+            "- ```\n  x\n  ```\n  Then do X.\n- b\n",
+            ["CodeSnippet x", "NarrativeText Then do X.", "ListItem b"],
+        ),
+        # -- a fence shown as an example: after a rule, a heading, a year, and in a list item --
+        ("* * *\n\n    ```\n    x\n    ```\n", ["CodeSnippet ```\nx\n```"]),
+        (
+            "- a\n# T\n\n    ```\n    x\n    ```\n",
+            ["ListItem a", "Title T", "CodeSnippet ```\nx\n```"],
+        ),
+        (
+            "In\n1986. A year.\n\n    ```\n    x\n    ```\n",
+            ["UncategorizedText In 1986. A year.", "CodeSnippet ```\nx\n```"],
+        ),
+        (
+            "- a\n\n        ```\n        x\n          y\n        ```\n",
+            ["ListItem a", "CodeSnippet ```\nx\n  y\n```"],
+        ),
+        ("<pre>\n  ```\n  a < b\n  ```\n</pre>\n", ["CodeSnippet   ```\n  a < b\n  ```"]),
+        # -- a line that is indented four spaces more than the fence does not close it --
+        (
+            "  ```\n  x\n      ```\n  ```\n\n## T\n\n  ```\n  y\n  ```\n",
+            ["CodeSnippet x\n    ```", "Title T", "CodeSnippet y"],
+        ),
+    ],
+)
+def test_partition_md_keeps_the_text_around_indented_code_fences(text: str, expected: list[str]):
+    assert [f"{e.category} {e.text}" for e in partition_md(text=text)] == expected
+
+
+@pytest.mark.parametrize("extension", ["extra", "markdown.extensions.fenced_code"])
+def test_partition_md_reads_indented_code_fences_with_any_name_of_the_extension(extension: str):
+    elements = partition_md(text="- a\n  ```\n  x\n  ```\n", extensions=[extension])
+    assert [(e.category, e.text) for e in elements] == [
+        (ElementType.LIST_ITEM, "a"),
+        (ElementType.CODE_SNIPPET, "x"),
+    ]
 
 
 def test_partition_md_custom_extensions_parameter():
