@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import re
 from typing import IO, Any, Optional
 
 import markdown
 from markdown.extensions import Extension
+from markdown.extensions.fenced_code import FencedBlockPreprocessor
+from markdown.preprocessors import Preprocessor
 
 from unstructured.documents.elements import Element
 from unstructured.file_utils.encoding import read_response_text, read_txt_file
@@ -24,6 +27,34 @@ def optional_decode(contents: str | bytes) -> str:
 DETECTION_ORIGIN: str = "md"
 
 _DEFAULT_MARKDOWN_EXTENSIONS: list[str] = ["tables", "fenced_code"]
+
+
+class _FenceInfoPreprocessor(Preprocessor):
+    """Shortens the info string of a fenced code block to its language where it has to be.
+
+    Any text can follow the language on an opening fence, e.g. "```python title="app.py"". The
+    `fenced_code` extension only accepts its own options there. It would not recognize the block and
+    would read its closing fence as the opening one of another block, turning the text up to the
+    next fence into code.
+    """
+
+    FENCE_RE = re.compile(r"(?P<fence>`{3,}(?=[^`]*$)|~{3,})[ ]*\.?(?P<lang>[\w#.+-]*)")
+
+    def run(self, lines: list[str]) -> list[str]:
+        # -- a closing fence is the same as the opening one and has nothing after it --
+        last_line_idxs = {line.rstrip(" "): i for i, line in enumerate(lines)}
+        out: list[str] = []
+        open_fence = None
+        for i, line in enumerate(lines):
+            if open_fence is not None:
+                if line.rstrip(" ") == open_fence:
+                    open_fence = None
+            elif (match := self.FENCE_RE.match(line)) and last_line_idxs.get(match["fence"], 0) > i:
+                open_fence = match["fence"]
+                if not FencedBlockPreprocessor.FENCED_BLOCK_RE.match(f"{line}\n{open_fence}"):
+                    line = f"{open_fence}{match['lang']}"
+            out.append(line)
+        return out
 
 
 def _validate_markdown_extensions(extensions: Any) -> list[Any]:
@@ -125,7 +156,11 @@ def partition_md(
         kwargs.pop("extensions", _DEFAULT_MARKDOWN_EXTENSIONS)
     )
 
-    html = markdown.markdown(text, extensions=extensions)
+    md = markdown.Markdown(extensions=extensions)
+    if "fenced_code_block" in md.preprocessors:
+        # -- just before `fenced_code`, which has priority 25 --
+        md.preprocessors.register(_FenceInfoPreprocessor(md), "fence_info", 26)
+    html = md.convert(text)
 
     html_kwargs: dict[str, Any] = {
         "text": html,

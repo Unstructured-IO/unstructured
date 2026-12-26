@@ -5,6 +5,7 @@ import pathlib
 from typing import Any
 from unittest.mock import patch
 
+import markdown
 import pytest
 from markdown.extensions.fenced_code import FencedCodeExtension
 from pytest_mock import MockFixture
@@ -16,6 +17,7 @@ from test_unstructured.unit_utils import (
 )
 from unstructured.chunking.title import chunk_by_title
 from unstructured.documents.elements import ElementType, Title
+from unstructured.partition.html import partition_html
 from unstructured.partition.md import partition_md
 from unstructured.partition.utils.constants import UNSTRUCTURED_INCLUDE_DEBUG_METADATA
 
@@ -405,6 +407,66 @@ def test_partition_fenced_code():
     assert elements[3].text == expected_xml
 
     assert elements[4].text == expected_xml
+
+
+@pytest.mark.parametrize("fence", ["```", "~~~~"])
+@pytest.mark.parametrize(
+    "info",
+    [
+        'python title="app.py"',
+        "js {1,3}",
+        "python:app.py",
+        "diff js",
+        'python linenums="1"',
+        "sh $ x",
+    ],
+)
+def test_partition_md_reads_a_code_fence_with_text_after_the_language(fence: str, info: str):
+    text = (
+        f"# Install\n\n{fence}{info}\ndef f():\n    # one\n    return 1\n{fence}\n\n"
+        f"## Run it\n\nStart the server.\n\n{fence}bash\nnpm start\n{fence}\n"
+    )
+
+    elements = partition_md(text=text)
+
+    assert [(e.category, e.text) for e in elements] == [
+        (ElementType.TITLE, "Install"),
+        (ElementType.CODE_SNIPPET, "def f():\n    # one\n    return 1"),
+        (ElementType.TITLE, "Run it"),
+        (ElementType.NARRATIVE_TEXT, "Start the server."),
+        (ElementType.CODE_SNIPPET, "npm start"),
+    ]
+
+
+def test_partition_md_keeps_a_fence_shown_inside_a_code_block_as_written():
+    text = '````md title="a.md"\n```py title="b.py"\nx = 1\n```\n````\n'
+
+    elements = partition_md(text=text)
+
+    assert [(e.category, e.text) for e in elements] == [
+        (ElementType.CODE_SNIPPET, '```py title="b.py"\nx = 1\n```')
+    ]
+
+
+@pytest.mark.parametrize(
+    ("text", "extensions"),
+    [
+        # -- code inside a line is not a fence, although it starts with three backticks --
+        ("```npm run build``` builds it.\n\n```\nx = 1\n```\n", ["fenced_code"]),
+        # -- nor is a fence that is never closed --
+        ('```py title="a.py"\nx = 1\n', ["fenced_code"]),
+        # -- no fence is read as code without `fenced_code` --
+        ('```py title="a.py"\nx = 1\n```\n', ["tables"]),
+    ],
+)
+def test_partition_md_leaves_other_lines_that_start_with_backticks_unchanged(
+    text: str, extensions: list[str]
+):
+    elements = partition_md(text=text, extensions=extensions)
+
+    assert [e.text for e in elements] == [
+        e.text for e in partition_html(text=markdown.markdown(text, extensions=extensions))
+    ]
 
 
 def test_partition_md_custom_extensions_parameter():
