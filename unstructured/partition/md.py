@@ -7,6 +7,9 @@ from typing import IO, Any, Optional
 import markdown
 from markdown.blockprocessors import BlockProcessor
 from markdown.extensions import Extension
+from markdown.postprocessors import Postprocessor
+from markdown.preprocessors import Preprocessor
+from markdown.util import ETX, STX
 
 from unstructured.documents.elements import Element
 from unstructured.file_utils.encoding import read_response_text, read_txt_file
@@ -29,6 +32,98 @@ DETECTION_ORIGIN: str = "md"
 _DEFAULT_MARKDOWN_EXTENSIONS: list[str] = ["tables", "fenced_code"]
 
 
+# -- As in CommonMark, an item must have text and a numbered list must start at 1. A wrapped line
+# -- that starts with a number, like "2024. It was", is then still part of its paragraph.
+_LIST_START_RE = re.compile(r"[ ]{0,3}(?:[*+-]|1\.)[ ]+\S")
+
+# -- Python-Markdown removes STX and ETX from its input to use them in its own placeholders, so this
+# -- cannot be part of the document --
+_CODE_LINE_MARK = f"{STX}code-line{ETX}"
+
+
+class _CodeLineMarker(Preprocessor):
+    """Marks each line inside a code fence that looks like the start of a list or a table.
+
+    The `fenced_code` extension leaves a fence in place when it is indented, in a blockquote or has
+    an info string like `js title="app.js"`. Python-Markdown then divides it into blocks at each
+    blank line, and nothing in a block shows that it is from a code fence, so this looks for the
+    fences in the whole document first. As in CommonMark, a fence ends at a bare fence of the same
+    character that is at least as long, or where the blockquote or list item it is in ends.
+    """
+
+    FENCE_RE = re.compile(r"[ ]{0,3}(`{3,}(?=[^`]*$)|~{3,})(.*)")
+    QUOTE_RE = re.compile(r"[ ]{0,3}>[ ]?")
+    # -- a list marker with the space after it, or the indentation of a code block --
+    INDENT_RE = re.compile(r"[ ]{0,3}(?:[*+-]|\d{1,9}[.)])(?:[ ]{1,4}(?=[^ ])|[ ]|$)|[ ]{4}")
+
+    def run(self, lines: list[str]) -> list[str]:
+        marked: list[str] = []
+        # -- what the line is in, outermost first: 0 for a blockquote, otherwise the number of
+        # -- columns a list item is indented by --
+        containers: list[int] = []
+        fence = ""
+        is_after_text = False
+
+        for line, next_line in zip(lines, [*lines[1:], ""]):
+            if not line and marked and not marked[-1]:
+                # -- only the first of several blank lines can end a blockquote --
+                marked.append(line)
+                continue
+
+            depth, start = self._match_containers(line, containers)
+            if depth < len(containers):
+                del containers[depth:]
+                fence = ""
+
+            if not fence:
+                while match := self.QUOTE_RE.match(line, start) or self.INDENT_RE.match(
+                    line, start
+                ):
+                    containers.append(0 if ">" in match.group() else match.end() - start)
+                    start = match.end()
+
+            match = self.FENCE_RE.match(line, start)
+            if match and not fence:
+                fence = match.group(1)
+            elif match and match.group(1).startswith(fence) and not match.group(2).strip():
+                fence = ""
+            elif fence and is_after_text and self._is_list_or_table(line, start, next_line):
+                # -- spaces at the end of a line can be a line break, so they stay at the end --
+                text = line.rstrip()
+                line = f"{text}{_CODE_LINE_MARK}{line[len(text) :]}"
+            marked.append(line)
+            is_after_text = bool(line[start:].strip())
+
+        return marked
+
+    def _match_containers(self, line: str, containers: list[int]) -> tuple[int, int]:
+        """How many of `containers` the line is still in, and where the rest of the line starts."""
+        start = 0
+        for depth, width in enumerate(containers):
+            if width == 0:
+                match = self.QUOTE_RE.match(line, start)
+                if not match:
+                    return depth, start
+                start = match.end()
+            elif line[start : start + width].strip():
+                return depth, start
+            else:
+                # -- true for a blank line, which does not end a list item --
+                start += width
+        return len(containers), start
+
+    def _is_list_or_table(self, line: str, start: int, next_line: str) -> bool:
+        is_table = "|" in line and "-" in next_line and not next_line.strip("> |:-")
+        return is_table or _LIST_START_RE.match(line, start) is not None
+
+
+class _CodeLineMarkRemover(Postprocessor):
+    """Removes the marks added by `_CodeLineMarker`."""
+
+    def run(self, text: str) -> str:
+        return text.replace(_CODE_LINE_MARK, "")
+
+
 class _ListOrTableAfterTextProcessor(BlockProcessor):
     """Ends a paragraph where a list or a table starts on the next line.
 
@@ -37,45 +132,54 @@ class _ListOrTableAfterTextProcessor(BlockProcessor):
     blank line.
     """
 
-    # -- As in CommonMark, an item must have text and a numbered list must start at 1. A wrapped
-    # -- line that starts with a number, like "2024. It was", is then still part of its paragraph.
-    LIST_START_RE = re.compile(r"[ ]{0,3}(?:[*+-]|1\.)[ ]+\S")
-    # -- the `fenced_code` extension leaves an indented code fence, as in a list item, in place --
-    CODE_FENCE_RE = re.compile(r"[ ]*(?:`{3,}[^`]*|~{3,}.*)$")
-
     def test(self, parent: etree.Element, block: str) -> bool:
         return "\n" in block
 
     def run(self, parent: etree.Element, blocks: list[str]) -> bool:
         lines = blocks[0].split("\n")
-        in_code = False
         for i in range(1, len(lines)):
-            if self.CODE_FENCE_RE.match(lines[i - 1]):
-                in_code = not in_code
             # -- the first two lines of a table are enough to recognize it --
-            if not in_code and self._is_start_of_list_or_table(parent, lines[i : i + 2]):
-                self.parser.parseBlocks(parent, ["\n".join(lines[:i])])
-                blocks[0] = "\n".join(lines[i:])
-                return True
+            processor = self._list_or_table_processor(parent, lines[i : i + 2])
+            if processor is None:
+                continue
+            # -- Something else can still accept these lines, like a heading when "===" is next. By
+            # -- stopping at the first such line, a long block is not tested again for each line.
+            rest = "\n".join(lines[i:])
+            if next(p for p in self.parser.blockprocessors if p.test(parent, rest)) != processor:
+                break
+            self.parser.parseBlocks(parent, ["\n".join(lines[:i])])
+            blocks[0] = rest
+            return True
         # -- `False` leaves the block to the next processor, which makes it a paragraph --
         return False
 
-    def _is_start_of_list_or_table(self, parent: etree.Element, lines: list[str]) -> bool:
-        names = ("ulist", "olist") if self.LIST_START_RE.match(lines[0]) else ("table",)
+    def _list_or_table_processor(
+        self, parent: etree.Element, lines: list[str]
+    ) -> BlockProcessor | None:
+        """The processor for the list or table that starts at the first of `lines`, if one does."""
+        if _CODE_LINE_MARK in lines[0]:
+            return None
+        names = ("ulist", "olist") if _LIST_START_RE.match(lines[0]) else ("table",)
         processors = self.parser.blockprocessors
-        # -- a caller's `extensions` can leave out tables or replace the list processors --
-        return any(
-            name in processors and processors[name].test(parent, "\n".join(lines)) for name in names
-        )
+        for name in names:
+            # -- a caller's `extensions` can leave out tables or replace the list processors --
+            if name in processors and processors[name].test(parent, "\n".join(lines)):
+                return processors[name]
+        return None
 
 
 class _ListOrTableAfterTextExtension(Extension):
-    """Adds `_ListOrTableAfterTextProcessor` just before the paragraph processor."""
+    """Recognizes a list or a table that has no blank line before it."""
 
     def extendMarkdown(self, md: markdown.Markdown) -> None:
+        # -- after line endings and tabs are normalized (30), before `fenced_code` (25) --
+        md.preprocessors.register(_CodeLineMarker(md), "code_line_marker", 27)
+        # -- just before the paragraph processor (10) --
         md.parser.blockprocessors.register(
             _ListOrTableAfterTextProcessor(md.parser), "list_or_table_after_text", 12
         )
+        # -- after all others, as some put stored text back --
+        md.postprocessors.register(_CodeLineMarkRemover(md), "code_line_mark_remover", 0)
 
 
 def _validate_markdown_extensions(extensions: Any) -> list[Any]:

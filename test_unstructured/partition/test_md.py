@@ -95,8 +95,21 @@ def test_partition_md_recognizes_several_lists_and_tables_after_text():
         "The meeting is on the third floor\n-not the fourth.",
         "It costs | a lot\nbut it is | worth it.",
         "It runs `a\n    - b` in a shell.",
+        # -- only the first two lines look like a list or a table --
+        "Intro\n- item\n===",
+        "Intro\n- item\n--",
+        "Intro\n" + "| A |\n|---|\nplain\n" * 100,
     ],
-    ids=["number-not-1", "empty-item", "no-space", "pipes-without-a-table", "indented-line"],
+    ids=[
+        "number-not-1",
+        "empty-item",
+        "no-space",
+        "pipes-without-a-table",
+        "indented-line",
+        "item-then-equals-signs",
+        "item-then-dashes",
+        "repeated-table-start",
+    ],
 )
 def test_partition_md_keeps_a_wrapped_paragraph_together(text: str):
     elements = partition_md(text=text, languages=[""])
@@ -115,6 +128,68 @@ def test_partition_md_does_not_look_for_lists_or_tables_in_code():
 
     assert [e.text for e in elements if e.category == "CodeSnippet"] == ["files\n- a\n- b"]
     assert [e.text for e in elements if e.category == "ListItem"] == ["Then this:"]
+
+
+@pytest.mark.parametrize(
+    ("text", "code"),
+    [
+        (
+            "1. Apply this change:\n\n"
+            "    ```diff\n    context\n\n    more context\n    - old line\n    + new line\n    ```",
+            "more context\n- old line\n+ new line",
+        ),
+        (
+            "> ```diff\n> context\n>\n> more context\n> - old line\n> + new line\n> ```",
+            "more context\n- old line\n+ new line",
+        ),
+        ("> ~~~\n> a: 1\n>\n> steps:\n> 1. build\n> ~~~", "steps:\n1. build"),
+        ("> ```\n> a\n>\n> SQL:\n> | A | B |\n> |---|---|\n> ```", "SQL:\n| A | B |\n|---|---|"),
+        ('```js title="app.js"\n/*\n\nNotes\n- one\n*/\n```', "Notes\n- one\n*/"),
+        (
+            "> ````markdown\n> ```yaml\n> steps:\n> - name: build\n> ```\n> ````",
+            "steps:\n- name: build",
+        ),
+        ("> ```\n> ~~~\n> a\n> - b\n> ```", "a\n- b"),
+    ],
+    ids=[
+        "in-a-list-item",
+        "in-a-blockquote",
+        "numbered-list",
+        "table",
+        "unknown-info-string",
+        "fence-in-a-longer-fence",
+        "other-fence-in-a-fence",
+    ],
+)
+def test_partition_md_does_not_look_for_lists_or_tables_in_a_fence_left_in_place(
+    text: str, code: str
+):
+    """The `fenced_code` extension only takes out a fence that is not nested or unusual."""
+    elements = partition_md(text=text, languages=[""])
+
+    assert [
+        e.text
+        for e in elements
+        if e.category in ("ListItem", "Table") and e.text != "Apply this change:"
+    ] == []
+    assert " ".join(code.split()) in " ".join(e.text for e in elements)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "> ```\n> a\n>\n> b\n> ```\n>\n> Fruit:\n> - apple",
+        "> ```\n> a\n> `````\n>\n> Fruit:\n> - apple",
+        "> ```\n> a\n\nFruit:\n- apple",
+        "1. Step\n\n    ```\n    a\n\nFruit:\n- apple",
+        '```js title="app.js"\na\n```\n\nFruit:\n- apple',
+    ],
+    ids=["closed", "closed-by-a-longer-fence", "blockquote-ends", "list-item-ends", "top-level"],
+)
+def test_partition_md_recognizes_a_list_after_text_again_when_a_fence_ends(text: str):
+    elements = partition_md(text=text, languages=[""])
+
+    assert [e.text for e in elements if e.category == "ListItem"][-1:] == ["apple"]
 
 
 def test_partition_md_finds_a_table_after_text_only_when_the_extension_is_on():
