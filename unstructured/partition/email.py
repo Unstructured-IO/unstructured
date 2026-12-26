@@ -44,12 +44,12 @@ _SPECIALS_RE: Final[re.Pattern[str]] = re.compile(r'[][\\()<>@,:;".]')
 _ESCAPES_RE: Final[re.Pattern[str]] = re.compile(r'[\\"]')
 
 
-def _is_euc_kr(charset: str) -> bool:
-    """Whether Python reads the charset label `charset` as the strict EUC-KR codec."""
+def _windows_superset(charset: str) -> str | None:
+    """The Windows code page to fall back to when text labelled `charset` is not valid, if any."""
     try:
-        return codecs.lookup(charset).name == "euc_kr"
+        return {"euc_kr": "cp949", "gb2312": "gbk"}.get(codecs.lookup(charset).name)
     except LookupError:
-        return False
+        return None
 
 
 def _is_ascii(charset: str) -> bool:
@@ -69,20 +69,35 @@ def _part_content(part: MIMEPart) -> str | bytes | Message:
     as EUC-KR when it is valid EUC-KR, as before, and otherwise as cp949, its superset, the way
     browsers read these labels.
 
+    Chinese text labelled `gb2312` is decoded as GB 2312 when it is valid GB 2312, as before. If
+    not, it is decoded as UTF-8 when it is valid UTF-8, because UTF-8 text can carry this label
+    too, and GBK would read the end of a UTF-8 character and an ASCII letter after it as one
+    character. Otherwise it is decoded as GBK (code page 936), which has characters that GB 2312
+    lacks, such as "镕". The last step is not GB 18030, which can read a damaged character and the
+    digits after it as one character.
+
     A text part that declares no charset is US-ASCII (RFC 2045), so Python replaces each other byte
     in it with U+FFFD. Mail programs do leave out the charset of UTF-8 text, of a CSV attachment in
     particular, so such text is read as UTF-8, of which US-ASCII is a subset, when it is valid
     UTF-8. Other encodings cannot be told apart reliably, so their bytes are still replaced.
     """
     charset = part.get_content_charset()
-    if part.get_content_maintype() == "text" and charset and _is_euc_kr(charset):
+    is_text = part.get_content_maintype() == "text"
+    superset = _windows_superset(charset) if is_text and charset else None
+    if charset and superset:
         payload = part.get_payload(decode=True)
         if isinstance(payload, bytes):
             try:
-                return payload.decode("euc_kr")
+                return payload.decode(charset)
             except UnicodeDecodeError:
-                return payload.decode("cp949", errors="replace")
-    if part.get_content_maintype() == "text" and _is_ascii(charset or "us-ascii"):
+                pass
+            if superset == "gbk":
+                try:
+                    return payload.decode("utf-8-sig")
+                except UnicodeDecodeError:
+                    pass
+            return payload.decode(superset, errors="replace")
+    if is_text and _is_ascii(charset or "us-ascii"):
         payload = part.get_payload(decode=True)
         if isinstance(payload, bytes):
             try:
@@ -113,7 +128,7 @@ def _unwrap_flowed_text(text: str, delete_space: bool) -> str:
     A line is joined only to one with the same quote depth, the number of ">" it starts with, and
     the joined line keeps a single quote prefix. The "-- " above a signature is not a wrapped line.
     A blank line always ends the paragraph, even when the line before it ends with a space. A line
-    of only spaces counts as blank.
+    of only spaces counts as blank, and so does a quoted line with no text, which loses its ">".
     """
     lines: list[list[str]] = []  # -- the pieces of each unwrapped line --
     open_depth: int | None = None  # -- quote depth of the last line when it's wrapped, or None --
@@ -132,7 +147,7 @@ def _unwrap_flowed_text(text: str, delete_space: bool) -> str:
         if line and depth == open_depth and not is_signature_separator:
             lines[-1].append(content)
         else:
-            lines.append([f"{'>' * depth} ", content] if depth else [content])
+            lines.append([f"{'>' * depth} ", content] if depth and line else [content])
 
         open_depth = depth if is_wrapped else None
 
@@ -544,7 +559,8 @@ class _EmailPartitioner:
                 delete_space = str(body_part.get_param("delsp", "")).lower() == "yes"
                 content = _unwrap_flowed_text(content, delete_space)
                 # -- each line break left is a real one, so don't group lines into paragraphs --
-                partitioning_kwargs = {"paragraph_grouper": False, **partitioning_kwargs}
+                if partitioning_kwargs.get("paragraph_grouper") is None:
+                    partitioning_kwargs = {**partitioning_kwargs, "paragraph_grouper": False}
             yield from partition_text(
                 text=content,
                 metadata_filename=self._ctx.metadata_file_path,

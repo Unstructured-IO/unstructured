@@ -299,6 +299,102 @@ def test_partition_email_reads_cp949_hangul_in_a_text_attachment_labelled_as_euc
     assert attached == ["똠방각하 뷁 회의 안내"]
 
 
+@pytest.mark.parametrize("charset", ["gb2312", "euc-cn"])
+@pytest.mark.parametrize("subtype", ["plain", "html"])
+@pytest.mark.parametrize("cte", ["base64", "quoted-printable"])
+def test_partition_email_reads_gbk_text_in_a_part_labelled_as_gb2312(
+    charset: str, subtype: str, cte: str
+):
+    # -- "镕" is in GBK (code page 936) but not in GB 2312 --
+    text = "朱镕基总理访问东京"
+    body = text if subtype == "plain" else f"<html><body><p>{text}</p></body></html>"
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content(body.encode("gbk"), maintype="text", subtype=subtype, cte=cte)
+    msg.set_param("charset", charset)
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()))
+
+    assert elements[0].text == text
+
+
+# -- strict GB 2312 must come first: GBK would read "・" and "―" as "·" and "—", and the bytes of
+# -- "通知" are valid UTF-8 too --
+@pytest.mark.parametrize("text", ["北京・上海―东京", "通知"])
+def test_partition_email_keeps_reading_valid_gb2312_as_gb2312(text: str):
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content(text.encode("gb2312"), maintype="text", subtype="plain", cte="base64")
+    msg.set_param("charset", "gb2312")
+
+    assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == text
+
+
+def test_partition_email_replaces_only_the_undecodable_bytes_of_a_damaged_gb2312_part():
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    # -- the second byte of "第" is missing in both places. GB 18030, a larger superset, would read
+    # -- the two bytes left and the digits after them as one character --
+    damaged = "第".encode("gbk")[:1]
+    payload = "朱镕基 ".encode("gbk") + damaged + b"1" + damaged + b"2" + "章".encode("gbk")
+    msg.set_content(payload, maintype="text", subtype="plain", cte="base64")
+    msg.set_param("charset", "gb2312")
+
+    assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == "朱镕基 \ufffd1\ufffd2章"
+
+
+@pytest.mark.parametrize("bom", [b"", b"\xef\xbb\xbf"])
+def test_partition_email_reads_UTF_8_text_in_a_part_labelled_as_gb2312(bom: bytes):
+    # -- GBK would read the last byte of "中" and the "a" after it as one character --
+    text = "版本中abc"
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content(bom + text.encode("utf-8"), maintype="text", subtype="plain", cte="base64")
+    msg.set_param("charset", "gb2312")
+
+    assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == text
+
+
+def test_partition_email_reads_gbk_text_in_a_text_attachment_labelled_as_gb2312():
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content("See the attached notes.")
+    msg.add_attachment(
+        "朱镕基总理访问东京".encode("gbk"),
+        maintype="text",
+        subtype="plain",
+        filename="notes.txt",
+    )
+    attachment = next(msg.iter_attachments())
+    attachment.set_param("charset", "gb2312")
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()), process_attachments=True)
+
+    attached = [e.text for e in elements if e.metadata.filename == "notes.txt"]
+    assert attached == ["朱镕基总理访问东京"]
+
+
+def test_partition_email_ignores_the_charset_label_of_an_attachment_that_is_not_text():
+    # -- the label holds a NUL character, for which `codecs.lookup()` raises ValueError --
+    raw = (
+        b"Subject: Meeting\n"
+        b"MIME-Version: 1.0\n"
+        b"Content-Type: multipart/mixed; boundary=XX\n\n"
+        b"--XX\n"
+        b"Content-Type: text/plain\n\n"
+        b"See the attached notes.\n"
+        b"--XX\n"
+        b"Content-Type: application/octet-stream; charset*=us-ascii''a%00b\n"
+        b'Content-Disposition: attachment; filename="notes.txt"\n\n'
+        b"The meeting is on Monday.\n"
+        b"--XX--\n"
+    )
+
+    elements = partition_email(file=io.BytesIO(raw), process_attachments=True)
+
+    assert [e.text for e in elements] == ["See the attached notes.", "The meeting is on Monday."]
+
+
 @pytest.mark.parametrize("charset", [None, "us-ascii"])
 def test_partition_email_reads_a_UTF_8_attachment_that_does_not_declare_its_charset(
     charset: str | None,
@@ -376,6 +472,23 @@ def test_partition_email_does_not_split_hyphenated_values_in_the_body():
         "Contact: Jean-Luc Picard",
         "Service: my-service-prod",
         "Thanks",
+    ]
+
+
+@pytest.mark.parametrize("sep", ["\n", "\r\n"])
+def test_partition_email_keeps_a_symbol_inside_a_short_line_of_the_body(sep: str):
+    """Plain-text bodies delegate to `partition_text`, so they get the same grouping."""
+    message = (
+        "MIME-Version: 1.0\nContent-Type: text/plain; charset=utf-8\n\n"
+        "Torque\n\n10 N\u00b7m\n\nSELECT * FROM users\n\nBye now.\n"
+    )
+    file = io.BytesIO(message.replace("\n", sep).encode("utf-8"))
+
+    assert [e.text for e in partition_email(file=file)] == [
+        "Torque",
+        "10 N\u00b7m",
+        "SELECT * FROM users",
+        "Bye now.",
     ]
 
 
@@ -488,6 +601,31 @@ def test_partition_email_keeps_short_lines_after_a_wrapped_line_separate():
     ]
 
 
+def test_partition_email_drops_the_empty_quoted_lines_of_flowed_text():
+    file = _flowed_email(
+        "Works for me.\r\n\r\n> Hi all,\r\n>\r\n"
+        "> Can we meet \r\n> on Friday?\r\n> \r\n>> Sure\r\n>>\r\n"
+    )
+
+    assert [e.text for e in partition_email(file=file)] == [
+        "Works for me.",
+        "> Hi all,",
+        "> Can we meet on Friday?",
+        ">> Sure",
+    ]
+
+
+def test_partition_email_reads_a_paragraph_grouper_of_None_as_not_set_for_flowed_text():
+    elements = partition_email(file=_flowed_email(_FLOWED_SHORT_LINES), paragraph_grouper=None)
+
+    assert [e.text for e in elements] == [
+        "Report is here: https://example.com/x now",
+        "Phone: 555-1234",
+        "Room: B12",
+        "Thanks",
+    ]
+
+
 def test_partition_email_uses_the_paragraph_grouper_of_the_caller_for_flowed_text():
     elements = partition_email(
         file=_flowed_email(_FLOWED_SHORT_LINES), paragraph_grouper=group_broken_paragraphs
@@ -514,6 +652,8 @@ def test_partition_email_does_not_join_lines_of_text_that_is_not_flowed():
         ("Bye \n-- \nAnn \nLee", "Bye \n-- \nAnn Lee"),
         # -- a blank line ends the paragraph --
         ("one \n\ntwo", "one \n\ntwo"),
+        # -- as does a quoted line with no text, whose ">" is dropped --
+        ("> one \n>\n> two", "> one \n\n> two"),
         # -- as does a line of only spaces --
         ("one \n   \ntwo", "one \n\ntwo"),
         # -- the extra space before a line starting with "From " or ">" is removed --

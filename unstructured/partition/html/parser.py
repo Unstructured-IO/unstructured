@@ -237,6 +237,15 @@ class TextSegment(NamedTuple):
     annotation: Annotation
 
 
+class RubyBaseTextSegment(TextSegment):
+    """A text-segment from inside a `<ruby>`, which had a reading next to it."""
+
+
+def _has_ruby_base_text(text_segments: Iterable[TextSegment]) -> bool:
+    """True when any of `text_segments` is ruby base text other than whitespace."""
+    return any(isinstance(ts, RubyBaseTextSegment) and ts.text.strip() for ts in text_segments)
+
+
 Phrase: TypeAlias = Sequence[TextSegment]
 """Contiguous text-segments formed from text and contiguous phrasing.
 
@@ -328,9 +337,11 @@ class _ElementAccumulator:
         if ElementCls is None:
             ElementCls = derive_element_type_from_text(normalized_text)
             # -- normalized text that contains only a single character is skipped unless it
-            # -- identifies as a list-item
+            # -- identifies as a list-item or is ruby base text, which had a reading next to it --
             if ElementCls is None:
-                return
+                if not _has_ruby_base_text(text_segments):
+                    return
+                ElementCls = Text
             # -- derived ListItem means text starts with a bullet character that needs removing --
             if ElementCls is ListItem:
                 normalized_text = clean_bullets(normalized_text)
@@ -1318,7 +1329,8 @@ class Anchor(Phrasing):
             )
         )
 
-        return TextSegment(consolidated_text, consolidated_annotations)
+        SegmentCls = RubyBaseTextSegment if _has_ruby_base_text(phrase) else TextSegment
+        return SegmentCls(consolidated_text, consolidated_annotations)
 
 
 class Bold(Phrasing):
@@ -1403,6 +1415,116 @@ class DefaultElement(Flow, Phrasing):
         text or phrasing content before and after it without starting a new paragraph.
         """
         return True
+
+
+class Ruby(DefaultElement):
+    """A `<ruby>` element, base text annotated with a reading like furigana.
+
+    Transparent like any other unrecognized element, but marks the text it contains as ruby base
+    text so a block holding a single annotated character is not skipped. The readings are removed
+    before parsing.
+    """
+
+    def iter_text_segments(self, enclosing_emphasis: str = "") -> Iterator[TextSegment | Element]:
+        """Generate text segments for contents, marked as ruby base text, and then the tail."""
+        inside_emphasis = self._inside_emphasis(enclosing_emphasis)
+
+        # -- truncated markup can leave whole blocks inside a `<ruby>`; the base text ends at the
+        # -- first. An image doesn't end it, it can stand for a character with no code point. --
+        in_base_text = True
+        for x in itertools.chain(
+            self._iter_text_segment(inside_emphasis),
+            self._iter_child_text_segments(inside_emphasis),
+        ):
+            if isinstance(x, TextSegment):
+                yield RubyBaseTextSegment(*x) if in_base_text else x
+            else:
+                in_base_text = in_base_text and isinstance(x, Image)
+                yield x
+
+        yield from self._iter_tail_segment(enclosing_emphasis)
+
+
+# ------------------------------------------------------------------------------------------------
+# RUBY NORMALIZER
+# ------------------------------------------------------------------------------------------------
+
+
+# -- the open table parts that the start tag of another table part ends --
+_ENDED_BY_TABLE_PART = {
+    "td": ("td", "th"),
+    "th": ("td", "th"),
+    "tr": ("tr", "caption"),
+    **dict.fromkeys(("thead", "tbody", "tfoot"), ("thead", "tbody", "tfoot", "tr", "caption")),
+}
+
+
+def close_implied_ruby_ends(root: etree._Element) -> None:
+    """Close each `<rb>`, `<rp>` and `<rt>` where its omitted end tag belongs.
+
+    HTML allows those end tags to be left out when another ruby part follows, but `lxml` nests the
+    following part, and the base text after it, inside the open element. When the ruby markup is
+    truncated it nests the rest of the document there too, so a block element also ends the ruby
+    part, and the next cell or row of a table ends the cell or row the ruby is in. Move what follows
+    back out so removing an `<rt>` or `<rp>` removes only its own content.
+    """
+    ruby_parts = list(root.iter("rb", "rp", "rt"))
+
+    for part in _table_parts_in_ruby(root) if ruby_parts else ():
+        ancestors = itertools.takewhile(lambda a: a.tag != "table", part.iterancestors())
+        ended = [a for a in ancestors if a.tag in _ENDED_BY_TABLE_PART[part.tag]]
+        if ended:
+            _move_out(part, ended[-1])
+
+    for e in ruby_parts:
+        first = next(
+            (
+                d
+                for d in e.iterdescendants(etree.Element)
+                if (d.tag in ("rb", "rp", "rt", "rtc") and d.getparent() is e)
+                or (isinstance(d, Flow) and not isinstance(d, Phrasing))
+            ),
+            None,
+        )
+        if first is not None:
+            _move_out(first, e)
+
+
+def _table_parts_in_ruby(root: etree._Element) -> list[etree._Element]:
+    """Each table part inside an `<rb>`, `<rp>` or `<rt>`, in document order.
+
+    Collected in one pass so a table part is listed once, however many ruby parts it is nested in.
+    """
+    ruby_tags = ("rb", "rp", "rt")
+    table_parts: list[etree._Element] = []
+    depth = 0
+    for event, e in etree.iterwalk(
+        root, events=("start", "end"), tag=(*ruby_tags, *_ENDED_BY_TABLE_PART)
+    ):
+        if e.tag in ruby_tags:
+            depth += 1 if event == "start" else -1
+        elif event == "start" and depth:
+            table_parts.append(e)
+    return table_parts
+
+
+def _move_out(first: etree._Element, e: etree._Element) -> None:
+    """Move `first`, a descendant of `e`, and everything after it in `e` to directly after `e`."""
+    # -- `first` can be inside phrasing like `<b>`; what follows that phrasing moves out too --
+    moved = [first, *first.itersiblings()]
+    parent = first.getparent()
+    while parent is not e:
+        moved[-1].tail = ((moved[-1].tail or "") + (parent.tail or "")) or None
+        parent.tail = None
+        moved.extend(parent.itersiblings())
+        parent = parent.getparent()
+    tail, e.tail = e.tail, None
+    anchor = e
+    for m in moved:
+        anchor.addnext(m)
+        anchor = m
+    if tail:
+        anchor.tail = (anchor.tail or "") + tail
 
 
 # ------------------------------------------------------------------------------------------------
@@ -1495,6 +1617,8 @@ element_class_lookup.get_namespace(None).update(
         "em": Italic,
         "i": Italic,
         "strong": Bold,
+        # -- ruby annotation --
+        "ruby": Ruby,
         # -- transparent phrasing --
         "abbr": Phrasing,  # -- abbreviation, like "LLM (Large Language Model)"
         "bdi": Phrasing,  # -- Bidirectional Isolate - important for RTL languages

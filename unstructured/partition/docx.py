@@ -17,7 +17,7 @@ from docx.enum.section import WD_SECTION_START
 from docx.exceptions import InvalidXmlError
 from docx.oxml import OxmlElement
 from docx.oxml.ns import nsmap, qn
-from docx.oxml.table import CT_Tbl
+from docx.oxml.table import CT_Tbl, CT_Tc
 from docx.oxml.text.hyperlink import CT_Hyperlink
 from docx.oxml.text.paragraph import CT_P
 from docx.oxml.xmlchemy import BaseOxmlElement
@@ -401,8 +401,8 @@ class DocxPartitionerOptions:
             # document body
             "./w:body/w:p/w:r/w:lastRenderedPageBreak"
             " | ./w:body/w:p/w:hyperlink/w:r/w:lastRenderedPageBreak"
-            " | ./w:body/w:tbl/w:tr/w:tc/w:p/w:r/w:lastRenderedPageBreak"
-            " | ./w:body/w:tbl/w:tr/w:tc/w:p/w:hyperlink/w:r/w:lastRenderedPageBreak"
+            " | ./w:body/w:tbl//w:tc/w:p/w:r/w:lastRenderedPageBreak"
+            " | ./w:body/w:tbl//w:tc/w:p/w:hyperlink/w:r/w:lastRenderedPageBreak"
         )
 
         return bool(self.document.element.xpath(xpath))
@@ -448,6 +448,9 @@ class _DocxPartitioner:
         self._table_grid_cells_remaining = env_config.DOCX_TABLE_MAX_CELLS
         # -- paragraph-style name by style-id, see `._style_name()` --
         self._style_names: dict[str | None, str] = {}
+        # -- True right after a table whose last row is split across pages, see
+        # -- `_table_page_breaks()` --
+        self._follows_split_row = False
 
     @classmethod
     def iter_document_elements(cls, opts: DocxPartitionerOptions) -> Iterator[Element]:
@@ -968,6 +971,9 @@ class _DocxPartitioner:
         # -- the text boxes anchored before the first rendered page-break, then those anchored
         # -- between it and the next one, and so on --
         text_boxes_by_page = iter(_text_boxes_by_page(paragraph._p))
+        # -- a page-break at the start of the text after a split table row is not a new page --
+        ignore_page_break = self._follows_split_row and _starts_with_page_break(paragraph._p)
+        self._follows_split_row = False
         for item in iter_paragraph_items(paragraph):
             if isinstance(item, Paragraph):
                 yield from self._classify_paragraph_to_element(item, label)
@@ -976,7 +982,9 @@ class _DocxPartitioner:
                     label = ""
             else:
                 yield from self._iter_text_box_elements(paragraph, next(text_boxes_by_page, ()))
-                yield from self._opts.increment_page_number()
+                if not ignore_page_break:
+                    yield from self._opts.increment_page_number()
+                ignore_page_break = False
 
         yield from self._iter_text_box_elements(
             paragraph, itertools.chain.from_iterable(text_boxes_by_page)
@@ -1142,8 +1150,8 @@ class _DocxPartitioner:
         # -- which need our help to get the page-breaks right.
         return
 
-    def _iter_table_element(self, table: DocxTable) -> Iterator[Table]:
-        """Generate zero-or-one Table element for a DOCX `w:tbl` XML element."""
+    def _iter_table_element(self, table: DocxTable) -> Iterator[Table | PageBreak]:
+        """Generate a Table element for `table`, and a PageBreak for each page it starts."""
         self._advance_table_numbering(table, self._list_labels)
         # -- at present, we always generate exactly one Table element, but we might want
         # -- to skip, for example, an empty table.
@@ -1152,6 +1160,12 @@ class _DocxPartitioner:
         )
         text_table = " ".join(self._iter_table_texts(table))
         emphasized_text_contents, emphasized_text_tags = self._table_emphasis(table)
+        starts_new_page, page_break_count, self._follows_split_row = _table_page_breaks(
+            table._tbl, self._follows_split_row
+        )
+
+        if starts_new_page:
+            yield from self._opts.increment_page_number()
 
         yield Table(
             text_table,
@@ -1165,6 +1179,10 @@ class _DocxPartitioner:
                 emphasized_text_tags=emphasized_text_tags or None,
             ),
         )
+
+        # -- a table has the number of the page it starts on, what follows it is on the last one --
+        for _ in range(page_break_count):
+            yield from self._opts.increment_page_number()
 
     def _advance_table_numbering(self, table: DocxTable, list_labels: _ListLabels) -> None:
         """Advance `list_labels` for each numbered paragraph in `table`, in document order.
@@ -1685,7 +1703,11 @@ def _latex(e: etree._Element) -> str:
         case "f":
             return f"\\frac{{{arg('num')}}}{{{arg('den')}}}"
         case "rad":
-            degree = arg("deg")
+            hide_degree = e.find(f"{qn('m:radPr')}/{qn('m:degHide')}")
+            degree_hidden = (
+                hide_degree is not None and hide_degree.get(qn("m:val")) not in _OFF_VALUES
+            )
+            degree = "" if degree_hidden else arg("deg")
             degree = f"{{{degree}}}" if "]" in degree else degree
             return "\\sqrt" + (f"[{degree}]" if degree else "") + f"{{{arg('e')}}}"
         case "sSub" | "sSup" | "sSubSup":
@@ -1928,13 +1950,19 @@ class _ListLabels:
             self._numbering = None
         self._nums: dict[str, Any] = {}
         self._abstracts: dict[str, Any] = {}
+        self._abstract_ids_by_style: dict[str, str] = {}
+        self._abstract_ids_of_styles: dict[str, str | None] = {}
         if self._numbering is not None:
             for num in self._numbering.findall(qn("w:num")):
                 self._nums.setdefault(num.get(qn("w:numId")), num)
             for abstract in self._numbering.findall(qn("w:abstractNum")):
-                self._abstracts.setdefault(abstract.get(qn("w:abstractNumId")), abstract)
+                abstract_id = abstract.get(qn("w:abstractNumId"))
+                self._abstracts.setdefault(abstract_id, abstract)
+                if style_id := self._val(abstract, "w:styleLink"):
+                    self._abstract_ids_by_style.setdefault(style_id, abstract_id)
         self._levels: dict[tuple[str, int], Any | None] = {}
         self._styles: dict[str | None, Any] = {}
+        self._document = document
         self._counters: dict[str, list[int | None]] = {}
         self._restarted: set[tuple[str, int]] = set()
         self._style_num_prs: dict[str | None, tuple[str | None, int | None, str | None]] = {}
@@ -2001,7 +2029,7 @@ class _ListLabels:
         num = self._nums.get(num_id)
         if num is None:
             return ""
-        abstract_id = self._val(num, "w:abstractNumId")
+        abstract_id = self._resolve_abstract_id(num)
         abstract = self._abstracts.get(abstract_id)
         if abstract is None:
             return ""
@@ -2037,6 +2065,11 @@ class _ListLabels:
         if self._val(lvl, "w:numFmt") in ("bullet", "none"):
             return ""
 
+        # -- "legal" numbering shows every number in this label as decimal: "Section 1.01" below
+        # -- "Article I". Word keeps the leading zero of a level that has one. --
+        legal = lvl.find(qn("w:isLgl"))
+        is_legal = legal is not None and legal.get(qn("w:val")) not in _OFF_VALUES
+
         def render_placeholder(match: re.Match[str]) -> str:
             level = int(match.group(1)) - 1
             if level > ilvl:
@@ -2045,15 +2078,45 @@ class _ListLabels:
             if referenced is None:
                 return ""
             count = counters[level]
+            num_fmt = self._val(referenced, "w:numFmt") or "decimal"
+            if is_legal and num_fmt not in ("decimalZero", "bullet", "none"):
+                num_fmt = "decimal"
             return self._format_number(
-                self._level_start(num, referenced, level) if count is None else count,
-                self._val(referenced, "w:numFmt") or "decimal",
+                self._level_start(num, referenced, level) if count is None else count, num_fmt
             )
 
         try:
             return re.sub(r"%(\d)", render_placeholder, self._val(lvl, "w:lvlText") or "").strip()
         except _UnrenderableLabel:
             return ""
+
+    def _resolve_abstract_id(self, num: Any) -> str | None:
+        """The id of the abstract definition that holds the levels of `num`.
+
+        Word gives a list that uses a list style an abstract definition with no levels, only a
+        `w:numStyleLink` naming the style. The levels are in the abstract definition the style
+        points to, and the list shares its counters. When the style does not lead to one, it is the
+        definition that names the same style in its `w:styleLink`.
+        """
+        abstract_id = self._val(num, "w:abstractNumId")
+        abstract = self._abstracts.get(abstract_id)
+        style_id = None if abstract is None else self._val(abstract, "w:numStyleLink")
+        if style_id is None:
+            return abstract_id
+        if style_id not in self._abstract_ids_of_styles:
+            self._abstract_ids_of_styles[style_id] = self._abstract_id_of_style(style_id)
+        return self._abstract_ids_of_styles[style_id] or abstract_id
+
+    def _abstract_id_of_style(self, style_id: str) -> str | None:
+        """The id of the abstract definition with the levels of list style `style_id`, if any."""
+        style = self._document.styles.element.get_by_id(style_id)
+        num_prs = [] if style is None else style.xpath("./w:pPr/w:numPr")
+        num = self._nums.get(self._num_pr_values(num_prs)[0])
+        abstract_id = None if num is None else self._val(num, "w:abstractNumId")
+        abstract = self._abstracts.get(abstract_id)
+        if abstract is not None and self._val(abstract, "w:numStyleLink") is None:
+            return abstract_id
+        return self._abstract_ids_by_style.get(style_id)
 
     def _resolve_num_pr(self, paragraph: Paragraph) -> tuple[str | None, int | None, str | None]:
         """The `(numId, ilvl, style_id)` in effect for `paragraph`, `None` for any not specified.
@@ -2198,3 +2261,80 @@ class _NullPicturePartitioner:
         """No-op picture partitioner."""
         return
         yield
+
+
+def _table_page_breaks(tbl: CT_Tbl, follows_split_row: bool = False) -> tuple[bool, int, bool]:
+    """(starts_new_page, page_break_count, ends_with_split_row) for `tbl`.
+
+    `page_break_count` is the number of pages that start after the first content of the table.
+
+    Word writes a `w:lastRenderedPageBreak` where text is on another page than the text before it,
+    which in a table is not always a new page. The cells of a row are side by side, so when a row is
+    split across pages, each cell can have a break for the same new page, and the next cell starts
+    with a break because its text is back on the page the row started on. The text right after a
+    split row starts with a break too, even on the page the row ended on.
+
+    So only the first cell of a row says whether the row starts a new page, unless it follows a
+    split row, and the cell with the most breaks inside it says how many pages the row goes on for.
+    """
+    starts_new_page, page_break_count = False, 0
+    for row_idx, tr in enumerate(tbl.tr_lst):
+        cells = [_cell_page_breaks(tc) for tc in tr.tc_lst]
+        if cells and cells[0][0] and not follows_split_row:
+            if row_idx == 0:
+                starts_new_page = True
+            else:
+                page_break_count += 1
+        row_page_break_count = max((count for _, count in cells), default=0)
+        page_break_count += row_page_break_count
+        follows_split_row = row_page_break_count > 0
+    return starts_new_page, page_break_count, follows_split_row
+
+
+def _cell_page_breaks(tc: CT_Tc) -> tuple[bool, int]:
+    """(starts_with_page_break, count of rendered page-breaks after the first content) for `tc`."""
+    starts_with_page_break, page_break_count = False, 0
+    has_content = follows_split_row = False
+    for block in tc.iterchildren(qn("w:p"), qn("w:tbl")):
+        if isinstance(block, CT_Tbl):
+            starts_new_page, count, follows_split_row = _table_page_breaks(block, follows_split_row)
+            if starts_new_page and has_content:
+                page_break_count += 1
+            elif starts_new_page:
+                starts_with_page_break = True
+            page_break_count += count
+            has_content = True
+            continue
+        for item in _run_content(block):
+            if item.tag != qn("w:lastRenderedPageBreak"):
+                has_content = True
+            elif not has_content:
+                starts_with_page_break = True
+            elif not follows_split_row:
+                page_break_count += 1
+            follows_split_row = False
+        follows_split_row = False
+    return starts_with_page_break, page_break_count
+
+
+def _starts_with_page_break(p: CT_P) -> bool:
+    """True when a rendered page-break comes before all other content in `p`.
+
+    The position of the break in the fragments python-docx splits a paragraph into does not tell,
+    because an empty run, or the whole of a hyperlink that starts with the break, is a fragment
+    before it.
+    """
+    first_item = next(iter(_run_content(p)), None)
+    return first_item is not None and first_item.tag == qn("w:lastRenderedPageBreak")
+
+
+def _run_content(p: CT_P) -> list[BaseOxmlElement]:
+    """The content of each run in `p`, including those in a hyperlink, in document order.
+
+    Leaves out what renders nothing: run properties, empty text, and the characters and instruction
+    of a field.
+    """
+    return p.xpath(
+        "(./w:r | ./w:hyperlink/w:r)/*[not(self::w:rPr) and not(self::w:t[not(node())])"
+        " and not(self::w:fldChar) and not(self::w:instrText)]"
+    )

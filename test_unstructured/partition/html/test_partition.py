@@ -149,6 +149,48 @@ def test_partition_html_accepts_an_html_str():
     assert len(elements) > 0
 
 
+def test_partition_html_keeps_body_content_when_main_is_empty():
+    """An empty <main> must not hide the rest of the document."""
+    html = "<html><body><main></main><p>Important body text remains.</p></body></html>"
+
+    elements = partition_html(text=html)
+
+    assert [element.text for element in elements] == ["Important body text remains."]
+
+
+def test_partition_html_keeps_body_content_when_main_has_only_stripped_tags():
+    html = (
+        "<html><body><main><script>ignored()</script></main>"
+        "<p>Visible paragraph after an empty main.</p></body></html>"
+    )
+
+    elements = partition_html(text=html)
+
+    assert [element.text for element in elements] == ["Visible paragraph after an empty main."]
+
+
+def test_partition_html_keeps_body_content_when_main_has_only_nav():
+    html = (
+        "<html><body><main><nav>Home About</nav></main>"
+        "<p>Body text beside a nav-only main.</p></body></html>"
+    )
+
+    elements = partition_html(text=html)
+
+    assert [element.text for element in elements] == ["Body text beside a nav-only main."]
+
+
+def test_partition_html_still_prefers_a_main_that_has_content():
+    html = (
+        "<html><body><main><p>Inside the main region.</p></main>"
+        "<p>Outside the main region.</p></body></html>"
+    )
+
+    elements = partition_html(text=html)
+
+    assert [element.text for element in elements] == ["Inside the main region."]
+
+
 @pytest.mark.parametrize(
     ("setting", "enabled"),
     [(None, False), ("0", False), ("other", False), ("1", True), ("TRUE", True), ("yes", True)],
@@ -213,11 +255,12 @@ def test_partition_html_warns_when_parser_reports_depth_truncation(monkeypatch, 
     assert ("UNSTRUCTURED_HTML_HUGE_TREE=1" in caplog.text) == (setting == "0")
 
 
-def test_partition_html_explains_traversal_recursion_errors(monkeypatch):
+@pytest.mark.parametrize("html", ["<p>Report</p>", "<main><p>Report</p></main>"])
+def test_partition_html_explains_traversal_recursion_errors(monkeypatch, html: str):
     monkeypatch.setenv("UNSTRUCTURED_HTML_HUGE_TREE", "1")
     monkeypatch.setattr(parser_module.Flow, "iter_elements", Mock(side_effect=RecursionError))
     with pytest.raises(RecursionError) as exc:
-        partition_html(text="<p>Report</p>")
+        partition_html(text=html)
     assert "Check nesting depth" in exc.value.__notes__[0]
 
 
@@ -1179,6 +1222,156 @@ def test_partition_html_keeps_the_text_of_font_elements():
         "Please sign the revised purchase order by Friday.",
     ]
     assert elements[0].metadata.emphasized_text_contents == ["From:"]
+
+
+@pytest.mark.parametrize(
+    ("html", "expected_text"),
+    [
+        (
+            "<p>首都は<ruby>東京<rp>(</rp><rt>とうきょう</rt><rp>)</rp></ruby>です。"
+            "<ruby>漢<rt>かん</rt>字<rt>じ</rt></ruby></p>",
+            "首都は東京です。漢字",
+        ),
+        # -- `</rt>` and `</rp>` may be omitted before another ruby part or `</ruby>` --
+        (
+            "<p>首都は<ruby>東<rp>(<rt>とう<rp>)</rp>京<rp>(<rt>きょう<rp>)</rp></ruby>です</p>",
+            "首都は東京です",
+        ),
+        ("<p>前<ruby>漢<rp>(<rt>かん</rt>字<rt>じ</rt></ruby>後ろの文</p>", "前漢字後ろの文"),
+        ("<p><ruby>漢<rp>(<rt>かん<rp>)</rp>字<rp>(<rt>じ<rp>)</ruby></p>", "漢字"),
+        ("<p><ruby>東<rt>とう<rb>京<rt>きょう</ruby>です</p>", "東京です"),
+    ],
+)
+def test_partition_html_leaves_ruby_text_out_but_keeps_the_base_text(html: str, expected_text: str):
+    assert [e.text for e in partition_html(text=html)] == [expected_text]
+
+
+@pytest.mark.parametrize(
+    ("html", "expected_texts"),
+    [
+        (
+            "<p>前<ruby>東<rt>とう<p>次の段落です</p><p>続き</p>",
+            ["前東", "次の段落です", "続き"],
+        ),
+        (
+            "<div><ruby>東京<rp>(<rt>とう<p>次の段落です</p>後の文<b>です</b></ruby></div><p>続き</p>",
+            ["東京", "次の段落です", "後の文です", "続き"],
+        ),
+        # -- the block is inside phrasing that was left open in the annotation --
+        (
+            "<div><ruby>東京<rt><b>と<i>う<p>次の段落です</p>後</i>の</b>文</rt></ruby>です</div>",
+            ["東京", "次の段落です", "後の文です"],
+        ),
+        (
+            "<p>前<ruby>東<rt>とう<table><tr><td>表</td></tr></table><p>続き</p>",
+            ["前東", "表", "続き"],
+        ),
+        # -- a one-character base is kept though the blocks end up inside its `<ruby>` --
+        (
+            "<p><ruby>東<rt>とう<p>次の段落です</p><p>続き</p>",
+            ["東", "次の段落です", "続き"],
+        ),
+    ],
+)
+def test_partition_html_keeps_blocks_after_an_unclosed_ruby_annotation(
+    html: str, expected_texts: list[str]
+):
+    assert [e.text for e in partition_html(text=html)] == expected_texts
+
+
+@pytest.mark.parametrize(
+    ("html", "expected_html"),
+    [
+        (
+            "<table><tr><td><ruby>大阪<rt>おおさか<td>second</td></tr>"
+            "<tr><td>row 2</td></tr></table>",
+            "<table><tr><td>大阪</td><td>second</td></tr><tr><td>row 2</td></tr></table>",
+        ),
+        (
+            "<table><tr><td><ruby>大阪<rt>おおさか<tr><td>row 2</td></tr></table>",
+            "<table><tr><td>大阪</td></tr><tr><td>row 2</td></tr></table>",
+        ),
+        (
+            "<table><thead><tr><th><ruby>大<rt>おお<th>B<tbody><tr><td>c</td></tr></table>",
+            "<table><thead><tr><th>大</th><th>B</th></tr></thead>"
+            "<tbody><tr><td>c</td></tr></tbody></table>",
+        ),
+        (
+            "<table><caption><ruby>大<rt>おお<tr><td>x</td></tr></table>",
+            "<table><caption>大</caption><tr><td>x</td></tr></table>",
+        ),
+        # -- each cell leaves its own annotation open --
+        (
+            "<table><tr><td><ruby>東<rt>とう<td><ruby>京<rt>きょう<td>都</td></tr></table>",
+            "<table><tr><td>東</td><td>京</td><td>都</td></tr></table>",
+        ),
+    ],
+)
+def test_partition_html_keeps_table_parts_after_an_unclosed_ruby_annotation(
+    html: str, expected_html: str
+):
+    (table,) = partition_html(text=html)
+
+    assert table.metadata.text_as_html == expected_html
+
+
+@pytest.mark.parametrize("tag", ["p", "div", "dt"])
+def test_partition_html_keeps_a_block_with_a_single_annotated_character(tag: str):
+    elements = partition_html(
+        text=(
+            f"<p>前の文です。</p><{tag}><ruby>嘘<rp>(</rp><rt>うそ</rt><rp>)</rp></ruby></{tag}>"
+            "<p>後の文です。</p>"
+        )
+    )
+
+    assert [e.text for e in elements] == ["前の文です。", "嘘", "後の文です。"]
+
+
+def test_partition_html_still_skips_a_single_character_outside_the_ruby_annotation():
+    elements = partition_html(text="<div>|<p><ruby>嘘<rt>うそ</rt></ruby></p>|</div>")
+
+    assert [e.text for e in elements] == ["嘘"]
+
+
+@pytest.mark.parametrize(
+    ("html", "expected_texts"),
+    [
+        # -- an image in the annotation, like one for a character outside the character set --
+        ('<div><ruby><img src="g.png">野<rt>の</rt></ruby></div>', ["", "野"]),
+        ('<p><ruby>東<img src="g.png">京<rt>とうきょう</rt></ruby></p>', ["東", "", "京"]),
+        ('<p><a href="/a"><ruby>嘘<rt>うそ</rt></ruby></a></p>', ["嘘"]),
+        ("<p><ruby><ruby>嘘<rt>うそ</rt></ruby><rt>lie</rt></ruby></p>", ["嘘"]),
+        # -- truncated markup leaves the text after the block inside the `<ruby>` --
+        ("<div><ruby>東<rt>とう<p>次の段落です</p>|</div>", ["東", "次の段落です"]),
+    ],
+)
+def test_partition_html_keeps_a_single_annotated_character_next_to_other_content(
+    html: str, expected_texts: list[str]
+):
+    assert [e.text for e in partition_html(text=html)] == expected_texts
+
+
+def test_table_parts_nested_in_many_ruby_parts_are_each_listed_once():
+    root = etree.fromstring("<rt>" * 50 + "<td>x" * 20, parser_module.html_parser)
+
+    table_parts = parser_module._table_parts_in_ruby(root)
+
+    assert len(table_parts) == 20
+    assert table_parts == list(root.iter("td"))
+
+
+def test_partition_html_leaves_ruby_text_out_of_table_cells():
+    (table,) = partition_html(
+        text=(
+            "<table><tr><td><ruby>東京<rp>(</rp><rt>とうきょう</rt><rp>)</rp></ruby></td>"
+            "<td><ruby>大阪<rp>(<rt>おおさか<rp>)</ruby></td></tr></table>"
+        )
+    )
+
+    assert table.text == "東京 大阪"
+    assert table.metadata.text_as_html is not None
+    assert "とうきょう" not in table.metadata.text_as_html
+    assert "おおさか" not in table.metadata.text_as_html
 
 
 def test_partition_html_keeps_inline_xbrl_facts_but_not_the_hidden_xbrl_header():
@@ -2438,6 +2631,31 @@ class Describe_HtmlPartitioner:
             "  <p>Lots preamble stuff yada yada yada</p>\n"
             "  <h2>A Wonderful Section!</h2>\n"
             "  <p>Look at this amazing section!</p>\n"
+            "</body>\n"
+        )
+        opts = HtmlPartitionerOptions(**opts_args)
+
+        partitioner = _HtmlPartitioner(opts)
+
+        assert partitioner._main.tag == "body"
+
+    def and_it_falls_back_to_the_body_when_main_has_no_extractable_content(
+        self, opts_args: dict[str, Any]
+    ):
+        opts_args["text"] = (
+            "<body>\n  <main></main>\n  <p>Body content beside an empty main.</p>\n</body>\n"
+        )
+        opts = HtmlPartitionerOptions(**opts_args)
+
+        partitioner = _HtmlPartitioner(opts)
+
+        assert partitioner._main.tag == "body"
+
+    def and_it_falls_back_to_the_body_when_main_holds_only_nav(self, opts_args: dict[str, Any]):
+        opts_args["text"] = (
+            "<body>\n"
+            "  <main><nav>Home About</nav></main>\n"
+            "  <p>Body content beside a nav-only main.</p>\n"
             "</body>\n"
         )
         opts = HtmlPartitionerOptions(**opts_args)

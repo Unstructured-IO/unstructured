@@ -10,7 +10,7 @@ from typing import IO, Any, Callable, Optional
 from typing_extensions import TypeAlias
 
 from unstructured.documents.elements import DataSourceMetadata, Element
-from unstructured.file_utils.filetype import detect_filetype
+from unstructured.file_utils.filetype import detect_filetype, normalize_audio_content_type
 from unstructured.file_utils.model import FileType
 from unstructured.logger import logger
 from unstructured.partition.common import UnsupportedFileFormatError
@@ -176,6 +176,7 @@ def partition(
                 "The headers kwarg is set but the url kwarg is not. "
                 "The headers kwarg will be ignored.",
             )
+        content_type = normalize_audio_content_type(content_type)
         file_type = detect_filetype(
             file_path=filename,
             file=file,
