@@ -18,10 +18,12 @@ from unstructured.partition.pdf_image.pdfminer_utils import (
     PagesToSkip,
     PDFMinerConfig,
     _is_duplicate_char,
+    drop_offpage_text_lines,
     extract_image_objects,
     extract_text_objects,
     get_text_with_deduplication,
     open_pdfminer_pages_generator,
+    overlaps_page,
     rect_to_bbox,
 )
 from unstructured.partition.utils.config import env_config
@@ -494,6 +496,11 @@ def process_page_layout_from_pdfminer(
     annotation_threshold = env_config.PDF_ANNOTATION_THRESHOLD
 
     for obj in page_layout:
+        if not overlaps_page(obj, page_layout):
+            continue
+        # -- Drop off-page lines first: link offsets count all the text of a text box, and text far
+        # -- off the page makes the layout analysis of a figure below slow.
+        obj = drop_offpage_text_lines(obj, page_layout, pdfminer_config)
         x1, y1, x2, y2 = rect_to_bbox(obj.bbox, page_height)
         bbox = (x1, y1, x2, y2)
 
@@ -514,7 +521,7 @@ def process_page_layout_from_pdfminer(
             char_dedup_threshold = env_config.PDF_CHAR_DUPLICATE_THRESHOLD
             for inner_obj in inner_text_objects:
                 inner_bbox = rect_to_bbox(inner_obj.bbox, page_height)
-                if not _validate_bbox(inner_bbox):
+                if not _validate_bbox(inner_bbox) or not overlaps_page(inner_obj, page_layout):
                     continue
                 # Use deduplication to handle fake bold text (characters rendered twice)
                 texts.append(get_text_with_deduplication(inner_obj, char_dedup_threshold))
@@ -525,7 +532,7 @@ def process_page_layout_from_pdfminer(
             inner_image_objects = extract_image_objects(obj)
             for img_obj in inner_image_objects:
                 inner_bbox = rect_to_bbox(img_obj.bbox, page_height)
-                if not _validate_bbox(inner_bbox):
+                if not _validate_bbox(inner_bbox) or not overlaps_page(img_obj, page_layout):
                     continue
                 texts.append(None)
                 element_coords.append(inner_bbox)
@@ -547,7 +554,7 @@ def process_page_layout_from_pdfminer(
                 char_dedup_threshold = env_config.PDF_CHAR_DUPLICATE_THRESHOLD
                 for inner_obj in extract_text_objects(obj):
                     inner_bbox = rect_to_bbox(inner_obj.bbox, page_height)
-                    if not _validate_bbox(inner_bbox):
+                    if not _validate_bbox(inner_bbox) or not overlaps_page(inner_obj, page_layout):
                         continue
                     texts.append(get_text_with_deduplication(inner_obj, char_dedup_threshold))
                     element_coords.append(inner_bbox)
