@@ -482,12 +482,10 @@ class MockRunOutput:
 
 
 def test_convert_office_doc_captures_errors(monkeypatch, caplog):
-    from unstructured.partition.common.common import subprocess
-
     def mock_run(*args, **kwargs):
         return MockRunOutput(1, "an error occurred".encode(), "error details".encode())
 
-    monkeypatch.setattr(subprocess, "run", mock_run)
+    monkeypatch.setattr(common, "_run_soffice", mock_run)
     common.convert_office_doc("no-real.docx", "fake-directory", target_format="docx")
     assert "soffice failed to convert to format docx with code 1" in caplog.text
 
@@ -501,8 +499,6 @@ def test_convert_office_doc_survives_non_utf8_soffice_output(stream, monkeypatch
     echoed as CP932 -- made the strict decode raise, failing a conversion `soffice` had already
     done. `stderr` goes through the same decode on the failure branch.
     """
-    from unstructured.partition.common.common import subprocess
-
     caplog.set_level(logging.INFO, logger="unstructured")
     # -- "convert 文章.doc -> 文章.docx" as a Japanese console would emit it --
     non_utf8 = "convert 文章.doc -> 文章.docx".encode("cp932")
@@ -514,7 +510,7 @@ def test_convert_office_doc_survives_non_utf8_soffice_output(stream, monkeypatch
     def mock_run(*args, **kwargs):
         return MockRunOutput(returncode, stdout, stderr)
 
-    monkeypatch.setattr(subprocess, "run", mock_run)
+    monkeypatch.setattr(common, "_run_soffice", mock_run)
 
     common.convert_office_doc("文章.doc", "fake-directory", target_format="docx")
 
