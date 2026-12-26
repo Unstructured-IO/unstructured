@@ -1262,6 +1262,126 @@ class DescribeRemovedBlock:
         assert list(div.iter_elements()) == [NarrativeText("Content we want.")]
 
 
+# -- TABLE ---------------------------------------------------------------------------------------
+
+
+class DescribeTableBlock:
+    """Isolated unit-test suite for `unstructured.partition.html.parser.TableBlock`."""
+
+    @pytest.mark.parametrize(
+        ("cell", "expected_text"),
+        [
+            ("$<b>1,200</b>.50", "$1,200.50"),
+            ("H<sub>2</sub>O", "H2O"),
+            ('<a href="u">Berlin</a>, Germany', "Berlin, Germany"),
+            ('(<a href="u"><u>Someone</u></a> said)', "(Someone said)"),
+            ("e<i>mph</i>asis", "emphasis"),
+            ("<span>-</span>5<span>%</span>", "-5%"),
+            ("<font>1,</font><ix:nonFraction>200</ix:nonFraction>", "1,200"),
+            ("AT<b>&amp;</b>T", "AT&T"),
+        ],
+    )
+    def it_keeps_a_word_or_number_whole_across_inline_markup(self, cell: str, expected_text: str):
+        assert self._table(cell).text == expected_text
+
+    @pytest.mark.parametrize(
+        "cell",
+        [
+            "<b>net</b> <i>price</i>",
+            "<b>net </b>price",
+            "net<b> price</b>",
+            "net<b> </b>price",
+            "\n    <span>\n      net\n    </span>\n    <span>price</span>\n  ",
+            "net<b>&nbsp;</b>price",
+        ],
+    )
+    def it_reduces_whitespace_at_the_edge_of_inline_markup_to_one_space(self, cell: str):
+        assert self._table(cell).text == "net price"
+
+    @pytest.mark.parametrize(
+        ("cell", "expected_text"),
+        [
+            ("<p>one</p><p>two</p>", "one two"),
+            ("one<div>two</div>three", "one two three"),
+            ("<span><p>one</p></span>two", "one two"),
+            ("one<br>two", "one two"),
+            ("<ul><li>one</li><li>two</li></ul>", "one two"),
+            ("<table><tr><th>one</th><td>two</td></tr><tr><td>three</td></tr></table>",
+             "one two three"),
+            ('one<img src="x.png" alt="two">three', "one two three"),
+            ("<select><option selected>one</option><option selected>two</option></select>",
+             "one two"),
+            ("<select><option>one</option><option>two</option></select>", "one two"),
+            ("one<button>two</button>three", "one two three"),
+            ("<label>one</label><textarea>two</textarea>", "one two"),
+            ("<legend>one</legend>two", "one two"),
+            ("<fieldset>one</fieldset>two", "one two"),
+            ("<figcaption>one</figcaption><figcaption>two</figcaption>", "one two"),
+            ("10<sup>6</sup>Pa", "10 6 Pa"),
+            ("<math><msup><mn>10</mn><mn>6</mn></msup></math>", "10 6"),
+            (
+                '<span class="katex"><span class="katex-mathml"><math><semantics>'
+                "<msup><mi>x</mi><mn>2</mn></msup>"
+                '<annotation encoding="application/x-tex">x^2</annotation>'
+                "</semantics></math></span>"
+                '<span class="katex-html"><span>x</span><span>2</span></span></span>',
+                "x 2 x^2 x 2",
+            ),
+        ],
+    )  # fmt: skip
+    def it_keeps_separate_content_separate(self, cell: str, expected_text: str):
+        assert self._table(cell).text == expected_text
+
+    @pytest.mark.parametrize(
+        ("cell", "expected_text"),
+        [
+            ('1,234<span style="vertical-align:super">1</span>', "1,234 1"),
+            ('1,234<a href="#fn1">1</a>', "1,234 1"),
+            ("5<small>1/2</small>", "5 1/2"),
+            ("<s>100</s><b>80</b>", "100 80"),
+            ("<span>2024</span><i></i><span>2025</span>", "2024 2025"),
+            ("\u0967<b>\u0968</b>", "\u0967 \u0968"),
+        ],
+    )
+    def it_does_not_merge_two_numbers_split_by_inline_markup(self, cell: str, expected_text: str):
+        assert self._table(cell).text == expected_text
+
+    def it_escapes_the_joined_text_in_text_as_html(self):
+        table = self._table("<b>&lt;i</b>&gt; &amp; <span>&quot;x&quot;</span>")
+
+        assert table.text == '<i> & "x"'
+        assert table.metadata.text_as_html == (
+            "<table><tr><td>&lt;i&gt; &amp; &quot;x&quot;</td></tr></table>"
+        )
+
+    def it_preserves_a_line_break_inside_a_text_node(self):
+        table = self._table("one\ntwo <b>three</b>")
+
+        assert table.text == "one\ntwo three"
+        assert table.metadata.text_as_html == "<table><tr><td>one<br/>two three</td></tr></table>"
+
+    def it_keeps_a_word_whole_in_a_caption(self):
+        table_element = self._parse(
+            "<table><caption>CO<sub>2</sub> levels</caption><tr><td>low</td></tr></table>"
+        )
+
+        assert table_element.text == "CO2 levels low"
+        assert table_element.metadata.text_as_html == (
+            "<table><caption>CO2 levels</caption><tr><td>low</td></tr></table>"
+        )
+
+    # -- fixtures --------------------------------------------------------------------------------
+
+    def _table(self, cell: str) -> Element:
+        """The `Table` element of a one-cell table holding the HTML `cell`."""
+        return self._parse(f"<table><tr><td>{cell}</td></tr></table>")
+
+    def _parse(self, html_text: str) -> Element:
+        table = etree.fromstring(html_text, html_parser).xpath(".//table")[0]
+        (element,) = table.iter_elements()
+        return element
+
+
 # -- PHRASING (INLINE) ELEMENTS ------------------------------------------------------------------
 
 

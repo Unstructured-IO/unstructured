@@ -420,7 +420,7 @@ def test_partition_html_on_ideas_page():
     e = elements[0]
     # -- the essay title is an image, `<img alt="How to Get New Ideas">`, so it is text too --
     assert e == Table(
-        "How to Get New Ideas January 2023 ( Someone fed my essays into GPT to make something"
+        "How to Get New Ideas January 2023 (Someone fed my essays into GPT to make something"
         " that could answer"
         "\nquestions based on them, then asked it where good ideas come from.  The"
         "\nanswer was ok, but not what I would have said. This is what I would have said.)"
