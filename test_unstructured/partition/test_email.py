@@ -959,6 +959,42 @@ def test_partition_email_does_not_take_url_or_data_source_from_an_attachment(
     assert attached[0].metadata.data_source == data_source_metadata
 
 
+@pytest.mark.parametrize("chunking_strategy", [None, "basic"])
+def test_partition_email_does_not_take_url_or_data_source_from_a_chunk_in_an_attachment(
+    chunking_strategy: str | None,
+):
+    stored_metadata = {
+        "data_source": DataSourceMetadata(permissions_data=[{"read": ["everyone"]}]),
+        "url": "https://example.com/report.pdf",
+    }
+    element = NarrativeText("The quick brown fox.", metadata=ElementMetadata(**stored_metadata))
+    chunk = CompositeElement(
+        element.text, metadata=ElementMetadata(orig_elements=[element], **stored_metadata)
+    )
+    msg = EmailMessage()
+    msg["Subject"] = "Report"
+    msg.set_content("See the attached elements.")
+    msg.add_attachment(
+        elements_to_json([chunk]).encode(),
+        maintype="application",
+        subtype="json",
+        filename="elements.json",
+    )
+
+    elements = partition_email(
+        file=io.BytesIO(msg.as_bytes()),
+        chunking_strategy=chunking_strategy,
+        process_attachments=True,
+    )
+
+    (attached,) = [e for e in elements if e.metadata.filename == "elements.json"]
+    (orig_element,) = attached.metadata.orig_elements or []
+    assert orig_element.text == element.text
+    for e in (attached, orig_element):
+        assert e.metadata.url is None
+        assert e.metadata.data_source is None
+
+
 def test_partition_email_can_process_attachments():
     elements = partition_email(
         example_doc_path("eml/fake-email-attachment.eml"), process_attachments=True
