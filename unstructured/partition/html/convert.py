@@ -57,7 +57,12 @@ class ElementHtml(ABC):
         return element_html
 
     def _wrap_html_fragment(
-        self, soup: BeautifulSoup, element_html: Tag, rendered_html: Tag, nodes: list[PageElement]
+        self,
+        soup: BeautifulSoup,
+        element_html: Tag,
+        rendered_html: Tag,
+        nodes: list[PageElement],
+        content_end: int,
     ) -> Tag:
         """Keep all fragment nodes around the rendered root without losing its children."""
         if not nodes:
@@ -70,8 +75,13 @@ class ElementHtml(ABC):
             pivot = nodes.index(element_html)
             for node in reversed(nodes[:pivot]):
                 element_html.insert(0, node)
+            content_end += pivot
             for node in nodes[pivot + 1 :]:
-                element_html.append(node)
+                if isinstance(node, Tag) and node.name == "li":
+                    element_html.append(node)
+                else:
+                    element_html.insert(content_end, node)
+                    content_end += 1
             return rendered_html
         # Wrap the original tag in its rendered position, preserving type attributes and children.
         wrapper = soup.new_tag("div")
@@ -108,10 +118,13 @@ class ElementHtml(ABC):
         element_html["class"] = self.element.category
         element_html["id"] = self.element.id
         self._inject_html_element_attrs(element_html)
+        content_end = len(element_html.contents)
         rendered_html = element_html
         if self.children:  # if element has children wrap it with a 'div' tag
             rendered_html = self._get_children_html(soup, element_html, **kwargs)
-        return self._wrap_html_fragment(soup, element_html, rendered_html, fragment_nodes)
+        return self._wrap_html_fragment(
+            soup, element_html, rendered_html, fragment_nodes, content_end
+        )
 
     def set_children(self, children: list["ElementHtml"]) -> None:
         self.children = children

@@ -132,7 +132,7 @@ def test_fragment_wrapper_preserves_nested_list_children():
 
     soup = BeautifulSoup(result, "html.parser")
     assert soup.find(id="parent").find(id="child") is not None
-    assert soup.find(id="parent").find("span").get_text() == "Extra detail"
+    assert soup.find(id="parent").find("span").get_text(strip=True) == "Extra detail"
     assert "Extra detail" in soup.body.get_text()
     assert len(soup.find_all(id="child")) == 1
 
@@ -152,5 +152,6 @@ def test_grouped_item_with_fragment_and_children_is_a_direct_list_child():
     )
     rendered = soup.select_one("ol > li#item")
     assert rendered is not None
-    assert rendered.find("span").get_text() == "Detail"
+    assert rendered.find("span").get_text(strip=True) == "Detail"
     assert rendered.find(id="nested").get_text(strip=True) == "Nested"
+    assert list(rendered.stripped_strings) == ["Item", "Detail", "Nested"]
