@@ -47,6 +47,7 @@ class ElementTypeEnum(str, Enum):
 class OntologyElement(BaseModel):
     # Parsed nodes contain decoded text. Direct constructors can still supply markup.
     _text_is_html: bool = PrivateAttr(default=True)
+    _plain_text: tuple[str, str] | None = PrivateAttr(default=None)
 
     text: Optional[str] = Field("", description="Text content of the element")
     css_class_name: Optional[str] = Field(
@@ -84,6 +85,11 @@ class OntologyElement(BaseModel):
         additional_attrs = copy(self.additional_attributes)
         additional_attrs.pop("class", None)
         additional_attrs.pop("id", None)
+        if self.text and "<" in self.text and not self._text_is_html:
+            plain = self._plain_text
+            value = plain[1] if plain and plain[0] == self.text else self.text
+            if BeautifulSoup(self.text, "html.parser").get_text().strip() != value.strip():
+                additional_attrs["data-unstructured-plain-text"] = value
 
         tag_name = self.html_tag_name if is_safe_tag(self.html_tag_name) else "span"
         attr_str = self._construct_attribute_string(additional_attrs, tag_name)
@@ -122,7 +128,9 @@ class OntologyElement(BaseModel):
         # -- HTML-escaped for safety -- reparsing that escaped output would surface
         # -- the markup as literal text instead of stripping it. --
         raw_text = self.text or ""
-        if self._text_is_html and "<" in raw_text:
+        if self._plain_text and self._plain_text[0] == raw_text:
+            text = self._plain_text[1]
+        elif self._text_is_html and "<" in raw_text:
             text = BeautifulSoup(raw_text, "html.parser").get_text().strip()
         else:
             text = raw_text.strip()

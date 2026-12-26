@@ -105,5 +105,25 @@ def test_collapsed_mixed_content_round_trip_escapes_once():
     elements = ontology_to_unstructured_elements(document)
     rendered = elements[0].metadata.text_as_html
     assert "R&amp;amp;" not in rendered
-    assert BeautifulSoup(rendered, "html.parser").get_text(strip=True) == "R&D <tag>\nteam"
+    assert BeautifulSoup(rendered, "html.parser").get_text(strip=True) == "R&D <tag>\n<b>team</b>"
     assert unstructured_elements_to_ontology(elements).to_text() == document.to_text()
+
+
+def test_collapsed_subtree_keeps_markup_but_excludes_nonvisible_text():
+    document = parse_html_to_ontology(
+        '<body class="Document"><span><b>Total</b><script>secret</script>'
+        "<style>hidden</style><template>ignore</template></span></body>"
+    )
+    elements = ontology_to_unstructured_elements(document)
+    assert document.to_text() == "Total"
+    assert "&lt;b&gt;Total&lt;/b&gt;" in elements[0].metadata.text_as_html
+    assert unstructured_elements_to_ontology(elements).to_text() == "Total"
+
+
+def test_legacy_unmarked_collapsed_html_preserves_plain_text():
+    document = parse_html_to_ontology('<body class="Document"><span>Hi</span></body>')
+    elements = ontology_to_unstructured_elements(document)
+    elements[
+        0
+    ].metadata.text_as_html = '<span class="UncategorizedText">&lt;b&gt;Hi&lt;/b&gt;</span>'
+    assert unstructured_elements_to_ontology(elements).to_text() == "Hi"

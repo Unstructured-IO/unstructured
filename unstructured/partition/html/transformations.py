@@ -382,7 +382,7 @@ def unstructured_elements_to_ontology(
             recursive=False
         )
         for html_as_tag in html_as_tags:
-            ontology_element = parse_html_to_ontology_element(html_as_tag)
+            ontology_element = parse_html_to_ontology_element(html_as_tag, serialized=True)
 
             is_layout_container = ontology_element.elementType == ontology.ElementTypeEnum.layout
             if is_layout_container:
@@ -478,7 +478,9 @@ def remove_empty_tags_from_html_content(html_content: str) -> str:
     return str(soup)
 
 
-def parse_html_to_ontology_element(soup: Tag, recursion_depth: int = 1) -> ontology.OntologyElement:
+def parse_html_to_ontology_element(
+    soup: Tag, recursion_depth: int = 1, *, serialized: bool = False
+) -> ontology.OntologyElement:
     """
     Converts a BeautifulSoup Tag object into an OntologyElement object. This function is recursive.
     First tries to recognize a class from Unstructured Ontology, then if class is matched tries
@@ -519,28 +521,36 @@ def parse_html_to_ontology_element(soup: Tag, recursion_depth: int = 1) -> ontol
                 continue
             if isinstance(child, Tag):
                 child_element = parse_html_to_ontology_element(
-                    child, recursion_depth=recursion_depth + 1
+                    child, recursion_depth=recursion_depth + 1, serialized=serialized
                 )
             else:
                 child_element = ontology.Paragraph(text=str(child).strip())
                 child_element._text_is_html = False
             children.append(child_element)
     else:
-        # Flatten the collapsed subtree once. Keep decoded text so the HTML
-        # serializer escapes it exactly once and a round trip stays literal.
-        text = "\n".join(
-            content.get_text().strip() if isinstance(content, Tag) else str(content).strip()
-            for content in soup.contents
-        ).strip()
+        text = "\n".join(str(content).strip() for content in soup.contents).strip()
         children = []
 
+    stored_plain = escaped_attrs.pop("data-unstructured-plain-text", None)
     output_element = ontology_class(
         text=text,
         children=children,
         html_tag_name=ontology_html_tag,
         additional_attributes=escaped_attrs,
     )
-    output_element._text_is_html = False
+    output_element._text_is_html = serialized and stored_plain is None
+    if serialized and isinstance(stored_plain, str):
+        output_element._plain_text = (text, stored_plain)
+    elif has_tag_children and not should_unwrap_html:
+        # Keep the original markup for export and derive the visible text separately.
+        from html import escape
+
+        markup = "\n".join(
+            str(content).strip() if isinstance(content, Tag) else escape(str(content).strip())
+            for content in soup.contents
+        )
+        plain = BeautifulSoup(markup, "html.parser").get_text().strip()
+        output_element._plain_text = (text, plain)
     # TODO (Pluto): <input class="FormFieldValue"/> requires being wrapped in <label> tags
     return output_element
 
