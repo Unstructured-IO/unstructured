@@ -9,7 +9,6 @@ import numpy as np
 from unstructured.documents.elements import CoordinatesMetadata, Element
 from unstructured.logger import trace_logger
 from unstructured.partition.utils.constants import SORT_MODE_BASIC, SORT_MODE_XY_CUT
-from unstructured.partition.utils.xycut import recursive_xy_cut, recursive_xy_cut_swapped
 
 if TYPE_CHECKING:
     from unstructured_inference.inference.elements import TextRegions
@@ -181,6 +180,8 @@ def sort_page_elements(
     if sort_mode == SORT_MODE_XY_CUT:
         if not _coords_ok(strict_points=True):
             return page_elements
+        from unstructured.partition.utils.xycut import recursive_xy_cut, recursive_xy_cut_swapped
+
         shrunken_bboxes = []
         for coords in coordinates_list:
             bbox = coordinates_to_bbox(coords)
@@ -211,6 +212,7 @@ def sort_bboxes_by_xy_cut(
     xy_cut_primary_direction: str = "x",
 ):
     """Sort bounding boxes using XY-cut algorithm."""
+    from unstructured.partition.utils.xycut import recursive_xy_cut, recursive_xy_cut_swapped
 
     shrunken_bboxes = []
     for bbox in bboxes:
