@@ -179,11 +179,59 @@ def test_remove_sentence_punctuation_excludes(exclude_punctuation, expected):
         ("Risk   factors ", "Risk factors"),
         ("RISK\r\nFACTORS", "RISK FACTORS"),
         ("RISK\rFACTORS", "RISK FACTORS"),
+        ("ITEM\t1.\tBUSINESS", "ITEM 1. BUSINESS"),
+        ("Line\x0bfeed", "Line feed"),
+        ("Page\x0cbreak", "Page break"),
+        ("\u3000Hello\n", "Hello"),
+        ("Hello \u2003", "Hello"),
     ],
 )
 def test_clean_extra_whitespace(text, expected):
     assert core.clean_extra_whitespace(text) == expected
     assert core.clean(text=text, extra_whitespace=True) == expected
+    cleaned, moved = core.clean_extra_whitespace_with_index_run(text)
+    assert cleaned == expected
+    assert len(moved) == len(text)
+    # The index loop returns -1 for a position inside stripped leading whitespace,
+    # so only non-whitespace characters are checked against the cleaned text.
+    for index, char in enumerate(text):
+        if char.isspace() or char == "\xa0":
+            continue
+        adjusted = core.index_adjustment_after_clean_extra_whitespace(index, moved)
+        assert 0 <= adjusted < len(cleaned)
+        assert cleaned[adjusted] == char
+
+
+def test_whitespace_index_adjustment_keeps_a_link_before_a_later_tab_collapse():
+    """A link start is an original index, and a later tab collapse must not move it.
+
+    ``B`` in ``A    B\\t\\tC`` is original index 5 and cleaned index 2.
+    """
+    text = "A    B\t\tC\n"
+    cleaned, moved = core.clean_extra_whitespace_with_index_run(text)
+
+    assert cleaned == "A B C"
+    assert core.index_adjustment_after_clean_extra_whitespace(0, moved) == 0
+    assert cleaned[0] == "A"
+    assert text.index("B") == 5
+    assert core.index_adjustment_after_clean_extra_whitespace(5, moved) == 2
+    assert cleaned[2] == "B"
+    assert core.index_adjustment_after_clean_extra_whitespace(text.index("C"), moved) == 4
+    assert cleaned[4] == "C"
+
+
+def test_whitespace_index_adjustment_maps_text_after_leading_tabs():
+    """Leading tabs are stripped; the following text still maps onto the cleaned string."""
+    text = "\t\tLink\t\tmore"
+    cleaned, moved = core.clean_extra_whitespace_with_index_run(text)
+
+    assert cleaned == "Link more"
+    link_at = text.index("Link")
+    assert core.index_adjustment_after_clean_extra_whitespace(link_at, moved) == 0
+    more_at = text.index("more")
+    assert core.index_adjustment_after_clean_extra_whitespace(more_at, moved) == cleaned.index(
+        "more"
+    )
 
 
 @pytest.mark.parametrize(
