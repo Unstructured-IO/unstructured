@@ -55,6 +55,17 @@ def _is_word(token: str) -> bool:
     return next(flags, False) and all(flags)
 
 
+def _is_capitalized(word: str) -> bool:
+    """True if `word` is title-case or all caps, ignoring its combining marks.
+
+    `str.istitle()` treats a combining mark as uncased, so a decomposed (NFD) "École" would not
+    count as title-case while the composed (NFC) one does.
+    """
+    if not word.isalpha():
+        word = "".join(char for char in word if unicodedata.category(char)[0] != "M")
+    return word.istitle() or word.isupper()
+
+
 def is_possible_narrative_text(
     text: str,
     cap_threshold: float = 0.5,
@@ -329,7 +340,7 @@ def exceeds_cap_ratio(text: str, threshold: float = 0.5) -> bool:
     if len(tokens) == 0:
         return True
 
-    capitalized = sum([word.istitle() or word.isupper() for word in tokens])
+    capitalized = sum([_is_capitalized(word) for word in tokens])
     ratio = capitalized / len(tokens)
     return ratio > threshold
 

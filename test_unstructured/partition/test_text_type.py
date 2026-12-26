@@ -1,4 +1,5 @@
 import tracemalloc
+import unicodedata
 from unittest.mock import patch
 
 import pytest
@@ -400,6 +401,22 @@ def test_under_non_alpha_ratio_is_false_for_hindi_and_bengali_paragraphs(text):
 
 def test_exceeds_cap_ratio_is_false_for_a_hindi_sentence_whose_words_all_have_vowel_signs():
     assert text_type.exceeds_cap_ratio("हिंदी सबसे अधिक बोली जाने वाली भाषा है।") is False
+
+
+@pytest.mark.parametrize("form", ["NFC", "NFD"])
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Rapport Général Détaillé", True),
+        ("École Supérieure", True),
+        ("RAPPORT GÉNÉRAL DÉTAILLÉ", True),
+        ("Le rapport général est détaillé", False),
+        # -- caseless script: never capitalized --
+        ("हिंदी सबसे अधिक बोली जाने वाली भाषा है।", False),
+    ],
+)
+def test_exceeds_cap_ratio_is_the_same_for_composed_and_decomposed_accents(text, expected, form):
+    assert text_type.exceeds_cap_ratio(unicodedata.normalize(form, text)) is expected
 
 
 def test_sentence_count_splits_hindi_sentences_on_danda():
