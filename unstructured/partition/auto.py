@@ -100,6 +100,7 @@ def partition(
         image or pdf documents with Tesseract, you'll first need to install the appropriate
         Tesseract language pack. For other partitions, language is detected using naive Bayesian
         filter via `langdetect`. Multiple languages indicates text could be in either language.
+        Use `[""]` to disable language detection for documents other than PDFs and images.
     detect_language_per_element
         Detect language per element instead of at the document level.
     language_fallback
@@ -156,6 +157,9 @@ def partition(
             "instead."
         )
 
+    # -- `[""]` turns language detection off, but `check_language_args()` returns `None` for it,
+    # -- which the partitioners below would read as the default, automatic detection.
+    disable_language_detection = languages == [""] and not ocr_languages
     languages = check_language_args(languages or [], ocr_languages)
 
     if url is not None:
@@ -296,7 +300,7 @@ def partition(
     partitioning_kwargs["language_fallback"] = language_fallback
     partitioning_kwargs["encoding"] = encoding
     partitioning_kwargs["infer_table_structure"] = infer_table_structure
-    partitioning_kwargs["languages"] = languages
+    partitioning_kwargs["languages"] = [""] if disable_language_detection else languages
     partitioning_kwargs["starting_page_number"] = starting_page_number
     partitioning_kwargs["strategy"] = strategy
     partitioning_kwargs["extract_image_block_types"] = extract_image_block_types
@@ -315,6 +319,9 @@ def file_and_type_from_url(
     request_timeout: Optional[int] = None,
 ) -> tuple[io.BytesIO, FileType]:
     response = safe_get(url, headers=headers, verify=ssl_verify, timeout=request_timeout)
+    if not response.ok:
+        raise ValueError(f"URL returned an error: {response.status_code}")
+
     file = io.BytesIO(response.content)
 
     if content_type := content_type or response.headers.get("Content-Type", None):

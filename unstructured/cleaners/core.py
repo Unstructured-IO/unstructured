@@ -92,7 +92,7 @@ def clean_ligatures(text) -> str:
         "ﬂ": "fl",
         "ﬃ": "ffi",
         "ﬄ": "ffl",
-        "ﬅ": "ft",
+        "ﬅ": "st",  # U+FB05 LATIN SMALL LIGATURE LONG S T -> "st" (per Unicode NFKC)
         "ʪ": "ls",
         "œ": "oe",
         "Œ": "OE",
@@ -304,7 +304,7 @@ def blank_line_grouper(
     Vestibulum auctor dapibus neque.\n\nNunc dignissim risus id metus.\n\n
 
     """
-    return group_broken_paragraphs(text)
+    return group_broken_paragraphs(text, paragraph_split=paragraph_split)
 
 
 def auto_paragraph_grouper(
@@ -324,10 +324,10 @@ def auto_paragraph_grouper(
     the document is considered a blank-line grouping type
     and passed on to blank_line_grouper function
     """
-    lines = line_split.split(text)
-    max_line_count = min(len(lines), max_line_count)
+    limit = min(max_line_count, sys.maxsize)
+    lines = line_split.split(text, maxsplit=max(0, limit))[:limit]
     line_count, empty_line_count = 0, 0
-    for line in lines[:max_line_count]:
+    for line in lines:
         line_count += 1
         if not line.strip():
             empty_line_count += 1
@@ -370,6 +370,14 @@ def replace_unicode_quotes(text: str) -> str:
     text = text.replace("â\x80ś", "“")
     text = text.replace("â\x80¨", "—")
     text = text.replace("â\x80ł", "″")
+    # -- quotation marks decoded as Latin-1; the rows below would leave their third byte behind --
+    text = text.replace("â\x80\x98", "‘")
+    text = text.replace("â\x80\x9a", "‚")
+    text = text.replace("â\x80\x9b", "‛")
+    text = text.replace("â\x80\x9c", "“")
+    text = text.replace("â\x80\x9d", "”")
+    text = text.replace("â\x80\x9e", "„")
+    text = text.replace("â\x80\x9f", "‟")
     text = text.replace("â\x80Ž", "")
     text = text.replace("â\x80‚", "")
     text = text.replace("â\x80‰", "")
@@ -393,15 +401,15 @@ def remove_sentence_punctuation(s: str, exclude_punctuation: Optional[list]) -> 
     tbl_new = tbl.copy()
     if exclude_punctuation:
         for punct in exclude_punctuation:
-            del tbl_new[ord(punct)]
+            tbl_new.pop(ord(punct), None)
     s = s.translate(tbl_new)
     return s
 
 
-# Whitespace that separates words but is not a plain space: NBSP, line breaks, and tabs.
-# A CR/LF pair has to become one space. Replacing only LF leaves the CR in the word gap
-# (`"ITEM 1.\r\nBUSINESS"` -> `"ITEM 1.\r BUSINESS"`).
-_EXTRA_WHITESPACE = "\xa0\n\r\t\v\f"
+# Whitespace that separates words but is not a plain space: NBSP, line breaks, tabs,
+# vertical tabs and form feeds. Both cleaners use this set so link offsets stay aligned
+# with the cleaned text.
+_EXTRA_WHITESPACE = "\xa0\r\n\t\v\f"
 _EXTRA_WHITESPACE_CHARS = frozenset(_EXTRA_WHITESPACE)
 _EXTRA_WHITESPACE_RE = re.compile(f"[{_EXTRA_WHITESPACE}]")
 
@@ -412,7 +420,7 @@ def clean_extra_whitespace(text: str) -> str:
     Example
     -------
     ITEM 1.     BUSINESS -> ITEM 1. BUSINESS
-    ITEM 1.\\r\\nBUSINESS -> ITEM 1. BUSINESS
+    ITEM\\t1.\\tBUSINESS -> ITEM 1. BUSINESS
     """
     cleaned_text = _EXTRA_WHITESPACE_RE.sub(" ", text)
     cleaned_text = re.sub(r"([ ]{2,})", " ", cleaned_text)
@@ -451,6 +459,47 @@ def replace_mime_encodings(text: str, encoding: str = "utf-8") -> str:
     return quopri.decodestring(text.encode(formatted_encoding)).decode(formatted_encoding)
 
 
+# Leading global inline flags such as `(?i)` must stay at the start of the expression, so they are
+# kept outside the group that anchors the rest of the pattern. Python also accepts `(?#...)`
+# comments before and between them, and whitespace and `#` comments once `(?x)` is on. `t` is
+# the TEMPLATE flag: Python 3.11 and 3.12 accept it, and 3.13 rejects it when the pattern compiles.
+_GLOBAL_FLAGS = re.compile(r"\(\?[aiLmstux]+\)")
+_VERBOSE_SPACE = frozenset(" \t\n\r\v\f")
+
+
+def _skip_past(pattern: str, pos: int, stop: str) -> int:
+    # Like Python's regex tokenizer, a backslash and the character after it are one token, so
+    # `\)` does not close a comment group and a backslash-newline does not end a verbose comment.
+    while pos < len(pattern):
+        if pattern[pos] == "\\":
+            pos += 2
+        elif pattern[pos] == stop:
+            return pos + 1
+        else:
+            pos += 1
+    return len(pattern)
+
+
+def _split_leading_flags(pattern: str) -> Tuple[str, str]:
+    pos = end = 0
+    verbose = False
+    while pos < len(pattern):
+        if verbose and pattern[pos] in _VERBOSE_SPACE:
+            pos += 1
+        elif verbose and pattern[pos] == "#":
+            pos = _skip_past(pattern, pos + 1, "\n")
+        elif pattern.startswith("(?#", pos):
+            pos = _skip_past(pattern, pos + 3, ")")
+        elif flag := _GLOBAL_FLAGS.match(pattern, pos):
+            verbose = verbose or "x" in flag.group()
+            pos = end = flag.end()
+        else:
+            break
+    flags, body = pattern[:end], pattern[end:]
+    # In verbose mode a trailing `# comment` would swallow the closing parenthesis of the group.
+    return flags, f"{body}\n" if verbose else body
+
+
 def clean_prefix(text: str, pattern: str, ignore_case: bool = False, strip: bool = True) -> str:
     """Removes prefixes from a string according to the specified pattern. Strips leading
     whitespace if the strip parameter is set to True.
@@ -463,7 +512,10 @@ def clean_prefix(text: str, pattern: str, ignore_case: bool = False, strip: bool
     strip: If True, removes leading whitespace from the cleaned string.
     """
     flags = re.IGNORECASE if ignore_case else 0
-    clean_text = re.sub(rf"^{pattern}", "", text, flags=flags)
+    # Compile the pattern as given first, so a malformed one raises instead of closing the group.
+    re.compile(pattern, flags)
+    leading_flags, body = _split_leading_flags(pattern)
+    clean_text = re.sub(rf"{leading_flags}^(?:{body})", "", text, flags=flags)
     clean_text = clean_text.lstrip() if strip else clean_text
     return clean_text
 
@@ -480,7 +532,10 @@ def clean_postfix(text: str, pattern: str, ignore_case: bool = False, strip: boo
     strip: If True, removes trailing whitespace from the cleaned string.
     """
     flags = re.IGNORECASE if ignore_case else 0
-    clean_text = re.sub(rf"{pattern}$", "", text, flags=flags)
+    # Compile the pattern as given first, so a malformed one raises instead of closing the group.
+    re.compile(pattern, flags)
+    leading_flags, body = _split_leading_flags(pattern)
+    clean_text = re.sub(rf"{leading_flags}(?:{body})$", "", text, flags=flags)
     clean_text = clean_text.rstrip() if strip else clean_text
     return clean_text
 
@@ -523,55 +578,53 @@ def bytes_string_to_string(text: str, encoding: str = "utf-8"):
 
 
 def clean_extra_whitespace_with_index_run(text: str) -> Tuple[str, np.ndarray]:
-    """Clean extra whitespace and record the shift of each original index.
+    """Cleans extra whitespace characters that appear between words.
+    Calculate distance between characters of original text and cleaned text.
 
-    ``moved_indices`` is indexed by position in ``text``, the same positions
-    ``index_adjustment_after_clean_extra_whitespace()`` looks up. Subtracting
-    ``moved_indices[i]`` from original index ``i`` yields the corresponding index
-    in the cleaned text. A character removed by a collapse points at the cleaned
-    index of the space it was folded into. Leading whitespace that is stripped
-    points at the start of the cleaned text, and trailing whitespace points just
-    past the end, so a link offset cannot become negative because of a collapse
-    later in the string.
+    Returns cleaned text along with array of indices it has moved from original.
 
     Example
     -------
     ITEM 1.     BUSINESS -> ITEM 1. BUSINESS
+    array([0., 0., 0., 0., 0., 0., 0., 0., 1., 2., 3., 4., 4., 4., 4., 4., 4.,
+           4., 4., 4.]))
     """
-    # Same characters as clean_extra_whitespace(); link indexes are computed against that text.
-    translated = text.translate({ord(char): ord(" ") for char in _EXTRA_WHITESPACE_CHARS})
-    length = len(translated)
-    start = 0
-    while start < length and translated[start] == " ":
-        start += 1
-    end = length
-    while end > start and translated[end - 1] == " ":
-        end -= 1
 
-    cleaned_chars: list[str] = []
-    cleaned_of_original = [0] * length
+    # Replace non-breaking space, line breaks, tabs, vertical tabs and form feeds
+    # with a space (using translation table for speed). Same set as clean_extra_whitespace().
+    translate_table = {ord(char): ord(" ") for char in _EXTRA_WHITESPACE_CHARS}
+    cleaned_text = text.translate(translate_table)
+    # Collapse multiple spaces into one (keeps only single runs)
+    cleaned_text = re.sub(r"([ ]{2,})", " ", cleaned_text)
+
+    cleaned_text = cleaned_text.strip()
+
+    moved_indices = np.zeros(len(text))
+
+    cleaned_len = len(cleaned_text)
+
+    ws_chars = _EXTRA_WHITESPACE_CHARS  # For a quick lookup
+
+    distance = 0
+    original_index = 0
     cleaned_index = 0
-    previous_was_space = False
-    for original_index in range(start, end):
-        char = translated[original_index]
-        if char == " " and previous_was_space:
-            cleaned_of_original[original_index] = cleaned_index - 1
+
+    while cleaned_index < cleaned_len:
+        c_orig = text[original_index]
+        c_clean = cleaned_text[cleaned_index]
+
+        if c_orig == c_clean or (c_orig in ws_chars and c_clean == " "):
+            moved_indices[original_index] = distance
+            original_index += 1
+            cleaned_index += 1
             continue
-        previous_was_space = char == " "
-        cleaned_chars.append(char)
-        cleaned_of_original[original_index] = cleaned_index
-        cleaned_index += 1
 
-    cleaned_text = "".join(cleaned_chars)
-    for original_index in range(start):
-        cleaned_of_original[original_index] = 0
-    for original_index in range(end, length):
-        cleaned_of_original[original_index] = len(cleaned_text)
+        distance += 1
+        moved_indices[original_index] = distance
+        original_index += 1
 
-    moved_indices = np.array(
-        [original_index - cleaned_of_original[original_index] for original_index in range(length)],
-        dtype=float,
-    )
+    moved_indices[original_index:] = distance
+
     return cleaned_text, moved_indices
 
 

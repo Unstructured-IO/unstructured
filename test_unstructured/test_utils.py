@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import asyncio
+import inspect
 import json
 import os
 import tempfile
+import warnings
 
 import pytest
 
@@ -80,6 +83,52 @@ def test_requires_dependencies_decorator_import_error_multiple():
         test_func()
 
 
+def test_requires_dependencies_decorator_async():
+    @utils.requires_dependencies(dependencies="numpy")
+    async def test_func():
+        import numpy  # noqa: F401
+
+        return "done"
+
+    assert inspect.iscoroutinefunction(test_func)
+    assert asyncio.run(test_func()) == "done"
+
+
+def test_requires_dependencies_decorator_async_import_error():
+    @utils.requires_dependencies(dependencies="not_a_package")
+    async def test_func():
+        import not_a_package  # noqa: F401
+
+    with pytest.raises(ImportError):
+        asyncio.run(test_func())
+
+
+def test_requires_dependencies_decorator_emits_no_deprecation_warning():
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+
+        @utils.requires_dependencies(dependencies="numpy")
+        async def test_func():
+            pass
+
+    assert inspect.iscoroutinefunction(test_func)
+
+
+def test_requires_dependencies_decorator_keeps_legacy_marked_callables_async():
+    async def implementation():
+        return "done"
+
+    def handler():
+        return implementation()
+
+    handler._is_coroutine = asyncio.coroutines._is_coroutine  # pyright: ignore
+
+    decorated = utils.requires_dependencies(dependencies="json")(handler)
+
+    assert inspect.iscoroutinefunction(decorated)
+    assert asyncio.run(decorated()) == "done"
+
+
 def test_requires_dependencies_decorator_in_class():
     @utils.requires_dependencies(dependencies="numpy")
     class TestClass:
@@ -102,7 +151,7 @@ def test_first_raises_if_empty(iterator):
 
 @pytest.mark.parametrize("iterator", [[0], (0,), range(1)])
 def test_only_gives_only(iterator):
-    assert utils.first(iterator) == 0
+    assert utils.only(iterator) == 0
 
 
 @pytest.mark.parametrize("iterator", [[0, 1], (0, 1), range(10)])
@@ -409,6 +458,37 @@ def test_catch_overlapping_and_nested_bboxes_handles_pages_that_are_not_in_ascen
 
     assert overlapping_flag is False
     assert overlapping_cases == []
+
+
+def test_catch_overlapping_and_nested_bboxes_skips_elements_without_coordinates():
+    elements = [
+        NarrativeText(
+            text="no coordinates on page 1",
+            metadata=ElementMetadata(page_number=1),
+        ),
+        Title(
+            text="outer title",
+            coordinates=((0, 0), (0, 10), (10, 10), (10, 0)),
+            coordinate_system=PixelSpace(width=20, height=20),
+            metadata=ElementMetadata(page_number=1),
+        ),
+        Table(
+            text="inner table",
+            coordinates=((2, 2), (2, 8), (8, 8), (8, 2)),
+            coordinate_system=PixelSpace(width=20, height=20),
+            metadata=ElementMetadata(page_number=1),
+        ),
+    ]
+
+    overlapping_flag, overlapping_cases = utils.catch_overlapping_and_nested_bboxes(elements)
+
+    assert overlapping_flag is True
+    assert overlapping_cases[0]["overlapping_elements"] == [
+        "Title(ix=1)",
+        "Table(ix=2)",
+    ]
+    assert overlapping_cases[0]["parent_element"] == "Title(ix=1)"
+    assert overlapping_cases[0]["overlapping_case"] == "nested Table in Title"
 
 
 def test_only_returns_singleton_iterable():

@@ -99,6 +99,16 @@ def loads_strict_json(text: str) -> Any:
     return json.loads(text, parse_constant=_reject_json_constant)
 
 
+# Before `inspect.markcoroutinefunction` (Python 3.12), libraries such as asgiref marked a sync
+# callable that returns an awaitable with this attribute. The deprecated
+# `asyncio.iscoroutinefunction` honours it and `inspect.iscoroutinefunction` does not.
+_LEGACY_COROUTINE_MARKER = getattr(asyncio.coroutines, "_is_coroutine", object())
+
+
+def _has_legacy_coroutine_marker(func: Callable[..., Any]) -> bool:
+    return getattr(func, "_is_coroutine", None) is _LEGACY_COROUTINE_MARKER
+
+
 def requires_dependencies(
     dependencies: str | list[str],
     extras: Optional[str] = None,
@@ -132,7 +142,7 @@ def requires_dependencies(
             run_check()
             return await func(*args, **kwargs)
 
-        if asyncio.iscoroutinefunction(func):
+        if inspect.iscoroutinefunction(func) or _has_legacy_coroutine_marker(func):
             return wrapper_async
         return wrapper
 
@@ -615,8 +625,8 @@ def catch_overlapping_and_nested_bboxes(
         if element.metadata.coordinates:
             box = cast(Points, element.metadata.coordinates.to_dict()["points"])
             pages_of_bboxes[n_page_to_ix].append(box)
-        text_labels[n_page_to_ix].append(f"{ix}. {element.category}")
-        text_content[n_page_to_ix].append(element.text)
+            text_labels[n_page_to_ix].append(f"{ix}. {element.category}")
+            text_content[n_page_to_ix].append(element.text)
 
     document_with_overlapping_flag = False
     overlapping_cases: list[dict[str, Any]] = []
@@ -624,9 +634,9 @@ def catch_overlapping_and_nested_bboxes(
         zip(pages_of_bboxes, text_labels, text_content),
         start=1,
     ):
-        page_bboxes_combinations = list(combinations(page_bboxes, 2))
-        page_labels_combinations = list(combinations(page_labels, 2))
-        text_content_combinations = list(combinations(page_text, 2))
+        page_bboxes_combinations = combinations(page_bboxes, 2)
+        page_labels_combinations = combinations(page_labels, 2)
+        text_content_combinations = combinations(page_text, 2)
 
         for box_pair, label_pair, text_pair in zip(
             page_bboxes_combinations,

@@ -9,13 +9,16 @@ import os
 import re
 import zipfile
 from functools import cached_property
-from typing import IO, Any, Iterable, Iterator, Protocol, Type
+from typing import IO, Any, Callable, Iterable, Iterator, Protocol, Type
 
 import docx
 from docx.document import Document
 from docx.enum.section import WD_SECTION_START
+from docx.exceptions import InvalidXmlError
+from docx.oxml import OxmlElement
 from docx.oxml.ns import nsmap, qn
 from docx.oxml.table import CT_Tbl
+from docx.oxml.text.hyperlink import CT_Hyperlink
 from docx.oxml.text.paragraph import CT_P
 from docx.oxml.xmlchemy import BaseOxmlElement
 from docx.parts.document import DocumentPart
@@ -26,7 +29,6 @@ from docx.table import _Cell, _Row
 from docx.text.hyperlink import Hyperlink
 from docx.text.pagebreak import RenderedPageBreak
 from docx.text.paragraph import Paragraph
-from docx.text.run import Run
 from lxml import etree
 from typing_extensions import TypeAlias
 
@@ -54,6 +56,7 @@ from unstructured.documents.elements import (
 )
 from unstructured.file_utils.model import FileType
 from unstructured.partition.common.common import rewind_if_spooled
+from unstructured.partition.common.lang import detect_languages
 from unstructured.partition.common.metadata import apply_metadata, get_last_modified_date
 from unstructured.partition.text_type import (
     is_bulleted_text,
@@ -163,6 +166,8 @@ def partition_docx(
     infer_table_structure: bool = True,
     starting_page_number: int = 1,
     strategy: str | None = None,
+    languages: list[str] | None = None,
+    language_fallback: Callable[[str], list[str] | None] | None = None,
     **kwargs: Any,
 ) -> list[Element]:
     """Partitions Microsoft Word Documents in .docx format into its document elements.
@@ -190,6 +195,13 @@ def partition_docx(
     starting_page_number
         Assign this number to the first page of this document and increment the page number from
         there.
+    languages
+        The languages present in the document, for use in language-aware element classification
+        and `metadata.languages`. Language is auto-detected when not provided.
+    language_fallback
+        Optional callable for short ASCII text (fewer than 5 words) when language is auto-detected.
+        Receives the text; returns a list of ISO 639-3 codes or None. Applies to both element
+        classification and `metadata.languages`.
     """
     opts = DocxPartitionerOptions.load(
         file=file,
@@ -198,6 +210,8 @@ def partition_docx(
         infer_table_structure=infer_table_structure,
         starting_page_number=starting_page_number,
         strategy=strategy,
+        languages=languages,
+        language_fallback=language_fallback,
     )
 
     elements = _DocxPartitioner.iter_document_elements(opts)
@@ -227,12 +241,16 @@ class DocxPartitionerOptions:
         infer_table_structure: bool,
         starting_page_number: int = 1,
         strategy: str | None = None,
+        languages: list[str] | None = None,
+        language_fallback: Callable[[str], list[str] | None] | None = None,
     ):
         self._file = file
         self._file_path = file_path
         self._include_page_breaks = include_page_breaks
         self._infer_table_structure = infer_table_structure
         self._strategy = strategy
+        self._languages = languages
+        self._language_fallback = language_fallback
         # -- options object maintains page-number state --
         self._page_counter = starting_page_number
 
@@ -251,12 +269,16 @@ class DocxPartitionerOptions:
         """The python-docx `Document` object loaded from file or filename.
 
         Content python-docx would skip because a wrapper element encloses it is lifted into place
-        first; see `_unwrap_nested_content()`.
+        first; see `_unwrap_nested_content()`. An equation is replaced with its text; see
+        `_render_equations()`.
         """
         document = docx.Document(self._docx_file)
         for part in document.part.package.iter_parts():
             if isinstance(part, (DocumentPart, HeaderPart, FooterPart)):
                 _unwrap_nested_content(part.element)
+                _unwrap_ruby_base(part.element)
+                _render_legacy_checkboxes(part.element)
+                _render_equations(part.element)
         return document
 
     @cached_property
@@ -280,6 +302,23 @@ class DocxPartitionerOptions:
     def infer_table_structure(self) -> bool:
         """True when partitioner should compute and apply `text_as_html` metadata for tables."""
         return self._infer_table_structure
+
+    @cached_property
+    def languages(self) -> list[str]:
+        """The (human) languages present in the document, for language-aware classification.
+
+        User-specified `languages` when provided, otherwise detected from the document text.
+        Falls back to ["eng"] when no languages are available.
+
+        `[""]` only leaves `metadata.languages` empty. The language is still detected here because
+        paragraphs in other languages would be classified by the rules for English otherwise.
+        """
+        detected_languages = detect_languages(
+            text=self._document_text,
+            languages=None if self._languages == [""] else self._languages,
+            language_fallback=self._language_fallback,
+        )
+        return detected_languages if detected_languages is not None else ["eng"]
 
     @cached_property
     def last_modified(self) -> str | None:
@@ -339,6 +378,13 @@ class DocxPartitionerOptions:
         `unstructured.partition.utils.constants.PartitionStrategy` but resolve to str values.
         """
         return PartitionStrategy.HI_RES if self._strategy is None else self._strategy
+
+    @cached_property
+    def _document_text(self) -> str:
+        """The text of each body, table and text-box paragraph, used for language detection."""
+        paragraphs = self.document.element.body.xpath(".//w:p[not(ancestor::w:txbxContent)]")
+        texts = (text for p in paragraphs for text in _iter_paragraph_texts(p))
+        return " ".join(text for text in texts if text.strip())
 
     @cached_property
     def _document_contains_pagebreaks(self) -> bool:
@@ -495,6 +541,9 @@ class _DocxPartitioner:
         if self._is_list_item(paragraph):
             clean_text = clean_bullets(text).strip()
             if clean_text:
+                # -- measured from the end because the text can repeat the removed bullet --
+                start = len(text.rstrip()) - len(clean_text)
+                self._clip_links(metadata, start, len(clean_text))
                 yield ListItem(
                     text=self._prefix_label(label, clean_text, metadata),
                     metadata=metadata,
@@ -532,6 +581,25 @@ class _DocxPartitioner:
                 {**link, "start_index": link["start_index"] + shift} for link in metadata.links
             ]
         return f"{label} {text}"
+
+    @staticmethod
+    def _clip_links(metadata: ElementMetadata, start: int, length: int) -> None:
+        """Make the links in `metadata` match text reduced to `length` characters from `start`.
+
+        A link that reaches outside the kept text loses those characters, and is removed when none
+        of its text is left.
+        """
+        if not metadata.links:
+            return
+        links: list[Link] = []
+        for link in metadata.links:
+            link_text, link_start = link["text"] or "", link["start_index"] - start
+            kept_text = link_text[max(0, -link_start) : max(0, length - link_start)]
+            if kept_text:
+                links.append(Link(text=kept_text, url=link["url"], start_index=max(0, link_start)))
+        metadata.links = links or None
+        metadata.link_texts = [link["text"] or "" for link in links] or None
+        metadata.link_urls = [link["url"] for link in links] or None
 
     def _convert_table_to_html(self, table: DocxTable) -> str | None:
         """HTML string version of `table`, or `None` when its layout-grid is too large.
@@ -950,15 +1018,21 @@ class _DocxPartitioner:
                 )
 
     def _iter_paragraph_emphasis(self, paragraph: Paragraph) -> Iterator[dict[str, str]]:
-        """Generate e.g. {"text": "MUST", "tag": "b"} for each emphasis in `paragraph`."""
-        for run in paragraph.runs:
-            text = run.text.strip() if run.text else ""
-            if not text:
-                continue
-            if run.bold:
-                yield {"text": text, "tag": "b"}
-            if run.italic:
-                yield {"text": text, "tag": "i"}
+        """Generate e.g. {"text": "MUST", "tag": "b"} for emphasis, including hyperlink runs."""
+        for item in paragraph.iter_inner_content():
+            for run in item.runs if isinstance(item, Hyperlink) else (item,):
+                text = run.text.strip() if run.text else ""
+                if not text:
+                    continue
+                for attribute, tag in (("bold", "b"), ("italic", "i")):
+                    try:
+                        enabled = getattr(run, attribute)
+                    except InvalidXmlError:
+                        if not isinstance(item, Hyperlink):
+                            raise
+                        continue
+                    if enabled:
+                        yield {"text": text, "tag": tag}
 
     def _iter_paragraph_images(self, paragraph: Paragraph) -> Iterator[Image]:
         """Generate `Image` element for each picture shape in `paragraph` when so configured."""
@@ -1176,15 +1250,15 @@ class _DocxPartitioner:
             Word uses hyperlinks for internal "jumps" within the document, as well as for web and
             other external locations. Only generate the external ones.
             """
+            p = paragraph._p
             offset = 0
-            for item in paragraph.iter_inner_content():
-                if isinstance(item, Run):
-                    offset += len(item.text)
-                elif isinstance(item, Hyperlink):  # pyright: ignore[reportUnnecessaryIsInstance]
-                    text = item.text
-                    url = item.url
-                    start_index = offset
-                    offset += len(text)
+            # -- the items that make up `_paragraph_text()`, so the offsets fit that text --
+            for e in _PARAGRAPH_TEXT_XPATH(p, depth=_text_box_depth(p)):
+                text = e.text
+                start_index = offset
+                offset += len(text)
+                if isinstance(e, CT_Hyperlink):
+                    url = Hyperlink(e, paragraph).url
                     # -- docx hyperlinks include "internal" links, like a table-of-contents
                     # -- (TOC) entry has a jump to the named heading in the document (e.g.
                     # -- '#_Toc147925734'. Such links have a fragment but not an address
@@ -1302,7 +1376,7 @@ class _DocxPartitioner:
             return Address
         if is_email_address(text):
             return EmailAddress
-        if is_possible_narrative_text(text):
+        if is_possible_narrative_text(text, languages=self._opts.languages):
             return NarrativeText
 
         return None
@@ -1351,6 +1425,52 @@ _UNWRAPPED_TAGS = frozenset(
 )
 
 
+def _render_legacy_checkboxes(root: BaseOxmlElement) -> None:
+    """Expose an uncached FORMCHECKBOX at its position in the surrounding text."""
+    for checkbox in root.xpath('.//w:r/w:fldChar[@w:fldCharType="begin"]/w:ffData/w:checkBox'):
+        begin = checkbox.getparent().getparent()
+        if not _is_uncached_checkbox(begin):
+            continue
+
+        # Word uses the default only when the user has not set a current state.
+        state = checkbox.find(_W + "checked")
+        if state is None:
+            state = checkbox.find(_W + "default")
+        checked = state is not None and state.get(_W + "val") not in _OFF_VALUES
+        marker = etree.Element(_W + "t")
+        marker.text = "☒" if checked else "☐"
+        begin.addnext(marker)
+
+
+def _is_uncached_checkbox(begin: etree._Element) -> bool:
+    """Check the instruction and existing result up to the end of this complex field."""
+
+    def following_tokens() -> Iterator[etree._Element]:
+        yield from begin.itersiblings()
+        for sibling in begin.getparent().itersiblings():
+            tokens = etree.iterwalk(sibling, events=("start",))
+            for _, token in tokens:
+                if token.tag in (_W + "del", _W + "moveFrom"):
+                    tokens.skip_subtree()
+                else:
+                    yield token
+
+    instructions = []
+    for token in following_tokens():
+        if token.tag == _W + "instrText":
+            instructions.append(token.text or "")
+        elif token.tag == _W + "t" and (token.text or "").strip():
+            return False
+        elif token.tag == _W + "fldChar":
+            kind = token.get(_W + "fldCharType")
+            if kind == "begin":
+                return False
+            if kind == "end":
+                instruction = "".join(instructions).split()
+                return bool(instruction) and instruction[0].upper() == "FORMCHECKBOX"
+    return False
+
+
 def _unwrap_nested_content(root: BaseOxmlElement) -> None:
     """Replace each wrapper element under `root` with its content, in place.
 
@@ -1383,6 +1503,247 @@ def _unwrap_nested_content(root: BaseOxmlElement) -> None:
             continue
         index = parent.index(wrapper)
         parent[index : index + 1] = children
+
+
+def _unwrap_ruby_base(root: BaseOxmlElement) -> None:
+    """Keep the visible base of East Asian ruby text where python-docx can read it.
+
+    A run's ``w:ruby`` contains pronunciation in ``w:rt`` and the corresponding document
+    text in ``w:rubyBase``. python-docx ignores both. Lift the base runs' content into the
+    enclosing run, retaining inline text, tabs and breaks without duplicating pronunciation.
+    The enclosing run's formatting applies; separate base-run formatting is not resolved.
+    """
+    for ruby in reversed(list(root.iter(_W + "ruby"))):
+        parent = ruby.getparent()
+        base = ruby.find(_W + "rubyBase")
+        if parent is None or base is None:
+            continue
+        children = [
+            child for run in base.findall(_W + "r") for child in run if child.tag != _W + "rPr"
+        ]
+        index = parent.index(ruby)
+        parent[index : index + 1] = children
+
+
+def _render_equations(root: BaseOxmlElement) -> None:
+    """Replace each equation in a paragraph with a run that holds it as LaTeX.
+
+    Word stores an equation as `m:oMath` beside the runs of its paragraph, and a display equation
+    as one or more `m:oMath` in an `m:oMathPara`. python-docx skips both.
+    """
+    for math in list(root.iter(qn("m:oMathPara"), qn("m:oMath"))):
+        parent = math.getparent()
+        if parent is None or parent.tag not in (qn("w:p"), qn("w:hyperlink")):
+            continue
+        equations = [math] if math.tag == qn("m:oMath") else math.findall(qn("m:oMath"))
+        run = OxmlElement("w:r")
+        run.text = "\n".join(_latex(equation) for equation in equations)
+        parent.replace(math, run)
+
+
+_LATEX_ESCAPES = str.maketrans(
+    {
+        "\\": "\\backslash ",
+        "^": "\\text{\\textasciicircum}",
+        "~": "\\sim ",
+        **{char: f"\\{char}" for char in "{}%#&_$"},
+    }
+)
+
+_LATEX_FUNCTIONS = frozenset(
+    [
+        "arccos",
+        "arcsin",
+        "arctan",
+        "arg",
+        "cos",
+        "cosh",
+        "cot",
+        "coth",
+        "csc",
+        "deg",
+        "det",
+        "dim",
+        "exp",
+        "gcd",
+        "hom",
+        "inf",
+        "ker",
+        "lg",
+        "lim",
+        "liminf",
+        "limsup",
+        "ln",
+        "log",
+        "max",
+        "min",
+        "Pr",
+        "sec",
+        "sin",
+        "sinh",
+        "sup",
+        "tan",
+        "tanh",
+    ]
+)
+
+_LATEX_ACCENTS = {
+    "\u0300": "grave",
+    "\u0301": "acute",
+    "\u0302": "hat",
+    "\u0303": "tilde",
+    "\u0304": "bar",
+    "\u0305": "overline",
+    "\u0306": "breve",
+    "\u0307": "dot",
+    "\u0308": "ddot",
+    "\u030a": "mathring",
+    "\u030c": "check",
+    "\u20d6": "overleftarrow",
+    "\u20d7": "vec",
+    "\u20db": "dddot",
+    "\u20e1": "overleftrightarrow",
+    "\u20ee": "underleftarrow",
+    "\u20ef": "underrightarrow",
+    # -- LibreOffice and pandoc write these in place of the combining mark --
+    "`": "grave",
+    "´": "acute",
+    "^": "hat",
+    "~": "tilde",
+    "‾": "bar",
+    "˘": "breve",
+    "˙": "dot",
+    "¨": "ddot",
+    "ˇ": "check",
+}
+
+_LATEX_GROUP_CHARS = {
+    ("⏟", "bot"): "underbrace",
+    ("⏞", "top"): "overbrace",
+    ("→", "bot"): "underrightarrow",
+    ("→", "top"): "overrightarrow",
+    ("←", "bot"): "underleftarrow",
+    ("←", "top"): "overleftarrow",
+    ("↔", "bot"): "underleftrightarrow",
+    ("↔", "top"): "overleftrightarrow",
+}
+
+
+def _latex(e: etree._Element) -> str:
+    """The LaTeX of Office Math element `e`, with each symbol kept as the character Word stores.
+
+    An element that has no LaTeX form here, such as a box, gives the content of its children.
+    """
+    tag = e.tag.rpartition("}")[2] if isinstance(e.tag, str) else ""
+
+    def args(name: str) -> list[str]:
+        return [_latex(child) for child in e.findall(qn(f"m:{name}"))]
+
+    def arg(name: str) -> str:
+        return "".join(args(name))
+
+    def prop(name: str, default: str) -> str:
+        """The value of property `name` of `e`. Word leaves out one that has its default value."""
+        value = e.find(f"{qn(f'm:{tag}Pr')}/{qn(f'm:{name}')}")
+        return default if value is None else value.get(qn("m:val"), "")
+
+    def with_scripts(base: str, sub: str = "", sup: str = "") -> str:
+        # -- LaTeX rejects a second script on the same base --
+        base = f"{{{base}}}" if "_" in base or "^" in base else base or "{}"
+        return base + (f"_{{{sub}}}" if sub else "") + (f"^{{{sup}}}" if sup else "")
+
+    def is_brace(base: str) -> bool:
+        """True when `base`, the LaTeX of `m:e`, is a brace without a label, and nothing else."""
+        content = [c for c in e.iterfind(f"{qn('m:e')}/*") if not c.tag.endswith("Pr")]
+        if len(content) != 1 or not base.startswith(("\\underbrace{", "\\overbrace{")):
+            return False
+        limit = content[0].find(qn("m:lim"))
+        return content[0].tag == qn("m:groupChr") or (
+            limit is not None and "".join(limit.itertext()).strip() in ("⏟", "⏞")
+        )
+
+    # -- a tracked deletion of the structure itself, where the runs in it are deleted too --
+    if e.find(f"{qn(f'm:{tag}Pr')}/{qn('m:ctrlPr')}/{qn('w:del')}") is not None:
+        return ""
+
+    match tag:
+        case "t":
+            text = e.text or ""
+            ancestors = [a.tag for a in e.iterancestors() if a.tag != qn("w:ins")]
+            if text.strip() in _LATEX_FUNCTIONS and qn("m:fName") in ancestors:
+                return f"\\{text.strip()}"
+            text = text.translate(_LATEX_ESCAPES)
+            # -- `&` in a row of an equation array is an alignment point, as it is in LaTeX --
+            is_row_text = ancestors[:3] == [qn("m:r"), qn("m:e"), qn("m:eqArr")]
+            return text.replace("\\&", "&") if is_row_text else text
+        case "br":
+            return "\n"
+        case "del" | "moveFrom":  # -- tracked deletions, unread here as in the paragraph --
+            return ""
+        case "f" if prop("type", "bar") == "noBar":
+            return f"{{{arg('num')} \\atop {arg('den')}}}"
+        case "f":
+            return f"\\frac{{{arg('num')}}}{{{arg('den')}}}"
+        case "rad":
+            degree = arg("deg")
+            degree = f"{{{degree}}}" if "]" in degree else degree
+            return "\\sqrt" + (f"[{degree}]" if degree else "") + f"{{{arg('e')}}}"
+        case "sSub" | "sSup" | "sSubSup":
+            return with_scripts(arg("e"), arg("sub"), arg("sup"))
+        case "sPre":
+            return with_scripts("", arg("sub"), arg("sup")) + arg("e")
+        case "limLow" | "limUpp":
+            base, limit = arg("e"), arg("lim")
+            script, brace, stack = ("_", "⏟", "under") if tag == "limLow" else ("^", "⏞", "over")
+            if not limit:
+                return base
+            if limit == brace:
+                return f"\\{stack}brace{{{base}}}"
+            # -- the limit of an operator and the label of a brace are scripts on the command --
+            if base[:1] == "\\" and base[1:] in _LATEX_FUNCTIONS or is_brace(base):
+                return f"{base}{script}{{{limit}}}"
+            return f"\\{stack}set{{{limit}}}{{{base}}}"
+        case "nary":
+            # -- a hidden limit can still hold content --
+            sub, sup = (
+                arg(name) if prop(f"{name}Hide", "0") in _OFF_VALUES else ""
+                for name in ("sub", "sup")
+            )
+            return with_scripts(prop("chr", "∫"), sub, sup) + f" {arg('e')}"
+        case "func":
+            return f"{arg('fName')} {arg('e')}"
+        case "d":
+            begin, separator, end = (
+                prop(name, default).translate(_LATEX_ESCAPES)
+                for name, default in (("begChr", "("), ("sepChr", "|"), ("endChr", ")"))
+            )
+            return begin + separator.join(args("e")) + end
+        case "acc":
+            char = prop("chr", "\u0302")
+            if not char:
+                return arg("e")
+            command = _LATEX_ACCENTS.get(char, f"overset{{{char.translate(_LATEX_ESCAPES)}}}")
+            return f"\\{command}{{{arg('e')}}}"
+        case "groupChr":
+            char, position = prop("chr", "⏟"), prop("pos", "bot")
+            if not char:
+                return arg("e")
+            stack = "overset" if position == "top" else "underset"
+            stack += f"{{{char.translate(_LATEX_ESCAPES)}}}"
+            command = _LATEX_GROUP_CHARS.get((char, position), stack)
+            return f"\\{command}{{{arg('e')}}}"
+        case "phant" if prop("show", "1") in ("0", "off", "false"):
+            return ""
+        case "bar":
+            line = "overline" if prop("pos", "bot") == "top" else "underline"
+            return f"\\{line}{{{arg('e')}}}"
+        case "m" | "eqArr":
+            environment, rows = ("matrix", args("mr")) if tag == "m" else ("aligned", args("e"))
+            return f"\\begin{{{environment}}}" + " \\\\ ".join(rows) + f"\\end{{{environment}}}"
+        case "mr":
+            return " & ".join(args("e"))
+        case _:
+            return "".join(_latex(child) for child in e)
 
 
 def _content_control_children(sdt: BaseOxmlElement) -> list[BaseOxmlElement] | None:
@@ -1419,6 +1780,14 @@ def _paragraph_text(paragraph: Paragraph) -> str:
     """
     p = paragraph._p
     return "".join(e.text for e in _PARAGRAPH_TEXT_XPATH(p, depth=_text_box_depth(p)))
+
+
+def _iter_paragraph_texts(p: CT_P) -> Iterator[str]:
+    """Generate the text of `p`, then that of each paragraph in the text boxes anchored in it."""
+    yield _paragraph_text(Paragraph(p, None))  # pyright: ignore[reportArgumentType]
+    for text_box in _text_boxes(p):
+        for text_box_p in text_box.iterchildren(qn("w:p")):
+            yield from _iter_paragraph_texts(text_box_p)
 
 
 def _text_boxes(p: CT_P) -> list[etree._Element]:

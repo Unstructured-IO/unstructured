@@ -10,13 +10,16 @@ import sysconfig
 import tempfile
 import urllib.error
 import urllib.request
-from functools import lru_cache
-from typing import Final, List, Tuple
+from functools import lru_cache, wraps
+from typing import TYPE_CHECKING, Callable, Final, List, Protocol, Tuple, TypeVar, cast
 
 import spacy
 from filelock import FileLock
 
 from unstructured.partition.utils.config import env_config
+
+if TYPE_CHECKING:
+    from functools import _CacheInfo, _CacheParameters
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +75,14 @@ def _install_spacy_model() -> None:
     from installer.sources import WheelFile
     from installer.utils import get_launcher_kind
 
-    with tempfile.TemporaryDirectory() as tmp:
+    paths = sysconfig.get_paths()
+    site_packages = paths["purelib"]
+    # Keep staging on the destination filesystem. A cross-device move copies files
+    # one by one, exposing an incomplete package to readers outside the install lock.
+    with (
+        tempfile.TemporaryDirectory() as tmp,
+        tempfile.TemporaryDirectory(dir=site_packages) as staging,
+    ):
         whl_path = os.path.join(tmp, f"{_SPACY_MODEL_NAME}-{_SPACY_MODEL_VERSION}-py3-none-any.whl")
         logger.info("Downloading spaCy model %s %s …", _SPACY_MODEL_NAME, _SPACY_MODEL_VERSION)
         _download_with_timeout(_SPACY_MODEL_URL, whl_path)
@@ -85,9 +95,6 @@ def _install_spacy_model() -> None:
                 f"expected {_SPACY_MODEL_SHA256}, got {sha256}"
             )
 
-        # Install into a staging directory to avoid races with other processes
-        staging = os.path.join(tmp, "staging")
-        paths = sysconfig.get_paths()
         staged_paths = paths.copy()
         staged_paths["purelib"] = staging
         staged_paths["platlib"] = staging
@@ -100,13 +107,9 @@ def _install_spacy_model() -> None:
         with WheelFile.open(whl_path) as source:
             install(source=source, destination=destination, additional_metadata={})
 
-        # Move installed packages from staging into real site-packages.
-        # The caller holds the install lock so no other process races here.
-        # Any dst that already exists is a remnant of a previous failed install
-        # (spacy.load() just failed), so remove it before moving to avoid
-        # shutil.move placing src *inside* an existing directory.
-        site_packages = paths["purelib"]
-        for item in os.listdir(staging):
+        # spaCy discovers the model via its distribution metadata. Publish that
+        # last, after the complete package can be imported by the unlocked first load.
+        for item in sorted(os.listdir(staging), key=lambda name: name.endswith(".dist-info")):
             src = os.path.join(staging, item)
             dst = os.path.join(site_packages, item)
             try:
@@ -114,7 +117,7 @@ def _install_spacy_model() -> None:
                     shutil.rmtree(dst)
                 elif os.path.exists(dst):
                     os.remove(dst)
-                shutil.move(src, dst)
+                os.rename(src, dst)
             except OSError as exc:
                 raise RuntimeError(
                     f"Failed to install {_SPACY_MODEL_NAME} to {site_packages}: {exc}. "
@@ -220,17 +223,47 @@ def sent_tokenize(text: str) -> List[str]:
     return list(_tokenize_for_cache(text))
 
 
-@lru_cache(maxsize=CACHE_MAX_SIZE)
+_T = TypeVar("_T")
+
+
+class _CachedList(Protocol[_T]):
+    __name__: str
+    __qualname__: str
+
+    def __call__(self, text: str) -> List[_T]: ...
+    def __wrapped__(self, text: str) -> List[_T]: ...
+    def cache_clear(self) -> None: ...
+    def cache_info(self) -> _CacheInfo: ...
+    def cache_parameters(self) -> _CacheParameters: ...
+
+
+def _cache_list(func: Callable[[str], List[_T]]) -> _CachedList[_T]:
+    """Cache immutable values while keeping the public uncached list function."""
+
+    @lru_cache(maxsize=CACHE_MAX_SIZE)
+    def cached(text: str) -> Tuple[_T, ...]:
+        return tuple(func(text))
+
+    @wraps(func)
+    def wrapped(text: str) -> List[_T]:
+        return list(cached(text))
+
+    result = cast(_CachedList[_T], wrapped)
+    for name in ("cache_clear", "cache_info", "cache_parameters"):
+        setattr(result, name, getattr(cached, name))
+    return result
+
+
+@_cache_list
 def word_tokenize(text: str) -> List[str]:
-    """A wrapper around the spaCy word tokenizer with LRU caching enabled."""
+    """Return caller-owned tokens."""
     return [token.text for token in _process(text)]
 
 
-@lru_cache(maxsize=CACHE_MAX_SIZE)
+@_cache_list
 def pos_tag(text: str) -> List[Tuple[str, str]]:
-    """A wrapper around the spaCy POS tagger with LRU caching enabled."""
-    doc = _process(text)
-    return [(token.text, token.tag_) for token in doc]
+    """Return caller-owned part-of-speech tags."""
+    return [(token.text, token.tag_) for token in _process(text)]
 
 
 @lru_cache(maxsize=CACHE_MAX_SIZE)
