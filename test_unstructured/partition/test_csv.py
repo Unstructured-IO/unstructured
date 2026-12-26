@@ -46,6 +46,7 @@ from unstructured.documents.elements import Table
 from unstructured.errors import UnprocessableEntityError
 from unstructured.file_utils.encoding import EncodingDetectionWarning
 from unstructured.partition import csv as csv_module
+from unstructured.partition.auto import partition
 from unstructured.partition.csv import (
     _CsvPartitioningContext,
     _first_record_width,
@@ -203,6 +204,23 @@ def test_partition_csv_rejects_an_oversized_compressed_file_without_decompressin
         partition_csv(str(file_path))
 
     assert n_bytes_read <= csv_module._ENCODING_SAMPLE_BYTES + 4 * csv_module._CSV_CHUNK_CHARS
+
+
+@pytest.mark.parametrize(
+    "content_type", ["text/plain; charset=utf-8", "application/octet-stream; charset=utf-8"]
+)
+def test_partition_preserves_csv_detection_with_generic_upload_type(
+    content_type: str, mocker: MockFixture
+):
+    # Keep the MIME guess independent of the installed libmagic version.
+    mocker.patch("unstructured.file_utils.filetype._FileTypeDetectionContext.mime_type", "text/csv")
+    with open(example_doc_path("stanley-cups.csv"), "rb") as f:
+        elements = partition(file=io.BytesIO(f.read()), content_type=content_type)
+
+    (table,) = elements
+    assert isinstance(table, Table)
+    assert table.metadata.text_as_html == EXPECTED_TABLE
+    assert table.metadata.filetype is None
 
 
 @pytest.mark.parametrize(
