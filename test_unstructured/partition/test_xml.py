@@ -130,6 +130,42 @@ def test_partition_xml_does_not_apply_byte_encoding_to_text():
     assert [element.text for element in elements] == ["Café 中文"]
 
 
+@pytest.mark.parametrize(
+    "declaration",
+    ["ISO-8859-1", "windows-1252", "UTF-16", "UTF-32", "UTF-8"],
+)
+def test_partition_xml_text_ignores_a_conflicting_encoding_declaration(declaration: str):
+    """An already-decoded `text` is Unicode. Its encoding declaration must not be reapplied.
+
+    The text path encodes the string as UTF-8 for the parser. Trusting a declaration of
+    ISO-8859-1 or windows-1252 then reads those UTF-8 bytes as Latin-1 (`café` -> `cafÃ©`).
+    A UTF-16 or UTF-32 declaration does not match the UTF-8 bytes and used to raise
+    XMLSyntaxError.
+    """
+    text = f'<?xml version="1.0" encoding="{declaration}"?><root><item>Café 中文</item></root>'
+
+    elements = partition_xml(text=text, languages=["eng"])
+
+    assert [element.text for element in elements] == ["Café 中文"]
+
+
+def test_partition_xml_text_keeps_a_declared_document_longer_than_32kb():
+    """Rewriting the declaration has to cover the whole document, not only the first buffer.
+
+    On older libxml2, telling the parser the bytes are UTF-8 while the declaration still
+    says UTF-32 can succeed for about the first 32 KB and then drop the rest.
+    """
+    items = "".join(f"<item>Café 中文 {index}</item>" for index in range(3000))
+    text = f'<?xml version="1.0" encoding="UTF-32"?><root>{items}</root>'
+    assert len(text.encode("utf-8")) > 32 * 1024
+
+    elements = partition_xml(text=text, languages=["eng"])
+
+    assert len(elements) == 3000
+    assert elements[0].text == "Café 中文 0"
+    assert elements[-1].text == "Café 中文 2999"
+
+
 @pytest.mark.parametrize("filename", ["factbook.xml", "factbook-utf-16.xml"])
 def test_partition_xml_from_filename(filename: str):
     file_path = example_doc_path(filename)
