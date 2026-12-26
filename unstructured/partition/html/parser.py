@@ -354,8 +354,24 @@ class _ElementAccumulator:
         Delegates to the shared `category_depth_from_html_tag` helper so the v1 and v2 (ontology)
         HTML parsers compute `category_depth` identically.
         """
+        tag = self._element.tag
+        details_ancestor_count = 0
+        if ElementCls is Title:
+            # -- text anywhere in a `<summary>` label, such as inside a wrapping `<p>`, is placed by
+            # -- the `<details>` nesting of that label rather than by its own tag --
+            summary = (
+                self._element
+                if tag == "summary"
+                else next(self._element.iterancestors("summary"), None)
+            )
+            if summary is not None:
+                tag = "summary"
+                details_ancestor_count = sum(1 for _ in summary.iterancestors("details"))
         return category_depth_from_html_tag(
-            ElementCls, self._element.tag, list_ancestor_count=_list_item_depth(self._element)
+            ElementCls,
+            tag,
+            list_ancestor_count=_list_item_depth(self._element),
+            details_ancestor_count=details_ancestor_count,
         )
 
     @property
@@ -537,6 +553,61 @@ class Heading(Flow):
     """
 
     _ElementCls = Title
+
+
+class Summary(Heading):
+    """A `<summary>` element, the visible label of a `<details>` disclosure widget.
+
+    The label is a `Title` even when it follows an image (such as an expand/collapse icon) or is
+    wrapped in an ordinary block like `<p>`, `<div>` or `<h3>`, so each widget still starts a new
+    section when chunking by title.
+    """
+
+    def iter_elements(self) -> Iterator[Element]:
+        yield from self._iter_label_elements(self)
+
+    def _iter_label_elements(self, block: Flow) -> Iterator[Element]:
+        """Generate the elements in `block`, making its text a `Title`.
+
+        An image inside the text doesn't split the label. It is generated after the `Title`.
+        """
+        accum = block._element_accum
+        images: list[Element] = []  # -- images since the current run of text began --
+
+        def flush() -> Iterator[Element]:
+            yield from accum.flush(Title)
+            yield from images
+            images.clear()
+
+        q: deque[Flow | Phrasing] = deque(block)
+        text = block.text or ""
+        while True:
+            for node in block._iter_text_segments(text, q):
+                if isinstance(node, TextSegment):
+                    accum.add(node)
+                elif isinstance(node, Image) and accum._normalized_text:
+                    images.append(node)
+                else:
+                    yield from flush()
+                    yield node
+
+            if not q:
+                break
+
+            child = cast(Flow, q.popleft())
+            if isinstance(child, ImageBlock) and accum._normalized_text:
+                images.extend(child.iter_elements())
+            else:
+                yield from flush()
+                # -- descend into a plain or heading wrapper, so label text after an icon inside it
+                # -- is still a `Title`; a table, list, etc. keeps its own type --
+                if type(child) in (Flow, BlockItem, Heading):
+                    yield from self._iter_label_elements(child)
+                else:
+                    yield from child.iter_elements()
+            text = child.tail or ""
+
+        yield from flush()
 
 
 class ListBlock(Flow):
@@ -1473,8 +1544,10 @@ element_class_lookup.get_namespace(None).update(
         "title": RemovedPhrasing,  # -- document metadata; lands in `<body>` in malformed HTML --
         "video": RemovedPhrasing,  # -- content is fallback for browsers without video support --
         "xml": RemovedPhrasing,  # -- legacy "data island", like Office document-properties --
+        # -- disclosure widget: `<summary>` is its heading, the rest is ordinary flow content --
+        "details": Flow,
+        "summary": Summary,
         # -- removed block --
-        "details": RemovedBlock,  # -- likely boilerplate --
         "figure": RemovedBlock,
         "hr": RemovedBlock,
         "nav": RemovedBlock,
@@ -1482,6 +1555,5 @@ element_class_lookup.get_namespace(None).update(
         # -- removed form-related --
         "form": RemovedBlock,
         "input": RemovedBlock,
-        "summary": RemovedBlock,  # -- child of `details`
     }
 )
