@@ -722,10 +722,15 @@ class ListItemBlock(Flow):
             # -- around it here, so such an item gets the normal traversal.
             if self._starts_with_block_in_phrasing(q):
                 return False
-            # -- a source-less image with no alt text is not a blank paragraph. Skipping it would
-            # -- make the next block the list item's text, which the normal traversal does not do.
-            if self._starts_with_blank_image(text, q):
-                return False
+            # -- `_element_from_text_or_tail()` pops the leading phrasing, so remember it first.
+            # -- A source-less image is phrasing. When it produces no list-item text, the item
+            # -- still starts with an image, and the normal traversal must handle it. Nested text
+            # -- such as `<a><b>Product name</b></a>` does produce a list item, so that case stays.
+            leading_phrasing = []
+            for node in q:
+                if not node.is_phrasing:
+                    break
+                leading_phrasing.append(node)
 
             # -- use the accumulator of this list item to retain its list-nesting depth --
             list_item = next(self._element_from_text_or_tail(text, q, ListItem), None)
@@ -741,6 +746,11 @@ class ListItemBlock(Flow):
             if list_item is not None:
                 list_item.metadata.page_number = block._page_number
                 return list_item, [block._iter_block_items(q)]
+
+            # -- no list-item text, but an image was among the leading phrasing, including one
+            # -- wrapped in a span. The following block is not this item's leading text.
+            if any(self._contains_image(node) for node in leading_phrasing):
+                return False
 
             # -- every text, phrasing and child so far was blank or removed --
             if not q:
@@ -781,27 +791,11 @@ class ListItemBlock(Flow):
         )
 
     @staticmethod
-    def _starts_with_blank_image(text: str, q: deque[Flow | Phrasing]) -> bool:
-        """True when `text` is blank and an image with no alt text leads `q`.
-
-        A source-less image is phrasing so its alt can join the surrounding words. One with no alt
-        text contributes nothing, but it is still an image, not a blank paragraph that can be
-        skipped to reach a later block.
-        """
-        if text.strip():
-            return False
-        saw_image = False
-        for node in q:
-            if not node.is_phrasing:
-                break
-            if isinstance(node, ImageBlock):
-                if (node.get("alt") or "").strip():
-                    return False
-                saw_image = True
-                continue
-            if (getattr(node, "text", None) or "").strip() or (node.tail or "").strip():
-                return False
-        return saw_image
+    def _contains_image(node: Flow | Phrasing) -> bool:
+        """True when `node` is an `<img>` or contains one."""
+        if isinstance(node, ImageBlock):
+            return True
+        return any(isinstance(descendant, ImageBlock) for descendant in node.iterdescendants())
 
     @staticmethod
     def _starts_with_block_in_phrasing(q: deque[Flow | Phrasing]) -> bool:
@@ -856,14 +850,25 @@ class ImageBlock(Flow):
         """Alt text and tail of a source-less image, in place of a separate element.
 
         The alt value is passed through unchanged, including padding and a value that is only
-        whitespace, so the enclosing accumulator can keep the word boundaries. Emphasis follows
-        the same rule as other phrasing text: both the alt and the tail are annotated with the
-        emphasis that encloses this image.
+        whitespace, so the enclosing accumulator can keep the word boundaries. Outside `<pre>`, a
+        space is also placed on each side of the image so `Caption one<img>Caption two` does not
+        become one word. `<pre>` keeps the characters as written. Emphasis follows the same rule as
+        other phrasing text: both the alt and the tail are annotated with the emphasis that
+        encloses this image. The boundary spaces are not emphasized.
         """
+        separate_words = not self._inside_preformatted_text()
+        if separate_words:
+            yield TextSegment(" ", _emphasis_annotation(" ", enclosing_emphasis))
         if alt := self.get("alt"):
             yield TextSegment(alt, _emphasis_annotation(alt, enclosing_emphasis))
+        if separate_words:
+            yield TextSegment(" ", _emphasis_annotation(" ", enclosing_emphasis))
         if tail := self.tail:
             yield TextSegment(tail, _emphasis_annotation(tail, enclosing_emphasis))
+
+    def _inside_preformatted_text(self) -> bool:
+        """True when this image is inside a `<pre>` element."""
+        return any(ancestor.tag == "pre" for ancestor in self.iterancestors())
 
     def iter_elements(self) -> Iterator[Element]:
         """Generate an Image element based on `src`, `data-src`, and `alt`."""

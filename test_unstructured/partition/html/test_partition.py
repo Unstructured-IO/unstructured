@@ -467,11 +467,75 @@ def test_partition_html_preserves_alt_whitespace_inside_preformatted_text():
     """`<pre>` keeps the alt characters, including a value that is only spaces."""
     padded = partition_html(text='<pre>Total<img alt=" USD ">100</pre>', languages=[""])
     spaces = partition_html(text='<pre>Total<img alt="  ">100</pre>', languages=[""])
+    joined = partition_html(text="<pre>Caption one<img>Caption two</pre>", languages=[""])
 
     assert [element.category for element in padded] == ["CodeSnippet"]
     assert padded[0].text == "Total USD 100"
     assert [element.category for element in spaces] == ["CodeSnippet"]
     assert spaces[0].text == "Total  100"
+    assert [element.category for element in joined] == ["CodeSnippet"]
+    assert joined[0].text == "Caption oneCaption two"
+
+
+def test_partition_html_separates_words_around_a_sourceless_image():
+    """Outside `<pre>`, a source-less image is a word boundary even with no surrounding space."""
+    caption = partition_html(
+        text='<div>Caption one<img data-original="a.jpg">Caption two</div>',
+        languages=[""],
+    )
+    amount = partition_html(text='<p>Total<img alt="USD">100</p>', languages=[""])
+
+    assert [element.text for element in caption] == ["Caption one Caption two"]
+    assert [element.text for element in amount] == ["Total USD 100"]
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        '<ul><li><div><a href="/x"><b>Product name</b></a><img></div>'
+        "<p>Details of the item.</p></li></ul>",
+        '<ul><li><p><a href="/x"><span>Product name</span></a> '
+        '<img data-lazy-src="a.jpg" alt=""></p></li></ul>',
+        "<ul><li>Product name<img><p>Details of the item.</p></li></ul>",
+    ],
+)
+def test_partition_html_keeps_a_list_item_when_nested_text_precedes_a_sourceless_image(html: str):
+    """Leading text stays a ListItem when it is nested and a source-less image follows it."""
+    elements = partition_html(text=html, languages=[""])
+
+    assert elements[0].category == "ListItem"
+    assert elements[0].text == "Product name"
+    if len(elements) > 1:
+        assert elements[1].text == "Details of the item."
+        assert elements[1].metadata.parent_id == elements[0].id
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        "<ul><li><span><img></span><p>lead</p></li></ul>",
+        "<ul><li><img><p>lead</p></li></ul>",
+    ],
+)
+def test_partition_html_does_not_promote_text_after_a_leading_sourceless_image(html: str):
+    """Text after a leading image, wrapped or not, is not promoted to a ListItem."""
+    elements = partition_html(text=html, languages=[""])
+
+    assert [element.category for element in elements] == ["NarrativeText"]
+    assert elements[0].text == "lead"
+
+
+def test_partition_html_counts_sourceless_image_alt_as_link_text():
+    """Alt text of a source-less image inside a link is part of that link's text."""
+    elements = partition_html(
+        text='<p>See <a href="/diagram">the <img alt="diagram"></a> please.</p>',
+        languages=[""],
+    )
+
+    (element,) = elements
+    assert element.text == "See the diagram please."
+    assert element.metadata.link_texts == ["the diagram"]
+    assert element.metadata.link_urls == ["/diagram"]
 
 
 def test_partition_html_on_ideas_page():
