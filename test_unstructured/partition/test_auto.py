@@ -1,5 +1,4 @@
 # pyright: reportPrivateUsage=false
-
 from __future__ import annotations
 
 import json
@@ -30,6 +29,7 @@ from test_unstructured.unit_utils import (
     example_doc_path,
     function_mock,
     method_mock,
+    pdf_language_doc_path,
 )
 from unstructured.cleaners.core import clean_extra_whitespace
 from unstructured.documents.elements import (
@@ -1662,7 +1662,7 @@ def test_auto_partition_passes_user_provided_languages_arg_to_PDF():
     ],
 )
 def test_auto_partition_detects_pdf_language_per_element(strategy):
-    filename = example_doc_path("language-docs/fr_olap.pdf")
+    filename = pdf_language_doc_path(strategy)
 
     def _partition() -> list[Element]:
         return partition(
@@ -1700,19 +1700,26 @@ def test_auto_partition_languages_argument_default_to_None_when_omitted():
     assert all(e.text == "" for e in elements if e.metadata.languages is None)
 
 
-def test_auto_partition_default_does_not_overwrite_other_defaults():
+def test_auto_partition_default_does_not_overwrite_other_defaults(tmp_path):
     """`partition()` ["eng"] default does not overwrite ["auto"] default in other partitioners."""
     # the default for `languages` is ["auto"] in partition_text
     from unstructured.partition.text import partition_text
 
-    # Use a document that is primarily in a language other than English
-    file_path = example_doc_path("language-docs/UDHR_first_article_all.txt")
-    text_elements = partition_text(file_path)
-    assert text_elements[13].metadata.languages != ["eng"]
+    file_path = tmp_path / "french.txt"
+    file_path.write_text(
+        "La France est un pays européen dont la capitale est Paris. "
+        "Les habitants parlent français et apprécient la littérature, la cuisine et les arts. "
+        "Chaque région possède une histoire et des traditions qui lui sont propres.",
+        encoding="utf-8",
+    )
+    text_elements = partition_text(filename=str(file_path))
+    assert len(text_elements) > 0
+    assert text_elements[0].metadata.languages == ["fra"]
 
-    auto_elements = partition(file_path)
-    assert auto_elements[13].metadata.languages != ["eng"]
-    assert auto_elements[13].metadata.languages == text_elements[13].metadata.languages
+    auto_elements = partition(filename=str(file_path))
+    assert len(auto_elements) > 0
+    assert auto_elements[0].metadata.languages == ["fra"]
+    assert auto_elements[0].metadata.languages == text_elements[0].metadata.languages
 
 
 # ================================================================================================

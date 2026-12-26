@@ -36,7 +36,11 @@ from unstructured_inference.inference.elements import Rectangle
 from unstructured_inference.inference.layout import DocumentLayout, PageLayout
 from unstructured_inference.inference.layoutelement import LayoutElement
 
-from test_unstructured.unit_utils import assert_round_trips_through_JSON, example_doc_path
+from test_unstructured.unit_utils import (
+    assert_round_trips_through_JSON,
+    example_doc_path,
+    pdf_language_doc_path,
+)
 from unstructured.chunking.title import chunk_by_title
 from unstructured.documents.coordinates import PixelSpace
 from unstructured.documents.elements import (
@@ -491,9 +495,22 @@ def test_partition_pdf_outputs_valid_amount_of_elements_and_metadata_values(
                 _test(result)
 
 
+@pytest.fixture
+def stub_model_name_test_ocr(monkeypatch):
+    """Keep model selection independent of downstream OCR and page rendering."""
+
+    def passthrough(source, out_layout, **kwargs):
+        return out_layout
+
+    monkeypatch.setattr(ocr, "process_file_with_ocr", passthrough)
+    monkeypatch.setattr(ocr, "process_data_with_ocr", passthrough)
+    _stub_page_render(monkeypatch, lambda *args, **kwargs: [])
+
+
 @mock.patch.dict(os.environ, {"UNSTRUCTURED_HI_RES_MODEL_NAME": "checkbox"})
 def test_partition_pdf_with_model_name_env_var(
     monkeypatch,
+    stub_model_name_test_ocr,
 ):
     filename = example_doc_path("pdf/layout-parser-paper-fast.pdf")
     monkeypatch.setattr(pdf, "pdf_has_extractable_text", lambda *args, **kwargs: False)
@@ -576,6 +593,7 @@ def test_partition_pdf_render_too_large_error_is_unprocessable(monkeypatch):
 @pytest.mark.parametrize("model_name", ["checkbox", "yolox"])
 def test_partition_pdf_with_model_name(
     monkeypatch,
+    stub_model_name_test_ocr,
     model_name,
 ):
     filename = example_doc_path("pdf/layout-parser-paper-fast.pdf")
@@ -606,7 +624,7 @@ def test_partition_pdf_with_model_name(
             assert mock_process.call_args[1]["model_name"] == model_name
 
 
-def test_partition_pdf_with_hi_res_model_name(monkeypatch):
+def test_partition_pdf_with_hi_res_model_name(monkeypatch, stub_model_name_test_ocr):
     filename = example_doc_path("pdf/layout-parser-paper-fast.pdf")
     monkeypatch.setattr(pdf, "pdf_has_extractable_text", lambda *args, **kwargs: False)
     with mock.patch.object(
@@ -621,7 +639,7 @@ def test_partition_pdf_with_hi_res_model_name(monkeypatch):
         assert mock_process.call_args[1]["model_name"] == "checkbox"
 
 
-def test_partition_pdf_or_image_with_hi_res_model_name(monkeypatch):
+def test_partition_pdf_or_image_with_hi_res_model_name(monkeypatch, stub_model_name_test_ocr):
     filename = example_doc_path("pdf/layout-parser-paper-fast.pdf")
     monkeypatch.setattr(pdf, "pdf_has_extractable_text", lambda *args, **kwargs: False)
     with mock.patch.object(
@@ -945,7 +963,7 @@ def test_partition_pdf_strategies_keep_languages_metadata(strategy):
     ],
 )
 def test_partition_pdf_detects_document_language(strategy):
-    filename = example_doc_path("language-docs/fr_olap.pdf")
+    filename = pdf_language_doc_path(strategy)
     elements = pdf.partition_pdf(
         filename=filename,
         url=None,
@@ -966,7 +984,7 @@ def test_partition_pdf_detects_document_language(strategy):
     ],
 )
 def test_partition_pdf_detects_language_per_element(strategy):
-    filename = example_doc_path("language-docs/fr_olap.pdf")
+    filename = pdf_language_doc_path(strategy)
     elements = pdf.partition_pdf(
         filename=filename,
         url=None,
@@ -987,15 +1005,21 @@ def test_partition_pdf_detects_language_per_element(strategy):
     ],
 )
 def test_partition_pdf_hi_res_ocr_mode_with_table_extraction(ocr_mode):
-    filename = example_doc_path("pdf/layout-parser-paper.pdf")
+    # Fixture pages 1, 2, and 3 contain original paper pages 5, 6, and 8.
+    original_pages = dict(enumerate((5, 6, 8), start=1))
+    filename = example_doc_path("pdf/layout-parser-paper-tables.pdf")
     elements = pdf.partition_pdf(
         filename=filename,
         ocr_mode=ocr_mode,
         strategy=PartitionStrategy.HI_RES,
         infer_table_structure=True,
     )
-    table = [el.metadata.text_as_html for el in elements if el.metadata.text_as_html]
-    assert len(table) == 2
+    assert {el.metadata.page_number for el in elements} == set(original_pages)
+    tables = [el for el in elements if el.category == ElementType.TABLE]
+    assert [original_pages[el.metadata.page_number] for el in tables] == [5, 8]
+    table = [el.metadata.text_as_html for el in tables]
+    assert all(table)
+    assert len([el for el in elements if el.metadata.text_as_html]) == 2
     assert "<table><thead><tr>" in table[0]
     assert "</thead><tbody><tr>" in table[0]
     assert "Layouts of history Japanese documents" in table[0]
