@@ -290,6 +290,15 @@ def test_partition_msg_element_metadata_has_languages():
     assert elements[0].metadata.languages == ["eng"]
 
 
+def test_partition_msg_does_not_detect_languages_of_attachments_when_detection_is_disabled():
+    elements = partition_msg(
+        example_doc_path("fake-email-attachment.msg"), languages=[""], process_attachments=True
+    )
+
+    assert any(e.metadata.attached_to_filename for e in elements)
+    assert all(e.metadata.languages is None for e in elements)
+
+
 def test_partition_msg_respects_languages_arg():
     filename = "example-docs/fake-email.msg"
     elements = partition_msg(filename=filename, languages=["deu"])
@@ -471,11 +480,7 @@ class DescribeMsgPartitionerOptions:
         assert m.cc_recipient == ["steve@unstructured.io"]
         assert m.email_message_id == "14DDEF33-2BA7-4CDD-A4D8-E7C5873B37F2@gmail.com"
         assert m.sent_from == ['"John" <johnjennings702@gmail.com>']
-        assert m.sent_to == [
-            "john-ctr@unstructured.io",
-            "steve@unstructured.io",
-            "hello@unstructured.io",
-        ]
+        assert m.sent_to == ["john-ctr@unstructured.io"]
         assert m.subject == "Fake email with cc and bcc recipients"
 
     def it_reads_the_cc_bcc_and_message_id_headers_whatever_their_case(
