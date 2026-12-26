@@ -255,7 +255,11 @@ def partition_pdf(
         The margin is specified relative to the height of a line.
     pdfminer_char_margin
         If two characters are closer together than this margin they are considered part of
-        the same line. The margin is specified relative to the width of the character.
+        the same line. The margin is specified relative to the character width. If `fast`
+        splits a justified line into separate elements, try increasing the margin in small
+        steps (for example, from the PDFMiner default of 2.0 to 2.5). Check whether a larger
+        margin also joins text across columns or table cells. This setting also affects the
+        PDF text layer read by `hi_res`.
     pdfminer_line_overlap
         If two characters have more overlap than this they are considered to be on the same line.
         The overlap is specified relative to the minimum height of both characters.
