@@ -276,6 +276,24 @@ class DescribeSanitizeHtmlFragment:
         )
         assert cleaned.count("rel=") == 1
 
+    def it_adds_missing_values_to_existing_rel_on_blank_target_links(self):
+        cleaned = sanitize_html_fragment(
+            '<a href="https://example.com" target="_blank" rel="nofollow">x</a>'
+        )
+        assert cleaned == (
+            '<a href="https://example.com" target="_blank" rel="nofollow noopener noreferrer">x</a>'
+        )
+
+    def it_preserves_preformatted_newlines_when_adding_rel(self):
+        """Adding rel preserves the text of adjacent preformatted blocks."""
+        cleaned = sanitize_html_fragment('<pre>\n\n  code</pre><a target="_blank">x</a>')
+        assert cleaned == '<pre>\n  code</pre><a target="_blank" rel="noopener noreferrer">x</a>'
+
+    def it_splits_rel_values_on_html_whitespace(self):
+        """A nonbreaking space is part of an HTML rel token."""
+        cleaned = sanitize_html_fragment('<a target="_blank" rel="noopener&nbsp;next">x</a>')
+        assert cleaned == '<a target="_blank" rel="noopener&nbsp;next noopener noreferrer">x</a>'
+
     def it_filters_inline_styles(self):
         cleaned = sanitize_html_fragment(
             '<p style="position:fixed;inset:0;z-index:9999;color:red">x</p>'
