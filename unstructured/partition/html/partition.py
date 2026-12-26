@@ -77,9 +77,10 @@ def partition_html(
     encoding
         The source encoding for filename, file, or URL bytes. When None, local files use
         best-effort detection, and URLs use the charset in the response's Content-Type header.
-        A response that declares no charset is read as UTF-8 when it is valid UTF-8, and as
-        ISO-8859-1 otherwise. An explicit encoding is decoded strictly and is never replaced by
-        an automatic guess.
+        A response that declares no charset is read as UTF-8 when it is valid UTF-8, otherwise in
+        the encoding the page names in a <meta> tag or XML declaration when it is valid in that
+        encoding, and otherwise as ISO-8859-1. An explicit encoding is decoded strictly and is
+        never replaced by an automatic guess.
     skip_headers_and_footers
         If True, ignores any content that is within <header> or <footer> tags
 
@@ -185,7 +186,7 @@ class HtmlPartitionerOptions:
             if content_type.partition(",")[0].partition(";")[0].strip().lower() != "text/html":
                 raise ValueError(f"Expected content type text/html. Got {content_type}.")
 
-            return read_response_text(response, encoding=self._encoding)
+            return read_response_text(response, encoding=self._encoding, is_html=True)
 
         raise ValueError("Exactly one of filename, file, text, or url must be specified.")
 

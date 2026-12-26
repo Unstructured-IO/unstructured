@@ -8,6 +8,8 @@ import io
 import os
 import pathlib
 import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any, Optional
 
 import pytest
@@ -406,6 +408,174 @@ def test_partition_html_from_url_keeps_decoding_a_page_that_is_not_UTF_8_as_befo
     elements = partition_html(url="https://example.com")
 
     assert [e.text for e in elements] == [text]
+
+
+@pytest.mark.parametrize(
+    ("declared", "codec", "text"),
+    [
+        ("Shift_JIS", "shift_jis", "会議室の予約を確認しました。"),
+        ("windows-1251", "cp1251", "Привет, как дела у вас сегодня?"),
+        # -- "①", "髙" and "㈱" are in Windows code page 932, which browsers use for this name --
+        ("Shift_JIS", "cp932", "①髙橋㈱の会議室を予約しました。"),
+    ],
+)
+def test_partition_html_from_url_reads_a_page_in_the_encoding_it_declares(
+    page_server: PageServer, declared: str, codec: str, text: str
+):
+    page_server.body = f'<html><head><meta charset="{declared}"></head><p>{text}</p>'.encode(codec)
+
+    elements = partition_html(url=page_server.url)
+
+    assert [e.text for e in elements] == [text]
+
+
+@pytest.mark.parametrize(
+    ("declared", "content", "text"),
+    [
+        # -- both codecs of a pair read these bytes, but only the larger one as browsers do --
+        ("gb2312", b"\xd6\xd0\xa1\xa4\xb9\xfa", "中·国"),
+        ("gb2312", b"\xd6\xd0\xa1\xaa\xb9\xfa", "中—国"),
+        ("Shift_JIS", b"10\x81\x6020", "10～20"),
+        ("big5", b"\xa4\xa4\xc6\xa1", "中①"),
+    ],
+)
+def test_partition_html_from_url_prefers_the_codec_that_browsers_use_for_a_name(
+    safe_get_: Mock, declared: str, content: bytes, text: str
+):
+    page = f'<meta charset="{declared}"><p>'.encode() + content + b"</p>"
+    safe_get_.return_value = http_response(page, "text/html")
+
+    elements = partition_html(url="https://example.com")
+
+    assert [e.text for e in elements] == [text]
+
+
+def test_partition_html_from_url_falls_back_to_the_declared_codec(safe_get_: Mock):
+    # -- The larger codec for "big5" can't read C6 CF. A browser shows another character for these
+    # -- two bytes than "big5" does, but without the fallback the whole page would be unreadable --
+    text = "這是中文".encode("big5") + b"\xc6\xcf" + "網頁".encode("big5")
+    page = b'<meta charset="big5"><p>' + text + b"</p>"
+    safe_get_.return_value = http_response(page, "text/html")
+
+    elements = partition_html(url="https://example.com")
+
+    assert elements[0].text.startswith("這是中文")
+    assert elements[0].text.endswith("網頁")
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        '<meta http-equiv="Content-Type" content="text/html; charset=windows-1251">',
+        "<META CONTENT=text/html;charset=windows-1251 HTTP-EQUIV=content-type>",
+        # -- the first attribute and the first tag count --
+        '<meta charset="windows-1251" charset="koi8-r"><meta charset="koi8-r">',
+        '<meta name="description" content="charset=koi8-r"><meta charset="windows-1251">',
+        '<?xml version="1.0" encoding="windows-1251"?>',
+        # -- the `<meta>` tag comes first, as in a browser --
+        '<?xml version="1.0" encoding="koi8-r"?><meta charset="windows-1251">',
+        # -- the first declaration is commented out --
+        '<!-- <meta charset="koi8-r"> --><meta charset="windows-1251">',
+        # -- these two are complete, empty comments --
+        '<!--><meta charset="windows-1251"><!-- end -->',
+        '<!---><meta charset="windows-1251"><!-- end -->',
+        # -- only what is left without the comments counts towards the 2048 bytes searched --
+        f'<script>{"x" * 1500}</script><!--{"x" * 1500}--><meta charset="windows-1251">',
+    ],
+    ids=[
+        *("http-equiv", "unquoted", "first-counts", "after-a-description", "xml-declaration"),
+        *("xml-and-meta", "after-a-comment", "empty-1", "empty-2", "late"),
+    ],
+)
+def test_partition_html_from_url_finds_the_encoding_a_page_declares(safe_get_: Mock, head: str):
+    text = "Привет, как дела у вас сегодня?"
+    safe_get_.return_value = http_response(f"{head}<p>{text}</p>".encode("cp1251"), "text/html")
+
+    elements = partition_html(url="https://example.com")
+
+    assert [e.text for e in elements] == [text]
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        '<meta name="description" content="Export using charset=windows-1251">',
+        '<meta content="text/html; charset=windows-1251">',
+        '<meta http-equiv="refresh" content="9; url=/?charset=windows-1251">',
+        '<meta data-charset="windows-1251">',
+        """<script>const tag = '<meta charset="windows-1251">'</script>""",
+        '<title>About <meta charset="windows-1251"></title>',
+        """<div title='<meta charset="windows-1251">'></div>""",
+        # -- an XML declaration has to be the first thing in the page --
+        '\n<?xml version="1.0" encoding="windows-1251"?>',
+        '<!-- --><?xml version="1.0" encoding="windows-1251"?>',
+        # -- `HTMLParser` raises `AssertionError` for this one in older Python releases --
+        "<![x[ ]]>",
+        # -- only the last ">" is past the 2048 bytes searched --
+        f'<style>{"x" * 2005}</style><meta charset="windows-1251">',
+    ],
+    ids=[
+        *("description", "no-http-equiv", "other-http-equiv", "data-charset", "script", "title"),
+        *("attribute", "xml-after-space", "xml-after-comment", "broken-markup", "cut-off"),
+    ],
+)
+def test_partition_html_from_url_ignores_a_charset_that_is_not_a_declaration(
+    safe_get_: Mock, head: str
+):
+    text = "Le café est fermé."
+    safe_get_.return_value = http_response(f"{head}<p>{text}</p>".encode("latin-1"), "text/html")
+
+    elements = partition_html(url="https://example.com")
+
+    assert elements[-1].text == text
+
+
+@pytest.mark.parametrize(
+    ("content_type", "codec"),
+    [
+        # -- the charset in the header comes first --
+        ("text/html; charset=windows-1252", "cp1252"),
+        # -- and so does valid UTF-8 --
+        ("text/html", "utf-8"),
+    ],
+)
+def test_partition_html_from_url_prefers_the_header_and_UTF_8_to_the_encoding_a_page_declares(
+    safe_get_: Mock, content_type: str, codec: str
+):
+    text = "Le café de la gare est fermé."
+    page = f'<meta charset="windows-1251"><p>{text}</p>'.encode(codec)
+    safe_get_.return_value = http_response(page, content_type)
+
+    elements = partition_html(url="https://example.com")
+
+    assert [e.text for e in elements] == [text]
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        '<meta charset="utf-16">',
+        '<meta charset="no-such-encoding">',
+        # -- `codecs.lookup()` raises `ValueError` for this one --
+        '<meta charset="a\0b">',
+        '<!-- <meta charset="windows-1251"> -->',
+        '<p>One</p><!-- not closed <meta charset="windows-1251">',
+        # -- "é " is not valid Shift_JIS --
+        '<meta charset="shift_jis">',
+    ],
+    ids=["utf-16", "unknown", "NUL", "comment", "open-comment", "not-valid"],
+)
+def test_partition_html_from_url_ignores_a_declaration_it_cannot_use(safe_get_: Mock, head: str):
+    page = f"<p>Le café est ici.</p>{head}".encode("latin-1")
+    # -- Python reads any page with an even number of bytes as UTF-16 without an error, so make the
+    # -- number even for this to test anything --
+    page += b" " * (len(page) % 2)
+    page.decode("utf-16-le")
+    safe_get_.return_value = http_response(page, "text/html")
+
+    elements = partition_html(url="https://example.com")
+
+    assert elements[0].text == "Le café est ici."
 
 
 # ================================================================================================
@@ -2429,6 +2599,42 @@ def opts_args() -> dict[str, Any]:
         "skip_headers_and_footers": False,
         "detection_origin": None,
     }
+
+
+class PageServer:
+    """What the `page_server` fixture serves, as `text/html` without a charset."""
+
+    body: bytes = b""
+    url: str = ""
+
+
+@pytest.fixture
+def page_server(monkeypatch: pytest.MonkeyPatch):
+    """An HTTP server on this machine that answers each GET with `PageServer.body`."""
+    page = PageServer()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(page.body)))
+            self.end_headers()
+            self.wfile.write(page.body)
+
+        def log_message(self, format: str, *args: Any):
+            pass
+
+    monkeypatch.setenv("UNSTRUCTURED_ALLOW_PRIVATE_URL", "1")
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    page.url = f"http://127.0.0.1:{server.server_port}"
+    thread = threading.Thread(target=lambda: server.serve_forever(poll_interval=0.01), daemon=True)
+    thread.start()
+    try:
+        yield page
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
 
 
 @pytest.fixture
