@@ -374,6 +374,70 @@ def test_partition_email_reads_gbk_text_in_a_text_attachment_labelled_as_gb2312(
     assert attached == ["朱镕基总理访问东京"]
 
 
+@pytest.mark.parametrize("charset", ["iso-8859-1", "latin1"])
+@pytest.mark.parametrize("subtype", ["plain", "html"])
+@pytest.mark.parametrize("cte", ["8bit", "base64", "quoted-printable"])
+def test_partition_email_reads_windows_1252_text_in_a_part_labelled_as_iso_8859_1(
+    charset: str, subtype: str, cte: str
+):
+    text = "Coste: 50 € “hola” – fin"
+    body = text if subtype == "plain" else f"<html><body><p>{text}</p></body></html>"
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content(body.encode("cp1252"), maintype="text", subtype=subtype, cte=cte)
+    msg.set_param("charset", charset)
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()))
+
+    assert elements[0].text == text
+
+
+@pytest.mark.parametrize(
+    ("charset", "payload", "expected_value"),
+    [
+        ("iso-8859-1", b"Un caf\xe9 con le\xf1a", "Un café con leña"),
+        # -- 0xB3 is "ł" in ISO-8859-2 and "³" in Windows-1252 --
+        ("iso-8859-2", b"Sto z\xb3oty \x80", "Sto złoty \x80"),
+        # -- Windows-1252 does not define 0x81, so the whole part is still read as ISO-8859-1 --
+        ("iso-8859-1", b"Coste: 50 \x80 \x81", "Coste: 50 \x80 \x81"),
+    ],
+)
+def test_partition_email_keeps_reading_other_text_in_its_declared_charset(
+    charset: str, payload: bytes, expected_value: str
+):
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content(payload, maintype="text", subtype="plain", cte="base64")
+    msg.set_param("charset", charset)
+
+    assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == expected_value
+
+
+def test_partition_email_reads_UTF_8_text_in_a_part_labelled_as_iso_8859_1():
+    text = "it’s a café, 50 €"
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content(text.encode("utf-8"), maintype="text", subtype="plain", cte="base64")
+    msg.set_param("charset", "iso-8859-1")
+
+    assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == text
+
+
+def test_partition_email_reads_windows_1252_text_in_a_text_attachment_labelled_as_iso_8859_1():
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content("See the attached notes.")
+    msg.add_attachment(
+        "Coste: 50 €".encode("cp1252"), maintype="text", subtype="plain", filename="notes.txt"
+    )
+    next(msg.iter_attachments()).set_param("charset", "iso-8859-1")
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()), process_attachments=True)
+
+    attached = [e.text for e in elements if e.metadata.filename == "notes.txt"]
+    assert attached == ["Coste: 50 €"]
+
+
 def test_partition_email_ignores_the_charset_label_of_an_attachment_that_is_not_text():
     # -- the label holds a NUL character, for which `codecs.lookup()` raises ValueError --
     raw = (
