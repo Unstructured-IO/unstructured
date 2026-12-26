@@ -248,10 +248,21 @@ def test_partition_md_finds_a_fence_in_a_footnote_or_definition(text: str, exten
         "> <!--\n> ```\n> -->",
         "<!-- a -->",
         "<pre>\n\n```\n</pre>",
+        "<pre>\n</style>\n```\n</pre>",
+        "<script>\n```\n</script >",
         "<div>\n```\n</div>",
         "<details>\n<summary>More</summary>\n\nText\n\n</details>",
     ],
-    ids=["comment", "comment-in-a-blockquote", "one-line-comment", "pre", "div", "details"],
+    ids=[
+        "comment",
+        "comment-in-a-blockquote",
+        "one-line-comment",
+        "pre",
+        "other-end-tag-in-pre",
+        "space-in-end-tag",
+        "div",
+        "details",
+    ],
 )
 def test_partition_md_does_not_look_for_a_fence_in_raw_html(html: str):
     elements = partition_md(text=f"{html}\n\n- - -\n\nFruit:\n- apple", languages=[""])

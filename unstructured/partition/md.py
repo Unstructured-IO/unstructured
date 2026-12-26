@@ -66,8 +66,6 @@ class _CodeLineFinder(Preprocessor):
 
     FENCE_RE = re.compile(r"[ ]{0,3}(`{3,}(?=[^`]*$)|~{3,})")
     HTML_RE = re.compile(r"[ ]{0,3}<(!--|/?[a-zA-Z][a-zA-Z0-9]*)")
-    COMMENT_END_RE = re.compile(r".*-->")
-    RAW_TEXT_END_RE = re.compile(r".*</(?:pre|script|style|textarea)>", re.IGNORECASE)
     BLANK_RE = re.compile(r"[ ]*$")
 
     def __init__(self, md: markdown.Markdown, code_lines: set[str]):
@@ -161,10 +159,10 @@ class _CodeLineFinder(Preprocessor):
 
         match = self.HTML_RE.match(line, start)
         tag = match.group(1).lstrip("/").lower() if match else ""
-        if tag == "!--":
-            end_re = self.COMMENT_END_RE
-        elif tag in ("pre", "script", "style", "textarea"):
-            end_re = self.RAW_TEXT_END_RE
+        if tag in ("!--", "pre", "script", "style", "textarea"):
+            # -- an end tag can have more in it, like "</script >" --
+            end = "-->" if tag == "!--" else rf"</{tag}(?:[\s/>]|$)"
+            end_re = re.compile(f".*{end}", re.IGNORECASE)
         elif self.md.is_block_level(tag):
             end_re = self.BLANK_RE
         else:
