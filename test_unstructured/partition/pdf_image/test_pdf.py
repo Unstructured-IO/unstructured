@@ -53,6 +53,7 @@ from unstructured.documents.elements import (
     Header,
     ListItem,
     NarrativeText,
+    Table,
     Text,
     Title,
 )
@@ -1599,6 +1600,111 @@ def test_partition_pdf_with_all_number_table_and_ocr_only_strategy():
     # numerical values with `strategy=PartitionStrategy.OCR_ONLY`
     filename = example_doc_path("pdf/all-number-table.pdf")
     assert pdf.partition_pdf(filename, strategy=PartitionStrategy.OCR_ONLY)
+
+
+def _pdf_with_table_columns_as_text_blocks(rows: list[list[str]]) -> bytes:
+    """One-page PDF with a ruled table whose lines are so close that pdfminer reads each column
+    as one text block."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=612, height=792)
+    fonts = DictionaryObject(
+        {
+            NameObject(name): DictionaryObject(
+                {
+                    NameObject("/Type"): NameObject("/Font"),
+                    NameObject("/Subtype"): NameObject("/Type1"),
+                    NameObject("/BaseFont"): NameObject(base_font),
+                }
+            )
+            for name, base_font in (("/F1", "/Helvetica"), ("/F2", "/Helvetica-Bold"))
+        }
+    )
+    page[NameObject("/Resources")] = DictionaryObject({NameObject("/Font"): fonts})
+
+    def text(font: str, size: int, x: int, y: int, value: str) -> str:
+        return f"BT /{font} {size} Tf {x} {y} Td ({value}) Tj ET"
+
+    bottom = 579 - 13 * (len(rows) - 1) - 8
+    content = [
+        text("F2", 16, 80, 700, "Annual Sales by Region"),
+        text("F1", 11, 80, 670, "The table below lists unit sales for each region by year."),
+        *(
+            text("F1" if r else "F2", 11, x, 579 - 13 * r, cell)
+            for r, row in enumerate(rows)
+            for x, cell in zip((90, 260, 380, 500), row)
+        ),
+        *(f"80 {y} m 560 {y} l S" for y in (600, 575, bottom)),
+        *(f"{x} 600 m {x} {bottom} l S" for x in (80, 560)),
+        text("F1", 11, 80, bottom - 30, "Figures are in thousands of units."),
+    ]
+    stream = DecodedStreamObject()
+    stream.set_data("\n".join(content).encode())
+    page[NameObject("/Contents")] = writer._add_object(stream)
+    buffer = io.BytesIO()
+    writer.write(buffer)
+    return buffer.getvalue()
+
+
+def test_partition_pdf_hi_res_reads_table_text_by_rows():
+    rows = [
+        ["Region", "2021", "2022", "2023"],
+        ["North", "1,204", "1,350", "1,512"],
+        ["South", "980", "1,045", "1,110"],
+        ["East", "1,530", "1,610", "1,705"],
+        ["West", "870", "925", "990"],
+        ["Total", "4,584", "4,930", "5,317"],
+    ]
+
+    elements = pdf.partition_pdf(
+        file=io.BytesIO(_pdf_with_table_columns_as_text_blocks(rows)),
+        strategy=PartitionStrategy.HI_RES,
+        infer_table_structure=True,
+    )
+
+    (table,) = [e for e in elements if isinstance(e, Table)]
+    assert table.text == " ".join(" ".join(row) for row in rows)
+    (table_chunk,) = [c for c in chunk_by_title(elements) if isinstance(c, Table)]
+    assert table_chunk.text == table.text
+
+
+@pytest.mark.parametrize(
+    ("links", "expected_text"),
+    [
+        ([], "Item 2022 2021 Revenue 100 90 Costs 40 35"),
+        (
+            [
+                {
+                    "bbox": (10, 30, 40, 40),
+                    "text": "Revenue",
+                    "url": "https://x.io",
+                    "start_index": 5,
+                }
+            ],
+            "Item Revenue Costs 2022 100 40 2021 90 35",
+        ),
+    ],
+)
+def test_document_to_element_list_reorders_table_text_only_without_links(links, expected_text):
+    table = LayoutElement.from_coords(
+        0, 0, 200, 100, text="Item Revenue Costs 2022 100 40 2021 90 35", type="Table"
+    )
+    table.text_as_html = (
+        "<table><tr><td>Item</td><td>2022</td><td>2021</td></tr>"
+        "<tr><td>Revenue</td><td>100</td><td>90</td></tr>"
+        "<tr><td>Costs</td><td>40</td><td>35</td></tr></table>"
+    )
+    page = PageLayout(number=1, image=MockImage())
+    page.elements_array = layout.LayoutElements.from_list([table])
+
+    (element,) = pdf.document_to_element_list(
+        DocumentLayout.from_pages([page]), layouts_links=[links]
+    )
+
+    assert element.text == expected_text
+    assert len(element.metadata.links) == len(links)
+    for link in element.metadata.links:
+        start = link["start_index"]
+        assert element.text[start : start + len(link["text"])] == link["text"]
 
 
 # As of pdfminer 221105, this pdf throws an error and requires a workaround
