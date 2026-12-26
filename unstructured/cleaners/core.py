@@ -448,14 +448,23 @@ def remove_sentence_punctuation(s: str, exclude_punctuation: Optional[list]) -> 
     return s
 
 
+# Whitespace that separates words but is not a plain space: NBSP, line breaks, tabs,
+# vertical tabs and form feeds. Both cleaners use this set so link offsets stay aligned
+# with the cleaned text.
+_EXTRA_WHITESPACE = "\xa0\r\n\t\v\f"
+_EXTRA_WHITESPACE_CHARS = frozenset(_EXTRA_WHITESPACE)
+_EXTRA_WHITESPACE_RE = re.compile(f"[{_EXTRA_WHITESPACE}]")
+
+
 def clean_extra_whitespace(text: str) -> str:
     """Cleans extra whitespace characters that appear between words.
 
     Example
     -------
     ITEM 1.     BUSINESS -> ITEM 1. BUSINESS
+    ITEM\\t1.\\tBUSINESS -> ITEM 1. BUSINESS
     """
-    cleaned_text = re.sub(r"[\xa0\r\n]", " ", text)
+    cleaned_text = _EXTRA_WHITESPACE_RE.sub(" ", text)
     cleaned_text = re.sub(r"([ ]{2,})", " ", cleaned_text)
     return cleaned_text.strip()
 
@@ -623,8 +632,9 @@ def clean_extra_whitespace_with_index_run(text: str) -> Tuple[str, np.ndarray]:
            4., 4., 4.]))
     """
 
-    # Replace non-breaking space and line breaks with a space (using translation table for speed)
-    translate_table = {ord("\xa0"): ord(" "), ord("\r"): ord(" "), ord("\n"): ord(" ")}
+    # Replace non-breaking space, line breaks, tabs, vertical tabs and form feeds
+    # with a space (using translation table for speed). Same set as clean_extra_whitespace().
+    translate_table = {ord(char): ord(" ") for char in _EXTRA_WHITESPACE_CHARS}
     cleaned_text = text.translate(translate_table)
     # Collapse multiple spaces into one (keeps only single runs)
     cleaned_text = re.sub(r"([ ]{2,})", " ", cleaned_text)
@@ -635,7 +645,7 @@ def clean_extra_whitespace_with_index_run(text: str) -> Tuple[str, np.ndarray]:
 
     cleaned_len = len(cleaned_text)
 
-    ws_chars = {"\xa0", "\r", "\n"}  # For a quick lookup
+    ws_chars = _EXTRA_WHITESPACE_CHARS  # For a quick lookup
 
     distance = 0
     original_index = 0
