@@ -57,6 +57,8 @@ def partition_md(
     languages: Optional[list[str]] = None,
     *,
     encoding: str | None = None,
+    headers: dict[str, str] = {},
+    ssl_verify: bool = True,
     **kwargs: Any,
 ) -> list[Element]:
     """Partitions a markdown file into its constituent elements
@@ -82,6 +84,10 @@ def partition_md(
         A response that declares no charset is read as UTF-8 when it is valid UTF-8, and as
         ISO-8859-1 otherwise. An explicit encoding is decoded strictly and is never replaced by
         an automatic guess.
+    headers
+        The HTTP headers to be used in the HTTP request when `url` is specified.
+    ssl_verify
+        If False, SSL verification is disabled in the HTTP request when `url` is specified.
 
     Other keyword arguments are forwarded to ``partition_html``. In addition, ``extensions`` may be
     passed to ``markdown.markdown()`` as a list of registered extension names (``str``) and/or
@@ -108,7 +114,7 @@ def partition_md(
         _, text = read_txt_file(file=file, encoding=encoding)
 
     elif url is not None:
-        response = safe_get(url)
+        response = safe_get(url, headers=headers, verify=ssl_verify)
         if not response.ok:
             raise ValueError(f"URL return an error: {response.status_code}")
 

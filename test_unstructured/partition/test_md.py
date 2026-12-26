@@ -114,6 +114,28 @@ def test_partition_md_from_url():
     assert all(e.metadata.filename is None for e in elements)
 
 
+def test_partition_md_from_url_uses_headers_and_ssl_verify():
+    response = MockResponse(
+        text="# Title", status_code=200, headers={"Content-Type": "text/markdown"}
+    )
+    headers = {"Authorization": "Bearer token"}
+    with patch("unstructured.partition.md.safe_get", return_value=response) as safe_get_:
+        elements = partition_md(url="https://fake.url", headers=headers, ssl_verify=False)
+
+    safe_get_.assert_called_once_with("https://fake.url", headers=headers, verify=False)
+    assert [e.text for e in elements] == ["Title"]
+
+
+def test_partition_md_from_url_verifies_ssl_by_default():
+    response = MockResponse(
+        text="# Title", status_code=200, headers={"Content-Type": "text/markdown"}
+    )
+    with patch("unstructured.partition.md.safe_get", return_value=response) as safe_get_:
+        partition_md(url="https://fake.url")
+
+    safe_get_.assert_called_once_with("https://fake.url", headers={}, verify=True)
+
+
 def test_partition_md_from_url_reads_a_UTF_8_document_that_declares_no_charset():
     # -- `requests` decodes a `text/*` response without a charset as ISO-8859-1 --
     text = "It’s a naïve “quote” — 中文 … résumé"
