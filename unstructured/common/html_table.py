@@ -14,6 +14,8 @@ from lxml import etree
 from lxml.html import fragment_fromstring
 from typing_extensions import TypeAlias
 
+from unstructured.documents.html_sanitization import sanitize_html_tree
+
 if TYPE_CHECKING:
     from lxml.html import HtmlElement
 
@@ -178,6 +180,9 @@ class HtmlTable:
         if not tables:
             raise ValueError("`html_text` contains no `<table>` element")
         table = tables[0]
+        # -- The source row HTML captured below is re-emitted as the repeated header of every
+        # -- continuation chunk, so the tree is sanitized before anything is captured. --
+        sanitize_html_tree(table)
 
         # -- capture header semantics, source row HTML, and row-group identity before
         # -- compactification strips those details --
@@ -259,6 +264,18 @@ class HtmlTable:
         """
         return etree.tostring(self._table, encoding=str)
 
+    @cached_property
+    def caption_html(self) -> str:
+        """Like "<caption>Lab Panel</caption>"; the empty string when the table has no caption."""
+        captions = cast("list[HtmlElement]", self._table.xpath("./caption"))
+        return etree.tostring(captions[0], encoding=str, with_tail=False) if captions else ""
+
+    @cached_property
+    def caption_text(self) -> str:
+        """The normalized text of the table `<caption>`, the empty string when there is none."""
+        captions = cast("list[HtmlElement]", self._table.xpath("./caption"))
+        return normalize_html_cell_text(captions[0]) if captions else ""
+
     def iter_rows(self) -> Iterator[HtmlRow]:
         rows = cast("list[HtmlElement]", self._table.xpath("./tr"))
         for idx, tr in enumerate(rows):
@@ -327,11 +344,16 @@ class HtmlRow:
 
         A cell that is empty or contains only whitespace does not generate a string.
         """
-        for td in self._tr:
-            text = normalize_html_cell_text(td)
-            if not text:
-                continue
-            yield text
+        return iter(self._cell_texts)
+
+    @cached_property
+    def _cell_texts(self) -> tuple[str, ...]:
+        """Normalized text of each non-empty cell in this row.
+
+        Computed once because chunking reads a row's cell texts several times: to see whether the
+        row fits, to add it, and to form the chunk text.
+        """
+        return tuple(text for td in self._tr if (text := normalize_html_cell_text(td)))
 
     @cached_property
     def text_len(self) -> int:

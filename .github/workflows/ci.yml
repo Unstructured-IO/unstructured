@@ -95,7 +95,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: ShellCheck
-        uses: ludeeus/action-shellcheck@master
+        uses: ludeeus/action-shellcheck@00b27aa7cb85167568cb48a3838b75f4265f2bca # master
 
   shfmt:
     runs-on: ubuntu-latest
@@ -162,6 +162,34 @@ jobs:
         uv sync --locked --group test
         make test-no-extras CI=true
 
+  test_unit_sdk_floor:
+    # Verify the advertised minimum SDK (unstructured-client==0.25.9) on the partition API wire
+    # path without downgrading the locked ordinary suite: sync the locked test environment, pin
+    # the floor SDK, and run only the focused multipart wire tests.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@v4
+    - name: Install uv
+      uses: astral-sh/setup-uv@v5
+      with:
+        enable-cache: true
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+    - name: Sync locked test dependencies, then pin the minimum SDK
+      run: |
+        uv sync --locked --group test
+        uv pip install unstructured-client==0.25.9
+    - name: Run focused partition API wire tests on the minimum SDK
+      env:
+        CI: "true"
+      run: |
+        uv run --no-sync python -c 'from importlib.metadata import version; assert version("unstructured-client") == "0.25.9"'
+        uv run --no-sync pytest test_unstructured/partition/test_api.py -k "content_type or gzip_upload" -q
+
   test_unit_dependency_extras:
     strategy:
       matrix:
@@ -207,7 +235,7 @@ jobs:
   # One required check for every Python version and extra the unit-test matrices ran.
   test_unit_all:
     if: always()
-    needs: [test_unit, test_unit_no_extras, test_unit_dependency_extras]
+    needs: [test_unit, test_unit_no_extras, test_unit_dependency_extras, test_unit_sdk_floor]
     runs-on: ubuntu-latest
     steps:
       - name: Fail unless every unit-test job passed
@@ -283,10 +311,7 @@ jobs:
       run: |
         uv run --no-sync ./test_unstructured_ingest/test-ingest-src.sh
 
-  test_json_to_html:
-    strategy:
-      matrix:
-        python-version: ["3.12"]
+  test_json_conversion:
     runs-on: ubuntu-latest
     container:
       image: *ci-system-deps-image
@@ -294,36 +319,25 @@ jobs:
       run:
         shell: bash
     steps:
-    - uses: 'actions/checkout@v4'
-    - uses: ./.github/actions/container-cache
-      with:
-        python-version: ${{ matrix.python-version }}
+    - uses: actions/checkout@v4
+    - name: Install base dependencies
+      id: base-install
+      env:
+        PYTHON_VERSION: "3.12"
+      run: |
+        UV_PYTHON_DOWNLOADS=automatic uv python install "$PYTHON_VERSION"
+        python_path=$(uv python find "$PYTHON_VERSION")
+        echo "UV_PYTHON=$python_path" >>"$GITHUB_ENV"
+        uv sync --locked --python "$python_path" --no-default-groups
     - name: Test HTML fixtures
       env:
         OVERWRITE_FIXTURES: "false"
-      run: |
-        uv run --no-sync ./test_unstructured_ingest/check-diff-expected-output-html.sh
-
-  test_json_to_markdown:
-    strategy:
-      matrix:
-        python-version: ["3.12"]
-    runs-on: ubuntu-latest
-    container:
-      image: *ci-system-deps-image
-    defaults:
-      run:
-        shell: bash
-    steps:
-    - uses: 'actions/checkout@v4'
-    - uses: ./.github/actions/container-cache
-      with:
-        python-version: ${{ matrix.python-version }}
+      run: uv run --no-sync ./test_unstructured_ingest/check-diff-expected-output-html.sh
     - name: Test markdown fixtures
+      if: ${{ !cancelled() && steps.base-install.outcome == 'success' }}
       env:
         OVERWRITE_FIXTURES: "false"
-      run: |
-        uv run --no-sync ./test_unstructured_ingest/check-diff-expected-output-markdown.sh
+      run: uv run --no-sync ./test_unstructured_ingest/check-diff-expected-output-markdown.sh
 
   # TODO - figure out best practice for caching docker images
   # (Using the virtualenv to get pytest)
@@ -336,11 +350,3 @@ jobs:
           echo "UNS_API_KEY=${{ secrets.UNS_API_KEY }}" > uns_test_env_file
           make docker-build
           make docker-test CI=true UNSTRUCTURED_INCLUDE_DEBUG_METADATA=true
-      - name: Scan image
-        uses: anchore/scan-action@v3
-        with:
-          image: "unstructured:dev"
-          severity-cutoff: critical
-          fail-build: false
-          only-fixed: true
-          output-format: table

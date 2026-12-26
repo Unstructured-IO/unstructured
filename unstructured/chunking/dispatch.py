@@ -18,6 +18,7 @@ from lxml.html import fragment_fromstring
 from typing_extensions import ParamSpec
 
 from unstructured.chunking.basic import chunk_elements
+from unstructured.chunking.by_page import chunk_by_page
 from unstructured.chunking.title import chunk_by_title
 from unstructured.common.html_table import normalize_html_cell_text
 from unstructured.documents.elements import Element, Table, TableChunk
@@ -57,7 +58,7 @@ def add_chunking_strategy(func: Callable[_P, list[Element]]) -> Callable[_P, lis
         func.__doc__ += (
             "\nchunking_strategy"
             + "\n\tStrategy used for chunking text into larger or smaller elements."
-            + "\n\tDefaults to `None` with optional arg of 'basic' or 'by_title'."
+            + "\n\tDefaults to `None` with optional arg of 'basic', 'by_title' or 'by_page'."
             + "\n\tAdditional Parameters:"
             + "\n\t\tmultipage_sections"
             + "\n\t\t\tIf True, sections can span multiple pages. Defaults to True."
@@ -141,6 +142,7 @@ class _ChunkerSpec:
 _chunker_registry: dict[str, _ChunkerSpec] = {
     "basic": _ChunkerSpec(chunk_elements),
     "by_title": _ChunkerSpec(chunk_by_title),
+    "by_page": _ChunkerSpec(chunk_by_page),
 }
 
 
@@ -198,6 +200,10 @@ def _merge_table_chunks(chunks: list[TableChunk]) -> Table:
     # -- combine HTML if all chunks have it --
     if all(c.metadata.text_as_html for c in chunks):
         combined = fragment_fromstring("<table></table>")
+        first_parsed = fragment_fromstring(chunks[0].metadata.text_as_html)
+        # -- a split table's caption is carried by its first chunk only --
+        for caption in first_parsed.xpath("./caption")[:1]:
+            combined.append(caption)
         canonical_header_row_count, canonical_header_rows = _first_carried_header_rows(chunks)
         if canonical_header_rows:
             thead = fragment_fromstring("<thead></thead>")
@@ -206,7 +212,9 @@ def _merge_table_chunks(chunks: list[TableChunk]) -> Table:
             combined.append(thead)
 
         for c in chunks:
-            parsed = fragment_fromstring(c.metadata.text_as_html)
+            parsed = (
+                first_parsed if c is chunks[0] else fragment_fromstring(c.metadata.text_as_html)
+            )
             carried_over_header_rows = _num_carried_over_header_rows(c)
             rows = parsed.xpath("./tr | ./thead/tr | ./tbody/tr | ./tfoot/tr")
             skip_count = carried_over_header_rows
