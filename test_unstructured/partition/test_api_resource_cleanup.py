@@ -107,3 +107,13 @@ def test_client_without_context_manager_releases_its_transport(monkeypatch, tmp_
     filename.write_text("Readable text")
     assert api.partition_via_api(filename=str(filename)) == []
     assert transport.is_closed
+
+
+def test_cleanup_reaches_wrapped_transport(monkeypatch, sdk_client, tmp_path):
+    client = sdk_client.sdk_configuration.client
+    closed = []
+    inner = SimpleNamespace(close=lambda: closed.append(True))
+    monkeypatch.setattr(client._transport, "base_transport", inner, raising=False)
+    with pytest.raises(FileNotFoundError):
+        api.partition_via_api(filename=str(tmp_path / "missing.txt"))
+    assert closed == [True]

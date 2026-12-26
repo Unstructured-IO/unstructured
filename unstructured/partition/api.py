@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+from io import BufferedReader
 from typing import IO, Any, Optional, Sequence
 
 import requests
@@ -10,7 +11,7 @@ from unstructured_client.utils import retries
 
 from unstructured.documents.elements import Element
 from unstructured.logger import logger
-from unstructured.partition.common.common import exactly_one
+from unstructured.partition.common.common import convert_to_bytes, exactly_one
 from unstructured.staging.base import elements_from_dicts, elements_from_json
 from unstructured.telemetry import partition_runtime_telemetry
 
@@ -145,6 +146,11 @@ def partition_via_api(
             stack.enter_context(sdk)
         else:
             stack.callback(sdk.sdk_configuration.client.close)
+        # The split-PDF hook wraps the HTTP transport without forwarding close().
+        transport = getattr(sdk.sdk_configuration.client, "_transport", None)
+        inner = getattr(transport, "base_transport", None)
+        if inner is not None:
+            stack.callback(inner.close)
         if filename is not None:
             with open(filename, "rb") as f:
                 files = shared.Files(
@@ -158,7 +164,12 @@ def partition_via_api(
                     "If file is specified in partition_via_api, "
                     "metadata_filename must be specified as well.",
                 )
-            files = shared.Files(content=file, file_name=metadata_filename)
+            content = (
+                file
+                if isinstance(file, (BufferedReader, bytes, bytearray, str))
+                else convert_to_bytes(file)
+            )
+            files = shared.Files(content=content, file_name=metadata_filename)
 
         req = operations.PartitionRequest(
             partition_parameters=shared.PartitionParameters(
@@ -301,13 +312,14 @@ def partition_multiple_via_api(
     Parameters
     ----------
     filenames
-        A list of strings defining the target filename paths.
+        A nonempty list of strings defining the target filename paths. Specify exactly one
+        of filenames and files.
     content_types
         A list of strings defining the file contents in MIME types.
     files
-        A list of file-like object using "rb" mode --> open(filename, "rb").
-    metadata_filename
-        When file is not None, the filename (string) to store in element metadata. E.g. "foo.txt"
+        A nonempty sequence of file-like objects using "rb" mode --> open(filename, "rb").
+    metadata_filenames
+        When files is not None, the filenames to store in element metadata, one per file.
     api_url
         The URL for the Unstructured API. Defaults to the hosted Unstructured API.
     api_key
@@ -316,6 +328,12 @@ def partition_multiple_via_api(
         Additional parameters to pass to the data field of the request to the Unstructured API.
         For example the `strategy` parameter.
     """
+    if (filenames is None) == (files is None):
+        raise ValueError("Exactly one of filenames or files must be specified.")
+    documents = filenames if filenames is not None else files
+    if documents is None or len(documents) == 0:
+        raise ValueError("At least one document must be specified in filenames or files.")
+
     headers = {
         "ACCEPT": "application/json",
         _API_KEY_HEADER: api_key,
@@ -335,7 +353,7 @@ def partition_multiple_via_api(
         )
 
     if filenames is not None:
-        if content_types and len(content_types) != len(filenames):
+        if content_types is not None and len(content_types) != len(filenames):
             raise ValueError("content_types and filenames must have the same length.")
 
         with contextlib.ExitStack() as stack:
@@ -356,7 +374,7 @@ def partition_multiple_via_api(
                 )
 
     elif files is not None:
-        if content_types and len(content_types) != len(files):
+        if content_types is not None and len(content_types) != len(files):
             raise ValueError("content_types and files must have the same length.")
 
         if not metadata_filenames:
