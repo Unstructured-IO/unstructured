@@ -100,3 +100,25 @@ def test_struck_checkbox_is_not_recreated(cached, in_table):
         assert element.text.count("☐") == count
         if in_table:
             assert element.metadata.text_as_html.count("☐") == count
+
+
+@pytest.mark.parametrize("table", [False, True])
+@pytest.mark.parametrize("mark", ["strike", "dstrike"])
+def test_struck_ruby_base_is_filtered_before_unwrapping(table, mark):
+    document = docx.Document()
+    paragraph = (
+        document.add_table(rows=1, cols=1).cell(0, 0).paragraphs[0]
+        if table
+        else document.add_paragraph()
+    )
+    paragraph.add_run("Keep ")._r.append(
+        parse_xml(
+            f"<w:ruby {nsdecls('w')}><w:rubyBase>"
+            f"<w:r><w:rPr><w:{mark}/></w:rPr><w:t>obsolete</w:t><w:ptab/></w:r>"
+            "<w:r><w:t>current</w:t></w:r></w:rubyBase></w:ruby>"
+        )
+    )
+    file = io.BytesIO()
+    document.save(file)
+    elements = partition_docx(file=file, skip_strikethrough=True, languages=["eng"])
+    assert [element.text for element in elements] == ["Keep current"]

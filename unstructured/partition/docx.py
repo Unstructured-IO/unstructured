@@ -280,10 +280,10 @@ class DocxPartitionerOptions:
         for part in document.part.package.iter_parts():
             if isinstance(part, (DocumentPart, HeaderPart, FooterPart)):
                 _unwrap_nested_content(part.element)
-                _unwrap_ruby_base(part.element)
                 _render_legacy_checkboxes(part.element)
                 if self._skip_strikethrough:
                     _remove_struck_text(part.element)
+                _unwrap_ruby_base(part.element)
         return document
 
     @cached_property
@@ -1546,7 +1546,9 @@ def _content_control_children(sdt: BaseOxmlElement) -> list[BaseOxmlElement] | N
 
 def _remove_struck_text(root: Any) -> None:
     """Remove explicitly struck run text while retaining structural and drawing content."""
-    text_tags = {qn(tag) for tag in ("w:t", "w:tab", "w:cr", "w:noBreakHyphen", "w:softHyphen")}
+    text_tags = {
+        qn(tag) for tag in ("w:t", "w:tab", "w:ptab", "w:cr", "w:noBreakHyphen", "w:softHyphen")
+    }
     for run in root.xpath(".//w:r[w:rPr/w:strike or w:rPr/w:dstrike]"):
         marks = run.xpath("./w:rPr/w:strike | ./w:rPr/w:dstrike")
         if not any(mark.get(qn("w:val"), "true") in ("true", "1", "on") for mark in marks):
