@@ -356,7 +356,12 @@ def _convert_language_code_to_pytesseract_lang_code(lang: str) -> str:
     if lang in PYTESSERACT_LANG_CODES:
         return lang
 
-    lang_iso639 = _get_iso639_language_object(_primary_language_subtag(lang))
+    # a locale tag gives the same result as its language code, so "jpn-JP" is "jpn"
+    lang = _primary_language_subtag(lang)
+    if lang in PYTESSERACT_LANG_CODES:
+        return lang
+
+    lang_iso639 = _get_iso639_language_object(lang)
 
     # tesseract uses 3 digit codes (639-3, 639-2b, etc) as prefixes, with suffixes for orthography
     # use first 3 letters of tesseract codes for matching to standard codes
@@ -496,7 +501,8 @@ def detect_languages(
         for lang in languages:
             str_lang = TESSERACT_LANGUAGES_AND_CODES.get(lang.lower(), lang)
             language = _get_iso639_language_object(_primary_language_subtag(str_lang)[:3])
-            if language:
+            # different values can be the same language, like "en-US" and "en-GB"
+            if language and language.part3 not in doc_languages:
                 doc_languages.append(language.part3)
 
     # language detection:
