@@ -353,6 +353,7 @@ def test_is_us_city_state_zip(text, expected):
         ("fake@gmail.com", True),
         ("Fake@gmail.com", False),
         ("fake.gmail.@gmail.com", True),
+        ("miles.o'brien@example.com", True),
         ("fake.gmail@.@gmail.com", False),
         ("     fake@gmail.com", True),
         ("fak!/$e@gmail.com", False),

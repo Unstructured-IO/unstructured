@@ -4,7 +4,7 @@ import re
 from typing import List, Optional
 
 from unstructured.nlp.patterns import (
-    EMAIL_ADDRESS_PATTERN,
+    EMAIL_ADDRESS_EXTRACTION_PATTERN_RE,
     EMAIL_DATETIMETZ_PATTERN,
     IMAGE_URL_PATTERN,
     IP_ADDRESS_NAME_PATTERN,
@@ -71,7 +71,10 @@ def extract_text_after(text: str, pattern: str, index: int = 0, strip: bool = Tr
 
 
 def extract_email_address(text: str) -> List[str]:
-    return re.findall(EMAIL_ADDRESS_PATTERN, text.lower())
+    return [
+        quoted or plain
+        for quoted, plain in EMAIL_ADDRESS_EXTRACTION_PATTERN_RE.findall(text.lower())
+    ]
 
 
 def extract_ip_address(text: str) -> List[str]:
