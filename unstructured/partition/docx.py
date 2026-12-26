@@ -1950,11 +1950,15 @@ class _ListLabels:
             self._numbering = None
         self._nums: dict[str, Any] = {}
         self._abstracts: dict[str, Any] = {}
+        self._abstract_ids_by_style: dict[str, str] = {}
         if self._numbering is not None:
             for num in self._numbering.findall(qn("w:num")):
                 self._nums.setdefault(num.get(qn("w:numId")), num)
             for abstract in self._numbering.findall(qn("w:abstractNum")):
-                self._abstracts.setdefault(abstract.get(qn("w:abstractNumId")), abstract)
+                abstract_id = abstract.get(qn("w:abstractNumId"))
+                self._abstracts.setdefault(abstract_id, abstract)
+                if style_id := self._val(abstract, "w:styleLink"):
+                    self._abstract_ids_by_style.setdefault(style_id, abstract_id)
         self._levels: dict[tuple[str, int], Any | None] = {}
         self._styles: dict[str | None, Any] = {}
         self._counters: dict[str, list[int | None]] = {}
@@ -2023,7 +2027,7 @@ class _ListLabels:
         num = self._nums.get(num_id)
         if num is None:
             return ""
-        abstract_id = self._val(num, "w:abstractNumId")
+        abstract_id = self._resolve_abstract_id(num)
         abstract = self._abstracts.get(abstract_id)
         if abstract is None:
             return ""
@@ -2076,6 +2080,18 @@ class _ListLabels:
             return re.sub(r"%(\d)", render_placeholder, self._val(lvl, "w:lvlText") or "").strip()
         except _UnrenderableLabel:
             return ""
+
+    def _resolve_abstract_id(self, num: Any) -> str | None:
+        """The id of the abstract definition that holds the levels of `num`.
+
+        Word gives a list that uses a list style an abstract definition with no levels, only a
+        `w:numStyleLink` naming the style. The levels are in the abstract definition that names the
+        same style in its `w:styleLink`, and the list shares its counters.
+        """
+        abstract_id = self._val(num, "w:abstractNumId")
+        abstract = self._abstracts.get(abstract_id)
+        style_id = None if abstract is None else self._val(abstract, "w:numStyleLink")
+        return self._abstract_ids_by_style.get(style_id, abstract_id)
 
     def _resolve_num_pr(self, paragraph: Paragraph) -> tuple[str | None, int | None, str | None]:
         """The `(numId, ilvl, style_id)` in effect for `paragraph`, `None` for any not specified.

@@ -1092,6 +1092,50 @@ def test_partition_docx_continues_counting_across_num_ids_sharing_a_definition(t
     assert [e.text for e in elements] == ["1. a", "2. b", "3. c", "4. d"]
 
 
+def test_partition_docx_labels_a_list_whose_levels_are_in_a_list_style(tmp_path):
+    # -- numId 2 uses the list style "Clauses" by reference, numId 1 is the list of that style --
+    numbering_xml = (
+        f"<w:numbering {_W_NS}>"
+        '<w:abstractNum w:abstractNumId="0"><w:numStyleLink w:val="Clauses"/></w:abstractNum>'
+        '<w:abstractNum w:abstractNumId="1"><w:styleLink w:val="Clauses"/>'
+        + _lvl_xml(0, "decimal", "%1.")
+        + _lvl_xml(1, "decimal", "%1.%2.")
+        + "</w:abstractNum>"
+        '<w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>'
+        '<w:num w:numId="2"><w:abstractNumId w:val="0"/></w:num>'
+        "</w:numbering>"
+    )
+    path = _numbered_docx(
+        tmp_path,
+        [("Scope", 2, 0), ("Purpose", 2, 1), ("Parties", 2, 1), ("Payment", 1, 0), ("Fees", 2, 1)],
+        numbering_xml=numbering_xml,
+    )
+
+    elements = partition_docx(path)
+
+    assert [e.text for e in elements] == [
+        "1. Scope",
+        "1.1. Purpose",
+        "1.2. Parties",
+        "2. Payment",
+        "2.1. Fees",
+    ]
+
+
+def test_partition_docx_does_not_label_a_list_that_references_a_missing_list_style(tmp_path):
+    numbering_xml = (
+        f"<w:numbering {_W_NS}>"
+        '<w:abstractNum w:abstractNumId="0"><w:numStyleLink w:val="Gone"/></w:abstractNum>'
+        '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>'
+        "</w:numbering>"
+    )
+    path = _numbered_docx(tmp_path, [("Scope", 1, 0)], numbering_xml=numbering_xml)
+
+    elements = partition_docx(path)
+
+    assert [(type(e), e.text) for e in elements] == [(ListItem, "Scope")]
+
+
 def test_partition_docx_continues_the_shared_count_after_a_start_override(tmp_path):
     path = _numbered_docx(
         tmp_path, [("a", 1, 0), ("b", 1, 0), ("c", 3, 0), ("d", 3, 0), ("e", 1, 0)]
