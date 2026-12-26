@@ -14,7 +14,6 @@ from typing import IO, TYPE_CHECKING, BinaryIO, Iterator, List, Optional, Tuple,
 
 import cv2
 import numpy as np
-import pdf2image
 from PIL import Image
 from unstructured_inference.inference.layout import convert_pdf_to_image as render_pdf_to_image
 from unstructured_inference.inference.pdf_image import PdfRenderTooLargeError
@@ -23,6 +22,7 @@ from unstructured.documents.elements import ElementType
 from unstructured.errors import UnprocessableEntityError
 from unstructured.logger import logger
 from unstructured.partition.common.common import copy_file_to_stream, exactly_one
+from unstructured.partition.pdf_image.pypdf_utils import open_pdf_reader, pdf_page_count
 from unstructured.partition.utils.config import env_config
 
 if TYPE_CHECKING:
@@ -424,7 +424,7 @@ def convert_pdf_to_images(
     """Yield owned page images without retaining the upload or a batch of decoded pages."""
     exactly_one(filename=filename, file=file)
     with _pdf_source_path(filename, file) as source_path:
-        total_pages = pdf2image.pdfinfo_from_path(source_path, userpw=password)["Pages"]
+        total_pages = _pdf_page_count_from_path(source_path, password=password)
         for page_number in range(1, total_pages + 1):
             try:
                 images = render_pdf_to_image(
@@ -440,6 +440,11 @@ def convert_pdf_to_images(
             # The caller owns the yielded image and may retain it after iteration.
             yield from cast(List[Image.Image], images)
             del images
+
+
+def _pdf_page_count_from_path(path: str, password: Optional[str] = None) -> int:
+    with open(path, "rb") as f:
+        return pdf_page_count(open_pdf_reader(f, password=password))
 
 
 @contextmanager

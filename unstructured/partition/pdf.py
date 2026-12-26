@@ -76,6 +76,7 @@ from unstructured.partition.pdf_image.pdfminer_utils import (
     overlaps_page,
     rect_to_bbox,
 )
+from unstructured.partition.pdf_image.pypdf_utils import pdf_page_count
 from unstructured.partition.strategies import (
     determine_pdf_or_image_strategy,
     pdf_strategy_can_resolve_to_fast,
@@ -824,14 +825,16 @@ def _get_pdf_page_number(
     filename: str = "",
     file: Optional[bytes | IO[bytes]] = None,
 ) -> int:
-    if file:
-        number_of_pages = PdfReader(file).get_num_pages()
+    if file is not None:
+        if isinstance(file, (bytes, bytearray)):
+            return pdf_page_count(PdfReader(io.BytesIO(file)))
+        number_of_pages = pdf_page_count(PdfReader(file))
         file.seek(0)
-    elif filename:
-        number_of_pages = PdfReader(filename).get_num_pages()
-    else:
-        raise ValueError("Either 'file' or 'filename' must be provided.")
-    return number_of_pages
+        return number_of_pages
+    if filename:
+        with open(filename, "rb") as f:
+            return pdf_page_count(PdfReader(f))
+    raise ValueError("Either 'file' or 'filename' must be provided.")
 
 
 def _count_pdf_pages_for_progress(
@@ -844,8 +847,6 @@ def _count_pdf_pages_for_progress(
     simply reports without a total.
     """
     try:
-        if isinstance(file, bytes):
-            return PdfReader(io.BytesIO(file)).get_num_pages()
         return _get_pdf_page_number(filename=filename, file=file)
     except Exception as e:
         logger.debug("Could not count PDF pages for progress reporting: %s", e)

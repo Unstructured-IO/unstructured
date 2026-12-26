@@ -61,7 +61,7 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libmagic-dev poppler-utils libreoffice tesseract-ocr tesseract-ocr-kor
+          sudo apt-get install -y libmagic-dev libreoffice tesseract-ocr tesseract-ocr-kor
 
 
       - name: Restore HuggingFace model cache

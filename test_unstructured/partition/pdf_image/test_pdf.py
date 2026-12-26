@@ -18,7 +18,6 @@ from types import SimpleNamespace
 from unittest import mock
 
 import pytest
-from pdf2image.exceptions import PDFPageCountError
 from pdfminer.pdfdocument import PDFPasswordIncorrect
 from pdfminer.pdfpage import PDFPage
 from PIL import Image
@@ -31,6 +30,7 @@ from pypdf.generic import (
     NameObject,
     NullObject,
 )
+from pypdfium2 import PdfiumError
 from pytest_mock import MockFixture
 from unstructured_inference.inference import layout, pdf_image
 from unstructured_inference.inference.elements import Rectangle
@@ -230,7 +230,7 @@ def test_partition_pdf_local(monkeypatch, filename, file):
 
 
 def test_partition_pdf_local_raises_with_no_filename():
-    with pytest.raises((FileNotFoundError, PDFPageCountError, TypeError, ValueError)):
+    with pytest.raises((FileNotFoundError, PdfiumError, TypeError, ValueError)):
         pdf._partition_pdf_or_image_local(filename="", file=None, is_image=False)
 
 

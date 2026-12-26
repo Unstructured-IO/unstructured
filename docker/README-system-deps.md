@@ -35,7 +35,7 @@ in Quay; do not apply tag expiration to them.
 2. In a follow-up PR, set the runtime digest in `Dockerfile` and the CI digest in both
    workflows, as printed in the summary.
 3. On that branch, dispatch `ingest-test-fixtures-update-pr.yml` and review its fixture
-   changes. Tesseract, tessdata, Poppler, LibreOffice, fonts and libmagic changes can all
+   changes. Tesseract, tessdata, LibreOffice, fonts and libmagic changes can all
    change expected outputs.
 
 Publishing alone never changes the environment CI or the product use; only the digest

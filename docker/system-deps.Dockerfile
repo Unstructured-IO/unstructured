@@ -5,7 +5,6 @@ USER root
 RUN apk add --no-cache \
       libxml2 python-3.12 python-3.12-base glib mesa-gl mesa-libgallium \
       cmake bash libmagic=5.48-r5 wget git openjpeg \
-      poppler=26.12.0-r0 poppler-utils=26.12.0-r0 poppler-glib=26.12.0-r0 \
       libreoffice-26.8=26.8.3.1-r0 tesseract=5.5.2-r8 font-ubuntu=1.001-r2 fontconfig=2.18.4-r0 && \
     ln -sf /usr/bin/python3.12 /usr/bin/python3 && \
     ln -sf /usr/bin/python3.12 /usr/bin/python && \
