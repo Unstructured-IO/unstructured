@@ -1,5 +1,4 @@
 # pyright: reportPrivateUsage=false
-
 from __future__ import annotations
 
 import json
@@ -30,6 +29,7 @@ from test_unstructured.unit_utils import (
     example_doc_path,
     function_mock,
     method_mock,
+    pdf_language_doc_path,
 )
 from unstructured.cleaners.core import clean_extra_whitespace
 from unstructured.documents.elements import (
@@ -47,7 +47,7 @@ from unstructured.documents.elements import (
 )
 from unstructured.file_utils.filetype import detect_filetype
 from unstructured.file_utils.model import FileType, create_file_type, register_partitioner
-from unstructured.partition.auto import _PartitionerLoader, partition
+from unstructured.partition.auto import _PartitionerLoader, file_and_type_from_url, partition
 from unstructured.partition.common import UnsupportedFileFormatError
 from unstructured.partition.common.metadata import is_attachment_element
 from unstructured.partition.utils.constants import PartitionStrategy
@@ -1256,6 +1256,55 @@ def test_auto_partition_from_url_routes_timeout_to_HTTP_request(request: Fixture
     )
 
 
+def test_auto_partition_from_url_rejects_error_before_dispatch(request: FixtureRequest):
+    function_mock(
+        request,
+        "unstructured.partition.auto.safe_get",
+        return_value=SimpleNamespace(ok=False, status_code=404),
+    )
+    get_partitioner = method_mock(request, _PartitionerLoader, "get")
+
+    with pytest.raises(ValueError, match="URL returned an error: 404"):
+        partition(url="https://example.com/missing")
+
+    get_partitioner.assert_not_called()
+
+
+@pytest.mark.parametrize("status_code", [400, 401, 403, 404, 429, 500, 503])
+def test_file_and_type_from_url_rejects_an_error_response(
+    request: FixtureRequest, status_code: int
+):
+    function_mock(
+        request,
+        "unstructured.partition.auto.safe_get",
+        return_value=SimpleNamespace(ok=False, status_code=status_code),
+    )
+
+    with pytest.raises(ValueError, match=f"URL returned an error: {status_code}"):
+        file_and_type_from_url("https://example.com/missing")
+
+
+@pytest.mark.parametrize("status_code", [200, 206])
+def test_file_and_type_from_url_preserves_successful_response(
+    request: FixtureRequest, status_code: int
+):
+    response = SimpleNamespace(
+        ok=True,
+        status_code=status_code,
+        content=b"sample text",
+        headers={"Content-Type": "text/plain; charset=utf-8"},
+        encoding="utf-8",
+    )
+    function_mock(request, "unstructured.partition.auto.safe_get", return_value=response)
+    detector = function_mock(
+        request, "unstructured.partition.auto.detect_filetype", return_value=FileType.TXT
+    )
+    file, filetype = file_and_type_from_url("https://example.com/document")
+    assert file.getvalue() == b"sample text"
+    assert filetype == FileType.TXT
+    detector.assert_called_once_with(file=file, encoding="utf-8", content_type="text/plain")
+
+
 # ================================================================================================
 # OTHER ARGS
 # ================================================================================================
@@ -1613,7 +1662,7 @@ def test_auto_partition_passes_user_provided_languages_arg_to_PDF():
     ],
 )
 def test_auto_partition_detects_pdf_language_per_element(strategy):
-    filename = example_doc_path("language-docs/fr_olap.pdf")
+    filename = pdf_language_doc_path(strategy)
 
     def _partition() -> list[Element]:
         return partition(
@@ -1651,19 +1700,26 @@ def test_auto_partition_languages_argument_default_to_None_when_omitted():
     assert all(e.text == "" for e in elements if e.metadata.languages is None)
 
 
-def test_auto_partition_default_does_not_overwrite_other_defaults():
+def test_auto_partition_default_does_not_overwrite_other_defaults(tmp_path):
     """`partition()` ["eng"] default does not overwrite ["auto"] default in other partitioners."""
     # the default for `languages` is ["auto"] in partition_text
     from unstructured.partition.text import partition_text
 
-    # Use a document that is primarily in a language other than English
-    file_path = example_doc_path("language-docs/UDHR_first_article_all.txt")
-    text_elements = partition_text(file_path)
-    assert text_elements[13].metadata.languages != ["eng"]
+    file_path = tmp_path / "french.txt"
+    file_path.write_text(
+        "La France est un pays européen dont la capitale est Paris. "
+        "Les habitants parlent français et apprécient la littérature, la cuisine et les arts. "
+        "Chaque région possède une histoire et des traditions qui lui sont propres.",
+        encoding="utf-8",
+    )
+    text_elements = partition_text(filename=str(file_path))
+    assert len(text_elements) > 0
+    assert text_elements[0].metadata.languages == ["fra"]
 
-    auto_elements = partition(file_path)
-    assert auto_elements[13].metadata.languages != ["eng"]
-    assert auto_elements[13].metadata.languages == text_elements[13].metadata.languages
+    auto_elements = partition(filename=str(file_path))
+    assert len(auto_elements) > 0
+    assert auto_elements[0].metadata.languages == ["fra"]
+    assert auto_elements[0].metadata.languages == text_elements[0].metadata.languages
 
 
 # ================================================================================================
