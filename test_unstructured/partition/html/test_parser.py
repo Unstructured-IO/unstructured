@@ -537,8 +537,8 @@ class DescribeListItemBlock:
             ("<div><p>lead</p>inner tail</div>outer tail", "lead", ["inner tail", "outer tail"]),
             ("<p> </p><p>lead</p><p>second</p>", "lead", ["second"]),
             ("<div> </div><p>lead</p><p>second</p>", "lead", ["second"]),
-            ("<figure>ignored</figure><p>lead</p><p>second</p>", "lead", ["second"]),
-            ("<figure>ignored</figure>lead<p>second</p>", "lead", ["second"]),
+            ("<nav>ignored</nav><p>lead</p><p>second</p>", "lead", ["second"]),
+            ("<nav>ignored</nav>lead<p>second</p>", "lead", ["second"]),
             ("<div><p> </p></div><p>lead</p><p>second</p>", "lead", ["second"]),
             ("<p><span> </span><br></p><p>lead</p><p>second</p>", "lead", ["second"]),
             ("<p>A</p><p>second</p>", "A", ["second"]),
@@ -561,6 +561,27 @@ class DescribeListItemBlock:
         assert [e.text for e in children] == expected_child_texts
         assert all(not isinstance(e, ListItem) for e in children)
         assert all(e.metadata.parent_id == item.id for e in children)
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            "<figure>figure text</figure><p>lead</p><p>second</p>",
+            "<figure>figure text</figure>lead<p>second</p>",
+            "<div><figure>figure text</figure></div>lead<p>second</p>",
+            "<div><figure>figure text</figure>lead</div><p>second</p>",
+        ],
+    )
+    def it_links_a_figure_before_the_leading_text_to_the_list_item(self, content: str):
+        root = etree.fromstring(f"<ul><li>{content}</li></ul>", html_parser)
+
+        figure_text, item, second = root.find("body").iter_elements()
+
+        assert figure_text.text == "figure text"
+        assert item == ListItem("lead")
+        assert item.metadata.category_depth == 1
+        assert item.metadata.parent_id is None
+        assert second.text == "second"
+        assert [e.metadata.parent_id for e in (figure_text, second)] == [item.id] * 2
 
     def it_does_not_collapse_or_reclassify_continuation_blocks(self):
         root = etree.fromstring(
@@ -1243,17 +1264,16 @@ class DescribePre:
 class DescribeRemovedBlock:
     """Isolated unit-test suite for `unstructured.partition.html.parser.RemovedBlock`.
 
-    This class is used for block level items we want to skip like `<hr/>` and `<figure>`.
+    This class is used for block level items we want to skip like `<hr/>` and `<nav>`.
     """
 
     def it_is_skipped_during_parsing(self):
         html_text = """
           <div>
             <hr/>
-            <figure>
-              <img src="/media/cc0-images/elephant-660-480.jpg" alt="Elephant at sunset" />
-              <figcaption>An elephant at sunset</figcaption>
-            </figure>
+            <nav>
+              <a href="/">Home</a> <a href="/about">About</a>
+            </nav>
             <p>Content we want.</p>
           </div>
           """

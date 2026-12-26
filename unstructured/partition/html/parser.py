@@ -94,6 +94,7 @@ from unstructured.documents.elements import (
     Element,
     ElementMetadata,
     EmailAddress,
+    FigureCaption,
     Image,
     ListItem,
     NarrativeText,
@@ -101,7 +102,10 @@ from unstructured.documents.elements import (
     Text,
     Title,
 )
-from unstructured.partition.common.metadata import category_depth_from_html_tag
+from unstructured.partition.common.metadata import (
+    category_depth_from_html_tag,
+    set_element_hierarchy,
+)
 from unstructured.partition.text_type import (
     is_bulleted_text,
     is_email_address,
@@ -334,6 +338,8 @@ class _ElementAccumulator:
             return
 
         # -- if we don't have a more specific element-class, choose one based on the text --
+        if ElementCls is None and self._element._is_in_figcaption:
+            ElementCls = FigureCaption
         if ElementCls is None:
             ElementCls = derive_element_type_from_text(normalized_text)
             # -- normalized text that contains only a single character is skipped unless it
@@ -445,19 +451,29 @@ class Flow(etree.ElementBase):
 
     @cached_property
     def _page_number(self) -> int | None:
-        """Read the nearest page number, including `data-page_number` from `elements_to_html`."""
-        # -- iterative, not recursive, because this can be called from deep inside nested
-        # -- unrecognized elements (which are Flow) where the call stack is already deep --
-        element: etree._Element | None = self
-        while isinstance(element, Flow):
+        """Read the nearest page number, including `data-page_number` from `elements_to_html`.
+
+        Phrasing ancestors are included, so an image inside an `<a>` gets its container's page.
+        """
+        for element in itertools.chain((self,), self.iterancestors()):
             page_attr = element.get("data-page-number", element.get("data-page_number"))
-            if page_attr is not None:
-                try:
-                    return int(page_attr)
-                except (ValueError, TypeError):
-                    pass
-            element = element.getparent()
+            if page_attr is None:
+                continue
+            try:
+                return int(page_attr)
+            except (ValueError, TypeError):
+                continue
         return None
+
+    @cached_property
+    def _is_in_figcaption(self) -> bool:
+        """True when this element is a `<figcaption>` or inside one, but not in a nested figure."""
+        for element in itertools.chain((self,), self.iterancestors()):
+            if isinstance(element, FigureCaptionBlock):
+                return True
+            if isinstance(element, Figure):
+                return False
+        return False
 
     def iter_elements(self) -> Iterator[Element]:
         """Generate paragraph string for each block item within."""
@@ -566,6 +582,54 @@ class Heading(Flow):
     _ElementCls = Title
 
 
+class Figure(Flow):
+    """A `<figure>` element, such as an image, code listing or table with its `<figcaption>`.
+
+    It is traversed like a `<div>`. The distinct class keeps a list item from adopting a figure as
+    though it were a plain paragraph.
+    """
+
+    def iter_elements(self) -> Iterator[Element]:
+        """Tell the list items and links being traversed which elements are this figure's.
+
+        A list item links the blocks after its `ListItem` to it, but a figure inside phrasing, like
+        `<li><a><figure>`, is generated before the item's text. The item needs to know which of the
+        elements before its `ListItem` came from a figure to link those too. A link needs to know
+        so it can annotate its text rather than the figure.
+        """
+        list_items: list[ListItemBlock] = []
+        anchors: list[Anchor] = []
+        for ancestor in self.iterancestors():
+            if isinstance(ancestor, Figure):
+                break
+            if isinstance(ancestor, ListItemBlock) and ancestor._figure_root_ids is not None:
+                list_items.append(ancestor)
+            elif isinstance(ancestor, Anchor) and ancestor._figure_element_ids is not None:
+                anchors.append(ancestor)
+
+        elements = super().iter_elements()
+        if list_items:
+            elements = iter(set_element_hierarchy(list(elements)))
+
+        for element in elements:
+            for anchor in anchors:
+                anchor._figure_element_ids.add(id(element))
+            if element.metadata.parent_id is None:
+                for list_item in list_items:
+                    list_item._figure_root_ids.add(id(element))
+            yield element
+
+
+class FigureCaptionBlock(Flow):
+    """A `<figcaption>` element.
+
+    Its text, including text in nested blocks without an element class of their own, generates
+    `FigureCaption` elements.
+    """
+
+    _ElementCls = FigureCaption
+
+
 class Summary(Heading):
     """A `<summary>` element, the visible label of a `<details>` disclosure widget.
 
@@ -643,6 +707,11 @@ class ListItemBlock(Flow):
 
     _ElementCls = ListItem
 
+    # -- `id()` of each unparented element generated by a figure in this item. None unless this item
+    # -- is being traversed, so a figure doesn't register with an item outside the traversal, like
+    # -- one around the `<main>` the partitioner starts at. --
+    _figure_root_ids: set[int] | None = None
+
     def iter_elements(self) -> Iterator[Element]:
         """Generate a `ListItem` for leading text, then the item's other blocks as its children.
 
@@ -650,6 +719,8 @@ class ListItemBlock(Flow):
         own type and are linked to the `ListItem` using `parent_id`. The hierarchy rules can't form
         this link because they have no way to distinguish a block inside this list item from one
         that follows the list.
+
+        A figure before the leading text is generated first, linked to the `ListItem` as well.
 
         An item led by anything other than text, like a heading or an image, gets the normal
         traversal. It can still form a `ListItem` of its own later, like one from bulleted text
@@ -661,16 +732,27 @@ class ListItemBlock(Flow):
         Both cases are traversed in this one generator, so each level of list nesting adds no more
         generators to the stack than the normal traversal does.
         """
-        found = self._find_leading_text(self)
+        leading_figures: list[Figure] = []
+        found = self._find_leading_text(self, leading_figures)
         own_item_depth: int | None = None
         if isinstance(found, tuple):
             list_item, continuations = found
+            for figure in leading_figures:
+                for element in set_element_hierarchy(list(figure.iter_elements())):
+                    if element.metadata.parent_id is None:
+                        element.metadata.parent_id = list_item.id
+                    yield element
             yield list_item
             elements: Iterator[Element] = itertools.chain.from_iterable(continuations)
         else:
             list_item = None
             elements = super().iter_elements()
             own_item_depth = _list_item_depth(self)
+
+        # -- a figure's elements before the first `ListItem`, and the elements after them. They are
+        # -- held until it's known whether this item has a `ListItem` to link the figure to. --
+        self._figure_root_ids = set()
+        held: list[Element] = []
 
         for element in elements:
             if (
@@ -679,10 +761,21 @@ class ListItemBlock(Flow):
                 and isinstance(element, ListItem)
                 and (element.metadata.category_depth or 0) <= own_item_depth
                 and element.metadata.parent_id is None
+                and id(element) not in self._figure_root_ids
             ):
                 list_item = element
+                for held_element in held:
+                    if (
+                        id(held_element) in self._figure_root_ids
+                        and held_element.metadata.parent_id is None
+                    ):
+                        held_element.metadata.parent_id = list_item.id
+                yield from held
+                held.clear()
             elif list_item is None:
-                pass
+                if held or id(element) in self._figure_root_ids:
+                    held.append(element)
+                    continue
             # -- a heading starts a section, the hierarchy rules link it and what follows it --
             elif isinstance(element, Title):
                 yield element
@@ -693,7 +786,12 @@ class ListItemBlock(Flow):
                 element.metadata.parent_id = list_item.id
             yield element
 
-    def _find_leading_text(self, block: Flow) -> tuple[Element, list[Iterator[Element]]] | bool:
+        self._figure_root_ids = None
+        yield from held
+
+    def _find_leading_text(
+        self, block: Flow, figures: list[Figure]
+    ) -> tuple[Element, list[Iterator[Element]]] | bool:
         """The `ListItem` for the text `block` starts with, and generators of the elements after it.
 
         The generators, in order, generate the rest of `block`, including the rest of each wrapper
@@ -701,8 +799,9 @@ class ListItemBlock(Flow):
         its own level of the stack.
 
         Returns True instead when `block` is blank, and False when something other than text comes
-        first. Only removed blocks and blank blocks like an empty paragraph can be skipped to reach
-        the leading text, and wrappers like `<div>` are searched recursively. Blankness is decided
+        first. Only figures, removed blocks and blank blocks like an empty paragraph can be skipped
+        to reach the leading text, and wrappers like `<div>` are searched recursively. Each figure
+        skipped is added to `figures` for the caller to generate. Blankness is decided
         by this same search, so each block is examined once however deeply blank blocks are
         nested. Any text, including text after an empty block, is not blank.
 
@@ -744,7 +843,7 @@ class ListItemBlock(Flow):
             # -- only an ordinary text block can provide the leading text, not a table, image,
             # -- heading, code block, or nested list --
             if type(child) in (Flow, BlockItem):
-                found = self._find_leading_text(child)
+                found = self._find_leading_text(child, figures)
                 if isinstance(found, tuple):
                     list_item, continuations = found
                     continuations.append(block._element_from_text_or_tail(child.tail or "", q))
@@ -752,6 +851,8 @@ class ListItemBlock(Flow):
                     return list_item, continuations
                 if not found:
                     return False
+            elif isinstance(child, Figure):
+                figures.append(child)
             elif not isinstance(child, RemovedBlock):
                 return False
 
@@ -1211,6 +1312,10 @@ class Anchor(Phrasing):
     Provides link annotations.
     """
 
+    # -- `id()` of each element generated by a figure in this link. None unless this link is being
+    # -- traversed. --
+    _figure_element_ids: set[int] | None = None
+
     def iter_text_segments(self, enclosing_emphasis: str = "") -> Iterator[TextSegment | Element]:
         """Generate text segments for contents and tail of this element, when they exist.
 
@@ -1219,35 +1324,47 @@ class Anchor(Phrasing):
 
         When an anchor contains a nested block element, there can be multiple phrases and/or
         elements. Link annotation is only added to the first phrase or element. Otherwise the link
-        annotation would span multiple document-elements.
+        annotation would span multiple document-elements. A figure's elements only get it when no
+        other text in the link can, so a card's title isn't left without the link of its thumbnail.
         """
-        q: deque[Phrase | Element] = deque(self._iter_phrases_and_elements(enclosing_emphasis))
+        self._figure_element_ids = set()
+        items = list(self._iter_phrases_and_elements(enclosing_emphasis))
+        annotated_idx = self._annotated_item_idx(items, self._figure_element_ids)
+        self._figure_element_ids = None
 
-        # -- the first non-whitespace phrase or element gets the link annotation --
-        while q:
-            x = q.popleft()
+        for idx, x in enumerate(items):
             if isinstance(x, Element):
-                yield self._link_annotate_element(x)
-                break
-            else:
-                # -- a whitespace-only phrase will not receive the link annotation (no link text) --
-                if lts := self._link_text_segment(x):
-                    yield lts
-                    break
-                else:
-                    yield from x
-
-        # -- whatever phrases or elements remain are emitted without link annotation --
-
-        while q:
-            x = q.popleft()
-            if isinstance(x, Element):
-                yield x
+                yield self._link_annotate_element(x) if idx == annotated_idx else x
+            elif idx == annotated_idx and (lts := self._link_text_segment(x)):
+                yield lts
             else:
                 yield from x
 
         # -- A tail is emitted when present whether anchor itself was emitted or not --
         yield from self._iter_tail_segment(enclosing_emphasis)
+
+    @staticmethod
+    def _annotated_item_idx(
+        items: list[Phrase | Element], figure_element_ids: set[int]
+    ) -> int | None:
+        """Index in `items` of the phrase or element that gets the link annotation, if any.
+
+        That's the first element or non-whitespace phrase outside a figure. When there is none, or
+        it's an element without text, like an image with no `alt`, it's the first element with text
+        in a figure.
+        """
+        figure_idx: int | None = None
+        for idx, x in enumerate(items):
+            if not isinstance(x, Element):
+                # -- a whitespace-only phrase will not receive the link annotation (no link text) --
+                if _normalize_text("".join(text_segment.text for text_segment in x)):
+                    return idx
+            elif id(x) in figure_element_ids:
+                if figure_idx is None and x.text:
+                    figure_idx = idx
+            else:
+                return idx if x.text else figure_idx
+        return figure_idx
 
     def _iter_phrases_and_elements(self, emphasis: str) -> Iterator[Phrase | Element]:
         """Divide contents (text+children, but not tail) into phrases and document-elements."""
@@ -1606,6 +1723,8 @@ element_class_lookup.get_namespace(None).update(
         "dt": BlockItem,
         "li": ListItemBlock,
         # -- image --
+        "figure": Figure,
+        "figcaption": FigureCaptionBlock,
         "img": ImageBlock,
         # -- table --
         "table": TableBlock,
@@ -1672,7 +1791,6 @@ element_class_lookup.get_namespace(None).update(
         "details": Flow,
         "summary": Summary,
         # -- removed block --
-        "figure": RemovedBlock,
         "hr": RemovedBlock,
         "nav": RemovedBlock,
         "template": RemovedBlock,
