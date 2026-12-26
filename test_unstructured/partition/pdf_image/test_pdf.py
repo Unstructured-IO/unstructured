@@ -1726,46 +1726,46 @@ def test_partition_pdf_always_keep_all_image_elements():
 @pytest.fixture()
 def expected_element_ids_for_fast_strategy():
     return [
-        "27a6cb3e5a4ad399b2f865729bbd3840",
-        "a90a54baba0093296a013d26b7acbc17",
-        "9be424e2d151dac4b5f36a85e9bbfe65",
-        "4631da875fb4996c63b2d80cea6b588e",
-        "6264f4eda97a049f4710f9bea0c01cbd",
-        "abded7b2ff3a5542c88b4a831755ec24",
-        "b781ea5123cb31e0571391b7b42cac75",
-        "033f27d2618ba4cda9068b267b5a731e",
-        "8982a12fcced30dd12ccbf61d14f30bf",
-        "41af2fd5df0cf47aa7e8ecca200d3ac6",
+        "0248134e0ce22cfe6c330926cc165ac5",
+        "6a347cc15c327e89115add98ae0ff8f3",
+        "03193577c57ed9f2e950d8a1975763e2",
+        "690a6ad9d9c85adf8a79be4270cb7274",
+        "dafede22e1344ed3999952c30448cd9e",
+        "f6a7fbc5c090f1721a25afa8e1469d30",
+        "bda04f45409042049b3d70b5cdf16d18",
+        "2b12ce7f70055501c61870d1710a9288",
+        "98340e92b6479b6bc882e3c8a0c35731",
+        "3917fd634267e2e026f2f9b34138d853",
     ]
 
 
 @pytest.fixture()
 def expected_element_ids_for_hi_res_strategy():
     return [
-        "27a6cb3e5a4ad399b2f865729bbd3840",
-        "a90a54baba0093296a013d26b7acbc17",
-        "9be424e2d151dac4b5f36a85e9bbfe65",
-        "4631da875fb4996c63b2d80cea6b588e",
-        "6264f4eda97a049f4710f9bea0c01cbd",
-        "abded7b2ff3a5542c88b4a831755ec24",
-        "b781ea5123cb31e0571391b7b42cac75",
-        "033f27d2618ba4cda9068b267b5a731e",
-        "8982a12fcced30dd12ccbf61d14f30bf",
-        "41af2fd5df0cf47aa7e8ecca200d3ac6",
+        "0248134e0ce22cfe6c330926cc165ac5",
+        "6a347cc15c327e89115add98ae0ff8f3",
+        "03193577c57ed9f2e950d8a1975763e2",
+        "690a6ad9d9c85adf8a79be4270cb7274",
+        "dafede22e1344ed3999952c30448cd9e",
+        "f6a7fbc5c090f1721a25afa8e1469d30",
+        "bda04f45409042049b3d70b5cdf16d18",
+        "2b12ce7f70055501c61870d1710a9288",
+        "98340e92b6479b6bc882e3c8a0c35731",
+        "3917fd634267e2e026f2f9b34138d853",
     ]
 
 
 @pytest.fixture()
 def expected_element_ids_for_ocr_strategy():
     return [
-        "272ab65cbe81795161128aea59599d83",
-        "b38affd7bbbb3dddf5c85ba8b14d380d",
-        "65903214d456b8b3cba6faa6714bd9ba",
-        "5b41ceae05dcfaeeac32ff8e82dc2ff1",
-        "6582fc6c6c595225feeddcc3263f0ae3",
-        "64b610c8f4274f1ce2175bf30814409d",
-        "8edde8bf2d3a68370dc4bd142c408ca4",
-        "a052bc17696043efce2e4f4f28393a83",
+        "b447054108119fb9df6633b0c4288e75",
+        "1a6595ce016709f5c30774f160f356f6",
+        "741f7b5ab04aa1cfeba408b36e8235f2",
+        "98b3cd313fa21583610f5ee6553fdc8f",
+        "afd31e2f9cc7300727e3609fe1a4f7d5",
+        "cc91732f843d4e6afb3b427866c1692e",
+        "ba4e60019634ad034482befd946a831f",
+        "3ee5bca470f6e49137a035c8a80b62ee",
     ]
 
 

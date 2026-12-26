@@ -1,7 +1,7 @@
 [
   {
     "type": "NarrativeText",
-    "element_id": "6f168cd430b41fc0d66a3691ef3caa0f",
+    "element_id": "fce390763b6806b048f2d8bcabb16e0d",
     "text": "Hey Sean. Testing email parsing here. Type: email Just testing the email system _____________________________________________________________________ Powered by Salesforce http://www.salesforce.com/",
     "metadata": {
       "languages": [
@@ -29,7 +29,7 @@
   },
   {
     "type": "Image",
-    "element_id": "68870d055535f48c7439ce67092768f6",
+    "element_id": "9195d11abf5112ea8d37b7028ecb7f03",
     "text": "",
     "metadata": {
       "image_url": "https://unstructuredio-dev-ed.develop.my.salesforce.com/servlet/servlet.ImageServer?oid=00DHu0000018RDe&esid=018Hu00001JMmTa&from=int",

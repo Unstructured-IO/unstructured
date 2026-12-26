@@ -9,8 +9,10 @@ import io
 import json
 import pathlib
 from functools import partial
+from typing import Any
 from unittest.mock import patch
 
+import numpy as np
 import pytest
 
 from test_unstructured.unit_utils import (
@@ -50,7 +52,7 @@ def test_Element_autoassigns_a_UUID_then_becomes_an_idempotent_and_deterministic
     assert len(element.id) == 36
     assert element.id.count("-") == 4
 
-    expected_hash = "5336294a19f32ff03ef80066fbc3e0f7"
+    expected_hash = "95beb81fe6a5130fec2151b5ca9623dc"
     # -- calling `.id_to_hash()` changes the element's id-type to hash --
     assert element.id_to_hash(0) == expected_hash
     assert element.id == expected_hash
@@ -822,6 +824,30 @@ def test_hash_ids_are_unique_when_a_page_is_not_contiguous_in_the_element_list()
     assert len(ids) == len(set(ids)), "Recalculated IDs must be unique."
 
 
+def test_hash_ids_are_unique_when_page_and_sequence_digits_concatenate_the_same():
+    # -- GIVEN -- element 12 of page 1 and element 2 of page 11 with the same text. Joined without a
+    # -- separator, "1" + "12" and "11" + "2" are both "112", so both used to hash to the same id
+    # -- (see #4675) --
+    elements: list[Element] = [
+        Text(text=f"page one line {idx}", metadata=ElementMetadata(page_number=1))
+        for idx in range(12)
+    ]
+    elements.append(Text(text="Repeated", metadata=ElementMetadata(page_number=1)))
+    elements.extend(
+        Text(text=f"page eleven line {idx}", metadata=ElementMetadata(page_number=11))
+        for idx in range(2)
+    )
+    elements.append(Text(text="Repeated", metadata=ElementMetadata(page_number=11)))
+
+    # -- WHEN --
+    updated_elements = assign_and_map_hash_ids(copy.deepcopy(elements))
+
+    # -- THEN -- every element of the document gets its own id --
+    ids = [element.id for element in updated_elements]
+    assert len(ids) == 16, "Expected one id per element"
+    assert len(ids) == len(set(ids)), "Colliding hash inputs must produce unique ids."
+
+
 def test_hash_ids_are_unique_for_duplicate_elements():
     # GIVEN
     parent = Text(text="Parent", metadata=ElementMetadata(page_number=1))
@@ -876,14 +902,14 @@ def test_hash_ids_are_deterministic():
     parent_ids = [element.metadata.parent_id for element in updated_elements]
 
     assert ids == [
-        "ea9eb7e80383c190f8cafce1ad666624",
-        "4112a8d24886276e18e759d06956021b",
-        "eba84bbe7f03e8b91a1527323040ee3d",
+        "97f4740007691a9f6617648791ee6149",
+        "2514992ffc47136799f441e8e765eaa8",
+        "ebf4c4458037214cfb53fd8b845161da",
     ]
     assert parent_ids == [
         None,
-        "ea9eb7e80383c190f8cafce1ad666624",
-        "ea9eb7e80383c190f8cafce1ad666624",
+        "97f4740007691a9f6617648791ee6149",
+        "97f4740007691a9f6617648791ee6149",
     ]
 
 
@@ -891,11 +917,11 @@ def test_hash_ids_are_deterministic():
     ("text", "sequence_number", "filename", "page_number", "expected_hash"),
     [
         # -- pdf files support page numbers --
-        ("foo", 1, "foo.pdf", 1, "4bb264eb23ceb44cd8fcc5af44f8dc71"),
-        ("foo", 2, "foo.pdf", 1, "75fc1de48cf724ec00aa8d1c5a0d3758"),
+        ("foo", 1, "foo.pdf", 1, "5682879c3795b10ca7a6b27f8c2bdd32"),
+        ("foo", 2, "foo.pdf", 1, "5b8c1c535c40a0ba1d81a5c1a5ca83c3"),
         # -- txt files don't have a page number --
-        ("some text", 0, "some.txt", None, "1a2627b5760c06b1440102f11a1edb0f"),
-        ("some text", 1, "some.txt", None, "e3fd10d867c4a1c0264dde40e3d7e45a"),
+        ("some text", 0, "some.txt", None, "d3d24361df560080d8468e4facf0e1c3"),
+        ("some text", 1, "some.txt", None, "665aa1a2269439759b8b8f3c1642c18d"),
     ],
 )
 def test_id_to_hash_calculates(
@@ -907,6 +933,44 @@ def test_id_to_hash_calculates(
     )
     assert element.id_to_hash(sequence_number) == expected_hash, "Returned ID does not match"
     assert element.id == expected_hash, "ID should be set"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected_hash"),
+    [
+        # -- added in Unicode 15.0 and 15.1, so `repr()` escapes them on older Python versions --
+        ("ok \U0001fae8", "defe0bf9f0bfacb7fe1a50437f54a0b3"),
+        ("ok \U0002ebf0", "a378112f46f4ec98d95357b28aaf500d"),
+        # -- JSON escapes these --
+        ('"quoted"\\\n\t\x00\x7f\u2028', "a41a8bb7c4cc92be6798bdc2684e46cb"),
+        # -- two surrogates are not the character they would form, "\U0001fae8" --
+        ("ok \ud83e\udee8", "ac5c718735a6fdc7d9207194f9094aa2"),
+    ],
+)
+def test_id_to_hash_does_not_depend_on_the_python_version(text: str, expected_hash: str):
+    assert Text(text=text).id_to_hash(0) == expected_hash
+
+
+def test_id_to_hash_is_the_same_for_numpy_and_built_in_values():
+    """OCR produces NumPy scalars."""
+    built_in = Text(text="foo", metadata=ElementMetadata(filename="foo.pdf", page_number=1))
+    from_numpy = Text(
+        text=np.str_("foo"),
+        metadata=ElementMetadata(filename="foo.pdf", page_number=np.int64(1)),  # pyright: ignore
+    )
+    assert from_numpy.id_to_hash(np.int64(2)) == built_in.id_to_hash(2)  # pyright: ignore
+
+
+@pytest.mark.parametrize(
+    "page_numbers", [("iv", "v"), (1.2, 1.7), (1.2, "1.2"), (1, "1"), (None, "None")]
+)
+def test_hash_ids_are_unique_when_page_numbers_are_not_integers(page_numbers: tuple[Any, Any]):
+    """Rehydrated elements can have any JSON value as their page number."""
+    elements: list[Element] = [
+        Text(text="Repeated", metadata=ElementMetadata(page_number=page)) for page in page_numbers
+    ]
+    a, b = assign_and_map_hash_ids(elements)
+    assert a.id != b.id
 
 
 def test_formskeysvalues_reads_saves():

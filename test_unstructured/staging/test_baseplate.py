@@ -33,7 +33,7 @@ def test_stage_for_baseplate():
         "rows": [
             {
                 "data": {
-                    "element_id": "933d9fce18f44b09f4ec6975f470a0d7",
+                    "element_id": "f82870628d8c8fbdd9cc88471885f67d",
                     "text": "A Wonderful Story About A Fox",
                     "type": "Title",
                 },
@@ -52,7 +52,7 @@ def test_stage_for_baseplate():
             },
             {
                 "data": {
-                    "element_id": "d154ec57da0d7d4439aaed8ec6546f6e",
+                    "element_id": "883730a6a435cd3ee98f58974e935a32",
                     "text": "A fox ran into the chicken coop and the chickens flew off!",
                     "type": "NarrativeText",
                 },
