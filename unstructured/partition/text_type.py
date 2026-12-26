@@ -164,6 +164,42 @@ def is_possible_title(
     return True
 
 
+def is_nlp_candidate(text: str) -> bool:
+    """False when both the narrative-text and title checks reject `text` before reaching spaCy.
+
+    Lets a caller leave such text out of an NLP batch. This only decides what is worth batching,
+    not how text is classified. It mirrors the default arguments of `is_possible_narrative_text`
+    and `is_possible_title`, along with the environment variables that override them.
+    """
+    if not text or text.isnumeric():
+        return False
+    try:
+        narrative_threshold = float(
+            os.environ.get("UNSTRUCTURED_NARRATIVE_TEXT_NON_ALPHA_THRESHOLD", 0.5)
+        )
+        title_threshold = float(os.environ.get("UNSTRUCTURED_TITLE_NON_ALPHA_THRESHOLD", 0.5))
+        title_max_word_length = int(os.environ.get("UNSTRUCTURED_TITLE_MAX_WORD_LENGTH", 12))
+    except ValueError:
+        # -- Leave an invalid setting to the check that uses it, which may not run for this text --
+        return True
+    language_checks = os.environ.get("UNSTRUCTURED_LANGUAGE_CHECKS", "").lower() == "true"
+    if language_checks and not contains_english_word(text):
+        return False
+    if not under_non_alpha_ratio(text, threshold=narrative_threshold):
+        return True
+
+    # -- Only the title check can still reach spaCy, and only when its threshold is lower --
+    if title_threshold >= narrative_threshold or under_non_alpha_ratio(
+        text, threshold=title_threshold
+    ):
+        return False
+    return not (
+        text.endswith(",")
+        or len(text.split(" ")) > title_max_word_length
+        or (text.isupper() and ENDS_IN_PUNCT_RE.search(text) is not None)
+    )
+
+
 def is_bulleted_text(text: str) -> bool:
     """Checks to see if the section of text is part of a bulleted list."""
     return UNICODE_BULLETS_RE.match(text.strip()) is not None
