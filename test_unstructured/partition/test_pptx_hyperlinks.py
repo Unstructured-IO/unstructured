@@ -248,3 +248,60 @@ def test_unlinked_paragraphs_do_not_acquire_link_metadata(tmp_path):
     assert element.metadata.link_texts is None
     assert element.metadata.link_urls is None
     assert element.metadata.link_start_indexes is None
+
+
+@pytest.mark.parametrize("infer_table_structure", [True, False])
+def test_table_links_follow_collapsed_whitespace_and_repeated_labels(
+    tmp_path, infer_table_structure
+):
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    table = slide.shapes.add_table(2, 2, Inches(1), Inches(1), Inches(6), Inches(2)).table
+    table.cell(0, 0).text = "  前言   read "
+    paragraph = table.cell(0, 1).text_frame.paragraphs[0]
+    add_run(paragraph, "read")
+    paragraph.add_line_break()
+    url = "https://example.com/first"
+    add_run(paragraph, "  re", url)
+    add_run(paragraph, "ad   more  ", url).font.bold = True
+    table.cell(1, 0).merge(table.cell(1, 1))
+    frame = table.cell(1, 0).text_frame
+    add_run(frame.paragraphs[0], "   ", url)
+    add_run(frame.add_paragraph(), "read", "https://example.com/second")
+
+    (element,) = partition_presentation(
+        presentation, tmp_path, infer_table_structure=infer_table_structure
+    )
+    assert element.text == "前言 read read read more read"
+    assert bool(element.metadata.text_as_html) == infer_table_structure
+    assert_links(
+        element,
+        [
+            {"text": "read more", "url": url, "start_index": len("前言 read read ")},
+            {
+                "text": "read",
+                "url": "https://example.com/second",
+                "start_index": len("前言 read read read more "),
+            },
+        ],
+    )
+
+
+def test_links_in_separate_table_cells_are_not_joined(tmp_path):
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    table = slide.shapes.add_table(1, 2, Inches(1), Inches(1), Inches(6), Inches(2)).table
+    url = "https://example.com"
+    for cell in table.iter_cells():
+        paragraph = cell.text_frame.paragraphs[0]
+        add_run(paragraph, "A")
+        add_run(paragraph, "B", url)
+    (element,) = partition_presentation(presentation, tmp_path, input_kind="filename")
+    assert element.text == "AB AB"
+    assert_links(
+        element,
+        [
+            {"text": "B", "url": url, "start_index": 1},
+            {"text": "B", "url": url, "start_index": 4},
+        ],
+    )
