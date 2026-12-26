@@ -391,6 +391,63 @@ def test_partition_fenced_code():
     assert elements[4].text == expected_xml
 
 
+@pytest.mark.parametrize("indent", [3, 4])
+def test_partition_md_reads_a_fenced_code_block_in_a_list_item(indent: int):
+    code = "```bash\n# needs Node 20\nif x; then\n  npm ci\n\nfi\n```"
+    code = "\n".join(" " * indent + line if line else "" for line in code.split("\n"))
+    text = f"1. Install it:\n\n{code}\n\n2. Open the page.\n"
+
+    elements = partition_md(text=text)
+
+    assert [(e.category, e.text) for e in elements] == [
+        (ElementType.LIST_ITEM, "Install it:"),
+        (ElementType.CODE_SNIPPET, "# needs Node 20\nif x; then\n  npm ci\n\nfi"),
+        (ElementType.LIST_ITEM, "Open the page."),
+    ]
+    assert partition_md(text=text, extensions=[FencedCodeExtension()]) == elements
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # -- no blank line before the fence --
+        ("- a\n  ```\n  x < 1\n  ```\n- b\n", ["ListItem a", "CodeSnippet x < 1", "ListItem b"]),
+        # -- the item starts with the fence --
+        ("- ```sh\n  x\n  ```\n- b\n", ["CodeSnippet x", "ListItem b"]),
+        # -- a nested list --
+        (
+            "- a\n    - b\n\n        ```\n        x\n        ```\n- c\n",
+            ["ListItem a", "ListItem b", "CodeSnippet x", "ListItem c"],
+        ),
+        # -- tildes, and a longer fence around a shorter one --
+        ("- a\n  ~~~\n  ```\n  ~~~\n", ["ListItem a", "CodeSnippet ```"]),
+        ("- a\n  ````\n  ```\n  ````\n", ["ListItem a", "CodeSnippet ```"]),
+        # -- up to three spaces do not need a list --
+        ("a b\n\n   ```\n   x\n   ```\n", ["UncategorizedText a b", "CodeSnippet x"]),
+        ("a b\n\n ```\nx\n\ny\n```\n", ["UncategorizedText a b", "CodeSnippet x\n\ny"]),
+        # -- four spaces outside a list are an indented code block --
+        ("a b\n\n    ```\n    x\n    ```\n", ["UncategorizedText a b", "CodeSnippet ```\nx\n```"]),
+        ("- a\n\nb c\n\n    ```\n", ["ListItem a", "UncategorizedText b c", "CodeSnippet ```"]),
+        # -- a list in a code block, and code on one line --
+        ("```\n- x\n  ```\n  y\n  ```\n```\n", ["CodeSnippet - x\n  ```\n  y\n  ```"]),
+        ("- a\n  ```x``` b\n", ["ListItem a x b"]),
+        # -- a fence that is never closed ends with its list item --
+        (
+            "- a\n\n  ```\n  x\n\nb c\n\n- d\n\n  ```\n  y\n  ```\n",
+            [
+                "ListItem a",
+                "UncategorizedText ``` x",
+                "UncategorizedText b c",
+                "ListItem d",
+                "CodeSnippet y",
+            ],
+        ),
+    ],
+)
+def test_partition_md_indented_code_fences(text: str, expected: list[str]):
+    assert [f"{e.category} {e.text}" for e in partition_md(text=text)] == expected
+
+
 def test_partition_md_custom_extensions_parameter():
     """User can override markdown extensions via `extensions` kwarg (fixes #4006)."""
     text = """```bash
