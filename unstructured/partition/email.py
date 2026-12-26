@@ -45,9 +45,11 @@ _ESCAPES_RE: Final[re.Pattern[str]] = re.compile(r'[\\"]')
 
 
 def _windows_superset(charset: str) -> str | None:
-    """The Windows code page to fall back to when text labelled `charset` is not valid, if any."""
+    """The Windows code page that text labelled `charset` can really be written in, if any."""
     try:
-        return {"euc_kr": "cp949", "gb2312": "gbk"}.get(codecs.lookup(charset).name)
+        return {"euc_kr": "cp949", "gb2312": "gbk", "iso8859-1": "cp1252"}.get(
+            codecs.lookup(charset).name
+        )
     except LookupError:
         return None
 
@@ -76,6 +78,10 @@ def _part_content(part: MIMEPart) -> str | bytes | Message:
     lacks, such as "镕". The last step is not GB 18030, which can read a damaged character and the
     digits after it as one character.
 
+    Text labelled `iso-8859-1` is always valid ISO-8859-1, but the bytes 0x80-0x9F are control
+    characters in it. Text with any of them is decoded as UTF-8 when it is valid UTF-8, otherwise as
+    Windows-1252, where they are characters such as "€", and as ISO-8859-1 when neither can read it.
+
     A text part that declares no charset is US-ASCII (RFC 2045), so Python replaces each other byte
     in it with U+FFFD. Mail programs do leave out the charset of UTF-8 text, of a CSV attachment in
     particular, so such text is read as UTF-8, of which US-ASCII is a subset, when it is valid
@@ -87,6 +93,12 @@ def _part_content(part: MIMEPart) -> str | bytes | Message:
     if charset and superset:
         payload = part.get_payload(decode=True)
         if isinstance(payload, bytes):
+            if superset == "cp1252" and re.search(rb"[\x80-\x9f]", payload):
+                for encoding in ("utf-8-sig", superset):
+                    try:
+                        return payload.decode(encoding)
+                    except UnicodeDecodeError:
+                        pass
             try:
                 return payload.decode(charset)
             except UnicodeDecodeError:
