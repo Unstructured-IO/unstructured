@@ -146,6 +146,62 @@ def test_uncached_categories_do_not_borrow_labels_from_other_references(differen
     assert table_cells(table)[1:] == [["", "0", "-1"], ["", "2.5", ""], ["", "", "4"]]
 
 
+@pytest.mark.parametrize("failure", ["duplicate", "size", "cells", "chars"])
+def test_unusable_borrowed_categories_preserve_the_value_table(monkeypatch, failure):
+    """A failed recovery must spend neither a second point scan nor extra output budget."""
+    import unstructured.partition.pptx as pptx_partitioner
+
+    presentation, shape = chart_deck(hierarchical=True)
+    space = shape.chart._chartSpace
+    first, second = space.xpath(".//c:cat//c:multiLvlStrCache")
+    first.getparent().remove(first)
+    if failure == "duplicate":
+        second.findall(qn("c:lvl"))[0].findall(qn("c:pt"))[1].set("idx", "0")
+    elif failure == "size":
+        second.find(qn("c:ptCount")).set("val", "100001")
+    elif failure == "cells":
+        monkeypatch.setattr(pptx_partitioner, "_MAX_CHART_CELLS", 12)
+    else:
+        second.find(f".//{qn('c:v')}").text = "x" * 200
+        monkeypatch.setattr(pptx_partitioner, "_MAX_CHART_CHARS", 6 * 100)
+
+    point_count = len(space.xpath(".//c:plotArea//c:pt"))
+    monkeypatch.setattr(pptx_partitioner, "_MAX_CHART_POINTS", point_count)
+    _, table = partition_pptx(file=BytesIO(save(presentation)), languages=["eng"])
+
+    assert table_cells(table) == [
+        ["Category", "Sales <USD>", "Profit"],
+        ["", "0", "-1"],
+        ["", "2.5", ""],
+        ["", "", "4"],
+    ]
+
+
+@pytest.mark.parametrize("skip", ["range", "duplicate"])
+def test_numeric_labels_can_be_recovered_from_a_third_series(skip):
+    """Skip unrelated or malformed copies before using a matching numeric reference."""
+    presentation = Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    data = CategoryChartData()
+    data.categories = [10, 20]
+    for name in ("A", "B", "C"):
+        data.add_series(name, [1, 2])
+    shape = slide.shapes.add_chart(
+        XL_CHART_TYPE.LINE, Inches(1), Inches(1), Inches(5), Inches(4), data
+    )
+    first, second, _ = shape.chart._chartSpace.xpath(".//c:cat/c:numRef")
+    first.remove(first.find(qn("c:numCache")))
+    if skip == "range":
+        second.find(qn("c:f")).text = "Sheet1!$E$2:$E$3"
+        second.find(f".//{qn('c:v')}").text = "99"
+    else:
+        second.findall(f".//{qn('c:pt')}")[1].set("idx", "0")
+
+    (table,) = partition_pptx(file=BytesIO(save(presentation)), languages=["eng"])
+
+    assert table_cells(table)[1:] == [["10", "1", "1", "1"], ["20", "2", "2", "2"]]
+
+
 def test_multiple_plots_keep_independent_category_series_tables():
     presentation, first = chart_deck()
     _, second = chart_deck(XL_CHART_TYPE.LINE, hierarchical=True)
