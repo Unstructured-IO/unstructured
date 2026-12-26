@@ -7,7 +7,9 @@ from unittest.mock import patch
 
 import markdown
 import pytest
+from markdown.extensions import Extension
 from markdown.extensions.fenced_code import FencedCodeExtension
+from markdown.preprocessors import Preprocessor
 from pytest_mock import MockFixture
 
 from test_unstructured.unit_utils import (
@@ -446,6 +448,51 @@ def test_partition_md_keeps_a_fence_shown_inside_a_code_block_as_written():
     assert [(e.category, e.text) for e in elements] == [
         (ElementType.CODE_SNIPPET, '```py title="b.py"\nx = 1\n```')
     ]
+
+
+@pytest.mark.parametrize("closing_fence", ["  ```", "````", " `````  "])
+def test_partition_md_closes_a_code_fence_with_an_indented_or_longer_one(closing_fence: str):
+    text = (
+        f'```py title="a.py"\nx = 1\n{closing_fence}\n\n'
+        "## Next\n\nStart the server.\n\n```bash\nnpm start\n```\n"
+    )
+
+    elements = partition_md(text=text)
+
+    assert [(e.category, e.text) for e in elements] == [
+        (ElementType.CODE_SNIPPET, "x = 1"),
+        (ElementType.TITLE, "Next"),
+        (ElementType.NARRATIVE_TEXT, "Start the server."),
+        (ElementType.CODE_SNIPPET, "npm start"),
+    ]
+
+
+def test_partition_md_keeps_a_fence_inside_a_block_with_backticks_in_its_attributes():
+    text = '````{.md title="`a`"}\n```py title="b.py"\nx = 1\n```\n````\n'
+
+    elements = partition_md(text=text)
+
+    assert [(e.category, e.text) for e in elements] == [
+        (ElementType.CODE_SNIPPET, '```py title="b.py"\nx = 1\n```')
+    ]
+
+
+def test_partition_md_passes_the_whole_info_string_to_another_fence_extension():
+    """`pymdownx.superfences` registers its own `fenced_code_block`, which reads `title`."""
+    seen: list[str] = []
+
+    class OtherPreprocessor(Preprocessor):
+        def run(self, lines: list[str]) -> list[str]:
+            seen.extend(lines)
+            return lines
+
+    class OtherExtension(Extension):
+        def extendMarkdown(self, md: markdown.Markdown) -> None:
+            md.preprocessors.register(OtherPreprocessor(md), "fenced_code_block", 25)
+
+    partition_md(text='```py title="app.py"\nx = 1\n```\n', extensions=[OtherExtension()])
+
+    assert '```py title="app.py"' in seen
 
 
 @pytest.mark.parametrize(

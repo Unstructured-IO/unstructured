@@ -41,19 +41,34 @@ class _FenceInfoPreprocessor(Preprocessor):
     FENCE_RE = re.compile(r"(?P<fence>`{3,}(?=[^`]*$)|~{3,})[ ]*\.?(?P<lang>[\w#.+-]*)")
 
     def run(self, lines: list[str]) -> list[str]:
-        # -- a closing fence is the same as the opening one and has nothing after it --
-        last_line_idxs = {line.rstrip(" "): i for i, line in enumerate(lines)}
-        out: list[str] = []
-        open_fence = None
-        for i, line in enumerate(lines):
-            if open_fence is not None:
-                if line.rstrip(" ") == open_fence:
-                    open_fence = None
-            elif (match := self.FENCE_RE.match(line)) and last_line_idxs.get(match["fence"], 0) > i:
-                open_fence = match["fence"]
-                if not FencedBlockPreprocessor.FENCED_BLOCK_RE.match(f"{line}\n{open_fence}"):
-                    line = f"{open_fence}{match['lang']}"
-            out.append(line)
+        out = list(lines)
+        unclosed: set[str] = set()
+
+        def closing_idx(start: int, pattern: str) -> int | None:
+            """Index of the first line from `start` on that `pattern` matches, None without one."""
+            if pattern not in unclosed:
+                for idx in range(start, len(lines)):
+                    if re.fullmatch(pattern, lines[idx]):
+                        return idx
+                # -- so no later line matches it either --
+                unclosed.add(pattern)
+            return None
+
+        i = 0
+        while i < len(lines):
+            end = None
+            if fence_match := re.match(r"`{3,}|~{3,}", lines[i]):
+                fence = fence_match.group()
+                if FencedBlockPreprocessor.FENCED_BLOCK_RE.match(f"{lines[i]}\n{fence}"):
+                    # -- `fenced_code` only closes a block with the same fence --
+                    end = closing_idx(i + 1, f"{fence}[ ]*")
+                elif match := self.FENCE_RE.match(lines[i]):
+                    # -- the closing fence can also be indented or longer, which `fenced_code`
+                    # -- does not accept
+                    end = closing_idx(i + 1, f"[ ]{{0,3}}{fence}{fence[0]}*[ ]*")
+                    if end is not None:
+                        out[i], out[end] = f"{fence}{match['lang']}", fence
+            i = (i if end is None else end) + 1
         return out
 
 
@@ -157,7 +172,11 @@ def partition_md(
     )
 
     md = markdown.Markdown(extensions=extensions)
-    if "fenced_code_block" in md.preprocessors:
+    if "fenced_code_block" in md.preprocessors and isinstance(
+        # -- another extension can register its own, which may use the whole info string --
+        md.preprocessors["fenced_code_block"],
+        FencedBlockPreprocessor,
+    ):
         # -- just before `fenced_code`, which has priority 25 --
         md.preprocessors.register(_FenceInfoPreprocessor(md), "fence_info", 26)
     html = md.convert(text)
