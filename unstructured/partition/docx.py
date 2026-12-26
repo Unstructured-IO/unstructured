@@ -14,10 +14,12 @@ from typing import IO, Any, Callable, Iterable, Iterator, Protocol, Type
 import docx
 from docx.document import Document
 from docx.enum.section import WD_SECTION_START
+from docx.exceptions import InvalidXmlError
 from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.opc.parts.coreprops import CorePropertiesPart
+from docx.oxml import OxmlElement
 from docx.oxml.ns import nsmap, qn
-from docx.oxml.table import CT_Tbl
+from docx.oxml.table import CT_Tbl, CT_Tc
 from docx.oxml.text.hyperlink import CT_Hyperlink
 from docx.oxml.text.paragraph import CT_P
 from docx.oxml.xmlchemy import BaseOxmlElement
@@ -273,7 +275,8 @@ class DocxPartitionerOptions:
         """The python-docx `Document` object loaded from file or filename.
 
         Content python-docx would skip because a wrapper element encloses it is lifted into place
-        first; see `_unwrap_nested_content()`.
+        first; see `_unwrap_nested_content()`. An equation is replaced with its text; see
+        `_render_equations()`.
         """
         document = docx.Document(self._docx_file)
         for part in document.part.package.iter_parts():
@@ -281,6 +284,7 @@ class DocxPartitionerOptions:
                 _unwrap_nested_content(part.element)
                 _unwrap_ruby_base(part.element)
                 _render_legacy_checkboxes(part.element)
+                _render_equations(part.element)
         return document
 
     @cached_property
@@ -311,10 +315,13 @@ class DocxPartitionerOptions:
 
         User-specified `languages` when provided, otherwise detected from the document text.
         Falls back to ["eng"] when no languages are available.
+
+        `[""]` only leaves `metadata.languages` empty. The language is still detected here because
+        paragraphs in other languages would be classified by the rules for English otherwise.
         """
         detected_languages = detect_languages(
             text=self._document_text,
-            languages=self._languages,
+            languages=None if self._languages == [""] else self._languages,
             language_fallback=self._language_fallback,
         )
         return detected_languages if detected_languages is not None else ["eng"]
@@ -324,26 +331,25 @@ class DocxPartitionerOptions:
         """The best last-modified date available, None if no sources are available."""
         # -- Access the existing part directly: Document.core_properties creates one with the
         # -- current time when it is absent, which is not the source document's modification date.
-        if self._converted:
-            return None
-        package = self.document.part.package
-        for relationship in (
-            RT.CORE_PROPERTIES,
-            "http://schemas.openxmlformats.org/officedocument/2006/relationships/"
-            "metadata/core-properties",
-        ):
-            try:
-                part = package.part_related_by(relationship)
-                if not isinstance(part, CorePropertiesPart):
+        if not self._converted:
+            package = self.document.part.package
+            for relationship in (
+                RT.CORE_PROPERTIES,
+                "http://schemas.openxmlformats.org/officedocument/2006/relationships/"
+                "metadata/core-properties",
+            ):
+                try:
+                    part = package.part_related_by(relationship)
+                    if not isinstance(part, CorePropertiesPart):
+                        continue
+                    modified = part.core_properties.modified
+                except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
                     continue
-                modified = part.core_properties.modified
-            except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
-                continue
-            if modified is not None:
-                # Ignore the python-docx template date and sandboxed pandoc's epoch.
-                timestamp = modified.isoformat(timespec="seconds")
-                if timestamp not in ("2013-12-23T23:15:00+00:00", "1970-01-01T00:00:00+00:00"):
-                    return timestamp
+                if modified is not None:
+                    # Ignore the python-docx template date and sandboxed pandoc's epoch.
+                    timestamp = modified.isoformat(timespec="seconds")
+                    if timestamp not in ("2013-12-23T23:15:00+00:00", "1970-01-01T00:00:00+00:00"):
+                        return timestamp
 
         if not self._file_path:
             return None
@@ -423,8 +429,8 @@ class DocxPartitionerOptions:
             # document body
             "./w:body/w:p/w:r/w:lastRenderedPageBreak"
             " | ./w:body/w:p/w:hyperlink/w:r/w:lastRenderedPageBreak"
-            " | ./w:body/w:tbl/w:tr/w:tc/w:p/w:r/w:lastRenderedPageBreak"
-            " | ./w:body/w:tbl/w:tr/w:tc/w:p/w:hyperlink/w:r/w:lastRenderedPageBreak"
+            " | ./w:body/w:tbl//w:tc/w:p/w:r/w:lastRenderedPageBreak"
+            " | ./w:body/w:tbl//w:tc/w:p/w:hyperlink/w:r/w:lastRenderedPageBreak"
         )
 
         return bool(self.document.element.xpath(xpath))
@@ -470,6 +476,9 @@ class _DocxPartitioner:
         self._table_grid_cells_remaining = env_config.DOCX_TABLE_MAX_CELLS
         # -- paragraph-style name by style-id, see `._style_name()` --
         self._style_names: dict[str | None, str] = {}
+        # -- True right after a table whose last row is split across pages, see
+        # -- `_table_page_breaks()` --
+        self._follows_split_row = False
 
     @classmethod
     def iter_document_elements(cls, opts: DocxPartitionerOptions) -> Iterator[Element]:
@@ -990,6 +999,9 @@ class _DocxPartitioner:
         # -- the text boxes anchored before the first rendered page-break, then those anchored
         # -- between it and the next one, and so on --
         text_boxes_by_page = iter(_text_boxes_by_page(paragraph._p))
+        # -- a page-break at the start of the text after a split table row is not a new page --
+        ignore_page_break = self._follows_split_row and _starts_with_page_break(paragraph._p)
+        self._follows_split_row = False
         for item in iter_paragraph_items(paragraph):
             if isinstance(item, Paragraph):
                 yield from self._classify_paragraph_to_element(item, label)
@@ -998,7 +1010,9 @@ class _DocxPartitioner:
                     label = ""
             else:
                 yield from self._iter_text_box_elements(paragraph, next(text_boxes_by_page, ()))
-                yield from self._opts.increment_page_number()
+                if not ignore_page_break:
+                    yield from self._opts.increment_page_number()
+                ignore_page_break = False
 
         yield from self._iter_text_box_elements(
             paragraph, itertools.chain.from_iterable(text_boxes_by_page)
@@ -1040,15 +1054,21 @@ class _DocxPartitioner:
                 )
 
     def _iter_paragraph_emphasis(self, paragraph: Paragraph) -> Iterator[dict[str, str]]:
-        """Generate e.g. {"text": "MUST", "tag": "b"} for each emphasis in `paragraph`."""
-        for run in paragraph.runs:
-            text = run.text.strip() if run.text else ""
-            if not text:
-                continue
-            if run.bold:
-                yield {"text": text, "tag": "b"}
-            if run.italic:
-                yield {"text": text, "tag": "i"}
+        """Generate e.g. {"text": "MUST", "tag": "b"} for emphasis, including hyperlink runs."""
+        for item in paragraph.iter_inner_content():
+            for run in item.runs if isinstance(item, Hyperlink) else (item,):
+                text = run.text.strip() if run.text else ""
+                if not text:
+                    continue
+                for attribute, tag in (("bold", "b"), ("italic", "i")):
+                    try:
+                        enabled = getattr(run, attribute)
+                    except InvalidXmlError:
+                        if not isinstance(item, Hyperlink):
+                            raise
+                        continue
+                    if enabled:
+                        yield {"text": text, "tag": tag}
 
     def _iter_paragraph_images(self, paragraph: Paragraph) -> Iterator[Image]:
         """Generate `Image` element for each picture shape in `paragraph` when so configured."""
@@ -1158,8 +1178,8 @@ class _DocxPartitioner:
         # -- which need our help to get the page-breaks right.
         return
 
-    def _iter_table_element(self, table: DocxTable) -> Iterator[Table]:
-        """Generate zero-or-one Table element for a DOCX `w:tbl` XML element."""
+    def _iter_table_element(self, table: DocxTable) -> Iterator[Table | PageBreak]:
+        """Generate a Table element for `table`, and a PageBreak for each page it starts."""
         self._advance_table_numbering(table, self._list_labels)
         # -- at present, we always generate exactly one Table element, but we might want
         # -- to skip, for example, an empty table.
@@ -1168,6 +1188,12 @@ class _DocxPartitioner:
         )
         text_table = " ".join(self._iter_table_texts(table))
         emphasized_text_contents, emphasized_text_tags = self._table_emphasis(table)
+        starts_new_page, page_break_count, self._follows_split_row = _table_page_breaks(
+            table._tbl, self._follows_split_row
+        )
+
+        if starts_new_page:
+            yield from self._opts.increment_page_number()
 
         yield Table(
             text_table,
@@ -1181,6 +1207,10 @@ class _DocxPartitioner:
                 emphasized_text_tags=emphasized_text_tags or None,
             ),
         )
+
+        # -- a table has the number of the page it starts on, what follows it is on the last one --
+        for _ in range(page_break_count):
+            yield from self._opts.increment_page_number()
 
     def _advance_table_numbering(self, table: DocxTable, list_labels: _ListLabels) -> None:
         """Advance `list_labels` for each numbered paragraph in `table`, in document order.
@@ -1539,6 +1569,231 @@ def _unwrap_ruby_base(root: BaseOxmlElement) -> None:
         ]
         index = parent.index(ruby)
         parent[index : index + 1] = children
+
+
+def _render_equations(root: BaseOxmlElement) -> None:
+    """Replace each equation in a paragraph with a run that holds it as LaTeX.
+
+    Word stores an equation as `m:oMath` beside the runs of its paragraph, and a display equation
+    as one or more `m:oMath` in an `m:oMathPara`. python-docx skips both.
+    """
+    for math in list(root.iter(qn("m:oMathPara"), qn("m:oMath"))):
+        parent = math.getparent()
+        if parent is None or parent.tag not in (qn("w:p"), qn("w:hyperlink")):
+            continue
+        equations = [math] if math.tag == qn("m:oMath") else math.findall(qn("m:oMath"))
+        run = OxmlElement("w:r")
+        run.text = "\n".join(_latex(equation) for equation in equations)
+        parent.replace(math, run)
+
+
+_LATEX_ESCAPES = str.maketrans(
+    {
+        "\\": "\\backslash ",
+        "^": "\\text{\\textasciicircum}",
+        "~": "\\sim ",
+        **{char: f"\\{char}" for char in "{}%#&_$"},
+    }
+)
+
+_LATEX_FUNCTIONS = frozenset(
+    [
+        "arccos",
+        "arcsin",
+        "arctan",
+        "arg",
+        "cos",
+        "cosh",
+        "cot",
+        "coth",
+        "csc",
+        "deg",
+        "det",
+        "dim",
+        "exp",
+        "gcd",
+        "hom",
+        "inf",
+        "ker",
+        "lg",
+        "lim",
+        "liminf",
+        "limsup",
+        "ln",
+        "log",
+        "max",
+        "min",
+        "Pr",
+        "sec",
+        "sin",
+        "sinh",
+        "sup",
+        "tan",
+        "tanh",
+    ]
+)
+
+_LATEX_ACCENTS = {
+    "\u0300": "grave",
+    "\u0301": "acute",
+    "\u0302": "hat",
+    "\u0303": "tilde",
+    "\u0304": "bar",
+    "\u0305": "overline",
+    "\u0306": "breve",
+    "\u0307": "dot",
+    "\u0308": "ddot",
+    "\u030a": "mathring",
+    "\u030c": "check",
+    "\u20d6": "overleftarrow",
+    "\u20d7": "vec",
+    "\u20db": "dddot",
+    "\u20e1": "overleftrightarrow",
+    "\u20ee": "underleftarrow",
+    "\u20ef": "underrightarrow",
+    # -- LibreOffice and pandoc write these in place of the combining mark --
+    "`": "grave",
+    "´": "acute",
+    "^": "hat",
+    "~": "tilde",
+    "‾": "bar",
+    "˘": "breve",
+    "˙": "dot",
+    "¨": "ddot",
+    "ˇ": "check",
+}
+
+_LATEX_GROUP_CHARS = {
+    ("⏟", "bot"): "underbrace",
+    ("⏞", "top"): "overbrace",
+    ("→", "bot"): "underrightarrow",
+    ("→", "top"): "overrightarrow",
+    ("←", "bot"): "underleftarrow",
+    ("←", "top"): "overleftarrow",
+    ("↔", "bot"): "underleftrightarrow",
+    ("↔", "top"): "overleftrightarrow",
+}
+
+
+def _latex(e: etree._Element) -> str:
+    """The LaTeX of Office Math element `e`, with each symbol kept as the character Word stores.
+
+    An element that has no LaTeX form here, such as a box, gives the content of its children.
+    """
+    tag = e.tag.rpartition("}")[2] if isinstance(e.tag, str) else ""
+
+    def args(name: str) -> list[str]:
+        return [_latex(child) for child in e.findall(qn(f"m:{name}"))]
+
+    def arg(name: str) -> str:
+        return "".join(args(name))
+
+    def prop(name: str, default: str) -> str:
+        """The value of property `name` of `e`. Word leaves out one that has its default value."""
+        value = e.find(f"{qn(f'm:{tag}Pr')}/{qn(f'm:{name}')}")
+        return default if value is None else value.get(qn("m:val"), "")
+
+    def with_scripts(base: str, sub: str = "", sup: str = "") -> str:
+        # -- LaTeX rejects a second script on the same base --
+        base = f"{{{base}}}" if "_" in base or "^" in base else base or "{}"
+        return base + (f"_{{{sub}}}" if sub else "") + (f"^{{{sup}}}" if sup else "")
+
+    def is_brace(base: str) -> bool:
+        """True when `base`, the LaTeX of `m:e`, is a brace without a label, and nothing else."""
+        content = [c for c in e.iterfind(f"{qn('m:e')}/*") if not c.tag.endswith("Pr")]
+        if len(content) != 1 or not base.startswith(("\\underbrace{", "\\overbrace{")):
+            return False
+        limit = content[0].find(qn("m:lim"))
+        return content[0].tag == qn("m:groupChr") or (
+            limit is not None and "".join(limit.itertext()).strip() in ("⏟", "⏞")
+        )
+
+    # -- a tracked deletion of the structure itself, where the runs in it are deleted too --
+    if e.find(f"{qn(f'm:{tag}Pr')}/{qn('m:ctrlPr')}/{qn('w:del')}") is not None:
+        return ""
+
+    match tag:
+        case "t":
+            text = e.text or ""
+            ancestors = [a.tag for a in e.iterancestors() if a.tag != qn("w:ins")]
+            if text.strip() in _LATEX_FUNCTIONS and qn("m:fName") in ancestors:
+                return f"\\{text.strip()}"
+            text = text.translate(_LATEX_ESCAPES)
+            # -- `&` in a row of an equation array is an alignment point, as it is in LaTeX --
+            is_row_text = ancestors[:3] == [qn("m:r"), qn("m:e"), qn("m:eqArr")]
+            return text.replace("\\&", "&") if is_row_text else text
+        case "br":
+            return "\n"
+        case "del" | "moveFrom":  # -- tracked deletions, unread here as in the paragraph --
+            return ""
+        case "f" if prop("type", "bar") == "noBar":
+            return f"{{{arg('num')} \\atop {arg('den')}}}"
+        case "f":
+            return f"\\frac{{{arg('num')}}}{{{arg('den')}}}"
+        case "rad":
+            hide_degree = e.find(f"{qn('m:radPr')}/{qn('m:degHide')}")
+            degree_hidden = (
+                hide_degree is not None and hide_degree.get(qn("m:val")) not in _OFF_VALUES
+            )
+            degree = "" if degree_hidden else arg("deg")
+            degree = f"{{{degree}}}" if "]" in degree else degree
+            return "\\sqrt" + (f"[{degree}]" if degree else "") + f"{{{arg('e')}}}"
+        case "sSub" | "sSup" | "sSubSup":
+            return with_scripts(arg("e"), arg("sub"), arg("sup"))
+        case "sPre":
+            return with_scripts("", arg("sub"), arg("sup")) + arg("e")
+        case "limLow" | "limUpp":
+            base, limit = arg("e"), arg("lim")
+            script, brace, stack = ("_", "⏟", "under") if tag == "limLow" else ("^", "⏞", "over")
+            if not limit:
+                return base
+            if limit == brace:
+                return f"\\{stack}brace{{{base}}}"
+            # -- the limit of an operator and the label of a brace are scripts on the command --
+            if base[:1] == "\\" and base[1:] in _LATEX_FUNCTIONS or is_brace(base):
+                return f"{base}{script}{{{limit}}}"
+            return f"\\{stack}set{{{limit}}}{{{base}}}"
+        case "nary":
+            # -- a hidden limit can still hold content --
+            sub, sup = (
+                arg(name) if prop(f"{name}Hide", "0") in _OFF_VALUES else ""
+                for name in ("sub", "sup")
+            )
+            return with_scripts(prop("chr", "∫"), sub, sup) + f" {arg('e')}"
+        case "func":
+            return f"{arg('fName')} {arg('e')}"
+        case "d":
+            begin, separator, end = (
+                prop(name, default).translate(_LATEX_ESCAPES)
+                for name, default in (("begChr", "("), ("sepChr", "|"), ("endChr", ")"))
+            )
+            return begin + separator.join(args("e")) + end
+        case "acc":
+            char = prop("chr", "\u0302")
+            if not char:
+                return arg("e")
+            command = _LATEX_ACCENTS.get(char, f"overset{{{char.translate(_LATEX_ESCAPES)}}}")
+            return f"\\{command}{{{arg('e')}}}"
+        case "groupChr":
+            char, position = prop("chr", "⏟"), prop("pos", "bot")
+            if not char:
+                return arg("e")
+            stack = "overset" if position == "top" else "underset"
+            stack += f"{{{char.translate(_LATEX_ESCAPES)}}}"
+            command = _LATEX_GROUP_CHARS.get((char, position), stack)
+            return f"\\{command}{{{arg('e')}}}"
+        case "phant" if prop("show", "1") in ("0", "off", "false"):
+            return ""
+        case "bar":
+            line = "overline" if prop("pos", "bot") == "top" else "underline"
+            return f"\\{line}{{{arg('e')}}}"
+        case "m" | "eqArr":
+            environment, rows = ("matrix", args("mr")) if tag == "m" else ("aligned", args("e"))
+            return f"\\begin{{{environment}}}" + " \\\\ ".join(rows) + f"\\end{{{environment}}}"
+        case "mr":
+            return " & ".join(args("e"))
+        case _:
+            return "".join(_latex(child) for child in e)
 
 
 def _content_control_children(sdt: BaseOxmlElement) -> list[BaseOxmlElement] | None:
@@ -1993,3 +2248,80 @@ class _NullPicturePartitioner:
         """No-op picture partitioner."""
         return
         yield
+
+
+def _table_page_breaks(tbl: CT_Tbl, follows_split_row: bool = False) -> tuple[bool, int, bool]:
+    """(starts_new_page, page_break_count, ends_with_split_row) for `tbl`.
+
+    `page_break_count` is the number of pages that start after the first content of the table.
+
+    Word writes a `w:lastRenderedPageBreak` where text is on another page than the text before it,
+    which in a table is not always a new page. The cells of a row are side by side, so when a row is
+    split across pages, each cell can have a break for the same new page, and the next cell starts
+    with a break because its text is back on the page the row started on. The text right after a
+    split row starts with a break too, even on the page the row ended on.
+
+    So only the first cell of a row says whether the row starts a new page, unless it follows a
+    split row, and the cell with the most breaks inside it says how many pages the row goes on for.
+    """
+    starts_new_page, page_break_count = False, 0
+    for row_idx, tr in enumerate(tbl.tr_lst):
+        cells = [_cell_page_breaks(tc) for tc in tr.tc_lst]
+        if cells and cells[0][0] and not follows_split_row:
+            if row_idx == 0:
+                starts_new_page = True
+            else:
+                page_break_count += 1
+        row_page_break_count = max((count for _, count in cells), default=0)
+        page_break_count += row_page_break_count
+        follows_split_row = row_page_break_count > 0
+    return starts_new_page, page_break_count, follows_split_row
+
+
+def _cell_page_breaks(tc: CT_Tc) -> tuple[bool, int]:
+    """(starts_with_page_break, count of rendered page-breaks after the first content) for `tc`."""
+    starts_with_page_break, page_break_count = False, 0
+    has_content = follows_split_row = False
+    for block in tc.iterchildren(qn("w:p"), qn("w:tbl")):
+        if isinstance(block, CT_Tbl):
+            starts_new_page, count, follows_split_row = _table_page_breaks(block, follows_split_row)
+            if starts_new_page and has_content:
+                page_break_count += 1
+            elif starts_new_page:
+                starts_with_page_break = True
+            page_break_count += count
+            has_content = True
+            continue
+        for item in _run_content(block):
+            if item.tag != qn("w:lastRenderedPageBreak"):
+                has_content = True
+            elif not has_content:
+                starts_with_page_break = True
+            elif not follows_split_row:
+                page_break_count += 1
+            follows_split_row = False
+        follows_split_row = False
+    return starts_with_page_break, page_break_count
+
+
+def _starts_with_page_break(p: CT_P) -> bool:
+    """True when a rendered page-break comes before all other content in `p`.
+
+    The position of the break in the fragments python-docx splits a paragraph into does not tell,
+    because an empty run, or the whole of a hyperlink that starts with the break, is a fragment
+    before it.
+    """
+    first_item = next(iter(_run_content(p)), None)
+    return first_item is not None and first_item.tag == qn("w:lastRenderedPageBreak")
+
+
+def _run_content(p: CT_P) -> list[BaseOxmlElement]:
+    """The content of each run in `p`, including those in a hyperlink, in document order.
+
+    Leaves out what renders nothing: run properties, empty text, and the characters and instruction
+    of a field.
+    """
+    return p.xpath(
+        "(./w:r | ./w:hyperlink/w:r)/*[not(self::w:rPr) and not(self::w:t[not(node())])"
+        " and not(self::w:fldChar) and not(self::w:instrText)]"
+    )

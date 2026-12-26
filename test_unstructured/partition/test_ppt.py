@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import pathlib
+import tempfile
+
 import pytest
 from pytest_mock import MockFixture
 
@@ -112,6 +115,21 @@ def test_partition_ppt_from_file_gets_last_modified_None():
     with open(example_doc_path("fake-power-point.ppt"), "rb") as f:
         elements = partition_ppt(file=f)
 
+    assert all(e.metadata.last_modified is None for e in elements)
+
+
+def test_partition_ppt_from_file_gets_last_modified_None_when_the_temp_dir_is_relative(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+):
+    """The date of the temporary .pptx file is the time of the conversion, not of the document."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "cache").mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", "cache")
+
+    with open(example_doc_path("fake-power-point.ppt"), "rb") as f:
+        elements = partition_ppt(file=f)
+
+    assert elements
     assert all(e.metadata.last_modified is None for e in elements)
 
 

@@ -131,3 +131,14 @@ def test_libreoffice_core_property_relationship():
     document.save(stream)
     stream.seek(0)
     assert partition_docx(file=stream)[0].metadata.last_modified == "2025-01-02T03:04:05+00:00"
+
+
+@pytest.mark.parametrize("kind", ["DOC", "ODT"])
+def test_converted_path_keeps_real_filesystem_date(kind, tmp_path, monkeypatch):
+    from unstructured.file_utils.model import FileType
+
+    path = tmp_path / "converted.docx"
+    path.write_bytes(document_with_modified("2021-01-02T03:04:05Z").getvalue())
+    monkeypatch.setattr("unstructured.partition.docx.is_temp_file_path", lambda _: False)
+    elements = partition_docx(str(path), metadata_file_type=FileType[kind], languages=["eng"])
+    assert elements[0].metadata.last_modified == get_last_modified_date(str(path))
