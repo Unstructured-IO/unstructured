@@ -2059,6 +2059,11 @@ class _ListLabels:
         if self._val(lvl, "w:numFmt") in ("bullet", "none"):
             return ""
 
+        # -- "legal" numbering shows every number in this label as decimal: "Section 1.01" below
+        # -- "Article I". Word keeps the leading zero of a level that has one. --
+        legal = lvl.find(qn("w:isLgl"))
+        is_legal = legal is not None and legal.get(qn("w:val")) not in _OFF_VALUES
+
         def render_placeholder(match: re.Match[str]) -> str:
             level = int(match.group(1)) - 1
             if level > ilvl:
@@ -2067,9 +2072,11 @@ class _ListLabels:
             if referenced is None:
                 return ""
             count = counters[level]
+            num_fmt = self._val(referenced, "w:numFmt") or "decimal"
+            if is_legal and num_fmt not in ("decimalZero", "bullet", "none"):
+                num_fmt = "decimal"
             return self._format_number(
-                self._level_start(num, referenced, level) if count is None else count,
-                self._val(referenced, "w:numFmt") or "decimal",
+                self._level_start(num, referenced, level) if count is None else count, num_fmt
             )
 
         try:
