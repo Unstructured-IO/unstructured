@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import cached_property
 from types import MappingProxyType
-from typing import Any, Callable, FrozenSet, Iterator, Optional, Sequence, cast
+from typing import Any, Callable, FrozenSet, Iterator, Literal, Optional, Sequence, cast
 
 from typing_extensions import ParamSpec, TypeAlias, TypedDict
 
@@ -953,9 +953,12 @@ class Element(abc.ABC):
 
 
 class CheckBox(Element):
-    """A checkbox with an attribute indicating whether its checked or not.
+    """A checkbox or radio button with an attribute indicating whether it is checked.
 
-    Primarily used in documents that are forms.
+    Primarily used in documents that are forms. ``control_type`` defaults to ``"checkbox"``;
+    ``"radio"`` preserves the kind of a detected radio button. Only radio buttons add the
+    optional ``control_type`` field to serialized elements, leaving legacy checkbox dictionaries
+    unchanged. Other control types are not supported.
     """
 
     def __init__(
@@ -966,6 +969,8 @@ class CheckBox(Element):
         checked: bool = False,
         metadata: Optional[ElementMetadata] = None,
         detection_origin: Optional[str] = None,
+        *,
+        control_type: Literal["checkbox", "radio"] = "checkbox",
     ):
         metadata = metadata if metadata else ElementMetadata()
         super().__init__(
@@ -976,6 +981,19 @@ class CheckBox(Element):
             detection_origin=detection_origin,
         )
         self.checked: bool = checked
+        self.control_type = control_type
+
+    _control_type: Literal["checkbox", "radio"] = "checkbox"
+
+    @property
+    def control_type(self) -> Literal["checkbox", "radio"]:
+        return self._control_type
+
+    @control_type.setter
+    def control_type(self, value: Literal["checkbox", "radio"]) -> None:
+        if value not in ("checkbox", "radio"):
+            raise ValueError("control_type must be 'checkbox' or 'radio'")
+        self._control_type = value
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, CheckBox):
@@ -983,6 +1001,7 @@ class CheckBox(Element):
         return all(
             (
                 self.checked == other.checked,
+                self.control_type == other.control_type,
                 self.metadata.coordinates == other.metadata.coordinates,
             )
         )
@@ -992,6 +1011,8 @@ class CheckBox(Element):
         out = super().to_dict()
         out["type"] = "CheckBox"
         out["checked"] = self.checked
+        if self.control_type == "radio":
+            out["control_type"] = self.control_type
         out["element_id"] = self.id
         return out
 
