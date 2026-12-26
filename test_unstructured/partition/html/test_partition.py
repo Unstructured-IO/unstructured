@@ -8,6 +8,8 @@ import io
 import os
 import pathlib
 import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any, Optional
 
 import pytest
@@ -406,6 +408,97 @@ def test_partition_html_from_url_keeps_decoding_a_page_that_is_not_UTF_8_as_befo
     elements = partition_html(url="https://example.com")
 
     assert [e.text for e in elements] == [text]
+
+
+@pytest.mark.parametrize(
+    ("declared", "codec", "text"),
+    [
+        ("Shift_JIS", "shift_jis", "会議室の予約を確認しました。"),
+        ("windows-1251", "cp1251", "Привет, как дела у вас сегодня?"),
+        # -- "①", "髙" and "㈱" are in Windows code page 932, which browsers use for this name --
+        ("Shift_JIS", "cp932", "①髙橋㈱の会議室を予約しました。"),
+    ],
+)
+def test_partition_html_from_url_reads_a_page_in_the_encoding_it_declares(
+    page_server: PageServer, declared: str, codec: str, text: str
+):
+    page_server.body = f'<html><head><meta charset="{declared}"></head><p>{text}</p>'.encode(codec)
+
+    elements = partition_html(url=page_server.url)
+
+    assert [e.text for e in elements] == [text]
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        '<meta http-equiv="Content-Type" content="text/html; charset=windows-1251">',
+        '<?xml version="1.0" encoding="windows-1251"?>',
+        # -- the first declaration is commented out --
+        '<!-- <meta charset="koi8-r"> --><meta charset="windows-1251">',
+        # -- these two are complete, empty comments --
+        '<!--><meta charset="windows-1251"><!-- end -->',
+        '<!---><meta charset="windows-1251"><!-- end -->',
+        # -- only what is left without the comments counts towards the 2048 bytes searched --
+        f'<script>{"x" * 1500}</script><!--{"x" * 1500}--><meta charset="windows-1251">',
+    ],
+    ids=["http-equiv", "xml-declaration", "after-a-comment", "empty-1", "empty-2", "late"],
+)
+def test_partition_html_from_url_finds_the_encoding_a_page_declares(safe_get_: Mock, head: str):
+    text = "Привет, как дела у вас сегодня?"
+    safe_get_.return_value = http_response(f"{head}<p>{text}</p>".encode("cp1251"), "text/html")
+
+    elements = partition_html(url="https://example.com")
+
+    assert [e.text for e in elements] == [text]
+
+
+@pytest.mark.parametrize(
+    ("content_type", "codec"),
+    [
+        # -- the charset in the header comes first --
+        ("text/html; charset=windows-1252", "cp1252"),
+        # -- and so does valid UTF-8 --
+        ("text/html", "utf-8"),
+    ],
+)
+def test_partition_html_from_url_prefers_the_header_and_UTF_8_to_the_encoding_a_page_declares(
+    safe_get_: Mock, content_type: str, codec: str
+):
+    text = "Le café de la gare est fermé."
+    page = f'<meta charset="windows-1251"><p>{text}</p>'.encode(codec)
+    safe_get_.return_value = http_response(page, content_type)
+
+    elements = partition_html(url="https://example.com")
+
+    assert [e.text for e in elements] == [text]
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        '<meta charset="utf-16">',
+        '<meta charset="no-such-encoding">',
+        # -- `codecs.lookup()` raises `ValueError` for this one --
+        '<meta charset="a\0b">',
+        '<!-- <meta charset="windows-1251"> -->',
+        '<p>One</p><!-- not closed <meta charset="windows-1251">',
+        # -- "é " is not valid Shift_JIS --
+        '<meta charset="shift_jis">',
+    ],
+    ids=["utf-16", "unknown", "NUL", "comment", "open-comment", "not-valid"],
+)
+def test_partition_html_from_url_ignores_a_declaration_it_cannot_use(safe_get_: Mock, head: str):
+    page = f"<p>Le café est ici.</p>{head}".encode("latin-1")
+    # -- Python reads any page with an even number of bytes as UTF-16 without an error, so make the
+    # -- number even for this to test anything --
+    page += b" " * (len(page) % 2)
+    page.decode("utf-16-le")
+    safe_get_.return_value = http_response(page, "text/html")
+
+    elements = partition_html(url="https://example.com")
+
+    assert elements[0].text == "Le café est ici."
 
 
 # ================================================================================================
@@ -2429,6 +2522,42 @@ def opts_args() -> dict[str, Any]:
         "skip_headers_and_footers": False,
         "detection_origin": None,
     }
+
+
+class PageServer:
+    """What the `page_server` fixture serves, as `text/html` without a charset."""
+
+    body: bytes = b""
+    url: str = ""
+
+
+@pytest.fixture
+def page_server(monkeypatch: pytest.MonkeyPatch):
+    """An HTTP server on this machine that answers each GET with `PageServer.body`."""
+    page = PageServer()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(page.body)))
+            self.end_headers()
+            self.wfile.write(page.body)
+
+        def log_message(self, format: str, *args: Any):
+            pass
+
+    monkeypatch.setenv("UNSTRUCTURED_ALLOW_PRIVATE_URL", "1")
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    page.url = f"http://127.0.0.1:{server.server_port}"
+    thread = threading.Thread(target=lambda: server.serve_forever(poll_interval=0.01), daemon=True)
+    thread.start()
+    try:
+        yield page
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
 
 
 @pytest.fixture

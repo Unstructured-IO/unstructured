@@ -125,6 +125,19 @@ def test_partition_md_from_url_reads_a_UTF_8_document_that_declares_no_charset()
     assert [e.text for e in elements] == ["Café menü", text]
 
 
+def test_partition_md_from_url_ignores_an_encoding_named_in_an_HTML_example():
+    text = "Le café est fermé."
+    document = f'{text}\n\n```html\n<meta charset="windows-1251">\n```\n'.encode("latin-1")
+
+    with patch(
+        "unstructured.partition.md.safe_get",
+        return_value=http_response(document, "text/markdown"),
+    ):
+        elements = partition_md(url="https://example.com/page.md")
+
+    assert elements[0].text == text
+
+
 def test_partition_md_from_url_raises_with_bad_status_code():
     filename = example_doc_path("README.md")
     with open(filename) as f:
