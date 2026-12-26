@@ -161,6 +161,9 @@ def set_element_hierarchy(
     stack: list[Element] = []
     hierarchy_ids: set[str] = set()
     for element in elements:
+        # Referenced notes belong to a separate story, outside the body stack.
+        if element.metadata.header_footer_type in ("footnote", "endnote"):
+            continue
         explicit_parent_id = element.metadata.parent_id
         if explicit_parent_id is not None and explicit_parent_id not in hierarchy_ids:
             continue
