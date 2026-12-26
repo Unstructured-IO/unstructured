@@ -14,6 +14,9 @@ from unstructured.documents.html_sanitization import is_data_url, sanitize_html_
 logger = logging.getLogger(__name__)
 
 HTML_PARSER = "html.parser"
+_TAGS_WITH_MORE_THAN_TEXT = frozenset(
+    ["table", "img", "svg", "math", "audio", "video", "input", "select", "textarea", "button"]
+)
 HTML_TEMPLATE = """
 <!DOCTYPE html>
 <html lang="en">
@@ -213,6 +216,11 @@ class RadioCheckedElementHtml(InputElementHtml):
         element_html["checked"] = "true"
 
 
+def _is_not_replaceable_by_text(tag: Tag) -> bool:
+    """True for a tag with content that is lost when only its text is exported."""
+    return tag.name in _TAGS_WITH_MORE_THAN_TEXT or (tag.name == "a" and tag.has_attr("href"))
+
+
 class CompositeElementHtml(ElementHtml):
     """Render a chunk that combines several elements.
 
@@ -231,12 +239,11 @@ class CompositeElementHtml(ElementHtml):
         tag_ends = list(accumulate(len(tag_text) for tag_text in tag_texts))
 
         # -- Each chunk of an oversized element has the HTML of the whole element. Export only the
-        # -- text of this chunk then. A table or image is kept because the text can't replace it.
+        # -- text of the chunk then. When the text can't replace the HTML, because of a link or an
+        # -- image for example, the first chunk keeps the HTML so nothing is lost.
         html_text = "".join(tag_texts)
-        if (
-            len(text.compact) < len(html_text)
-            and self._is_split_from_larger_element(len(text.compact))
-            and fragment.find(["table", "img"]) is None
+        if self.element.metadata.is_continuation or self._is_first_chunk_replaceable_by_text(
+            fragment, html_text, len(text.compact)
         ):
             return None
 
@@ -268,15 +275,21 @@ class CompositeElementHtml(ElementHtml):
             return tags[0].extract()
         return wrapper
 
-    def _is_split_from_larger_element(self, text_length: int) -> bool:
-        """True when this chunk is known to have only a part of an element's text.
+    def _is_first_chunk_replaceable_by_text(
+        self, fragment: BeautifulSoup, html_text: str, text_length: int
+    ) -> bool:
+        """True when this is the first chunk of a split element that has nothing but text.
 
-        The first chunk of a split element can only be recognized by its `orig_elements`.
-        `text_length` is the length of the chunk's text without whitespace.
+        Such a chunk can only be recognized by its `orig_elements`. `text_length` is the length of
+        the chunk's text without whitespace.
         """
-        metadata = self.element.metadata
-        return bool(metadata.is_continuation) or any(
-            len(_without_whitespace(e.text)) > text_length for e in metadata.orig_elements or []
+        if fragment.find(_is_not_replaceable_by_text) is not None:
+            return False
+        orig_texts = [
+            _without_whitespace(e.text) for e in self.element.metadata.orig_elements or []
+        ]
+        return text_length < len(html_text) and any(
+            len(orig) > text_length and html_text in orig for orig in orig_texts
         )
 
     @staticmethod

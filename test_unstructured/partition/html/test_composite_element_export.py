@@ -205,14 +205,83 @@ def test_chunk_that_was_not_split_keeps_html_with_more_text_than_the_chunk():
     assert _body_text(chunk).count("First item") == 1
 
 
-def test_chunks_of_an_oversized_element_with_an_image_keep_the_image():
-    caption = " ".join(f"word{i}" for i in range(60))
-    html = f'<figure><img alt="Sales" src="sales.png"/><p>{caption}</p></figure>'
-    element = NarrativeText(caption, metadata=ElementMetadata(text_as_html=html))
+@pytest.mark.parametrize("include_orig_elements", [True, False])
+@pytest.mark.parametrize(
+    ("html", "selector"),
+    [
+        ('<p>{} <a href="https://example.com/terms">terms</a></p>', "a[href]"),
+        ('<figure><img alt="Sales" src="sales.png"/><p>{} terms</p></figure>', "img"),
+        ('<p>{} terms<input type="checkbox" checked=""/></p>', "input[checked]"),
+        ("<table><tr><td>{}</td><td>terms</td></tr></table>", "table"),
+    ],
+)
+def test_content_that_text_cannot_replace_is_exported_once_for_a_split_element(
+    html: str, selector: str, include_orig_elements: bool
+):
+    words = " ".join(f"word{i}" for i in range(60))
+    element = NarrativeText(
+        f"{words} terms", metadata=ElementMetadata(text_as_html=html.format(words))
+    )
+    first, *others = chunk_elements(
+        [element], max_characters=100, include_orig_elements=include_orig_elements
+    )
+    assert others
 
-    for chunk in chunk_elements([element], max_characters=100):
+    exported = BeautifulSoup(elements_to_html([first], no_group_by_page=True), "html.parser")
+    assert len(exported.select(selector)) == 1
+    assert _body_text(first) == element.text
+    for chunk in others:
         exported = BeautifulSoup(elements_to_html([chunk], no_group_by_page=True), "html.parser")
-        assert len(exported.find_all("img")) == 1
+        assert exported.select(selector) == []
+        assert _body_text(chunk) == chunk.text
+
+
+def test_an_image_without_text_in_its_html_is_exported_once_for_a_split_element():
+    words = " ".join(f"word{i}" for i in range(60))
+    html = '<img alt="Sales" src="sales.png"/>'
+    element = NarrativeText(words, metadata=ElementMetadata(text_as_html=html))
+    chunks = chunk_elements([element], max_characters=100)
+    assert len(chunks) > 1
+
+    exported = BeautifulSoup(elements_to_html(chunks, no_group_by_page=True), "html.parser")
+    assert len(exported.find_all("img")) == 1
+    assert [_body_text(chunk) for chunk in chunks] == [chunk.text for chunk in chunks]
+
+
+def test_every_link_of_a_split_list_from_the_v2_parser_is_exported_once():
+    items = "".join(
+        f'<li class="ListItem">Item {i} has a <a href="https://example.com/{i}">link {i}</a></li>'
+        for i in range(40)
+    )
+    elements = partition_html(
+        text=f'<div class="Page"><ul class="UnorderedList">{items}</ul></div>',
+        html_parser_version="v2",
+    )
+    chunks = chunk_elements(elements)
+    assert sum(bool(c.metadata.is_continuation) for c in chunks) > 0
+
+    exported = BeautifulSoup(elements_to_html(chunks, no_group_by_page=True), "html.parser")
+    assert [a["href"] for a in exported.find_all("a")] == [
+        f"https://example.com/{i}" for i in range(40)
+    ]
+
+
+def test_text_that_only_the_html_has_is_exported_for_a_split_element():
+    """The v2 HTML parser drops `<command>` from the text of the list, but not from its HTML."""
+    items = "".join(f'<li class="ListItem">Step {i} of the list here</li>' for i in range(40))
+    elements = partition_html(
+        text=(
+            f'<div class="Page"><ul class="UnorderedList">{items}'
+            '<li class="ListItem">Usage: run &lt;command&gt;</li></ul></div>'
+        ),
+        html_parser_version="v2",
+    )
+    chunks = chunk_elements(elements)
+    assert len(chunks) > 1
+    assert not any("<command>" in c.text for c in chunks)
+
+    exported = BeautifulSoup(elements_to_html(chunks, no_group_by_page=True), "html.parser")
+    assert exported.get_text().count("<command>") == 1
 
 
 def test_a_table_is_kept_when_its_html_has_more_text_than_the_chunk():
