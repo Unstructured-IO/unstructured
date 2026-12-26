@@ -135,7 +135,7 @@ def test_partition_tsv_detects_legacy_encoding_after_first_mib(
     with pytest.warns(EncodingDetectionWarning):
         (table,) = partition_tsv(**source, include_header=True)
 
-    assert table.text.startswith("name city ASCII ")
+    assert table.text.startswith("name city\n\nASCII ")
     assert table.text.endswith(city)
     detect.assert_called_once_with(file=data)
 
@@ -151,8 +151,10 @@ def test_partition_tsv_reads_with_the_given_encoding(tmp_path: Path):
     path = tmp_path / "latin.tsv"
     path.write_bytes(data)
 
-    assert partition_tsv(str(path), encoding="cp1252")[0].text == "name city Zoë Köln"
-    assert partition_tsv(file=io.BytesIO(data), encoding="cp1252")[0].text == "name city Zoë Köln"
+    assert partition_tsv(str(path), encoding="cp1252")[0].text == "name city\n\nZoë Köln"
+    assert (
+        partition_tsv(file=io.BytesIO(data), encoding="cp1252")[0].text == "name city\n\nZoë Köln"
+    )
 
 
 def test_partition_tsv_from_an_empty_file_produces_no_elements():
@@ -234,7 +236,7 @@ def test_partition_tsv_header():
     )
 
     table = elements[0]
-    assert table.text == "Stanley Cups Unnamed: 1 Unnamed: 2 " + EXPECTED_TEXT_XLSX
+    assert table.text == "Stanley Cups Unnamed: 1 Unnamed: 2\n\n" + EXPECTED_TEXT_XLSX
     assert table.metadata.text_as_html is not None
     assert "<table>" in table.metadata.text_as_html
 
@@ -292,7 +294,7 @@ def test_partition_tsv_partitions_a_file_at_the_cell_limit(
     else:
         elements = partition_tsv(str(file_path))
 
-    assert [e.text for e in elements] == ["a b c 1 2"]
+    assert [e.text for e in elements] == ["a b c\n\n1 2"]
 
 
 def test_partition_tsv_reads_a_field_larger_than_the_csv_module_field_limit(tmp_path: Path):
@@ -314,7 +316,7 @@ def test_partition_tsv_decompresses_a_compressed_filename(
 
     (table,) = partition_tsv(str(file_path))
 
-    assert table.text == "a b 1 2"
+    assert table.text == "a b\n\n1 2"
 
     # -- the size check measures the decompressed content --
     monkeypatch.setenv("CSV_MAX_CELLS", "3")
@@ -342,7 +344,7 @@ def test_partition_tsv_reads_a_single_file_archive_or_compressed_file_by_its_nam
 
     (table,) = partition_tsv(str(file_path))
 
-    assert table.text == "a b 1 2"
+    assert table.text == "a b\n\n1 2"
 
 
 @pytest.mark.parametrize(
@@ -384,7 +386,7 @@ def test_partition_tsv_reads_a_local_file_whose_name_looks_like_a_URL(
 
     (table,) = partition_tsv("https://example.com/table.tsv.gz")
 
-    assert table.text == "a b 1 2"
+    assert table.text == "a b\n\n1 2"
     assert table.metadata.filename == "table.tsv.gz"
     # -- Pandas gets the opened file, never the name --
     assert get_handle_.call_count >= 2
@@ -409,7 +411,7 @@ def test_partition_tsv_reads_a_stream_that_cannot_seek():
 
     (table,) = partition_tsv(file=io.BufferedReader(Pipe(b"a\tb\n1\t2\n")))
 
-    assert table.text == "a b 1 2"
+    assert table.text == "a b\n\n1 2"
 
 
 def test_partition_tsv_counts_every_implicit_index_column_before_pandas_reads(
@@ -438,7 +440,7 @@ def test_partition_tsv_keeps_data_rows_wider_than_the_header_within_the_limit(
     (table,) = partition_tsv(str(file_path), include_header=True)
 
     # -- Pandas alone makes "x" and "y" index names and each "a" a row index, leaving "h z" --
-    assert table.text == "h Unnamed: 1 Unnamed: 2 x y z a a a"
+    assert table.text == "h Unnamed: 1 Unnamed: 2\n\nx y z\n\na\n\na\n\na"
 
 
 # -- `infer_table_structure` ---------------------------------------------------------------------
@@ -663,7 +665,7 @@ def test_partition_tsv_reads_each_cell_as_written(tmp_path: Path):
 
     element = partition_tsv(str(file_path), include_header=True)[0]
 
-    assert element.text == "name qty status Pen 12 N/A Ink NULL"
+    assert element.text == "name qty status\n\nPen 12 N/A\n\nInk NULL"
 
 
 def test_partition_tsv_reads_a_line_break_in_a_quoted_cell_as_whitespace_not_an_escape():
@@ -671,7 +673,7 @@ def test_partition_tsv_reads_a_line_break_in_a_quoted_cell_as_whitespace_not_an_
 
     element = partition_tsv(file=io.BytesIO(data), include_header=True)[0]
 
-    assert element.text == "name note Bob line one line two"
+    assert element.text == "name note\n\nBob line one line two"
     assert element.metadata.text_as_html == (
         "<table><tr><td>name</td><td>note</td></tr>"
         "<tr><td>Bob</td><td>line one line two</td></tr></table>"
@@ -684,7 +686,7 @@ def test_partition_tsv_reads_a_repeated_header_label_as_written(tmp_path: Path):
 
     element = partition_tsv(str(file_path), include_header=True)[0]
 
-    assert element.text == "name name age Alice Bob 30"
+    assert element.text == "name name age\n\nAlice Bob 30"
     assert element.metadata.text_as_html == (
         "<table><tr><td>name</td><td>name</td><td>age</td></tr>"
         "<tr><td>Alice</td><td>Bob</td><td>30</td></tr></table>"
@@ -699,7 +701,7 @@ def test_partition_tsv_keeps_a_multiline_quoted_header_cell_whole(tmp_path: Path
 
     element = partition_tsv(str(file_path), include_header=True)[0]
 
-    assert element.text == "name name.1 address line 1 2 3"
+    assert element.text == "name name.1 address line\n\n1 2 3"
 
 
 def test_partition_tsv_keeps_an_empty_header_record_off_the_data_rows(tmp_path: Path):
@@ -710,7 +712,7 @@ def test_partition_tsv_keeps_an_empty_header_record_off_the_data_rows(tmp_path: 
 
     element = partition_tsv(str(file_path), include_header=True)[0]
 
-    assert element.text == "Unnamed: 0 Unnamed: 1 A A"
+    assert element.text == "Unnamed: 0 Unnamed: 1\n\nA A"
 
 
 def test_partition_tsv_restores_labels_whatever_the_ambient_field_size_limit(
@@ -731,7 +733,7 @@ def test_partition_tsv_restores_labels_whatever_the_ambient_field_size_limit(
     element_at_the_ambient_limit = partition_tsv(str(file_path), include_header=True)[0]
 
     assert element_at_a_low_limit.text.startswith("name name ")
-    assert element_at_a_low_limit.text.endswith(" 1 2 3")
+    assert element_at_a_low_limit.text.endswith("\n\n1 2 3")
     assert element_at_a_low_limit.text == element_at_the_ambient_limit.text
     assert (
         element_at_a_low_limit.metadata.text_as_html
@@ -749,7 +751,7 @@ def test_partition_tsv_leaves_labels_alone_when_a_blank_prefix_is_too_long_to_pe
 
     element = partition_tsv(str(file_path), include_header=True)[0]
 
-    assert element.text == "name name.1 age A B 30"
+    assert element.text == "name name.1 age\n\nA B 30"
 
 
 @pytest.mark.parametrize("include_header", [False, True])
@@ -759,7 +761,7 @@ def test_partition_tsv_keeps_every_field_of_a_record_wider_than_the_first(includ
     element = partition_tsv(file=io.BytesIO(data), include_header=include_header)[0]
 
     header_text = "name qty Unnamed: 2" if include_header else "name qty"
-    assert element.text == f"{header_text} apple 3 pear 5 red"
+    assert element.text == f"{header_text}\n\napple 3\n\npear 5 red"
 
 
 def test_partition_tsv_reads_a_header_of_one_cell_of_only_spaces():

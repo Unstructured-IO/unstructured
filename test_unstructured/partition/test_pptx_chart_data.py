@@ -475,3 +475,19 @@ def test_missing_chart_preserves_following_text():
     ).text = "Following content"
     elements = partition_pptx(file=BytesIO(save(presentation)), languages=["eng"])
     assert [element.text for element in elements] == ["Following content"]
+
+
+def test_chart_table_text_preserves_row_boundaries_and_multiline_labels():
+    presentation = Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    data = CategoryChartData()
+    data.categories = ["Q1\n2026", "Q2\n2026"]
+    data.add_series("Sales\nUSD", [10, 20])
+    slide.shapes.add_chart(
+        XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(1), Inches(1), Inches(5), Inches(4), data
+    )
+
+    (table,) = partition_pptx(file=BytesIO(save(presentation)), languages=["eng"])
+
+    assert isinstance(table, Table)
+    assert table.text == "Category Sales USD\n\nQ1 2026 10\n\nQ2 2026 20"

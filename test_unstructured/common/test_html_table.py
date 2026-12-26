@@ -406,7 +406,47 @@ class DescribeHtmlTable:
             "  <tr><td/><td> m n op\n</td><td/></tr>"
             "</table>"
         )
-        assert html_table.text == "a b c def gh i jk l m n op"
+        assert html_table.text == "a b c def\n\ngh i jk l\n\nm n op"
+
+    @pytest.mark.parametrize("wrap_directly", [False, True])
+    def it_separates_rows_across_thead_tbody_and_tfoot(self, wrap_directly: bool):
+        html = (
+            "<table>"
+            "<thead><tr><th>Header 1</th><th>Header 2</th></tr></thead>"
+            "<tbody><tr><td>Row 1</td><td>Val 1</td></tr>"
+            "<tr><td/><td> </td></tr>"
+            "<tr><td>Row 2</td><td>Val 2</td></tr></tbody>"
+            "<tfoot><tr><td>Total</td><td>3</td></tr></tfoot>"
+            "</table>"
+        )
+        html_table = (
+            HtmlTable(fragment_fromstring(html))
+            if wrap_directly
+            else HtmlTable.from_html_text(html)
+        )
+        assert html_table.text == "Header 1 Header 2\n\nRow 1 Val 1\n\nRow 2 Val 2\n\nTotal 3"
+
+    def it_keeps_inline_and_line_break_text_separated_within_rows(self):
+        html_table = HtmlTable.from_html_text(
+            "<table>"
+            "<tr><td>Total <b>Revenue</b></td><td>first line<br/>second line</td></tr>"
+            "<tr><td><p>Foo</p> <p>Bar</p></td><td><!-- note -->baz</td></tr>"
+            "</table>"
+        )
+        assert html_table.text == "Total Revenue first line second line\n\nFoo Bar baz"
+
+    @pytest.mark.parametrize(
+        ("html", "expected"),
+        [
+            ("<table><caption>Summary</caption><tr><td>a</td></tr></table>", "Summary\n\na"),
+            ("<table>foo bar</table>", "foo bar"),
+            ("<table>intro<tr><td>a</td></tr>after</table>", "intro\n\na\n\nafter"),
+            ("<table><!-- note -->after<tr><td>a</td></tr></table>", "after\n\na"),
+            ("<table><!-- note --><tr><td>a</td></tr></table>", "a"),
+        ],
+    )
+    def it_preserves_caption_and_bare_text_and_ignores_comments(self, html: str, expected: str):
+        assert HtmlTable(fragment_fromstring(html)).text == expected
 
 
 class DescribeHtmlRow:

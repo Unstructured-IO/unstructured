@@ -2220,6 +2220,24 @@ def test_partition_pptx_preserves_covered_text_when_splitting_table(tmp_path: pa
     assert all(chunk.metadata.text_as_html is None for chunk in chunks)
 
 
+def test_partition_pptx_preserves_html_when_splitting_multi_row_table(tmp_path: pathlib.Path):
+    filename = str(tmp_path / "multi-row-table.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    table = slide.shapes.add_table(3, 2, Inches(1), Inches(1), Inches(4), Inches(2)).table
+    for row_idx, (col1, col2) in enumerate(
+        [("Header", "Value"), ("alpha " * 8, "1"), ("beta " * 8, "2")]
+    ):
+        table.cell(row_idx, 0).text = col1.strip()
+        table.cell(row_idx, 1).text = col2
+    presentation.save(filename)
+
+    chunks = partition_pptx(filename, chunking_strategy="basic", max_characters=80)
+
+    assert len(chunks) > 1
+    assert all(chunk.metadata.text_as_html is not None for chunk in chunks)
+
+
 @pytest.mark.parametrize("infer_table_structure", [True, False])
 def test_partition_pptx_infer_table_structure(infer_table_structure: bool):
     elements = partition_pptx(
