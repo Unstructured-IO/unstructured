@@ -309,10 +309,13 @@ class DocxPartitionerOptions:
 
         User-specified `languages` when provided, otherwise detected from the document text.
         Falls back to ["eng"] when no languages are available.
+
+        `[""]` only leaves `metadata.languages` empty. The language is still detected here because
+        paragraphs in other languages would be classified by the rules for English otherwise.
         """
         detected_languages = detect_languages(
             text=self._document_text,
-            languages=self._languages,
+            languages=None if self._languages == [""] else self._languages,
             language_fallback=self._language_fallback,
         )
         return detected_languages if detected_languages is not None else ["eng"]
