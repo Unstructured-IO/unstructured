@@ -2,15 +2,14 @@ from __future__ import annotations
 
 import re
 import xml.etree.ElementTree as etree
-from typing import IO, Any, Iterator, Optional
+from itertools import islice
+from typing import IO, Any, Optional
 
 import markdown
 from markdown.blockparser import BlockParser
 from markdown.blockprocessors import BlockProcessor
 from markdown.extensions import Extension
-from markdown.extensions.fenced_code import FencedBlockPreprocessor
 from markdown.preprocessors import Preprocessor
-from markdown.util import STX
 
 from unstructured.documents.elements import Element
 from unstructured.file_utils.encoding import read_response_text, read_txt_file
@@ -35,8 +34,9 @@ _DEFAULT_MARKDOWN_EXTENSIONS: list[str] = ["tables", "fenced_code"]
 
 # -- As in CommonMark, an item must have text and a numbered list must start at 1. A wrapped line
 # -- that starts with a number, like "2024. It was", is then still part of its paragraph.
-_LIST_START_RE = re.compile(r"[ ]{0,3}(?:[*+-]|1\.)[ ][*+ -]*[^*+ -]")
-_LIST_ITEM_RE = re.compile(r"(?:[*+-]|\d+\.)[ ]")
+_LIST_START_RE = re.compile(r"[ ]{0,3}(?:[*+-]|1\.)[ ][*+ -]*[^*+ \n-]")
+# -- what a list of plain text consists of --
+_LIST_TAGS = {"ul", "ol", "li"}
 
 
 def _bare_line(line: str) -> str:
@@ -45,7 +45,7 @@ def _bare_line(line: str) -> str:
 
 
 class _CodeLineFinder(Preprocessor):
-    """Collects the lines of code and raw HTML that Python-Markdown reads as text.
+    """Collects the lines of code and raw HTML in the document.
 
     The `fenced_code` extension leaves a fence in place when it is indented, in a blockquote or has
     an info string like `js title="app.js"`. Python-Markdown then divides it into blocks at each
@@ -65,7 +65,7 @@ class _CodeLineFinder(Preprocessor):
     NOTE_RE = re.compile(r"[ ]{0,3}(?:\[\^[^\]]*\]:|:(?=[ ]))[ ]*")
 
     FENCE_RE = re.compile(r"[ ]{0,3}(`{3,}(?=[^`]*$)|~{3,})")
-    HTML_RE = re.compile(r"[ ]{0,3}<(!--|/?[a-zA-Z][a-zA-Z0-9]*)")
+    HTML_RE = re.compile(r"[ ]{0,3}<(!--|/?[a-zA-Z][a-zA-Z0-9]*(?![^\s/>]))")
     BLANK_RE = re.compile(r"[ ]*$")
 
     def __init__(self, md: markdown.Markdown, code_lines: set[str]):
@@ -81,7 +81,7 @@ class _CodeLineFinder(Preprocessor):
         end_re: re.Pattern[str] | None = None
         is_after_blank = False
 
-        for line, is_taken_out in self._iter_lines(lines):
+        for line in lines:
             if not line and is_after_blank:
                 # -- only the first of several blank lines can end a blockquote --
                 continue
@@ -95,30 +95,14 @@ class _CodeLineFinder(Preprocessor):
             if end_re is None:
                 start = self._add_containers(line, start, containers)
                 end_re = self._find_end(line, start)
+                if end_re is not None:
+                    self.code_lines.add(_bare_line(line))
                 continue
-            if not is_taken_out:
-                self.code_lines.add(_bare_line(line))
+            self.code_lines.add(_bare_line(line))
             if end_re.match(line, start):
                 end_re = None
 
         return lines
-
-    def _iter_lines(self, lines: list[str]) -> Iterator[tuple[str, bool]]:
-        """Each line, and whether `fenced_code` is about to take it out of the document."""
-
-        def mark(match: re.Match[str]) -> str:
-            # -- `fenced_code` skips a fence with more after its attributes, like "{.py} {.js}" --
-            if "}" in (match["attrs"] or ""):
-                return match.group()
-            # -- Python-Markdown has removed STX from its input, to use it in placeholders --
-            return STX + match.group().replace("\n", f"\n{STX}")
-
-        text = "\n".join(lines)
-        for preprocessor in self.md.preprocessors:
-            if isinstance(preprocessor, FencedBlockPreprocessor):
-                text = preprocessor.FENCED_BLOCK_RE.sub(mark, text)
-        for line in text.split("\n"):
-            yield line.lstrip(STX), line.startswith(STX)
 
     def _match_containers(self, line: str, containers: list[int]) -> tuple[int, int]:
         """How many of `containers` the line is still in, and where the rest of the line starts."""
@@ -177,7 +161,9 @@ class _ListOrTableAfterTextProcessor(BlockProcessor):
     blank line before it would become part of the paragraph. CommonMark and GitHub do not need the
     blank line.
 
-    A line that is also in `code_lines` stays in the paragraph, wherever it is in the document.
+    A list with code in it stays in the paragraph, because Python-Markdown would read the code as
+    text, headings and more lists. So does a list or a table with a line that is also in
+    `code_lines`, wherever in the document that is.
     """
 
     def __init__(self, parser: BlockParser, code_lines: set[str]):
@@ -185,53 +171,48 @@ class _ListOrTableAfterTextProcessor(BlockProcessor):
         self.code_lines = code_lines
 
     def test(self, parent: etree.Element, block: str) -> bool:
-        return "\n" in block
+        # -- `run` looks at the next block, but gets the blocks of a list item one at a time --
+        return "\n" in block and parent.tag not in ("ul", "ol", "li", "dd")
 
     def run(self, parent: etree.Element, blocks: list[str]) -> bool:
         lines = blocks[0].split("\n")
-        for i in range(1, len(lines)):
+        for start in range(1, len(lines)):
             # -- the first two lines of a table are enough to recognize it --
-            processor = self._list_or_table_processor(parent, lines[i : i + 2])
-            if processor is None:
-                continue
-            # -- Something else can still accept these lines, like a heading when "===" is next. By
-            # -- stopping at the first such line, a long block is not tested again for each line.
-            rest = "\n".join(lines[i:])
-            if self._next_processor(parent, rest, blocks[0]) != processor:
+            processor = self._list_or_table_processor(parent, "\n".join(lines[start : start + 2]))
+            if processor is not None:
                 break
-            # -- a list in the code of an item would become items of its own --
-            code = self.code_lines.intersection(map(_bare_line, lines[i:]))
-            if any(_LIST_ITEM_RE.match(line) for line in code):
-                break
-            self.parser.parseBlocks(parent, ["\n".join(lines[:i])])
-            blocks[0] = rest
-            return True
-        # -- `False` leaves the block to the next processor, which makes it a paragraph --
-        return False
+        else:
+            # -- this leaves the block to the next processor, which makes it a paragraph --
+            return False
 
-    def _next_processor(
-        self, parent: etree.Element, rest: str, block: str
-    ) -> BlockProcessor | None:
-        """The first processor to accept `rest`, of those that did not accept all of `block`.
+        if not self.code_lines.isdisjoint(map(_bare_line, lines[start:])):
+            return False
+        # -- an indented block is code after a paragraph, but would be text in the last item --
+        next_block = next(filter(str.strip, islice(blocks, 1, None)), "")
+        if next_block.lstrip("\n").startswith(" " * self.tab_length):
+            return False
 
-        Some accept every block and only then look at it, like the one of `md_in_html`.
-        """
-        for processor in self.parser.blockprocessors:
-            if processor.test(parent, rest) and not processor.test(parent, block):
-                return processor
-        return None
+        rest = "\n".join(lines[start:])
+        if not processor.test(parent, rest):
+            return False
+        found = etree.Element("div")
+        processor.run(found, [rest])
+        # -- a line like "===" makes the item before it a heading --
+        if found[0].tag != "table" and any(e.tag not in _LIST_TAGS for e in found[0].iter()):
+            return False
 
-    def _list_or_table_processor(
-        self, parent: etree.Element, lines: list[str]
-    ) -> BlockProcessor | None:
-        """The processor for the list or table that starts at the first of `lines`, if one does."""
-        if _bare_line(lines[0]) in self.code_lines:
-            return None
-        names = ("ulist", "olist") if _LIST_START_RE.match(lines[0]) else ("table",)
+        self.parser.parseBlocks(parent, ["\n".join(lines[:start])])
+        parent.append(found[0])
+        del blocks[0]
+        return True
+
+    def _list_or_table_processor(self, parent: etree.Element, block: str) -> BlockProcessor | None:
+        """The processor for the list or table that `block` starts with, if it does."""
+        names = ("ulist", "olist") if _LIST_START_RE.match(block) else ("table",)
         processors = self.parser.blockprocessors
         for name in names:
             # -- a caller's `extensions` can leave out tables or replace the list processors --
-            if name in processors and processors[name].test(parent, "\n".join(lines)):
+            if name in processors and processors[name].test(parent, block):
                 return processors[name]
         return None
 
