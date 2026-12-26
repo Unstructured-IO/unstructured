@@ -966,6 +966,7 @@ class CheckBox(Element):
         checked: bool = False,
         metadata: Optional[ElementMetadata] = None,
         detection_origin: Optional[str] = None,
+        text: str = "",
     ):
         metadata = metadata if metadata else ElementMetadata()
         super().__init__(
@@ -976,6 +977,7 @@ class CheckBox(Element):
             detection_origin=detection_origin,
         )
         self.checked: bool = checked
+        self.text: str = "" if text is None else text
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, CheckBox):
