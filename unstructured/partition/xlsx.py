@@ -145,10 +145,25 @@ def _partition_sheet(
     sheet: pd.DataFrame, sheet_name: str, page_number: int, opts: _XlsxPartitionerOptions
 ) -> Iterator[Element]:
     """Partition one worksheet without retaining its frame while the next sheet is read."""
-    if not opts.find_subtable:
+    # Header-only sheets have no populated data cells for component detection.
+    header_only = (
+        opts.find_subtable and opts.include_header and sheet.empty and len(sheet.columns) > 0
+    )
+    if header_only:
+        first = next(
+            (
+                i
+                for i, name in enumerate(sheet.columns)
+                if pd.notna(name) and str(name).strip() and name != f"Unnamed: {i}"
+            ),
+            len(sheet.columns),
+        )
+        if first == len(sheet.columns):
+            return
+        sheet = sheet.iloc[:, first:]
+    if not opts.find_subtable or header_only:
         text, html = _render_table(sheet, opts)
-        # -- a blank worksheet has nothing to emit --
-        if not text:
+        if not text or (header_only and not text.strip()):
             return
         metadata = _get_metadata(sheet_name, page_number, opts)
         metadata.text_as_html = html
