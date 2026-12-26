@@ -657,6 +657,79 @@ def test_group_broken_paragraphs_does_not_split_on_hyphens(text: str, expected: 
     assert core.group_broken_paragraphs(text) == expected
 
 
+@pytest.mark.parametrize("sep", ["\n", "\r\n"])
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("SELECT * FROM users\n", "SELECT * FROM users"),
+        # -- six words, but fewer than five on each side of the "*" --
+        ("SELECT * FROM users WHERE id\n", "SELECT * FROM users WHERE id"),
+        ("Torque\n\n10 N\u00b7m\n\nEnd", "Torque\n\n10 N\u00b7m\n\nEnd"),
+        ("3 \u2219 4\n\nEnd", "3 \u2219 4\n\nEnd"),
+        # -- no spaces between words, so a sentence of any length counts as short --
+        (
+            "卡尔\u00b7马克思于1818年出生在德国的特里尔城。\n\n完",
+            "卡尔\u00b7马克思于1818年出生在德国的特里尔城。\n\n完",
+        ),
+        # -- several symbols in one line, at its end, and next to each other --
+        ("a*b*c \u00b7 d\n", "a*b*c \u00b7 d"),
+        ("Total *\nTax: 2\n", "Total *\n\nTax: 2"),
+        ("x ** 2\n", "x ** 2"),
+        # -- a form feed after the symbol ends its line, as it does on a page of plain text --
+        ("Total *\fTax: 2\n", "Total *\n\n\fTax: 2"),
+        # -- the lines around a symbol stay separate --
+        ("Price: 5 * 3 = 15\nTax: 2\n", "Price: 5 * 3 = 15\n\nTax: 2"),
+        # -- an unambiguous bullet still splits the line, and only there --
+        ("List: • 2 * 3 • eggs\n", "List: \n\n•\n\n 2 * 3 \n\n•\n\n eggs"),
+    ],
+)
+def test_group_broken_paragraphs_keeps_a_symbol_inside_a_short_line(
+    text: str, expected: str, sep: str
+):
+    assert core.group_broken_paragraphs(text.replace("\n", sep)).rstrip() == expected
+
+
+def _text_of_lines(text: str) -> list[str]:
+    return [line.strip() for line in core.group_broken_paragraphs(text).split("\n\n")]
+
+
+@pytest.mark.parametrize("glyph", ["*", "\u00b7", "\u2219"])
+@pytest.mark.parametrize("sep", ["\n", "\r\n"])
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Steps:\n* first\n* second\n", ["Steps:", "*", "first", "*", "second"]),
+        ("Steps:\n  * first\n\t* second\n", ["Steps:", "*", "first", "*", "second"]),
+        ("Document title\f* first\n", ["Document title", "*", "first"]),
+        # -- a line of symbols only, or one that starts with a run of them --
+        ("Intro\n* * *\nMore text\n", ["Intro", "*", "*", "*", "More text"]),
+        ("Intro\n***\nMore text\n", ["Intro\n**", "*", "More text"]),
+        ("Intro\n** x\nMore\n", ["Intro\n*", "*", "x", "More"]),
+        # -- after another bullet, a symbol starts the item --
+        ("Intro\n- * first\n", ["Intro", "-", "*", "first"]),
+        ("List: • * first\n", ["List:", "•", "*", "first"]),
+        ("List: •* first\n", ["List: •", "*", "first"]),
+        ("List: • milk • eggs\n", ["List:", "•", "milk", "•", "eggs"]),
+    ],
+)
+def test_group_broken_paragraphs_still_splits_at_a_symbol_that_starts_a_line(
+    text: str, expected: list[str], sep: str, glyph: str
+):
+    text = text.replace("*", glyph).replace("\n", sep)
+
+    assert [line.replace(sep, "\n") for line in _text_of_lines(text)] == [
+        line.replace("*", glyph) for line in expected
+    ]
+
+
+def test_group_broken_paragraphs_keeps_the_symbols_a_custom_line_split_cuts_at():
+    line_split = re.compile(r"(\*|\s*\n\s*)")
+
+    assert core.group_broken_paragraphs("w*h\nEnd\n", line_split=line_split) == (
+        "w\n\n*\n\nh\n\nEnd"
+    )
+
+
 def test_group_broken_paragraphs_still_splits_short_unrelated_lines():
     """The Apache-License case the comment in `group_broken_paragraphs` cites."""
     text = """Apache License
