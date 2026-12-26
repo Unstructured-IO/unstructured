@@ -58,7 +58,11 @@ from unstructured.partition.common.common import (
     ocr_data_to_elements,
     rewind_if_spooled,
 )
-from unstructured.partition.common.lang import check_language_args, prepare_languages_for_tesseract
+from unstructured.partition.common.lang import (
+    check_language_args,
+    prepare_languages_for_tesseract,
+    tesseract_to_paddle_language,
+)
 from unstructured.partition.common.metadata import apply_metadata, get_last_modified_date
 from unstructured.partition.pdf_image.pdfminer_processing import (
     check_annotations_within_element,
@@ -84,13 +88,14 @@ from unstructured.partition.strategies import (
 from unstructured.partition.text import element_from_text
 from unstructured.partition.utils.config import env_config
 from unstructured.partition.utils.constants import (
-    OCR_AGENT_TESSERACT,
+    OCR_AGENT_PADDLE,
     SORT_MODE_BASIC,
     SORT_MODE_DONT,
     SORT_MODE_XY_CUT,
     OCRMode,
     PartitionStrategy,
 )
+from unstructured.partition.utils.ocr_models.ocr_interface import OCRAgent
 from unstructured.partition.utils.progress import (
     STAGE_OCR,
     STAGE_TEXT,
@@ -329,8 +334,8 @@ def partition_pdf_or_image(
     pdfminer_char_margin: Optional[float] = None,
     pdfminer_line_overlap: Optional[float] = None,
     pdfminer_word_margin: Optional[float] = 0.185,
-    ocr_agent: str = OCR_AGENT_TESSERACT,
-    table_ocr_agent: str = OCR_AGENT_TESSERACT,
+    ocr_agent: Optional[str] = None,
+    table_ocr_agent: Optional[str] = None,
     progress_callback: Optional[ProgressCallback] = None,
     show_progress: bool = False,
     **kwargs: Any,
@@ -345,6 +350,8 @@ def partition_pdf_or_image(
     register_heif_opener()
 
     validate_strategy(strategy, is_image)
+    if ocr_agent is None and strategy != PartitionStrategy.FAST:
+        ocr_agent = OCRAgent.get_configured_ocr_agent_module()
 
     last_modified = get_last_modified_date(filename) if filename else None
     pdfminer_config = PDFMinerConfig(
@@ -380,7 +387,7 @@ def partition_pdf_or_image(
                     "Skipping PDFMiner text extraction."
                 )
 
-            elif pdf_strategy_can_resolve_to_fast(strategy):
+            elif pdf_strategy_can_resolve_to_fast(strategy, ocr_agent=ocr_agent):
                 extracted_elements = extractable_elements(
                     filename=filename,
                     file=rewind_if_spooled(file),
@@ -419,6 +426,7 @@ def partition_pdf_or_image(
         infer_table_structure=infer_table_structure,
         extract_images_in_pdf=extract_images_in_pdf,
         extract_image_block_types=extract_image_block_types,
+        ocr_agent=ocr_agent,
     )
     set_partition_strategy_used(strategy)
 
@@ -509,6 +517,7 @@ def partition_pdf_or_image(
                 file=file,
                 include_page_breaks=include_page_breaks,
                 languages=languages,
+                ocr_agent=ocr_agent,
                 ocr_languages=ocr_languages,
                 is_image=is_image,
                 metadata_last_modified=metadata_last_modified or last_modified,
@@ -1414,8 +1423,8 @@ def _partition_pdf_or_image_local(
     pdf_hi_res_max_pages: Optional[int] = None,
     password: Optional[str] = None,
     pdfminer_config: Optional[PDFMinerConfig] = None,
-    ocr_agent: str = OCR_AGENT_TESSERACT,
-    table_ocr_agent: str = OCR_AGENT_TESSERACT,
+    ocr_agent: Optional[str] = None,
+    table_ocr_agent: Optional[str] = None,
     progress_callback: Optional[ProgressCallback] = None,
     show_progress: bool = False,
     **kwargs: Any,
@@ -1449,6 +1458,14 @@ def _partition_pdf_or_image_local(
         process_data_with_pdfminer,
         process_file_with_pdfminer,
     )
+
+    if ocr_agent is None:
+        ocr_agent = OCRAgent.get_configured_ocr_agent_module()
+    OCRAgent.validate_agent_module(ocr_agent)
+    if infer_table_structure:
+        if table_ocr_agent is None:
+            table_ocr_agent = OCRAgent.get_configured_ocr_agent_module()
+        OCRAgent.validate_agent_module(table_ocr_agent)
 
     hi_res_model_name = hi_res_model_name or model_name or default_hi_res_model()
     if pdf_image_dpi is None:
@@ -1875,17 +1892,21 @@ def _partition_pdf_or_image_with_ocr_from_image(
     include_page_breaks: bool = False,
     metadata_last_modified: Optional[str] = None,
     sort_mode: str = SORT_MODE_XY_CUT,
+    ocr_agent: Optional[str] = None,
     **kwargs: Any,
 ) -> list[Element]:
     """Extract elements in recognizer order, regardless of the requested sort mode."""
 
-    from unstructured.partition.utils.ocr_models.ocr_interface import OCRAgent
-
     set_partition_document_type(image.format)
-    ocr_agent = OCRAgent.get_agent(language=ocr_languages)
+    if ocr_agent is None:
+        ocr_agent = OCRAgent.get_configured_ocr_agent_module()
+    language = ocr_languages or "eng"
+    if ocr_agent == OCR_AGENT_PADDLE:
+        language = tesseract_to_paddle_language(language)
+    agent = OCRAgent.get_instance(ocr_agent_module=ocr_agent, language=language)
 
     mark_partition_ocr_used()
-    ocr_data = ocr_agent.get_layout_elements_from_image(image=image)
+    ocr_data = agent.get_layout_elements_from_image(image=image)
 
     metadata = ElementMetadata(
         last_modified=metadata_last_modified,
