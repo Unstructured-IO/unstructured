@@ -587,3 +587,29 @@ def test_is_temp_file_path_is_not_a_name_prefix_test(monkeypatch, tmp_path):
     file_path = os.path.join(sibling, "page.csv")
 
     assert utils.is_temp_file_path(file_path) is False
+
+
+@pytest.mark.parametrize("temp_dir", ["cache", "{cwd}/work/../cache"])
+def test_is_temp_file_path_detects_a_new_temp_file_when_the_temp_dir_is_not_normalized(
+    monkeypatch, tmp_path, temp_dir
+):
+    """`GLOBAL_WORKING_DIR` can be relative or contain "..", but temp files have absolute paths."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "cache").mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", temp_dir.format(cwd=tmp_path))
+
+    with tempfile.NamedTemporaryFile() as file:
+        assert utils.is_temp_file_path(file.name) is True
+    assert utils.is_temp_file_path(str(tmp_path / "page.csv")) is False
+
+
+def test_is_temp_file_path_does_not_raise_when_the_working_directory_is_gone(monkeypatch):
+    """A relative temp dir has no absolute form then, but a document elsewhere is still readable."""
+
+    def getcwd():
+        raise FileNotFoundError("the working directory was deleted")
+
+    monkeypatch.setattr(tempfile, "tempdir", "cache")
+    monkeypatch.setattr(os, "getcwd", getcwd)
+
+    assert utils.is_temp_file_path("/data/page.csv") is False
