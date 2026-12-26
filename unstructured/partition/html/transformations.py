@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Sequence, Type
+from typing import Callable, Sequence, Type
 
 from bs4 import BeautifulSoup, Comment, Tag
 
@@ -407,7 +407,10 @@ def unstructured_elements_to_ontology(
 
 
 def parse_html_to_ontology(
-    html_code: str, *, skip_headers_and_footers: bool = False
+    html_code: str,
+    *,
+    skip_headers_and_footers: bool = False,
+    resolve_reference: Callable[[str, str], str] | None = None,
 ) -> ontology.OntologyElement:
     """
     Parses the given HTML code and converts it into an Element object.
@@ -431,6 +434,16 @@ def parse_html_to_ontology(
     html_code = remove_empty_divs_from_html_content(html_code)
     html_code = remove_empty_tags_from_html_content(html_code)
     soup = BeautifulSoup(html_code, "html.parser")
+    if resolve_reference is not None:
+        base = soup.find("base", href=True)
+        href = str(base.get("href", "")) if isinstance(base, Tag) else ""
+        for node in soup.find_all(True):
+            if node.name == "base":
+                continue
+            for attr in ("href", "src", "data-src"):
+                value = node.get(attr)
+                if isinstance(value, str):
+                    node[attr] = resolve_reference(href, value)
     document = _find_page_root(soup)
 
     if not document:

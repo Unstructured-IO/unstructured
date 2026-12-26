@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 from functools import cached_property
 from typing import IO, Any, Callable, Iterator, List, Literal, Optional, cast
+from urllib.parse import urljoin, urlsplit
 
 from lxml import etree
 
@@ -53,6 +54,7 @@ def partition_html(
     languages: Optional[list[str]] = None,
     detect_language_per_element: bool = False,
     language_fallback: Optional[Callable[[str], Optional[list[str]]]] = None,
+    resolve_relative_urls: bool = False,
     **kwargs: Any,
 ) -> list[Element]:
     """Partitions an HTML document into its constituent elements.
@@ -100,6 +102,9 @@ def partition_html(
     language_fallback
         Optional callable for short text; called with the text, return ISO 639-3 codes or None.
         Called only when ``languages`` contains "auto"; explicit languages are kept for short text.
+    resolve_relative_urls
+        Resolve link and image URLs against the first HTML base URL or the final response URL.
+        Defaults to False, preserving relative values. Resolution does not fetch linked resources.
     """
     # -- parser rejects an empty str, nip that edge-case in the bud here --
     if text is not None and text.strip() == "" and not file and not filename and not url:
@@ -119,6 +124,7 @@ def partition_html(
         image_alt_mode=image_alt_mode,
         extract_image_block_types=extract_image_block_types,
         extract_image_block_to_payload=extract_image_block_to_payload,
+        resolve_relative_urls=resolve_relative_urls,
     )
 
     return list(_HtmlPartitioner.iter_elements(opts))
@@ -143,6 +149,7 @@ class HtmlPartitionerOptions:
         image_alt_mode: Optional[Literal["to_text"]] = "to_text",
         extract_image_block_types: Optional[list[str]] = None,
         extract_image_block_to_payload: bool = False,
+        resolve_relative_urls: bool = False,
     ):
         self._file_path = file_path
         self._file = file
@@ -157,11 +164,26 @@ class HtmlPartitionerOptions:
         self._image_alt_mode = image_alt_mode
         self._extract_image_block_types = extract_image_block_types
         self._extract_image_block_to_payload = extract_image_block_to_payload
+        self._resolve_relative_urls = resolve_relative_urls
+        self._document_url = url
 
     @cached_property
     def detection_origin(self) -> str | None:
         """Trace of initial partitioner to be included in metadata for debugging purposes."""
         return self._detection_origin
+
+    def resolve_reference(self, base_href: str, value: str) -> str:
+        """Resolve a single attribute without serializing or reparsing the document."""
+        if not self._resolve_relative_urls or not value:
+            return value
+        try:
+            base = urljoin(self._document_url or "", base_href)
+            parsed = urlsplit(base)
+            if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+                return value
+            return urljoin(base, value.strip(" \t\r\n\f"))
+        except ValueError:
+            return value
 
     @cached_property
     def html_text(self) -> str:
@@ -185,6 +207,7 @@ class HtmlPartitionerOptions:
             if content_type.partition(",")[0].partition(";")[0].strip().lower() != "text/html":
                 raise ValueError(f"Expected content type text/html. Got {content_type}.")
 
+            self._document_url = getattr(response, "url", None) or self._url
             return read_response_text(response, encoding=self._encoding)
 
         raise ValueError("Exactly one of filename, file, text, or url must be specified.")
@@ -307,6 +330,23 @@ class _HtmlPartitioner:
                 message += " For trusted inputs only, you can set UNSTRUCTURED_HTML_HUGE_TREE=1."
             logger.warning(message)
 
+        if self._opts._resolve_relative_urls:
+            base = root.xpath("string((//base[@href])[1]/@href)")
+            for node in root.iter():
+                if node.tag == "base":
+                    continue
+                for attribute in ("href", "src", "data-src"):
+                    value = node.get(attribute)
+                    if not value:
+                        continue
+                    resolved = self._opts.resolve_reference(base, value)
+                    if resolved != value:
+                        try:
+                            node.set(attribute, resolved)
+                        except ValueError:
+                            # XML attribute values cannot contain some HTML control characters.
+                            continue
+
         Math._normalize_katex(root)
         close_implied_ruby_ends(root)
 
@@ -340,7 +380,11 @@ class _HtmlPartitioner:
             return []
 
         ontology = parse_html_to_ontology(
-            html_text, skip_headers_and_footers=self._opts.skip_headers_and_footers
+            html_text,
+            skip_headers_and_footers=self._opts.skip_headers_and_footers,
+            resolve_reference=self._opts.resolve_reference
+            if self._opts._resolve_relative_urls
+            else None,
         )
         unstructured_elements = ontology_to_unstructured_elements(
             ontology, add_img_alt_text=self._opts.add_img_alt_text
