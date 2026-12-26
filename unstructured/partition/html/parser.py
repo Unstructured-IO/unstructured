@@ -701,10 +701,11 @@ class ListItemBlock(Flow):
         its own level of the stack.
 
         Returns True instead when `block` is blank, and False when something other than text comes
-        first. Only removed blocks and blank blocks like an empty paragraph can be skipped to reach
-        the leading text, and wrappers like `<div>` are searched recursively. Blankness is decided
-        by this same search, so each block is examined once however deeply blank blocks are
-        nested. Any text, including text after an empty block, is not blank.
+        first. Only removed blocks, forms that won't be read or hold nothing to extract, and blank
+        blocks like an empty paragraph can be skipped to reach the leading text, and wrappers like
+        `<div>` are searched recursively. Blankness is decided by this same search, so each block is
+        examined once however deeply blank blocks are nested. Any text, including text after an
+        empty block, is not blank.
 
         What leads is decided from the HTML tree, without generating the elements of a child that
         doesn't lead. The caller falls back to the normal traversal when there's no leading text, so
@@ -752,7 +753,12 @@ class ListItemBlock(Flow):
                     return list_item, continuations
                 if not found:
                     return False
-            elif not isinstance(child, RemovedBlock):
+            # -- a form that won't be read, or that holds nothing to extract, generates nothing,
+            # -- like a removed block --
+            elif not isinstance(child, RemovedBlock) and not (
+                isinstance(child, Form)
+                and (not child.will_be_read or not child.has_extractable_content)
+            ):
                 return False
 
             text = child.tail or ""
@@ -846,6 +852,9 @@ class TableBlock(Flow):
         # -- a cell within a table within a cell too.)
 
         html_parts = ["<table>"]
+        # -- a table reached by reading an enclosing form; not one inside a `<main>` the
+        # -- partitioner starts from, whose enclosing form is never read --
+        in_form = any(isinstance(e, Form) and e.is_being_read for e in self.iterancestors())
         caption_texts: list[str] = []
         row_texts: list[str] = []
 
@@ -856,6 +865,11 @@ class TableBlock(Flow):
             holds, so its alt text is the cell's text. A `<select>` with options marked `selected`
             contributes only those options, each by its `label` when set, as a browser shows it, so
             a seat picker set to 10 reads "10 seats".
+
+            A table read as part of a `<form>` is usually the form's layout, so there the content
+            of its controls, like labels, buttons, selects and textareas, and of any other element
+            whose content is discarded, like `<template>`, is skipped as it is elsewhere in the
+            form. Its tail is kept.
             """
             if node.text:
                 yield node.text
@@ -863,6 +877,10 @@ class TableBlock(Flow):
                 if child.tag == "img":
                     if alt := child.get("alt"):
                         yield alt
+                elif in_form and isinstance(child, (RemovedBlock, RemovedPhrasing)):
+                    # -- in a form, a control's label, value or options are not document text, nor
+                    # -- is the content of an element like `<template>` --
+                    pass
                 elif child.tag == "select" and (
                     selected := [o for o in child.iter("option") if o.get("selected") is not None]
                 ):
@@ -978,6 +996,161 @@ class RemovedBlock(Flow):
         """Don't generate any document-elements."""
         return
         yield
+
+
+class Form(Flow):
+    """A `<form>` element.
+
+    A form is usually user-interface, like a login box or a search field, and its text is skipped.
+    Some pages, though, place their whole document inside a `<form>`; an ASP.NET Web Forms page
+    wraps its entire `<body>` in one so its controls can post back. Skipping such a form would
+    leave no elements at all for the page.
+
+    So a form that holds document structure, like a heading, table or sectioning element, is read
+    like a `<div>`. The controls inside it (`<input>`, `<label>`, `<textarea>`, `<select>`,
+    `<button>`) and the content of elements like `<template>` are still skipped, including in a
+    table. Any other form is skipped whole.
+
+    Structure inside a subtree that is never extracted, like `<template>`, `<nav>` or `<dialog>`,
+    does not count.
+    """
+
+    _DOCUMENT_CONTENT_TAGS = frozenset(
+        ("article", "h1", "h2", "h3", "h4", "h5", "h6", "main", "section", "table")
+    )
+
+    _HOLDS_DOCUMENT_CONTENT_ATTR = "data-unstructured-form-holds-document-content"
+    """Marks a form found to hold document content before optional `<header>` removal."""
+
+    _BEING_READ_ATTR = "data-unstructured-form-being-read"
+    """Marks a form whose content is being read, so tables in it can leave out its controls."""
+
+    @property
+    def is_being_read(self) -> bool:
+        """True when this form was admitted and its content is being read.
+
+        False for a form the partitioner never reads, like one around the `<main>` it starts from.
+        """
+        return self.get(self._BEING_READ_ATTR) is not None
+
+    @property
+    def will_be_read(self) -> bool:
+        """True when this form's content is read when it is reached, False when it is skipped.
+
+        A form found to hold document content before `<header>` removal stays read after it.
+        """
+        return self.get(self._HOLDS_DOCUMENT_CONTENT_ATTR) is not None or (
+            self._holds_document_content
+        )
+
+    @property
+    def has_extractable_content(self) -> bool:
+        """True when this form holds content that would generate an element.
+
+        That is text outside elements whose content is discarded and nested forms that are
+        skipped, an image with a source, a `<math>` with a TeX annotation or alt text, or a table
+        with text in its cells. A form that is read but holds
+        only controls, like a table of buttons, generates nothing.
+        """
+        if (self.text or "").strip():
+            return True
+        stack: list[etree._Element] = list(self)
+        while stack:
+            e = stack.pop()
+            # -- the tail of any child, even a discarded one, is the parent's content --
+            if (e.tail or "").strip():
+                return True
+            if isinstance(e, (RemovedBlock, RemovedPhrasing)) or not isinstance(e.tag, str):
+                continue
+            if isinstance(e, TableBlock):
+                if self._table_has_row_text(e):
+                    return True
+                continue
+            if isinstance(e, ImageBlock):
+                # -- like `ImageBlock`, an image without a source generates nothing --
+                if (e.get("data-src") or "").strip() or (e.get("src") or "").strip():
+                    return True
+            elif isinstance(e, Math):
+                # -- a `<math>` emits only its TeX annotation or alt text, never its markup --
+                if e._latex:
+                    return True
+                continue
+            elif isinstance(e, Form) and not e.will_be_read:
+                # -- a nested form that is skipped contributes none of its content --
+                continue
+            if (e.text or "").strip():
+                return True
+            stack.extend(e)
+        return False
+
+    @classmethod
+    def _table_has_row_text(cls, table: TableBlock) -> bool:
+        """True when `table`, read in this form, would have text in a row.
+
+        Mirrors `TableBlock`: only `<td>` and `<th>` cells of its rows count, not a `<caption>`, and
+        a cell's text includes each image's non-blank `alt` but not the content of controls.
+        """
+        rows = [
+            tr
+            for child in table
+            for tr in ([child] if child.tag == "tr" else child)
+            if child.tag in ("tr", "thead", "tbody", "tfoot") and tr.tag == "tr"
+        ]
+        return any(
+            cls._cell_has_text(cell) for tr in rows for cell in tr if cell.tag in ("td", "th")
+        )
+
+    @classmethod
+    def _cell_has_text(cls, node: etree._Element) -> bool:
+        """True when `node` in a form table has text, as `TableBlock` reads a cell's text."""
+        if (node.text or "").strip():
+            return True
+        for child in node:
+            if child.tag == "img":
+                if (child.get("alt") or "").strip():
+                    return True
+            elif isinstance(child, (RemovedBlock, RemovedPhrasing)):
+                pass
+            elif isinstance(child.tag, str) and cls._cell_has_text(child):
+                return True
+            if (child.tail or "").strip():
+                return True
+        return False
+
+    @classmethod
+    def mark_forms_holding_document_content(cls, root: etree._Element) -> None:
+        """Record which forms under `root` hold document content.
+
+        Called before `<header>` and `<footer>` elements are removed when the caller skips them,
+        so a form whose only heading is in its `<header>` still has its other content read.
+        """
+        for form in root.iter("form"):
+            if isinstance(form, Form) and form._holds_document_content:
+                form.set(cls._HOLDS_DOCUMENT_CONTENT_ATTR, "")
+
+    def iter_elements(self) -> Iterator[Element]:
+        """Generate elements for a form that wraps document content, otherwise none."""
+        if not self.will_be_read:
+            return
+        self.set(self._BEING_READ_ATTR, "")
+        yield from super().iter_elements()
+
+    @property
+    def _holds_document_content(self) -> bool:
+        """True when a heading, table or sectioning element is in this form and would be read.
+
+        Structure under an element whose content is discarded, like `<template>` or `<nav>`, is
+        ignored.
+        """
+        stack: list[etree._Element] = list(self)
+        while stack:
+            e = stack.pop()
+            if isinstance(e, (RemovedBlock, RemovedPhrasing)) or not isinstance(e.tag, str):
+                continue
+            if e.tag in self._DOCUMENT_CONTENT_TAGS:
+                return True
+            stack.extend(e)
+        return False
 
 
 # -- PHRASING ELEMENTS ---------------------------------------------------------------------------
@@ -1677,7 +1850,7 @@ element_class_lookup.get_namespace(None).update(
         "nav": RemovedBlock,
         "template": RemovedBlock,
         # -- removed form-related --
-        "form": RemovedBlock,
+        "form": Form,
         "input": RemovedBlock,
     }
 )
