@@ -406,7 +406,7 @@ def partition_pptx(
 ) -> list[Element]:
     """Partition PowerPoint document in .pptx format into its document elements.
 
-    External click hyperlinks in title and body paragraphs are retained in link metadata,
+    External click hyperlinks in titles, body paragraphs and table cells are retained,
     with character offsets into the emitted element text. Internal slide actions remain text.
 
     Parameters
@@ -717,6 +717,7 @@ class _PptxPartitioner:
             text_as_html = HtmlTable.from_html_text(html_text).html
 
         metadata = self._opts.table_metadata(text_as_html)
+        self._set_links(metadata, self._table_links(graphfrm))
         yield Table(text=text, metadata=metadata, detection_origin=DETECTION_ORIGIN)
 
     def _iter_title_shape_element(self, shape: Shape) -> Iterator[Element]:
@@ -779,6 +780,11 @@ class _PptxPartitioner:
         metadata.emphasized_text_contents = contents or None
         metadata.emphasized_text_tags = tags or None
 
+        self._set_links(metadata, self._paragraph_links(paragraph))
+        return metadata
+
+    @staticmethod
+    def _paragraph_links(paragraph: _Paragraph) -> list[Link]:
         links: list[Link] = []
         offset = 0
         active_url: str | None = None
@@ -815,12 +821,49 @@ class _PptxPartitioner:
 
         if active_url:
             links.append(Link(text="".join(active_parts), url=active_url, start_index=active_start))
+        return links
+
+    def _table_links(self, graphfrm: GraphicFrame) -> list[Link]:
+        """Map cell links into the whitespace-normalized plain text of the table."""
+        if next(graphfrm.element.iter(qn("a:hlinkClick")), None) is None:
+            return []
+
+        links: list[Link] = []
+        offset = 0
+        for cell in graphfrm.table.iter_cells():
+            for paragraph in cell.text_frame.paragraphs:
+                # Index the first visible character of each linked run group.
+                starts: dict[int, Link] = {}
+                for link in self._paragraph_links(paragraph):
+                    label = link["text"] or ""
+                    if label.strip():
+                        start = link["start_index"] + len(label) - len(label.lstrip())
+                        starts[start] = link
+
+                # As in " ".join(...split()), each gap between words, paragraphs
+                # or cells contributes one space, never a leading/trailing one.
+                space = True
+                for index, char in enumerate(paragraph.text):
+                    if char.isspace():
+                        space = True
+                        continue
+                    if space and offset:
+                        offset += 1
+                    space = False
+                    if index in starts:
+                        link = starts[index]
+                        text = " ".join((link["text"] or "").split())
+                        links.append(Link(text=text, url=link["url"], start_index=offset))
+                    offset += 1
+        return links
+
+    @staticmethod
+    def _set_links(metadata: ElementMetadata, links: list[Link]) -> None:
         if links:
             metadata.links = links
             metadata.link_texts = [link["text"] or "" for link in links]
             metadata.link_urls = [link["url"] for link in links]
             metadata.link_start_indexes = [link["start_index"] for link in links]
-        return metadata
 
     def _order_shapes(self, slide: Slide) -> tuple[Shape | None, Sequence[BaseShape]]:
         """Orders the shapes on `slide` from top to bottom and left to right.
