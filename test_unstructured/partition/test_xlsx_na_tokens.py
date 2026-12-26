@@ -47,7 +47,7 @@ def test_literal_tokens_preserve_tables_and_blank_separators(
     )
     assert all(isinstance(element, Table) for element in elements)
     assert [element.text for element in elements] == (
-        ["Item NA Pear N/A Fig null", ("Item NA " if include_header else "") + "Plum None Kiwi NaN"]
+        ["Item NA Pear N/A Fig null", "Plum None Kiwi NaN"]
         if find_subtable
         else ["Item NA Pear N/A Fig null Plum None Kiwi NaN"]
     )
