@@ -1134,6 +1134,15 @@ def test_auto_partition_xml_without_declaration_from_filename(tmp_path: pathlib.
     assert all(e.metadata.filetype == "application/xml" for e in elements)
 
 
+def test_auto_partition_malformed_xml_without_declaration_as_text(tmp_path: pathlib.Path):
+    file_path = tmp_path / "malformed.xml"
+    file_path.write_text("<a><b></a>")
+
+    elements = partition(str(file_path))
+
+    assert [e.text for e in elements] == ["<a><b></a>"]
+
+
 # ================================================================================================
 # FILE_TYPE NOT RECOGNIZED OR NOT SUPPORTED
 # ================================================================================================

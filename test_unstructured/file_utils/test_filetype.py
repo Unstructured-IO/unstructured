@@ -486,6 +486,35 @@ def test_it_detects_XML_from_guessed_text_mime_type_and_xml_extension(
 
     ctx_mime_type_.assert_called_with()
     assert file_type is FileType.XML
+    # -- detection parses the file, and the caller still has to be able to read it --
+    assert file.tell() == 0
+
+
+@pytest.mark.parametrize(
+    ("mime_type", "expected_value"),
+    [("text/html", FileType.HTML), ("text/plain", FileType.TXT), ("text/xml", FileType.XML)],
+)
+@pytest.mark.parametrize(
+    ("content", "encoding"),
+    [
+        (b"<a><b></a>", None),
+        # -- well-formed, but the XML parser does not know this name of the encoding --
+        (b"<a><b>Hi</b></a>", "utf_8"),
+    ],
+)
+def test_it_falls_back_to_the_guessed_mime_type_when_an_xml_file_cannot_be_parsed(
+    content: bytes,
+    encoding: str | None,
+    mime_type: str,
+    expected_value: FileType,
+    ctx_mime_type_: Mock,
+):
+    ctx_mime_type_.return_value = mime_type
+    file = io.BytesIO(content)
+    file.name = "a/b/feed.xml"
+
+    assert detect_filetype(file=file, encoding=encoding) is expected_value
+    assert file.tell() == 0
 
 
 @pytest.mark.parametrize(
