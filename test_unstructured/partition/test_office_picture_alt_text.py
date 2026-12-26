@@ -137,3 +137,27 @@ def test_nested_picture_does_not_turn_its_text_box_into_an_image():
     document.save(stream)
     elements = partition_docx(file=stream, include_image_alt_text=True, languages=["eng"])
     assert all(e.text != "Text box" for e in elements)
+    assert "Nested image" in [e.text for e in elements]
+
+
+@pytest.mark.parametrize(
+    "description", ["Screenshot of settings logo.png", "Revenue\nSource: q3.png"]
+)
+def test_description_ending_in_a_filename_is_retained(description):
+    elements = partition_pptx(
+        file=_document("pptx", "", description), include_image_alt_text=True, languages=["eng"]
+    )
+    assert [e.text for e in elements] == [description]
+
+
+@pytest.mark.parametrize("tag", ["w:del", "w:moveFrom"])
+def test_deleted_picture_is_not_emitted(tag):
+    document = docx.Document(_document("docx", "Removed", ""))
+    paragraph = document.paragraphs[0]
+    revision = OxmlElement(tag)
+    revision.append(paragraph.runs[0]._r)
+    paragraph._p.append(revision)
+    stream = io.BytesIO()
+    document.save(stream)
+    elements = partition_docx(file=stream, include_image_alt_text=True, languages=["eng"])
+    assert not any(isinstance(e, Image) for e in elements)
