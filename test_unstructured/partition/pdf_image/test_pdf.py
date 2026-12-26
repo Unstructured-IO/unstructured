@@ -23,6 +23,7 @@ from pdfminer.pdfdocument import PDFPasswordIncorrect
 from pdfminer.pdfpage import PDFPage
 from PIL import Image
 from pypdf import PdfReader, PdfWriter
+from pypdf.annotations import Link as PdfLink
 from pypdf.errors import LimitReachedError
 from pypdf.generic import (
     ArrayObject,
@@ -58,9 +59,14 @@ from unstructured.documents.elements import (
 )
 from unstructured.errors import PageCountExceededError, UnprocessableEntityError
 from unstructured.partition import pdf, strategies
+from unstructured.partition.auto import partition
 from unstructured.partition.pdf_image import ocr, pdf_image_utils, pdfminer_processing
 from unstructured.partition.pdf_image.pdfminer_processing import get_uris_from_annots
-from unstructured.partition.pdf_image.pdfminer_utils import CustomPDFPageInterpreter, PagesToSkip
+from unstructured.partition.pdf_image.pdfminer_utils import (
+    CustomPDFPageInterpreter,
+    PagesToSkip,
+    PDFMinerConfig,
+)
 from unstructured.partition.utils import config as partition_config
 from unstructured.partition.utils.constants import (
     OCR_AGENT_MINICPM,
@@ -660,9 +666,10 @@ def test_partition_pdf_with_auto_strategy():
     filename = example_doc_path("pdf/layout-parser-paper-fast.pdf")
     elements = pdf.partition_pdf(filename=filename, strategy=PartitionStrategy.AUTO)
     title = "LayoutParser: A Uniﬁed Toolkit for Deep Learning Based Document Image Analysis"
-    assert elements[6].text == title
-    assert elements[6].metadata.filename == "layout-parser-paper-fast.pdf"
-    assert elements[6].metadata.file_directory == os.path.dirname(filename)
+    assert elements[0].text == "arXiv:2103.15348v2 [cs.CV] 21 Jun 2021"
+    assert elements[1].text == title
+    assert elements[1].metadata.filename == "layout-parser-paper-fast.pdf"
+    assert elements[1].metadata.file_directory == os.path.dirname(filename)
 
 
 def test_partition_pdf_with_page_breaks():
@@ -687,6 +694,178 @@ def test_partition_pdf_with_fast_strategy():
     assert {element.metadata.page_number for element in elements} == {3, 4}
     for element in elements:
         assert element.metadata.filename == "layout-parser-paper-fast.pdf"
+
+
+def _text_pdf(
+    content: bytes,
+    page_rotation: int = 0,
+    font: bytes | None = None,
+) -> bytes:
+    """Create a one-page PDF with the supplied text operators."""
+    writer = _writer_with_pages(b"BT /F1 12 Tf " + content + b" ET")
+    page = writer.pages[0]
+    page.rotate(page_rotation)
+    if font is not None:
+        page["/Resources"]["/Font"][NameObject("/F1")] = DictionaryObject.read_from_stream(
+            io.BytesIO(font.lstrip()), pdf=None
+        )
+    return _pdf_bytes(writer)
+
+
+def _shipping_label(matrix: str, page_rotation: int = 0) -> bytes:
+    """Put a rotated order number between two ordinary lines."""
+    return _text_pdf(
+        f"70 700 Td (Shipping label) Tj {matrix} 80 250 Tm (PO-78650) Tj "
+        "1 0 0 1 70 100 Tm (2026-12-25) Tj".encode(),
+        page_rotation,
+    )
+
+
+@pytest.mark.parametrize("partitioner", [partition, pdf.partition_pdf])
+@pytest.mark.parametrize("from_file", [False, True], ids=["filename", "file"])
+@pytest.mark.parametrize("matrix", ["1 0 0 1", "0 1 -1 0", "0 -1 1 0", "-1 0 0 -1"])
+def test_fast_rotated_order_number(tmp_path, partitioner, from_file, matrix):
+    data = _shipping_label(matrix)
+    path = tmp_path / "label.pdf"
+    path.write_bytes(data)
+    source = {"file": io.BytesIO(data)} if from_file else {"filename": str(path)}
+    elements = partitioner(**source, strategy="fast")
+    assert [e.text for e in elements] == ["Shipping label", "PO-78650", "2026-12-25"]
+
+
+@pytest.mark.parametrize("label", ["CONFIDENTIAL", "DRAFT COPY"])
+def test_fast_diagonal_watermark(label):
+    # 52.3 degrees on a Letter page.
+    data = _text_pdf(f"/F1 48 Tf .611527 .791224 -.791224 .611527 100 120 Tm ({label}) Tj".encode())
+    elements = pdf.partition_pdf(file=io.BytesIO(data), strategy="fast")
+    assert [e.text for e in elements] == [label]
+
+
+@pytest.mark.parametrize(
+    ("matrix", "rotation"),
+    [("0 1 -1 0", 0), ("0 -1 1 0", 0), ("1 0 0 1", 270), ("1 0 0 1", 90)],
+)
+def test_fast_rotated_address(matrix, rotation):
+    data = _text_pdf(
+        f"{matrix} 250 400 Tm 14 TL (Ship to:) Tj T* (Jane Roe) Tj "
+        "T* (12 Main Street) Tj T* (Springfield) Tj".encode(),
+        rotation,
+    )
+    elements = pdf.partition_pdf(file=io.BytesIO(data), strategy="fast")
+    assert [e.text for e in elements] == ["Ship to: Jane Roe 12 Main Street Springfield"]
+
+
+@pytest.mark.parametrize("matrix", ["0 1 -1 0", "0 -1 1 0", "1 0 0 1"])
+def test_fast_word_gaps(matrix):
+    data = _text_pdf(f"{matrix} 250 400 Tm [(MNLI) -300 (Dev) -300 (Accuracy)] TJ".encode())
+    elements = pdf.partition_pdf(file=io.BytesIO(data), strategy="fast")
+    assert [e.text for e in elements] == ["MNLI Dev Accuracy"]
+    elements = pdf.partition_pdf(file=io.BytesIO(data), strategy="fast", pdfminer_word_margin=0)
+    assert [e.text for e in elements] == ["MNLIDevAccuracy"]
+
+
+@pytest.mark.parametrize(
+    ("rotation", "expected"),
+    [
+        (90, ["2026-12-25", "PO-78650", "Shipping label"]),
+        (180, ["2026-12-25", "PO-78650", "Shipping label"]),
+        (270, ["Shipping label", "PO-78650", "2026-12-25"]),
+    ],
+)
+def test_fast_rotated_page(rotation, expected):
+    data = _shipping_label("1 0 0 1", page_rotation=rotation)
+    elements = pdf.partition_pdf(file=io.BytesIO(data), strategy="fast")
+    # Separate boxes follow their position on the displayed page.
+    assert [e.text for e in elements] == expected
+
+
+@pytest.mark.parametrize(
+    ("filename", "expected"),
+    [
+        ("rotated-page-90.pdf", "Hello World"),
+        ("pdf/layout-parser-paper.pdf", "arXiv:2103.15348v2"),
+        ("pdf/multi-column-2p.pdf", "arXiv:2004.04906v3"),
+    ],
+)
+def test_fast_rotated_text_in_sample(filename, expected):
+    elements = pdf.partition_pdf(filename=example_doc_path(filename), strategy="fast")
+    assert any(expected in e.text for e in elements)
+
+
+def test_fast_respects_explicit_vertical_detection():
+    data = _shipping_label("0 1 -1 0")
+    config = PDFMinerConfig(detect_vertical=False)
+    pages = pdf.extractable_elements(file=data, pdfminer_config=config)
+    assert all(e.text != "PO-78650" for e in pages[0])
+    assert config.detect_vertical is False
+
+
+def test_fast_vertical_font_with_upright_glyphs():
+    font = b"""
+    << /Type /Font /Subtype /Type0 /BaseFont /HeiseiMin-W3 /Encoding /UniJIS-UCS2-V
+       /DescendantFonts [<< /Type /Font /Subtype /CIDFontType0 /BaseFont /HeiseiMin-W3
+           /CIDSystemInfo << /Registry (Adobe) /Ordering (Japan1) >> >>] >>
+    """
+    data = _text_pdf(b"70 700 Td <65e5672c8a9e> Tj", font=font)
+    elements = pdf.partition_pdf(file=io.BytesIO(data), strategy="fast")
+    assert [e.text for e in elements] == ["日本語"]
+
+
+def test_fast_vertical_detection_is_per_page():
+    stacked = _text_pdf(b"70 700 Td (A) Tj 0 -12 Td (B) Tj 0 -12 Td (C) Tj")
+    writer = PdfWriter()
+    writer.append(io.BytesIO(_shipping_label("0 1 -1 0")))
+    writer.append(io.BytesIO(stacked))
+    data = io.BytesIO()
+    writer.write(data)
+    elements = pdf.partition_pdf(file=data, strategy="fast")
+    assert [e.text for e in elements if e.metadata.page_number == 1] == [
+        "Shipping label",
+        "PO-78650",
+        "2026-12-25",
+    ]
+    second_page = [e.text for e in elements if e.metadata.page_number == 2]
+    assert second_page == ["A B C"]
+
+
+def test_fast_rotated_label_preserves_horizontal_lines_on_same_page():
+    data = _text_pdf(
+        b"70 700 Td (A) Tj 0 -12 Td (B) Tj 0 -12 Td (C) Tj 0 1 -1 0 80 250 Tm (PO-78650) Tj"
+    )
+    elements = pdf.partition_pdf(file=io.BytesIO(data), strategy="fast")
+    assert [e.text for e in elements] == ["A B C", "PO-78650"]
+
+
+def test_fast_respects_custom_char_margin():
+    data = _shipping_label("0 1 -1 0")
+    elements = pdf.partition_pdf(file=io.BytesIO(data), strategy="fast", pdfminer_char_margin=0)
+    assert all(e.text != "PO-78650" for e in elements)
+
+
+@pytest.mark.parametrize("matrix", ["0 1 -1 0", "0 -1 1 0"])
+@pytest.mark.parametrize(("size", "label"), [(6, "Bill"), (3, "111")])
+def test_fast_rotated_small_text_keeps_repeated_characters(matrix, size, label):
+    data = _text_pdf(f"/F1 {size} Tf {matrix} 80 250 Tm ({label}) Tj".encode())
+    elements = pdf.partition_pdf(file=io.BytesIO(data), strategy="fast")
+    assert [e.text for e in elements] == [label]
+
+
+@pytest.mark.parametrize(
+    ("matrix", "rect"),
+    [("0 1 -1 0", (66, 710, 71, 723)), ("0 -1 1 0", (69, 677, 74, 690))],
+)
+def test_fast_rotated_link_after_repeated_characters(matrix, rect):
+    data = _text_pdf(f"/F1 6 Tf {matrix} 70 700 Tm (Bill LINK) Tj".encode())
+    writer = PdfWriter()
+    writer.append(io.BytesIO(data))
+    writer.add_annotation(0, PdfLink(rect=rect, url="https://example.com"))
+    stream = io.BytesIO()
+    writer.write(stream)
+    (element,) = pdf.partition_pdf(file=stream, strategy="fast")
+    assert element.text == "Bill LINK"
+    (link,) = element.metadata.links
+    assert link["text"] == "LINK"
+    assert link["start_index"] == element.text.index("LINK")
 
 
 def test_partition_pdf_with_fast_neg_coordinates():

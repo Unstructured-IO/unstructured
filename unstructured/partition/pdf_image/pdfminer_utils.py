@@ -5,7 +5,8 @@ import re
 import tempfile
 import zlib
 from dataclasses import dataclass
-from typing import BinaryIO, List, Mapping, Optional, Tuple, Union
+from itertools import groupby
+from typing import BinaryIO, Iterable, Iterator, List, Mapping, Optional, Tuple, Union
 
 from pdfminer import settings as pdfminer_settings
 from pdfminer.cmapdb import CMap, CMapDB
@@ -22,6 +23,7 @@ from pdfminer.layout import (
     LTItem,
     LTPage,
     LTTextBox,
+    LTTextBoxVertical,
     LTTextLine,
 )
 from pdfminer.pdffont import (
@@ -454,19 +456,86 @@ class CustomPDFPageInterpreter(PDFPageInterpreter):
         super().process_page(page)
 
     def _patch_current_chars_with_render_mode(self, start: int):
-        """Add render_mode to LTChar objects added since index `start`."""
+        """Record render mode and, for fast extraction, the writing direction of this run."""
         cur_item = getattr(self.device, "cur_item", None)
         if not cur_item:
             return
         render_mode = self.textstate.render
-        for obj in getattr(cur_item, "_objs", ())[start:]:
+        chars = getattr(cur_item, "_objs", ())[start:]
+        direction = 0
+        if chars and isinstance(cur_item, _DirectionalPage) and self.textstate.font:
+            # The glyph matrix already includes page rotation. Vertical fonts advance along -y.
+            a, b, c, d, _, _ = chars[0].matrix
+            dx, dy = (-c, -d) if self.textstate.font.is_vertical() else (a, b)
+            # Only switch grouping within about 9.5 degrees of vertical. Diagonal watermarks
+            # can satisfy both of PDFMiner's alignment tests and split into single letters.
+            if abs(dy) > 6 * abs(dx):
+                direction = 1 if dy > 0 else -1
+                cur_item.has_vertical = True
+        for obj in chars:
             if isinstance(obj, LTChar):
                 obj.rendermode = render_mode
+                if direction:
+                    obj.vertical_direction = direction
 
     def do_TJ(self, seq):
         start = len(getattr(getattr(self.device, "cur_item", None), "_objs", ()))
         super().do_TJ(seq)
         self._patch_current_chars_with_render_mode(start)
+
+
+def _vertical_direction(char: LTItem) -> int:
+    """Return 1 for upward text, -1 for downward text and 0 for standard grouping."""
+    return getattr(char, "vertical_direction", 0)
+
+
+class _DirectionalPage(LTPage):
+    """Keep horizontal lines separate from rotated labels on the same page."""
+
+    has_vertical = False
+
+    def group_objects(
+        self, laparams: LAParams, objs: Iterable[LTComponent]
+    ) -> Iterator[LTTextLine]:
+        """Let PDFMiner group each consecutive run along its writing axis."""
+        if not self.has_vertical:
+            yield from super().group_objects(laparams, objs)
+            return
+        vertical_params = copy.copy(laparams)
+        vertical_params.detect_vertical = True
+        for direction, chars in groupby(objs, _vertical_direction):
+            yield from super().group_objects(vertical_params if direction else laparams, chars)
+
+    def analyze(self, laparams: LAParams) -> None:
+        """PDFMiner assumes vertical lines run downwards and columns run right to left."""
+        super().analyze(laparams)
+        if not self.has_vertical:
+            return
+        for box in self:
+            if not isinstance(box, LTTextBoxVertical):
+                continue
+            upward = [line for line in box if _vertical_direction(line._objs[0]) > 0]
+            if len(upward) == len(box):
+                box._objs.sort(key=lambda line: line.x1)
+            for line in upward:
+                if line.word_margin:
+                    _add_upward_spaces(line)
+
+
+def _add_upward_spaces(line: LTTextLine) -> None:
+    """Mirror LTTextLineVertical.add's word gap test for increasing y coordinates."""
+    items: list[LTChar | LTAnno] = []
+    previous = None
+    for item in line:
+        if (
+            isinstance(item, LTChar)
+            and isinstance(previous, LTChar)
+            and item.y0 - previous.y1 > line.word_margin * max(item.width, item.height)
+        ):
+            items.append(LTAnno(" "))
+        items.append(item)
+        previous = item
+    line._objs = items
 
 
 class CustomPDFPageAggregator(PDFPageAggregator):
@@ -478,6 +547,14 @@ class CustomPDFPageAggregator(PDFPageAggregator):
     replaces that box with the form's `/BBox` corners transformed by the form and page matrices,
     which is the area the form can draw in.
     """
+
+    auto_detect_vertical = False
+
+    def begin_page(self, page: PDFPage, ctm: Matrix) -> None:
+        """Keep PDFMiner's page geometry and apply grouping before layout analysis."""
+        super().begin_page(page, ctm)
+        if self.auto_detect_vertical:
+            self.cur_item = _DirectionalPage(self.pageno, self.cur_item.bbox)
 
     def begin_figure(self, name: str, bbox: Rect, matrix: Matrix) -> None:
         super().begin_figure(name, bbox, matrix)
@@ -499,10 +576,16 @@ def _get_laparams(pdfminer_config: Optional[PDFMinerConfig] = None) -> LAParams:
     return LAParams(**(pdfminer_config.model_dump(exclude_none=True) if pdfminer_config else {}))
 
 
-def init_pdfminer(pdfminer_config: Optional[PDFMinerConfig] = None):
+def init_pdfminer(
+    pdfminer_config: Optional[PDFMinerConfig] = None, *, auto_detect_vertical: bool = False
+):
+    """Create a PDFMiner device and interpreter, respecting explicit layout parameters."""
     rsrcmgr = CustomPDFResourceManager()
 
     device = CustomPDFPageAggregator(rsrcmgr, laparams=_get_laparams(pdfminer_config))
+    device.auto_detect_vertical = auto_detect_vertical and (
+        pdfminer_config is None or pdfminer_config.detect_vertical is None
+    )
     interpreter = CustomPDFPageInterpreter(rsrcmgr, device)
 
     return device, interpreter
@@ -673,18 +756,12 @@ def _is_duplicate_char(char1: LTChar, char2: LTChar, threshold: float) -> bool:
     # Additional check: Calculate bounding box overlap to distinguish
     # fake-bold (high overlap) from legitimate doubles (low/no overlap)
 
-    # Get character widths and heights
-    char1_width = char1.x1 - char1.x0
-    char2_width = char2.x1 - char2.x0
-
-    # Calculate horizontal overlap
-    overlap_x_start = max(char1.x0, char2.x0)
-    overlap_x_end = min(char1.x1, char2.x1)
-    horizontal_overlap = max(0, overlap_x_end - overlap_x_start)
-
-    # Calculate overlap percentage relative to character width
-    avg_width = (char1_width + char2_width) / 2
-    overlap_ratio = horizontal_overlap / avg_width if avg_width > 0 else 0
+    vertical = _vertical_direction(char1) != 0
+    start1, end1 = (char1.y0, char1.y1) if vertical else (char1.x0, char1.x1)
+    start2, end2 = (char2.y0, char2.y1) if vertical else (char2.x0, char2.x1)
+    overlap = max(0, min(end1, end2) - max(start1, start2))
+    avg_length = ((end1 - start1) + (end2 - start2)) / 2
+    overlap_ratio = overlap / avg_length if avg_length > 0 else 0
 
     # Fake-bold duplicates typically have >70% overlap
     # Legitimate consecutive letters have <30% overlap (or none)
@@ -803,6 +880,8 @@ def open_pdfminer_pages_generator(
     password: Optional[str] = None,
     pdfminer_config: Optional[PDFMinerConfig] = None,
     skip_pages: Optional[PagesToSkip] = None,
+    *,
+    auto_detect_vertical: bool = False,
 ):
     """Open PDF pages using PDFMiner, handling and repairing invalid dictionary constructs.
 
@@ -814,7 +893,9 @@ def open_pdfminer_pages_generator(
 
     from unstructured.partition.pdf_image.pypdf_utils import get_page_data
 
-    device, interpreter = init_pdfminer(pdfminer_config=pdfminer_config)
+    device, interpreter = init_pdfminer(
+        pdfminer_config=pdfminer_config, auto_detect_vertical=auto_detect_vertical
+    )
     with tempfile.TemporaryDirectory() as tmp_dir_path:
         tmp_file_path = os.path.join(tmp_dir_path, "tmp_file")
         try:
