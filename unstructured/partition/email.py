@@ -43,6 +43,26 @@ VALID_CONTENT_SOURCES: Final[tuple[str, ...]] = ("text/html", "text/plain")
 _SPECIALS_RE: Final[re.Pattern[str]] = re.compile(r'[][\\()<>@,:;".]')
 _ESCAPES_RE: Final[re.Pattern[str]] = re.compile(r'[\\"]')
 
+# -- how many different non-ASCII bytes a text attachment needs before its encoding is guessed. With
+# -- fewer, a Windows-1252 "°" or "’" is often detected as a multi-byte encoding such as Big5, which
+# -- reads the symbol and the ASCII letter after it as one character. Different bytes are counted
+# -- because repeating a symbol adds no evidence: "21°C" on each of 40 lines is still misread. --
+_MIN_DISTINCT_NON_ASCII_BYTES: Final[int] = 8
+_BOMS: Final[tuple[bytes, ...]] = (
+    codecs.BOM_UTF16_LE,
+    codecs.BOM_UTF16_BE,
+    codecs.BOM_UTF32_LE,
+    codecs.BOM_UTF32_BE,
+)
+# -- the encoding named in `<meta charset="...">`, `<meta ... content="...; charset=...">` or
+# -- `<?xml ... encoding="..."?>` --
+_DECLARED_ENCODING_RE: Final[re.Pattern[bytes]] = re.compile(
+    rb"""(?:<meta\b[^>]*?\bcharset|\A\s*<\?xml\b[^>]*?\bencoding)\s*=\s*["']?\s*([\w.:-]+)""",
+    re.IGNORECASE,
+)
+# -- encoding detection only looks for a declaration in this many bytes --
+_DECLARATION_SEARCH_LENGTH: Final[int] = 8192
+
 
 def _is_euc_kr(charset: str) -> bool:
     """Whether Python reads the charset label `charset` as the strict EUC-KR codec."""
@@ -58,6 +78,21 @@ def _is_ascii(charset: str) -> bool:
         return codecs.lookup(charset).name == "ascii"
     except LookupError:
         return False
+
+
+def _declares_its_encoding(document: bytes) -> bool:
+    """Whether the HTML or XML `document` names an encoding that it can be decoded with.
+
+    The encoding of a document that is not valid in the one it names has to be guessed too.
+    """
+    match = _DECLARED_ENCODING_RE.search(document[:_DECLARATION_SEARCH_LENGTH])
+    if match is None:
+        return False
+    try:
+        document.decode(match.group(1).decode("ascii"))
+    except (LookupError, UnicodeError):
+        return False
+    return True
 
 
 def _part_content(part: MIMEPart) -> str | bytes | Message:
@@ -578,22 +613,40 @@ class _AttachmentPartitioner:
         # -- avoid a circular import.
         from unstructured.partition.auto import partition
 
-        file = io.BytesIO(self._file_bytes)
-
         partitioning_kwargs = self._ctx.partitioning_kwargs
         # -- a `message/rfc822` part is an email whatever its first header is; libmagic reports
         # -- e.g. a message starting with "MIME-Version:" as "text/plain" --
         if self._attachment.get_content_type() == "message/rfc822":
             partitioning_kwargs = {**partitioning_kwargs, "content_type": "message/rfc822"}
 
-        # -- partition the attachment --
-        try:
-            elements = partition(
-                file=file,
+        def partition_bytes(file_bytes: bytes, **kwargs: Any) -> list[Element]:
+            return partition(
+                file=io.BytesIO(file_bytes),
                 metadata_filename=self._attachment_file_name,
                 metadata_last_modified=self._ctx.metadata_last_modified,
-                **partitioning_kwargs,
+                **{**partitioning_kwargs, **kwargs},
             )
+
+        # -- partition the attachment --
+        try:
+            undeclared_bytes = self._undeclared_text_bytes
+            if undeclared_bytes is None:
+                elements = partition_bytes(self._file_bytes)
+            else:
+                # -- These bytes may be in an encoding that is not the one the caller specified,
+                # -- cannot be detected or is not valid in the document format, or their file-type
+                # -- may not be recognized. Then partition the text with U+FFFD in place of each
+                # -- byte that is not ASCII, which is always valid UTF-8. An error that has another
+                # -- cause is raised again by this second attempt. --
+                try:
+                    elements = partition_bytes(undeclared_bytes)
+                except Exception as e:
+                    logger.debug(
+                        "Partitioning attachment %s from its text, not its original bytes: %s",
+                        self._attachment_file_name,
+                        type(e).__name__,
+                    )
+                    elements = partition_bytes(self._file_bytes, encoding="utf-8")
         except BaseException as e:
             if not isinstance(e, EXPECTED_ATTACHMENT_ERRORS):
                 raise
@@ -649,6 +702,44 @@ class _AttachmentPartitioner:
 
         assert isinstance(content, bytes)
         return content
+
+    @cached_property
+    def _undeclared_text_bytes(self) -> bytes | None:
+        """The bytes of a text attachment in an encoding other than the one its part declares.
+
+        A text file is often attached without a `charset`, which makes it US-ASCII by default, and
+        `_part_content()` can only replace its other bytes with U+FFFD when they are not UTF-8.
+        Unlike a message body, an attachment can be partitioned from its original bytes, so its
+        encoding is detected, or read from the document, as for the same file on its own.
+
+        `None` for any other attachment, and for one whose encoding could only be guessed from too
+        few bytes. U+FFFD is better there than a wrong guess, which can remove ASCII letters too.
+        """
+        if self._attachment.get_content_maintype() != "text":
+            return None
+        if not _is_ascii(self._attachment.get_content_charset("us-ascii")):
+            return None
+        payload = self._attachment.get_payload(decode=True)
+        if not isinstance(payload, bytes):
+            return None
+        try:
+            payload.decode("utf-8")
+        except UnicodeDecodeError:
+            return payload if self._can_tell_encoding(payload) else None
+        return None
+
+    def _can_tell_encoding(self, payload: bytes) -> bool:
+        """Whether the encoding of `payload` is known or there is enough evidence to detect it."""
+        # -- specified by the caller --
+        if self._ctx.partitioning_kwargs.get("encoding"):
+            return True
+        if self._attachment.get_content_subtype() in ("html", "xml") and _declares_its_encoding(
+            payload
+        ):
+            return True
+        if payload.startswith(_BOMS):
+            return True
+        return len({byte for byte in payload if byte > 0x7F}) >= _MIN_DISTINCT_NON_ASCII_BYTES
 
     @staticmethod
     def _serialize_message(message: Message) -> bytes:
