@@ -69,9 +69,12 @@ def _part_content(part: MIMEPart) -> str | bytes | Message:
     as EUC-KR when it is valid EUC-KR, as before, and otherwise as cp949, its superset, the way
     browsers read these labels.
 
-    Chinese text written in code page 936 (GBK) and labelled `gb2312` is handled the same way,
-    because the strict GB 2312 codec lacks characters such as "镕". The fallback is not GB 18030,
-    which can read a damaged character and the digits after it as one character.
+    Chinese text labelled `gb2312` is decoded as GB 2312 when it is valid GB 2312, as before. If
+    not, it is decoded as UTF-8 when it is valid UTF-8, because UTF-8 text can carry this label
+    too, and GBK would read the end of a UTF-8 character and an ASCII letter after it as one
+    character. Otherwise it is decoded as GBK (code page 936), which has characters that GB 2312
+    lacks, such as "镕". The last step is not GB 18030, which can read a damaged character and the
+    digits after it as one character.
 
     A text part that declares no charset is US-ASCII (RFC 2045), so Python replaces each other byte
     in it with U+FFFD. Mail programs do leave out the charset of UTF-8 text, of a CSV attachment in
@@ -79,15 +82,22 @@ def _part_content(part: MIMEPart) -> str | bytes | Message:
     UTF-8. Other encodings cannot be told apart reliably, so their bytes are still replaced.
     """
     charset = part.get_content_charset()
-    superset = _windows_superset(charset) if charset else None
-    if part.get_content_maintype() == "text" and charset and superset:
+    is_text = part.get_content_maintype() == "text"
+    superset = _windows_superset(charset) if is_text and charset else None
+    if charset and superset:
         payload = part.get_payload(decode=True)
         if isinstance(payload, bytes):
             try:
                 return payload.decode(charset)
             except UnicodeDecodeError:
-                return payload.decode(superset, errors="replace")
-    if part.get_content_maintype() == "text" and _is_ascii(charset or "us-ascii"):
+                pass
+            if superset == "gbk":
+                try:
+                    return payload.decode("utf-8-sig")
+                except UnicodeDecodeError:
+                    pass
+            return payload.decode(superset, errors="replace")
+    if is_text and _is_ascii(charset or "us-ascii"):
         payload = part.get_payload(decode=True)
         if isinstance(payload, bytes):
             try:
