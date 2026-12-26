@@ -3611,10 +3611,11 @@ class _TextSplitter:
             else:
                 high = mid
 
-        # -- adjust to word boundary: search forward for whitespace then skip it --
+        # -- Only skip a partial word. A fitting tail can start exactly after whitespace. --
         pos = low
-        while pos < len(text) and not text[pos].isspace():
-            pos += 1
+        if pos > 0 and not text[pos - 1].isspace():
+            while pos < len(text) and not text[pos].isspace():
+                pos += 1
         while pos < len(text) and text[pos].isspace():
             pos += 1
 

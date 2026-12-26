@@ -793,6 +793,17 @@ class DescribePublicTokenChunking:
         pytest.importorskip("tiktoken")
 
     @pytest.mark.parametrize("chunker", [chunk_elements, chunk_by_title])
+    def it_keeps_the_first_word_when_token_overlap_already_starts_at_a_word_boundary(
+        self, chunker, _tiktoken_installed: None
+    ):
+        # -- "200 OK" fits in two tokens but the space before "200" costs another. --
+        chunks = chunker(
+            [Text("HTTP 200 OK means success")], max_tokens=4, tokenizer="cl100k_base", overlap=2
+        )
+
+        assert [chunk.text for chunk in chunks] == ["HTTP 200 OK", "200 OK means success"]
+
+    @pytest.mark.parametrize("chunker", [chunk_elements, chunk_by_title])
     def it_chunks_long_tab_indentation_within_the_token_budget(
         self, chunker, _tiktoken_installed: None
     ):
