@@ -667,6 +667,20 @@ def test_partition_email_element_metadata_has_languages():
     assert all(e.metadata.languages == ["eng"] for e in elements)
 
 
+def test_partition_email_does_not_detect_languages_of_attachments_when_detection_is_disabled():
+    msg = EmailMessage()
+    msg["Subject"] = "Report"
+    msg.set_content("The report you asked for is attached to this message.")
+    msg.add_attachment("This is the full text of the annual report.", filename="report.txt")
+
+    elements = partition_email(
+        file=io.BytesIO(msg.as_bytes()), languages=[""], process_attachments=True
+    )
+
+    assert "This is the full text of the annual report." in [e.text for e in elements]
+    assert all(e.metadata.languages is None for e in elements)
+
+
 def test_partition_email_respects_languages_arg():
     elements = partition_email(example_doc_path("eml/fake-email.eml"), languages=["deu"])
     assert all(element.metadata.languages == ["deu"] for element in elements)
