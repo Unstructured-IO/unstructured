@@ -1,13 +1,14 @@
 from __future__ import annotations
 
+import io
 import os
 import re
-import tempfile
 from functools import cached_property
 from typing import IO, Any, Iterator, Optional
 
 from oxmsg import Message
 from oxmsg.attachment import Attachment
+from oxmsg.domain.constants import PID_RECIPIENT_TYPE
 
 from unstructured.documents.elements import Element, ElementMetadata
 from unstructured.file_utils.model import FileType
@@ -15,6 +16,7 @@ from unstructured.logger import logger
 from unstructured.partition.common import EXPECTED_ATTACHMENT_ERRORS
 from unstructured.partition.common.metadata import (
     get_last_modified_date,
+    is_attachment_element,
     mark_as_attachment_element,
 )
 from unstructured.partition.html import partition_html
@@ -48,6 +50,12 @@ def partition_msg(
     process_attachments
         If True, partition_email will process email attachments in addition to
         processing the content of the email itself.
+
+    Notes
+    -----
+    The plain-text body is used when the HTML body is missing or produces no elements. HTML-only
+    options, including `skip_headers_and_footers`, do not filter the plain-text body, so it can
+    contain text that was removed from an HTML header or footer.
     """
     opts = MsgPartitionerOptions(
         file=file,
@@ -132,10 +140,24 @@ class MsgPartitionerOptions:
         # -- header names are case-insensitive; Outlook writes `CC:`, `BCC:` and `Message-ID:` --
         headers = {name.lower(): value for name, value in msg.message_headers.items()}
 
+        # -- MSG recipient tables contain all three roles, not just To recipients. The low
+        # -- two bits hold the role, independently of flags such as MAPI_SUBMITTED. Preserve
+        # -- the previous To fallback for incomplete records missing the role property. --
+        recipient_addresses: dict[int, list[str]] = {1: [], 2: [], 3: []}
+        for recipient in msg.recipients:
+            recipient_type = recipient.properties.int_prop_value(PID_RECIPIENT_TYPE)
+            role = recipient_type & 3 if recipient_type is not None else 1
+            if role in recipient_addresses and (address := recipient.email_address):
+                recipient_addresses[role].append(address)
+
         sent_from = _split_addresses(sender) if (sender := msg.sender) else None
-        sent_to = [r.email_address for r in msg.recipients] or None
-        bcc_recipient = _split_addresses(bcc) if (bcc := headers.get("bcc")) else None
-        cc_recipient = _split_addresses(cc) if (cc := headers.get("cc")) else None
+        sent_to = recipient_addresses[1] or None
+        bcc_recipient = (
+            _split_addresses(bcc) if (bcc := headers.get("bcc")) else recipient_addresses[3] or None
+        )
+        cc_recipient = (
+            _split_addresses(cc) if (cc := headers.get("cc")) else recipient_addresses[2] or None
+        )
         if email_message_id := headers.get("message-id"):
             email_message_id = re.sub(r"^<|>$", "", email_message_id)  # Strip angle brackets
 
@@ -250,8 +272,10 @@ class _MsgPartitioner:
     def _iter_message_body_elements(self) -> Iterator[Element]:
         """Partition the message body (but not the attachments)."""
         msg = self._opts.msg
+        elements: list[Element] = []
 
-        if html_body := msg.html_body:
+        html_body = msg.html_body
+        if html_body:
             elements = partition_html(
                 text=html_body,
                 metadata_filename=self._opts.metadata_file_path,
@@ -259,16 +283,26 @@ class _MsgPartitioner:
                 metadata_last_modified=self._opts.metadata_last_modified,
                 **self._opts.partitioning_kwargs,
             )
-        elif msg.body:
-            elements = partition_text(
-                text=msg.body,
-                metadata_filename=self._opts.metadata_file_path,
-                metadata_file_type=FileType.MSG,
-                metadata_last_modified=self._opts.metadata_last_modified,
-                **self._opts.partitioning_kwargs,
-            )
-        else:
-            elements: list[Element] = []
+
+        # -- an HTML body that produces no elements must not hide the plain-text body --
+        if not elements:
+            try:
+                text_body = msg.body
+            except (UnicodeDecodeError, LookupError):
+                # -- an unreadable fallback must not lose the attachments of a message that has an
+                # -- HTML body, but it is an error when it's the only body the message has --
+                if not html_body:
+                    raise
+                logger.warning("Could not decode the plain-text body; skipping it.")
+                text_body = None
+            if text_body:
+                elements = partition_text(
+                    text=text_body,
+                    metadata_filename=self._opts.metadata_file_path,
+                    metadata_file_type=FileType.MSG,
+                    metadata_last_modified=self._opts.metadata_last_modified,
+                    **self._opts.partitioning_kwargs,
+                )
 
         # -- augment the element metadata with email-specific values --
         email_specific_metadata = self._opts.extra_msg_metadata
@@ -295,16 +329,11 @@ class _AttachmentPartitioner:
         """Partition the file in an `oxmsg.attachment.Attachment` into elements."""
         from unstructured.partition.auto import partition
 
-        with tempfile.TemporaryDirectory() as tmp_dir_path:
-            # -- save attachment as file in this temporary directory --
-            detached_file_path = os.path.join(tmp_dir_path, self._attachment_file_name)
-            with open(detached_file_path, "wb") as f:
-                f.write(self._file_bytes)
-
+        with io.BytesIO(self._file_bytes) as file:
             # -- partition the attachment --
             try:
                 elements = partition(
-                    detached_file_path,
+                    file=file,
                     metadata_filename=self._attachment_file_name,
                     metadata_last_modified=self._attachment_last_modified,
                     **self._opts.partitioning_kwargs,
@@ -320,8 +349,10 @@ class _AttachmentPartitioner:
                 return
 
             for e in elements:
-                e.metadata.attached_to_filename = self._opts.metadata_file_path
-                mark_as_attachment_element(e)
+                # Preserve nested attachments' immediate parent, including an unknown name.
+                if not is_attachment_element(e):
+                    e.metadata.attached_to_filename = self._opts.metadata_file_path
+                    mark_as_attachment_element(e)
                 yield e
 
     @cached_property

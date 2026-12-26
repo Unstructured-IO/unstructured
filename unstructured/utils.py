@@ -68,7 +68,17 @@ def is_temp_file_path(file_path: str) -> bool:
     # -- Compare path components, not a raw string prefix: `startswith()` also matches a
     # -- path that merely begins with the temp-dir name, e.g. "/tmpdata/report.csv" when
     # -- the temp dir is "/tmp", which would drop `filename`/`last_modified` metadata.
-    return Path(file_path).is_relative_to(tempfile.gettempdir())
+    temp_dir = tempfile.gettempdir()
+    path = Path(file_path)
+    if path.is_relative_to(temp_dir):
+        return True
+
+    # -- The temp dir can be relative or contain "..", e.g. `GLOBAL_WORKING_DIR=cache`, but the
+    # -- files `tempfile` creates in it have a normalized absolute path, so accept both forms.
+    # -- `abspath()` needs the working directory for a relative temp dir, and it can be gone.
+    with contextlib.suppress(OSError):
+        return path.is_relative_to(os.path.abspath(temp_dir))
+    return False
 
 
 def save_as_jsonl(data: list[dict[str, Any]], filename: str) -> None:
@@ -97,6 +107,16 @@ def loads_strict_json(text: str) -> Any:
     `partition.common.json_partitioning` can share it without an import cycle.
     """
     return json.loads(text, parse_constant=_reject_json_constant)
+
+
+# Before `inspect.markcoroutinefunction` (Python 3.12), libraries such as asgiref marked a sync
+# callable that returns an awaitable with this attribute. The deprecated
+# `asyncio.iscoroutinefunction` honours it and `inspect.iscoroutinefunction` does not.
+_LEGACY_COROUTINE_MARKER = getattr(asyncio.coroutines, "_is_coroutine", object())
+
+
+def _has_legacy_coroutine_marker(func: Callable[..., Any]) -> bool:
+    return getattr(func, "_is_coroutine", None) is _LEGACY_COROUTINE_MARKER
 
 
 def requires_dependencies(
@@ -132,7 +152,7 @@ def requires_dependencies(
             run_check()
             return await func(*args, **kwargs)
 
-        if asyncio.iscoroutinefunction(func):
+        if inspect.iscoroutinefunction(func) or _has_legacy_coroutine_marker(func):
             return wrapper_async
         return wrapper
 
@@ -615,8 +635,8 @@ def catch_overlapping_and_nested_bboxes(
         if element.metadata.coordinates:
             box = cast(Points, element.metadata.coordinates.to_dict()["points"])
             pages_of_bboxes[n_page_to_ix].append(box)
-        text_labels[n_page_to_ix].append(f"{ix}. {element.category}")
-        text_content[n_page_to_ix].append(element.text)
+            text_labels[n_page_to_ix].append(f"{ix}. {element.category}")
+            text_content[n_page_to_ix].append(element.text)
 
     document_with_overlapping_flag = False
     overlapping_cases: list[dict[str, Any]] = []
@@ -624,9 +644,9 @@ def catch_overlapping_and_nested_bboxes(
         zip(pages_of_bboxes, text_labels, text_content),
         start=1,
     ):
-        page_bboxes_combinations = list(combinations(page_bboxes, 2))
-        page_labels_combinations = list(combinations(page_labels, 2))
-        text_content_combinations = list(combinations(page_text, 2))
+        page_bboxes_combinations = combinations(page_bboxes, 2)
+        page_labels_combinations = combinations(page_labels, 2)
+        text_content_combinations = combinations(page_text, 2)
 
         for box_pair, label_pair, text_pair in zip(
             page_bboxes_combinations,

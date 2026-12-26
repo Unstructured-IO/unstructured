@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import io
 import os
 import pathlib
 import subprocess
@@ -16,6 +17,8 @@ from unstructured.documents.elements import (
     NarrativeText,
     PageBreak,
 )
+from unstructured.file_utils.model import FileType
+from unstructured.partition.auto import partition
 from unstructured.partition.common.lang import (
     _clean_ocr_languages_arg,
     _convert_language_code_to_pytesseract_lang_code,
@@ -224,6 +227,44 @@ def test_detect_languages_handles_spelled_out_languages():
     assert languages == ["spa"]
 
 
+@pytest.mark.parametrize(
+    ("languages", "expected"),
+    [
+        (["en-US"], ["eng"]),
+        (["es_MX"], ["spa"]),
+        (["zh-CN"], ["zho"]),
+        (["zh-Hans-CN"], ["zho"]),
+        (["EN-gb", "fr-CA"], ["eng", "fra"]),
+        (["en-US", "en-GB", "es", "en"], ["eng", "spa"]),
+        # -- a Tesseract code with a suffix keeps working --
+        (["chi_sim"], ["zho"]),
+    ],
+)
+def test_detect_languages_reads_locale_tags(languages: list[str], expected: list[str]):
+    text = "This text is long enough to skip the rule for short text."
+    assert detect_languages(text, languages) == expected
+
+
+@pytest.mark.parametrize(
+    ("locale_tag", "language", "expected"),
+    [
+        ("en-US", "en", "eng"),
+        ("pt_BR", "pt", "por"),
+        ("de-AT", "de", "deu"),
+        ("es-MX", "es", "spa+spa_old"),
+        ("zh-CN", "zh", "chi_sim+chi_sim_vert+chi_tra+chi_tra_vert"),
+        # -- a three-letter code can be a Tesseract code itself --
+        ("jpn-JP", "jpn", "jpn"),
+        ("spa_MX", "spa", "spa"),
+    ],
+)
+def test_prepare_languages_for_tesseract_reads_locale_tags(
+    locale_tag: str, language: str, expected: str
+):
+    assert prepare_languages_for_tesseract([language]) == expected
+    assert prepare_languages_for_tesseract([locale_tag]) == expected
+
+
 def test_detect_languages_short_text_fallback_returns_none():
     """Short ASCII text with language_fallback returning None leaves language unspecified."""
     result = detect_languages(
@@ -340,6 +381,51 @@ def test_check_language_args_returns_None(
 ):
     returned_langs = check_language_args(languages=languages, ocr_languages=ocr_languages)
     assert returned_langs is None
+
+
+def test_partition_does_not_detect_languages_when_languages_is_an_empty_string():
+    text = "This is a plain English sentence that is long enough to be detected."
+
+    elements = partition(file=io.BytesIO(text.encode()), content_type="text/plain", languages=[""])
+
+    assert [e.text for e in elements] == [text]
+    assert all(e.metadata.languages is None for e in elements)
+
+
+def test_partition_uses_ocr_languages_when_languages_is_an_empty_string():
+    text = "This is a plain English sentence that is long enough to be detected."
+
+    elements = partition(
+        file=io.BytesIO(text.encode()),
+        content_type="text/plain",
+        languages=[""],
+        ocr_languages="deu",
+    )
+
+    assert [e.metadata.languages for e in elements] == [["deu"]]
+
+
+@pytest.mark.parametrize("content_type", ["application/pdf", "image/png"])
+def test_partition_still_gives_pdfs_and_images_the_default_ocr_language(
+    content_type: str, monkeypatch: pytest.MonkeyPatch
+):
+    received: list[object] = []
+
+    def fake_partitioner(**kwargs: object) -> list[object]:
+        received.append(kwargs["languages"])
+        return []
+
+    monkeypatch.setattr(
+        "unstructured.partition.auto._PartitionerLoader.get", lambda *_: fake_partitioner
+    )
+    monkeypatch.setattr(
+        "unstructured.partition.auto.detect_filetype",
+        lambda **_: FileType.from_mime_type(content_type),
+    )
+
+    partition(file=io.BytesIO(b"x"), content_type=content_type, languages=[""])
+
+    assert received == [None]
 
 
 def test_check_language_args_returns_auto():
