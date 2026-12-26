@@ -56,13 +56,25 @@ class _IndentedHashHeaderProcessor(HashHeaderProcessor):
     more spaces still make an indented code block, as before.
     """
 
-    RE = re.compile(r"(?:^[ ]{0,3}|\n)(?P<level>#{1,6})(?P<header>(?:\\.|[^\\])*?)#*(?:\n|$)")
+    # Preserve the upstream header-body expression, which avoids quadratic backtracking on hash
+    # runs. Indentation is allowed only at the start of a block, not on continuation lines.
+    RE = re.compile(
+        r"(?:^[ ]{0,3}|\n)(?P<level>#{1,6})"
+        r"(?P<header>(?:\\.|[^\\#]|#+(?=[^#\n]))*?)#*(?:\n|$)"
+    )
+
+    def test(self, parent: Any, block: str) -> bool:
+        # Markdown 3.11.4 requires a column-zero hash before evaluating ``RE``.
+        return (block.startswith(("#", " ")) or "\n#" in block) and bool(self.RE.search(block))
 
 
 class _IndentedHeadingExtension(Extension):
     def extendMarkdown(self, md: markdown.Markdown) -> None:
-        # Keep a "hashheader" processor that a caller registered through `extensions=`.
-        if type(md.parser.blockprocessors["hashheader"]) is not HashHeaderProcessor:
+        # Keep a custom or removed "hashheader" processor supplied through `extensions=`.
+        if (
+            "hashheader" not in md.parser.blockprocessors
+            or type(md.parser.blockprocessors["hashheader"]) is not HashHeaderProcessor
+        ):
             return
         md.parser.blockprocessors.register(
             _IndentedHashHeaderProcessor(md.parser), "hashheader", 70

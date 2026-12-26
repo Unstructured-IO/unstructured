@@ -469,3 +469,50 @@ def test_partition_md_keeps_hashheader_processor_passed_through_extensions():
 
     assert [e.text for e in elements] == ["#nospace"]
     assert elements[0].category != ElementType.TITLE
+
+
+def test_partition_md_keeps_hashheader_processor_removed_through_extensions():
+    from markdown.extensions import Extension
+
+    class RemoveHashHeader(Extension):
+        def extendMarkdown(self, md):
+            md.parser.blockprocessors.deregister("hashheader")
+
+    elements = partition_md(text="plain text\n\n ## no heading", extensions=[RemoveHashHeader()])
+
+    assert [e.text for e in elements] == ["plain text", "## no heading"]
+    assert not any(e.category == ElementType.TITLE for e in elements)
+
+
+def test_partition_md_indented_heading_in_loose_list_sets_hierarchy():
+    elements = partition_md(text="# Top\n\n- a\n\n  ## inner\n\n- b\n\nAfter the list.\n")
+
+    assert [(e.text, e.category, e.metadata.category_depth) for e in elements] == [
+        ("Top", "Title", 0),
+        ("a", "ListItem", 1),
+        ("inner", "Title", 1),
+        ("b", "ListItem", 1),
+        ("After the list.", "UncategorizedText", None),
+    ]
+    assert [e.metadata.parent_id for e in elements[1:]] == [
+        elements[0].id,
+        elements[0].id,
+        elements[2].id,
+        elements[2].id,
+    ]
+
+
+def test_partition_md_indented_hash_runs_use_hardened_regex():
+    hashes = "#" * 20_000
+    internal_hashes, closing_hashes, hashes_before_backslash = (
+        partition_md(text=f"  # {hashes}x")[0],
+        partition_md(text=f"  # heading {hashes}")[0],
+        partition_md(text=f"  # heading {hashes}\\")[0],
+    )
+
+    assert internal_hashes.category == ElementType.TITLE
+    assert internal_hashes.text == hashes + "x"
+    assert closing_hashes.category == ElementType.TITLE
+    assert closing_hashes.text == "heading"
+    assert hashes_before_backslash.category != ElementType.TITLE
+    assert hashes_before_backslash.text == "# heading " + hashes + "\\"
