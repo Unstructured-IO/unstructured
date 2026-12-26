@@ -260,8 +260,10 @@ class _HtmlPartitioner:
             yield e
 
     def _iter_v1_elements(self) -> Iterator[Element]:
-        root = self._main
         try:
+            # -- `_main` walks a `<main>` to see whether it yields anything, so a recursion
+            # -- error during that walk has to get the same nesting-depth note as the parse. --
+            root = self._main
             yield from root.iter_elements()
         except RecursionError as exc:
             exc.add_note(

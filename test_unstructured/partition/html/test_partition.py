@@ -255,11 +255,12 @@ def test_partition_html_warns_when_parser_reports_depth_truncation(monkeypatch, 
     assert ("UNSTRUCTURED_HTML_HUGE_TREE=1" in caplog.text) == (setting == "0")
 
 
-def test_partition_html_explains_traversal_recursion_errors(monkeypatch):
+@pytest.mark.parametrize("html", ["<p>Report</p>", "<main><p>Report</p></main>"])
+def test_partition_html_explains_traversal_recursion_errors(monkeypatch, html: str):
     monkeypatch.setenv("UNSTRUCTURED_HTML_HUGE_TREE", "1")
     monkeypatch.setattr(parser_module.Flow, "iter_elements", Mock(side_effect=RecursionError))
     with pytest.raises(RecursionError) as exc:
-        partition_html(text="<p>Report</p>")
+        partition_html(text=html)
     assert "Check nesting depth" in exc.value.__notes__[0]
 
 
