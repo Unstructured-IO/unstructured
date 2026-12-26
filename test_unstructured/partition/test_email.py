@@ -505,6 +505,31 @@ def test_partition_email_keeps_short_lines_after_a_wrapped_line_separate():
     ]
 
 
+def test_partition_email_drops_the_empty_quoted_lines_of_flowed_text():
+    file = _flowed_email(
+        "Works for me.\r\n\r\n> Hi all,\r\n>\r\n"
+        "> Can we meet \r\n> on Friday?\r\n> \r\n>> Sure\r\n>>\r\n"
+    )
+
+    assert [e.text for e in partition_email(file=file)] == [
+        "Works for me.",
+        "> Hi all,",
+        "> Can we meet on Friday?",
+        ">> Sure",
+    ]
+
+
+def test_partition_email_reads_a_paragraph_grouper_of_None_as_not_set_for_flowed_text():
+    elements = partition_email(file=_flowed_email(_FLOWED_SHORT_LINES), paragraph_grouper=None)
+
+    assert [e.text for e in elements] == [
+        "Report is here: https://example.com/x now",
+        "Phone: 555-1234",
+        "Room: B12",
+        "Thanks",
+    ]
+
+
 def test_partition_email_uses_the_paragraph_grouper_of_the_caller_for_flowed_text():
     elements = partition_email(
         file=_flowed_email(_FLOWED_SHORT_LINES), paragraph_grouper=group_broken_paragraphs
@@ -531,6 +556,8 @@ def test_partition_email_does_not_join_lines_of_text_that_is_not_flowed():
         ("Bye \n-- \nAnn \nLee", "Bye \n-- \nAnn Lee"),
         # -- a blank line ends the paragraph --
         ("one \n\ntwo", "one \n\ntwo"),
+        # -- as does a quoted line with no text, whose ">" is dropped --
+        ("> one \n>\n> two", "> one \n\n> two"),
         # -- as does a line of only spaces --
         ("one \n   \ntwo", "one \n\ntwo"),
         # -- the extra space before a line starting with "From " or ">" is removed --
