@@ -115,6 +115,12 @@ def test_clean_ligatures(text, expected):
         # The same dashes as they arrive: UTF-8 bytes decoded as Latin-1
         ("pages 10–12".encode().decode("latin-1"), "pages 10–12"),
         ("wait — no".encode().decode("latin-1"), "wait — no"),
+        # Quotation marks that arrive the same way
+        ("“A lovely quote!”".encode().decode("latin-1"), "“A lovely quote!”"),
+        ("„A lovely quote!‟".encode().decode("latin-1"), "„A lovely quote!‟"),
+        ("‚A lovely quote!‛".encode().decode("latin-1"), "‚A lovely quote!‛"),
+        # The right single quotation mark is also the apostrophe and becomes a straight one
+        ("‘Our dog’s bowl.".encode().decode("latin-1"), "‘Our dog's bowl."),
     ],
 )
 def test_replace_unicode_quotes(text, expected):
