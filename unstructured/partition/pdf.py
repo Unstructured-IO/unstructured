@@ -704,8 +704,7 @@ def _pdfminer_page_elements(
         tuple[
             str,
             tuple[tuple[float, float], ...],
-            list[dict[str, Any]],
-            np.ndarray,
+            list[Link],
         ]
     ] = []
     annotation_list = []
@@ -748,7 +747,10 @@ def _pdfminer_page_elements(
             _text, moved_indices = clean_extra_whitespace_with_index_run(_text)
             if _text.strip():
                 points = ((x1, y1), (x1, y2), (x2, y2), (x2, y1))
-                text_records.append((_text, points, urls_metadata, moved_indices))
+                # Build links now: overlapping text boxes can share an annotation dict, and
+                # `map_bbox_and_index` overwrites it when the next box is processed.
+                links = _get_links_from_urls_metadata(urls_metadata, moved_indices)
+                text_records.append((_text, points, links))
 
     # Resolve conclusive non-NLP categories before batching so headers, footers, lists,
     # addresses, emails, and numeric text never enter the spaCy pipeline.
@@ -758,7 +760,7 @@ def _pdfminer_page_elements(
             coordinates=points,
             coordinate_system=coordinate_system,
         )
-        for text, points, _, _ in text_records
+        for text, points, _ in text_records
     ]
     nlp_record_indices = [
         index for index, element in enumerate(classified_elements) if element is None
@@ -770,7 +772,7 @@ def _pdfminer_page_elements(
         batch_texts = (text_records[index][0] for index in batch_indices)
         with batch_process_texts(text for text in batch_texts if is_nlp_candidate(text)):
             for index in batch_indices:
-                _text, points, _, _ = text_records[index]
+                _text, points, _ = text_records[index]
                 classified_elements[index] = _element_from_text_with_nlp(
                     _text,
                     coordinates=points,
@@ -781,12 +783,11 @@ def _pdfminer_page_elements(
     for text_record, element in zip(text_records, classified_elements, strict=True):
         if element is None:
             raise AssertionError("PDFMiner text record was not classified")
-        _, points, urls_metadata, moved_indices = text_record
+        _, points, links = text_record
         coordinates_metadata = CoordinatesMetadata(
             points=points,
             system=coordinate_system,
         )
-        links = _get_links_from_urls_metadata(urls_metadata, moved_indices)
 
         element.metadata = ElementMetadata(
             filename=filename,

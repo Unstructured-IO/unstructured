@@ -23,6 +23,7 @@ from pdf2image.exceptions import PDFPageCountError
 from pdfminer.pdfdocument import PDFPasswordIncorrect
 from PIL import Image
 from pypdf import PdfReader, PdfWriter
+from pypdf.annotations import Link
 from pypdf.errors import LimitReachedError
 from pypdf.generic import (
     ArrayObject,
@@ -1622,8 +1623,8 @@ def test_partition_pdf_with_fast_reuses_docs_for_text_repeated_on_later_pages(tm
     assert [type(e) for e in elements] == page_types * 3
 
 
-def _pdf_with_text_blocks(*texts: str) -> io.BytesIO:
-    """One-page PDF with each text in its own block, clear of the header and footer areas."""
+def _pdf_with_content(content: str, *annotations: DictionaryObject) -> io.BytesIO:
+    """One-page PDF with the given content stream, where `/F1` is Helvetica."""
     writer = PdfWriter()
     page = writer.add_blank_page(width=612, height=792)
     font = DictionaryObject(
@@ -1637,16 +1638,43 @@ def _pdf_with_text_blocks(*texts: str) -> io.BytesIO:
         {NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})}
     )
     stream = DecodedStreamObject()
-    stream.set_data(
-        "\n".join(
-            f"BT /F1 12 Tf 72 {600 - 80 * i} Td ({text}) Tj ET" for i, text in enumerate(texts)
-        ).encode()
-    )
+    stream.set_data(content.encode())
     page[NameObject("/Contents")] = writer._add_object(stream)
+    for annotation in annotations:
+        writer.add_annotation(page_number=0, annotation=annotation)
     file = io.BytesIO()
     writer.write(file)
     file.seek(0)
     return file
+
+
+def _pdf_with_text_blocks(*texts: str) -> io.BytesIO:
+    """One-page PDF with each text in its own block, clear of the header and footer areas."""
+    return _pdf_with_content(
+        "\n".join(
+            f"BT /F1 12 Tf 72 {600 - 80 * i} Td ({text}) Tj ET" for i, text in enumerate(texts)
+        )
+    )
+
+
+def test_partition_pdf_with_fast_keeps_links_separate_for_overlapping_text_boxes():
+    """A link under a large stamp lies inside both text boxes, which share its annotation."""
+    url = "https://example.com/report"
+    file = _pdf_with_content(
+        "BT /F1 12 Tf 200 420 Td (Please read the full report today.) Tj ET\n"
+        "BT /F1 90 Tf 72 400 Td (OLD DRAFT) Tj ET",
+        # -- covers "full report" --
+        Link(rect=(285, 419, 339, 428), url=url),
+    )
+
+    elements = pdf.partition_pdf(file=file, strategy="fast")
+
+    assert {e.text: e.metadata.links for e in elements} == {
+        "Please read the full report today.": [
+            {"text": "full report", "url": url, "start_index": 16}
+        ],
+        "OLD DRAFT": [{"text": "DRAFT", "url": url, "start_index": 4}],
+    }
 
 
 def test_partition_pdf_with_fast_keeps_symbolic_text_out_of_the_nlp_batch():
