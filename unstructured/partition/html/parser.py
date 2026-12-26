@@ -102,6 +102,7 @@ from unstructured.documents.elements import (
     Title,
 )
 from unstructured.partition.common.metadata import category_depth_from_html_tag
+from unstructured.partition.html.mathml import presentation_to_latex
 from unstructured.partition.text_type import (
     is_bulleted_text,
     is_email_address,
@@ -1125,7 +1126,8 @@ class Math(Flow, Phrasing):
         if alt_text is not None and alt_text.strip():
             return alt_text
 
-        return None
+        converted = presentation_to_latex(self)
+        return converted if converted and converted.strip() else None
 
     @cached_property
     def _page_number(self) -> int | None:
@@ -1163,6 +1165,47 @@ class Math(Flow, Phrasing):
     @staticmethod
     def _normalize_katex(root: etree._Element) -> None:
         """Remove redundant KaTeX visual HTML when usable MathML is present."""
+
+        # An assistive copy paired with a visual sibling should not emit a
+        # second formula. Only suppress the presentation fallback.
+        for math in root.iter("math"):
+            if (math.get("alttext") or "").strip() or any(
+                (annotation.get("encoding") or "").strip().lower() in TEX_ENCODINGS
+                and (annotation.text or "").strip()
+                for annotation in math.iter("annotation")
+            ):
+                continue
+            wrapper = math.getparent()
+            if wrapper is None or wrapper.tag not in ("span", "mjx-assistive-mml"):
+                continue
+            classes = (wrapper.get("class") or "").split()
+            if "katex-mathml" in classes:
+                continue
+            style = (wrapper.get("style") or "").replace(" ", "").lower()
+            if not (
+                wrapper.tag == "mjx-assistive-mml"
+                or "hidden" in wrapper.attrib
+                or "display:none" in style
+                or "visibility:hidden" in style
+                or set(classes).intersection(
+                    {"sr-only", "visually-hidden", "assistive-mml", "MJX_Assistive_MathML"}
+                )
+            ):
+                continue
+            previous = wrapper.getprevious()
+            siblings = (
+                (previous, previous.tail if previous is not None else None),
+                (wrapper.getnext(), wrapper.tail),
+            )
+            if any(
+                sibling is not None
+                and not (gap or "").strip()
+                and sibling.tag in ("span", "mjx-math", "nobr")
+                and sibling.find(".//math") is None
+                and "".join(sibling.itertext()).strip()
+                for sibling, gap in siblings
+            ):
+                math.clear(keep_tail=True)
 
         for katex in root.xpath(
             ".//*[contains(concat(' ', normalize-space(@class), ' '), ' katex ')]"
