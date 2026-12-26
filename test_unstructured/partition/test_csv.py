@@ -620,6 +620,120 @@ def test_partition_csv_finds_the_delimiter_outside_quoted_cells(sep: str, includ
     )
 
 
+@pytest.mark.parametrize("sep", [";", "|", "\t"])
+@pytest.mark.parametrize("header", ["", "Name{sep}Price\n", "Name{sep}Price (EUR, net)\n"])
+@pytest.mark.parametrize("number", ["1,5", "-1.234,56", "$1,234", "1,50 €", "1 234,50"])
+def test_partition_csv_keeps_a_number_with_a_comma_in_one_cell(sep: str, header: str, number: str):
+    # -- the comma of the numbers is on every row, as regular as the delimiter --
+    data = header.format(sep=sep) + f"A{sep}{number}\n" * 30 + f"B{sep}2\nC{sep}\n"
+
+    (table,) = partition_csv(file=io.BytesIO(data.encode()))
+
+    assert table.metadata.text_as_html == (
+        "<table>"
+        + "".join(
+            f"<tr><td>{name}</td>{f'<td>{price}</td>' if price else '<td/>'}</tr>"
+            for name, price in (line.split(sep) for line in data.splitlines())
+        )
+        + "</table>"
+    )
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        # -- the header has no ";", so the ones on the rows are part of a cell --
+        "id,pair\n" + "1,2;3\n" * 30,
+        # -- the pieces between the ";" are not a column of numbers --
+        "1,x;y\n2,z;w\n",
+        "1,2,x;y\n3,4,z;w\n",
+        "x;1,2\ny;z,3\n4;5,6\n",
+    ],
+)
+def test_partition_csv_keeps_other_punctuation_in_a_cell_of_a_comma_delimited_file(content: str):
+    (table,) = partition_csv(file=io.BytesIO(content.encode()))
+
+    assert table.metadata.text_as_html == (
+        "<table>"
+        + "".join(
+            "<tr>" + "".join(f"<td>{cell}</td>" for cell in line.split(",")) + "</tr>"
+            for line in content.splitlines()
+        )
+        + "</table>"
+    )
+
+
+@pytest.mark.parametrize(
+    ("content", "rows"),
+    [
+        # -- a delimiter at the end of every line leaves nothing beside the numbers --
+        (
+            "10,20,30;\n40,50,60;\n70,80,90;\n",
+            [["10", "20", "30;"], ["40", "50", "60;"], ["70", "80", "90;"]],
+        ),
+        ("a,b,c;\n1,2,3;\n4,5,6;\n", [["a", "b", "c;"], ["1", "2", "3;"], ["4", "5", "6;"]]),
+        ("1,2,3\t\n4,5,6\t\n", [["1", "2", "3"], ["4", "5", "6"]]),
+        ("1,5;\n2,5;\n", [["1", "5;"], ["2", "5;"]]),
+        # -- a list of numbers is not a number, and neither is a number with a comma at its end --
+        ("1,2,3;x\n4,5,6;y\n", [["1", "2", "3;x"], ["4", "5", "6;y"]]),
+        ("id,\tname\n1,\tfoo\n2,\tbar\n", [["id", "name"], ["1", "foo"], ["2", "bar"]]),
+        # -- the commas on the other side of the ";" or "|" separate fields --
+        ("3,10;20,red\n4,15;30,blue\n", [["3", "10;20", "red"], ["4", "15;30", "blue"]]),
+        (
+            "1001,5|7,Alice,NY\n1002,3|9,Bob,LA\n",
+            [["1001", "5|7", "Alice", "NY"], ["1002", "3|9", "Bob", "LA"]],
+        ),
+        ("3,10;20,7,8\n4,15;30,9,1\n", [["3", "10;20", "7", "8"], ["4", "15;30", "9", "1"]]),
+        ("3,10;20,7,8 \n4,15;30,9,1 \n", [["3", "10;20", "7", "8"], ["4", "15;30", "9", "1"]]),
+        ("3,10;20, \n4,15;30, \n", [["3", "10;20", ""], ["4", "15;30", ""]]),
+        (
+            "3,10;20,2026-01-02\n4,15;30,2.5\n",
+            [["3", "10;20", "2026-01-02"], ["4", "15;30", "2.5"]],
+        ),
+        ('3,10;20,\n4,15;30,"a, b"\n', [["3", "10;20", ""], ["4", "15;30", "a, b"]]),
+        ("red,1;2,50\nblue,3;4,60\n", [["red", "1;2", "50"], ["blue", "3;4", "60"]]),
+        # -- one line does not show which of the two is the delimiter --
+        ("1,5;2\n3,4\n5\n", [["1", "5;2"], ["3", "4"], ["5", ""]]),
+        ("1,5;2\n", [["1", "5;2"]]),
+    ],
+)
+def test_partition_csv_keeps_the_comma_of_a_comma_delimited_file(
+    content: str, rows: list[list[str]]
+):
+    (table,) = partition_csv(file=io.BytesIO(content.encode()))
+
+    assert table.metadata.text_as_html == (
+        "<table>"
+        + "".join(
+            "<tr>" + "".join(f"<td>{cell}</td>" if cell else "<td/>" for cell in row) + "</tr>"
+            for row in rows
+        )
+        + "</table>"
+    )
+
+
+@pytest.mark.parametrize("text", ["Doe, Jane", "Brett 2,5x3,5", "2,5 kg", "sizes 1, 2, 3"])
+@pytest.mark.parametrize("sep", [";", "|", "\t"])
+def test_partition_csv_keeps_text_with_a_comma_beside_a_number_with_a_comma(text: str, sep: str):
+    data = f"A{sep}{text}{sep}1,50\nB{sep}{text}{sep}8,90\n"
+
+    (table,) = partition_csv(file=io.BytesIO(data.encode()))
+
+    assert table.metadata.text_as_html == (
+        f"<table><tr><td>A</td><td>{text}</td><td>1,50</td></tr>"
+        f"<tr><td>B</td><td>{text}</td><td>8,90</td></tr></table>"
+    )
+
+
+def test_delimiter_beside_numbers_does_not_split_a_sample_with_a_very_long_line():
+    # -- a sample is about 64 KB, but its first line is kept whole however long it is --
+    line = ";".join(["1,5"] * 100)
+    long_line = ";".join(["1,5"] * 100_000)
+
+    assert csv_module._delimiter_beside_numbers(f"{line}\n{line}\n") == ";"
+    assert csv_module._delimiter_beside_numbers(f"{long_line}\n{long_line}\n") is None
+
+
 def test_partition_csv_preserves_a_literal_quote_after_punctuation_in_an_unquoted_cell():
     (table,) = partition_csv(file=io.BytesIO(b'first,second\nsay;"hi,2\n'))
 
