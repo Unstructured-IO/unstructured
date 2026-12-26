@@ -1,10 +1,11 @@
 import codecs
+import contextlib
 import re
 import warnings
 from email.message import Message
-from typing import IO, TYPE_CHECKING, Optional, Tuple, Union
+from html.parser import HTMLParser
+from typing import IO, TYPE_CHECKING, List, Optional, Tuple, Union
 
-from bs4.dammit import EncodingDetector
 from charset_normalizer import detect, from_bytes
 
 from unstructured.errors import UnprocessableEntityError
@@ -62,7 +63,9 @@ HTML_DECLARED_CODECS = {
     *("gb2312", "gbk", "gb18030", "big5", "big5hkscs"),
 }
 
-# The larger codec that browsers use for these names, because pages often need it.
+# The larger codec that browsers use for these names. It is tried first, because the two read some
+# of the same bytes differently. The declared one is the fallback, for a page that the larger one
+# can't read: "big5hkscs" lacks six characters that "big5" has.
 HTML_CODEC_SUPERSETS = {
     "shift_jis": "cp932",
     "euc_kr": "cp949",
@@ -245,19 +248,61 @@ def read_txt_file(
     return formatted_encoding, file_text
 
 
-def _decode_as_html_declares(content: bytes) -> Optional[str]:
-    """Decode an HTML page with the encoding it names in a `<meta>` tag or its XML declaration.
+class _MetaEncodingParser(HTMLParser):
+    """Finds the encoding named by the first `<meta>` tag that declares one.
 
-    The declaration is looked for near the start of the page, outside comments: a `<meta>` tag in
-    the first 2048 bytes, an XML declaration in the first 1024. None when there is no declaration,
-    when it names an encoding that is not in `HTML_DECLARED_CODECS`, or when `content` is not valid
-    in that encoding or its superset.
+    Only a `charset` attribute counts, or the charset in `content` when `http-equiv` is
+    "content-type". Anywhere else, such as in a description or a script, "charset=" is just text.
     """
-    # -- As in a browser, "<!-->" is a whole comment, and one that is never closed hides the rest --
-    head = re.sub(rb"<!(?=--).*?(?:-->|\Z)", b"", content[:4096], flags=re.DOTALL)
-    # -- The limits are those of `find_declared_encoding()`. Do not lift them by passing
-    # -- `search_entire_document`: a crafted XML declaration of 4096 bytes then takes a second --
-    declared_encoding = EncodingDetector.find_declared_encoding(head, is_html=True)
+
+    # -- older Python releases look for tags inside a title --
+    CDATA_CONTENT_ELEMENTS = ("script", "style", "title")
+
+    declared_encoding: Optional[str] = None
+
+    def handle_starttag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
+        if tag != "meta" or self.declared_encoding:
+            return
+        # -- reversed, because the first of two attributes with the same name counts --
+        attributes = {name: value or "" for name, value in reversed(attrs)}
+        if attributes.get("charset"):
+            self.declared_encoding = attributes["charset"]
+        elif attributes.get("http-equiv", "").lower() == "content-type":
+            content = attributes.get("content", "")
+            if match := re.search(r"charset\s*=\s*[\"']?([^\s\"';]+)", content, re.IGNORECASE):
+                self.declared_encoding = match[1]
+
+
+def _find_html_declared_encoding(content: bytes) -> Optional[str]:
+    """The encoding an HTML page names in a `<meta>` tag, or else in its XML declaration.
+
+    The `<meta>` tag must end within the first 2048 bytes. Comments don't count towards those, but
+    nothing after the first 4096 bytes is looked at. The XML declaration must be the very first
+    thing in the page and end within 1024 bytes. The limits also bound the time this can take.
+    """
+    # -- As in a browser, "<!-->" is a whole comment, and one that is never closed hides the rest.
+    # -- Not every Python release of `HTMLParser` reads "<!-->" that way, so do it here --
+    head = re.sub(rb"<!(?=--).*?(?:-->|\Z)", b"", content[:4096], flags=re.DOTALL)[:2048]
+    parser = _MetaEncodingParser()
+    # -- older Python releases raise `AssertionError` for broken markup such as "<![x[" --
+    with contextlib.suppress(AssertionError):
+        parser.feed(head.decode("iso-8859-1"))
+    if parser.declared_encoding:
+        return parser.declared_encoding
+
+    xml_declaration = re.match(
+        rb"<\?xml[^>]*?encoding\s*=\s*[\"']([^\"'>\s]+)[\"'][^>]*>", content[:1024]
+    )
+    return xml_declaration[1].decode("iso-8859-1") if xml_declaration else None
+
+
+def _decode_as_html_declares(content: bytes) -> Optional[str]:
+    """Decode an HTML page with the encoding it declares for itself.
+
+    None when there is no declaration, when it names an encoding that is not in
+    `HTML_DECLARED_CODECS`, or when `content` is not valid in that encoding or its superset.
+    """
+    declared_encoding = _find_html_declared_encoding(content)
     if not declared_encoding:
         return None
     try:
@@ -267,7 +312,7 @@ def _decode_as_html_declares(content: bytes) -> Optional[str]:
     if codec not in HTML_DECLARED_CODECS:
         return None
 
-    for candidate in (codec, HTML_CODEC_SUPERSETS.get(codec)):
+    for candidate in (HTML_CODEC_SUPERSETS.get(codec), codec):
         if candidate:
             try:
                 return content.decode(candidate)

@@ -430,10 +430,50 @@ def test_partition_html_from_url_reads_a_page_in_the_encoding_it_declares(
 
 
 @pytest.mark.parametrize(
+    ("declared", "content", "text"),
+    [
+        # -- both codecs of a pair read these bytes, but only the larger one as browsers do --
+        ("gb2312", b"\xd6\xd0\xa1\xa4\xb9\xfa", "中·国"),
+        ("gb2312", b"\xd6\xd0\xa1\xaa\xb9\xfa", "中—国"),
+        ("Shift_JIS", b"10\x81\x6020", "10～20"),
+        ("big5", b"\xa4\xa4\xc6\xa1", "中①"),
+    ],
+)
+def test_partition_html_from_url_prefers_the_codec_that_browsers_use_for_a_name(
+    safe_get_: Mock, declared: str, content: bytes, text: str
+):
+    page = f'<meta charset="{declared}"><p>'.encode() + content + b"</p>"
+    safe_get_.return_value = http_response(page, "text/html")
+
+    elements = partition_html(url="https://example.com")
+
+    assert [e.text for e in elements] == [text]
+
+
+def test_partition_html_from_url_falls_back_to_the_declared_codec(safe_get_: Mock):
+    # -- The larger codec for "big5" can't read C6 CF. A browser shows another character for these
+    # -- two bytes than "big5" does, but without the fallback the whole page would be unreadable --
+    text = "這是中文".encode("big5") + b"\xc6\xcf" + "網頁".encode("big5")
+    page = b'<meta charset="big5"><p>' + text + b"</p>"
+    safe_get_.return_value = http_response(page, "text/html")
+
+    elements = partition_html(url="https://example.com")
+
+    assert elements[0].text.startswith("這是中文")
+    assert elements[0].text.endswith("網頁")
+
+
+@pytest.mark.parametrize(
     "head",
     [
         '<meta http-equiv="Content-Type" content="text/html; charset=windows-1251">',
+        "<META CONTENT=text/html;charset=windows-1251 HTTP-EQUIV=content-type>",
+        # -- the first attribute and the first tag count --
+        '<meta charset="windows-1251" charset="koi8-r"><meta charset="koi8-r">',
+        '<meta name="description" content="charset=koi8-r"><meta charset="windows-1251">',
         '<?xml version="1.0" encoding="windows-1251"?>',
+        # -- the `<meta>` tag comes first, as in a browser --
+        '<?xml version="1.0" encoding="koi8-r"?><meta charset="windows-1251">',
         # -- the first declaration is commented out --
         '<!-- <meta charset="koi8-r"> --><meta charset="windows-1251">',
         # -- these two are complete, empty comments --
@@ -442,7 +482,10 @@ def test_partition_html_from_url_reads_a_page_in_the_encoding_it_declares(
         # -- only what is left without the comments counts towards the 2048 bytes searched --
         f'<script>{"x" * 1500}</script><!--{"x" * 1500}--><meta charset="windows-1251">',
     ],
-    ids=["http-equiv", "xml-declaration", "after-a-comment", "empty-1", "empty-2", "late"],
+    ids=[
+        *("http-equiv", "unquoted", "first-counts", "after-a-description", "xml-declaration"),
+        *("xml-and-meta", "after-a-comment", "empty-1", "empty-2", "late"),
+    ],
 )
 def test_partition_html_from_url_finds_the_encoding_a_page_declares(safe_get_: Mock, head: str):
     text = "Привет, как дела у вас сегодня?"
@@ -451,6 +494,40 @@ def test_partition_html_from_url_finds_the_encoding_a_page_declares(safe_get_: M
     elements = partition_html(url="https://example.com")
 
     assert [e.text for e in elements] == [text]
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        '<meta name="description" content="Export using charset=windows-1251">',
+        '<meta content="text/html; charset=windows-1251">',
+        '<meta http-equiv="refresh" content="9; url=/?charset=windows-1251">',
+        '<meta data-charset="windows-1251">',
+        """<script>const tag = '<meta charset="windows-1251">'</script>""",
+        '<title>About <meta charset="windows-1251"></title>',
+        """<div title='<meta charset="windows-1251">'></div>""",
+        # -- an XML declaration has to be the first thing in the page --
+        '\n<?xml version="1.0" encoding="windows-1251"?>',
+        '<!-- --><?xml version="1.0" encoding="windows-1251"?>',
+        # -- `HTMLParser` raises `AssertionError` for this one in older Python releases --
+        "<![x[ ]]>",
+        # -- only the last ">" is past the 2048 bytes searched --
+        f'<style>{"x" * 2005}</style><meta charset="windows-1251">',
+    ],
+    ids=[
+        *("description", "no-http-equiv", "other-http-equiv", "data-charset", "script", "title"),
+        *("attribute", "xml-after-space", "xml-after-comment", "broken-markup", "cut-off"),
+    ],
+)
+def test_partition_html_from_url_ignores_a_charset_that_is_not_a_declaration(
+    safe_get_: Mock, head: str
+):
+    text = "Le café est fermé."
+    safe_get_.return_value = http_response(f"{head}<p>{text}</p>".encode("latin-1"), "text/html")
+
+    elements = partition_html(url="https://example.com")
+
+    assert elements[-1].text == text
 
 
 @pytest.mark.parametrize(
