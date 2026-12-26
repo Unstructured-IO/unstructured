@@ -1152,6 +1152,7 @@ class _DocxPartitioner:
         )
         text_table = " ".join(self._iter_table_texts(table))
         emphasized_text_contents, emphasized_text_tags = self._table_emphasis(table)
+        link_texts, link_urls, links = self._table_link_meta(table)
 
         yield Table(
             text_table,
@@ -1163,6 +1164,9 @@ class _DocxPartitioner:
                 last_modified=self._opts.last_modified,
                 emphasized_text_contents=emphasized_text_contents or None,
                 emphasized_text_tags=emphasized_text_tags or None,
+                link_texts=link_texts or None,
+                link_urls=link_urls or None,
+                links=links or None,
             ),
         )
 
@@ -1233,6 +1237,54 @@ class _DocxPartitioner:
                     continue
                 # -- do not generate empty strings --
                 yield from (text for text in iter_cell_texts(_Cell(tc, table)) if text)
+
+    def _table_link_meta(self, table: DocxTable) -> tuple[list[str], list[str], list[Link]]:
+        """Hyperlinks in `table`, with offsets into the table element's joined text.
+
+        Table text is the stripped cell texts joined by spaces, in the same order as
+        `._iter_table_texts()`. A link offset from the paragraph is shifted by the leading
+        whitespace that strip removes, then by the text already emitted.
+        """
+        links: list[Link] = []
+        offset = 0
+        emitted = False
+
+        def add_paragraph_links(paragraph: Paragraph) -> None:
+            nonlocal offset, emitted
+            raw = _paragraph_text(paragraph)
+            stripped = raw.strip()
+            if not stripped:
+                return
+            if emitted:
+                offset += 1
+            emitted = True
+            lead = len(raw) - len(raw.lstrip())
+            _, _, paragraph_links = self._paragraph_link_meta(paragraph)
+            for link in paragraph_links:
+                start = link["start_index"] - lead
+                text = link["text"] or ""
+                if start < 0 or start + len(text) > len(stripped):
+                    continue
+                links.append(Link(text=text, url=link["url"], start_index=offset + start))
+            offset += len(stripped)
+
+        def walk(current: DocxTable) -> None:
+            for row in current.rows:
+                for tc in row._tr.tc_lst:
+                    if tc.vMerge == "continue":
+                        continue
+                    for block_item in _Cell(tc, current).iter_inner_content():
+                        if isinstance(block_item, Paragraph):
+                            add_paragraph_links(block_item)
+                        elif isinstance(  # pyright: ignore[reportUnnecessaryIsInstance]
+                            block_item, DocxTable
+                        ):
+                            walk(block_item)
+
+        walk(table)
+        link_texts = [link["text"] or "" for link in links]
+        link_urls = [link["url"] for link in links]
+        return link_texts, link_urls, links
 
     def _paragraph_emphasis(self, paragraph: Paragraph) -> tuple[list[str], list[str]]:
         """[contents, tags] pair describing emphasized text in `paragraph`."""

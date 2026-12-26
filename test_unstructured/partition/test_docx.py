@@ -159,6 +159,17 @@ def test_partition_docx_processes_table():
     assert elements[0].metadata.filename == "fake_table.docx"
 
 
+def test_partition_docx_keeps_hyperlinks_inside_a_table():
+    """A hyperlink in a table cell is part of the table text, and its URL is kept."""
+    table = partition_docx(example_doc_path("fake_table.docx"))[0]
+
+    assert table.metadata.link_texts == ["A Link example"]
+    assert table.metadata.link_urls == ["http://github.com/"]
+    (link,) = table.metadata.links
+    start = link["start_index"]
+    assert table.text[start : start + len("A Link example")] == "A Link example"
+
+
 def test_partition_docx_table_with_merged_cells_reports_spans_instead_of_duplicating_text():
     """A merged cell's text must appear in exactly one `<td>`, marked with colspan/rowspan.
 
