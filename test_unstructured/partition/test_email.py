@@ -799,6 +799,25 @@ def test_partition_email_can_process_attachments():
     assert attachment_element.metadata.attached_to_filename == "fake-email-attachment.eml"
 
 
+def test_partition_email_keeps_the_body_when_an_image_attachment_is_truncated():
+    """A truncated image attachment is skipped, and the message body is still returned."""
+    msg = EmailMessage()
+    msg["Subject"] = "Report"
+    msg["From"] = "a@example.com"
+    msg["To"] = "b@example.com"
+    msg.set_content("important body")
+    msg.add_attachment(
+        b"\x89PNG\r\n\x1a\n" + b"x" * 100,
+        maintype="image",
+        subtype="png",
+        filename="bad.png",
+    )
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()), process_attachments=True)
+
+    assert [element.text for element in elements] == ["important body"]
+
+
 def test_partition_email_silently_skips_attachments_it_cannot_partition():
     """Attachments that raise EXPECTED_ATTACHMENT_ERRORS (e.g. ImportError) are skipped."""
     from unittest.mock import patch
