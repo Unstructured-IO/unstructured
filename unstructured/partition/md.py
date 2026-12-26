@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import re
+import xml.etree.ElementTree as etree
 from typing import IO, Any, Optional
 
 import markdown
+from markdown.blockprocessors import ReferenceProcessor
 from markdown.extensions import Extension
 
 from unstructured.documents.elements import Element
@@ -24,6 +27,46 @@ def optional_decode(contents: str | bytes) -> str:
 DETECTION_ORIGIN: str = "md"
 
 _DEFAULT_MARKDOWN_EXTENSIONS: list[str] = ["tables", "fenced_code"]
+
+
+class _LinkReferenceProcessor(ReferenceProcessor):
+    """Reads link definitions like `[id]: url`, but not footnotes like `[^1]: url`.
+
+    Python-Markdown reads a footnote whose text is a single word or URL as a link definition, which
+    removes that text from the document and turns each `[^1]` marker into a link.
+
+    A footnote that is only an http(s) URL, or one followed by a title like `"Report"` or `(2024)`,
+    has the URL wrapped in "<>", so that it is read as a link and the "_" or "*" in it are not read
+    as emphasis.
+    """
+
+    RE = re.compile(
+        ReferenceProcessor.RE.pattern.replace(r"\[", r"\[(?!\^)", 1), ReferenceProcessor.RE.flags
+    )
+    URL_FOOTNOTE_RE = re.compile(
+        r"^([ ]{0,3}\[\^[^\[\]]+\]:[ ]*(?:\n[ ]*)?)(https?://[^\s<>]+)"
+        r"(?=(?:[ ]+(?:\"[^\"\n]*\"|'[^'\n]*'|\([^)\n]*\)))?[ ]*$)",
+        re.IGNORECASE | re.MULTILINE,
+    )
+
+    def run(self, parent: etree.Element, blocks: list[str]) -> bool:
+        blocks[0] = self.URL_FOOTNOTE_RE.sub(r"\1<\2>", blocks[0])
+        return super().run(parent, blocks)
+
+
+class _KeepFootnotesExtension(Extension):
+    """Leaves footnotes in the text as written, whatever their length.
+
+    The `footnotes` extension of Python-Markdown is not used by default because it renders a marker
+    as a bare superscript number, so the text of "grew 12%[^1]" would become "grew 12%1". It still
+    applies when a caller asks for it because its block processor runs before this one.
+    """
+
+    def extendMarkdown(self, md: markdown.Markdown) -> None:
+        processors = md.parser.blockprocessors
+        # -- leave a "reference" processor registered or removed by a caller's extension alone --
+        if "reference" in processors and type(processors["reference"]) is ReferenceProcessor:
+            processors.register(_LinkReferenceProcessor(md.parser), "reference", 15)
 
 
 def _validate_markdown_extensions(extensions: Any) -> list[Any]:
@@ -125,7 +168,7 @@ def partition_md(
         kwargs.pop("extensions", _DEFAULT_MARKDOWN_EXTENSIONS)
     )
 
-    html = markdown.markdown(text, extensions=extensions)
+    html = markdown.markdown(text, extensions=[*extensions, _KeepFootnotesExtension()])
 
     html_kwargs: dict[str, Any] = {
         "text": html,
