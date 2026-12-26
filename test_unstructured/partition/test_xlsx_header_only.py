@@ -101,6 +101,9 @@ def test_skip_whitespace_only_header():
 
 @pytest.mark.parametrize("headings", [["#N/A"], ["#REF!"], [" ", None, " "]])
 def test_missing_header_values_do_not_create_a_table(headings):
-    assert partition_xlsx(
-        file=io.BytesIO(_workbook_bytes([headings])), include_header=True, find_subtable=True
-    ) == []
+    assert (
+        partition_xlsx(
+            file=io.BytesIO(_workbook_bytes([headings])), include_header=True, find_subtable=True
+        )
+        == []
+    )

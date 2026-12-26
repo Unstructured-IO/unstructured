@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import pytest
 from pytest_mock import MockFixture
 
 from test_unstructured.unit_utils import assert_round_trips_through_JSON, example_doc_path
@@ -19,8 +20,13 @@ def test_partition_epub_from_filename():
         assert {element.metadata.detection_origin for element in elements} == {"epub"}
 
 
-def test_partition_epub_from_filename_returns_table_in_elements():
-    elements = partition_epub(example_doc_path("winter-sports.epub"))
+@pytest.fixture(scope="module")
+def winter_sports_elements():
+    return partition_epub(example_doc_path("winter-sports.epub"))
+
+
+def test_partition_epub_from_filename_returns_table_in_elements(winter_sports_elements):
+    elements = winter_sports_elements
     assert elements[12] == Table(
         "Contents. List of Illustrations (In certain versions of this etext [in certain\nbrowsers]"
         " clicking on the image will bring up a larger\nversion.) (etext transcriber's note)"
@@ -88,8 +94,9 @@ def test_partition_epub_from_file_path_gets_last_modified_from_filesystem(mocker
         "unstructured.partition.epub.get_last_modified_date", return_value=filesystem_last_modified
     )
 
-    elements = partition_epub(example_doc_path("winter-sports.epub"))
+    elements = partition_epub(example_doc_path("language-docs/eng_spa_mult.epub"))
 
+    assert len(elements) > 0
     assert all(e.metadata.last_modified == filesystem_last_modified for e in elements)
 
 
@@ -108,9 +115,11 @@ def test_partition_epub_from_file_path_prefers_metadata_last_modified(mocker: Mo
     )
 
     elements = partition_epub(
-        example_doc_path("winter-sports.epub"), metadata_last_modified=metadata_last_modified
+        example_doc_path("language-docs/eng_spa_mult.epub"),
+        metadata_last_modified=metadata_last_modified,
     )
 
+    assert len(elements) > 0
     assert all(e.metadata.last_modified == metadata_last_modified for e in elements)
 
 
@@ -125,11 +134,12 @@ def test_partition_epub_from_file_prefers_metadata_last_modified():
 # ------------------------------------------------------------------------------------------------
 
 
-def test_partition_epub_with_json():
-    filename = "example-docs/winter-sports.epub"
-    elements = partition_epub(filename=filename)
-
-    assert_round_trips_through_JSON(elements)
+def test_partition_epub_with_json(winter_sports_elements):
+    # The book's closing paragraph is present, so the whole document was partitioned.
+    assert winter_sports_elements[-1].text.startswith(
+        "This website includes information about Project Gutenberg"
+    )
+    assert_round_trips_through_JSON(winter_sports_elements)
 
 
 def test_add_chunking_strategy_on_partition_epub():
@@ -161,10 +171,8 @@ def test_add_chunking_strategy_on_partition_epub_non_default():
     assert chunk_elements == chunks
 
 
-def test_partition_epub_element_metadata_has_languages():
-    filename = example_doc_path("winter-sports.epub")
-    elements = partition_epub(filename=filename)
-    assert elements[0].metadata.languages == ["eng"]
+def test_partition_epub_element_metadata_has_languages(winter_sports_elements):
+    assert winter_sports_elements[0].metadata.languages == ["eng"]
 
 
 def test_partition_epub_respects_detect_language_per_element():
