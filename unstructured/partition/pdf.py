@@ -2108,10 +2108,10 @@ def document_to_element_list(
 
         translation_mapping: list[tuple["LayoutElement", Element]] = []
 
+        # pdfminer can return fewer pages than were rendered, so a page may have no entry here.
+        page_index = page_number - starting_page_number
         links = (
-            layouts_links[page_number - starting_page_number]
-            if layouts_links and layouts_links[0]
-            else None
+            layouts_links[page_index] if layouts_links and page_index < len(layouts_links) else None
         )
 
         head_line_type_class_ids = [
