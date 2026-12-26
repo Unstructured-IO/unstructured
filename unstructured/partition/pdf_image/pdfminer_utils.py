@@ -1,4 +1,5 @@
 import copy
+import io
 import os
 import re
 import tempfile
@@ -9,6 +10,7 @@ from typing import BinaryIO, List, Mapping, Optional, Tuple, Union
 from pdfminer import settings as pdfminer_settings
 from pdfminer.cmapdb import CMap, CMapDB
 from pdfminer.converter import PDFPageAggregator
+from pdfminer.encodingdb import EncodingDB, name2unicode
 from pdfminer.layout import (
     LAParams,
     LTAnno,
@@ -22,7 +24,15 @@ from pdfminer.layout import (
     LTTextBox,
     LTTextLine,
 )
-from pdfminer.pdffont import PDFCIDFont, PDFFontError
+from pdfminer.pdffont import (
+    PDFCIDFont,
+    PDFFontError,
+    PDFSimpleFont,
+    PDFTrueTypeFont,
+    PDFType1Font,
+    PDFType3Font,
+    Type1FontHeaderParser,
+)
 from pdfminer.pdfinterp import LITERAL_FONT, PDFPageInterpreter, PDFResourceManager
 from pdfminer.pdfpage import PDFPage
 from pdfminer.pdftypes import (
@@ -30,10 +40,13 @@ from pdfminer.pdftypes import (
     LITERALS_ASCIIHEX_DECODE,
     LITERALS_FLATE_DECODE,
     PDFStream,
+    dict_value,
+    int_value,
+    list_value,
     resolve1,
 )
-from pdfminer.psexceptions import PSSyntaxError
-from pdfminer.psparser import literal_name
+from pdfminer.psexceptions import PSEOF, PSSyntaxError
+from pdfminer.psparser import PSLiteral, literal_name
 from pdfminer.utils import Matrix, Rect, apply_matrix_rect
 from pydantic import BaseModel
 
@@ -270,27 +283,145 @@ class CustomPDFCIDFont(PDFCIDFont):
             return CMap()
 
 
-class CustomPDFResourceManager(PDFResourceManager):
-    """A resource manager that uses CustomPDFCIDFont for CID font construction.
+def _assign_glyph_name(characters: dict[int, str], code: int, glyph_name: str) -> None:
+    """Make `glyph_name` the glyph of `code`, replacing whatever `characters` had for it.
 
-    This ensures embedded CMap streams are resolved during font construction,
-    not after, so all constructor-time state (WMode, widths) is correct.
+    A name that does not denote a character, such as ``/.notdef`` or ``/g123``, removes the
+    code, because the earlier character is no longer the glyph being drawn. pdfminer.six keeps
+    the earlier character instead.
+    """
+    try:
+        characters[code] = name2unicode(glyph_name)
+    except (KeyError, ValueError):
+        characters.pop(code, None)
+
+
+def _font_program_glyph_characters(font_file: PDFStream) -> dict[int, str]:
+    """Map character codes to characters as assigned by an embedded Type 1 font program."""
+    header = font_file.get_data()[: int_value(font_file["Length1"])]
+    parser = Type1FontHeaderParser(io.BytesIO(header))
+    characters: dict[int, str] = {}
+    while True:
+        try:
+            code, glyph_name = parser.nextobject()
+        except PSEOF:
+            return characters
+        _assign_glyph_name(characters, code, glyph_name)
+
+
+def _is_symbolic_font(spec: Mapping) -> bool:
+    """True when the font draws symbols, so a Latin encoding does not say what they are."""
+    if literal_name(resolve1(spec.get("BaseFont"))) in ("Symbol", "ZapfDingbats"):
+        return True
+    descriptor = dict_value(spec.get("FontDescriptor", {}))
+    return bool(int_value(descriptor.get("Flags", 0)) & 4)  # -- bit 3 is "Symbolic" --
+
+
+def _encoding_glyph_characters(font: PDFSimpleFont, spec: Mapping) -> Mapping[int, str]:
+    """Map each character code of a simple font to the character its glyph name denotes.
+
+    Only codes whose glyph is named by the font's explicit encoding are included: a
+    predefined encoding named by ``/Encoding`` or ``/BaseEncoding``, the resolvable names
+    in ``/Differences``, or the encoding read from an embedded Type 1 font program. The last
+    name given to a code decides, and a code whose last name does not denote a character is
+    left out. A symbolic font such as Wingdings contributes only its ``/Differences``: a
+    predefined encoding would turn its symbols into letters. An implicit base encoding
+    contributes nothing: the PDF then takes it from the font program, which pdfminer.six does
+    not read, so pdfminer.six's default for it is only a guess.
+    """
+    if "Encoding" not in spec:
+        # -- PDFType1Font sets `fontfile` when it reads the encoding from an embedded font
+        # -- program; every other font without /Encoding has only an implicit encoding.
+        font_file = getattr(font, "fontfile", None)
+        return {} if font_file is None else _font_program_glyph_characters(font_file)
+
+    predefined_encodings = {} if _is_symbolic_font(spec) else EncodingDB.encodings
+    encoding = resolve1(spec["Encoding"])
+    if not isinstance(encoding, dict):
+        return predefined_encodings.get(literal_name(encoding), {})
+
+    base_name = literal_name(encoding["BaseEncoding"]) if "BaseEncoding" in encoding else None
+    characters = dict(predefined_encodings.get(base_name, {})) if base_name else {}
+    code = 0
+    for item in list_value(encoding.get("Differences", [])):
+        if isinstance(item, int):
+            code = item
+        elif isinstance(item, PSLiteral):
+            _assign_glyph_name(characters, code, item.name)
+            code += 1
+    return characters
+
+
+class GlyphNameFallbackMixin:
+    """Recover characters that a simple font's ToUnicode CMap maps to U+0000.
+
+    Some producers emit ToUnicode entries of ``<0000>`` for glyphs they could not map,
+    most often ligatures such as "fi", "ff" and "ffi". pdfminer.six trusts the CMap and
+    emits a NUL character in place of the glyph, so "efficient" comes out as "e\\x00cient".
+    The font's encoding usually still names the glyph (``/Differences [... /ffi ...]``),
+    and that name maps to the right character, so it is used whenever the CMap yields NUL.
+    When the encoding does not establish a character for the code, NUL is kept.
+    """
+
+    def __init__(self, rsrcmgr: PDFResourceManager, spec: Mapping) -> None:
+        super().__init__(rsrcmgr, spec)  # type: ignore[call-arg]
+        self._encoding_glyph_characters = _encoding_glyph_characters(
+            self,  # type: ignore[arg-type]
+            spec,
+        )
+
+    def to_unichr(self, cid: int) -> str:
+        text = super().to_unichr(cid)  # type: ignore[misc]
+        if text == "\x00":
+            return self._encoding_glyph_characters.get(cid, text)
+        return text
+
+
+class CustomPDFType1Font(GlyphNameFallbackMixin, PDFType1Font):
+    pass
+
+
+class CustomPDFTrueTypeFont(GlyphNameFallbackMixin, PDFTrueTypeFont):
+    pass
+
+
+class CustomPDFType3Font(GlyphNameFallbackMixin, PDFType3Font):
+    pass
+
+
+_CUSTOM_FONT_CLASSES = {
+    "Type1": CustomPDFType1Font,
+    "MMType1": CustomPDFType1Font,
+    "TrueType": CustomPDFTrueTypeFont,
+    "Type3": CustomPDFType3Font,
+    "CIDFontType0": CustomPDFCIDFont,
+    "CIDFontType2": CustomPDFCIDFont,
+}
+
+
+class CustomPDFResourceManager(PDFResourceManager):
+    """A resource manager that constructs the custom font classes above.
+
+    CID fonts resolve embedded CMap streams during construction, so all constructor-time
+    state (WMode, widths) is correct; simple fonts recover glyphs that their ToUnicode CMap
+    maps to U+0000. Type0 fonts are delegated to pdfminer, which builds their descendant
+    font through this method again, so they end up on the custom CID font class too.
     """
 
     def get_font(self, objid, spec):
         subtype = literal_name(spec["Subtype"]) if "Subtype" in spec else "Type1"
+        font_class = _CUSTOM_FONT_CLASSES.get(subtype)
+        if font_class is None:
+            return super().get_font(objid, spec)
 
-        if subtype in ("CIDFontType0", "CIDFontType2"):
-            if objid and objid in self._cached_fonts:
-                return self._cached_fonts[objid]
-            if pdfminer_settings.STRICT and spec.get("Type") is not LITERAL_FONT:
-                raise PDFFontError("Type is not /Font")
-            font = CustomPDFCIDFont(self, spec)
-            if objid and self.caching:
-                self._cached_fonts[objid] = font
-            return font
-
-        return super().get_font(objid, spec)
+        if objid and objid in self._cached_fonts:
+            return self._cached_fonts[objid]
+        if pdfminer_settings.STRICT and spec.get("Type") is not LITERAL_FONT:
+            raise PDFFontError("Type is not /Font")
+        font = font_class(self, spec)
+        if objid and self.caching:
+            self._cached_fonts[objid] = font
+        return font
 
 
 US_LETTER = (0.0, 0.0, 612.0, 792.0)
