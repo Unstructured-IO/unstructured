@@ -5,7 +5,9 @@
 from __future__ import annotations
 
 import os
+import re
 from functools import cached_property
+from html.entities import name2codepoint
 from typing import IO, Any, Callable, Iterator, List, Literal, Optional, cast
 
 from lxml import etree
@@ -68,7 +70,7 @@ def partition_html(
     text
         The string representation of the HTML document.
     url
-        The URL of a webpage to parse. Only for URLs that return an HTML document.
+        The URL of a webpage to parse. Accepts HTML and XHTML media types.
     headers
         The HTTP headers to be used in the HTTP request when `url` is specified.
     ssl_verify
@@ -182,8 +184,11 @@ class HtmlPartitionerOptions:
                     f"Error status code on GET of provided URL: {response.status_code}"
                 )
             content_type = response.headers.get("Content-Type", "")
-            if content_type.partition(",")[0].partition(";")[0].strip().lower() != "text/html":
-                raise ValueError(f"Expected content type text/html. Got {content_type}.")
+            media_type = re.split(r"[;,\s]", content_type.strip(), maxsplit=1)[0].lower()
+            if media_type not in {"text/html", "application/xhtml+xml"}:
+                raise ValueError(
+                    f"Expected content type text/html or application/xhtml+xml. Got {content_type}."
+                )
 
             return read_response_text(response, encoding=self._encoding)
 
@@ -212,6 +217,41 @@ class HtmlPartitionerOptions:
     def add_img_alt_text(self) -> bool:
         """When True, the alternative text of images is included in the output."""
         return self._image_alt_mode == "to_text"
+
+
+def _normalize_xhtml(text: str) -> str:
+    """Pass already decoded text to the HTML parser without a conflicting XML encoding."""
+    namespace = "http://www.w3.org/1999/xhtml"
+    if not text.lstrip("\ufeff \t\r\n").startswith("<?xml") and namespace not in text:
+        return text
+    text = re.sub(r"^\ufeff?\s*<\?xml\s.*?\?>", "", text, count=1, flags=re.DOTALL)
+    if "<![CDATA[" not in text and not re.search(
+        rf"""xmlns:[\w.-]+\s*=\s*["']{re.escape(namespace)}["']""", text
+    ):
+        return text
+
+    def replace_entity(match: re.Match[str]) -> str:
+        name = match.group(1)
+        if name not in name2codepoint or name in {"amp", "lt", "gt", "quot", "apos"}:
+            return match.group(0)
+        return f"&#{name2codepoint[name]};"
+
+    text = re.sub(
+        r"<!\[CDATA\[.*?\]\]>|<!--.*?-->|&([a-zA-Z][a-zA-Z0-9]+);",
+        replace_entity,
+        text,
+        flags=re.DOTALL,
+    )
+    parser = etree.XMLParser(resolve_entities=False, load_dtd=False, no_network=True)
+    try:
+        root = etree.fromstring(text, parser)
+    except (etree.XMLSyntaxError, ValueError):
+        return text
+    if root.tag not in ("html", f"{{{namespace}}}html"):
+        return text
+    for node in root.iter(f"{{{namespace}}}*"):
+        node.tag = etree.QName(node).localname
+    return etree.tostring(root, method="xml", encoding="unicode")
 
 
 class _HtmlPartitioner:
@@ -284,13 +324,8 @@ class _HtmlPartitioner:
         )
         parser = create_html_parser(huge_tree=huge_tree)
 
-        # NOTE(scanny) - `lxml` will not parse a `str` that includes an XML encoding declaration
-        # and will raise the following error:
-        #     ValueError: Unicode strings with encoding declaration are not supported. ...
-        # This is not valid HTML (would be in XHTML), but Chrome accepts it so we work around it
-        # by UTF-8 encoding the str bytes and parsing those.
         try:
-            root = etree.fromstring(html_text, parser)
+            root = etree.fromstring(_normalize_xhtml(html_text), parser)
         except ValueError:
             root = etree.fromstring(html_text.encode("utf-8"), parser)
 
