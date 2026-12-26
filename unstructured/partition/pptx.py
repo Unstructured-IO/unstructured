@@ -7,6 +7,7 @@ unlike the `.ppt` format which was binary and proprietary.
 from __future__ import annotations
 
 import math
+import re
 from copy import copy
 from functools import cached_property
 from typing import IO, Any, Iterator, NamedTuple, Protocol, Sequence, cast
@@ -35,6 +36,7 @@ from unstructured.documents.elements import (
     Element,
     ElementMetadata,
     EmailAddress,
+    Image,
     Link,
     ListItem,
     NarrativeText,
@@ -395,6 +397,7 @@ def partition_pptx(
     *,
     file: IO[bytes] | None = None,
     include_page_breaks: bool = True,
+    include_image_alt_text: bool = False,
     include_slide_notes: bool | None = None,
     include_hidden_slides: bool = True,
     include_chart_data: bool = True,
@@ -417,6 +420,9 @@ def partition_pptx(
         A file-like object using "rb" mode --> open(filename, "rb").
     include_page_breaks
         If True, includes a PageBreak element between slides
+    include_image_alt_text
+        If True, the default picture partitioner emits authored image titles/descriptions as
+        Image elements without OCR. Registered picture partitioners keep control of their output.
     include_slide_notes
         If True, includes the slide notes as element
     include_hidden_slides
@@ -447,6 +453,7 @@ def partition_pptx(
         file=file,
         file_path=filename,
         include_page_breaks=include_page_breaks,
+        include_image_alt_text=include_image_alt_text,
         include_slide_notes=include_slide_notes,
         include_hidden_slides=include_hidden_slides,
         include_chart_data=include_chart_data,
@@ -657,6 +664,8 @@ class _PptxPartitioner:
 
     def _iter_picture_elements(self, picture: Picture) -> Iterator[Element]:
         """Generate elements derived from the image in `picture`."""
+        if self._opts.include_image_alt_text and self._shape_is_off_slide(picture):
+            return
         # -- delegate this job to the pluggable Picture partitioner --
         PicturePartitionerCls = self._opts.picture_partitioner
         yield from PicturePartitionerCls.iter_elements(picture, self._opts)
@@ -1040,10 +1049,12 @@ class PptxPartitionerOptions:
         infer_table_structure: bool,
         strategy: str,
         starting_page_number: int = 1,
+        include_image_alt_text: bool = False,
     ):
         self._file = file
         self._file_path = file_path
         self._include_page_breaks = include_page_breaks
+        self.include_image_alt_text = include_image_alt_text
         self._include_slide_notes = include_slide_notes
         self._include_hidden_slides = include_hidden_slides
         self._include_chart_data = include_chart_data
@@ -1208,10 +1219,20 @@ class PptxPartitionerOptions:
 
 
 class _NullPicturePartitioner:
-    """Does not parse the provided Picture element and generates zero elements."""
+    """Skip pictures by default, or emit their authored alt text when explicitly requested."""
 
     @classmethod
     def iter_elements(cls, picture: Picture, opts: PptxPartitionerOptions) -> Iterator[Element]:
-        """No-op picture partitioner."""
-        return
-        yield
+        """Generate an alt-text Image element without opening image data or performing OCR."""
+        if not opts.include_image_alt_text:
+            return
+        for properties in picture._element.xpath("./p:nvPicPr/p:cNvPr"):
+            parts = [properties.get(attr, "").strip() for attr in ("title", "descr")]
+            # python-pptx defaults the description to the image basename.
+            if re.fullmatch(
+                r"[^/\\\s]+\.(?:png|jpe?g|jfif|gif|bmp|tiff?|emf|wmf|svg|webp)", parts[1], re.I
+            ):
+                parts[1] = ""
+            text = "\n".join(dict.fromkeys(part for part in parts if part))
+            if text:
+                yield Image(text, metadata=opts.text_metadata(), detection_origin=DETECTION_ORIGIN)
