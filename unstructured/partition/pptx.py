@@ -707,7 +707,7 @@ class _PptxPartitioner:
         if self._opts.infer_table_structure:
             rows = [
                 [
-                    (cell.text, cell.span_width, cell.span_height)
+                    (_break_lines(cell.text), cell.span_width, cell.span_height)
                     for cell in row.cells
                     if not cell.is_spanned
                 ]
