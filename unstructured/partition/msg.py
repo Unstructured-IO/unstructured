@@ -353,6 +353,10 @@ class _AttachmentPartitioner:
                 if not is_attachment_element(e):
                     e.metadata.attached_to_filename = self._opts.metadata_file_path
                     mark_as_attachment_element(e)
+                # -- the sender controls an attachment's content, e.g. an element JSON file, so it
+                # -- must not set where the message came from or who may read it --
+                e.metadata.url = None
+                e.metadata.data_source = self._opts.partitioning_kwargs.get("data_source_metadata")
                 yield e
 
     @cached_property

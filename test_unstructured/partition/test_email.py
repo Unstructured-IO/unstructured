@@ -26,7 +26,9 @@ from unstructured.chunking.title import chunk_by_title
 from unstructured.cleaners.core import group_broken_paragraphs
 from unstructured.documents.elements import (
     CompositeElement,
+    DataSourceMetadata,
     Element,
+    ElementMetadata,
     ListItem,
     NarrativeText,
     Table,
@@ -41,6 +43,7 @@ from unstructured.partition.email import (
     _unwrap_flowed_text,  # pyright: ignore[reportPrivateUsage]
     partition_email,
 )
+from unstructured.staging.base import elements_to_json
 
 EXPECTED_OUTPUT = [
     NarrativeText(text="This is a test email to use for unit tests."),
@@ -774,6 +777,46 @@ def test_partition_email_also_partitions_attachments_when_so_instructed():
         NarrativeText("Below is an example of an odd filename"),
         Title("Odd filename"),
     ]
+
+
+@pytest.mark.parametrize("data_source_metadata", [None, DataSourceMetadata(version="2")])
+@pytest.mark.parametrize("is_nested", [False, True])
+def test_partition_email_does_not_take_url_or_data_source_from_an_attachment(
+    data_source_metadata: DataSourceMetadata | None, is_nested: bool
+):
+    element = NarrativeText(
+        "The quick brown fox jumps over the lazy dog.",
+        metadata=ElementMetadata(
+            data_source=DataSourceMetadata(permissions_data=[{"read": ["everyone"]}]),
+            url="https://example.com/report.pdf",
+        ),
+    )
+    msg = EmailMessage()
+    msg["Subject"] = "Report"
+    msg.set_content("See the attached elements.")
+    msg.add_attachment(
+        elements_to_json([element]).encode(),
+        maintype="application",
+        subtype="json",
+        filename="elements.json",
+    )
+    if is_nested:
+        outer_msg = EmailMessage()
+        outer_msg["Subject"] = "Fwd: Report"
+        outer_msg.set_content("Forwarding this.")
+        outer_msg.add_attachment(msg)
+        msg = outer_msg
+
+    elements = partition_email(
+        file=io.BytesIO(msg.as_bytes()),
+        data_source_metadata=data_source_metadata,
+        process_attachments=True,
+    )
+
+    attached = [e for e in elements if e.metadata.filename == "elements.json"]
+    assert [e.text for e in attached] == [element.text]
+    assert attached[0].metadata.url is None
+    assert attached[0].metadata.data_source == data_source_metadata
 
 
 def test_partition_email_can_process_attachments():

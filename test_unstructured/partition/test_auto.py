@@ -7,6 +7,7 @@ import pathlib
 import tempfile
 import time
 import warnings
+from email.message import EmailMessage
 from importlib import import_module
 from types import SimpleNamespace
 from typing import Iterator
@@ -474,6 +475,86 @@ def test_auto_partition_json_applies_the_data_source_metadata_argument(tmp_path:
     elements = partition(file_path, data_source_metadata=DataSourceMetadata(version="2"))
 
     assert elements[0].metadata.data_source == DataSourceMetadata(version="2")
+
+
+def test_auto_partition_url_argument_overrides_the_url_stored_in_json(request: FixtureRequest):
+    element = Text(
+        "Hello",
+        metadata=ElementMetadata(
+            data_source=DataSourceMetadata(version="1"), url="https://example.com/report.pdf"
+        ),
+    )
+    function_mock(
+        request,
+        "unstructured.partition.auto.safe_get",
+        return_value=SimpleNamespace(
+            ok=True, headers={}, content=elements_to_json([element]).encode(), encoding="utf-8"
+        ),
+    )
+
+    elements = partition(url="https://example.com/elements.json", content_type="application/json")
+
+    assert elements[0].metadata.url == "https://example.com/elements.json"
+    assert elements[0].metadata.data_source == DataSourceMetadata(version="1")
+
+
+def test_auto_partition_ndjson_preserves_url_and_data_source(tmp_path: pathlib.Path):
+    element_dict = Text(
+        "Hello",
+        metadata=ElementMetadata(
+            data_source=DataSourceMetadata(version="1"), url="https://example.com/report.pdf"
+        ),
+    ).to_dict()
+    file_path = tmp_path / "elements.ndjson"
+    file_path.write_text(json.dumps(element_dict) + "\n")
+
+    elements = partition(str(file_path))
+
+    assert elements[0].metadata.url == "https://example.com/report.pdf"
+    assert elements[0].metadata.data_source == DataSourceMetadata(version="1")
+
+
+def test_auto_partition_json_keeps_the_stored_filetype_when_content_type_is_passed(
+    tmp_path: pathlib.Path,
+):
+    file_path = str(tmp_path / "elements.json")
+    elements_to_json(
+        [Text("Hello", metadata=ElementMetadata(filetype="application/pdf"))], filename=file_path
+    )
+
+    elements = partition(file_path, content_type="application/json")
+
+    assert elements[0].metadata.filetype == "application/pdf"
+
+
+def test_auto_partition_email_does_not_take_url_or_data_source_from_an_attachment(
+    tmp_path: pathlib.Path,
+):
+    element = NarrativeText(
+        "The quick brown fox jumps over the lazy dog.",
+        metadata=ElementMetadata(
+            data_source=DataSourceMetadata(permissions_data=[{"read": ["everyone"]}]),
+            url="https://example.com/report.pdf",
+        ),
+    )
+    msg = EmailMessage()
+    msg["Subject"] = "Report"
+    msg.set_content("See the attached elements.")
+    msg.add_attachment(
+        elements_to_json([element]).encode(),
+        maintype="application",
+        subtype="json",
+        filename="elements.json",
+    )
+    file_path = tmp_path / "mail.eml"
+    file_path.write_bytes(msg.as_bytes())
+
+    elements = partition(str(file_path))
+
+    attached = [e for e in elements if e.metadata.filename == "elements.json"]
+    assert [e.text for e in attached] == [element.text]
+    assert attached[0].metadata.url is None
+    assert attached[0].metadata.data_source is None
 
 
 def test_auto_partition_forwards_encoding_to_the_json_partitioner(tmp_path: pathlib.Path):
