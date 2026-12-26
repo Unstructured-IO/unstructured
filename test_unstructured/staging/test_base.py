@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 
 from test_unstructured.unit_utils import assign_hash_ids, input_path
+from unstructured.documents.coordinates import PixelSpace, PointSpace, RelativeCoordinateSystem
 from unstructured.documents.elements import (
     Address,
     CheckBox,
@@ -1046,6 +1047,56 @@ def test_fix_metadata_field_precision_rounds_a_copy_and_leaves_the_callers_eleme
     assert result.metadata.detection_class_prob == 0.12346
     assert element.metadata.coordinates.points == ((1.23456, 2.34567), (3.45678, 4.56789))
     assert element.metadata.detection_class_prob == 0.123456789
+
+
+@pytest.mark.parametrize(
+    ("system", "expected_points"),
+    [
+        (PixelSpace(width=1700, height=2200), ((0.1, 0.9), (0.1, 0.9))),
+        (PointSpace(width=612, height=792), ((0.12, 0.92), (0.12, 0.91))),
+        # -- relative coordinates run from 0 to 1, so 0.01 is 1% of the page --
+        (RelativeCoordinateSystem(), ((0.12346, 0.91568), (0.12346, 0.90568))),
+    ],
+)
+def test_fix_metadata_field_precision_depends_on_the_scale_of_the_coordinate_system(
+    system: CoordinateSystem, expected_points: tuple
+):
+    element = Text(
+        "Lorem",
+        coordinates=((0.123456789, 0.915678912), (0.123456789, 0.905678912)),
+        coordinate_system=system,
+    )
+
+    (result,) = base._fix_metadata_field_precision([element])
+
+    assert result.metadata.coordinates.points == expected_points
+
+
+@pytest.mark.parametrize(
+    "round_trip",
+    [
+        lambda elements: base.elements_from_json(text=base.elements_to_json(elements)),
+        lambda elements: base.elements_from_dicts(
+            json.loads(line) for line in base.elements_to_ndjson(elements).splitlines()
+        ),
+        lambda elements: base.elements_from_base64_gzipped_json(
+            base.elements_to_base64_gzipped_json(elements)
+        ),
+    ],
+    ids=["json", "ndjson", "orig_elements"],
+)
+def test_relative_coordinates_still_locate_a_line_of_text_after_a_round_trip(round_trip):
+    """A line of text is about 1% of a page high, so two decimals can leave it no height at all."""
+    page = PointSpace(width=612, height=792)
+    points = ((72.0, 700.0), (72.0, 692.0), (300.0, 692.0), (300.0, 700.0))
+    element = Text("Lorem", coordinates=points, coordinate_system=page)
+    element.convert_coordinates_to_new_system(RelativeCoordinateSystem(), in_place=True)
+
+    (loaded,) = round_trip([element])
+
+    loaded.convert_coordinates_to_new_system(page, in_place=True)
+    for loaded_point, point in zip(loaded.metadata.coordinates.points, points):
+        assert loaded_point == pytest.approx(point, abs=0.01)
 
 
 @pytest.mark.parametrize(
