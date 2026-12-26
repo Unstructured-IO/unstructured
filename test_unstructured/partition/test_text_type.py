@@ -380,6 +380,12 @@ def test_under_non_alpha_ratio_zero_divide():
         ("", {}, False),
         ("$ 1,234.00 a", {"UNSTRUCTURED_TITLE_NON_ALPHA_THRESHOLD": "0"}, True),
         ("$ 1,234.00 a", {"UNSTRUCTURED_NARRATIVE_TEXT_NON_ALPHA_THRESHOLD": "0"}, True),
+        # -- letters make up 5 of 9 characters, so only the title check can reach spaCy --
+        ("Total 12 34", {"UNSTRUCTURED_NARRATIVE_TEXT_NON_ALPHA_THRESHOLD": "0.8"}, True),
+        ("Total 12 34,", {"UNSTRUCTURED_NARRATIVE_TEXT_NON_ALPHA_THRESHOLD": "0.8"}, False),
+        ("TOTAL 12 34.", {"UNSTRUCTURED_NARRATIVE_TEXT_NON_ALPHA_THRESHOLD": "0.8"}, False),
+        ("Total 12 34 " * 5, {"UNSTRUCTURED_NARRATIVE_TEXT_NON_ALPHA_THRESHOLD": "0.8"}, False),
+        ("Total 12 34", {"UNSTRUCTURED_TITLE_NON_ALPHA_THRESHOLD": "0.8"}, True),
         ("Zxqv wvutq", {"UNSTRUCTURED_LANGUAGE_CHECKS": "true"}, False),
         ("Zxqv wvutq", {"UNSTRUCTURED_LANGUAGE_CHECKS": "false"}, True),
     ],
@@ -401,6 +407,7 @@ def test_is_nlp_candidate_agrees_with_the_checks_that_run_spacy(text, env, expec
     [
         "UNSTRUCTURED_NARRATIVE_TEXT_NON_ALPHA_THRESHOLD",
         "UNSTRUCTURED_TITLE_NON_ALPHA_THRESHOLD",
+        "UNSTRUCTURED_TITLE_MAX_WORD_LENGTH",
     ],
 )
 def test_is_nlp_candidate_leaves_an_invalid_threshold_to_the_checks(name, monkeypatch):

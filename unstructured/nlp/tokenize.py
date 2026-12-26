@@ -286,11 +286,11 @@ def batch_process_texts(
     for text in texts:
         # -- str() handles numpy.str_ from OCR pipelines --
         text = str(text)
-        if (
-            text in docs
-            or len(text) > MAX_CACHEABLE_CHARS
-            or batch_chars + len(text) > MAX_BATCH_CHARS
-        ):
+        if text in docs:
+            # -- keep `docs` in order of last use, which is the order the cache is updated in --
+            docs[text] = docs.pop(text)
+            continue
+        if len(text) > MAX_CACHEABLE_CHARS or batch_chars + len(text) > MAX_BATCH_CHARS:
             continue
         docs[text] = _cached_doc(text)
         batch_chars += len(text)

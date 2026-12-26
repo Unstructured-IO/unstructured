@@ -205,6 +205,16 @@ def test_repeated_text_ending_a_dense_batch_stays_cached(recording_nlp):
     ]
 
 
+def test_text_repeated_within_a_dense_batch_is_cached_by_its_last_use(recording_nlp):
+    repeated = "Please sign this form."
+    for page in range(2):
+        unique = [f"Page {page} row {i}." for i in range(tokenize.CACHE_MAX_SIZE + 10)]
+        with tokenize.batch_process_texts([repeated, *unique, repeated]):
+            pass
+
+    assert [repeated in piped for piped in recording_nlp.piped] == [True, False]
+
+
 def test_batch_context_is_reset_after_an_error(recording_nlp):
     with pytest.raises(ValueError), tokenize.batch_process_texts(["Some text."]):
         raise ValueError
