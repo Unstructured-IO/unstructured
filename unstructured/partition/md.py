@@ -9,7 +9,8 @@ from markdown.blockprocessors import BlockProcessor
 from markdown.extensions import Extension
 from markdown.postprocessors import Postprocessor
 from markdown.preprocessors import Preprocessor
-from markdown.util import ETX, STX
+from markdown.treeprocessors import Treeprocessor
+from markdown.util import ETX, STX, AtomicString
 
 from unstructured.documents.elements import Element
 from unstructured.file_utils.encoding import read_response_text, read_txt_file
@@ -114,11 +115,21 @@ class _CodeLineMarker(Preprocessor):
 
     def _is_list_or_table(self, line: str, start: int, next_line: str) -> bool:
         is_table = "|" in line and "-" in next_line and not next_line.strip("> |:-")
-        return is_table or _LIST_START_RE.match(line, start) is not None
+        # -- Python-Markdown can remove more of the indentation than the list item is indented by --
+        return is_table or _LIST_START_RE.match(line[start:].lstrip(" ")) is not None
+
+
+class _CodeBlockMarkRemover(Treeprocessor):
+    """Removes the marks added by `_CodeLineMarker` from code blocks."""
+
+    def run(self, root: etree.Element) -> None:
+        for code in root.iterfind(".//pre/code"):
+            if code.text and _CODE_LINE_MARK in code.text:
+                code.text = AtomicString(code.text.replace(_CODE_LINE_MARK, ""))
 
 
 class _CodeLineMarkRemover(Postprocessor):
-    """Removes the marks added by `_CodeLineMarker`."""
+    """Removes the other marks added by `_CodeLineMarker`."""
 
     def run(self, text: str) -> str:
         return text.replace(_CODE_LINE_MARK, "")
@@ -172,12 +183,14 @@ class _ListOrTableAfterTextExtension(Extension):
     """Recognizes a list or a table that has no blank line before it."""
 
     def extendMarkdown(self, md: markdown.Markdown) -> None:
-        # -- after line endings and tabs are normalized (30), before `fenced_code` (25) --
-        md.preprocessors.register(_CodeLineMarker(md), "code_line_marker", 27)
+        # -- after `fenced_code` (25) takes out its fences, before raw HTML is taken out (20) --
+        md.preprocessors.register(_CodeLineMarker(md), "code_line_marker", 22)
         # -- just before the paragraph processor (10) --
         md.parser.blockprocessors.register(
             _ListOrTableAfterTextProcessor(md.parser), "list_or_table_after_text", 12
         )
+        # -- before `codehilite` (30), which splits a mark into several tokens --
+        md.treeprocessors.register(_CodeBlockMarkRemover(md), "code_block_mark_remover", 35)
         # -- after all others, as some put stored text back --
         md.postprocessors.register(_CodeLineMarkRemover(md), "code_line_mark_remover", 0)
 

@@ -150,6 +150,16 @@ def test_partition_md_does_not_look_for_lists_or_tables_in_code():
             "steps:\n- name: build",
         ),
         ("> ```\n> ~~~\n> a\n> - b\n> ```", "a\n- b"),
+        (
+            "- Config:\n\n    ```yaml\n    services:\n      - web\n      - db\n    ```",
+            "- web\n- db",
+        ),
+        (
+            "> - Config:\n>\n"
+            ">     ```yaml\n>     services:\n>       - web\n>       - db\n>     ```",
+            "- web\n- db",
+        ),
+        ("1. Config:\n\n    ```yaml\n    services:\n       - web\n    ```", "services:\n- web"),
     ],
     ids=[
         "in-a-list-item",
@@ -159,6 +169,9 @@ def test_partition_md_does_not_look_for_lists_or_tables_in_code():
         "unknown-info-string",
         "fence-in-a-longer-fence",
         "other-fence-in-a-fence",
+        "indented-in-a-list-item",
+        "indented-in-a-list-item-in-a-blockquote",
+        "indented-in-a-numbered-item",
     ],
 )
 def test_partition_md_does_not_look_for_lists_or_tables_in_a_fence_left_in_place(
@@ -170,9 +183,26 @@ def test_partition_md_does_not_look_for_lists_or_tables_in_a_fence_left_in_place
     assert [
         e.text
         for e in elements
-        if e.category in ("ListItem", "Table") and e.text != "Apply this change:"
+        if e.category in ("ListItem", "Table") and e.text not in ("Apply this change:", "Config:")
     ] == []
     assert " ".join(code.split()) in " ".join(e.text for e in elements)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "```sql\nSELECT\n * FROM users\n```",
+        "Text\n\n    :::sql\n    ```\n    SELECT\n    * FROM users\n    ```",
+    ],
+    ids=["fence", "fence-in-an-indented-block"],
+)
+def test_partition_md_keeps_highlighted_code_as_it_is(text: str):
+    elements = partition_md(text=text, extensions=["fenced_code", "codehilite"], languages=[""])
+
+    assert elements[-1].category == "CodeSnippet"
+    assert "* FROM users" in elements[-1].text
+    assert "code-line" not in elements[-1].text
+    assert "\x02" not in elements[-1].text
 
 
 @pytest.mark.parametrize(
