@@ -157,10 +157,17 @@ def set_element_hierarchy(
     are linked as they would be without the explicit link. For example, an HTML list item's
     continuation paragraph, linked to that item, still ends the item's place in the hierarchy as an
     unlinked paragraph would, so the item isn't taken as the parent of an item of a later list.
+
+    Each worksheet of a workbook has its own hierarchy, so no parent is inferred from another
+    worksheet.
     """
     stack: list[Element] = []
     hierarchy_ids: set[str] = set()
+    worksheet_name: str | None = None
     for element in elements:
+        if element.metadata.page_name != worksheet_name:
+            worksheet_name = element.metadata.page_name
+            stack.clear()
         explicit_parent_id = element.metadata.parent_id
         if explicit_parent_id is not None and explicit_parent_id not in hierarchy_ids:
             continue

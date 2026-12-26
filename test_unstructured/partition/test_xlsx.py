@@ -1458,6 +1458,32 @@ def test_sparse_xlsx_existing_workbook_output_matches_legacy(filename, monkeypat
     assert actual == expected
 
 
+def test_partition_xlsx_does_not_link_an_element_to_a_title_on_another_worksheet(tmp_path: Path):
+    file_path = _write_xlsx(
+        tmp_path,
+        {
+            "Sales": {
+                (1, 1): "Sales 2025",
+                (3, 1): "Region",
+                (3, 2): "Euro",
+                (4, 1): "North",
+                (4, 2): 10,
+                (6, 1): "Notes on sales",
+            },
+            "Staff": {(1, 1): "Name", (1, 2): "Role", (2, 1): "Ann", (2, 2): "Engineer"},
+        },
+    )
+
+    sales_title, sales_table, notes_title, staff_table = partition_xlsx(file_path)
+
+    assert isinstance(sales_title, Title)
+    assert isinstance(notes_title, Title)
+    assert isinstance(staff_table, Table)
+    assert sales_table.metadata.parent_id == sales_title.id
+    assert staff_table.metadata.page_name == "Staff"
+    assert staff_table.metadata.parent_id is None
+
+
 # ------------------------------------------------------------------------------------------------
 # MODULE-LEVEL FIXTURES
 # ------------------------------------------------------------------------------------------------
