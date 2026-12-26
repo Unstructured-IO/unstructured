@@ -2562,10 +2562,12 @@ def test_partition_pptx_reads_smart_art_text_on_connections():
 
     assert [(e.text, e.metadata.category_depth) for e in elements] == [
         ("Director", 0),
-        ("Head of Research", 0),
+        ("Head of Research", 1),
         ("reports to", 1),
         ("Analyst", 1),
     ]
+    director = elements[0]
+    assert [e.metadata.parent_id for e in elements] == [None] + [director.id] * 3
 
 
 def test_partition_pptx_keeps_links_and_emphasis_in_smart_art():
@@ -2631,13 +2633,19 @@ def test_partition_pptx_treats_off_slide_smart_art_like_other_shapes(
     assert [e.text for e in elements] == expected
 
 
-@pytest.mark.parametrize("problem", ["missing part", "not XML", "bad order"])
+@pytest.mark.parametrize(
+    "problem", ["missing part", "not XML", "bad order", "run with no text", "bad bold value"]
+)
 def test_partition_pptx_skips_malformed_smart_art(problem: str, caplog: pytest.LogCaptureFixture):
     prs = pptx.Presentation()
     slide = prs.slides.add_slide(prs.slide_layouts[6])
+    paragraph = {
+        "run with no text": "<a:r/>",
+        "bad bold value": _run("One", '<a:rPr b="yes"/>'),
+    }.get(problem, _run("One"))
     data_part = _add_smart_art(
         slide,
-        points=[_smart_art_point("doc", type_="doc"), _smart_art_point("p1", _run("One"))],
+        points=[_smart_art_point("doc", type_="doc"), _smart_art_point("p1", paragraph)],
         connections=[_smart_art_connection("doc", "p1", "x" if problem == "bad order" else 0)],
     )
     if problem == "not XML":
@@ -2671,6 +2679,95 @@ def test_partition_pptx_reads_smart_art_with_a_loop_once():
     )
 
     assert [e.text for e in partition_pptx(file=_saved(prs))] == ["One", "Two"]
+
+
+def _presentation_with_the_same_smart_art(frames_per_slide: list[int]) -> io.BytesIO:
+    """A slide for each of `frames_per_slide`, all showing one graphic with "One" and "Two"."""
+    prs = pptx.Presentation()
+    slides = [prs.slides.add_slide(prs.slide_layouts[6]) for _ in frames_per_slide]
+    data_part = _add_smart_art(
+        slides[0],
+        points=[
+            _smart_art_point("doc", type_="doc"),
+            _smart_art_point("p1", _run("One")),
+            _smart_art_point("p2", _run("Two")),
+        ],
+        connections=[_smart_art_connection("doc", "p1", 0), _smart_art_connection("p1", "p2", 0)],
+    )
+    frame = slides[0].shapes._spTree[-1]
+    slides[0].shapes._spTree.remove(frame)
+    for slide, count in zip(slides, frames_per_slide):
+        rel_id = slide.part.relate_to(data_part, RT.DIAGRAM_DATA)
+        for _ in range(count):
+            copied_frame = copy.deepcopy(frame)
+            copied_frame.find(f".//{{{_DGM_URI}}}relIds").set(qn("r:dm"), rel_id)
+            slide.shapes._spTree.append(copied_frame)
+    return _saved(prs)
+
+
+def test_partition_pptx_reads_smart_art_shared_by_several_frames_once(mocker: MockFixture):
+    parse = mocker.patch("unstructured.partition.pptx.parse_xml", wraps=parse_xml)
+
+    elements = partition_pptx(
+        file=_presentation_with_the_same_smart_art([2, 1]), include_page_breaks=False
+    )
+
+    assert [(e.text, e.metadata.page_number) for e in elements] == [
+        ("One", 1),
+        ("Two", 1),
+        ("One", 1),
+        ("Two", 1),
+        ("One", 2),
+        ("Two", 2),
+    ]
+    assert [e.metadata.parent_id for e in elements[1::2]] == [e.id for e in elements[::2]]
+    assert len({e.id for e in elements}) == 6
+    assert parse.call_count == 1
+
+
+@pytest.mark.parametrize(
+    ("limit", "value"), [("_MAX_SMART_ART_PARAGRAPHS", 5), ("_MAX_SMART_ART_CHARS", 3 * 5 + 1)]
+)
+def test_partition_pptx_limits_the_smart_art_text_of_a_presentation(
+    limit: str, value: int, mocker: MockFixture, caplog: pytest.LogCaptureFixture
+):
+    mocker.patch(f"unstructured.partition.pptx.{limit}", value)
+
+    elements = partition_pptx(
+        file=_presentation_with_the_same_smart_art([2, 2]), include_page_breaks=False
+    )
+
+    assert [e.text for e in elements] == ["One", "Two", "One", "Two", "One"]
+    assert caplog.text.count("SmartArt text exceeding presentation budget") == 1
+
+
+@pytest.mark.parametrize(
+    ("paragraph", "expected"),
+    [(_run("One"), ["One"]), ("", ["fallback picture"]), ("<a:r/>", ["fallback picture"])],
+    ids=["readable", "empty", "malformed"],
+)
+def test_partition_pptx_uses_the_fallback_picture_of_smart_art_without_text(
+    paragraph: str, expected: list[str], mocker: MockFixture
+):
+    class FakePicturePartitioner:
+        @classmethod
+        def iter_elements(cls, picture: Picture, opts: PptxPartitionerOptions) -> Iterator[Element]:
+            yield Image("fallback picture")
+
+    mocker.patch.object(PptxPartitionerOptions, "_PicturePartitionerCls", FakePicturePartitioner)
+    prs = pptx.Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    _add_smart_art(
+        slide,
+        points=[_smart_art_point("doc", type_="doc"), _smart_art_point("p1", paragraph)],
+        connections=[_smart_art_connection("doc", "p1", 0)],
+    )
+    _wrap_in_alternate_content(slide.shapes._spTree[-1], equation=False)
+    picture = slide.shapes.add_picture(example_doc_path("img/english-and-korean.png"), 0, 0)
+    fallback = slide.shapes._spTree.find(f".//{qn('ve:Fallback')}")
+    fallback.replace(fallback[0], picture._element)
+
+    assert [e.text for e in partition_pptx(file=_saved(prs))] == expected
 
 
 def test_partition_pptx_ignores_fallback_text(tmp_path: pathlib.Path):
