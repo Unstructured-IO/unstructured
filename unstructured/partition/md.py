@@ -35,15 +35,17 @@ class _LinkReferenceProcessor(ReferenceProcessor):
     Python-Markdown reads a footnote whose text is a single word or URL as a link definition, which
     removes that text from the document and turns each `[^1]` marker into a link.
 
-    A footnote that is only a URL has it wrapped in "<>", so that it is read as a link and the "_"
-    or "*" in it are not read as emphasis.
+    A footnote that is only an http(s) URL, or one followed by a title like `"Report"` or `(2024)`,
+    has the URL wrapped in "<>", so that it is read as a link and the "_" or "*" in it are not read
+    as emphasis.
     """
 
     RE = re.compile(
         ReferenceProcessor.RE.pattern.replace(r"\[", r"\[(?!\^)", 1), ReferenceProcessor.RE.flags
     )
     URL_FOOTNOTE_RE = re.compile(
-        r"^([ ]{0,3}\[\^[^\[\]]+\]:[ ]*\n?[ ]*)(https?://[^\s<>]+)(?=[ ]*$)",
+        r"^([ ]{0,3}\[\^[^\[\]]+\]:[ ]*(?:\n[ ]*)?)(https?://[^\s<>]+)"
+        r"(?=(?:[ ]+(?:\"[^\"\n]*\"|'[^'\n]*'|\([^)\n]*\)))?[ ]*$)",
         re.IGNORECASE | re.MULTILINE,
     )
 
