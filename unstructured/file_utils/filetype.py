@@ -43,6 +43,7 @@ from functools import cached_property
 from typing import IO, Callable, Iterator, Optional, cast
 
 import filetype as ft
+from lxml import etree
 from olefile import OleFileIO
 from oxmsg.storage import Storage
 from typing_extensions import ParamSpec
@@ -974,6 +975,9 @@ class _TextFileDifferentiator:
         if self._is_json:
             return FileType.JSON
 
+        if extension == ".xml" and self._is_xml:
+            return FileType.XML
+
         if self._is_csv:
             return FileType.CSV
 
@@ -1039,6 +1043,24 @@ class _TextFileDifferentiator:
             return True
         except (json.JSONDecodeError, UnicodeDecodeError):
             return False
+
+    @cached_property
+    def _is_xml(self) -> bool:
+        """True when `partition_xml()` can parse the file, which it cannot when it is malformed."""
+        # -- imported here because it loads spaCy --
+        from unstructured.partition.xml import get_leaf_elements
+
+        with self._ctx.open() as file:
+            try:
+                # -- the encoding as the caller spelled it, which is what the partitioner gets --
+                encoding = self._ctx._encoding_arg  # pyright: ignore[reportPrivateUsage]
+                for _ in get_leaf_elements(None, file, None, None, encoding=encoding):
+                    pass
+                return True
+            except (etree.XMLSyntaxError, LookupError):
+                return False
+            finally:
+                file.seek(0)
 
 
 class _ZipFileDetector:

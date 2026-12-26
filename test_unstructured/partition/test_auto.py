@@ -1119,6 +1119,30 @@ def test_auto_partition_xml_from_file_with_tags():
     assert "<leader>Joe Biden</leader>" in elements[0].text
 
 
+def test_auto_partition_xml_without_declaration_from_filename(tmp_path: pathlib.Path):
+    file_path = tmp_path / "feed.xml"
+    file_path.write_text(
+        '<feed xmlns="http://www.w3.org/2005/Atom">'
+        "<title>Release notes</title>"
+        "<entry><summary>Faster parsing.</summary></entry>"
+        "</feed>"
+    )
+
+    elements = partition(str(file_path))
+
+    assert [e.text for e in elements] == ["Release notes", "Faster parsing."]
+    assert all(e.metadata.filetype == "application/xml" for e in elements)
+
+
+def test_auto_partition_malformed_xml_without_declaration_as_text(tmp_path: pathlib.Path):
+    file_path = tmp_path / "malformed.xml"
+    file_path.write_text("<a><b></a>")
+
+    elements = partition(str(file_path))
+
+    assert [e.text for e in elements] == ["<a><b></a>"]
+
+
 # ================================================================================================
 # FILE_TYPE NOT RECOGNIZED OR NOT SUPPORTED
 # ================================================================================================
