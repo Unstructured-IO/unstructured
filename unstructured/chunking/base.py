@@ -8,6 +8,7 @@ import heapq
 import itertools
 import math
 import uuid
+from bisect import bisect_left
 from functools import cached_property, lru_cache
 from typing import Any, Callable, DefaultDict, Iterable, Iterator, NamedTuple, Sequence, cast
 
@@ -1417,6 +1418,11 @@ class _Chunker:
         return list(iter_orig_elements())
 
 
+# Each range maps part of a split back to the original table. A repeated header can
+# contribute a second range. None means that the source positions cannot be trusted.
+_TableRanges: TypeAlias = tuple[tuple[int, int], ...]
+
+
 class _TableChunker:
     """Responsible for forming chunks, especially splits, from a single-table pre-chunk.
 
@@ -1560,10 +1566,38 @@ class _TableChunker:
         if (first_subtable := next(subtables, None)) is None:
             yield from self._iter_text_only_table_chunks()
             return
-        yield from self._make_table_chunks(
-            itertools.chain((first_subtable,), subtables),
-            num_carried_over_header_rows=splitter.carried_over_header_row_count,
-        )
+        header_count = splitter.carried_over_header_row_count
+
+        def _splits() -> Iterator[tuple[str, str, _TableRanges | None]]:
+            # -- HTML splits consume consecutive rows, cells or cell fragments. Never search
+            # -- ahead for a label: separate cells can have identical text but different URLs.
+            source = self._table.text
+            aligned = (
+                self._table_links is not None
+                and html_table.text == source.strip()
+                and html_table.caption_text == splitter._caption_text
+            )
+            pos = len(source) - len(source.lstrip()) if aligned else 0
+            header = splitter._header_text if header_count else ""
+            caption = html_table.caption_text if header and aligned else ""
+            header_start = pos + (len(caption) + 1 if caption else 0)
+            for i, (text, html) in enumerate(itertools.chain((first_subtable,), subtables)):
+                if not aligned:
+                    yield text, html, None
+                    continue
+                body = text.removeprefix(header + " ") if i and header else text
+                while pos < len(source) and source[pos].isspace():
+                    pos += 1
+                end = pos + len(body)
+                ranges: _TableRanges = ((pos, end),)
+                aligned = source.startswith(body, pos)
+                if i and header:
+                    aligned = aligned and source.startswith(header, header_start)
+                    ranges = ((header_start, header_start + len(header)), (pos, end))
+                yield text, html, ranges if aligned else None
+                pos = end
+
+        yield from self._make_table_chunks(_splits(), header_count)
 
     def _iter_text_only_table_chunks(self) -> Iterator[TableChunk]:
         """Split oversized text-only table (no text-as-html) into chunks.
@@ -1572,11 +1606,15 @@ class _TableChunker:
         `False`.
         """
 
-        def _iter_text_splits() -> Iterator[tuple[str, None]]:
+        def _iter_text_splits() -> Iterator[tuple[str, None, _TableRanges | None]]:
             text_remainder = self._text_with_overlap
+            source = self._table.text
+            end = len(source.rstrip())
             split = self._opts.split
             prefix_len = len(self._overlap_prefix) + 1 if self._overlap_prefix else 0
             while text_remainder:
+                # -- the remainder includes any overlap, even when the same words repeat --
+                start = end - len(text_remainder)
                 # -- split off the next chunk-worth of characters into a TableChunk --
                 if prefix_len and not self._opts.use_token_counting:
                     chunk_text, text_remainder = split(
@@ -1585,16 +1623,19 @@ class _TableChunker:
                 else:
                     chunk_text, text_remainder = split(text_remainder)
                 prefix_len = 0
-                yield chunk_text, None
+                if self._table_links and start >= 0 and source.startswith(chunk_text, start):
+                    yield chunk_text, None, ((start, start + len(chunk_text)),)
+                else:
+                    yield chunk_text, None, None
 
         yield from self._make_table_chunks(_iter_text_splits())
 
     def _make_table_chunks(
         self,
-        text_html_pairs: Iterator[tuple[str, str | None]],
+        splits: Iterator[tuple[str, str | None, _TableRanges | None]],
         num_carried_over_header_rows: int = 0,
     ) -> Iterator[TableChunk]:
-        """Form `TableChunk` objects from (text, html) pairs.
+        """Form `TableChunk` objects from (text, html, source ranges) triples.
 
         Handles `is_continuation` and chunk sequencing metadata (`table_id`, `chunk_index`)
         so the original table can be reconstructed from its chunks. Carries
@@ -1603,20 +1644,19 @@ class _TableChunker:
         table_id = str(uuid.uuid4())
         carried_header_row_count = max(0, num_carried_over_header_rows)
         # -- each chunk split from a very large table would repeat it in `.orig_elements`; look
-        # -- ahead one pair because some split paths still produce a single chunk.
-        text_html_pairs = iter(text_html_pairs)
-        first_pairs = list(itertools.islice(text_html_pairs, 2))
+        # -- ahead one split because some split paths still produce a single chunk.
+        first_splits = list(itertools.islice(splits, 2))
         size = _payload_size(self._table)
         omit_orig_elements = (
-            len(first_pairs) > 1
+            len(first_splits) > 1
             and self._opts.include_orig_elements
             and size > SPLIT_ORIG_ELEMENTS_MAX_CHARS
         )
         if omit_orig_elements:
             _warn_orig_elements_omitted(size)
 
-        for chunk_index, (text, html) in enumerate(itertools.chain(first_pairs, text_html_pairs)):
-            metadata = self._metadata
+        for chunk_index, (text, html, ranges) in enumerate(itertools.chain(first_splits, splits)):
+            metadata = self._metadata_for_ranges(ranges)
             if omit_orig_elements:
                 metadata.orig_elements = None
             if html is not None:
@@ -1634,8 +1674,30 @@ class _TableChunker:
             chunk.metadata.chunk_index = chunk_index
             yield chunk
 
+    @cached_property
+    def _table_links(self) -> list[tuple[int, str, str]] | None:
+        """Ordered, disjoint links with reliable positions, or None for legacy metadata."""
+        meta = self._table.metadata
+        starts, labels, urls = meta.link_start_indexes, meta.link_texts, meta.link_urls
+        if not starts or not labels or not urls:
+            return None
+        if len(starts) != len(labels) or len(labels) != len(urls):
+            return None
+        links = list(zip(starts, labels, urls, strict=True))
+        end = 0
+        for start, label, _ in links:
+            if not isinstance(start, int) or start < end or not isinstance(label, str) or not label:
+                return None
+            if not self._table.text.startswith(label, start):
+                return None
+            end = start + len(label)
+        return links
+
     @property
     def _metadata(self) -> ElementMetadata:
+        return self._metadata_for_ranges(None)
+
+    def _metadata_for_ranges(self, ranges: _TableRanges | None) -> ElementMetadata:
         """The base `.metadata` value for chunks formed from this pre-chunk.
 
         The term "base" here means that other metadata fields will be added, depending on the
@@ -1646,7 +1708,21 @@ class _TableChunker:
         differently for each chunk formed from this pre-chunk.
         """
         CS = ConsolidationStrategy
-        metadata = copy.deepcopy(self._table.metadata)
+        metadata = copy.copy(self._table.metadata)
+        if ranges and (links := self._table_links):
+            labels: list[str] = []
+            urls: list[str] = []
+            for left, right in ranges:
+                # -- one link starting before the range may extend into it --
+                i = max(0, bisect_left(links, left, key=lambda link: link[0]) - 1)
+                while i < len(links) and links[i][0] < right:
+                    pos, label, url = links[i]
+                    if pos + len(label) > left:
+                        labels.append(label[max(0, left - pos) : right - pos])
+                        urls.append(url)
+                    i += 1
+            metadata.link_texts = labels or None
+            metadata.link_urls = urls or None
 
         # -- drop metadata fields not appropriate for chunks, in particular
         # -- parent_id's will not reliably point to an existing element
@@ -1658,6 +1734,8 @@ class _TableChunker:
         for field_name in drop_field_names:
             setattr(metadata, field_name, None)
 
+        # -- deep-copy only the retained fields, not all of the source table's links --
+        metadata = copy.deepcopy(metadata)
         if self._opts.include_orig_elements:
             metadata.orig_elements = self._orig_elements
         return metadata
