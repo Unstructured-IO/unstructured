@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 from oxmsg import Message
+from oxmsg.attachment import Attachment
 
 from test_unstructured.unit_utils import (
     FixtureRequest,
@@ -19,6 +20,7 @@ from test_unstructured.unit_utils import (
 )
 from unstructured.chunking.title import chunk_by_title
 from unstructured.documents.elements import (
+    DataSourceMetadata,
     ElementMetadata,
     ListItem,
     NarrativeText,
@@ -26,6 +28,7 @@ from unstructured.documents.elements import (
 )
 from unstructured.partition.common import UnsupportedFileFormatError
 from unstructured.partition.msg import MsgPartitionerOptions, _split_addresses, partition_msg
+from unstructured.staging.base import elements_to_json
 
 EXPECTED_MSG_OUTPUT = [
     NarrativeText(text="This is a test email to use for unit tests."),
@@ -240,6 +243,32 @@ def test_partition_msg_can_process_attachments():
         "ListItem",
         "ListItem",
     ]
+
+
+@pytest.mark.parametrize("data_source_metadata", [None, DataSourceMetadata(version="2")])
+def test_partition_msg_does_not_take_url_or_data_source_from_an_attachment(
+    request: FixtureRequest, data_source_metadata: DataSourceMetadata | None
+):
+    element = NarrativeText(
+        "The quick brown fox jumps over the lazy dog.",
+        metadata=ElementMetadata(
+            data_source=DataSourceMetadata(permissions_data=[{"read": ["everyone"]}]),
+            url="https://example.com/report.pdf",
+        ),
+    )
+    property_mock(request, Attachment, "file_name", return_value="elements.json")
+    property_mock(
+        request, Attachment, "file_bytes", return_value=elements_to_json([element]).encode()
+    )
+
+    elements = partition_msg(
+        example_doc_path("fake-email-attachment.msg"), data_source_metadata=data_source_metadata
+    )
+
+    attached = [e for e in elements if e.metadata.filename == "elements.json"]
+    assert [e.text for e in attached] == [element.text]
+    assert attached[0].metadata.url is None
+    assert attached[0].metadata.data_source == data_source_metadata
 
 
 def test_partition_msg_silently_skips_attachments_it_cannot_partition(request: FixtureRequest):
