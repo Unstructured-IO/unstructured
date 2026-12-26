@@ -261,8 +261,10 @@ class _HtmlPartitioner:
             yield e
 
     def _iter_v1_elements(self) -> Iterator[Element]:
-        root = self._main
         try:
+            # -- `_main` walks a `<main>` to see whether it yields anything, so a recursion
+            # -- error during that walk has to get the same nesting-depth note as the parse. --
+            root = self._main
             yield from root.iter_elements()
         except RecursionError as exc:
             exc.add_note(
@@ -324,7 +326,9 @@ class _HtmlPartitioner:
             etree.strip_elements(root, ["header", "footer"], with_tail=False)
 
         # -- jump to the core content if the document indicates where it is --
-        if (main := root.find(".//main")) is not None:
+        if (main := root.find(".//main")) is not None and _flow_has_extractable_content(
+            cast(Flow, main)
+        ):
             return cast(Flow, main)
         if (body := root.find(".//body")) is not None:
             return cast(Flow, body)
@@ -346,3 +350,12 @@ class _HtmlPartitioner:
             ontology, add_img_alt_text=self._opts.add_img_alt_text
         )
         return unstructured_elements
+
+
+def _flow_has_extractable_content(node: Flow) -> bool:
+    """True when parsing `node` would emit at least one document element.
+
+    Raw text is not enough: tags such as `<nav>` and `<form>` are dropped by the HTML parser, so a
+    `<main>` that holds only that text would otherwise hide the rest of the body.
+    """
+    return next(node.iter_elements(), None) is not None
