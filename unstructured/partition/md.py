@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import re
 import xml.etree.ElementTree as etree
-from itertools import islice
 from typing import IO, Any, Optional
 
 import markdown
@@ -37,6 +36,8 @@ _DEFAULT_MARKDOWN_EXTENSIONS: list[str] = ["tables", "fenced_code"]
 _LIST_START_RE = re.compile(r"[ ]{0,3}(?:[*+-]|1\.)[ ][*+ -]*[^*+ \n-]")
 # -- what a list of plain text consists of --
 _LIST_TAGS = {"ul", "ol", "li"}
+# -- an item like "- [docs]: https://example.com", which defines a link and leaves no text --
+_DEFINITION_RE = re.compile(r"^[ >*+\-\d.]*\[[^\[\]]*\]:", re.MULTILINE)
 
 
 def _bare_line(line: str) -> str:
@@ -161,9 +162,11 @@ class _ListOrTableAfterTextProcessor(BlockProcessor):
     blank line before it would become part of the paragraph. CommonMark and GitHub do not need the
     blank line.
 
-    A list with code in it stays in the paragraph, because Python-Markdown would read the code as
-    text, headings and more lists. So does a list or a table with a line that is also in
-    `code_lines`, wherever in the document that is.
+    Only a table or a plain list ends the paragraph. A list with code in it stays in the paragraph,
+    because Python-Markdown would read the code as text, headings and more lists. So does a list or
+    a table with a line that is also in `code_lines`, wherever in the document that is.
+
+    What comes after the list or the table is read as it would be after the paragraph.
     """
 
     def __init__(self, parser: BlockParser, code_lines: set[str]):
@@ -171,7 +174,7 @@ class _ListOrTableAfterTextProcessor(BlockProcessor):
         self.code_lines = code_lines
 
     def test(self, parent: etree.Element, block: str) -> bool:
-        # -- `run` looks at the next block, but gets the blocks of a list item one at a time --
+        # -- text in a list item or a definition is left to Python-Markdown --
         return "\n" in block and parent.tag not in ("ul", "ol", "li", "dd")
 
     def run(self, parent: etree.Element, blocks: list[str]) -> bool:
@@ -187,22 +190,24 @@ class _ListOrTableAfterTextProcessor(BlockProcessor):
 
         if not self.code_lines.isdisjoint(map(_bare_line, lines[start:])):
             return False
-        # -- an indented block is code after a paragraph, but would be text in the last item --
-        next_block = next(filter(str.strip, islice(blocks, 1, None)), "")
-        if next_block.lstrip("\n").startswith(" " * self.tab_length):
-            return False
 
         rest = "\n".join(lines[start:])
-        if not processor.test(parent, rest):
+        if _DEFINITION_RE.search(rest) or not processor.test(parent, rest):
             return False
         found = etree.Element("div")
         processor.run(found, [rest])
+        # -- a list processor from a caller's `extensions` can refuse the list after all --
+        if len(found) != 1:
+            return False
         # -- a line like "===" makes the item before it a heading --
         if found[0].tag != "table" and any(e.tag not in _LIST_TAGS for e in found[0].iter()):
             return False
 
         self.parser.parseBlocks(parent, ["\n".join(lines[:start])])
         parent.append(found[0])
+        # -- An indented block is code after a paragraph, but after a list it is part of an item.
+        # -- With an empty paragraph here, the rest is read as it would be without the split.
+        etree.SubElement(parent, "p").text = ""
         del blocks[0]
         return True
 
