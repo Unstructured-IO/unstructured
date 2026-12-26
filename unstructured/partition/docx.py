@@ -269,14 +269,15 @@ class DocxPartitionerOptions:
         """The python-docx `Document` object loaded from file or filename.
 
         Content python-docx would skip because a wrapper element encloses it is lifted into place
-        first; see `_unwrap_nested_content()`. An equation is replaced with its text; see
-        `_render_equations()`.
+        first; see `_unwrap_nested_content()`. An inserted symbol and an equation are replaced with
+        their text; see `_render_symbols()` and `_render_equations()`.
         """
         document = docx.Document(self._docx_file)
         for part in document.part.package.iter_parts():
             if isinstance(part, (DocumentPart, HeaderPart, FooterPart)):
                 _unwrap_nested_content(part.element)
                 _unwrap_ruby_base(part.element)
+                _render_symbols(part.element)
                 _render_legacy_checkboxes(part.element)
                 _render_equations(part.element)
         return document
@@ -1541,6 +1542,71 @@ def _unwrap_ruby_base(root: BaseOxmlElement) -> None:
         ]
         index = parent.index(ruby)
         parent[index : index + 1] = children
+
+
+# -- Unicode text for the characters of the fonts Word inserts symbols from, by character code --
+_SYMBOL_FONT_CHARS: dict[str, dict[int, str]] = {
+    "symbol": {
+        **dict(
+            enumerate(
+                " !∀#∃%&∋()∗+,−./0123456789:;<=>?"
+                "≅ΑΒΧΔΕΦΓΗΙϑΚΛΜΝΟΠΘΡΣΤΥςΩΞΨΖ[∴]⊥_"
+                "‾αβχδεφγηιϕκλμνοπθρστυϖωξψζ{|}∼",
+                start=0x20,
+            )
+        ),
+        **dict(
+            enumerate(
+                "€ϒ′≤⁄∞ƒ♣♦♥♠↔←↑→↓°±″≥×∝∂•÷≠≡≈…⏐⎯↵ℵℑℜ℘⊗⊕∅∩∪⊃⊇⊄⊂⊆∈∉∠∇®©™∏√⋅¬∧∨⇔⇐⇑⇒⇓◊⟨®©™∑⎛⎜⎝⎡⎢⎣⎧⎨⎩⎪",
+                start=0xA0,
+            )
+        ),
+        **dict(enumerate("⟩∫⌠⎮⌡⎞⎟⎠⎤⎥⎦⎫⎬⎭", start=0xF1)),
+    },
+    # -- check marks and boxes, bullets, numbers, and what AutoCorrect makes of "-->" and ":)" --
+    "wingdings": {
+        **dict(enumerate("☺😐☹", start=0x4A)),
+        0x6C: "●",
+        0x6E: "■",
+        0x6F: "☐",
+        0x78: "☒",
+        **dict(enumerate("⓪①②③④⑤⑥⑦⑧⑨⑩⓿❶❷❸❹❺❻❼❽❾❿", start=0x80)),
+        0x9F: "•",
+        0xA7: "▪",
+        0xA8: "☐",
+        0xD8: "➢",
+        **dict(enumerate("←→↑↓↖↗↙↘⬅➔⬆⬇", start=0xDF)),
+        **dict(enumerate("⇦⇨⇧⇩⇔", start=0xEF)),
+        **dict(enumerate("✗✓☒☑", start=0xFB)),
+    },
+    "wingdings 2": {**dict(enumerate("✗✓☒☑☒☒", start=0x4F)), 0xA3: "☐"},
+}
+
+
+def _render_symbols(root: BaseOxmlElement) -> None:
+    """Replace each `w:sym` with a `w:t` that holds the character it shows.
+
+    Word stores a character inserted from a symbol font as the font and a character code, which
+    python-docx skips. The code of a symbol font can be shifted into the Private Use Area by adding
+    0xF000. A symbol font character that has no entry in `_SYMBOL_FONT_CHARS` stays left out.
+    """
+    for sym in list(root.iter(_W + "sym")):
+        value = sym.get(_W + "char", "")
+        if not re.fullmatch(r"[0-9A-Fa-f]{4}", value):
+            continue
+        code = int(value, 16)
+        font = sym.get(_W + "font", "").lower()
+        if font in _SYMBOL_FONT_CHARS:
+            char = _SYMBOL_FONT_CHARS[font].get(code - 0xF000 if code >= 0xF000 else code)
+        elif font.startswith(("wingdings", "webdings")) or not chr(code).isprintable():
+            char = None
+        else:
+            char = chr(code)
+        if char is None:
+            continue
+        text = OxmlElement("w:t")
+        text.text = char
+        sym.getparent().replace(sym, text)
 
 
 def _render_equations(root: BaseOxmlElement) -> None:
