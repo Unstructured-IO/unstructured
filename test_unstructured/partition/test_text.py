@@ -862,3 +862,56 @@ def test_partition_text_detects_more_than_3_languages():
     )
     langs = [e.metadata.languages[0] for e in elements if e.metadata.languages]
     assert len(langs) > 10
+
+
+@pytest.mark.parametrize(
+    "paragraphs",
+    [
+        [
+            "भारत एक विशाल देश है। इसकी राजधानी नई दिल्ली है।",
+            "हिंदी सबसे अधिक बोली जाने वाली भाषा है। गंगा पवित्र नदी है।",
+            "हिमालय उत्तर में स्थित है। वह बहुत ऊँचा है।",
+            "मुंबई देश की आर्थिक राजधानी मानी जाती है। यहाँ फिल्में बनती हैं।",
+            "दिल्ली में सरकार की बैठकें होती हैं। संसद भी यहीं है।",
+            "किसान खेतों में मेहनत करते हैं। वे अनाज उगाते हैं।",
+        ],
+        [
+            "বাংলা একটি সুন্দর ভাষা। এটি অনেক মানুষ বলে।",
+            "কলকাতা পশ্চিমবঙ্গের রাজধানী। এখানে অনেক মানুষ থাকে।",
+            "রবীন্দ্রনাথ ঠাকুর নোবেল পুরস্কার পেয়েছিলেন। তিনি কবি ছিলেন।",
+        ],
+    ],
+    ids=["hindi", "bengali"],
+)
+def test_partition_text_classifies_hindi_and_bengali_paragraphs_as_narrative_text(paragraphs):
+    elements = partition_text(text="\n\n".join(paragraphs))
+
+    assert elements == [NarrativeText(text=paragraph) for paragraph in paragraphs]
+
+
+# -- Combining marks count as letters in every script. These are not split into sentences by the
+# -- danda rule, so a paragraph is narrative only if the English tagger finds a verb in it. --
+@pytest.mark.parametrize(
+    ("text", "expected_type"),
+    [
+        (
+            # -- UDHR article 1 --
+            "മനുഷ്യരെല്ലാവരും തുല്യാവകാശങ്ങളോടും അന്തസ്സോടും സ്വാതന്ത്ര്യത്തോടുംകൂടി ജനിച്ചിട്ടുള്ളവരാണ്\u200c. "
+            "അന്യോന്യം ഭ്രാതൃഭാവത്തോടെ പെരുമാറുവാനാണ്\u200c മനുഷ്യന്നു വിവേകബുദ്ധിയും മനസ്സാക്ഷിയും സിദ്ധമായിരിക്കുന്നത്\u200c.",
+            NarrativeText,
+        ),
+        (
+            "မြန်မာနိုင်ငံသည် အရှေ့တောင်အာရှတွင် တည်ရှိသည်။ နေပြည်တော်သည် မြန်မာနိုင်ငံ၏ မြို့တော် ဖြစ်သည်။",
+            NarrativeText,
+        ),
+        ("မြန်မာနိုင်ငံ", Title),
+    ],
+    ids=["malayalam-paragraph", "burmese-paragraph", "burmese-short-line"],
+)
+def test_partition_text_classifies_mark_dense_scripts(text, expected_type):
+    assert partition_text(text=text) == [expected_type(text=text)]
+
+
+@pytest.mark.parametrize("text", ["⭐️⭐️⭐️⭐️⭐️", "1️⃣ 2️⃣ 3️⃣"])
+def test_partition_text_keeps_emoji_only_lines_as_text(text):
+    assert partition_text(text=text) == [Text(text=text)]

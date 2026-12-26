@@ -403,3 +403,24 @@ def test_the_install_lock_serializes_separate_process_groups(tmp_path: Path):
     assert [worker.returncode for worker in workers] == [0, 0], output
     installs = list(logs.iterdir())
     assert len(installs) == 1, "exactly one worker may install, got " + repr(output)
+
+
+def test_sent_tokenize_splits_on_danda_and_double_danda():
+    assert tokenize.sent_tokenize("हिंदी सबसे अधिक बोली जाने वाली भाषा है। गंगा पवित्र नदी है।") == [
+        "हिंदी सबसे अधिक बोली जाने वाली भाषा है।",
+        "गंगा पवित्र नदी है।",
+    ]
+    assert tokenize.sent_tokenize("राम वन को गए॥ सीता साथ गईं॥") == [
+        "राम वन को गए॥",
+        "सीता साथ गईं॥",
+    ]
+
+
+def test_sent_tokenize_splits_on_danda_followed_by_newline():
+    # -- the newline is consumed, and a verse number becomes its own short segment --
+    assert tokenize.sent_tokenize("राम वन को गए।\nसीता साथ गईं॥ १ ॥\nलक्ष्मण भी गए।") == [
+        "राम वन को गए।",
+        "सीता साथ गईं॥",
+        "१ ॥",
+        "लक्ष्मण भी गए।",
+    ]
