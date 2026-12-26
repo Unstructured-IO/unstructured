@@ -5,6 +5,7 @@ from typing import IO, Any, Optional
 
 import markdown
 from markdown.extensions import Extension
+from markdown.extensions.attr_list import get_attrs_and_remainder
 from markdown.extensions.fenced_code import FencedBlockPreprocessor
 from markdown.preprocessors import Preprocessor
 
@@ -39,37 +40,63 @@ class _FenceInfoPreprocessor(Preprocessor):
     """
 
     FENCE_RE = re.compile(r"(?P<fence>`{3,}(?=[^`]*$)|~{3,})[ ]*\.?(?P<lang>[\w#.+-]*)")
+    CLOSING_FENCE_RE = re.compile(r"(?P<indent>[ ]{0,3})(?P<fence>`{3,}|~{3,})[ ]*")
 
     def run(self, lines: list[str]) -> list[str]:
         out = list(lines)
-        unclosed: set[str] = set()
+        closers = [
+            (idx, match["indent"], match["fence"])
+            for idx, line in enumerate(lines)
+            if (match := self.CLOSING_FENCE_RE.fullmatch(line))
+        ]
+        next_closer = 0
+        unclosed: set[tuple[str, bool]] = set()
 
-        def closing_idx(start: int, pattern: str) -> int | None:
-            """Index of the first line from `start` on that `pattern` matches, None without one."""
-            if pattern not in unclosed:
-                for idx in range(start, len(lines)):
-                    if re.fullmatch(pattern, lines[idx]):
+        def closing_idx(fence: str, exact: bool) -> int | None:
+            """Index of the next line that closes `fence`, None without one."""
+            if (fence, exact) not in unclosed:
+                for n in range(next_closer, len(closers)):
+                    idx, indent, closer = closers[n]
+                    if closer == fence and not indent:
                         return idx
-                # -- so no later line matches it either --
-                unclosed.add(pattern)
+                    if not exact and closer.startswith(fence):
+                        return idx
+                # -- so no later line closes it either --
+                unclosed.add((fence, exact))
             return None
 
         i = 0
         while i < len(lines):
+            while next_closer < len(closers) and closers[next_closer][0] <= i:
+                next_closer += 1
             end = None
             if fence_match := re.match(r"`{3,}|~{3,}", lines[i]):
                 fence = fence_match.group()
-                if FencedBlockPreprocessor.FENCED_BLOCK_RE.match(f"{lines[i]}\n{fence}"):
+                opening_fence = None
+                if self._is_accepted(lines[i], fence):
+                    opening_fence = lines[i]
                     # -- `fenced_code` only closes a block with the same fence --
-                    end = closing_idx(i + 1, f"{fence}[ ]*")
+                    end = closing_idx(fence, exact=True)
                 elif match := self.FENCE_RE.match(lines[i]):
+                    opening_fence = f"{fence}{match['lang']}"
+                if opening_fence is not None and end is None:
                     # -- the closing fence can also be indented or longer, which `fenced_code`
                     # -- does not accept
-                    end = closing_idx(i + 1, f"[ ]{{0,3}}{fence}{fence[0]}*[ ]*")
+                    end = closing_idx(fence, exact=False)
                     if end is not None:
-                        out[i], out[end] = f"{fence}{match['lang']}", fence
+                        out[i], out[end] = opening_fence, fence
             i = (i if end is None else end) + 1
         return out
+
+    @staticmethod
+    def _is_accepted(line: str, fence: str) -> bool:
+        """True when `fenced_code` reads `line` as the opening fence of a block."""
+        match = FencedBlockPreprocessor.FENCED_BLOCK_RE.match(f"{line}\n{fence}")
+        if match is None:
+            return False
+        # -- it skips a block with text after the braces, e.g. "```{.js} {1,3}" --
+        attrs = match["attrs"]
+        return not attrs or not get_attrs_and_remainder(attrs)[1]
 
 
 def _validate_markdown_extensions(extensions: Any) -> list[Any]:
@@ -172,10 +199,10 @@ def partition_md(
     )
 
     md = markdown.Markdown(extensions=extensions)
-    if "fenced_code_block" in md.preprocessors and isinstance(
-        # -- another extension can register its own, which may use the whole info string --
-        md.preprocessors["fenced_code_block"],
-        FencedBlockPreprocessor,
+    # -- another extension can register its own preprocessor, which may use the whole info string --
+    if (
+        "fenced_code_block" in md.preprocessors
+        and type(md.preprocessors["fenced_code_block"]) is FencedBlockPreprocessor
     ):
         # -- just before `fenced_code`, which has priority 25 --
         md.preprocessors.register(_FenceInfoPreprocessor(md), "fence_info", 26)

@@ -8,7 +8,7 @@ from unittest.mock import patch
 import markdown
 import pytest
 from markdown.extensions import Extension
-from markdown.extensions.fenced_code import FencedCodeExtension
+from markdown.extensions.fenced_code import FencedBlockPreprocessor, FencedCodeExtension
 from markdown.preprocessors import Preprocessor
 from pytest_mock import MockFixture
 
@@ -467,6 +467,42 @@ def test_partition_md_closes_a_code_fence_with_an_indented_or_longer_one(closing
     ]
 
 
+def test_partition_md_closes_a_plain_code_fence_with_an_indented_one_before_a_later_block():
+    """The later block's closing fence is rewritten, so it must not close the first block."""
+    text = '```bash\nnpm i\n  ```\n\n## Next\n\nStart the server.\n\n```js title="a.js"\nx\n  ```\n'
+
+    elements = partition_md(text=text)
+
+    assert [(e.category, e.text) for e in elements] == [
+        (ElementType.CODE_SNIPPET, "npm i"),
+        (ElementType.TITLE, "Next"),
+        (ElementType.NARRATIVE_TEXT, "Start the server."),
+        (ElementType.CODE_SNIPPET, "x"),
+    ]
+
+
+def test_partition_md_keeps_a_fence_inside_a_block_closed_by_an_indented_one_as_written():
+    text = '```python\n```js title="inner.js"\nx = 1\n  ```\n'
+
+    elements = partition_md(text=text)
+
+    assert [(e.category, e.text) for e in elements] == [
+        (ElementType.CODE_SNIPPET, '```js title="inner.js"\nx = 1')
+    ]
+
+
+def test_partition_md_reads_a_code_fence_with_text_after_its_braces():
+    text = "```{.js} {1,3}\nx = 1\n```\n\n## Next\n\nStart the server.\n"
+
+    elements = partition_md(text=text)
+
+    assert [(e.category, e.text) for e in elements] == [
+        (ElementType.CODE_SNIPPET, "x = 1"),
+        (ElementType.TITLE, "Next"),
+        (ElementType.NARRATIVE_TEXT, "Start the server."),
+    ]
+
+
 def test_partition_md_keeps_a_fence_inside_a_block_with_backticks_in_its_attributes():
     text = '````{.md title="`a`"}\n```py title="b.py"\nx = 1\n```\n````\n'
 
@@ -477,11 +513,17 @@ def test_partition_md_keeps_a_fence_inside_a_block_with_backticks_in_its_attribu
     ]
 
 
-def test_partition_md_passes_the_whole_info_string_to_another_fence_extension():
+@pytest.mark.parametrize("base", [Preprocessor, FencedBlockPreprocessor])
+def test_partition_md_passes_the_whole_info_string_to_another_fence_extension(
+    base: type[Preprocessor],
+):
     """`pymdownx.superfences` registers its own `fenced_code_block`, which reads `title`."""
     seen: list[str] = []
 
-    class OtherPreprocessor(Preprocessor):
+    class OtherPreprocessor(base):
+        def __init__(self, md: markdown.Markdown):
+            Preprocessor.__init__(self, md)
+
         def run(self, lines: list[str]) -> list[str]:
             seen.extend(lines)
             return lines
