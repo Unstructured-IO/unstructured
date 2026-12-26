@@ -1122,6 +1122,50 @@ def test_partition_docx_labels_a_list_whose_levels_are_in_a_list_style(tmp_path)
     ]
 
 
+@pytest.mark.parametrize(
+    ("style_link", "bound_num_id", "expected"),
+    [
+        # -- two definitions name the style, and the style points to the second --
+        ('<w:styleLink w:val="Clauses"/>', "2", "b) Scope"),
+        # -- the style points to a definition that does not name it --
+        ("", "2", "b) Scope"),
+        # -- the style points to the list that uses it, so only the names are left --
+        ('<w:styleLink w:val="Clauses"/>', "3", "2. Scope"),
+        # -- the style points to a list that does not exist --
+        ('<w:styleLink w:val="Clauses"/>', "9", "2. Scope"),
+    ],
+)
+def test_partition_docx_finds_the_levels_of_a_list_style_through_the_style(
+    tmp_path, style_link: str, bound_num_id: str, expected: str
+):
+    numbering_xml = (
+        f"<w:numbering {_W_NS}>"
+        f'<w:abstractNum w:abstractNumId="0">{style_link}'
+        + _lvl_xml(0, "decimal", "%1.", start=2)
+        + f'</w:abstractNum><w:abstractNum w:abstractNumId="1">{style_link}'
+        + _lvl_xml(0, "lowerLetter", "%1)", start=2)
+        + "</w:abstractNum>"
+        '<w:abstractNum w:abstractNumId="2"><w:numStyleLink w:val="Clauses"/></w:abstractNum>'
+        '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>'
+        '<w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>'
+        '<w:num w:numId="3"><w:abstractNumId w:val="2"/></w:num>'
+        "</w:numbering>"
+    )
+    path = _numbered_docx(tmp_path, [("Scope", 3, 0)], numbering_xml=numbering_xml)
+    document = docx.Document(path)
+    document.styles.element.append(
+        parse_xml(
+            f'<w:style {_W_NS} w:type="numbering" w:styleId="Clauses"><w:name w:val="Clauses"/>'
+            f'<w:pPr><w:numPr><w:numId w:val="{bound_num_id}"/></w:numPr></w:pPr></w:style>'
+        )
+    )
+    document.save(path)
+
+    (element,) = partition_docx(path)
+
+    assert element.text == expected
+
+
 def test_partition_docx_does_not_label_a_list_that_references_a_missing_list_style(tmp_path):
     numbering_xml = (
         f"<w:numbering {_W_NS}>"
