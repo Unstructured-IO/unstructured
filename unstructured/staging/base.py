@@ -215,12 +215,26 @@ def elements_from_dicts(element_dicts: Iterable[dict[str, Any]]) -> list[Element
 
         if item.get("type") in TYPE_TO_TEXT_ELEMENT_MAP:
             ElementCls = TYPE_TO_TEXT_ELEMENT_MAP[item["type"]]
-            elements.append(ElementCls(text=item["text"], element_id=element_id, metadata=metadata))
+            elements.append(
+                ElementCls(
+                    text=item["text"],
+                    element_id=element_id,
+                    metadata=metadata,
+                    embeddings=copy(item.get("embeddings")),
+                )
+            )
         elif item.get("type") == "TableChunk":
             # -- not in TYPE_TO_TEXT_ELEMENT_MAP (the map also feeds the COCO category
             # -- vocabulary); special-cased like CheckBox so serialized chunker output can
             # -- rehydrate and feed `reconstruct_table_from_chunks()` (see PR #4291) --
-            elements.append(TableChunk(text=item["text"], element_id=element_id, metadata=metadata))
+            elements.append(
+                TableChunk(
+                    text=item["text"],
+                    element_id=element_id,
+                    metadata=metadata,
+                    embeddings=copy(item.get("embeddings")),
+                )
+            )
         elif item.get("type") == "CheckBox":
             elements.append(
                 CheckBox(checked=item["checked"], element_id=element_id, metadata=metadata)
@@ -808,6 +822,8 @@ def convert_to_csv(elements: Iterable[Element]) -> str:
     # NOTE(robinson) - flatten metadata and add it to the table
     for row in rows:
         metadata = row.pop("metadata")
+        # -- the CSV has no column for the vectors --
+        row.pop("embeddings", None)
         for key, value in flatten_dict(metadata).items():
             if key in table_fieldnames:
                 row[key] = value
