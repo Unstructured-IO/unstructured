@@ -31,6 +31,7 @@ from unstructured.partition.html import partition_html
         ("<mi>x</mi><mo>=</mo><mtext>50% &amp; rising</mtext>", r"x=\text{50\% \& rising}"),
         (
             "<semantics><msup><mi>x</mi><mn>2</mn></msup>"
+            '"'
             '<annotation encoding="application/other">do not duplicate</annotation></semantics>',
             r"{x}^{2}",
         ),
@@ -75,7 +76,31 @@ def test_unsupported_or_malformed_math_keeps_existing_visual_fallback(expression
     assert partition_html(text=html, languages=["eng"])[0].text == "Visual fallback"
 
 
-@pytest.mark.parametrize("expression", ["<mi>x</mi>", "<maction><mi>x</mi></maction>"])
-def test_paired_hidden_mathml_keeps_one_visible_formula(expression):
-    html = f"<p><span>x</span><span hidden><math>{expression}</math></span></p>"
-    assert [e.text for e in partition_html(text=html, languages=["eng"])] == ["x"]
+@pytest.mark.parametrize(
+    ("markup", "expected"),
+    [
+        ("<span>x</span><span hidden><math><mi>x</mi></math></span>", "x"),
+        (
+            '<span>Speed: </span><span class="sr-only"><math alttext="v=d/t"></math></span>',
+            "Speed: v=d/t",
+        ),
+        (
+            '<span class="sr-only"><math><semantics><mi>x</mi>'
+            '<annotation encoding="application/x-tex">y</annotation></semantics></math></span>'
+            '<span class="eqno">(1)</span>',
+            "y(1)",
+        ),
+        (
+            '<span class="MathJax"><nobr><span>x</span></nobr>'
+            '<span class="MJX_Assistive_MathML"><math><mi>x</mi></math></span></span>',
+            "x",
+        ),
+        ("<span>x</span> plus <span hidden><math><mi>y</mi></math></span>", "x plus y"),
+        ('<span><math alttext="x"></math></span><span hidden><math><mi>y</mi></math></span>', "xy"),
+    ],
+)
+def test_paired_hidden_mathml_keeps_one_visible_formula(markup, expected):
+    html = f"<p>Value {markup} remains.</p>"
+    assert [e.text for e in partition_html(text=html, languages=["eng"])] == [
+        f"Value {expected} remains."
+    ]

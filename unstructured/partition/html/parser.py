@@ -1077,8 +1077,14 @@ class Math(Flow, Phrasing):
         """Remove redundant KaTeX visual HTML when usable MathML is present."""
 
         # An assistive copy paired with a visual sibling should not emit a
-        # second formula. Prefer the visible expression even for unsupported math.
+        # second formula. Only suppress the presentation fallback.
         for math in root.iter("math"):
+            if (math.get("alttext") or "").strip() or any(
+                (annotation.get("encoding") or "").strip().lower() in TEX_ENCODINGS
+                and (annotation.text or "").strip()
+                for annotation in math.iter("annotation")
+            ):
+                continue
             wrapper = math.getparent()
             if wrapper is None or wrapper.tag not in ("span", "mjx-assistive-mml"):
                 continue
@@ -1091,15 +1097,23 @@ class Math(Flow, Phrasing):
                 or "hidden" in wrapper.attrib
                 or "display:none" in style
                 or "visibility:hidden" in style
-                or set(classes).intersection({"sr-only", "visually-hidden", "assistive-mml"})
+                or set(classes).intersection(
+                    {"sr-only", "visually-hidden", "assistive-mml", "MJX_Assistive_MathML"}
+                )
             ):
                 continue
-            siblings = (wrapper.getprevious(), wrapper.getnext())
+            previous = wrapper.getprevious()
+            siblings = (
+                (previous, previous.tail if previous is not None else None),
+                (wrapper.getnext(), wrapper.tail),
+            )
             if any(
                 sibling is not None
-                and sibling.tag in ("span", "mjx-math")
+                and not (gap or "").strip()
+                and sibling.tag in ("span", "mjx-math", "nobr")
+                and sibling.find(".//math") is None
                 and "".join(sibling.itertext()).strip()
-                for sibling in siblings
+                for sibling, gap in siblings
             ):
                 math.clear(keep_tail=True)
 
