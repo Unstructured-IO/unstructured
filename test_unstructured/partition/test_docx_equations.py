@@ -21,6 +21,11 @@ def _arg(name: str, text: str) -> str:
     return f"<m:{name}>{_run(text)}</m:{name}>"
 
 
+def _nary(properties: str) -> str:
+    limits = _arg("sub", "a") + _arg("sup", "b")
+    return f"<m:nary><m:naryPr>{properties}</m:naryPr>{limits}{_arg('e', 'x')}</m:nary>"
+
+
 def _math(content: str, tag: str = "oMath"):
     return parse_xml(f"<m:{tag} {nsdecls('m', 'w')}>{content}</m:{tag}>")
 
@@ -134,6 +139,13 @@ def test_partition_docx_leaves_out_a_deleted_structure(structure: str):
             "∑_{i=1}^{n} i",
         ),
         (f"<m:nary><m:sub/><m:sup/>{_arg('e', 'f')}</m:nary>", "∫ f"),
+        (_nary("<m:subHide/>"), "∫^{b} x"),
+        (_nary('<m:subHide m:val="1"/><m:supHide m:val="0"/>'), "∫^{b} x"),
+        (_nary('<m:subHide m:val="off"/><m:supHide m:val="on"/>'), "∫_{a} x"),
+        (_nary('<m:subHide m:val="1"/><m:supHide m:val="1"/>'), "∫ x"),
+        (_nary('<m:subHide m:val="0"/><m:supHide m:val="0"/>'), "∫_{a}^{b} x"),
+        (_nary('<m:subHide m:val="false"/><m:supHide m:val="true"/>'), "∫_{a} x"),
+        (_nary("<m:supHide/>"), "∫_{a} x"),
         (
             f"<m:func><m:fName><m:limLow>{_arg('e', 'lim')}{_arg('lim', 'x→0')}</m:limLow>"
             f"</m:fName>{_arg('e', 'x')}</m:func>",
@@ -249,3 +261,20 @@ def test_partition_docx_reads_an_accent_character(char: str, command: str):
     document.add_paragraph()._p.append(_math(accent))
 
     assert [e.text for e in _partition(document)] == [f"\\{command}{{x}}"]
+
+
+@pytest.mark.parametrize(
+    ("hide_degree", "expected"),
+    [
+        ("<m:degHide/>", r"\sqrt{x}"),
+        ('<m:degHide m:val="1"/>', r"\sqrt{x}"),
+        ('<m:degHide m:val="0"/>', r"\sqrt[3]{x}"),
+        ("", r"\sqrt[3]{x}"),
+    ],
+)
+def test_partition_docx_respects_hidden_radical_degree(hide_degree: str, expected: str):
+    document = docx.Document()
+    radical = f"<m:rad><m:radPr>{hide_degree}</m:radPr>{_arg('deg', '3')}{_arg('e', 'x')}</m:rad>"
+    document.add_paragraph()._p.append(_math(radical))
+
+    assert [e.text for e in _partition(document)] == [expected]

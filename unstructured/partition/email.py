@@ -113,7 +113,7 @@ def _unwrap_flowed_text(text: str, delete_space: bool) -> str:
     A line is joined only to one with the same quote depth, the number of ">" it starts with, and
     the joined line keeps a single quote prefix. The "-- " above a signature is not a wrapped line.
     A blank line always ends the paragraph, even when the line before it ends with a space. A line
-    of only spaces counts as blank.
+    of only spaces counts as blank, and so does a quoted line with no text, which loses its ">".
     """
     lines: list[list[str]] = []  # -- the pieces of each unwrapped line --
     open_depth: int | None = None  # -- quote depth of the last line when it's wrapped, or None --
@@ -132,7 +132,7 @@ def _unwrap_flowed_text(text: str, delete_space: bool) -> str:
         if line and depth == open_depth and not is_signature_separator:
             lines[-1].append(content)
         else:
-            lines.append([f"{'>' * depth} ", content] if depth else [content])
+            lines.append([f"{'>' * depth} ", content] if depth and line else [content])
 
         open_depth = depth if is_wrapped else None
 
@@ -544,7 +544,8 @@ class _EmailPartitioner:
                 delete_space = str(body_part.get_param("delsp", "")).lower() == "yes"
                 content = _unwrap_flowed_text(content, delete_space)
                 # -- each line break left is a real one, so don't group lines into paragraphs --
-                partitioning_kwargs = {"paragraph_grouper": False, **partitioning_kwargs}
+                if partitioning_kwargs.get("paragraph_grouper") is None:
+                    partitioning_kwargs = {**partitioning_kwargs, "paragraph_grouper": False}
             yield from partition_text(
                 text=content,
                 metadata_filename=self._ctx.metadata_file_path,

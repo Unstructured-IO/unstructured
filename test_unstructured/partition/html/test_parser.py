@@ -562,6 +562,27 @@ class DescribeListItemBlock:
         assert all(not isinstance(e, ListItem) for e in children)
         assert all(e.metadata.parent_id == item.id for e in children)
 
+    @pytest.mark.parametrize(
+        "content",
+        [
+            "<figure>figure text</figure><p>lead</p><p>second</p>",
+            "<figure>figure text</figure>lead<p>second</p>",
+            "<div><figure>figure text</figure></div>lead<p>second</p>",
+            "<div><figure>figure text</figure>lead</div><p>second</p>",
+        ],
+    )
+    def it_links_a_figure_before_the_leading_text_to_the_list_item(self, content: str):
+        root = etree.fromstring(f"<ul><li>{content}</li></ul>", html_parser)
+
+        figure_text, item, second = root.find("body").iter_elements()
+
+        assert figure_text.text == "figure text"
+        assert item == ListItem("lead")
+        assert item.metadata.category_depth == 1
+        assert item.metadata.parent_id is None
+        assert second.text == "second"
+        assert [e.metadata.parent_id for e in (figure_text, second)] == [item.id] * 2
+
     def it_does_not_collapse_or_reclassify_continuation_blocks(self):
         root = etree.fromstring(
             "<ul><li><p>lead</p>"

@@ -241,6 +241,15 @@ class TextSegment(NamedTuple):
     annotation: Annotation
 
 
+class RubyBaseTextSegment(TextSegment):
+    """A text-segment from inside a `<ruby>`, which had a reading next to it."""
+
+
+def _has_ruby_base_text(text_segments: Iterable[TextSegment]) -> bool:
+    """True when any of `text_segments` is ruby base text other than whitespace."""
+    return any(isinstance(ts, RubyBaseTextSegment) and ts.text.strip() for ts in text_segments)
+
+
 Phrase: TypeAlias = Sequence[TextSegment]
 """Contiguous text-segments formed from text and contiguous phrasing.
 
@@ -334,9 +343,11 @@ class _ElementAccumulator:
         if ElementCls is None:
             ElementCls = derive_element_type_from_text(normalized_text)
             # -- normalized text that contains only a single character is skipped unless it
-            # -- identifies as a list-item
+            # -- identifies as a list-item or is ruby base text, which had a reading next to it --
             if ElementCls is None:
-                return
+                if not _has_ruby_base_text(text_segments):
+                    return
+                ElementCls = Text
             # -- derived ListItem means text starts with a bullet character that needs removing --
             if ElementCls is ListItem:
                 normalized_text = clean_bullets(normalized_text)
@@ -360,8 +371,24 @@ class _ElementAccumulator:
         Delegates to the shared `category_depth_from_html_tag` helper so the v1 and v2 (ontology)
         HTML parsers compute `category_depth` identically.
         """
+        tag = self._element.tag
+        details_ancestor_count = 0
+        if ElementCls is Title:
+            # -- text anywhere in a `<summary>` label, such as inside a wrapping `<p>`, is placed by
+            # -- the `<details>` nesting of that label rather than by its own tag --
+            summary = (
+                self._element
+                if tag == "summary"
+                else next(self._element.iterancestors("summary"), None)
+            )
+            if summary is not None:
+                tag = "summary"
+                details_ancestor_count = sum(1 for _ in summary.iterancestors("details"))
         return category_depth_from_html_tag(
-            ElementCls, self._element.tag, list_ancestor_count=_list_item_depth(self._element)
+            ElementCls,
+            tag,
+            list_ancestor_count=_list_item_depth(self._element),
+            details_ancestor_count=details_ancestor_count,
         )
 
     @property
@@ -563,24 +590,30 @@ class Figure(Flow):
     """
 
     def iter_elements(self) -> Iterator[Element]:
-        """Tell the list items being traversed which elements are this figure's, if there are any.
+        """Tell the list items and links being traversed which elements are this figure's.
 
         A list item links the blocks after its `ListItem` to it, but a figure inside phrasing, like
         `<li><a><figure>`, is generated before the item's text. The item needs to know which of the
-        elements before its `ListItem` came from a figure to link those too.
+        elements before its `ListItem` came from a figure to link those too. A link needs to know
+        so it can annotate its text rather than the figure.
         """
         list_items: list[ListItemBlock] = []
+        anchors: list[Anchor] = []
         for ancestor in self.iterancestors():
             if isinstance(ancestor, Figure):
                 break
             if isinstance(ancestor, ListItemBlock) and ancestor._figure_root_ids is not None:
                 list_items.append(ancestor)
+            elif isinstance(ancestor, Anchor) and ancestor._figure_element_ids is not None:
+                anchors.append(ancestor)
 
-        if not list_items:
-            yield from super().iter_elements()
-            return
+        elements = super().iter_elements()
+        if list_items:
+            elements = iter(set_element_hierarchy(list(elements)))
 
-        for element in set_element_hierarchy(list(super().iter_elements())):
+        for element in elements:
+            for anchor in anchors:
+                anchor._figure_element_ids.add(id(element))
             if element.metadata.parent_id is None:
                 for list_item in list_items:
                     list_item._figure_root_ids.add(id(element))
@@ -595,6 +628,61 @@ class FigureCaptionBlock(Flow):
     """
 
     _ElementCls = FigureCaption
+
+
+class Summary(Heading):
+    """A `<summary>` element, the visible label of a `<details>` disclosure widget.
+
+    The label is a `Title` even when it follows an image (such as an expand/collapse icon) or is
+    wrapped in an ordinary block like `<p>`, `<div>` or `<h3>`, so each widget still starts a new
+    section when chunking by title.
+    """
+
+    def iter_elements(self) -> Iterator[Element]:
+        yield from self._iter_label_elements(self)
+
+    def _iter_label_elements(self, block: Flow) -> Iterator[Element]:
+        """Generate the elements in `block`, making its text a `Title`.
+
+        An image inside the text doesn't split the label. It is generated after the `Title`.
+        """
+        accum = block._element_accum
+        images: list[Element] = []  # -- images since the current run of text began --
+
+        def flush() -> Iterator[Element]:
+            yield from accum.flush(Title)
+            yield from images
+            images.clear()
+
+        q: deque[Flow | Phrasing] = deque(block)
+        text = block.text or ""
+        while True:
+            for node in block._iter_text_segments(text, q):
+                if isinstance(node, TextSegment):
+                    accum.add(node)
+                elif isinstance(node, Image) and accum._normalized_text:
+                    images.append(node)
+                else:
+                    yield from flush()
+                    yield node
+
+            if not q:
+                break
+
+            child = cast(Flow, q.popleft())
+            if isinstance(child, ImageBlock) and accum._normalized_text:
+                images.extend(child.iter_elements())
+            else:
+                yield from flush()
+                # -- descend into a plain or heading wrapper, so label text after an icon inside it
+                # -- is still a `Title`; a table, list, etc. keeps its own type --
+                if type(child) in (Flow, BlockItem, Heading):
+                    yield from self._iter_label_elements(child)
+                else:
+                    yield from child.iter_elements()
+            text = child.tail or ""
+
+        yield from flush()
 
 
 class ListBlock(Flow):
@@ -632,6 +720,8 @@ class ListItemBlock(Flow):
         this link because they have no way to distinguish a block inside this list item from one
         that follows the list.
 
+        A figure before the leading text is generated first, linked to the `ListItem` as well.
+
         An item led by anything other than text, like a heading or an image, gets the normal
         traversal. It can still form a `ListItem` of its own later, like one from bulleted text
         after an image, directly or in a block like `<p>`. The first one is linked to like a leading
@@ -642,10 +732,16 @@ class ListItemBlock(Flow):
         Both cases are traversed in this one generator, so each level of list nesting adds no more
         generators to the stack than the normal traversal does.
         """
-        found = self._find_leading_text(self)
+        leading_figures: list[Figure] = []
+        found = self._find_leading_text(self, leading_figures)
         own_item_depth: int | None = None
         if isinstance(found, tuple):
             list_item, continuations = found
+            for figure in leading_figures:
+                for element in set_element_hierarchy(list(figure.iter_elements())):
+                    if element.metadata.parent_id is None:
+                        element.metadata.parent_id = list_item.id
+                    yield element
             yield list_item
             elements: Iterator[Element] = itertools.chain.from_iterable(continuations)
         else:
@@ -669,7 +765,10 @@ class ListItemBlock(Flow):
             ):
                 list_item = element
                 for held_element in held:
-                    if id(held_element) in self._figure_root_ids:
+                    if (
+                        id(held_element) in self._figure_root_ids
+                        and held_element.metadata.parent_id is None
+                    ):
                         held_element.metadata.parent_id = list_item.id
                 yield from held
                 held.clear()
@@ -690,7 +789,9 @@ class ListItemBlock(Flow):
         self._figure_root_ids = None
         yield from held
 
-    def _find_leading_text(self, block: Flow) -> tuple[Element, list[Iterator[Element]]] | bool:
+    def _find_leading_text(
+        self, block: Flow, figures: list[Figure]
+    ) -> tuple[Element, list[Iterator[Element]]] | bool:
         """The `ListItem` for the text `block` starts with, and generators of the elements after it.
 
         The generators, in order, generate the rest of `block`, including the rest of each wrapper
@@ -698,8 +799,9 @@ class ListItemBlock(Flow):
         its own level of the stack.
 
         Returns True instead when `block` is blank, and False when something other than text comes
-        first. Only removed blocks and blank blocks like an empty paragraph can be skipped to reach
-        the leading text, and wrappers like `<div>` are searched recursively. Blankness is decided
+        first. Only figures, removed blocks and blank blocks like an empty paragraph can be skipped
+        to reach the leading text, and wrappers like `<div>` are searched recursively. Each figure
+        skipped is added to `figures` for the caller to generate. Blankness is decided
         by this same search, so each block is examined once however deeply blank blocks are
         nested. Any text, including text after an empty block, is not blank.
 
@@ -741,7 +843,7 @@ class ListItemBlock(Flow):
             # -- only an ordinary text block can provide the leading text, not a table, image,
             # -- heading, code block, or nested list --
             if type(child) in (Flow, BlockItem):
-                found = self._find_leading_text(child)
+                found = self._find_leading_text(child, figures)
                 if isinstance(found, tuple):
                     list_item, continuations = found
                     continuations.append(block._element_from_text_or_tail(child.tail or "", q))
@@ -749,6 +851,8 @@ class ListItemBlock(Flow):
                     return list_item, continuations
                 if not found:
                     return False
+            elif isinstance(child, Figure):
+                figures.append(child)
             elif not isinstance(child, RemovedBlock):
                 return False
 
@@ -1208,6 +1312,10 @@ class Anchor(Phrasing):
     Provides link annotations.
     """
 
+    # -- `id()` of each element generated by a figure in this link. None unless this link is being
+    # -- traversed. --
+    _figure_element_ids: set[int] | None = None
+
     def iter_text_segments(self, enclosing_emphasis: str = "") -> Iterator[TextSegment | Element]:
         """Generate text segments for contents and tail of this element, when they exist.
 
@@ -1216,35 +1324,47 @@ class Anchor(Phrasing):
 
         When an anchor contains a nested block element, there can be multiple phrases and/or
         elements. Link annotation is only added to the first phrase or element. Otherwise the link
-        annotation would span multiple document-elements.
+        annotation would span multiple document-elements. A figure's elements only get it when no
+        other text in the link can, so a card's title isn't left without the link of its thumbnail.
         """
-        q: deque[Phrase | Element] = deque(self._iter_phrases_and_elements(enclosing_emphasis))
+        self._figure_element_ids = set()
+        items = list(self._iter_phrases_and_elements(enclosing_emphasis))
+        annotated_idx = self._annotated_item_idx(items, self._figure_element_ids)
+        self._figure_element_ids = None
 
-        # -- the first non-whitespace phrase or element gets the link annotation --
-        while q:
-            x = q.popleft()
+        for idx, x in enumerate(items):
             if isinstance(x, Element):
-                yield self._link_annotate_element(x)
-                break
-            else:
-                # -- a whitespace-only phrase will not receive the link annotation (no link text) --
-                if lts := self._link_text_segment(x):
-                    yield lts
-                    break
-                else:
-                    yield from x
-
-        # -- whatever phrases or elements remain are emitted without link annotation --
-
-        while q:
-            x = q.popleft()
-            if isinstance(x, Element):
-                yield x
+                yield self._link_annotate_element(x) if idx == annotated_idx else x
+            elif idx == annotated_idx and (lts := self._link_text_segment(x)):
+                yield lts
             else:
                 yield from x
 
         # -- A tail is emitted when present whether anchor itself was emitted or not --
         yield from self._iter_tail_segment(enclosing_emphasis)
+
+    @staticmethod
+    def _annotated_item_idx(
+        items: list[Phrase | Element], figure_element_ids: set[int]
+    ) -> int | None:
+        """Index in `items` of the phrase or element that gets the link annotation, if any.
+
+        That's the first element or non-whitespace phrase outside a figure. When there is none, or
+        it's an element without text, like an image with no `alt`, it's the first element with text
+        in a figure.
+        """
+        figure_idx: int | None = None
+        for idx, x in enumerate(items):
+            if not isinstance(x, Element):
+                # -- a whitespace-only phrase will not receive the link annotation (no link text) --
+                if _normalize_text("".join(text_segment.text for text_segment in x)):
+                    return idx
+            elif id(x) in figure_element_ids:
+                if figure_idx is None and x.text:
+                    figure_idx = idx
+            else:
+                return idx if x.text else figure_idx
+        return figure_idx
 
     def _iter_phrases_and_elements(self, emphasis: str) -> Iterator[Phrase | Element]:
         """Divide contents (text+children, but not tail) into phrases and document-elements."""
@@ -1326,7 +1446,8 @@ class Anchor(Phrasing):
             )
         )
 
-        return TextSegment(consolidated_text, consolidated_annotations)
+        SegmentCls = RubyBaseTextSegment if _has_ruby_base_text(phrase) else TextSegment
+        return SegmentCls(consolidated_text, consolidated_annotations)
 
 
 class Bold(Phrasing):
@@ -1411,6 +1532,116 @@ class DefaultElement(Flow, Phrasing):
         text or phrasing content before and after it without starting a new paragraph.
         """
         return True
+
+
+class Ruby(DefaultElement):
+    """A `<ruby>` element, base text annotated with a reading like furigana.
+
+    Transparent like any other unrecognized element, but marks the text it contains as ruby base
+    text so a block holding a single annotated character is not skipped. The readings are removed
+    before parsing.
+    """
+
+    def iter_text_segments(self, enclosing_emphasis: str = "") -> Iterator[TextSegment | Element]:
+        """Generate text segments for contents, marked as ruby base text, and then the tail."""
+        inside_emphasis = self._inside_emphasis(enclosing_emphasis)
+
+        # -- truncated markup can leave whole blocks inside a `<ruby>`; the base text ends at the
+        # -- first. An image doesn't end it, it can stand for a character with no code point. --
+        in_base_text = True
+        for x in itertools.chain(
+            self._iter_text_segment(inside_emphasis),
+            self._iter_child_text_segments(inside_emphasis),
+        ):
+            if isinstance(x, TextSegment):
+                yield RubyBaseTextSegment(*x) if in_base_text else x
+            else:
+                in_base_text = in_base_text and isinstance(x, Image)
+                yield x
+
+        yield from self._iter_tail_segment(enclosing_emphasis)
+
+
+# ------------------------------------------------------------------------------------------------
+# RUBY NORMALIZER
+# ------------------------------------------------------------------------------------------------
+
+
+# -- the open table parts that the start tag of another table part ends --
+_ENDED_BY_TABLE_PART = {
+    "td": ("td", "th"),
+    "th": ("td", "th"),
+    "tr": ("tr", "caption"),
+    **dict.fromkeys(("thead", "tbody", "tfoot"), ("thead", "tbody", "tfoot", "tr", "caption")),
+}
+
+
+def close_implied_ruby_ends(root: etree._Element) -> None:
+    """Close each `<rb>`, `<rp>` and `<rt>` where its omitted end tag belongs.
+
+    HTML allows those end tags to be left out when another ruby part follows, but `lxml` nests the
+    following part, and the base text after it, inside the open element. When the ruby markup is
+    truncated it nests the rest of the document there too, so a block element also ends the ruby
+    part, and the next cell or row of a table ends the cell or row the ruby is in. Move what follows
+    back out so removing an `<rt>` or `<rp>` removes only its own content.
+    """
+    ruby_parts = list(root.iter("rb", "rp", "rt"))
+
+    for part in _table_parts_in_ruby(root) if ruby_parts else ():
+        ancestors = itertools.takewhile(lambda a: a.tag != "table", part.iterancestors())
+        ended = [a for a in ancestors if a.tag in _ENDED_BY_TABLE_PART[part.tag]]
+        if ended:
+            _move_out(part, ended[-1])
+
+    for e in ruby_parts:
+        first = next(
+            (
+                d
+                for d in e.iterdescendants(etree.Element)
+                if (d.tag in ("rb", "rp", "rt", "rtc") and d.getparent() is e)
+                or (isinstance(d, Flow) and not isinstance(d, Phrasing))
+            ),
+            None,
+        )
+        if first is not None:
+            _move_out(first, e)
+
+
+def _table_parts_in_ruby(root: etree._Element) -> list[etree._Element]:
+    """Each table part inside an `<rb>`, `<rp>` or `<rt>`, in document order.
+
+    Collected in one pass so a table part is listed once, however many ruby parts it is nested in.
+    """
+    ruby_tags = ("rb", "rp", "rt")
+    table_parts: list[etree._Element] = []
+    depth = 0
+    for event, e in etree.iterwalk(
+        root, events=("start", "end"), tag=(*ruby_tags, *_ENDED_BY_TABLE_PART)
+    ):
+        if e.tag in ruby_tags:
+            depth += 1 if event == "start" else -1
+        elif event == "start" and depth:
+            table_parts.append(e)
+    return table_parts
+
+
+def _move_out(first: etree._Element, e: etree._Element) -> None:
+    """Move `first`, a descendant of `e`, and everything after it in `e` to directly after `e`."""
+    # -- `first` can be inside phrasing like `<b>`; what follows that phrasing moves out too --
+    moved = [first, *first.itersiblings()]
+    parent = first.getparent()
+    while parent is not e:
+        moved[-1].tail = ((moved[-1].tail or "") + (parent.tail or "")) or None
+        parent.tail = None
+        moved.extend(parent.itersiblings())
+        parent = parent.getparent()
+    tail, e.tail = e.tail, None
+    anchor = e
+    for m in moved:
+        anchor.addnext(m)
+        anchor = m
+    if tail:
+        anchor.tail = (anchor.tail or "") + tail
 
 
 # ------------------------------------------------------------------------------------------------
@@ -1505,6 +1736,8 @@ element_class_lookup.get_namespace(None).update(
         "em": Italic,
         "i": Italic,
         "strong": Bold,
+        # -- ruby annotation --
+        "ruby": Ruby,
         # -- transparent phrasing --
         "abbr": Phrasing,  # -- abbreviation, like "LLM (Large Language Model)"
         "bdi": Phrasing,  # -- Bidirectional Isolate - important for RTL languages
@@ -1554,14 +1787,15 @@ element_class_lookup.get_namespace(None).update(
         "title": RemovedPhrasing,  # -- document metadata; lands in `<body>` in malformed HTML --
         "video": RemovedPhrasing,  # -- content is fallback for browsers without video support --
         "xml": RemovedPhrasing,  # -- legacy "data island", like Office document-properties --
+        # -- disclosure widget: `<summary>` is its heading, the rest is ordinary flow content --
+        "details": Flow,
+        "summary": Summary,
         # -- removed block --
-        "details": RemovedBlock,  # -- likely boilerplate --
         "hr": RemovedBlock,
         "nav": RemovedBlock,
         "template": RemovedBlock,
         # -- removed form-related --
         "form": RemovedBlock,
         "input": RemovedBlock,
-        "summary": RemovedBlock,  # -- child of `details`
     }
 )

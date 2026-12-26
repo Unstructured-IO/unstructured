@@ -147,6 +147,9 @@ def _partition_sheet(
     """Partition one worksheet without retaining its frame while the next sheet is read."""
     if not opts.find_subtable:
         text, html = _render_table(sheet, opts)
+        # -- a blank worksheet has nothing to emit --
+        if not text:
+            return
         metadata = _get_metadata(sheet_name, page_number, opts)
         metadata.text_as_html = html
         yield Table(text=text, metadata=metadata)
