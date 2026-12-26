@@ -261,3 +261,20 @@ def test_partition_docx_reads_an_accent_character(char: str, command: str):
     document.add_paragraph()._p.append(_math(accent))
 
     assert [e.text for e in _partition(document)] == [f"\\{command}{{x}}"]
+
+
+@pytest.mark.parametrize(
+    ("hide_degree", "expected"),
+    [
+        ("<m:degHide/>", r"\sqrt{x}"),
+        ('<m:degHide m:val="1"/>', r"\sqrt{x}"),
+        ('<m:degHide m:val="0"/>', r"\sqrt[3]{x}"),
+        ("", r"\sqrt[3]{x}"),
+    ],
+)
+def test_partition_docx_respects_hidden_radical_degree(hide_degree: str, expected: str):
+    document = docx.Document()
+    radical = f"<m:rad><m:radPr>{hide_degree}</m:radPr>{_arg('deg', '3')}{_arg('e', 'x')}</m:rad>"
+    document.add_paragraph()._p.append(_math(radical))
+
+    assert [e.text for e in _partition(document)] == [expected]
