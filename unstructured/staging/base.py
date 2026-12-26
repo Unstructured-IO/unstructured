@@ -224,7 +224,9 @@ def elements_from_dicts(element_dicts: Iterable[dict[str, Any]]) -> list[Element
             elements.append(TableChunk(text=item["text"], element_id=element_id, metadata=metadata))
         elif item.get("type") == "CheckBox":
             control_type = item.get("control_type")
-            if control_type is None or (isinstance(control_type, float) and math.isnan(control_type)):
+            if control_type is None or (
+                isinstance(control_type, float) and math.isnan(control_type)
+            ):
                 control_type = "checkbox"
             elements.append(
                 CheckBox(
