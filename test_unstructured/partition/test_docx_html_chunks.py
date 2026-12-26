@@ -564,3 +564,20 @@ def test_blank_zero_span_header_with_oversized_first_row():
     chunks = partition_html(text=html, chunking_strategy="basic", max_characters=100)
     assert len(chunks) > 1
     assert sum(e.text.count("word") for e in chunks) == 60
+
+
+@pytest.mark.parametrize(
+    ("setting", "limit"),
+    [
+        ("DOCX_ALT_CHUNK_MAX_ELEMENTS", "1"),
+        ("DOCX_ALT_CHUNK_MAX_CHARS", "20"),
+    ],
+)
+def test_import_budget_charges_each_anchor(monkeypatch, caplog, setting, limit):
+    monkeypatch.setenv(setting, limit)
+    payload = document_with_chunk(
+        content_type="Text/HTML; charset=utf-8", html=b"<p>Repeated import text</p>", repeated=2
+    )
+    elements = partition_docx(file=BytesIO(payload), languages=["eng"])
+    assert [e.text for e in elements].count("Repeated import text") == 1
+    assert caplog.text.count("Skipping DOCX altChunk exceeding") == 1

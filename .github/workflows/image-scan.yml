@@ -1,0 +1,87 @@
+name: Scan Published Image
+
+# Scans the published image for known vulnerabilities and reports them as
+# code scanning alerts. Runs after each publish and weekly, so CVEs disclosed
+# after a release still surface. Findings never block a publish.
+
+on:
+  workflow_run:
+    workflows: ["Build And Push Docker Image"]
+    types: [completed]
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main')
+    # The image needs more disk than standard hosted runners guarantee.
+    runs-on: opensource-linux-8core
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      - name: Select published commit
+        id: image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISHED_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          repo=unstructured-io/unstructured
+          sha="$PUBLISHED_SHA"
+          ref="$repo:${sha:0:7}"
+          if [ -z "$sha" ]; then
+            # Scheduled and manual runs scan what `latest` serves. Publishes can finish out of
+            # commit order, so find the commit tag that shares its digest.
+            tags=$(curl -fsS --retry 3 --max-time 30 \
+              "https://quay.io/api/v1/repository/$repo/tag/?onlyActiveTags=true&limit=100")
+            digest=$(jq -r '.tags[] | select(.name == "latest") | .manifest_digest' <<<"$tags")
+            tag=$(jq -r --arg digest "$digest" '[.tags[] | select(.manifest_digest == $digest)
+              | .name | select(test("^[0-9a-f]{7}$"))][0] // empty' <<<"$tags")
+            if [ -z "$tag" ]; then
+              echo "::error::No commit tag matches the image served as latest"
+              exit 1
+            fi
+            sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)
+            ref="$repo@$digest"
+          fi
+          if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::No published commit found to scan"
+            exit 1
+          fi
+          echo "sha=$sha" >>"$GITHUB_OUTPUT"
+          echo "ref=registry:quay.io/$ref" >>"$GITHUB_OUTPUT"
+      # Grype reads its ignore list from ./.grype.yaml. The checkout must be the published
+      # commit because upload-sarif attributes results to the checked-out HEAD.
+      - name: Get the scan ignore list
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.image.outputs.sha }}
+          sparse-checkout: .grype.yaml
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Scan image
+        id: scan
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        env:
+          GRYPE_PLATFORM: linux/amd64
+        with:
+          image: ${{ steps.image.outputs.ref }}
+          grype-version: v0.122.1
+          only-fixed: true
+          fail-build: false
+          output-format: sarif
+      - name: Upload results to code scanning
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: ${{ steps.scan.outputs.sarif }}
+          category: container-image
+          ref: refs/heads/main
+          sha: ${{ steps.image.outputs.sha }}
