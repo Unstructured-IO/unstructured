@@ -13,6 +13,7 @@ from typing import Any, Iterator, cast
 
 import pptx
 import pytest
+from PIL import Image as PILImage
 from pptx.chart.data import CategoryChartData
 from pptx.enum.chart import XL_CHART_TYPE
 from pptx.oxml import parse_xml
@@ -2244,6 +2245,73 @@ def test_partition_pptx_malformed():
 # == image sub-partitioning behaviors =====================================================
 
 
+@pytest.mark.parametrize("kind", ["table", "picture"])
+@pytest.mark.parametrize("include_off_slide_shapes", [False, True])
+@pytest.mark.parametrize(
+    ("left", "top", "visible"),
+    [
+        (-2, 1, False),
+        (-1.1, 1, False),
+        (9.1, 1, False),
+        (1, 7.1, False),
+        (-1, 1, True),
+        (0, 0, True),
+    ],
+)
+def test_partition_pptx_applies_visibility_to_tables_and_pictures(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    include_off_slide_shapes: bool,
+    left: float,
+    top: float,
+    visible: bool,
+):
+    """Serialized non-text shapes obey the same visible-area policy as text boxes."""
+    filename = tmp_path / "nontext-visibility.pptx"
+    presentation = pptx.Presentation()
+    presentation.slide_width = Inches(10)
+    presentation.slide_height = Inches(7.5)
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    picture_calls: list[str] = []
+
+    class RecordingPicturePartitioner:
+        @classmethod
+        def iter_elements(cls, picture: Picture, opts: PptxPartitionerOptions) -> Iterator[Element]:
+            picture_calls.append(picture.name)
+            yield Image(picture.name, metadata=opts.text_metadata())
+
+    monkeypatch.setattr(
+        PptxPartitionerOptions, "_PicturePartitionerCls", RecordingPicturePartitioner
+    )
+    if kind == "table":
+        shape = slide.shapes.add_table(1, 1, Inches(left), Inches(top), Inches(2), Inches(2))
+        shape.table.cell(0, 0).text = "Table content"
+        expected_text = "Table content"
+    else:
+        image = io.BytesIO()
+        PILImage.new("RGB", (2, 2)).save(image, format="PNG")
+        image.seek(0)
+        shape = slide.shapes.add_picture(image, Inches(left), Inches(top), Inches(2), Inches(2))
+        shape.name = "Picture content"
+        expected_text = "Picture content"
+    presentation.save(str(filename))
+
+    elements = partition_pptx(
+        filename=str(filename), include_off_slide_shapes=include_off_slide_shapes
+    )
+
+    accepted = visible or include_off_slide_shapes
+    assert [element.text for element in elements] == ([expected_text] if accepted else [])
+    assert picture_calls == ([expected_text] if kind == "picture" and accepted else [])
+    if accepted:
+        assert isinstance(elements[0], Table if kind == "table" else Image)
+        assert elements[0].metadata.page_number == 1
+        assert elements[0].metadata.filename == filename.name
+        if kind == "table":
+            assert "Table content" in elements[0].metadata.text_as_html
+
+
 def test_partition_pptx_generates_no_Image_elements_by_default():
     assert partition_pptx(example_doc_path("picture.pptx")) == []
 
@@ -3169,3 +3237,66 @@ def test_partition_pptx_preserves_email_slide_and_depth_metadata(tmp_path, input
         ("First heading", 0),
         ("Next heading", 1),
     ]
+
+
+@pytest.mark.parametrize(("width", "height"), [(8, 16), (24, 2)])
+def test_oversized_tables_with_visible_headers_are_retained(width, height):
+    presentation = pptx.Presentation()
+    presentation.slide_width = Inches(10)
+    presentation.slide_height = Inches(7.5)
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    table = slide.shapes.add_table(1, 1, Inches(1), Inches(0.5), Inches(width), Inches(height))
+    table.table.cell(0, 0).text = "Visible header"
+    stream = io.BytesIO()
+    presentation.save(stream)
+    stream.seek(0)
+    assert partition_pptx(file=stream, languages=["eng"])[0].text == "Visible header"
+
+
+@pytest.mark.parametrize("transform", [{"flip_h": True}, {"rotation": 180}])
+def test_keeps_table_in_group_with_unmapped_coordinates(tmp_path, transform):
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    table = slide.shapes.add_table(1, 1, Inches(30), Inches(30), Inches(2), Inches(1))
+    table.table.cell(0, 0).text = "Visible"
+    _add_group(
+        slide.shapes._spTree,
+        [table._element],
+        offset=(Inches(1), Inches(1)),
+        extent=(Inches(2), Inches(1)),
+        child_offset=(Inches(30), Inches(30)),
+        child_extent=(Inches(2), Inches(1)),
+        shape_id=100,
+        **transform,
+    )
+    path = str(tmp_path / "group.pptx")
+    presentation.save(path)
+    assert [e.text for e in partition_pptx(filename=path)] == ["Visible"]
+
+
+def test_rotated_picture_in_nonuniform_group_is_not_culled(tmp_path, monkeypatch):
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    image = io.BytesIO()
+    PILImage.new("RGB", (2, 2)).save(image, format="PNG")
+    picture = slide.shapes.add_picture(image, Inches(30), Inches(30), Inches(2), Inches(2))
+    picture.rotation = 45
+    _add_group(
+        slide.shapes._spTree,
+        [picture._element],
+        offset=(Inches(1), Inches(1)),
+        extent=(Inches(2), Inches(1)),
+        child_offset=(Inches(30), Inches(30)),
+        child_extent=(Inches(2), Inches(2)),
+        shape_id=100,
+    )
+
+    class PictureReader:
+        @classmethod
+        def iter_elements(cls, picture, opts):
+            yield Image("Kept", metadata=opts.text_metadata())
+
+    monkeypatch.setattr(PptxPartitionerOptions, "_PicturePartitionerCls", PictureReader)
+    path = str(tmp_path / "rotated.pptx")
+    presentation.save(path)
+    assert [e.text for e in partition_pptx(filename=path)] == ["Kept"]
