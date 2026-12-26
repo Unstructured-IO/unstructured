@@ -628,6 +628,14 @@ def test_partition_docx_counts_the_pages_a_table_goes_on_for(
     assert [(e.text, e.metadata.page_number) for e in elements] == expected
 
 
+_BREAK = '<w:r><w:br w:type="%s"/></w:r>'
+_RENDERED_BREAK = "<w:r><w:lastRenderedPageBreak/></w:r>"
+
+
+def _link(runs: str) -> str:
+    return f"<w:hyperlink>{runs}</w:hyperlink>"
+
+
 @pytest.mark.parametrize(
     ("body_xml", "expected"),
     [
@@ -685,6 +693,63 @@ def test_partition_docx_leaves_out_deleted_text_including_a_deleted_tab_or_line_
     (element,) = partition_docx(path)
 
     assert element.text == "wagwiggle"
+
+
+@pytest.mark.parametrize(
+    ("runs", "expected"),
+    [
+        (_r("wag") + _BREAK % "page" + _r("wiggle"), ["wag\nwiggle"]),
+        (_r("wag") + _BREAK % "column" + _r("wiggle"), ["wag\nwiggle"]),
+        (_r("wag") + _BREAK % "page" * 2 + _r("wiggle"), ["wag\nwiggle"]),
+        # -- a link is not split at the rendered page-break in it, the page starts after the link --
+        (_link(_r("wag") + _BREAK % "page" + _RENDERED_BREAK + _r("wiggle")), ["wag\nwiggle", ""]),
+        # -- the words are apart already --
+        (_BREAK % "page" + _r("wag"), ["wag"]),
+        (_r("wag") + _BREAK % "page", ["wag"]),
+        (_r("wag") + _BREAK % "page" + _r(" wiggle"), ["wag wiggle"]),
+        (_r("wag") + "<w:r><w:tab/></w:r>" + _BREAK % "page" + _r("wiggle"), ["wag\twiggle"]),
+        (_r("wag") + "<w:r><w:br/></w:r>" + _BREAK % "page" + _r("wiggle"), ["wag\nwiggle"]),
+        (_r("wag") + _BREAK % "page" + _RENDERED_BREAK + _r("wiggle"), ["wag", "", "wiggle"]),
+        (
+            _link(_r("wag") + _RENDERED_BREAK + _r("woof")) + _BREAK % "page" + _r("wiggle"),
+            ["wagwoof", "", "wiggle"],
+        ),
+    ],
+)
+def test_partition_docx_reads_a_page_or_column_break_that_joins_two_words_as_a_newline(
+    tmp_path, runs: str, expected: list[str]
+):
+    elements = partition_docx(_docx_with_body_xml(tmp_path, _p(runs)))
+
+    assert [e.text for e in elements] == expected
+
+
+def test_partition_docx_reads_a_document_with_a_page_break_outside_a_paragraph(tmp_path):
+    body_xml = f'<w:ins {_W_NS} w:id="1" w:author="x">{_BREAK % "page"}</w:ins>'
+
+    assert partition_docx(_docx_with_body_xml(tmp_path, body_xml)) == []
+
+
+@pytest.mark.parametrize(
+    ("runs", "expected"),
+    [
+        (_r("wag") + _BREAK % "page" + _RENDERED_BREAK + _r("wiggle"), "wag\nwiggle"),
+        (
+            _link(_r("wag") + _RENDERED_BREAK + _r("woof")) + _BREAK % "page" + _r("wiggle"),
+            "wagwoof\nwiggle",
+        ),
+    ],
+)
+def test_partition_docx_keeps_words_apart_at_a_rendered_page_break_in_a_table_cell(
+    tmp_path, runs: str, expected: str
+):
+    path = _docx_with_body_xml(
+        tmp_path, f"<w:tbl {_W_NS}><w:tblGrid/><w:tr><w:tc>{_p(runs)}</w:tc></w:tr></w:tbl>"
+    )
+
+    table = partition_docx(path)[0]
+
+    assert table.text == expected
 
 
 def test_partition_docx_leaves_out_a_content_control_that_only_shows_its_placeholder(tmp_path):

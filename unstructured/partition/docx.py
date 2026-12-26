@@ -270,7 +270,8 @@ class DocxPartitionerOptions:
 
         Content python-docx would skip because a wrapper element encloses it is lifted into place
         first; see `_unwrap_nested_content()`. An equation is replaced with its text; see
-        `_render_equations()`.
+        `_render_equations()`. A page or column break between words becomes a line break; see
+        `_render_breaks_between_words()`.
         """
         document = docx.Document(self._docx_file)
         for part in document.part.package.iter_parts():
@@ -279,6 +280,7 @@ class DocxPartitionerOptions:
                 _unwrap_ruby_base(part.element)
                 _render_legacy_checkboxes(part.element)
                 _render_equations(part.element)
+                _render_breaks_between_words(part.element)
         return document
 
     @cached_property
@@ -1557,6 +1559,36 @@ def _render_equations(root: BaseOxmlElement) -> None:
         run = OxmlElement("w:r")
         run.text = "\n".join(_latex(equation) for equation in equations)
         parent.replace(math, run)
+
+
+def _render_breaks_between_words(root: BaseOxmlElement) -> None:
+    """Turn a page or column break into a line break where it would otherwise join two words.
+
+    python-docx reads a line break as a newline but a page or column break as nothing. The words
+    are apart already where the paragraph is split into elements, which happens only in the document
+    body: at a rendered page-break in a run, or after a hyperlink that contains one.
+    """
+    breaks = root.xpath('.//w:r/w:br[@w:type="page" or @w:type="column"]')
+    for p in dict.fromkeys(p for br in breaks for p in br.xpath("ancestor::w:p[1]")):
+        is_in_body = p.getparent().tag == qn("w:body")
+        # -- the last break since the last character, when that character is part of a word --
+        after_word, break_ = False, None
+        for item in p.xpath("w:r | w:hyperlink"):
+            for e in item.xpath(
+                "(self::w:r | w:r)/*[self::w:t or self::w:tab or self::w:ptab or self::w:br"
+                " or self::w:cr or self::w:noBreakHyphen or self::w:lastRenderedPageBreak]"
+            ):
+                if e.tag == qn("w:lastRenderedPageBreak"):
+                    if is_in_body and item.tag == qn("w:r"):
+                        after_word, break_ = False, None
+                elif text := str(e):
+                    if break_ is not None and not text[0].isspace():
+                        del break_.attrib[qn("w:type")]
+                    after_word, break_ = not text[-1].isspace(), None
+                elif e.tag == qn("w:br") and after_word:
+                    break_ = e
+            if is_in_body and item.xpath("self::w:hyperlink/w:r/w:lastRenderedPageBreak"):
+                after_word, break_ = False, None
 
 
 _LATEX_ESCAPES = str.maketrans(
