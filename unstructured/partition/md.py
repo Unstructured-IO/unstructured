@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import re
 from typing import IO, Any, Optional
 
 import markdown
+from markdown.blockprocessors import HashHeaderProcessor
 from markdown.extensions import Extension
 
 from unstructured.documents.elements import Element
@@ -44,6 +46,39 @@ def _validate_markdown_extensions(extensions: Any) -> list[Any]:
                 f"instance, got {type(item).__name__}: {item!r}"
             )
     return extensions
+
+
+class _IndentedHashHeaderProcessor(HashHeaderProcessor):
+    """Recognize ATX headings that are indented by up to three spaces.
+
+    CommonMark allows `` ## Heading`` to be indented by one to three spaces, but Python-Markdown
+    only matches a `#` in the first column and would leave such a heading as plain text. Four or
+    more spaces still make an indented code block, as before.
+    """
+
+    # Preserve the upstream header-body expression, which avoids quadratic backtracking on hash
+    # runs. Indentation is allowed only at the start of a block, not on continuation lines.
+    RE = re.compile(
+        r"(?:^[ ]{0,3}|\n)(?P<level>#{1,6})"
+        r"(?P<header>(?:\\.|[^\\#]|#+(?=[^#\n]))*?)#*(?:\n|$)"
+    )
+
+    def test(self, parent: Any, block: str) -> bool:
+        # Markdown 3.11.4 requires a column-zero hash before evaluating ``RE``.
+        return (block.startswith(("#", " ")) or "\n#" in block) and bool(self.RE.search(block))
+
+
+class _IndentedHeadingExtension(Extension):
+    def extendMarkdown(self, md: markdown.Markdown) -> None:
+        # Keep a custom or removed "hashheader" processor supplied through `extensions=`.
+        if (
+            "hashheader" not in md.parser.blockprocessors
+            or type(md.parser.blockprocessors["hashheader"]) is not HashHeaderProcessor
+        ):
+            return
+        md.parser.blockprocessors.register(
+            _IndentedHashHeaderProcessor(md.parser), "hashheader", 70
+        )
 
 
 @partition_runtime_telemetry("md")
@@ -125,7 +160,7 @@ def partition_md(
         kwargs.pop("extensions", _DEFAULT_MARKDOWN_EXTENSIONS)
     )
 
-    html = markdown.markdown(text, extensions=extensions)
+    html = markdown.markdown(text, extensions=[*extensions, _IndentedHeadingExtension()])
 
     html_kwargs: dict[str, Any] = {
         "text": html,
