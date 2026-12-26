@@ -449,6 +449,39 @@ def test_partition_email_keeps_the_ASCII_text_of_an_attachment_it_cannot_partiti
         ("plain", "notes.txt", "Set to 20°C or 25°C", "Set to 20\ufffdC or 25\ufffdC"),
         # -- detected as cp437, in which the byte is another character --
         ("plain", "notes.txt", "Price: 40€ per seat", "Price: 40\ufffd per seat"),
+        # -- HTML and XML that declare no encoding --
+        (
+            "html",
+            "notes.html",
+            "<p>Temperature was 21°C today.</p>",
+            "Temperature was 21\ufffdC today.",
+        ),
+        (
+            "xml",
+            "notes.xml",
+            "<a>Temperature was 21°C today.</a>",
+            "Temperature was 21\ufffdC today.",
+        ),
+        # -- HTML that declares an encoding it is not in, or one that does not exist --
+        (
+            "html",
+            "notes.html",
+            '<html><meta charset="utf-8"><p>Price: 40€ per seat</p></html>',
+            "Price: 40\ufffd per seat",
+        ),
+        (
+            "html",
+            "notes.html",
+            '<html><meta charset="unknown"><p>Price: 40€ per seat</p></html>',
+            "Price: 40\ufffd per seat",
+        ),
+        # -- HTML with its declaration too far into the document to be used for detection --
+        (
+            "html",
+            "notes.html",
+            f'<html><!--{"-" * 8192}--><meta charset="windows-1252"><p>It was 21°C.</p></html>',
+            "It was 21\ufffdC.",
+        ),
         # -- a symbol that is repeated is no more evidence of the encoding than a single one --
         pytest.param(
             "csv",
@@ -492,6 +525,15 @@ def test_partition_email_does_not_guess_the_encoding_of_an_attachment_with_few_n
             "html",
             "notes.html",
             '<html><meta charset="windows-1252"><p>It was 21°C today.</p></html>'.encode("cp1252"),
+            None,
+        ),
+        (
+            "html",
+            "notes.html",
+            (
+                '<html><meta http-equiv="Content-Type" content="text/html; charset=windows-1252">'
+                "<p>It was 21°C today.</p></html>"
+            ).encode("cp1252"),
             None,
         ),
         (

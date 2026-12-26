@@ -54,6 +54,14 @@ _BOMS: Final[tuple[bytes, ...]] = (
     codecs.BOM_UTF32_LE,
     codecs.BOM_UTF32_BE,
 )
+# -- the encoding named in `<meta charset="...">`, `<meta ... content="...; charset=...">` or
+# -- `<?xml ... encoding="..."?>` --
+_DECLARED_ENCODING_RE: Final[re.Pattern[bytes]] = re.compile(
+    rb"""(?:<meta\b[^>]*?\bcharset|\A\s*<\?xml\b[^>]*?\bencoding)\s*=\s*["']?\s*([\w.:-]+)""",
+    re.IGNORECASE,
+)
+# -- encoding detection only looks for a declaration in this many bytes --
+_DECLARATION_SEARCH_LENGTH: Final[int] = 8192
 
 
 def _is_euc_kr(charset: str) -> bool:
@@ -70,6 +78,21 @@ def _is_ascii(charset: str) -> bool:
         return codecs.lookup(charset).name == "ascii"
     except LookupError:
         return False
+
+
+def _declares_its_encoding(document: bytes) -> bool:
+    """Whether the HTML or XML `document` names an encoding that it can be decoded with.
+
+    The encoding of a document that is not valid in the one it names has to be guessed too.
+    """
+    match = _DECLARED_ENCODING_RE.search(document[:_DECLARATION_SEARCH_LENGTH])
+    if match is None:
+        return False
+    try:
+        document.decode(match.group(1).decode("ascii"))
+    except (LookupError, UnicodeError):
+        return False
+    return True
 
 
 def _part_content(part: MIMEPart) -> str | bytes | Message:
@@ -709,8 +732,9 @@ class _AttachmentPartitioner:
         # -- specified by the caller --
         if self._ctx.partitioning_kwargs.get("encoding"):
             return True
-        # -- read by the HTML or XML parser, from the declaration in the document if it has one --
-        if self._attachment.get_content_subtype() in ("html", "xml"):
+        if self._attachment.get_content_subtype() in ("html", "xml") and _declares_its_encoding(
+            payload
+        ):
             return True
         if payload.startswith(_BOMS):
             return True
