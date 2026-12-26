@@ -165,9 +165,9 @@ def test_generic_xml_remains_xml(tmp_path):
 def test_prefixed_xhtml_and_cdata_keep_word_boundaries():
     text = (
         '<h:html xmlns:h="http://www.w3.org/1999/xhtml"><h:body>'
-        '<h:p>The rule is <![CDATA[a < b and c > d]]> for all rows.</h:p>'
-        '<h:table><h:tr><h:td>Revenue</h:td><h:td>120</h:td></h:tr></h:table>'
-        '</h:body></h:html>'
+        "<h:p>The rule is <![CDATA[a < b and c > d]]> for all rows.</h:p>"
+        "<h:table><h:tr><h:td>Revenue</h:td><h:td>120</h:td></h:tr></h:table>"
+        "</h:body></h:html>"
     )
     result = [e.text for e in partition_html(text=text)]
     assert result == ["The rule is a < b and c > d for all rows.", "Revenue 120"]
@@ -179,7 +179,22 @@ def test_decoded_legacy_xhtml_is_passed_as_unicode_without_xml_declaration():
     text = (
         '<?xml version="1.0" encoding="windows-1252"?>'
         '<html><head><meta http-equiv="Content-Type" content="text/html; charset=windows-1252"/>'
-        '</head><body><p>Price: £5 ”</p></body></html>'
+        "</head><body><p>Price: £5 ”</p></body></html>"
     )
     assert _normalize_xhtml(text).startswith("<html>")
     assert [e.text for e in partition_html(text=text)] == ["Price: £5 ”"]
+
+
+@pytest.mark.parametrize("prefix", ["", "h:"])
+def test_xhtml_keeps_entities_and_url_characters(prefix):
+    ns = "xmlns:h" if prefix else "xmlns"
+    text = (
+        '<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" '
+        '"http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">'
+        f'<{prefix}html {ns}="http://www.w3.org/1999/xhtml"><{prefix}body>'
+        f'<{prefix}p>Read <{prefix}a href="/a b/caf&eacute;">the caf&eacute; report</{prefix}a>'
+        f" for details today.</{prefix}p></{prefix}body></{prefix}html>"
+    )
+    elements = partition_html(text=text, languages=["eng"])
+    assert [element.text for element in elements] == ["Read the café report for details today."]
+    assert elements[0].metadata.link_urls == ["/a b/café"]

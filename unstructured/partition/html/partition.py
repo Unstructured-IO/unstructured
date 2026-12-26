@@ -7,19 +7,21 @@ from __future__ import annotations
 import os
 import re
 from functools import cached_property
+from html.entities import name2codepoint
 from typing import IO, Any, Callable, Iterator, List, Literal, Optional, cast
 
 from lxml import etree
 
 from unstructured.chunking import add_chunking_strategy
 from unstructured.documents.elements import Element, ElementType
-from unstructured.file_utils.encoding import read_txt_file
+from unstructured.file_utils.encoding import read_response_text, read_txt_file
 from unstructured.file_utils.model import FileType
 from unstructured.logger import logger
 from unstructured.partition.common.metadata import apply_metadata, get_last_modified_date
 from unstructured.partition.html.parser import (
     Flow,
     Math,
+    close_implied_ruby_ends,
     create_html_parser,
     iter_elements_with_list_item_depths,
 )
@@ -75,7 +77,11 @@ def partition_html(
         If the URL parameter is set, determines whether or not SSL verification is performed
         on the HTTP request.
     encoding
-        The encoding method used to decode the text input. If None, utf-8 will be used.
+        The source encoding for filename, file, or URL bytes. When None, local files use
+        best-effort detection, and URLs use the charset in the response's Content-Type header.
+        A response that declares no charset is read as UTF-8 when it is valid UTF-8, and as
+        ISO-8859-1 otherwise. An explicit encoding is decoded strictly and is never replaced by
+        an automatic guess.
     skip_headers_and_footers
         If True, ignores any content that is within <header> or <footer> tags
 
@@ -184,7 +190,7 @@ class HtmlPartitionerOptions:
                     f"Expected content type text/html or application/xhtml+xml. Got {content_type}."
                 )
 
-            return response.text
+            return read_response_text(response, encoding=self._encoding)
 
         raise ValueError("Exactly one of filename, file, text, or url must be specified.")
 
@@ -219,18 +225,33 @@ def _normalize_xhtml(text: str) -> str:
     if not text.lstrip("\ufeff \t\r\n").startswith("<?xml") and namespace not in text:
         return text
     text = re.sub(r"^\ufeff?\s*<\?xml\s.*?\?>", "", text, count=1, flags=re.DOTALL)
-    if namespace not in text and "<![CDATA[" not in text:
+    if "<![CDATA[" not in text and not re.search(
+        rf"""xmlns:[\w.-]+\s*=\s*["']{re.escape(namespace)}["']""", text
+    ):
         return text
+
+    def replace_entity(match: re.Match[str]) -> str:
+        name = match.group(1)
+        if name not in name2codepoint or name in {"amp", "lt", "gt", "quot", "apos"}:
+            return match.group(0)
+        return f"&#{name2codepoint[name]};"
+
+    text = re.sub(
+        r"<!\[CDATA\[.*?\]\]>|<!--.*?-->|&([a-zA-Z][a-zA-Z0-9]+);",
+        replace_entity,
+        text,
+        flags=re.DOTALL,
+    )
     parser = etree.XMLParser(resolve_entities=False, load_dtd=False, no_network=True)
     try:
         root = etree.fromstring(text, parser)
-    except etree.XMLSyntaxError:
+    except (etree.XMLSyntaxError, ValueError):
         return text
     if root.tag not in ("html", f"{{{namespace}}}html"):
         return text
     for node in root.iter(f"{{{namespace}}}*"):
         node.tag = etree.QName(node).localname
-    return etree.tostring(root, method="html", encoding="unicode")
+    return etree.tostring(root, method="xml", encoding="unicode")
 
 
 class _HtmlPartitioner:
@@ -303,7 +324,15 @@ class _HtmlPartitioner:
         )
         parser = create_html_parser(huge_tree=huge_tree)
 
-        root = etree.fromstring(_normalize_xhtml(html_text), parser)
+        try:
+            root = etree.fromstring(_normalize_xhtml(html_text), parser)
+        except ValueError:
+            root = etree.fromstring(html_text.encode("utf-8"), parser)
+
+        # -- a document of only comments or processing instructions parses to no root; treat it
+        # -- like an empty document so it partitions to no elements
+        if root is None:
+            root = etree.fromstring("<html><body></body></html>", parser)
 
         if any(
             entry.message.startswith("Excessive depth in document") for entry in parser.error_log
@@ -314,11 +343,15 @@ class _HtmlPartitioner:
             logger.warning(message)
 
         Math._normalize_katex(root)
+        close_implied_ruby_ends(root)
 
         # -- remove a variety of HTML element types like <script> and <style> that we prefer not
-        # -- to encounter while parsing.
+        # -- to encounter while parsing. `<rt>` is a reading aid like furigana for ruby base text
+        # -- and `<rp>` is its fallback parentheses.
         etree.strip_elements(
-            root, ["del", "link", "meta", "noscript", "script", "style"], with_tail=False
+            root,
+            ["del", "link", "meta", "noscript", "rp", "rt", "script", "style"],
+            with_tail=False,
         )
 
         # -- remove <header> and <footer> tags if the caller doesn't want their contents --
@@ -341,7 +374,9 @@ class _HtmlPartitioner:
         if not html_text or html_text.strip() == "":
             return []
 
-        ontology = parse_html_to_ontology(html_text)
+        ontology = parse_html_to_ontology(
+            html_text, skip_headers_and_footers=self._opts.skip_headers_and_footers
+        )
         unstructured_elements = ontology_to_unstructured_elements(
             ontology, add_img_alt_text=self._opts.add_img_alt_text
         )

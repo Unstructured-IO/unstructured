@@ -13,11 +13,13 @@ from unstructured.file_utils.encoding import (
 )
 from unstructured.nlp.patterns import (
     BULLET_SPLIT_RE_0W,
+    BULLETS_PATTERN,
     DOUBLE_PARAGRAPH_PATTERN_RE,
     E_BULLET_PATTERN,
     LINE_BREAK_RE,
     PARAGRAPH_PATTERN,
     PARAGRAPH_PATTERN_RE,
+    UNAMBIGUOUS_BULLETS_PATTERN,
     UNAMBIGUOUS_BULLETS_RE,
     UNICODE_BULLETS_RE,
 )
@@ -92,7 +94,7 @@ def clean_ligatures(text) -> str:
         "ﬂ": "fl",
         "ﬃ": "ffi",
         "ﬄ": "ffl",
-        "ﬅ": "ft",
+        "ﬅ": "st",  # U+FB05 LATIN SMALL LIGATURE LONG S T -> "st" (per Unicode NFKC)
         "ʪ": "ls",
         "œ": "oe",
         "Œ": "OE",
@@ -201,6 +203,44 @@ def _split_off_bullet_lists(paragraph: str) -> list[str]:
     return parts
 
 
+# -- the bullet glyphs that are also ordinary symbols inside a line: "w * h", "10 N·m", "3 ∙ 4" --
+_SYMBOL_BULLETS = ("*", "\u00b7", "\u2219")
+# -- where a line or an inline item starts: after a line boundary (as in `str.splitlines()`), and
+#    after a bullet glyph that isn't one of the symbols above --
+_LINE_OR_ITEM_START_RE = re.compile(
+    r"[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]"
+    rf"|(?![{''.join(_SYMBOL_BULLETS)}])(?:{UNAMBIGUOUS_BULLETS_PATTERN})"
+)
+_NON_BULLET_CHAR_RE = re.compile(rf"(?!{BULLETS_PATTERN})\S")
+
+
+def _rejoin_lines_cut_at_a_symbol(pieces: list[str]) -> list[str]:
+    """Undo the cuts that `PARAGRAPH_PATTERN_RE` made at a "*", "·" or "∙" inside a line.
+
+    `pieces` is the result of `PARAGRAPH_PATTERN_RE.split()`: text at the even positions and the
+    delimiter between two texts at the odd ones. A symbol is inside a line when text other than
+    bullet glyphs stands before it in the same line or inline item. Every other cut stays: at a line
+    break, at another bullet glyph, and at a symbol that starts a line or an item, also in a run of
+    them such as "* * *".
+    """
+    # -- fragments are joined once at the end, so a line with many symbols takes linear time --
+    rejoined: list[list[str]] = []
+    follows_text = False
+    for delimiter, text in zip(["", *pieces[1::2]], pieces[::2]):
+        *earlier, last = _LINE_OR_ITEM_START_RE.split(text)
+        if not (follows_text and delimiter in _SYMBOL_BULLETS):
+            rejoined += [[delimiter], [text]]
+            follows_text = False
+        elif earlier and not earlier[0].strip():
+            # -- the symbol ends its line, so only the symbol is put back --
+            rejoined[-1].append(delimiter)
+            rejoined.append([text])
+        else:
+            rejoined[-1] += [delimiter, text]
+        follows_text = (follows_text and not earlier) or bool(_NON_BULLET_CHAR_RE.search(last))
+    return ["".join(fragments) for fragments in rejoined]
+
+
 def group_broken_paragraphs(
     text: str,
     line_split: re.Pattern[str] = PARAGRAPH_PATTERN_RE,
@@ -253,6 +293,8 @@ def group_broken_paragraphs(
         para_split = line_split.split(paragraph)
         all_lines_short = all(len(line.strip().split(" ")) < 5 for line in para_split)
         if all_lines_short:
+            if line_split is PARAGRAPH_PATTERN_RE:
+                para_split = _rejoin_lines_cut_at_a_symbol(para_split)
             clean_paragraphs.extend(line for line in para_split if line.strip())
         else:
             clean_paragraphs.append(paragraph_pattern_re.sub(" ", paragraph))
@@ -304,7 +346,7 @@ def blank_line_grouper(
     Vestibulum auctor dapibus neque.\n\nNunc dignissim risus id metus.\n\n
 
     """
-    return group_broken_paragraphs(text)
+    return group_broken_paragraphs(text, paragraph_split=paragraph_split)
 
 
 def auto_paragraph_grouper(
@@ -324,10 +366,10 @@ def auto_paragraph_grouper(
     the document is considered a blank-line grouping type
     and passed on to blank_line_grouper function
     """
-    lines = line_split.split(text)
-    max_line_count = min(len(lines), max_line_count)
+    limit = min(max_line_count, sys.maxsize)
+    lines = line_split.split(text, maxsplit=max(0, limit))[:limit]
     line_count, empty_line_count = 0, 0
-    for line in lines[:max_line_count]:
+    for line in lines:
         line_count += 1
         if not line.strip():
             empty_line_count += 1
@@ -370,6 +412,14 @@ def replace_unicode_quotes(text: str) -> str:
     text = text.replace("â\x80ś", "“")
     text = text.replace("â\x80¨", "—")
     text = text.replace("â\x80ł", "″")
+    # -- quotation marks decoded as Latin-1; the rows below would leave their third byte behind --
+    text = text.replace("â\x80\x98", "‘")
+    text = text.replace("â\x80\x9a", "‚")
+    text = text.replace("â\x80\x9b", "‛")
+    text = text.replace("â\x80\x9c", "“")
+    text = text.replace("â\x80\x9d", "”")
+    text = text.replace("â\x80\x9e", "„")
+    text = text.replace("â\x80\x9f", "‟")
     text = text.replace("â\x80Ž", "")
     text = text.replace("â\x80‚", "")
     text = text.replace("â\x80‰", "")
@@ -393,7 +443,7 @@ def remove_sentence_punctuation(s: str, exclude_punctuation: Optional[list]) -> 
     tbl_new = tbl.copy()
     if exclude_punctuation:
         for punct in exclude_punctuation:
-            del tbl_new[ord(punct)]
+            tbl_new.pop(ord(punct), None)
     s = s.translate(tbl_new)
     return s
 
@@ -405,7 +455,7 @@ def clean_extra_whitespace(text: str) -> str:
     -------
     ITEM 1.     BUSINESS -> ITEM 1. BUSINESS
     """
-    cleaned_text = re.sub(r"[\xa0\n]", " ", text)
+    cleaned_text = re.sub(r"[\xa0\r\n]", " ", text)
     cleaned_text = re.sub(r"([ ]{2,})", " ", cleaned_text)
     return cleaned_text.strip()
 
@@ -442,6 +492,47 @@ def replace_mime_encodings(text: str, encoding: str = "utf-8") -> str:
     return quopri.decodestring(text.encode(formatted_encoding)).decode(formatted_encoding)
 
 
+# Leading global inline flags such as `(?i)` must stay at the start of the expression, so they are
+# kept outside the group that anchors the rest of the pattern. Python also accepts `(?#...)`
+# comments before and between them, and whitespace and `#` comments once `(?x)` is on. `t` is
+# the TEMPLATE flag: Python 3.11 and 3.12 accept it, and 3.13 rejects it when the pattern compiles.
+_GLOBAL_FLAGS = re.compile(r"\(\?[aiLmstux]+\)")
+_VERBOSE_SPACE = frozenset(" \t\n\r\v\f")
+
+
+def _skip_past(pattern: str, pos: int, stop: str) -> int:
+    # Like Python's regex tokenizer, a backslash and the character after it are one token, so
+    # `\)` does not close a comment group and a backslash-newline does not end a verbose comment.
+    while pos < len(pattern):
+        if pattern[pos] == "\\":
+            pos += 2
+        elif pattern[pos] == stop:
+            return pos + 1
+        else:
+            pos += 1
+    return len(pattern)
+
+
+def _split_leading_flags(pattern: str) -> Tuple[str, str]:
+    pos = end = 0
+    verbose = False
+    while pos < len(pattern):
+        if verbose and pattern[pos] in _VERBOSE_SPACE:
+            pos += 1
+        elif verbose and pattern[pos] == "#":
+            pos = _skip_past(pattern, pos + 1, "\n")
+        elif pattern.startswith("(?#", pos):
+            pos = _skip_past(pattern, pos + 3, ")")
+        elif flag := _GLOBAL_FLAGS.match(pattern, pos):
+            verbose = verbose or "x" in flag.group()
+            pos = end = flag.end()
+        else:
+            break
+    flags, body = pattern[:end], pattern[end:]
+    # In verbose mode a trailing `# comment` would swallow the closing parenthesis of the group.
+    return flags, f"{body}\n" if verbose else body
+
+
 def clean_prefix(text: str, pattern: str, ignore_case: bool = False, strip: bool = True) -> str:
     """Removes prefixes from a string according to the specified pattern. Strips leading
     whitespace if the strip parameter is set to True.
@@ -454,7 +545,10 @@ def clean_prefix(text: str, pattern: str, ignore_case: bool = False, strip: bool
     strip: If True, removes leading whitespace from the cleaned string.
     """
     flags = re.IGNORECASE if ignore_case else 0
-    clean_text = re.sub(rf"^{pattern}", "", text, flags=flags)
+    # Compile the pattern as given first, so a malformed one raises instead of closing the group.
+    re.compile(pattern, flags)
+    leading_flags, body = _split_leading_flags(pattern)
+    clean_text = re.sub(rf"{leading_flags}^(?:{body})", "", text, flags=flags)
     clean_text = clean_text.lstrip() if strip else clean_text
     return clean_text
 
@@ -471,7 +565,10 @@ def clean_postfix(text: str, pattern: str, ignore_case: bool = False, strip: boo
     strip: If True, removes trailing whitespace from the cleaned string.
     """
     flags = re.IGNORECASE if ignore_case else 0
-    clean_text = re.sub(rf"{pattern}$", "", text, flags=flags)
+    # Compile the pattern as given first, so a malformed one raises instead of closing the group.
+    re.compile(pattern, flags)
+    leading_flags, body = _split_leading_flags(pattern)
+    clean_text = re.sub(rf"{leading_flags}(?:{body})$", "", text, flags=flags)
     clean_text = clean_text.rstrip() if strip else clean_text
     return clean_text
 
@@ -522,11 +619,12 @@ def clean_extra_whitespace_with_index_run(text: str) -> Tuple[str, np.ndarray]:
     Example
     -------
     ITEM 1.     BUSINESS -> ITEM 1. BUSINESS
-    array([0., 0., 0., 0., 0., 0., 0., 0., 4., 4., 4., 4., 4., 4., 4., 4., 4., 4., 4., 4.]))
+    array([0., 0., 0., 0., 0., 0., 0., 0., 1., 2., 3., 4., 4., 4., 4., 4., 4.,
+           4., 4., 4.]))
     """
 
-    # Replace non-breaking space and newlines with a space (using translation table for speed)
-    translate_table = {ord("\xa0"): ord(" "), ord("\n"): ord(" ")}
+    # Replace non-breaking space and line breaks with a space (using translation table for speed)
+    translate_table = {ord("\xa0"): ord(" "), ord("\r"): ord(" "), ord("\n"): ord(" ")}
     cleaned_text = text.translate(translate_table)
     # Collapse multiple spaces into one (keeps only single runs)
     cleaned_text = re.sub(r"([ ]{2,})", " ", cleaned_text)
@@ -537,7 +635,7 @@ def clean_extra_whitespace_with_index_run(text: str) -> Tuple[str, np.ndarray]:
 
     cleaned_len = len(cleaned_text)
 
-    ws_chars = {"\xa0", "\n"}  # For a quick lookup
+    ws_chars = {"\xa0", "\r", "\n"}  # For a quick lookup
 
     distance = 0
     original_index = 0
@@ -548,16 +646,16 @@ def clean_extra_whitespace_with_index_run(text: str) -> Tuple[str, np.ndarray]:
         c_clean = cleaned_text[cleaned_index]
 
         if c_orig == c_clean or (c_orig in ws_chars and c_clean == " "):
-            moved_indices[cleaned_index] = distance
+            moved_indices[original_index] = distance
             original_index += 1
             cleaned_index += 1
             continue
 
         distance += 1
-        moved_indices[cleaned_index] = distance
+        moved_indices[original_index] = distance
         original_index += 1
 
-    moved_indices[cleaned_index:] = distance
+    moved_indices[original_index:] = distance
 
     return cleaned_text, moved_indices
 

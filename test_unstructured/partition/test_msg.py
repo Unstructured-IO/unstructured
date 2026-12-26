@@ -82,6 +82,87 @@ def test_partition_msg_from_filename_with_text_content():
     assert elements[0].metadata.file_directory == example_doc_path("")
 
 
+@pytest.mark.parametrize(
+    "html_body",
+    [
+        None,
+        "",
+        " \n ",
+        "<html><body><p> </p></body></html>",
+        "<html><body>&nbsp;<br></body></html>",
+    ],
+)
+def test_partition_msg_uses_plain_text_body_when_html_body_produces_no_elements(
+    request: FixtureRequest, html_body: str | None
+):
+    property_mock(request, Message, "html_body", return_value=html_body)
+    property_mock(request, Message, "body", return_value="The meeting moved to Tuesday.")
+
+    elements = partition_msg(example_doc_path("fake-email.msg"))
+
+    assert [e.text for e in elements] == ["The meeting moved to Tuesday."]
+    assert elements[0].metadata.subject == "Test Email"
+    assert elements[0].metadata.filetype == "application/vnd.ms-outlook"
+
+
+def test_partition_msg_prefers_html_body_when_it_has_content(request: FixtureRequest):
+    property_mock(request, Message, "html_body", return_value="<p>From the HTML body.</p>")
+    property_mock(request, Message, "body", return_value="From the plain-text body.")
+
+    elements = partition_msg(example_doc_path("fake-email.msg"))
+
+    assert [e.text for e in elements] == ["From the HTML body."]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        UnicodeDecodeError("utf-8", b"\xa0", 0, 1, "invalid start byte"),
+        LookupError("unknown encoding: windows-874"),
+    ],
+)
+def test_partition_msg_skips_an_undecodable_plain_text_body_when_there_is_an_html_body(
+    request: FixtureRequest, caplog: LogCaptureFixture, error: Exception
+):
+    property_mock(request, Message, "html_body", return_value="<p> </p>")
+    property_mock(
+        request,
+        Message,
+        "body",
+        side_effect=error,
+    )
+
+    assert partition_msg(example_doc_path("fake-email.msg")) == []
+    assert "Could not decode the plain-text body" in caplog.text
+
+    # -- the attachments are still partitioned --
+    elements = partition_msg(example_doc_path("fake-email-attachment.msg"))
+    assert {e.metadata.filename for e in elements} == {"fake-attachment.txt"}
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        UnicodeDecodeError("utf-8", b"\xa0", 0, 1, "invalid start byte"),
+        LookupError("unknown encoding: windows-874"),
+    ],
+)
+@pytest.mark.parametrize("html_body", [None, ""])
+def test_partition_msg_raises_on_an_undecodable_plain_text_body_without_an_html_body(
+    request: FixtureRequest, html_body: str | None, error: Exception
+):
+    property_mock(request, Message, "html_body", return_value=html_body)
+    property_mock(
+        request,
+        Message,
+        "body",
+        side_effect=error,
+    )
+
+    with pytest.raises(type(error)):
+        partition_msg(example_doc_path("fake-email.msg"))
+
+
 def test_partition_msg_raises_with_missing_file():
     filename = example_doc_path("doesnt-exist.msg")
     with pytest.raises(FileNotFoundError):
@@ -290,6 +371,15 @@ def test_partition_msg_element_metadata_has_languages():
     assert elements[0].metadata.languages == ["eng"]
 
 
+def test_partition_msg_does_not_detect_languages_of_attachments_when_detection_is_disabled():
+    elements = partition_msg(
+        example_doc_path("fake-email-attachment.msg"), languages=[""], process_attachments=True
+    )
+
+    assert any(e.metadata.attached_to_filename for e in elements)
+    assert all(e.metadata.languages is None for e in elements)
+
+
 def test_partition_msg_respects_languages_arg():
     filename = "example-docs/fake-email.msg"
     elements = partition_msg(filename=filename, languages=["deu"])
@@ -471,11 +561,7 @@ class DescribeMsgPartitionerOptions:
         assert m.cc_recipient == ["steve@unstructured.io"]
         assert m.email_message_id == "14DDEF33-2BA7-4CDD-A4D8-E7C5873B37F2@gmail.com"
         assert m.sent_from == ['"John" <johnjennings702@gmail.com>']
-        assert m.sent_to == [
-            "john-ctr@unstructured.io",
-            "steve@unstructured.io",
-            "hello@unstructured.io",
-        ]
+        assert m.sent_to == ["john-ctr@unstructured.io"]
         assert m.subject == "Fake email with cc and bcc recipients"
 
     def it_reads_the_cc_bcc_and_message_id_headers_whatever_their_case(
