@@ -2560,6 +2560,31 @@ def test_add_chunking_strategy_by_title_on_partition_pptx():
     assert chunk_elements == chunks
 
 
+def test_partition_pptx_keeps_links_and_emphasis_in_slide_notes(tmp_path: pathlib.Path):
+    """Slide notes keep the hyperlink and bold run that a shape paragraph already keeps."""
+    filename = str(tmp_path / "notes-link.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    paragraph = slide.notes_slide.notes_text_frame.paragraphs[0]
+    linked = paragraph.add_run()
+    linked.text = "see "
+    linked.hyperlink.address = "https://notes.example"
+    bold = paragraph.add_run()
+    bold.text = "doc"
+    bold.font.bold = True
+    presentation.save(filename)
+
+    notes = partition_pptx(filename, include_slide_notes=True)[0]
+
+    assert notes.text == "see doc"
+    assert notes.metadata.link_texts == ["see "]
+    assert notes.metadata.link_urls == ["https://notes.example"]
+    (link,) = notes.metadata.links
+    assert link["start_index"] == 0
+    assert notes.metadata.emphasized_text_contents == ["doc"]
+    assert notes.metadata.emphasized_text_tags == ["b"]
+
+
 def test_partition_pptx_reads_line_breaks_as_newlines(tmp_path: pathlib.Path):
     """A line break (Shift+Enter) reaches the text as a newline, not as a vertical tab."""
     filename = str(tmp_path / "test-line-breaks.pptx")

@@ -652,8 +652,48 @@ class _PptxPartitioner:
             return
 
         yield NarrativeText(
-            text=notes_text, metadata=self._opts.text_metadata(), detection_origin=DETECTION_ORIGIN
+            text=notes_text,
+            metadata=self._notes_metadata(notes_text_frame),
+            detection_origin=DETECTION_ORIGIN,
         )
+
+    def _notes_metadata(self, notes_text_frame: Any) -> ElementMetadata:
+        """Link and emphasis metadata for slide notes, aligned to the emitted notes text.
+
+        Shape paragraphs already record this. Notes were emitted as plain text, so a hyperlink
+        or a bold run in the notes was dropped. Paragraphs are joined with newlines, the same
+        way the notes text is built, and the leading and trailing whitespace removed by
+        `strip()` shifts the link offsets.
+        """
+        metadata = self._opts.text_metadata()
+        raw = _break_lines(notes_text_frame.text)
+        lead = len(raw) - len(raw.lstrip())
+        kept = len(raw.strip())
+        links: list[Link] = []
+        contents: list[str] = []
+        tags: list[str] = []
+        offset = 0
+        for index, paragraph in enumerate(notes_text_frame.paragraphs):
+            if index:
+                offset += 1
+            paragraph_metadata = self._paragraph_metadata(paragraph, category_depth=0)
+            contents.extend(paragraph_metadata.emphasized_text_contents or [])
+            tags.extend(paragraph_metadata.emphasized_text_tags or [])
+            for link in paragraph_metadata.links or []:
+                start = link["start_index"] + offset - lead
+                text = link["text"] or ""
+                if start < 0 or start + len(text) > kept:
+                    continue
+                links.append(Link(text=text, url=link["url"], start_index=start))
+            offset += len(_break_lines(paragraph.text))
+        metadata.emphasized_text_contents = contents or None
+        metadata.emphasized_text_tags = tags or None
+        if links:
+            metadata.links = links
+            metadata.link_texts = [link["text"] or "" for link in links]
+            metadata.link_urls = [link["url"] for link in links]
+            metadata.link_start_indexes = [link["start_index"] for link in links]
+        return metadata
 
     def _iter_picture_elements(self, picture: Picture) -> Iterator[Element]:
         """Generate elements derived from the image in `picture`."""
