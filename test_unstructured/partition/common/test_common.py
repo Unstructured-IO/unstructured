@@ -628,11 +628,46 @@ def _make_directory(root, **kwargs):
     return TemporaryDirectory(dir=root, **kwargs)
 
 
-def test_convert_office_doc_reports_failed_profile_setup(monkeypatch):
+def test_convert_office_doc_rebuilds_a_missing_template(monkeypatch, tmp_path):
     monkeypatch.setattr(common, "_initialized_profile_directory", None)
-    monkeypatch.setattr(
-        common.subprocess, "run", lambda *args, **kwargs: MockRunOutput(1, b"", b"setup failed")
-    )
+    profiles = []
+
+    def mock_run(command, *, capture_output):
+        if command[-1].endswith("unstructured-office-profile-init.doc"):
+            profile = _profile_path(command)
+            profiles.append(profile)
+            (profile / "user").mkdir()
+            return MockRunOutput(1, b"", b"missing input")
+        assert (_profile_path(command) / "user").is_dir()
+        return MockRunOutput(0, b"converted", b"")
+
+    monkeypatch.setattr(common.subprocess, "run", mock_run)
+    common.convert_office_doc("first.doc", str(tmp_path))
+    profiles[0].rename(tmp_path / "old-profile")
+    common.convert_office_doc("second.doc", str(tmp_path))
+
+    assert len(profiles) == 2
+    assert profiles[0] != profiles[1]
+
+
+def test_convert_office_doc_preserves_profile_copy_error(monkeypatch, tmp_path):
+    missing_profile = tmp_path / "missing-profile"
+    monkeypatch.setattr(common, "_initialized_profile", lambda: missing_profile)
+
+    with pytest.raises(FileNotFoundError, match="missing-profile"):
+        common.convert_office_doc("example.doc", str(tmp_path))
+
+
+@pytest.mark.parametrize(("returncode", "creates_profile"), [(1, False), (-15, True)])
+def test_convert_office_doc_reports_failed_profile_setup(monkeypatch, returncode, creates_profile):
+    monkeypatch.setattr(common, "_initialized_profile_directory", None)
+
+    def mock_run(command, *, capture_output):
+        if creates_profile:
+            (_profile_path(command) / "user").mkdir()
+        return MockRunOutput(returncode, b"", b"setup failed")
+
+    monkeypatch.setattr(common.subprocess, "run", mock_run)
 
     with pytest.raises(
         RuntimeError, match="could not initialize a LibreOffice profile.*setup failed"
@@ -661,7 +696,7 @@ def test_interrupted_profile_setup_is_retried_with_a_fresh_directory(monkeypatch
 
     ready = common._initialized_profile()
     assert len(profiles) == 2
-    assert profiles[0] != ready == profiles[1]
+    assert profiles[0] != ready.resolve() == profiles[1]
 
 
 def test_convert_office_doc_reports_missing_soffice(monkeypatch, tmp_path):

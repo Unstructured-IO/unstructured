@@ -277,6 +277,16 @@ _profile_lock = Lock()
 _initialized_profile_directory: Optional[TemporaryDirectory] = None
 
 
+def _reset_profile_lock_after_fork() -> None:
+    # The thread that held the lock may not exist in the child process.
+    global _profile_lock
+    _profile_lock = Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_profile_lock_after_fork)
+
+
 def _soffice_not_found() -> FileNotFoundError:
     return FileNotFoundError(
         """soffice command was not found. Please install libreoffice
@@ -286,6 +296,13 @@ on your system and try again.
 - Mac: https://formulae.brew.sh/cask/libreoffice
 - Debian: https://wiki.debian.org/LibreOffice""",
     )
+
+
+def _run_soffice(command: list[str]) -> subprocess.CompletedProcess[bytes]:
+    try:
+        return subprocess.run(command, capture_output=True)
+    except FileNotFoundError as exc:
+        raise _soffice_not_found() from exc
 
 
 def _initialized_profile() -> Path:
@@ -306,7 +323,9 @@ def _initialized_profile() -> Path:
 
     with _profile_lock:
         if _initialized_profile_directory is not None:
-            return Path(_initialized_profile_directory.name)
+            cached_path = Path(_initialized_profile_directory.name)
+            if (cached_path / _SOFFICE_PROFILE_SUBDIRECTORY).is_dir():
+                return cached_path
 
         # LibreOffice creates user/ early. Publish the template only after setup exits.
         directory = TemporaryDirectory(prefix="unstructured-soffice-", ignore_cleanup_errors=True)
@@ -328,16 +347,15 @@ def _initialized_profile() -> Path:
                 # -- process start, set up the profile, and exit without writing a document.
                 str(Path(scratch_directory) / "unstructured-office-profile-init.doc"),
             ]
-            # -- success is the profile `user/` directory appearing; the exit code and stdout
-            # -- only matter for the failure message.
+            # The missing input can produce a nonzero exit even after successful setup.
             for _ in range(2):
-                output = subprocess.run(command, capture_output=True)
+                output = _run_soffice(command)
                 if output.returncode == 81:
                     continue
                 break
-        if not user_directory.is_dir():
+        if output.returncode < 0 or not user_directory.is_dir():
             raise RuntimeError(
-                "soffice could not initialize a LibreOffice profile. "
+                f"soffice could not initialize a LibreOffice profile (code {output.returncode}). "
                 f"{_decode_soffice_output(output.stderr)}"
             )
 
@@ -391,39 +409,36 @@ def convert_office_doc(
     # users who do not have LibreOffice installed
     # ref: https://stackoverflow.com/questions/38468442/
     #       multiple-doc-to-docx-file-conversion-using-python
-    try:
-        # -- the initialized profile is only ever read, so concurrent copies of it are safe.
-        # -- LibreOffice writes to this call's copy only.
-        profile_path = _initialized_profile()
-        with TemporaryDirectory(
-            prefix="unstructured-soffice-", ignore_cleanup_errors=True
-        ) as profile_directory:
-            shutil.copytree(profile_path, profile_directory, dirs_exist_ok=True)
-            profile_uri = Path(profile_directory).resolve().as_uri()
-            command = [
-                "soffice",
-                f"-env:UserInstallation={profile_uri}",
-                "--headless",
-                "--convert-to",
-                target_format,
-                "--outdir",
-                output_directory,
-                input_filename,
-            ]
-            output = subprocess.run(command, capture_output=True)
-            # A direct soffice.bin launch can request a normal restart on first profile use.
-            # The LibreOffice launcher normally handles EXITHELPER_NORMAL_RESTART (81).
-            if output.returncode == 81:
-                output = subprocess.run(command, capture_output=True)
+    # -- the initialized profile is only ever read, so concurrent copies of it are safe.
+    # -- LibreOffice writes to this call's copy only.
+    profile_path = _initialized_profile()
+    with TemporaryDirectory(
+        prefix="unstructured-soffice-", ignore_cleanup_errors=True
+    ) as profile_directory:
+        shutil.copytree(profile_path, profile_directory, dirs_exist_ok=True)
+        profile_uri = Path(profile_directory).resolve().as_uri()
+        command = [
+            "soffice",
+            f"-env:UserInstallation={profile_uri}",
+            "--headless",
+            "--convert-to",
+            target_format,
+            "--outdir",
+            output_directory,
+            input_filename,
+        ]
+        output = _run_soffice(command)
+        # A direct soffice.bin launch can request a normal restart on first profile use.
+        # The LibreOffice launcher normally handles EXITHELPER_NORMAL_RESTART (81).
+        if output.returncode == 81:
+            output = _run_soffice(command)
+        message = _decode_soffice_output(output.stdout)
+        deadline = monotonic() + wait_for_soffice_ready_time_out
+        # On macOS a failed conversion may exit successfully with no stdout.
+        while not message and monotonic() < deadline:
+            sleep(0.1)
+            output = _run_soffice(command)
             message = _decode_soffice_output(output.stdout)
-            deadline = monotonic() + wait_for_soffice_ready_time_out
-            # On macOS a failed conversion may exit successfully with no stdout.
-            while not message and monotonic() < deadline:
-                sleep(0.1)
-                output = subprocess.run(command, capture_output=True)
-                message = _decode_soffice_output(output.stdout)
-    except FileNotFoundError:
-        raise _soffice_not_found()
 
     logger.info(message)
     if output.returncode != 0 or message == "":
