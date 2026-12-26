@@ -1,3 +1,5 @@
+import io
+import logging
 import os
 import tempfile
 from unittest.mock import Mock, patch
@@ -6,6 +8,7 @@ import numpy as np
 import pytest
 from pdfminer.layout import LAParams, LTChar, LTContainer
 from PIL import Image
+from pypdf import PdfReader, PdfWriter
 from unstructured_inference.constants import IsExtracted
 from unstructured_inference.constants import Source as InferenceSource
 from unstructured_inference.inference.elements import (
@@ -32,6 +35,7 @@ from unstructured.partition.pdf_image.pdfminer_processing import (
     remove_duplicate_elements,
     text_is_embedded,
 )
+from unstructured.partition.pdf_image.pdfminer_utils import PagesToSkip
 from unstructured.partition.utils.constants import Source
 
 # A set of elements with pdfminer elements inside tables
@@ -509,6 +513,24 @@ def test_process_file_with_pdfminer_recovers_form_field_text():
     assert IsExtracted.TRUE in list(layout[0].is_extracted_array)
 
 
+def test_process_file_with_pdfminer_reads_no_form_field_of_a_skipped_page(tmp_path):
+    form_path, pdf_path = str(tmp_path / "form.pdf"), str(tmp_path / "two-forms.pdf")
+    _build_synthetic_form_pdf(form_path)
+    writer = PdfWriter()
+    writer.append(form_path)
+    writer.append(form_path)
+    writer.write(pdf_path)
+    page_object_numbers = tuple(p.indirect_reference.idnum for p in PdfReader(pdf_path).pages)
+
+    layouts, links = process_file_with_pdfminer(
+        pdf_path, skip_pages=PagesToSkip(frozenset({0}), page_object_numbers)
+    )
+
+    assert len(layouts) == len(links) == 2
+    assert len(layouts[0]) == 0
+    assert "Jane Doe" in layouts[1].texts
+
+
 def test_partition_pdf_fast_recovers_form_field_text():
     """End-to-end: the fast strategy emits elements for filled form fields."""
     from unstructured.partition.pdf import partition_pdf
@@ -522,6 +544,576 @@ def test_partition_pdf_fast_recovers_form_field_text():
     assert "Jane Doe" in blob
     assert "1990-01-01" in blob
     assert "123 Main Street" in blob
+
+
+def _show_text(text: str, x: float, y: float) -> str:
+    return f"BT /F1 12 Tf {x} {y} Td ({text}) Tj ET\n"
+
+
+def _build_text_pdf(path: str, pages: list[dict], damaged: str | None = None) -> None:
+    """Write a PDF that draws Helvetica text (font ``/F1``) from hand-written content streams.
+
+    Each page is a dict with a ``content`` stream and optionally a ``mediabox`` (written as given,
+    so its endpoints may be in any order), a ``rotate`` angle and ``forms``: Form XObjects keyed by
+    resource name, each a dict with ``bbox``, ``content`` and optionally ``matrix`` and its own
+    nested ``forms``. Every content stream can also draw ``/Im1``, a 1x1 grey image. ``links`` maps
+    a URI to the rectangle of its link annotation. ``descent`` in the first page makes the font
+    declare that descent.
+
+    ``damaged`` leaves a key without a value in the dictionary of the ``"font"`` or of each
+    ``"page"``, which pdfminer rejects until the page or the whole document has been repaired.
+    """
+    from pypdf import PdfWriter
+    from pypdf.generic import (
+        ArrayObject,
+        DecodedStreamObject,
+        DictionaryObject,
+        FloatObject,
+        NameObject,
+        NumberObject,
+        TextStringObject,
+    )
+
+    writer = PdfWriter()
+    font = writer._add_object(
+        DictionaryObject(
+            {
+                NameObject("/Type"): NameObject("/Font"),
+                NameObject("/Subtype"): NameObject("/Type1"),
+                NameObject("/BaseFont"): NameObject("/Helvetica"),
+            }
+        )
+    )
+
+    if "descent" in pages[0]:
+        font.get_object().update(
+            {
+                NameObject("/BaseFont"): NameObject("/Custom"),
+                NameObject("/FirstChar"): NumberObject(32),
+                NameObject("/Widths"): ArrayObject([NumberObject(500)] * 95),
+                NameObject("/FontDescriptor"): DictionaryObject(
+                    {
+                        NameObject("/Type"): NameObject("/FontDescriptor"),
+                        NameObject("/FontName"): NameObject("/Custom"),
+                        NameObject("/Descent"): NumberObject(pages[0]["descent"]),
+                    }
+                ),
+            }
+        )
+    if damaged == "font":
+        font.get_object()[NameObject("/Damaged")] = NameObject("/Value")
+
+    image = DecodedStreamObject()
+    image.set_data(b"\x80")
+    image.update(
+        {
+            NameObject("/Type"): NameObject("/XObject"),
+            NameObject("/Subtype"): NameObject("/Image"),
+            NameObject("/Width"): NumberObject(1),
+            NameObject("/Height"): NumberObject(1),
+            NameObject("/ColorSpace"): NameObject("/DeviceGray"),
+            NameObject("/BitsPerComponent"): NumberObject(8),
+        }
+    )
+    image = writer._add_object(image)
+
+    def rect(values) -> ArrayObject:
+        return ArrayObject([FloatObject(v) for v in values])
+
+    def resources(forms: dict) -> DictionaryObject:
+        xobjects = {NameObject(f"/{name}"): form(spec) for name, spec in forms.items()}
+        xobjects[NameObject("/Im1")] = image
+        return DictionaryObject(
+            {
+                NameObject("/Font"): DictionaryObject({NameObject("/F1"): font}),
+                NameObject("/XObject"): DictionaryObject(xobjects),
+            }
+        )
+
+    def form(spec: dict):
+        stream = DecodedStreamObject()
+        stream.set_data(spec["content"].encode())
+        stream[NameObject("/Type")] = NameObject("/XObject")
+        stream[NameObject("/Subtype")] = NameObject("/Form")
+        stream[NameObject("/BBox")] = rect(spec["bbox"])
+        if "matrix" in spec:
+            stream[NameObject("/Matrix")] = rect(spec["matrix"])
+        stream[NameObject("/Resources")] = resources(spec.get("forms", {}))
+        return writer._add_object(stream)
+
+    for spec in pages:
+        writer.add_blank_page(width=612, height=792)
+        page = writer.pages[-1]
+        page[NameObject("/MediaBox")] = rect(spec.get("mediabox", (0, 0, 612, 792)))
+        if "rotate" in spec:
+            page[NameObject("/Rotate")] = NumberObject(spec["rotate"])
+        page[NameObject("/Resources")] = resources(spec.get("forms", {}))
+        content = DecodedStreamObject()
+        content.set_data(spec["content"].encode())
+        page[NameObject("/Contents")] = writer._add_object(content)
+        links = [
+            DictionaryObject(
+                {
+                    NameObject("/Type"): NameObject("/Annot"),
+                    NameObject("/Subtype"): NameObject("/Link"),
+                    NameObject("/Rect"): rect(link_rect),
+                    NameObject("/A"): DictionaryObject(
+                        {
+                            NameObject("/S"): NameObject("/URI"),
+                            NameObject("/URI"): TextStringObject(uri),
+                        }
+                    ),
+                }
+            )
+            for uri, link_rect in spec.get("links", {}).items()
+        ]
+        if links:
+            page[NameObject("/Annots")] = ArrayObject(links)
+        if damaged == "page":
+            page[NameObject("/Damaged")] = NameObject("/Value")
+
+    data = io.BytesIO()
+    writer.write(data)
+    with open(path, "wb") as f:
+        # -- same length, so the offsets in the cross-reference table stay right --
+        f.write(data.getvalue().replace(b"/Damaged /Value", b"/Damaged       "))
+
+
+def _hi_res_text_layer(
+    pages: list[dict], damaged: str | None = None
+) -> list[list[tuple[str, tuple[float, ...]]]]:
+    """Text regions and their coordinates that the hi_res text layer extracts, per page."""
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        pdf_path = os.path.join(tmp_dir, "test.pdf")
+        _build_text_pdf(pdf_path, pages, damaged)
+        layout, _ = process_file_with_pdfminer(pdf_path)
+    return [
+        [
+            (str(text).strip(), tuple(round(float(c), 2) for c in coords))
+            for text, coords in zip(page.texts, page.element_coords)
+            if text
+        ]
+        for page in layout
+    ]
+
+
+def _fast_elements(pages: list[dict], damaged: str | None = None) -> list[tuple[int, str, tuple]]:
+    """Page number, text and coordinates of each element the fast strategy returns."""
+    from unstructured.partition.pdf import partition_pdf
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        pdf_path = os.path.join(tmp_dir, "test.pdf")
+        _build_text_pdf(pdf_path, pages, damaged)
+        elements = partition_pdf(filename=pdf_path, strategy="fast")
+    return [
+        (el.metadata.page_number, el.text, tuple(el.metadata.coordinates.points)) for el in elements
+    ]
+
+
+# Text a page content stream places relative to a 612x792 MediaBox: two lines inside the page,
+# one straddling the bottom edge, and four entirely outside it.
+ON_PAGE_TEXT = [("Visible heading", 72, 700), ("Visible body line", 72, 600)]
+STRADDLING_TEXT = [("Straddling bottom edge", 72, -4)]
+OFF_PAGE_TEXT = [
+    ("Hidden below page", 72, -200),
+    ("Hidden above page", 72, 1000),
+    ("Hidden left of page", -400, 500),
+    ("Hidden right of page", 700, 500),
+]
+OFF_PAGE_TEXT_PAGE = {
+    "content": "".join(
+        _show_text(text, x, y) for text, x, y in ON_PAGE_TEXT + STRADDLING_TEXT + OFF_PAGE_TEXT
+    )
+}
+
+
+def test_process_file_with_pdfminer_drops_text_outside_the_page():
+    [texts] = _hi_res_text_layer([OFF_PAGE_TEXT_PAGE])
+
+    texts = [text for text, _ in texts]
+    for text, _, _ in ON_PAGE_TEXT + STRADDLING_TEXT:
+        assert text in texts
+    for text, _, _ in OFF_PAGE_TEXT:
+        assert text not in texts
+
+
+def test_partition_pdf_fast_drops_text_outside_the_page():
+    blob = "\n".join(text for _, text, _ in _fast_elements([OFF_PAGE_TEXT_PAGE]))
+
+    for text, _, _ in ON_PAGE_TEXT + STRADDLING_TEXT:
+        assert text in blob
+    for text, _, _ in OFF_PAGE_TEXT:
+        assert text not in blob
+
+
+def test_pdf_with_only_offpage_text_has_no_extractable_text():
+    """So the "auto" strategy does not pick "fast" for it."""
+    from unstructured.partition.pdf import _pdfminer_pages_have_text
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        pdf_path = os.path.join(tmp_dir, "test.pdf")
+        content = "".join(_show_text(text, x, y) for text, x, y in OFF_PAGE_TEXT)
+        _build_text_pdf(pdf_path, [{"content": content}])
+        with open(pdf_path, "rb") as f:
+            assert not _pdfminer_pages_have_text(f, pdf_path, metadata_last_modified=None)
+
+
+# A page whose visible text is mostly drawn through Form XObjects. Read as origin, width and
+# height rather than as corners, the /BBox of each of the first three forms would put the form
+# entirely off the page. "OffPageContent" has a box covering the page but draws only above it.
+FORM_PAGE = {
+    "content": (
+        _show_text("Ordinary page heading", 72, 700)
+        + "q /NegativeOrigin Do Q\n"
+        + "q /Scaled Do Q\n"
+        + "q /Outer Do Q\n"
+        + "q 1 0 0 1 72 -20 cm /Straddling Do Q\n"
+        + "q 1 0 0 1 72 -1000 cm /BelowPage Do Q\n"
+        + "q /OffPageContent Do Q\n"
+    ),
+    "forms": {
+        "NegativeOrigin": {
+            "bbox": (-100, 0, 100, 100),
+            "content": _show_text("Negative origin form", 20, 20),
+        },
+        "Scaled": {
+            "bbox": (-100, -100, 100, 100),
+            "matrix": (2, 0, 0, 2, 0, 300),
+            "content": _show_text("Scaled form", 20, 20),
+        },
+        "Outer": {
+            "bbox": (-200, 0, 100, 400),
+            "content": "q 1 0 0 1 0 100 cm /Inner Do Q\n",
+            "forms": {
+                "Inner": {
+                    "bbox": (-100, 0, 100, 100),
+                    "content": _show_text("Nested form", 20, 20),
+                },
+            },
+        },
+        "Straddling": {
+            "bbox": (0, 0, 300, 50),
+            "content": _show_text("Straddling form", 0, 15),
+        },
+        "BelowPage": {
+            "bbox": (0, 0, 300, 50),
+            "content": _show_text("Form placed below the page", 0, 15),
+        },
+        "OffPageContent": {
+            "bbox": (-2000, -2000, 2000, 2000),
+            "content": _show_text("Form text above the page", 72, 1200),
+        },
+    },
+}
+# -- where each visible form starts drawing its text, in PDF page coordinates --
+VISIBLE_FORM_TEXT_ORIGINS = {
+    "Negative origin form": (20, 20),
+    "Scaled form": (40, 340),
+    "Nested form": (20, 120),
+    "Straddling form": (72, -5),
+}
+VISIBLE_FORM_TEXT = ["Ordinary page heading", *VISIBLE_FORM_TEXT_ORIGINS]
+EXTERNAL_FORM_TEXT = ["Form placed below the page", "Form text above the page"]
+
+
+def test_partition_pdf_fast_keeps_visible_form_xobject_text():
+    blob = "\n".join(text for _, text, _ in _fast_elements([FORM_PAGE]))
+
+    for text in VISIBLE_FORM_TEXT:
+        assert blob.count(text) == 1
+    for text in EXTERNAL_FORM_TEXT:
+        assert text not in blob
+
+
+def test_partition_pdf_fast_places_form_xobject_text_inside_its_element_box():
+    elements = {text: points for _, text, points in _fast_elements([FORM_PAGE])}
+
+    for text, (x, y) in VISIBLE_FORM_TEXT_ORIGINS.items():
+        [points] = [points for element_text, points in elements.items() if text in element_text]
+        xs, ys = [p[0] for p in points], [p[1] for p in points]
+        # -- element coordinates are measured from the top of the 792pt page --
+        assert min(xs) <= x < max(xs)
+        assert min(ys) <= 792 - y - 1 < max(ys)
+
+
+def test_process_file_with_pdfminer_keeps_visible_form_xobject_text():
+    [regions] = _hi_res_text_layer([FORM_PAGE])
+
+    blob = "\n".join(text for text, _ in regions)
+    for text in VISIBLE_FORM_TEXT:
+        assert blob.count(text) == 1
+    for text in EXTERNAL_FORM_TEXT:
+        assert text not in blob
+
+
+# A form that draws visible and off-page text in turn, directly and through a nested form. The
+# straddling line keeps all of its text, including the characters beyond the right edge.
+MIXED_FORM_PAGE = {
+    "content": _show_text("Ordinary page heading", 72, 740) + "q /Mixed Do Q\n",
+    "forms": {
+        "Mixed": {
+            "bbox": (0, -2000, 2000, 2000),
+            "content": (
+                _show_text("First visible", 72, 700)
+                + _show_text("Hidden below", 72, -300)
+                + _show_text("Second visible", 72, 600)
+                + _show_text("Hidden right", 900, 500)
+                + _show_text("Straddling the right edge", 560, 500)
+                + "q /Inner Do Q\n"
+                + _show_text("Last visible", 72, 300)
+            ),
+            "forms": {
+                "Inner": {
+                    "bbox": (0, -2000, 2000, 2000),
+                    "content": (
+                        _show_text("Hidden above", 72, 1200)
+                        + _show_text("Nested visible", 72, 400)
+                        + _show_text("Hidden left", -400, 400)
+                    ),
+                },
+            },
+        },
+    },
+}
+MIXED_FORM_VISIBLE_TEXT = [
+    "First visible",
+    "Second visible",
+    "Straddling the right edge",
+    "Nested visible",
+    "Last visible",
+]
+
+
+def test_partition_pdf_fast_drops_offpage_text_from_a_form_with_visible_text():
+    texts = [text for _, text, _ in _fast_elements([MIXED_FORM_PAGE])]
+
+    # -- the form keeps its drawing order, and the words around a dropped line stay apart --
+    assert sorted(texts) == [" ".join(MIXED_FORM_VISIBLE_TEXT), "Ordinary page heading"]
+
+
+def test_process_file_with_pdfminer_drops_offpage_text_from_a_form_with_visible_text():
+    [regions] = _hi_res_text_layer([MIXED_FORM_PAGE])
+
+    assert sorted(text for text, _ in regions) == sorted(
+        ["Ordinary page heading", *MIXED_FORM_VISIBLE_TEXT]
+    )
+
+
+def test_form_text_is_grouped_into_lines_with_the_callers_pdfminer_settings():
+    from unstructured.partition.pdf import partition_pdf
+
+    content = _show_text("Visible", 500, 700) + _show_text("far right", 700, 700)
+    page = {
+        "content": "q /Fm Do Q\n",
+        "forms": {"Fm": {"bbox": (0, 0, 2000, 792), "content": content}},
+    }
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        pdf_path = os.path.join(tmp_dir, "test.pdf")
+        _build_text_pdf(pdf_path, [page])
+        [default] = partition_pdf(pdf_path, strategy="fast")
+        [wide_margin] = partition_pdf(pdf_path, strategy="fast", pdfminer_char_margin=50)
+
+    assert default.text == "Visible"
+    # -- with this margin both runs are one line, and that line straddles the page edge --
+    assert "far right" in wide_margin.text
+
+
+# Lines spaced closely enough for pdfminer to group them into one text box. The first is above the
+# page and the second straddles its top edge. Each link covers the first word of a line.
+MIXED_TEXT_BOX_PAGE = {
+    "content": (
+        _show_text("Hidden line above the page", 72, 800)
+        + _show_text("Straddling line", 72, 786)
+        + _show_text("Linked words in a visible line", 72, 772)
+    ),
+    "links": {
+        "https://example.com/hidden": (72, 798, 110, 811),
+        "https://example.com/visible": (72, 770, 108, 783),
+    },
+}
+
+
+def test_partition_pdf_fast_drops_offpage_lines_from_a_text_box_with_visible_lines():
+    from unstructured.partition.pdf import partition_pdf
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        pdf_path = os.path.join(tmp_dir, "test.pdf")
+        _build_text_pdf(pdf_path, [MIXED_TEXT_BOX_PAGE])
+        [element] = partition_pdf(filename=pdf_path, strategy="fast")
+
+    assert element.text == "Straddling line Linked words in a visible line"
+    # -- the element box spans the remaining lines: the straddling one ends 3.5pt above the page --
+    ys = [y for _, y in element.metadata.coordinates.points]
+    assert -6 < min(ys) < 0 < max(ys) < 24
+    # -- the link still points at its own word, and the link on the dropped line is gone --
+    [link] = element.metadata.links
+    assert link["url"] == "https://example.com/visible"
+    assert link["text"] == "Linked"
+    assert element.text[link["start_index"] :].startswith("Linked words")
+
+
+def test_process_file_with_pdfminer_drops_offpage_lines_from_a_text_box_with_visible_lines():
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        pdf_path = os.path.join(tmp_dir, "test.pdf")
+        _build_text_pdf(pdf_path, [MIXED_TEXT_BOX_PAGE])
+        [layout], [links] = process_file_with_pdfminer(pdf_path)
+
+    assert list(layout.texts) == ["Straddling line\n", "Linked words in a visible line\n"]
+    # -- link offsets count the returned text only --
+    [link] = links
+    assert link["url"] == "https://example.com/visible"
+    assert "".join(layout.texts)[link["start_index"] :].startswith("Linked words")
+
+
+@pytest.mark.parametrize("rotate", [90, 180, 270])
+def test_offpage_text_is_dropped_from_mixed_forms_and_text_boxes_on_rotated_pages(rotate):
+    pages = [{**MIXED_FORM_PAGE, "rotate": rotate}, {**MIXED_TEXT_BOX_PAGE, "rotate": rotate}]
+    form_text = ["Ordinary page heading", *MIXED_FORM_VISIBLE_TEXT]
+    if rotate != 180:
+        # -- pdfminer makes each character of sideways text a line of its own, so only the
+        # -- characters of the straddling text that reach the page are kept
+        form_text[form_text.index("Straddling the right edge")] = "Straddling"
+    text_box_text = ["Straddling line", "Linked words in a visible line"]
+
+    fast = _fast_elements(pages)
+    # -- the form keeps its drawing order --
+    assert " ".join(form_text[1:]) in [text for _, text, _ in fast]
+    for page_number, regions in enumerate(_hi_res_text_layer(pages), start=1):
+        expected = _letters([form_text, text_box_text][page_number - 1])
+        assert _letters(text for number, text, _ in fast if number == page_number) == expected
+        assert _letters(text for text, _ in regions) == expected
+
+
+@pytest.mark.parametrize(
+    ("damaged", "expected_log"),
+    [("font", "Repairing the PDF page 1 ..."), ("page", "Repairing the PDF document ...")],
+)
+@pytest.mark.parametrize("mediabox", [(0, 0, 612, 792), (612, 792, 0, 0)])
+def test_offpage_text_is_dropped_from_repaired_pdfs(damaged, expected_log, mediabox, caplog):
+    pages = [
+        {**page, "mediabox": mediabox}
+        for page in (OFF_PAGE_TEXT_PAGE, FORM_PAGE, MIXED_FORM_PAGE, MIXED_TEXT_BOX_PAGE)
+    ]
+    caplog.set_level(logging.INFO)
+
+    fast = _fast_elements(pages, damaged)
+    hi_res = _hi_res_text_layer(pages, damaged)
+
+    assert expected_log in caplog.text
+    # -- the same output as from an undamaged PDF, without the text that is off the page --
+    assert fast == _fast_elements(pages)
+    assert hi_res == _hi_res_text_layer(pages)
+    visible_text = [text for text, _, _ in ON_PAGE_TEXT + STRADDLING_TEXT]
+    visible_text += VISIBLE_FORM_TEXT + MIXED_FORM_VISIBLE_TEXT + ["Straddling line", "Linked"]
+    for blob in (
+        "\n".join(text for _, text, _ in fast),
+        "\n".join(text for regions in hi_res for text, _ in regions),
+    ):
+        assert all(text in blob for text in visible_text)
+        assert not any(text in blob for text in ["Hidden", *EXTERNAL_FORM_TEXT])
+
+
+def test_visible_text_is_kept_when_a_wrong_font_descent_moves_its_box_off_the_page():
+    page = {
+        "descent": -1200,
+        "content": (
+            _show_text("Visible heading", 72, 700)
+            + _show_text("Visible footer", 72, 2)
+            + _show_text("Hidden below", 72, -20)
+            + "q /Fm Do Q\n"
+        ),
+        "forms": {
+            "Fm": {
+                "bbox": (0, -100, 612, 792),
+                "content": _show_text("Form footer", 300, 2) + _show_text("Hidden form", 300, -20),
+            }
+        },
+    }
+    expected = ["Form footer", "Visible footer", "Visible heading"]
+
+    [regions] = _hi_res_text_layer([page])
+    assert sorted(text for text, _ in regions) == expected
+    assert sorted(text for _, text, _ in _fast_elements([page])) == expected
+
+
+def test_process_file_with_pdfminer_drops_images_outside_the_page():
+    page = {
+        "content": (
+            "q 100 0 0 100 100 500 cm /Im1 Do Q\n"  # inside the page
+            "q 100 0 0 100 -50 300 cm /Im1 Do Q\n"  # straddles the left edge
+            "q 100 0 0 100 -400 300 cm /Im1 Do Q\n"  # left of the page
+            "q 100 0 0 100 100 -500 cm /Im1 Do Q\n"  # below the page
+            "q 100 0 0 100 100 792 cm /Im1 Do Q\n"  # touches the top edge from outside
+        )
+    }
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        pdf_path = os.path.join(tmp_dir, "images.pdf")
+        _build_text_pdf(pdf_path, [page])
+        [layout], _ = process_file_with_pdfminer(pdf_path, dpi=72)
+
+    image_coords = [
+        tuple(float(c) for c in coords)
+        for coords, class_id in zip(layout.element_coords, layout.element_class_ids)
+        if class_id == 1
+    ]
+    assert image_coords == [(100.0, 192.0, 200.0, 292.0), (-50.0, 392.0, 50.0, 492.0)]
+
+
+MEDIABOX_VISIBLE_TEXT = ["Visible heading", "Visible footer"]
+
+
+def _mediabox_page(mediabox: tuple[float, float, float, float], rotate: int = 0) -> dict:
+    """A page that draws text inside and outside `mediabox`, relative to its lower-left corner."""
+    x0, y0 = min(mediabox[0], mediabox[2]), min(mediabox[1], mediabox[3])
+    return {
+        "mediabox": mediabox,
+        "rotate": rotate,
+        "content": (
+            _show_text("Visible heading", x0 + 72, y0 + 700)
+            + _show_text("Visible footer", x0 + 300, y0 + 40)
+            + _show_text("Hidden below page", x0 + 72, y0 - 300)
+            + _show_text("Hidden right of page", x0 + 700, y0 + 400)
+        ),
+    }
+
+
+def _letters(texts) -> list[str]:
+    return sorted(char for text in texts for char in text if not char.isspace())
+
+
+@pytest.mark.parametrize(
+    ("mediabox", "ordered"),
+    [
+        ((612, 792, 0, 0), (0, 0, 612, 792)),
+        ((612, 0, 0, 792), (0, 0, 612, 792)),
+        ((0, 792, 612, 0), (0, 0, 612, 792)),
+        ((100, 200, 712, 992), (100, 200, 712, 992)),
+        ((712, 992, 100, 200), (100, 200, 712, 992)),
+        ((-300, 400, 312, -392), (-300, -392, 312, 400)),
+        # -- PDF viewers show a page whose box has no area as US Letter --
+        ((0, 0, 0, 0), (0, 0, 612, 792)),
+        ((0, 0, 612, 0), (0, 0, 612, 792)),
+    ],
+)
+@pytest.mark.parametrize("rotate", [0, 90, 180, 270])
+def test_reversed_or_empty_mediabox_does_not_change_extracted_text(mediabox, ordered, rotate):
+    # -- a second, ordinary page keeps the document extractable even if the first loses its text --
+    pages = [_mediabox_page(mediabox, rotate), _mediabox_page((0, 0, 612, 792))]
+    ordered_pages = [_mediabox_page(ordered, rotate), _mediabox_page((0, 0, 612, 792))]
+
+    fast = _fast_elements(pages)
+    hi_res = _hi_res_text_layer(pages)
+    assert fast == _fast_elements(ordered_pages)
+    assert hi_res == _hi_res_text_layer(ordered_pages)
+
+    # -- exactly the visible text survives; rotated text may come out one glyph per element --
+    for page_number, regions in enumerate(hi_res, start=1):
+        assert _letters(text for number, text, _ in fast if number == page_number) == _letters(
+            MEDIABOX_VISIBLE_TEXT
+        )
+        assert _letters(text for text, _ in regions) == _letters(MEDIABOX_VISIBLE_TEXT)
+    if rotate == 0:
+        assert sorted(text for text, _ in hi_res[0]) == sorted(MEDIABOX_VISIBLE_TEXT)
 
 
 @patch("unstructured.partition.pdf_image.pdfminer_utils.LAParams", return_value=LAParams())
