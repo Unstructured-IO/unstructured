@@ -798,7 +798,11 @@ def flatten_dict(
 
 
 def _get_table_fieldnames(rows: list[dict[str, Any]]):
-    return list(TABLE_FIELDNAMES)
+    fieldnames = list(TABLE_FIELDNAMES)
+    # -- CheckBox.to_dict() adds a top-level `checked` field that is not metadata --
+    if any("checked" in row for row in rows):
+        fieldnames.append("checked")
+    return fieldnames
 
 
 def convert_to_csv(elements: Iterable[Element]) -> str:

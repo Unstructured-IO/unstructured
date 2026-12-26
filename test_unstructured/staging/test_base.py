@@ -140,6 +140,16 @@ def test_convert_to_csv(tmp_path: str):
         assert all(set(row.keys()) == set(base.TABLE_FIELDNAMES) for row in csv_rows)
 
 
+def test_convert_to_csv_includes_checkbox_state():
+    csv_text = base.convert_to_csv(
+        [CheckBox(checked=True), CheckBox(checked=False), NarrativeText(text="after")]
+    )
+    rows = list(csv.DictReader(csv_text.splitlines()))
+
+    assert [row["type"] for row in rows] == ["CheckBox", "CheckBox", "NarrativeText"]
+    assert [row["checked"] for row in rows] == ["True", "False", ""]
+
+
 def test_convert_to_dataframe():
     elements = [Title(text="Title 1"), NarrativeText(text="Narrative 1")]
     df = base.convert_to_dataframe(elements)
