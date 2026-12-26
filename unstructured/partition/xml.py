@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import codecs
 import copy
+import re
 from io import BytesIO
 from typing import IO, Any, Iterator, cast
 
@@ -20,6 +21,15 @@ from unstructured.partition.text import element_from_text
 from unstructured.telemetry import partition_runtime_telemetry
 
 DETECTION_ORIGIN: str = "xml"
+
+# `text` is already Unicode. The copy passed to the parser is UTF-8, so a leading
+# declaration that names another encoding has to be rewritten. Only that value
+# changes. A string with no declaration is left alone. Passing encoding="UTF-8"
+# to the parser is not enough: older libxml2 honors the declaration after the
+# first buffer and can drop the rest of the document or return nothing.
+_DECLARED_ENCODING = re.compile(
+    r"""\A(\ufeff?<\?xml\s[^>]*?\sencoding\s*=\s*)(["'])[A-Za-z][A-Za-z0-9._-]*\2"""
+)
 
 
 @partition_runtime_telemetry("xml")
@@ -114,10 +124,11 @@ def get_leaf_elements(
         # `text` is already decoded. Re-encoding it as UTF-8 and then honoring an
         # embedded encoding declaration (for example encoding="ISO-8859-1") makes
         # the parser read those UTF-8 bytes as the declared encoding, so "café"
-        # becomes "cafÃ©", and a UTF-16 declaration fails the parse. The bytes
-        # we just wrote are UTF-8, so that encoding is authoritative.
-        b = BytesIO(bytes(cast(str, text), encoding="utf-8"))
-        return _get_leaf_elements(b, xml_path=xml_path, encoding="UTF-8")
+        # becomes "cafÃ©", and a UTF-16 declaration fails the parse. Rewrite only
+        # the declared encoding on this copy so it matches the UTF-8 bytes.
+        decoded = _DECLARED_ENCODING.sub(r"\1\2UTF-8\2", cast(str, text), count=1)
+        b = BytesIO(decoded.encode("utf-8"))
+        return _get_leaf_elements(b, xml_path=xml_path)
 
 
 def _get_leaf_elements(
