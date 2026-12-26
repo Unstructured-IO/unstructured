@@ -640,16 +640,30 @@ def elements_to_ndjson(
     filename: Optional[str] = None,
     encoding: str = "utf-8",
 ) -> str:
-    """Serialize `elements` to a JSON array.
+    """Serialize `elements` to newline-delimited JSON.
+
+    Elements are serialized as consumed. Later mutations do not change earlier lines.
 
     Also writes the JSON to `filename` if it is provided, encoded using `encoding`.
 
     The JSON is returned as a string.
     """
-    # -- serialize `elements` as a JSON array (str) --
-    precision_adjusted_elements = _fix_metadata_field_precision(elements)
-    element_dicts = elements_to_dicts(precision_adjusted_elements)
-    ndjson_str = ndjson_dumps(element_dicts, sort_keys=True)
+
+    def iter_dicts() -> Iterator[dict[str, Any]]:
+        state = _DataSourceCopyState()
+        previous = None
+        for element in elements:
+            # Only adjacent elements sharing the same source need a shared snapshot.
+            source = element.metadata.data_source
+            if source is not previous:
+                state = _DataSourceCopyState()
+                previous = source
+            adjusted = _fix_metadata_field_precision((element,))[0]
+            with _data_source_copy_scope(state):
+                item = adjusted.to_dict()
+            yield item
+
+    ndjson_str = ndjson_dumps(iter_dicts(), sort_keys=True)
 
     if filename is not None:
         with open(filename, "w", encoding=encoding) as f:
