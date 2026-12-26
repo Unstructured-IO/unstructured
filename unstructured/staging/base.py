@@ -11,7 +11,11 @@ from copy import copy
 from datetime import datetime
 from typing import Any, Iterable, Iterator, Optional, Sequence, cast
 
-from unstructured.documents.coordinates import PixelSpace
+from unstructured.documents.coordinates import (
+    CoordinateSystem,
+    PixelSpace,
+    RelativeCoordinateSystem,
+)
 from unstructured.documents.elements import (
     TYPE_TO_TEXT_ELEMENT_MAP,
     CheckBox,
@@ -658,6 +662,17 @@ def elements_to_ndjson(
     return ndjson_str
 
 
+def _coordinate_precision(system: Optional[CoordinateSystem]) -> int:
+    """Number of decimals to keep for coordinates in `system` when serializing."""
+    if isinstance(system, PixelSpace):
+        return 1
+    if isinstance(system, RelativeCoordinateSystem):
+        # -- the whole page is 1 wide and 1 high; 5 decimals keep a tenth of a pixel on a page of
+        # -- up to 10,000 pixels, where 2 would move a point by up to 0.5% of the page --
+        return 5
+    return 2
+
+
 def _fix_metadata_field_precision(elements: Iterable[Element]) -> list[Element]:
     """Round `coordinates` and `detection_class_prob` for serialization.
 
@@ -681,7 +696,7 @@ def _fix_metadata_field_precision(elements: Iterable[Element]) -> list[Element]:
         el.metadata = copy(element.metadata)
         if el.metadata.coordinates:
             coordinates = el.metadata.coordinates
-            precision = 1 if isinstance(coordinates.system, PixelSpace) else 2
+            precision = _coordinate_precision(coordinates.system)
             points = coordinates.points
             assert points is not None
             rounded_points: list[Point] = []
