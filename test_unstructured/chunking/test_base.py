@@ -8,6 +8,8 @@ import html as html_stdlib
 import io
 import logging
 import random
+import unicodedata
+from collections.abc import Callable, Iterable
 from typing import Any, Sequence
 
 import pytest
@@ -36,13 +38,20 @@ from unstructured.chunking.base import (
     is_title,
 )
 from unstructured.chunking.basic import chunk_elements, iter_chunk_elements
+from unstructured.chunking.by_page import chunk_by_page
 from unstructured.chunking.dispatch import reconstruct_table_from_chunks
-from unstructured.chunking.title import chunk_by_title, iter_chunks_by_title
+from unstructured.chunking.title import (
+    _ByTitleChunkingOptions,
+    chunk_by_title,
+    iter_chunks_by_title,
+)
 from unstructured.common.html_table import HtmlCell, HtmlRow, HtmlTable
+from unstructured.documents.coordinates import PixelSpace
 from unstructured.documents.elements import (
     CheckBox,
     CodeSnippet,
     CompositeElement,
+    CoordinatesMetadata,
     Element,
     ElementMetadata,
     Image,
@@ -52,6 +61,7 @@ from unstructured.documents.elements import (
     Text,
     Title,
 )
+from unstructured.file_utils.filetype import FileType
 
 # ================================================================================================
 # CHUNKING OPTIONS
@@ -546,6 +556,70 @@ class DescribeTextSplitterTokenMode:
         # -- should return the entire text (stripped) --
         assert tail == "Hello"
 
+    @pytest.mark.parametrize(
+        ("text", "overlap", "expected_tail"),
+        [
+            # -- a spaced script keeps whole words; an unbroken identifier has no inner start -- #
+            ("one two three", 6, "three"),
+            ("abcdefghij", 3, ""),
+            # -- Chinese: every character is a start, so the tail is the longest that fits -- #
+            ("一二三四五六七八九十", 3, "八九十"),
+            ("一二三四五六七八九十", 30, "一二三四五六七八九十"),
+            # -- Thai: the combining vowel in `กั` is never a start; `ด` is -- #
+            ("abกัด", 3, "กัด"),
+            ("abกัด", 2, "ด"),
+            ("abกัด", 1, "ด"),
+            # -- a Myanmar consonant after a virama belongs to the same grapheme -- #
+            ("က္က", 1, ""),
+            ("က္က", 3, "က္က"),
+            # -- do not start at a joiner attached to a preceding character -- #
+            ("中\u200d文", 2, "文"),
+            # -- a Latin word following a marked unspaced grapheme can start after it -- #
+            ("中\u0301hello", 5, "hello"),
+            ("中\ufe0fhello", 5, "hello"),
+        ],
+    )
+    def it_starts_a_whole_word_tail_at_any_character_of_an_unspaced_script(
+        self, text: str, overlap: int, expected_tail: str, monkeypatch: pytest.MonkeyPatch
+    ):
+        """Chinese, Japanese and Thai write no spaces; their only word start was the first one."""
+        opts = ChunkingOptions(max_tokens=100, tokenizer="cl100k_base", overlap=overlap)
+        monkeypatch.setattr(ChunkingOptions, "measure", lambda _self, s: len(s))
+        monkeypatch.setattr(TokenCounter, "max_token_bytes", 32)
+        split = _TextSplitter(opts)
+
+        tail = split._get_token_overlap_tail(text, overlap, allow_partial_word=False)
+
+        assert tail == expected_tail
+
+    def it_drops_a_prefix_that_alone_would_split_text_that_fits_the_window(
+        self, _tiktoken_installed: None
+    ):
+        """The synthetic prefix is not worth splitting an element that fits on its own."""
+        opts = ChunkingOptions(max_tokens=8, tokenizer="cl100k_base", overlap=3)
+        split = _TextSplitter(opts)
+        prefix, source = "alpha beta gamma", "one two three four five six"
+        prefix_len = len(prefix) + len(opts.text_separator)
+
+        assert opts.measure(prefix + opts.text_separator + source) > opts.hard_max
+
+        assert split(prefix + opts.text_separator + source, prefix_len) == (source, "")
+
+    def it_keeps_the_prefix_on_the_first_split_of_text_that_does_not_fit_alone(
+        self, _tiktoken_installed: None
+    ):
+        """Only a prefix that alone causes the split is dropped; an oversized element keeps it."""
+        opts = ChunkingOptions(max_tokens=8, tokenizer="cl100k_base", overlap=3)
+        split = _TextSplitter(opts)
+        prefix, source = "alpha beta gamma", "one two three four five six seven eight nine"
+        prefix_len = len(prefix) + len(opts.text_separator)
+
+        fragment, remainder = split(prefix + opts.text_separator + source, prefix_len)
+
+        assert fragment.startswith(prefix)
+        assert opts.measure(fragment) <= opts.hard_max
+        assert remainder
+
     def it_produces_correct_overlapping_splits(self, _tiktoken_installed: None):
         """Verify the complete split-with-overlap behavior works correctly."""
         opts = ChunkingOptions(max_tokens=8, tokenizer="cl100k_base", overlap=2)
@@ -858,6 +932,1329 @@ class DescribePublicTokenChunking:
         assert [chunk.text for chunk in chunks] == [text]
 
 
+class DescribeInterChunkOverlapInTokenMode:
+    """Regression suite for `overlap_all=True` between whole chunks under token-based chunking."""
+
+    @pytest.fixture
+    def _tiktoken_installed(self):
+        """Skip test if tiktoken is not installed."""
+        pytest.importorskip("tiktoken")
+
+    # -- 140 tokens with cl100k_base --
+    SECTION_ONE = (
+        "The Stanley Cup is the championship trophy awarded annually to the National "
+        "Hockey League playoff champion. It was donated in 1892 by Lord Stanley of "
+        "Preston, then Governor General of Canada, and is the oldest trophy competed "
+        "for by professional athletes in North America. Unlike the trophies of the "
+        "other major professional sports leagues, a new Stanley Cup is not made each "
+        "year; the champions keep the cup until a new champion is crowned. The cup is "
+        "made of silver and nickel alloy, stands just under ninety centimetres tall "
+        "and weighs about fifteen and a half kilograms, and every winning player, "
+        "coach and member of the management staff gets a day with the cup, a tradition "
+        "that has produced stories from around the world."
+    )
+    # -- 115 tokens with cl100k_base --
+    SECTION_TWO = (
+        "The original bowl was purchased by Lord Stanley from a London silversmith for "
+        "ten guineas, which was roughly fifty dollars at the time, and was first "
+        "awarded in 1893 to the Montreal Amateur Athletic Association. The cup grew "
+        "taller over the decades as rings and bands were added to hold the names of "
+        "winning teams and players, and when the body was redesigned in 1947 the older "
+        "bands were retired to the Hockey Hall of Fame so the trophy could stay a "
+        "stable size. A replica was built in 1963 and is the one that travels with "
+        "players today."
+    )
+
+    @staticmethod
+    def _tail_carried_before(chunk_text: str, following: str) -> str:
+        """Overlap text a chunk carries in front of `following`."""
+        assert chunk_text.endswith(following)
+        return chunk_text[: -len(following)].rstrip("\n")
+
+    @pytest.mark.parametrize(
+        "chunker",
+        [chunk_elements, iter_chunk_elements, chunk_by_title, iter_chunks_by_title],
+    )
+    def it_carries_the_requested_number_of_tokens_into_the_next_chunk(
+        self, chunker: Callable[..., Iterable[Element]], _tiktoken_installed: None
+    ):
+        """The issue reproduction carries the requested token count at a word boundary."""
+        import tiktoken
+
+        first, second = self.SECTION_ONE, self.SECTION_TWO
+
+        chunks = list(
+            chunker(
+                [Text(first), Text(second)],
+                max_tokens=200,
+                tokenizer="cl100k_base",
+                overlap=20,
+                overlap_all=True,
+            )
+        )
+
+        encode = tiktoken.get_encoding("cl100k_base").encode_ordinary
+        assert len(chunks) == 2
+        assert chunks[0].text == first
+        assert all(len(encode(chunk.text)) <= 200 for chunk in chunks)
+        tail = self._tail_carried_before(chunks[1].text, second)
+        assert len(encode(tail)) == 20
+        assert first.endswith(" " + tail)
+
+    @staticmethod
+    def _chunk_texts(
+        chunker: Callable[..., Iterable[Element]],
+        elements: list[Element],
+        max_tokens: int,
+        overlap: int,
+    ) -> list[str]:
+        """Chunk through a public API with mixed narrative/table pre-chunks enabled."""
+        return [
+            chunk.text
+            for chunk in chunker(
+                elements,
+                max_tokens=max_tokens,
+                tokenizer="cl100k_base",
+                overlap=overlap,
+                overlap_all=True,
+                isolate_table=False,
+            )
+        ]
+
+    @pytest.mark.parametrize(
+        "chunker",
+        [chunk_elements, iter_chunk_elements, chunk_by_title, iter_chunks_by_title],
+    )
+    def it_omits_an_inter_chunk_tail_that_cannot_start_on_a_word_boundary(
+        self, chunker: Callable[..., Iterable[Element]], _tiktoken_installed: None
+    ):
+        """A final word too long for the overlap is not sliced into a synthetic partial word."""
+        first = "red green antidisestablishmentarianism"
+        second = "one two three four five"
+
+        texts = self._chunk_texts(chunker, [Text(first), Text(second)], 9, 2)
+
+        assert texts == [first, second]
+
+    @pytest.mark.parametrize(
+        ("first", "overlap", "expected_tail"),
+        [
+            (Text("one one hello"), 1, "hello"),
+            (Text("one three b"), 2, "three b"),
+            # -- A word can cost more on its own than the whole phrase ending with it. --
+            (Text("a bureaucracy"), 3, "a bureaucracy"),
+            (Text("a bureaucracy a"), 3, "a bureaucracy a"),
+            (Text("one two three a wonderful"), 2, "a wonderful"),
+            (Text("a bureaucracy bureaucracy"), 3, "a bureaucracy bureaucracy"),
+            (Text("one bureaucracy a"), 2, "a"),
+            (Text("one two three a bureaucracy"), 1, ""),
+            (Text("one one \U0001f44d"), 2, ""),
+            (CodeSnippet("a b c          "), 2, "b c"),
+            # -- Both snippets cost two tokens before stripping, but three and five after. --
+            (CodeSnippet(" wonderful "), 3, "wonderful"),
+            (CodeSnippet(" bureaucracy "), 3, ""),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "chunker",
+        [chunk_elements, iter_chunk_elements, chunk_by_title, iter_chunks_by_title],
+    )
+    def it_measures_the_word_aligned_tail_it_actually_emits(
+        self,
+        chunker: Callable[..., Iterable[Element]],
+        first: Element,
+        overlap: int,
+        expected_tail: str,
+        _tiktoken_installed: None,
+    ):
+        """Measure at word starts without charging for whitespace that will be stripped."""
+        following = "four five six"
+        chunks = list(
+            chunker(
+                [first, Text(following)],
+                max_tokens=12,
+                new_after_n_tokens=1,
+                tokenizer="cl100k_base",
+                overlap=overlap,
+                overlap_all=True,
+            )
+        )
+
+        assert len(chunks) == 2
+        assert chunks[0].text == first.text
+        assert self._tail_carried_before(chunks[1].text, following) == expected_tail
+
+    # -- Han and Thai paragraphs with no whitespace inside (150 to 280 tokens with cl100k_base) -- #
+    HAN_PARAGRAPH = (
+        "人工智能正在改变软件工程的每一个环节从需求分析到代码生成再到测试与运维机器学习模型可以帮助工程师"
+        "更快地理解大型代码库自动生成单元测试并预测潜在缺陷然而这些工具也带来了新的挑战例如模型幻觉数据隐私"
+        "以及对生成代码质量的信任问题工程师需要建立新的审查流程以确保自动化产出符合安全标准和业务预期"
+    )
+    HAN_PARAGRAPH_TWO = (
+        "在分布式系统中一致性哈希被广泛用于减少节点增减时的数据迁移代价相比传统的取模哈希一致性哈希将键空间"
+        "和节点映射到同一个环上每个键顺时针找到第一个节点作为归属当节点加入或离开时只有相邻区间的数据需要"
+        "重新分配从而显著降低了迁移量不过虚拟节点的引入使得环的维护更加复杂需要在性能与均衡之间做出权衡"
+    )
+    THAI_PARAGRAPH = (
+        "ภาษาไทยไม่มีการเว้นวรรคระหว่างคำดังนั้นการหาตำแหน่งเริ่มต้นของคำจึงต้องอาศัยตัวอักษรแทนการค้นหาช่องว่าง"
+        "เครื่องมือที่แบ่งข้อความเป็นก้อยสามารถทำซ้ำส่วนท้ายของก้อยก่อนหน้าได้ในปริมาณเท่ากับจำนวนโทเคน"
+        "ที่ผู้ใช้กำหนดแม้ในข้อความที่ไม่มีช่องว่างเลยก็ตาม"
+    )
+    THAI_PARAGRAPH_TWO = (
+        "การคำนวณเชิงควอนตัมใช้ปรากฏการณ์ซ้อนทับและพัวพันเพื่อทำการคำนวณบางประเภทให้เร็วขึ้นอย่างมีนัยสำคัญ"
+        "แต่คอมพิวเตอร์เชิงควอนตัมในปัจจุบันยังมีข้อจำกัดด้านการสลายตัวของสถานะควอนตัมและความคลาดเคลื่อน"
+        "ของการประตูเชิงควอนตัมซึ่งทำให้ต้นทุนของการแก้ไขข้อผิดพลาดสูงมากและยังห่างไกลจากการใช้งานจริง"
+        "อย่างแพร่หลาย"
+    )
+    # -- words that are one token each with cl100k_base -- #
+    ONE_TOKEN_WORDS = [
+        "time",
+        "person",
+        "year",
+        "way",
+        "day",
+        "thing",
+        "man",
+        "world",
+        "life",
+        "hand",
+        "part",
+        "child",
+        "eye",
+        "woman",
+        "place",
+        "work",
+        "week",
+        "case",
+        "point",
+        "government",
+        "company",
+        "number",
+        "group",
+        "problem",
+        "fact",
+    ]
+
+    @classmethod
+    def _text_of_tokens(cls, n: int) -> str:
+        """A whitespace-delimited text of exactly `n` tokens with cl100k_base."""
+        import tiktoken
+
+        encode = tiktoken.get_encoding("cl100k_base").encode_ordinary
+        words: list[str] = []
+        while len(encode(" ".join(words))) < n:
+            words.append(cls.ONE_TOKEN_WORDS[len(words) % len(cls.ONE_TOKEN_WORDS)])
+        return " ".join(words)
+
+    @pytest.mark.parametrize(
+        ("first", "second", "max_tokens"),
+        [
+            (HAN_PARAGRAPH, HAN_PARAGRAPH_TWO, 300),
+            (THAI_PARAGRAPH, THAI_PARAGRAPH_TWO, 400),
+        ],
+        ids=["han", "thai"],
+    )
+    @pytest.mark.parametrize(
+        "chunker",
+        [chunk_elements, iter_chunk_elements, chunk_by_title, iter_chunks_by_title],
+    )
+    def it_carries_a_token_overlap_into_text_written_without_spaces(
+        self,
+        chunker: Callable[..., Iterable[Element]],
+        first: str,
+        second: str,
+        max_tokens: int,
+        _tiktoken_installed: None,
+    ):
+        """Chinese and Thai have no word start after whitespace; their overlap was always empty."""
+        import tiktoken
+
+        encode = tiktoken.get_encoding("cl100k_base").encode_ordinary
+        chunks = list(
+            chunker(
+                [Text(first), Text(second)],
+                max_tokens=max_tokens,
+                tokenizer="cl100k_base",
+                overlap=50,
+                overlap_all=True,
+            )
+        )
+
+        assert len(chunks) == 2
+        assert chunks[0].text == first
+        tail = self._tail_carried_before(chunks[1].text, second)
+        # -- the tail is the end of the first chunk, about the requested overlap, and starts -- #
+        # -- on a character, never on a combining vowel or tone mark -- #
+        assert first.endswith(tail)
+        assert 0 < len(encode(tail)) <= 50
+        assert not unicodedata.category(tail[0]).startswith("M")
+        assert len(encode(chunks[1].text)) <= max_tokens
+
+    @pytest.mark.parametrize("first", ["中\u0301hello", "中\ufe0fhello"])
+    @pytest.mark.parametrize(
+        "chunker", [chunk_elements, iter_chunk_elements, chunk_by_title, iter_chunks_by_title]
+    )
+    def it_carries_the_word_after_a_marked_unspaced_grapheme(
+        self, chunker: Callable[..., Iterable[Element]], first: str, _tiktoken_installed: None
+    ):
+        """A combining mark must not hide the boundary before the following Latin word."""
+        chunks = list(
+            chunker(
+                [Text(first), Text("omega")],
+                max_tokens=20,
+                new_after_n_tokens=0,
+                tokenizer="cl100k_base",
+                overlap=1,
+                overlap_all=True,
+            )
+        )
+        assert [chunk.text for chunk in chunks] == [first, "hello\n\nomega"]
+
+    @pytest.mark.parametrize(
+        "chunker", [chunk_elements, iter_chunk_elements, chunk_by_title, iter_chunks_by_title]
+    )
+    def it_does_not_start_overlap_inside_a_myanmar_grapheme(
+        self, chunker: Callable[..., Iterable[Element]], _tiktoken_installed: None
+    ):
+        """A consonant following a virama cannot be detached from its grapheme."""
+        chunks = list(
+            chunker(
+                [Text("က္က"), Text("hello world")],
+                max_tokens=20,
+                new_after_n_tokens=0,
+                tokenizer="cl100k_base",
+                overlap=2,
+                overlap_all=True,
+            )
+        )
+        assert [chunk.text for chunk in chunks] == ["က္က", "hello world"]
+
+    @pytest.mark.parametrize(
+        "chunker",
+        [chunk_elements, iter_chunk_elements, chunk_by_title, iter_chunks_by_title],
+    )
+    def it_still_omits_the_overlap_after_an_unbroken_latin_identifier(
+        self, chunker: Callable[..., Iterable[Element]], _tiktoken_installed: None
+    ):
+        """A long URL has no inner start in a spaced script; it still hands on nothing."""
+        url = "https://example.com/" + "a" * 120
+
+        chunks = list(
+            chunker(
+                [Text(url), Text("omega")],
+                max_tokens=60,
+                new_after_n_tokens=1,
+                tokenizer="cl100k_base",
+                overlap=8,
+                overlap_all=True,
+            )
+        )
+
+        assert [chunk.text for chunk in chunks] == [url, "omega"]
+
+    @pytest.mark.parametrize(
+        "chunker",
+        [chunk_elements, iter_chunk_elements, chunk_by_title, iter_chunks_by_title],
+    )
+    def it_keeps_an_element_whole_when_only_the_overlap_prefix_would_split_it(
+        self, chunker: Callable[..., Iterable[Element]], _tiktoken_installed: None
+    ):
+        """A prefix of `overlap` tokens no longer splits an element that fits the window alone."""
+        elements = [Text(self._text_of_tokens(150)), Text(self._text_of_tokens(190))]
+
+        chunks = list(
+            chunker(
+                elements,
+                max_tokens=200,
+                tokenizer="cl100k_base",
+                overlap=20,
+                overlap_all=True,
+            )
+        )
+
+        assert [chunk.text for chunk in chunks] == [element.text for element in elements]
+        assert [chunk.metadata.is_continuation for chunk in chunks] == [None, None]
+        assert [chunk.metadata.orig_elements for chunk in chunks] == [[elements[0]], [elements[1]]]
+
+    @pytest.mark.parametrize(
+        "chunker",
+        [chunk_elements, iter_chunk_elements, chunk_by_title, iter_chunks_by_title],
+    )
+    def it_still_prefixes_the_split_of_an_element_that_does_not_fit_the_window_alone(
+        self, chunker: Callable[..., Iterable[Element]], _tiktoken_installed: None
+    ):
+        """Only the prefix that alone causes a split is dropped; an oversized element keeps it."""
+        first, second = self._text_of_tokens(150), self._text_of_tokens(230)
+
+        chunks = list(
+            chunker(
+                [Text(first), Text(second)],
+                max_tokens=200,
+                tokenizer="cl100k_base",
+                overlap=20,
+                overlap_all=True,
+            )
+        )
+
+        assert len(chunks) == 3
+        assert chunks[0].text == first
+        tail, separator, rest = chunks[1].text.partition("\n\n")
+        assert separator
+        assert first.endswith(tail)
+        assert tail
+        assert second.startswith(rest)
+        assert [chunk.metadata.is_continuation for chunk in chunks] == [None, None, True]
+
+    @pytest.mark.parametrize("following", [Text("a new word"), Table("a new word")])
+    @pytest.mark.parametrize(
+        "chunker",
+        [chunk_elements, iter_chunk_elements, chunk_by_title, iter_chunks_by_title],
+    )
+    def it_does_not_emit_a_chunk_containing_only_inter_chunk_overlap(
+        self,
+        chunker: Callable[..., Iterable[Element]],
+        following: Element,
+        _tiktoken_installed: None,
+    ):
+        """A tight narrative or text-only-table split retries without its synthetic prefix."""
+        texts = self._chunk_texts(chunker, [Text("a b"), following], 3, 2)
+
+        assert texts == ["a b", "a new word"]
+
+    @pytest.mark.parametrize(
+        "chunker", [chunk_elements, iter_chunk_elements, chunk_by_title, iter_chunks_by_title]
+    )
+    @pytest.mark.parametrize("isolate_table", [True, False])
+    def it_preserves_unused_overlap_across_empty_tables_unless_isolated(
+        self,
+        chunker: Callable[..., Iterable[Element]],
+        isolate_table: bool,
+        _tiktoken_installed: None,
+    ):
+        """A table that emits nothing consumes no prefix unless isolation clears it."""
+        chunks = chunker(
+            [Text("a b"), Table(""), Table("  \n "), Text("omega")],
+            max_tokens=12,
+            new_after_n_tokens=1,
+            tokenizer="cl100k_base",
+            overlap=2,
+            overlap_all=True,
+            isolate_table=isolate_table,
+        )
+        assert [c.text for c in chunks] == ["a b", "omega" if isolate_table else "a b\n\nomega"]
+
+    @pytest.mark.parametrize("without_text", [Image(None), Text("  \n  ")])
+    @pytest.mark.parametrize(
+        "chunker",
+        [chunk_elements, iter_chunk_elements, chunk_by_title, iter_chunks_by_title],
+    )
+    def it_does_not_emit_an_overlap_only_chunk_for_an_element_without_text(
+        self,
+        chunker: Callable[..., Iterable[Element]],
+        without_text: Element,
+        _tiktoken_installed: None,
+    ):
+        """An incoming token overlap does not give an empty-text element a chunk of its own."""
+        chunks = list(
+            chunker(
+                [Text("a b"), without_text, Text("omega")],
+                max_tokens=12,
+                new_after_n_tokens=1,
+                tokenizer="cl100k_base",
+                overlap=2,
+                overlap_all=True,
+            )
+        )
+
+        assert [chunk.text for chunk in chunks] == ["a b", "a b\n\nomega"]
+
+        # -- Multiple empty pre-chunks must neither multiply nor lose the original tail. --
+        chunks = chunker(
+            [Text("a b"), without_text, PageBreak(""), Text("omega")],
+            max_tokens=12,
+            new_after_n_tokens=1,
+            tokenizer="cl100k_base",
+            overlap=2,
+            overlap_all=True,
+        )
+        assert [chunk.text for chunk in chunks] == ["a b", "a b\n\nomega"]
+
+        # -- HTML text cannot supply a tail when the table emits no chunks. This covers a table
+        # -- having no text of its own and one whose HTML has no rows for the splitter to emit.
+        rows_html = (
+            "<table>"
+            + "".join(f"<tr><td>visible{index:02d}</td></tr>" for index in range(30))
+            + "</table>"
+        )
+        caption_html = (
+            "<table><caption>"
+            + " ".join(f"caption{index:02d}" for index in range(30))
+            + "</caption></table>"
+        )
+        source = " ".join(f"source{index:02d}" for index in range(30))
+        tables = (
+            (Table("", metadata=ElementMetadata(text_as_html=rows_html)), "visible"),
+            (Table("  \n  ", metadata=ElementMetadata(text_as_html=rows_html)), "visible"),
+            (Table("own text", metadata=ElementMetadata(text_as_html=caption_html)), "caption"),
+        )
+        for table, html_word in tables:
+            chunks = list(
+                chunker(
+                    [table, Text(source)],
+                    max_tokens=16,
+                    tokenizer="cl100k_base",
+                    overlap=2,
+                    overlap_all=True,
+                    isolate_table=False,
+                )
+            )
+
+            assert all(html_word not in chunk.text for chunk in chunks)
+            if not any(chunk.text == table.text for chunk in chunks):
+                # -- no emitted table text means there is no valid table tail at all --#
+                assert chunks[0].text.startswith("source00")
+
+    @pytest.mark.parametrize(
+        "chunker",
+        [chunk_elements, iter_chunk_elements, chunk_by_title, iter_chunks_by_title],
+    )
+    def it_retries_without_inter_chunk_overlap_before_splitting_an_oversized_element(
+        self, chunker: Callable[..., Iterable[Element]], _tiktoken_installed: None
+    ):
+        """Dropping the incoming prefix does not drop source text or emit an overlap-only split."""
+        source = "one two three four five six seven"
+        texts = self._chunk_texts(chunker, [Text("a b"), Text(source)], 3, 2)
+
+        assert texts[0] == "a b"
+        assert all("a b" not in text for text in texts[1:])
+        reconstructed: list[str] = []
+        for text in texts[1:]:
+            words = text.split()
+            overlap = 0
+            for size in range(min(len(reconstructed), len(words)), 0, -1):
+                if reconstructed[-size:] == words[:size]:
+                    overlap = size
+                    break
+            assert len(words) > overlap
+            reconstructed.extend(words[overlap:])
+        assert reconstructed == source.split()
+
+    @pytest.mark.parametrize("chunker", [chunk_elements, chunk_by_title, chunk_by_page])
+    @pytest.mark.parametrize("soft", [0, 1])
+    def it_protects_html_rows_when_no_identifier_suffix_fits(
+        self, chunker: Callable[..., list[Element]], soft: int, _tiktoken_installed: None
+    ):
+        """An omitted prefix must not turn a row-split table into short narrative text."""
+        html = "<table>" + "<tr><td>row text</td></tr>" * 20 + "</table>"
+        table = Table("short", metadata=ElementMetadata(text_as_html=html))
+        chunks = chunker(
+            [Text("antidisestablishmentarianism"), Text("a") if soft else Image(None), table],
+            max_tokens=30,
+            new_after_n_tokens=soft,
+            tokenizer="cl100k_base",
+            overlap=1,
+            overlap_all=True,
+            isolate_table=False,
+        )
+        assert sum(c.text.count("row text") for c in chunks) == 20
+        assert len(reconstruct_table_from_chunks(chunks)) == 1
+
+    @pytest.mark.parametrize("chunker", [chunk_elements, chunk_by_title])
+    @pytest.mark.parametrize("size", [4, 12])
+    def it_tracks_timed_token_prefixes_only_when_retained(
+        self, chunker: Callable[..., list[Element]], size: int, _tiktoken_installed: None
+    ):
+        """Use the intervals of both source elements only if their suffix was emitted."""
+        chunks = chunker(
+            [
+                Text("alpha", metadata=ElementMetadata(segment_start_seconds=1.0)),
+                Text("beta", metadata=ElementMetadata(segment_start_seconds=2.0)),
+                Text("one two three", metadata=ElementMetadata(segment_start_seconds=3.0)),
+            ],
+            max_tokens=size,
+            new_after_n_tokens=1,
+            tokenizer="cl100k_base",
+            overlap=3,
+            overlap_all=True,
+        )
+        assert chunks[-1].text == ("alpha\n\nbeta\n\n" if size == 12 else "") + "one two three"
+        assert chunks[-1].metadata.segment_start_seconds == (1.0 if size == 12 else 3.0)
+
+    @pytest.mark.parametrize("chunker", [chunk_by_title, iter_chunks_by_title])
+    @pytest.mark.parametrize("size", [4, 12])
+    def it_omits_page_coordinates_only_for_a_retained_token_prefix(
+        self, chunker: Callable[..., Iterable[Element]], size: int, _tiktoken_installed: None
+    ):
+        """A dropped prefix leaves the whole source text inside its original page box."""
+        box = CoordinatesMetadata(((1, 1), (1, 2), (2, 2), (2, 1)), PixelSpace(10, 10))
+        source = Text("one two three", metadata=ElementMetadata(page_number=1, coordinates=box))
+        _, last = chunker(
+            [CodeSnippet("alpha beta  "), source],
+            max_tokens=size,
+            new_after_n_tokens=0,
+            tokenizer="cl100k_base",
+            multipage_sections=False,
+            overlap=2,
+            overlap_all=True,
+        )
+        assert last.text == ("alpha beta\n\n" if size == 12 else "") + source.text
+        assert last.metadata.coordinates == (None if size == 12 else box)
+
+    @pytest.mark.parametrize(
+        "chunker", [chunk_elements, iter_chunk_elements, chunk_by_title, iter_chunks_by_title]
+    )
+    def it_preserves_html_rows_for_adjacent_tables_after_an_empty_element(
+        self, chunker: Callable[..., Iterable[Element]], _tiktoken_installed: None
+    ):
+        """A textless element must not cause adjacent table rows to disappear from chunk text."""
+
+        def table(prefix: str) -> Table:
+            rows = "".join(f"<tr><td>{prefix}{i}</td></tr>" for i in range(20))
+            return Table("short", metadata=ElementMetadata(text_as_html=f"<table>{rows}</table>"))
+
+        chunks = list(
+            chunker(
+                [
+                    Text("one two three four five six seven eight nine ten"),
+                    Image(None),
+                    table("first"),
+                    table("second"),
+                ],
+                max_tokens=30,
+                new_after_n_tokens=1,
+                tokenizer="cl100k_base",
+                overlap=4,
+                overlap_all=True,
+                isolate_table=False,
+            )
+        )
+        text = " ".join(chunk.text for chunk in chunks)
+        assert "first19" in text
+        assert "second19" in text
+        assert len(reconstruct_table_from_chunks(chunks)) == 2
+
+    @pytest.mark.parametrize("chunker", [chunk_by_title, iter_chunks_by_title])
+    @pytest.mark.parametrize(("overlap", "overlap_all"), [(8, True), (0, True), (8, False)])
+    def it_sizes_the_tail_after_combining_sections(
+        self,
+        chunker: Callable[..., Iterable[Element]],
+        overlap: int,
+        overlap_all: bool,
+        _tiktoken_installed: None,
+    ):
+        """An outgoing tail can include text from both sections of a combined chunk."""
+        combined = "alpha beta gamma delta epsilon\n\nzeta"
+        following = "one two three four five six seven"
+        chunks = list(
+            chunker(
+                [Title("alpha beta gamma delta epsilon"), Title("zeta"), Title(following)],
+                max_tokens=16,
+                combine_text_under_n_chars=7,
+                tokenizer="cl100k_base",
+                overlap=overlap,
+                overlap_all=overlap_all,
+            )
+        )
+
+        expected = f"{combined}\n\n{following}" if overlap and overlap_all else following
+        assert [chunk.text for chunk in chunks] == [combined, expected]
+
+    @pytest.mark.parametrize("chunker", [chunk_by_title, iter_chunks_by_title])
+    def it_keeps_the_prefix_a_group_was_sized_against_when_the_combined_tail_would_split_it(
+        self, chunker: Callable[..., Iterable[Element]], _tiktoken_installed: None
+    ):
+        """A group of whole elements is not split by a longer prefix substituted after grouping.
+
+        The tail of the combined chunk is 4 tokens where the 1-token tail the group was built
+        against would make it exactly fill the window.
+        """
+        elements = [
+            Title("one two three four five six", metadata=ElementMetadata(page_number=1)),
+            Title("x", metadata=ElementMetadata(page_number=1)),
+            Title("next", metadata=ElementMetadata(page_number=1)),
+            Text("a b c d e f", metadata=ElementMetadata(page_number=2)),
+        ]
+        chunks = list(
+            chunker(
+                elements,
+                max_tokens=10,
+                combine_text_under_n_chars=8,
+                tokenizer="cl100k_base",
+                overlap=4,
+                overlap_all=True,
+            )
+        )
+
+        assert [chunk.text for chunk in chunks] == [
+            "one two three four five six\n\nx",
+            "x\n\nnext\n\na b c d e f",
+        ]
+        assert [type(chunk) for chunk in chunks] == [CompositeElement, CompositeElement]
+        assert [[el.text for el in c.metadata.orig_elements] for c in chunks] == [
+            ["one two three four five six", "x"],
+            ["next", "a b c d e f"],
+        ]
+        # -- the page of the group is that of its first element, not of a later one --
+        assert [c.metadata.page_number for c in chunks] == [1, 1]
+
+    @pytest.mark.parametrize("chunker", [chunk_by_title, iter_chunks_by_title])
+    def it_breaks_before_an_element_that_would_overflow_even_with_the_original_prefix(
+        self, chunker: Callable[..., Iterable[Element]], _tiktoken_installed: None
+    ):
+        """Stripping a leading space can make the group too large with either prefix."""
+        elements = [
+            Title("one two three four five six"),
+            Title("x"),
+            Title("next", metadata=ElementMetadata(page_number=1)),
+            Text(" wonderful a b c d e", metadata=ElementMetadata(page_number=2)),
+        ]
+        chunks = list(
+            chunker(
+                elements,
+                max_tokens=10,
+                combine_text_under_n_chars=8,
+                tokenizer="cl100k_base",
+                overlap=4,
+                overlap_all=True,
+            )
+        )
+
+        assert [c.text for c in chunks] == [
+            "one two three four five six\n\nx",
+            "five six\n\nx\n\nnext",
+            "next\n\nwonderful a b c d e",
+        ]
+        assert [c.metadata.orig_elements for c in chunks] == [
+            elements[:2],
+            elements[2:3],
+            elements[3:],
+        ]
+        assert [c.metadata.page_number for c in chunks[1:]] == [1, 2]
+        assert not any(c.metadata.is_continuation for c in chunks)
+
+    @pytest.mark.parametrize(
+        "chunker", [chunk_elements, iter_chunk_elements, chunk_by_title, iter_chunks_by_title]
+    )
+    @pytest.mark.parametrize("element_type", [Text, CodeSnippet])
+    def it_sizes_a_prefixed_group_using_the_whitespace_it_emits(
+        self,
+        chunker: Callable[..., Iterable[Element]],
+        element_type: type[Text],
+        _tiktoken_installed: None,
+    ):
+        """' wonderful' is one token; 'wonderful' is three. Code retains the leading space."""
+        first = "one two three four five six seven eight nine ten"
+        elements = [
+            Text(first),
+            Title("next", metadata=ElementMetadata(page_number=1)),
+            element_type(" wonderful a b", metadata=ElementMetadata(page_number=2)),
+        ]
+        chunks = list(
+            chunker(elements, max_tokens=10, tokenizer="cl100k_base", overlap=4, overlap_all=True)
+        )
+
+        if element_type is CodeSnippet:
+            assert [c.text for c in chunks] == [
+                first,
+                "seven eight nine ten\n\nnext\n\n wonderful a b",
+            ]
+            assert chunks[1].metadata.orig_elements == elements[1:]
+        else:
+            assert [c.text for c in chunks] == [
+                first,
+                "seven eight nine ten\n\nnext",
+                "next\n\nwonderful a b",
+            ]
+            assert [c.metadata.orig_elements for c in chunks] == [[e] for e in elements]
+            assert [c.metadata.page_number for c in chunks[1:]] == [1, 2]
+        assert not any(c.metadata.is_continuation for c in chunks)
+
+    @pytest.mark.parametrize("chunker", [chunk_by_title, iter_chunks_by_title])
+    def it_leaves_the_prefix_of_a_group_unchanged_in_character_mode(
+        self, chunker: Callable[..., Iterable[Element]]
+    ):
+        """In character mode the combined chunk's tail is the prefix the group was sized against.
+
+        The predecessor is shorter than `overlap`, so the combined chunk has more text to draw a
+        tail from, but the group exactly fills the window and is not split.
+        """
+        chunks = list(
+            chunker(
+                [Title("ab"), Title("cde"), Title("next"), Text("fghi jklmn op")],
+                max_characters=24,
+                combine_text_under_n_chars=7,
+                overlap=4,
+                overlap_all=True,
+            )
+        )
+
+        assert [chunk.text for chunk in chunks] == ["ab\n\ncde", "cde\n\nnext\n\nfghi jklmn op"]
+        assert [[el.text for el in c.metadata.orig_elements] for c in chunks] == [
+            ["ab", "cde"],
+            ["next", "fghi jklmn op"],
+        ]
+
+    @pytest.mark.parametrize("chunker", [chunk_by_title, iter_chunks_by_title])
+    def it_does_not_carry_html_from_a_table_combined_as_narrative(
+        self, chunker: Callable[..., Iterable[Element]], _tiktoken_installed: None
+    ):
+        """After combination it is the emitted table text, not the standalone HTML, that matters."""
+        title = "alpha beta gamma delta epsilon zeta"
+        following = "one two three four five six seven eight nine ten eleven"
+        html = "<table>" + "<tr><td>never emitted visible words</td></tr>" * 8 + "</table>"
+        # -- under `multipage_sections=False`, main's #4978 keeps the table (page 2) from combining
+        # -- with a section on another page; the default combines across pages, as this case needs
+        chunks = list(
+            chunker(
+                [
+                    Title(title, metadata=ElementMetadata(page_number=1)),
+                    Table("short", metadata=ElementMetadata(page_number=2, text_as_html=html)),
+                    Title(following, metadata=ElementMetadata(page_number=3)),
+                ],
+                max_tokens=16,
+                tokenizer="cl100k_base",
+                overlap=2,
+                overlap_all=True,
+                isolate_table=False,
+            )
+        )
+
+        assert [type(chunk) for chunk in chunks] == [CompositeElement, CompositeElement]
+        assert [chunk.text for chunk in chunks] == [f"{title}\n\nshort", f"short\n\n{following}"]
+
+    @pytest.mark.parametrize("chunker", [chunk_by_title, iter_chunks_by_title])
+    @pytest.mark.parametrize(("window", "prefix"), [(5, "a &\n"), (4, "")])
+    def it_sizes_a_rebased_table_prefix_with_the_table_separator(
+        self,
+        chunker: Callable[..., Iterable[Element]],
+        window: int,
+        prefix: str,
+        _tiktoken_installed: None,
+    ):
+        """The table with its prefix costs five tokens, not six as with a blank line."""
+        tables = [Table("a &"), Table("one two three")]
+        chunks = list(
+            chunker(
+                tables,
+                max_tokens=window,
+                new_after_n_tokens=0,
+                tokenizer="cl100k_base",
+                overlap=2,
+                overlap_all=True,
+                isolate_table=False,
+            )
+        )
+
+        assert [type(c) for c in chunks] == [Table, Table]
+        assert [c.text for c in chunks] == [tables[0].text, prefix + tables[1].text]
+
+    @pytest.mark.parametrize("chunker", [chunk_by_title, iter_chunks_by_title])
+    @pytest.mark.parametrize(
+        ("text", "prefix"),
+        [
+            ("one two three four five", "five six\n\nx\n"),
+            ("one   two three four five", "x\n"),
+            ("one   two   three   four   five", ""),
+        ],
+    )
+    def it_chooses_between_table_prefixes_with_interior_whitespace_intact(
+        self,
+        chunker: Callable[..., Iterable[Element]],
+        text: str,
+        prefix: str,
+        _tiktoken_installed: None,
+    ):
+        """The combined tail, only the builder's tail, or neither fits the actual table."""
+        elements = [
+            Title("one two three four five six", metadata=ElementMetadata(page_number=1)),
+            Title("x", metadata=ElementMetadata(page_number=1)),
+            Table(text, metadata=ElementMetadata(page_number=2)),
+        ]
+        chunks = list(
+            chunker(
+                elements,
+                max_tokens=10,
+                combine_text_under_n_chars=8,
+                multipage_sections=False,
+                tokenizer="cl100k_base",
+                overlap=4,
+                overlap_all=True,
+                isolate_table=False,
+            )
+        )
+
+        assert [type(c) for c in chunks] == [CompositeElement, Table]
+        assert [c.text for c in chunks] == ["one two three four five six\n\nx", prefix + text]
+        assert chunks[1].metadata.orig_elements == elements[2:]
+
+    @pytest.mark.parametrize("chunker", [chunk_by_title, iter_chunks_by_title])
+    def it_sizes_a_table_combined_with_the_next_section_as_narrative(
+        self, chunker: Callable[..., Iterable[Element]], _tiktoken_installed: None
+    ):
+        """The combined prefix fits after normalization, but not on the standalone table."""
+        elements = [
+            Title("one two three four five six", metadata=ElementMetadata(page_number=1)),
+            Title("x", metadata=ElementMetadata(page_number=1)),
+            Table("one   two   three   four   five", metadata=ElementMetadata(page_number=2)),
+            # -- on the table's page: under `multipage_sections=False`, #4978 keeps a section on --
+            # -- another page from combining with the table --
+            Title("z", metadata=ElementMetadata(page_number=2)),
+        ]
+        chunks = list(
+            chunker(
+                elements,
+                max_tokens=12,
+                multipage_sections=False,
+                tokenizer="cl100k_base",
+                overlap=4,
+                overlap_all=True,
+                isolate_table=False,
+            )
+        )
+
+        assert [type(c) for c in chunks] == [CompositeElement, CompositeElement]
+        assert [c.text for c in chunks] == [
+            "one two three four five six\n\nx",
+            "five six\n\nx\n\none two three four five\n\nz",
+        ]
+        assert chunks[1].metadata.orig_elements == elements[2:]
+
+    @pytest.mark.parametrize("chunker", [chunk_elements, iter_chunk_elements])
+    def it_measures_the_text_a_whole_table_preserves(
+        self, chunker: Callable[..., Iterable[Element]], _tiktoken_installed: None
+    ):
+        """A table's internal whitespace remains part of the emitted token tail."""
+        table = Table("first six\n\nlast")
+        chunks = list(
+            chunker(
+                [table, Text("omega")],
+                max_tokens=16,
+                new_after_n_tokens=1,
+                tokenizer="cl100k_base",
+                overlap=3,
+                overlap_all=True,
+                isolate_table=False,
+            )
+        )
+
+        assert [type(chunk) for chunk in chunks] == [Table, CompositeElement]
+        assert [chunk.text for chunk in chunks] == [table.text, "six\n\nlast\n\nomega"]
+
+    @pytest.mark.parametrize(
+        "chunker",
+        [chunk_elements, iter_chunk_elements, chunk_by_title, iter_chunks_by_title],
+    )
+    def it_does_not_size_an_overlap_tail_for_an_isolated_table(
+        self,
+        chunker: Callable[..., Iterable[Element]],
+        _tiktoken_installed: None,
+        word_token_counter_: Mock,
+    ):
+        """The tail of an isolated table is discarded, so it is never measured.
+
+        With token counting, sizing that tail would tokenize a whole table only to throw the
+        result away, and `skip_table_chunking=True` lets such a table be arbitrarily large.
+        """
+        table = Table("cell " * 5_000)  # -- 5,000 tokens to the word counter --
+        following = " ".join(f"note{index:02d}" for index in range(60))  # -- 60 tokens --
+
+        chunks = list(
+            chunker(
+                [table, Text(following)],
+                max_tokens=200,
+                tokenizer="cl100k_base",
+                overlap=8,
+                overlap_all=True,
+                skip_table_chunking=True,
+            )
+        )
+
+        assert len(chunks) == 2
+        assert isinstance(chunks[0], Table)
+        # -- no table tail prefixes the narrative chunk -- #
+        assert chunks[1].text == following
+        sized = [call.args[1] for call in word_token_counter_.call_args_list]
+        assert any(following in text for text in sized)
+        assert not any("cell" in text for text in sized)
+
+    @pytest.mark.parametrize("chunker", [chunk_by_title, iter_chunks_by_title])
+    def it_does_not_size_a_table_tail_that_by_title_combining_discards(
+        self,
+        chunker: Callable[..., Iterable[Element]],
+        _tiktoken_installed: None,
+        word_token_counter_: Mock,
+    ):
+        """By-title combining sizes the prefix of a table's section without the table's own tail.
+
+        The tail `PreChunkBuilder` would size after a table on its own never reaches a chunk in
+        by-title chunking: the section after the table either combines with it or takes its prefix
+        from the chunk the table was combined into, and the combiner measures that prefix. Under
+        token counting the builder's tail is the table's HTML row text, which means parsing the
+        HTML of a table that is then emitted as narrative and never parsed otherwise. The builder
+        reserves `overlap` tokens for the prefix instead, and no table text is measured on that
+        path.
+
+        The page break makes the table a section of its own; the section it combines with is on
+        the table's page because `multipage_sections=False` (main's #4978) keeps pages apart.
+        """
+        title = "alpha beta gamma delta epsilon zeta"
+        following = "one two three four five six seven eight nine ten eleven"
+        html = "<table>" + "<tr><td>never emitted visible words</td></tr>" * 400 + "</table>"
+
+        chunks = list(
+            chunker(
+                [
+                    Title(title, metadata=ElementMetadata(page_number=1)),
+                    Table("short", metadata=ElementMetadata(page_number=2, text_as_html=html)),
+                    Title(following, metadata=ElementMetadata(page_number=2)),
+                ],
+                max_tokens=16,
+                tokenizer="cl100k_base",
+                multipage_sections=False,
+                overlap=2,
+                overlap_all=True,
+                isolate_table=False,
+            )
+        )
+
+        # -- the table is combined into narrative with the section after it, no chunk carries --
+        # -- HTML row text, and that section's prefix is the tail of the chunk before the table --
+        assert [type(chunk) for chunk in chunks] == [CompositeElement] * len(chunks)
+        assert all("never emitted" not in chunk.text for chunk in chunks)
+        assert [chunk.text for chunk in chunks] == [title, f"epsilon zeta\n\nshort\n\n{following}"]
+        sized = [call.args[1] for call in word_token_counter_.call_args_list]
+        assert not any("never emitted" in text for text in sized)
+
+    @pytest.mark.parametrize(
+        "chunker",
+        [chunk_elements, iter_chunk_elements, chunk_by_title, iter_chunks_by_title],
+    )
+    def it_hands_on_only_text_the_preceding_chunk_contains(
+        self, chunker: Callable[..., Iterable[Element]], _tiktoken_installed: None
+    ):
+        """A tight split drops its incoming prefix, and that dropped text is not carried on."""
+        chunks = list(
+            chunker(
+                [Text("a b c"), Text("!"), Text("omega")],
+                max_tokens=4,
+                new_after_n_tokens=1,
+                tokenizer="cl100k_base",
+                overlap=3,
+                overlap_all=True,
+            )
+        )
+
+        # -- "b c" did not fit beside "!" in the second chunk, so the third chunk starts with the --
+        # -- second chunk's own text rather than with the overlap that second chunk dropped --
+        assert [chunk.text for chunk in chunks] == ["a b c", "!", "!\n\nomega"]
+
+    @pytest.mark.parametrize(
+        "chunker",
+        [chunk_elements, iter_chunk_elements, chunk_by_title, iter_chunks_by_title],
+    )
+    def it_hands_on_no_more_than_its_own_text_when_that_is_shorter_than_the_overlap(
+        self, chunker: Callable[..., Iterable[Element]], _tiktoken_installed: None
+    ):
+        """Overlap a chunk only received is not passed on again when its own text is short."""
+        chunks = list(
+            chunker(
+                [Text("alpha beta gamma delta"), Text("!"), Text("omega")],
+                max_tokens=40,
+                new_after_n_tokens=1,
+                tokenizer="cl100k_base",
+                overlap=5,
+                overlap_all=True,
+            )
+        )
+
+        assert [chunk.text for chunk in chunks] == [
+            "alpha beta gamma delta",
+            "alpha beta gamma delta\n\n!",
+            "!\n\nomega",
+        ]
+
+    NINE_WORDS = "one two three four five six seven eight nine"
+    ONE_CELL_TABLE_HTML = f"<table><tr><td>{NINE_WORDS}</td></tr></table>"
+    # -- 17 words, 20 tokens with cl100k_base --
+    TWENTY_TOKENS = (
+        "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho"
+    )
+
+    def _chunk_with_prefixed_table(
+        self,
+        chunker: Callable[..., Iterable[Element]],
+        table: Table,
+        *following: Element,
+    ) -> list[Element]:
+        """Chunk a 20-token text, then `table`, in 22-token windows with a 14-token overlap."""
+        return list(
+            chunker(
+                [Text(self.TWENTY_TOKENS), table, *following],
+                max_tokens=22,
+                new_after_n_tokens=1,
+                tokenizer="cl100k_base",
+                overlap=14,
+                overlap_all=True,
+                isolate_table=False,
+            )
+        )
+
+    @pytest.mark.parametrize("with_html", [False, True])
+    @pytest.mark.parametrize(
+        "chunker",
+        [chunk_elements, iter_chunk_elements, chunk_by_title, iter_chunks_by_title],
+    )
+    def it_keeps_a_table_that_fits_the_window_whole_when_only_the_prefix_would_split_it(
+        self,
+        chunker: Callable[..., Iterable[Element]],
+        with_html: bool,
+        _tiktoken_installed: None,
+    ):
+        """The synthetic prefix never turns an intact table into `TableChunk` objects."""
+        metadata = ElementMetadata(text_as_html=self.ONE_CELL_TABLE_HTML) if with_html else None
+        chunks = self._chunk_with_prefixed_table(chunker, Table(self.NINE_WORDS, metadata=metadata))
+
+        # -- prefix (14) + table (9) exceeds the 22-token window; the table alone does not --
+        assert [type(chunk) for chunk in chunks] == [CompositeElement, Table]
+        assert chunks[1].text == self.NINE_WORDS
+        assert chunks[1].metadata.text_as_html == (self.ONE_CELL_TABLE_HTML if with_html else None)
+
+    @pytest.mark.parametrize("with_html", [False, True])
+    @pytest.mark.parametrize(
+        "chunker",
+        [chunk_elements, iter_chunk_elements, chunk_by_title, iter_chunks_by_title],
+    )
+    def it_hands_on_a_kept_table_s_own_text_to_the_next_chunk(
+        self,
+        chunker: Callable[..., Iterable[Element]],
+        with_html: bool,
+        _tiktoken_installed: None,
+    ):
+        """The next chunk starts with the table's text, not with the dropped prefix."""
+        metadata = ElementMetadata(text_as_html=self.ONE_CELL_TABLE_HTML) if with_html else None
+        chunks = self._chunk_with_prefixed_table(
+            chunker, Table(self.NINE_WORDS, metadata=metadata), Text("omega")
+        )
+
+        assert [type(chunk) for chunk in chunks] == [CompositeElement, Table, CompositeElement]
+        assert chunks[2].text == f"{self.NINE_WORDS}\n\nomega"
+
+    # -- a table whose HTML text differs from its `.text` --#
+    HIDDEN_TABLE_TEXT = "hidden one two three four five six seven eight nine"
+    DIFFERING_TABLE_HTML = (
+        "<table>"
+        "<tr><td>visible one two three</td></tr>"
+        "<tr><td>visible four five six</td></tr>"
+        "<tr><td>visible seven eight nine</td></tr>"
+        "<tr><td>visible ten eleven twelve</td></tr>"
+        "<tr><td>visible thirteen fourteen fifteen</td></tr>"
+        "<caption>caption words are not row text</caption>"
+        "</table>"
+    )
+
+    @pytest.mark.parametrize("oversized", [False, True])
+    @pytest.mark.parametrize(
+        "chunker",
+        [chunk_elements, iter_chunk_elements, chunk_by_title, iter_chunks_by_title],
+    )
+    def it_hands_on_the_text_its_chunks_contain_whether_a_table_is_split_from_its_html_or_not(
+        self,
+        chunker: Callable[..., Iterable[Element]],
+        oversized: bool,
+        _tiktoken_installed: None,
+    ):
+        """The tail repeats words of the emitted table chunks, whichever path emitted them."""
+        # -- an oversized table is emitted as chunks rebuilt from its HTML; a table that fits is
+        # -- emitted with its own text. The tail is drawn from the text each of them contains.
+        html = (
+            self.DIFFERING_TABLE_HTML
+            if oversized
+            else "<table><tr><td>visible one two</td></tr></table>"
+        )
+        table = Table(self.HIDDEN_TABLE_TEXT, metadata=ElementMetadata(text_as_html=html))
+        chunks = list(
+            chunker(
+                [Text("alpha beta gamma"), table, Text("omega")],
+                max_tokens=22,
+                new_after_n_tokens=1,
+                tokenizer="cl100k_base",
+                overlap=5,
+                overlap_all=True,
+                isolate_table=False,
+            )
+        )
+
+        table_chunks = chunks[1:-1]
+        assert table_chunks
+        if oversized:
+            # -- rebuilt from the HTML: the table's own text is nowhere in the chunks --#
+            assert all("visible" in chunk.text for chunk in table_chunks)
+            assert all("hidden" not in chunk.text for chunk in table_chunks)
+            handed_on = " ".join(
+                text
+                for row in HtmlTable.from_html_text(html).iter_rows()
+                for text in row.iter_cell_texts()
+            )
+        else:
+            # -- fits the window: one `Table` whose text is its own text and whose HTML is not --#
+            assert [type(chunk) for chunk in table_chunks] == [Table]
+            assert table_chunks[0].text.endswith(self.HIDDEN_TABLE_TEXT)
+            assert "visible" in (table_chunks[0].metadata.text_as_html or "")
+            handed_on = self.HIDDEN_TABLE_TEXT
+
+        tail = chunks[-1].text[: -len("\n\nomega")]
+        assert chunks[-1].text.endswith("\n\nomega")
+        # -- the tail is the end of the text the table's chunks contain, and nothing else --#
+        assert tail
+        assert handed_on.endswith(tail)
+        assert all(word in " ".join(chunk.text for chunk in table_chunks) for word in tail.split())
+
+    @pytest.mark.parametrize(
+        ("previous_row", "expected_tail"),
+        [
+            ("nine ten red blue green yellow", "blue green yellow end"),
+            ("antidisestablishmentarianism", "end"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "chunker", [chunk_elements, iter_chunk_elements, chunk_by_title, iter_chunks_by_title]
+    )
+    def it_carries_earlier_table_words_only_when_the_whole_words_fit(
+        self,
+        chunker: Callable[..., Iterable[Element]],
+        previous_row: str,
+        expected_tail: str,
+        _tiktoken_installed: None,
+    ):
+        """A short final HTML split leaves space, but the preceding word may not fit."""
+        rows = ["one two three four", "five six seven eight", previous_row, "end"]
+        html = "<table>" + "".join(f"<tr><td>{row}</td></tr>" for row in rows) + "</table>"
+        table = Table(" ".join(rows), metadata=ElementMetadata(text_as_html=html))
+
+        texts = self._chunk_texts(chunker, [table, Text("next")], max_tokens=16, overlap=4)
+
+        assert " ".join(texts[:-1]) == table.text
+        assert texts[-2] == "end"
+        assert texts[-1] == f"{expected_tail}\n\nnext"
+
+    @pytest.mark.parametrize(
+        "chunker",
+        [chunk_elements, iter_chunk_elements, chunk_by_title, iter_chunks_by_title],
+    )
+    def it_hands_on_a_table_s_own_text_when_its_html_says_the_same_thing(
+        self, chunker: Callable[..., Iterable[Element]], _tiktoken_installed: None
+    ):
+        """A table split from HTML that matches its text still hands on that text."""
+        row = "one two three four five six"
+        # -- 30 words, more than the 22-token window: the table is split from its HTML --#
+        text = " ".join([row] * 5)
+        html = "<table>" + f"<tr><td>{row}</td></tr>" * 5 + "</table>"
+        table = Table(text, metadata=ElementMetadata(text_as_html=html))
+        chunks = list(
+            chunker(
+                [Text("alpha beta gamma"), table, Text("omega")],
+                max_tokens=22,
+                new_after_n_tokens=1,
+                tokenizer="cl100k_base",
+                overlap=5,
+                overlap_all=True,
+                isolate_table=False,
+            )
+        )
+
+        assert len(chunks) > 3  # -- text, several table chunks, text --#
+        assert chunks[-1].text.endswith("\n\nomega")
+        tail = chunks[-1].text[: -len("\n\nomega")]
+        assert tail
+        assert text.endswith(tail)
+        emitted = " ".join(chunk.text for chunk in chunks[1:-1]).split()
+        assert all(word in emitted for word in tail.split())
+
+    @pytest.mark.parametrize(
+        "html",
+        [
+            "<table><caption>" + " ".join(["beta"] * 200) + "</caption></table>",
+            "<table>" + "<tr><td> </td></tr>" * 30 + "</table>",
+        ],
+    )
+    @pytest.mark.parametrize(
+        "chunker",
+        [chunk_elements, iter_chunk_elements, chunk_by_title, iter_chunks_by_title],
+    )
+    def it_hands_on_a_table_s_own_text_when_its_html_has_none_of_it(
+        self,
+        chunker: Callable[..., Iterable[Element]],
+        html: str,
+        _tiktoken_installed: None,
+    ):
+        """A table whose HTML has no cell text is chunked from its own text, and hands that on."""
+        # -- every HTML split of this table is blank, so the table is chunked like a text-only one;
+        # -- the tail must come from that text, not from the (empty) row text --#
+        text = " ".join(["alpha"] * 32)
+        table = Table(text, metadata=ElementMetadata(text_as_html=html))
+        chunks = list(
+            chunker(
+                [table, Text("omega zeta")],
+                max_tokens=20,
+                new_after_n_tokens=1,
+                tokenizer="cl100k_base",
+                overlap=2,
+                overlap_all=True,
+                isolate_table=False,
+            )
+        )
+
+        assert [type(chunk) for chunk in chunks] == [TableChunk, TableChunk, CompositeElement]
+        # -- the table's own text is split like a text-only table's: 20 tokens, then the 2-token
+        # -- split-boundary overlap and the remaining 12 --#
+        assert [chunk.text for chunk in chunks[:-1]] == [
+            " ".join(["alpha"] * 20),
+            " ".join(["alpha"] * 14),
+        ]
+        # -- the narrative chunk starts with the 2-token tail of the text the table emitted --#
+        assert chunks[-1].text == "alpha alpha\n\nomega zeta"
+
+    @pytest.mark.parametrize(
+        "chunker",
+        [chunk_elements, iter_chunk_elements, chunk_by_title, iter_chunks_by_title],
+    )
+    def it_still_splits_a_table_whose_text_is_oversized_on_its_own(
+        self, chunker: Callable[..., Iterable[Element]], _tiktoken_installed: None
+    ):
+        """Only a table that fits the window on its own keeps the `Table` type."""
+        # -- 24 tokens of text in a 22-token window --
+        text = f"{self.NINE_WORDS}{' red blue green' * 5}"
+        chunks = self._chunk_with_prefixed_table(chunker, Table(text))
+
+        table_chunks = chunks[1:]
+        assert len(table_chunks) > 1
+        assert all(isinstance(chunk, TableChunk) for chunk in table_chunks)
+        assert all(chunk.metadata.text_as_html is None for chunk in table_chunks)
+        # -- the split path is unchanged: no table word is lost --
+        assert set(text.split()) <= {word for chunk in table_chunks for word in chunk.text.split()}
+
+    @pytest.mark.parametrize(
+        "chunker",
+        [chunk_elements, iter_chunk_elements, chunk_by_title, iter_chunks_by_title],
+    )
+    def it_still_splits_a_table_whose_html_is_oversized_on_its_own(
+        self, chunker: Callable[..., Iterable[Element]], _tiktoken_installed: None
+    ):
+        """Only a table that fits the window on its own keeps the `Table` type."""
+        rows = (
+            "<table><tr><td>one two three</td></tr>"
+            "<tr><td>four five six</td></tr><tr><td>seven eight nine</td></tr></table>"
+        )  # -- 40 tokens of HTML in a 22-token window --
+        table = Table(self.NINE_WORDS, metadata=ElementMetadata(text_as_html=rows))
+        chunks = self._chunk_with_prefixed_table(chunker, table, Text("omega"))
+
+        assert [type(chunk) for chunk in chunks] == [CompositeElement, TableChunk, CompositeElement]
+        assert chunks[1].text == self.NINE_WORDS
+        assert chunks[1].metadata.text_as_html is not None
+        assert chunks[1].metadata.text_as_html.startswith("<table>")
+        assert chunks[2].text == f"{self.NINE_WORDS}\n\nomega"
+
+
 # ================================================================================================
 # PRE-CHUNKER
 # ================================================================================================
@@ -907,6 +2304,13 @@ class DescribePreChunker:
         # --
         with pytest.raises(StopIteration):
             next(pre_chunk_iter)
+
+
+@pytest.fixture
+def word_overlap_counter_(word_token_counter_: Mock, monkeypatch: pytest.MonkeyPatch) -> Mock:
+    """Bound the test words and their separators without loading a tiktoken vocabulary."""
+    monkeypatch.setattr(TokenCounter, "max_token_bytes", 32)
+    return word_token_counter_
 
 
 class DescribePreChunkBuilder:
@@ -1058,6 +2462,89 @@ class DescribePreChunkBuilder:
         # -- narrative after a table does not inherit the table's overlap tail --
         assert pre_chunk._text == "Donec semper facilisis metus finibus."
 
+    @pytest.mark.parametrize(
+        ("opts_type", "source_type", "combine_under", "expected_prefix", "expected_reserve"),
+        [
+            (ChunkingOptions, Table, None, "one", 0),
+            (_ByTitleChunkingOptions, Table, None, "", 4),
+            (_ByTitleChunkingOptions, Table, 0, "", 4),
+            (_ByTitleChunkingOptions, Text, None, "one", 0),
+        ],
+    )
+    def it_reserves_a_table_s_overlap_instead_of_sizing_it_where_combining_discards_it(
+        self,
+        opts_type: type[ChunkingOptions],
+        source_type: type[Element],
+        combine_under: int | None,
+        expected_prefix: str,
+        expected_reserve: int,
+        word_overlap_counter_: Mock,
+    ):
+        """Under token counting, by-title chunking never sizes the tail of a table on its own.
+
+        Basic chunking hands the tail from one pre-chunk to the next itself, so it sizes the
+        table's tail. By-title chunking prefixes the next section from the chunk the table was
+        combined into, so the tail the builder would size is discarded, and sizing it can mean
+        parsing the table's HTML. The builder holds `overlap` tokens free for it instead. A
+        pre-chunk of text keeps its tail: it is cheap, and it is exact where a reserve would not
+        be. An isolated table hands on nothing in either strategy, as before. The combiner
+        replaces the prefix with `combine_text_under_n_chars=0` too, when it combines nothing.
+        """
+        combine_kwargs = (
+            {} if combine_under is None else {"combine_text_under_n_chars": combine_under}
+        )
+        opts = opts_type(
+            max_tokens=10,
+            tokenizer="cl100k_base",
+            overlap=4,
+            overlap_all=True,
+            isolate_table=False,
+            **combine_kwargs,
+        )
+        builder = PreChunkBuilder(opts=opts)
+
+        # -- a pre-chunk shorter than `overlap` hands on all of its text, one token here -- #
+        builder.add_element(source_type("one"))
+        (pre_chunk,) = list(builder.flush())
+
+        assert builder._overlap_prefix == expected_prefix
+        assert builder._overlap_reserve == expected_reserve
+        # -- the pre-chunk that was flushed is unaffected -- #
+        assert pre_chunk._overlap_prefix == ""
+
+        for element in (PageBreak(""), Table(" ")):
+            builder.add_element(element)
+            (empty,) = list(builder.flush())
+            assert not list(empty.iter_chunks())
+            assert builder._overlap_prefix == expected_prefix
+            assert builder._overlap_reserve == expected_reserve
+
+        builder.add_element(Text("seven eight nine"))
+        # -- three words and a five-word element make eight tokens. The one-token prefix that -- #
+        # -- was sized leaves room for them in a ten-token window; four reserved tokens do not. -- #
+        five_words = Text("ten eleven twelve thirteen fourteen")
+        assert builder.will_fit(five_words) is (expected_reserve == 0)
+
+    @pytest.mark.parametrize(
+        ("overlap", "overlap_all", "expected"),
+        [(2, True, False), (0, True, True), (2, False, True)],
+    )
+    def it_only_separates_adjacent_tables_under_token_overlap(
+        self, overlap: int, overlap_all: bool, expected: bool, word_overlap_counter_: Mock
+    ):
+        """Keep the existing admission behavior when inter-chunk overlap is disabled."""
+        opts = ChunkingOptions(
+            max_tokens=20,
+            tokenizer="cl100k_base",
+            overlap=overlap,
+            overlap_all=overlap_all,
+            isolate_table=False,
+        )
+        builder = PreChunkBuilder(opts=opts)
+        builder.add_element(Table("short"))
+        assert builder.will_fit(Table("second")) is expected
+        assert builder.will_fit(Text("second"))
+
     def it_considers_separator_length_when_computing_text_length_and_remaining_space(self):
         builder = PreChunkBuilder(opts=ChunkingOptions(max_characters=50))
         builder.add_element(Text("abcde"))
@@ -1077,8 +2564,38 @@ class DescribePreChunkBuilder:
 # ================================================================================================
 
 
+DIFFERING_HTML = (
+    "<table>"
+    + "".join(
+        f"<tr><td>html{index:02d}</td><td>html{index + 10:02d}</td></tr>" for index in range(10)
+    )
+    + "</table>"
+)
+
+
 class DescribePreChunk:
     """Unit-test suite for `unstructured.chunking.base.PreChunk` objects."""
+
+    @pytest.mark.parametrize(
+        ("overlap", "overlap_all", "expected"),
+        [(2, True, False), (0, True, True), (2, False, True)],
+    )
+    def it_does_not_recombine_two_table_prechunks_under_token_overlap(
+        self, overlap: int, overlap_all: bool, expected: bool, word_overlap_counter_: Mock
+    ):
+        """The title combiner must not undo table separation with inter-chunk token overlap."""
+        opts = _ByTitleChunkingOptions(
+            max_tokens=20,
+            tokenizer="cl100k_base",
+            overlap=overlap,
+            overlap_all=overlap_all,
+            isolate_table=False,
+        )
+        first = PreChunk([Table("first")], "", opts)
+        second = PreChunk([Table("second")], "", opts)
+        narrative = PreChunk([Text("second")], "", opts)
+        assert first.can_combine(second) is expected
+        assert first.can_combine(narrative)
 
     @pytest.mark.parametrize(
         ("overlap_pfx", "texts", "other_overlap_pfx", "other_texts", "expected_value"),
@@ -1319,6 +2836,173 @@ class DescribePreChunk:
         pre_chunk = PreChunk(
             [Text(text)], overlap_prefix="", opts=ChunkingOptions(overlap=20, overlap_all=True)
         )
+        assert pre_chunk.overlap_tail == expected_value
+
+    def and_it_measures_that_overlap_tail_in_tokens_under_token_chunking(
+        self, word_overlap_counter_: Mock
+    ):
+        """Like every other size under `max_tokens`, the overlap is a token count.
+
+        Measuring this tail in characters made `overlap=8` carry eight characters (about two
+        words) between two whole chunks, while the same option carried eight tokens across the
+        split boundary of an oversized element.
+        """
+        opts = ChunkingOptions(max_tokens=200, tokenizer="cl100k_base", overlap=8, overlap_all=True)
+        text = " ".join(f"word{index:02d}" for index in range(40))  # -- 40 tokens --
+        pre_chunk = PreChunk([Text(text)], overlap_prefix="", opts=opts)
+
+        assert pre_chunk.overlap_tail == "word32 word33 word34 word35 word36 word37 word38 word39"
+
+    @pytest.mark.parametrize(("overlap", "overlap_all"), [(0, True), (8, False)])
+    def it_does_not_measure_a_token_overlap_tail_when_inter_chunk_overlap_is_disabled(
+        self, overlap: int, overlap_all: bool, word_overlap_counter_: Mock
+    ):
+        """Zero overlap and split-only overlap both leave whole chunks without a carried tail."""
+        opts = ChunkingOptions(
+            max_tokens=200, tokenizer="cl100k_base", overlap=overlap, overlap_all=overlap_all
+        )
+        pre_chunk = PreChunk([Text("one two three")], overlap_prefix="", opts=opts)
+
+        assert pre_chunk.overlap_tail == ""
+        word_overlap_counter_.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("elements", "expected_value"),
+        [
+            ([Text("one two three")], "one two three"),
+            # -- a pre-chunk of elements that carry no text has nothing to carry over -- #
+            ([Image(None)], ""),
+        ],
+    )
+    def and_it_returns_its_whole_text_when_that_is_shorter_than_the_token_overlap(
+        self, elements: list[Element], expected_value: str, word_overlap_counter_: Mock
+    ):
+        """Carry all available text when it fits, and nothing when there is no text."""
+        opts = ChunkingOptions(max_tokens=200, tokenizer="cl100k_base", overlap=8, overlap_all=True)
+        pre_chunk = PreChunk(elements, overlap_prefix="", opts=opts)
+
+        assert pre_chunk.overlap_tail == expected_value
+
+    @pytest.mark.parametrize(
+        ("elements", "expected_value"),
+        [
+            # -- own text shorter than the overlap: all of it is handed on --
+            ([Text("!")], "!"),
+            ([Text("one two three")], "one two three"),
+            (
+                [Text(" ".join(f"word{index:02d}" for index in range(40)))],
+                "word32 word33 word34 word35 word36 word37 word38 word39",
+            ),
+            # -- no output: the incoming prefix has not been used yet --
+            ([Image(None)], "seven eight nine ten eleven twelve"),
+        ],
+    )
+    def and_it_draws_that_token_overlap_tail_only_from_its_own_text(
+        self, elements: list[Element], expected_value: str, word_overlap_counter_: Mock
+    ):
+        """Only a pre-chunk that emits nothing passes its incoming overlap through."""
+        opts = ChunkingOptions(max_tokens=200, tokenizer="cl100k_base", overlap=8, overlap_all=True)
+        pre_chunk = PreChunk(
+            elements, overlap_prefix="seven eight nine ten eleven twelve", opts=opts
+        )
+
+        assert pre_chunk.overlap_tail == expected_value
+
+    @pytest.mark.parametrize(
+        ("elements", "expected_value"),
+        [
+            # -- the HTML says the same thing as the text, or there is no HTML --#
+            (
+                [
+                    Table(
+                        "one two three four",
+                        metadata=ElementMetadata(
+                            text_as_html="<table><tr><td>one two three four</td></tr></table>"
+                        ),
+                    )
+                ],
+                "three four",
+            ),
+            ([Table("one two three four")], "three four"),
+            # -- HTML that cannot be parsed is no HTML: the text is what gets emitted --#
+            (
+                [Table("one two three four", metadata=ElementMetadata(text_as_html="not html"))],
+                "three four",
+            ),
+            # -- the HTML says something else, but the table fits: its own text is emitted --#
+            (
+                [
+                    Table(
+                        "one two three four",
+                        metadata=ElementMetadata(
+                            text_as_html="<table><tr><td>visible one two</td></tr></table>"
+                        ),
+                    )
+                ],
+                "three four",
+            ),
+            # -- not a table on its own: the text of both elements is what gets emitted --#
+            (
+                [
+                    Table(
+                        "one two three four",
+                        metadata=ElementMetadata(
+                            text_as_html="<table><tr><td>visible one two</td></tr></table>"
+                        ),
+                    ),
+                    Text("omega"),
+                ],
+                "four\n\nomega",
+            ),
+        ],
+    )
+    def and_it_hands_on_the_text_its_chunks_contain(
+        self, elements: list[Element], expected_value: str, word_overlap_counter_: Mock
+    ):
+        """A table on its own hands on the tail of the text its chunks contain."""
+        opts = ChunkingOptions(max_tokens=200, tokenizer="cl100k_base", overlap=2, overlap_all=True)
+        pre_chunk = PreChunk(elements, overlap_prefix="", opts=opts)
+
+        assert pre_chunk.overlap_tail == expected_value
+
+    @pytest.mark.parametrize(
+        ("table_kwargs", "max_tokens", "expected_value"),
+        [
+            # -- split from HTML saying something else: that HTML text is what the chunks hold --#
+            ({"text_as_html": DIFFERING_HTML}, 16, "html09 html19"),
+            # -- the same table when it fits: emitted with its own text --#
+            ({"text_as_html": DIFFERING_HTML}, 400, "text18 text19"),
+            # -- no HTML to split by --#
+            ({}, 16, "text18 text19"),
+            # -- a window too small for HTML chunks (under 15 tokens) falls back to text --#
+            ({"text_as_html": DIFFERING_HTML}, 10, "text18 text19"),
+            # -- a PowerPoint table whose HTML lacks some cell text falls back to text --#
+            (
+                {
+                    "text_as_html": DIFFERING_HTML,
+                    "filetype": FileType.PPTX.mime_type,
+                },
+                16,
+                "text18 text19",
+            ),
+        ],
+    )
+    def and_it_follows_the_path_the_table_is_chunked_by(
+        self,
+        table_kwargs: dict[str, Any],
+        max_tokens: int,
+        expected_value: str,
+        word_overlap_counter_: Mock,
+    ):
+        """The tail source follows the chunking path: HTML-split chunks or the table's own text."""
+        opts = ChunkingOptions(
+            max_tokens=max_tokens, tokenizer="cl100k_base", overlap=2, overlap_all=True
+        )
+        table = Table(
+            " ".join(f"text{i:02d}" for i in range(20)), metadata=ElementMetadata(**table_kwargs)
+        )
+        pre_chunk = PreChunk([table], overlap_prefix="", opts=opts)
+
         assert pre_chunk.overlap_tail == expected_value
 
     @pytest.mark.parametrize(
@@ -3035,6 +4719,40 @@ class Describe_TableChunker:
         )
         with pytest.raises(StopIteration):
             next(chunk_iter)
+
+    def it_drops_the_overlap_prefix_instead_of_splitting_a_table_that_fits_the_window_alone(
+        self, word_token_counter_: Mock
+    ):
+        """Token counting: a table that fits the window on its own stays a `Table`."""
+        html_table = (
+            "<table><tr><td>one</td><td>two</td><td>three</td>"
+            "<td>four</td><td>five</td><td>six</td></tr></table>"
+        )
+        table = Table(
+            "one two three four five six", metadata=ElementMetadata(text_as_html=html_table)
+        )
+        opts = ChunkingOptions(max_tokens=8, tokenizer="cl100k_base")
+
+        chunk_iter = _TableChunker.iter_chunks(table, overlap_prefix="alpha beta gamma", opts=opts)
+
+        chunk = next(chunk_iter)
+        assert isinstance(chunk, Table)
+        assert chunk.text == "one two three four five six"
+        assert chunk.metadata.text_as_html == html_table
+        with pytest.raises(StopIteration):
+            next(chunk_iter)
+
+    def but_not_when_the_table_is_oversized_on_its_own(self, word_token_counter_: Mock):
+        """A table that does not fit the window on its own still takes the split path."""
+        table = Table("one two three four five six seven eight nine")
+        opts = ChunkingOptions(max_tokens=6, tokenizer="cl100k_base")
+
+        chunks = list(
+            _TableChunker.iter_chunks(table, overlap_prefix="alpha beta gamma", opts=opts)
+        )
+
+        assert len(chunks) > 1
+        assert all(isinstance(chunk, TableChunk) for chunk in chunks)
 
     def but_not_when_the_table_is_is_empty_or_contains_only_whitespace(self):
         html_table = "<table><tr><td/><td>  \t  \n   </td></tr></table>"

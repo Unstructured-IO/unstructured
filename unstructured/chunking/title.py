@@ -84,7 +84,9 @@ def chunk_by_title(
     overlap
         Specifies the length of a string ("tail") to be drawn from each chunk and prefixed to the
         next chunk as a context-preserving mechanism. By default, this only applies to split-chunks
-        where an oversized element is divided into multiple chunks by text-splitting.
+        where an oversized element is divided into multiple chunks by text-splitting. The length is
+        in characters, or in tokens when token-based chunking is configured (`max_tokens` with
+        `tokenizer`).
     overlap_all
         Default: `False`. When `True`, apply overlap between "normal" chunks formed from whole
         elements and not subject to text-splitting. Use this with caution as it entails a certain
@@ -250,6 +252,11 @@ class _ByTitleChunkingOptions(ChunkingOptions):
         # -- `new_after_n_chars` (the soft-max) is the effective ceiling; combining up to a
         # -- larger value would only produce chunks larger than the caller asked for --
         return min(combine_text_under_n_chars, self.soft_max)
+
+    @cached_property
+    def pre_chunks_are_combined(self) -> bool:
+        """`_chunk_by_title()` combines pre-chunks before they become chunks."""
+        return True
 
     @cached_property
     def requested_combine_text_under_n_chars(self) -> int:
