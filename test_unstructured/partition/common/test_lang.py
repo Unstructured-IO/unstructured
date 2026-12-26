@@ -224,6 +224,31 @@ def test_detect_languages_handles_spelled_out_languages():
     assert languages == ["spa"]
 
 
+@pytest.mark.parametrize(
+    ("languages", "expected"),
+    [
+        (["en-US"], ["eng"]),
+        (["es_MX"], ["spa"]),
+        (["zh-CN"], ["zho"]),
+        (["zh-Hans-CN"], ["zho"]),
+        (["EN-gb", "fr-CA"], ["eng", "fra"]),
+        # -- a Tesseract code with a suffix keeps working --
+        (["chi_sim"], ["zho"]),
+    ],
+)
+def test_detect_languages_reads_locale_tags(languages: list[str], expected: list[str]):
+    text = "This text is long enough to skip the rule for short text."
+    assert detect_languages(text, languages) == expected
+
+
+@pytest.mark.parametrize(
+    ("locale_tag", "language"), [("en-US", "en"), ("pt_BR", "pt"), ("zh-CN", "zh"), ("de-AT", "de")]
+)
+def test_prepare_languages_for_tesseract_reads_locale_tags(locale_tag: str, language: str):
+    expected = prepare_languages_for_tesseract([language])
+    assert prepare_languages_for_tesseract([locale_tag]) == expected
+
+
 def test_detect_languages_short_text_fallback_returns_none():
     """Short ASCII text with language_fallback returning None leaves language unspecified."""
     result = detect_languages(
