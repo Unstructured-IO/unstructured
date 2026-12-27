@@ -157,7 +157,13 @@ def partition_json(
             kwargs.get("chunking_strategy") is not None
             and kwargs.get("unique_element_ids", False) is False
         ):
-            elements = assign_and_map_hash_ids(elements)
+            # -- chunks are new elements and get deterministic ids, but a serialized element that
+            # -- chunking passed through unchanged (a `Table` with `skip_table_chunking=True`)
+            # -- keeps the id it was serialized with --
+            serialized_ids = {
+                v["element_id"] for v in value if isinstance(v.get("element_id"), str)
+            }
+            elements = assign_and_map_hash_ids(elements, preserved_ids=serialized_ids)
     else:
         for element in elements:
             element.metadata.last_modified = metadata_last_modified or last_modified

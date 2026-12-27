@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import cached_property
 from types import MappingProxyType
-from typing import Any, Callable, FrozenSet, Iterator, Literal, Optional, Sequence, cast
+from typing import Any, Callable, Collection, FrozenSet, Iterator, Literal, Optional, Sequence, cast
 
 from typing_extensions import ParamSpec, TypeAlias, TypedDict
 
@@ -709,15 +709,23 @@ class ConsolidationStrategy(enum.Enum):
 _P = ParamSpec("_P")
 
 
-def assign_and_map_hash_ids(elements: list[Element]) -> list[Element]:
+def assign_and_map_hash_ids(
+    elements: list[Element], preserved_ids: Collection[str] = ()
+) -> list[Element]:
     """Converts `id` and `parent_id` of elements from UUIDs to hashes.
 
     This function ensures deterministic IDs by:
     1. Converting each element's UUID into a hash.
     2. Updating the `parent_id` to match the new hash ID of parent elements.
 
+    An element whose id is in `preserved_ids` keeps that id. This is for elements that already
+    carry a meaningful id, such as a serialized element that chunking passed through unchanged
+    (a `Table` with `skip_table_chunking=True`). It still takes its place in the per-page sequence,
+    so the ids the other elements get do not depend on it being preserved.
+
     Args:
         elements: A list of Element objects to update.
+        preserved_ids: Ids to leave as they are.
 
     Returns:
         List of updated Element objects with hashes for `id` and `parent_id`.
@@ -735,7 +743,9 @@ def assign_and_map_hash_ids(elements: list[Element]) -> list[Element]:
 
     # -- assign hash IDs to elements --
     old_to_new_mapping = {
-        element.id: element.id_to_hash(seq_on_page_counter)
+        element.id: (
+            element.id if element.id in preserved_ids else element.id_to_hash(seq_on_page_counter)
+        )
         for element, seq_on_page_counter in zip(elements, page_seq_pairs)
     }
 

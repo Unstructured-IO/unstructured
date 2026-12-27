@@ -33,6 +33,7 @@ from unstructured.documents.elements import (
     ElementMetadata,
     Image,
     Points,
+    Table,
     Text,
     Title,
     assign_and_map_hash_ids,
@@ -902,6 +903,20 @@ def test_hash_ids_are_unique_when_a_page_is_not_contiguous_in_the_element_list()
     # first element of page 1, which also says "Section"
     ids = [element.id for element in updated_elements]
     assert len(ids) == len(set(ids)), "Recalculated IDs must be unique."
+
+
+def test_hash_ids_keep_preserved_ids_and_do_not_shift_the_ids_of_other_elements():
+    elements: list[Element] = [
+        Text(text="Before", metadata=ElementMetadata(page_number=1)),
+        Table(text="a b", element_id="serialized-table", metadata=ElementMetadata(page_number=1)),
+        Text(text="After", metadata=ElementMetadata(page_number=1, parent_id="serialized-table")),
+    ]
+    all_hashed = assign_and_map_hash_ids(copy.deepcopy(elements))
+
+    updated = assign_and_map_hash_ids(copy.deepcopy(elements), preserved_ids={"serialized-table"})
+
+    assert [e.id for e in updated] == [all_hashed[0].id, "serialized-table", all_hashed[2].id]
+    assert updated[2].metadata.parent_id == "serialized-table"
 
 
 def test_hash_ids_are_unique_for_duplicate_elements():

@@ -52,6 +52,7 @@ from unstructured.file_utils.model import FileType, create_file_type, register_p
 from unstructured.partition.auto import _PartitionerLoader, file_and_type_from_url, partition
 from unstructured.partition.common import UnsupportedFileFormatError
 from unstructured.partition.common.metadata import is_attachment_element
+from unstructured.partition.html import partition_html
 from unstructured.partition.utils.constants import PartitionStrategy
 from unstructured.staging.base import elements_from_json, elements_to_dicts, elements_to_json
 
@@ -440,6 +441,27 @@ def test_auto_partition_json_from_file_preserves_original_elements():
         partitioned_elements = partition(file=f)
 
     assert elements_to_dicts(partitioned_elements) == elements_to_dicts(original_elements)
+
+
+def test_auto_partition_json_keeps_the_id_of_a_table_passed_through_by_skip_table_chunking(
+    tmp_path: pathlib.Path,
+):
+    originals = partition_html(
+        text=(
+            "<h1>Report</h1><p>The paragraph before the table.</p>"
+            "<table><tr><td>a</td><td>b</td></tr></table>"
+            "<p>The paragraph after the table.</p>"
+        ),
+        metadata_filename="report.html",
+    )
+    (table,) = [e for e in originals if isinstance(e, Table)]
+    path = tmp_path / "report.json"
+    path.write_text(elements_to_json(originals))
+
+    chunks = partition(str(path), chunking_strategy="basic", skip_table_chunking=True)
+
+    assert [type(c) for c in chunks] == [CompositeElement, Table, CompositeElement]
+    assert chunks[1].id == table.id
 
 
 def test_auto_partition_json_preserves_source_url_data_source_and_filetype(
