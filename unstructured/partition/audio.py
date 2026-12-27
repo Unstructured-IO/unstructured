@@ -21,7 +21,6 @@ from unstructured.telemetry import (
     partition_runtime_telemetry,
     set_partition_document_type_from_mime,
 )
-from unstructured.utils import is_temp_file_path
 
 _AUDIO_MIME_TYPE_FALLBACK = FileType.WAV.mime_type
 _COPY_CHUNK_SIZE = 1024 * 1024
@@ -125,7 +124,8 @@ def partition_audio(
         agent = SpeechToTextAgent.get_agent(stt_agent)
         segments = agent.transcribe_segments(audio_path, language=language)
     finally:
-        if filename is None and is_temp_file_path(audio_path):
+        # -- without `filename`, `audio_path` is always our own copy, wherever the temp dir is --
+        if filename is None:
             Path(audio_path).unlink(missing_ok=True)
 
     if not segments:

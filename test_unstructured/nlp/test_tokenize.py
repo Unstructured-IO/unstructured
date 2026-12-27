@@ -54,6 +54,173 @@ def test_tokenizers_functions_run():
     tokenize.pos_tag(sentence)
 
 
+def test_batch_process_texts_reuses_pipe_docs_without_changing_results(monkeypatch):
+    texts = (
+        "This is one sentence. This is another sentence.",
+        "THIS REPORT SHOWS RESULTS",
+    )
+
+    def analyze():
+        return [
+            (
+                tokenize.sent_tokenize(text),
+                tokenize.word_tokenize(text),
+                tokenize.pos_tag(text),
+            )
+            for text in texts
+        ]
+
+    expected = analyze()
+    tokenize._tokenize_for_cache.cache_clear()
+    tokenize.word_tokenize.cache_clear()
+    tokenize.pos_tag.cache_clear()
+    tokenize._process_cached.cache_clear()
+
+    real_nlp = tokenize._get_nlp()
+    pipe_calls = []
+
+    class CountingNlp:
+        max_length = real_nlp.max_length
+
+        def __call__(self, text):
+            raise AssertionError(f"unexpected individual spaCy call for {text!r}")
+
+        def pipe(self, inputs, *, batch_size):
+            inputs = tuple(inputs)
+            pipe_calls.append((inputs, batch_size))
+            return real_nlp.pipe(inputs, batch_size=batch_size)
+
+    monkeypatch.setattr(tokenize, "_get_nlp", lambda: CountingNlp())
+
+    with tokenize.batch_process_texts(texts, batch_size=64):
+        actual = analyze()
+
+    assert actual == expected
+    assert pipe_calls == [(texts, 64)]
+    assert tokenize._BATCH_DOCS.get() is None
+
+
+class _RecordingNlp:
+    """Records which texts reach spaCy, and by which route."""
+
+    def __init__(self):
+        self._nlp = tokenize._get_nlp()
+        self.max_length = self._nlp.max_length
+        self.piped: list[list[str]] = []
+        self.single: list[str] = []
+
+    def __call__(self, text):
+        self.single.append(text)
+        return self._nlp(text)
+
+    def pipe(self, texts, *, batch_size):
+        self.piped.append(list(texts))
+        return self._nlp.pipe(self.piped[-1], batch_size=batch_size)
+
+
+@pytest.fixture
+def recording_nlp(monkeypatch: pytest.MonkeyPatch) -> _RecordingNlp:
+    _clear_tokenize_caches()
+    nlp = _RecordingNlp()
+    monkeypatch.setattr(tokenize, "_get_nlp", lambda: nlp)
+    return nlp
+
+
+def test_batches_are_bounded_by_characters_and_exclude_oversized_text(recording_nlp):
+    large = [f"{i} " + "word " * 1600 for i in range(12)]
+    oversized = "word " * (tokenize.MAX_CACHEABLE_CHARS // 5 + 1)
+    texts = ["A small text.", *large[:6], oversized, *large[6:], "Another small text."]
+
+    batches = list(tokenize.split_into_batches(texts))
+    for batch in batches:
+        with tokenize.batch_process_texts(texts[i] for i in batch):
+            held = tokenize._BATCH_DOCS.get()
+            assert oversized not in held
+            assert sum(map(len, held)) <= tokenize.MAX_BATCH_CHARS
+            for i in batch:
+                tokenize.word_tokenize(texts[i])
+
+    assert [i for batch in batches for i in batch] == list(range(len(texts)))
+    assert len(recording_nlp.piped) == len(batches) == 2
+    assert [t for piped in recording_nlp.piped for t in piped] == [
+        t for t in texts if t != oversized
+    ]
+    assert recording_nlp.single == [oversized]
+
+
+def test_batch_stays_bounded_when_the_caller_does_not_split(recording_nlp):
+    texts = [f"{i} " + "word " * 1600 for i in range(12)]
+
+    with tokenize.batch_process_texts(texts):
+        assert sum(map(len, tokenize._BATCH_DOCS.get())) <= tokenize.MAX_BATCH_CHARS
+        for text in texts:
+            assert tokenize.word_tokenize(text)[1] == "word"
+
+    assert recording_nlp.piped[0] + recording_nlp.single == texts
+
+
+def test_split_into_batches_is_bounded_by_text_count():
+    size = tokenize.BATCH_SIZE
+
+    assert list(tokenize.split_into_batches([])) == []
+    assert list(tokenize.split_into_batches(["a"] * size)) == [range(size)]
+    assert list(tokenize.split_into_batches(["a"] * (size + 1))) == [
+        range(size),
+        range(size, size + 1),
+    ]
+
+
+def test_consecutive_batches_only_process_new_text(recording_nlp):
+    repeated = ["Please sign this form.", "Applicant Details"]
+
+    for page in range(3):
+        with tokenize.batch_process_texts([*repeated, f"Page {page} has an answer."]):
+            pass
+
+    assert recording_nlp.piped == [
+        [*repeated, "Page 0 has an answer."],
+        ["Page 1 has an answer."],
+        ["Page 2 has an answer."],
+    ]
+    # -- and text processed in a batch is free outside one, and the reverse --
+    tokenize.pos_tag(repeated[0])
+    tokenize.pos_tag("Processed on its own.")
+    with tokenize.batch_process_texts(["Processed on its own."]):
+        pass
+    assert recording_nlp.single == ["Processed on its own."]
+    assert len(recording_nlp.piped) == 3
+
+
+def test_repeated_text_ending_a_dense_batch_stays_cached(recording_nlp):
+    """New text must not evict a cached text that was used after it."""
+    for page in range(3):
+        unique = [f"Page {page} row {i}." for i in range(tokenize.CACHE_MAX_SIZE + 10)]
+        with tokenize.batch_process_texts([*unique, "Please sign this form."]):
+            pass
+
+    assert ["Please sign this form." in piped for piped in recording_nlp.piped] == [
+        True,
+        False,
+        False,
+    ]
+
+
+def test_text_repeated_within_a_dense_batch_is_cached_by_its_last_use(recording_nlp):
+    repeated = "Please sign this form."
+    for page in range(2):
+        unique = [f"Page {page} row {i}." for i in range(tokenize.CACHE_MAX_SIZE + 10)]
+        with tokenize.batch_process_texts([repeated, *unique, repeated]):
+            pass
+
+    assert [repeated in piped for piped in recording_nlp.piped] == [True, False]
+
+
+def test_batch_context_is_reset_after_an_error(recording_nlp):
+    with pytest.raises(ValueError), tokenize.batch_process_texts(["Some text."]):
+        raise ValueError
+    assert tokenize._BATCH_DOCS.get() is None
+
+
 def test_process_truncates_text_exceeding_spacy_max_length(caplog, monkeypatch):
     nlp = tokenize._get_nlp()
     monkeypatch.setattr(nlp, "max_length", 1_000)
