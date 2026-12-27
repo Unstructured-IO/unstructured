@@ -277,6 +277,7 @@ def test_partition_msg_does_not_take_url_or_data_source_from_a_chunk_in_an_attac
     request: FixtureRequest,
     chunking_strategy: str | None,
 ):
+    data_source_metadata = DataSourceMetadata(version="2")
     stored_metadata = {
         "data_source": DataSourceMetadata(permissions_data=[{"read": ["everyone"]}]),
         "url": "https://example.com/report.pdf",
@@ -291,15 +292,18 @@ def test_partition_msg_does_not_take_url_or_data_source_from_a_chunk_in_an_attac
     )
 
     elements = partition_msg(
-        example_doc_path("fake-email-attachment.msg"), chunking_strategy=chunking_strategy
+        example_doc_path("fake-email-attachment.msg"),
+        chunking_strategy=chunking_strategy,
+        data_source_metadata=data_source_metadata,
     )
 
     (attached,) = [e for e in elements if e.metadata.filename == "elements.json"]
     (orig_element,) = attached.metadata.orig_elements or []
     assert orig_element.text == element.text
-    for e in (attached, orig_element):
-        assert e.metadata.url is None
-        assert e.metadata.data_source is None
+    assert attached.metadata.url is None
+    assert attached.metadata.data_source == data_source_metadata
+    assert orig_element.metadata.url is None
+    assert orig_element.metadata.data_source is None
 
 
 def test_partition_msg_silently_skips_attachments_it_cannot_partition(request: FixtureRequest):
