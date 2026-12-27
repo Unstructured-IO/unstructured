@@ -4,11 +4,14 @@ import os
 import re
 import shutil
 import tempfile
+from pathlib import Path
 from typing import IO
 
 from unstructured.errors import UnprocessableEntityError
 from unstructured.partition.common.common import exactly_one
 from unstructured.utils import requires_dependencies
+
+ORG_TO_HTML_TEMPLATE = Path(__file__).with_name("org_to_html.template")
 
 
 @requires_dependencies(["pypandoc"])
@@ -16,9 +19,17 @@ def convert_file_to_text(filename: str, source_format: str, target_format: str) 
     """Uses pandoc to convert the source document to a raw text string."""
     import pypandoc
 
+    # -- Pandoc reads the title, author, date and abstract of an Org file as document metadata, and
+    # -- only writes metadata when a template asks for it --
+    extra_args = (
+        [f"--template={ORG_TO_HTML_TEMPLATE}"]
+        if (source_format, target_format) == ("org", "html")
+        else []
+    )
+
     try:
         text: str = pypandoc.convert_file(
-            filename, target_format, format=source_format, sandbox=True
+            filename, target_format, format=source_format, extra_args=extra_args, sandbox=True
         )
     except FileNotFoundError as err:
         msg = (

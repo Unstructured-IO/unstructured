@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 from pathlib import Path
 
 from pytest_mock import MockFixture
@@ -10,7 +11,7 @@ from test_unstructured.unit_utils import (
     find_text_in_elements,
 )
 from unstructured.chunking.title import chunk_by_title
-from unstructured.documents.elements import Title
+from unstructured.documents.elements import NarrativeText, Text, Title
 from unstructured.partition.org import partition_org
 
 
@@ -26,6 +27,37 @@ def test_partition_org_from_file():
         elements = partition_org(file=f)
 
     assert elements[0] == Title("Example Docs")
+
+
+def test_partition_org_keeps_the_title_block_and_abstract():
+    org = (
+        b"#+TITLE: Migration plan: $5 & *more*\n"
+        b"#+SUBTITLE: Second draft\n"
+        b"#+AUTHOR: Jane Doe\n"
+        b"#+DATE: 2026-03-01\n\n"
+        b"#+begin_abstract\n"
+        b"We move the billing database to the new cluster in March.\n"
+        b"#+end_abstract\n\n"
+        b"* Schedule\n"
+    )
+
+    assert partition_org(file=io.BytesIO(org)) == [
+        Title("Migration plan: $5 & more"),
+        Text("Second draft"),
+        Text("Jane Doe"),
+        Text("2026-03-01"),
+        NarrativeText("We move the billing database to the new cluster in March."),
+        Title("Schedule"),
+    ]
+
+
+def test_partition_org_adds_only_the_fields_the_file_has():
+    org = b"#+AUTHOR: Jane Doe\n\nThe first tables move in March.\n"
+
+    assert partition_org(file=io.BytesIO(org)) == [
+        Text("Jane Doe"),
+        NarrativeText("The first tables move in March."),
+    ]
 
 
 # -- .metadata.filename --------------------------------------------------------------------------
