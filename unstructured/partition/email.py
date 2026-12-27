@@ -5,6 +5,7 @@ Suitable for use with `.eml` files, which can be exported from many email client
 
 from __future__ import annotations
 
+import base64
 import codecs
 import copy
 import datetime as dt
@@ -621,7 +622,10 @@ class _AttachmentPartitioner:
         partitioning_kwargs = self._ctx.partitioning_kwargs
         # -- a `message/rfc822` part is an email whatever its first header is; libmagic reports
         # -- e.g. a message starting with "MIME-Version:" as "text/plain" --
-        if self._attachment.get_content_type() == "message/rfc822":
+        if (
+            self._attachment.get_content_type() == "message/rfc822"
+            or self._decoded_message_bytes is not None
+        ):
             partitioning_kwargs = {**partitioning_kwargs, "content_type": "message/rfc822"}
 
         # -- partition the attachment --
@@ -667,6 +671,33 @@ class _AttachmentPartitioner:
         """The original name of the attached file, `None` if not present in the MIME part."""
         return self._attachment.get_filename()
 
+    @staticmethod
+    def _base64_message_child(part: Message) -> Message | None:
+        """Python leaves the Base64 text of an attached email in a headerless child."""
+        if (
+            part.get_content_type() not in ("message/global", "message/rfc822")
+            or part.get("Content-Transfer-Encoding", "").strip().lower() != "base64"
+            or not part.is_multipart()
+        ):
+            return None
+
+        child = part.get_payload(0)
+        return child if isinstance(child, Message) and not child.keys() else None
+
+    @cached_property
+    def _decoded_message_bytes(self) -> bytes | None:
+        """Decoded bytes of a Base64-wrapped email, if valid."""
+        child = self._base64_message_child(self._attachment)
+        if child is None:
+            return None
+        payload = child.get_payload(decode=True)
+        if not isinstance(payload, bytes):
+            return None
+        try:
+            return base64.b64decode(payload.translate(None, b" \t\n\r\v\f"), validate=True)
+        except ValueError:
+            return None
+
     @cached_property
     def _file_bytes(self) -> bytes:
         """The bytes of the attached file."""
@@ -679,6 +710,9 @@ class _AttachmentPartitioner:
         # -- bytes in that case rather than letting `get_content()` raise `KeyError`.
         if self._attachment.get_content_type().startswith("multipart/"):
             return self._serialized_multipart_bytes
+
+        if self._decoded_message_bytes is not None:
+            return self._decoded_message_bytes
 
         content = _part_content(self._attachment)
 
@@ -706,8 +740,12 @@ class _AttachmentPartitioner:
         enclosed email is partitioned on its own.
         """
         enclosed = copy.deepcopy(message)
+        base64_child = None
         for part in enclosed.walk():
             if part.is_multipart():
+                base64_child = _AttachmentPartitioner._base64_message_child(part)
+                continue
+            if part is base64_child:
                 continue
             # -- the same test for Base64 that `get_payload(decode=True)` makes --
             if str(part.get("Content-Transfer-Encoding", "")).lower() == "base64":

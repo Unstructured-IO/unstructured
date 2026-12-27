@@ -9,6 +9,7 @@ import email.policy
 import io
 import os
 import tempfile
+import tracemalloc
 from email.message import EmailMessage
 from typing import IO, Any
 
@@ -40,6 +41,7 @@ from unstructured.file_utils.model import FileType
 from unstructured.partition.auto import _PartitionerLoader, partition
 from unstructured.partition.email import (
     EmailPartitioningContext,
+    _AttachmentPartitioner,  # pyright: ignore[reportPrivateUsage]
     _unwrap_flowed_text,  # pyright: ignore[reportPrivateUsage]
     partition_email,
 )
@@ -1126,6 +1128,87 @@ def test_partition_email_does_not_raise_on_multipart_attachment():
     assert elements[1] == NarrativeText("This is the signed forwarded message body.")
     assert elements[1].metadata.filename == "signed-message.eml"
     assert elements[1].metadata.attached_to_filename == "mime-attach-multipart-signed.eml"
+
+
+@pytest.mark.parametrize("subtype", ["global", "rfc822"])
+@pytest.mark.parametrize("filename", [None, "forward.eml"])
+@pytest.mark.parametrize("forwarded", [False, True])
+@pytest.mark.parametrize("linesep", [b"\n", b"\r\n"])
+def test_partition_email_decodes_base64_message_attachment(subtype, filename, forwarded, linesep):
+    """Decode the enclosing part before reading the inner message and its own encoding."""
+    inner = EmailMessage()
+    inner["MIME-Version"] = "1.0"
+    inner["Subject"] = "Café"
+    inner.set_content("Invoice attached.", cte="base64")
+    outer = EmailMessage()
+    outer.set_content("See below.")
+    outer.add_attachment(
+        inner.as_bytes(policy=email.policy.SMTPUTF8),
+        maintype="message",
+        subtype=subtype,
+        filename=filename,
+        cte="base64",
+    )
+
+    if forwarded:
+        envelope = EmailMessage()
+        envelope.add_attachment(outer)
+        outer = envelope
+
+    data = outer.as_bytes().replace(b"\n", linesep)
+    elements = partition_email(file=io.BytesIO(data))
+
+    assert [e.text for e in elements] == ["See below.", "Invoice attached."]
+    assert elements[1].metadata.subject == "Café"
+    assert elements[1].metadata.filename == filename
+
+
+def test_fragmented_base64_message_has_bounded_decode_memory():
+    """Whitespace between Base64 characters should not allocate a list of fragments."""
+    payload = b"Y W\tJ\vj\f\r\n" * 100_000
+    headers = b"Content-Type: message/rfc822\r\nContent-Transfer-Encoding: base64\r\n\r\n"
+    ctx = EmailPartitioningContext(file=io.BytesIO(headers + payload))
+    partitioner = _AttachmentPartitioner(ctx.msg, ctx)
+
+    tracing = tracemalloc.is_tracing()
+    if not tracing:
+        tracemalloc.start()
+    try:
+        start, _ = tracemalloc.get_traced_memory()
+        tracemalloc.reset_peak()
+        decoded = partitioner._decoded_message_bytes  # pyright: ignore[reportPrivateUsage]
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        if not tracing:
+            tracemalloc.stop()
+
+    assert decoded == b"abc" * 100_000
+    assert peak - start < 4 * len(payload)
+
+
+def test_partition_email_skips_empty_base64_message():
+    outer = EmailMessage()
+    outer.set_content("See below.")
+    outer.add_attachment(b"", maintype="message", subtype="rfc822", cte="base64")
+
+    elements = partition_email(file=io.BytesIO(outer.as_bytes(policy=email.policy.SMTP)))
+
+    assert [e.text for e in elements] == ["See below."]
+
+
+@pytest.mark.parametrize("template", ["!{}", "{}="])
+def test_partition_email_does_not_decode_invalid_base64_message(template):
+    """Invalid characters and excess padding must preserve the original text."""
+    outer = EmailMessage()
+    outer.set_content("See below.")
+    outer.add_attachment(b"", maintype="message", subtype="rfc822")
+    part = next(outer.iter_attachments())
+    payload = template.format(base64.b64encode(b"Subject: Test\n\nHello").decode("ascii"))
+    part.set_payload(payload)
+
+    elements = partition_email(file=io.BytesIO(outer.as_bytes()))
+
+    assert [e.text for e in elements] == ["See below.", payload]
 
 
 def test_partition_email_partitions_the_messages_of_a_multipart_digest():
