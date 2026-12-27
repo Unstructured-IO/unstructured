@@ -151,6 +151,13 @@ def _consolidate_annotations(annotations: Iterable[Annotation]) -> Annotation:
     return MappingProxyType(dict(combined_annotations))
 
 
+def _words_run_together(left: str, right: str) -> bool:
+    """True when `left` and `right` would join into one word without a space between them."""
+    if not left or not right:
+        return False
+    return left[-1].isalnum() and right[0].isalnum()
+
+
 def _emphasis_annotation(text: str, emphasis: str) -> Annotation:
     """Emphasis annotation for one phrasing segment, or empty when it would not apply.
 
@@ -862,20 +869,53 @@ class ImageBlock(Flow):
 
         The alt value is passed through unchanged, including padding and a value that is only
         whitespace, so the enclosing accumulator can keep the word boundaries. Outside `<pre>`, a
-        space is also placed on each side of the image so `Caption one<img>Caption two` does not
-        become one word. `<pre>` keeps the characters as written. Emphasis follows the same rule as
-        other phrasing text: both the alt and the tail are annotated with the emphasis that
-        encloses this image. The boundary spaces are not emphasized.
+        space is placed only where the text on either side would otherwise run together as words.
+        No space is added before closing punctuation, after an opening bracket, or around an alt
+        value that is only punctuation. The following text can sit outside a wrapper, as in
+        `the docs<img></a>.`. `<pre>` keeps the characters as written. Emphasis follows the same
+        rule as other phrasing text: both the alt and the tail are annotated with the emphasis
+        that encloses this image. The boundary spaces are not emphasized.
         """
         separate_words = not self._inside_preformatted_text()
-        if separate_words:
-            yield TextSegment(" ", _emphasis_annotation(" ", enclosing_emphasis))
-        if alt := self.get("alt"):
+        alt = self.get("alt") or ""
+        before = self._text_before()
+        after = self._text_after()
+        if alt:
+            if separate_words and _words_run_together(before, alt):
+                yield TextSegment(" ", _emphasis_annotation(" ", enclosing_emphasis))
             yield TextSegment(alt, _emphasis_annotation(alt, enclosing_emphasis))
-        if separate_words:
+            if separate_words and _words_run_together(alt, after):
+                yield TextSegment(" ", _emphasis_annotation(" ", enclosing_emphasis))
+        elif separate_words and _words_run_together(before, after):
             yield TextSegment(" ", _emphasis_annotation(" ", enclosing_emphasis))
         if tail := self.tail:
             yield TextSegment(tail, _emphasis_annotation(tail, enclosing_emphasis))
+
+    def _text_before(self) -> str:
+        """Text immediately before this image, including text in a preceding sibling."""
+        previous = self.getprevious()
+        if previous is not None:
+            if previous.tail:
+                return previous.tail
+            texts = list(previous.itertext())
+            return texts[-1] if texts else ""
+        parent = self.getparent()
+        return (parent.text or "") if parent is not None else ""
+
+    def _text_after(self) -> str:
+        """Text immediately after this image, including text outside an enclosing wrapper."""
+        if self.tail:
+            return self.tail
+        node = self.getparent()
+        while node is not None:
+            if node.tail:
+                return node.tail
+            following = node.getnext()
+            if following is not None:
+                texts = list(following.itertext())
+                return texts[0] if texts else ""
+            node = node.getparent()
+        return ""
 
     def _inside_preformatted_text(self) -> bool:
         """True when this image is inside a `<pre>` element."""

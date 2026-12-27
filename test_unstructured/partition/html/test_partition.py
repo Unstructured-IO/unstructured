@@ -703,22 +703,56 @@ def test_partition_html_separates_words_around_a_sourceless_image():
 
 
 @pytest.mark.parametrize(
-    "html",
+    ("html", "expected"),
     [
-        '<ul><li><div><a href="/x"><b>Product name</b></a><img></div>'
-        "<p>Details of the item.</p></li></ul>",
-        '<ul><li><p><a href="/x"><span>Product name</span></a> '
-        '<img data-lazy-src="a.jpg" alt=""></p></li></ul>',
-        "<ul><li>Product name<img><p>Details of the item.</p></li></ul>",
+        (
+            '<p>See <a href="/d">the docs<img data-lazy-src="x.svg" alt=""></a>.</p>',
+            "See the docs.",
+        ),
+        ("<p>Hello<span><img></span>, world</p>", "Hello, world"),
+        (
+            '<summary>Release notes<img data-lazy-src="c.svg">, 2024</summary>',
+            "Release notes, 2024",
+        ),
+        ('<p>Version 12<img alt=".">34</p>', "Version 12.34"),
+        ('<p>(<img alt="fig. 1">)</p>', "(fig. 1)"),
     ],
 )
-def test_partition_html_keeps_a_list_item_when_nested_text_precedes_a_sourceless_image(html: str):
+def test_partition_html_does_not_put_a_space_before_punctuation_around_a_sourceless_image(
+    html: str, expected: str
+):
+    """A source-less image does not insert a space before punctuation or after a bracket."""
+    (element,) = partition_html(text=html, languages=[""])
+
+    assert element.text == expected
+
+
+@pytest.mark.parametrize(
+    ("html", "expected_count"),
+    [
+        (
+            '<ul><li><div><a href="/x"><b>Product name</b></a><img></div>'
+            "<p>Details of the item.</p></li></ul>",
+            2,
+        ),
+        (
+            '<ul><li><p><a href="/x"><span>Product name</span></a> '
+            '<img data-lazy-src="a.jpg" alt=""></p></li></ul>',
+            1,
+        ),
+        ("<ul><li>Product name<img><p>Details of the item.</p></li></ul>", 2),
+    ],
+)
+def test_partition_html_keeps_a_list_item_when_nested_text_precedes_a_sourceless_image(
+    html: str, expected_count: int
+):
     """Leading text stays a ListItem when it is nested and a source-less image follows it."""
     elements = partition_html(text=html, languages=[""])
 
+    assert len(elements) == expected_count
     assert elements[0].category == "ListItem"
     assert elements[0].text == "Product name"
-    if len(elements) > 1:
+    if expected_count == 2:
         assert elements[1].text == "Details of the item."
         assert elements[1].metadata.parent_id == elements[0].id
 
