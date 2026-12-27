@@ -340,6 +340,9 @@ class _ElementAccumulator:
         # -- if we don't have a more specific element-class, choose one based on the text --
         if ElementCls is None and self._element._is_in_figcaption:
             ElementCls = FigureCaption
+        # -- a heading in a figure labels the figure rather than starting a section --
+        if ElementCls is Title and self._element._is_in_figure:
+            ElementCls = FigureCaption
         if ElementCls is None:
             ElementCls = derive_element_type_from_text(normalized_text)
             # -- normalized text that contains only a single character is skipped unless it
@@ -465,12 +468,23 @@ class Flow(etree.ElementBase):
                 continue
         return None
 
+    @property
+    def _is_in_figure(self) -> bool:
+        """True when this element is inside a `<figure>` that is traversed.
+
+        The partitioner starts at the first `<main>`, which is the outermost one around this
+        element, so a figure around that one isn't traversed. One around a nested `<main>` is.
+        """
+        # -- outermost first --
+        tags = [e.tag for e in self.iterancestors("figure", "main")][::-1]
+        return "figure" in (tags[tags.index("main") :] if "main" in tags else tags)
+
     @cached_property
     def _is_in_figcaption(self) -> bool:
-        """True when this element is a `<figcaption>` or inside one, but not in a nested figure."""
+        """True when this is a figure's `<figcaption>` or inside one, but not in a nested figure."""
         for element in itertools.chain((self,), self.iterancestors()):
             if isinstance(element, FigureCaptionBlock):
-                return True
+                return not element.is_phrasing
             if isinstance(element, Figure):
                 return False
         return False
@@ -618,16 +632,6 @@ class Figure(Flow):
                 for list_item in list_items:
                     list_item._figure_root_ids.add(id(element))
             yield element
-
-
-class FigureCaptionBlock(Flow):
-    """A `<figcaption>` element.
-
-    Its text, including text in nested blocks without an element class of their own, generates
-    `FigureCaption` elements.
-    """
-
-    _ElementCls = FigureCaption
 
 
 class Summary(Heading):
@@ -1534,6 +1538,23 @@ class DefaultElement(Flow, Phrasing):
         return True
 
 
+class FigureCaptionBlock(DefaultElement):
+    """A `<figcaption>` element.
+
+    In a figure it's a block. Its text, including text in nested blocks without an element class of
+    their own, generates `FigureCaption` elements.
+
+    Outside a figure it's not valid HTML and is transparent like any other unrecognized element.
+    """
+
+    _ElementCls = FigureCaption
+
+    @property
+    def is_phrasing(self) -> bool:
+        """False in a figure, so the caption is separate from the figure's other text."""
+        return next(self.iterancestors("figure"), None) is None
+
+
 class Ruby(DefaultElement):
     """A `<ruby>` element, base text annotated with a reading like furigana.
 
@@ -1600,6 +1621,7 @@ def close_implied_ruby_ends(root: etree._Element) -> None:
                 for d in e.iterdescendants(etree.Element)
                 if (d.tag in ("rb", "rp", "rt", "rtc") and d.getparent() is e)
                 or (isinstance(d, Flow) and not isinstance(d, Phrasing))
+                or (isinstance(d, FigureCaptionBlock) and not d.is_phrasing)
             ),
             None,
         )

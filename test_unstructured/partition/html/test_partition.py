@@ -4059,12 +4059,12 @@ def test_partition_html_leaves_a_figure_in_an_item_without_text_under_the_headin
             "<div><div><p>Nested caption.</p></div></div>",
             [("FigureCaption", "Nested caption.", 2)],
         ),
-        # -- headings, code and tables keep their own types --
+        # -- code and tables keep their own types, a heading is caption text --
         (
             "<h2>Caption heading</h2><pre>x = 2</pre>"
             "<table><tr><td>Value</td><td>20</td></tr></table><p>Caption end.</p>",
             [
-                ("Title", "Caption heading", 2),
+                ("FigureCaption", "Caption heading", 2),
                 ("CodeSnippet", "x = 2", 2),
                 ("Table", "Value 20", 2),
                 ("FigureCaption", "Caption end.", 2),
@@ -4089,6 +4089,7 @@ def test_partition_html_keeps_all_figcaption_text_a_figure_caption(
         ("UncategorizedText", "Text after the caption.", 1),
         ("UncategorizedText", "Text after the figure.", 1),
     ]
+    assert all(e.metadata.parent_id is None for e in elements)
 
 
 def test_partition_html_keeps_link_and_emphasis_metadata_on_a_wrapped_caption():
@@ -4106,3 +4107,150 @@ def test_partition_html_keeps_link_and_emphasis_metadata_on_a_wrapped_caption():
     assert caption.metadata.link_urls == ["/guide"]
     assert caption.metadata.emphasized_text_contents == ["bold"]
     assert caption.metadata.emphasized_text_tags == ["b"]
+
+
+@pytest.mark.parametrize(
+    "figure_content",
+    [
+        '<h2>Diagram details</h2><img src="/d.png" alt="Diagram">',
+        '<div><h2>Diagram details</h2></div><img src="/d.png" alt="Diagram">',
+        '<figcaption><h2>Diagram details</h2></figcaption><img src="/d.png" alt="Diagram">',
+        '<details><summary>Diagram details</summary><img src="/d.png" alt="Diagram"></details>',
+    ],
+)
+def test_partition_html_a_heading_in_a_figure_does_not_take_over_the_text_after_it(
+    figure_content: str,
+):
+    """As a `Title` it became the parent of the paragraph, and `chunk_by_title` grouped them."""
+    elements = partition_html(
+        text=(
+            f"<h1>Section</h1><figure>{figure_content}</figure>"
+            "<p>Paragraph after the figure is here.</p>"
+            "<h2>Subsection</h2><p>Paragraph in the subsection is here.</p>"
+        )
+    )
+
+    assert _parent_texts(elements) == {
+        "Section": None,
+        "Diagram details": "Section",
+        "Diagram": "Section",
+        "Paragraph after the figure is here.": "Section",
+        "Subsection": "Section",
+        "Paragraph in the subsection is here.": "Subsection",
+    }
+    assert next(e for e in elements if e.text == "Diagram details").category == "FigureCaption"
+    assert [c.text for c in chunk_by_title(elements, combine_text_under_n_chars=0)] == [
+        "Section\n\nDiagram details\n\nDiagram\n\nParagraph after the figure is here.",
+        "Subsection\n\nParagraph in the subsection is here.",
+    ]
+
+
+@pytest.mark.parametrize(
+    "item_html",
+    [
+        "Step<figure>{img}<figcaption><h4>Fig</h4></figcaption></figure>",
+        "Step<figure><h4>Fig</h4>{img}</figure>",
+        'Step<a href="/detail"><figure>{img}<figcaption><h4>Fig</h4></figcaption></figure></a>',
+        "<figure>{img}<figcaption><h4>Fig</h4></figcaption></figure>Step",
+    ],
+)
+def test_partition_html_a_heading_in_a_figure_does_not_end_the_list_item(item_html: str):
+    """As a `Title` it became the parent of the item's later blocks, including its nested list."""
+    item_html = item_html.format(img='<img src="/d.png" alt="Diagram">')
+
+    elements = partition_html(
+        text=(
+            f"<h1>Guide</h1><ul><li>{item_html}<p>More about the step</p>"
+            "<ul><li>Inner</li></ul></li><li>Next step</li></ul>"
+        )
+    )
+
+    assert _parent_texts(elements) == {
+        "Guide": None,
+        "Step": "Guide",
+        "Diagram": "Step",
+        "Fig": "Step",
+        "More about the step": "Step",
+        "Inner": "Step",
+        "Next step": "Guide",
+    }
+    assert next(e for e in elements if e.text == "Fig").category == "FigureCaption"
+
+
+def test_partition_html_keeps_the_headings_of_a_main_inside_an_unclosed_figure():
+    """Traversal starts at `<main>`, so its headings aren't the figure's."""
+    title, paragraph = partition_html(
+        text=(
+            '<body><figure><img src="/d.png" alt="Diagram">'
+            "<main><h1>Page title</h1><p>The first paragraph is here.</p></main></body>"
+        )
+    )
+
+    assert title.category == "Title"
+    assert paragraph.metadata.parent_id == title.id
+
+
+@pytest.mark.parametrize(
+    "figure_content",
+    [
+        "<main><h2>Fig</h2><figcaption>X</figcaption></main>",
+        "<main><h2>Fig</h2></main><figcaption>X</figcaption>",
+        "<h2>Fig</h2><figcaption><main>X</main></figcaption>",
+    ],
+)
+def test_partition_html_handles_a_nested_main_in_a_figure_like_the_rest_of_the_figure(
+    figure_content: str,
+):
+    """Traversal starts at the outer `<main>`, so the figure is traversed with all it contains."""
+    elements = partition_html(
+        text=(
+            f"<main><h1>Section</h1><figure>{figure_content}</figure>"
+            "<p>Paragraph after the figure is here.</p></main>"
+        )
+    )
+
+    assert _parent_texts(elements) == {
+        "Section": None,
+        "Fig": "Section",
+        "X": "Section",
+        "Paragraph after the figure is here.": "Section",
+    }
+    assert [e.category for e in elements[1:3]] == ["FigureCaption", "FigureCaption"]
+
+
+def test_partition_html_treats_a_figcaption_outside_a_figure_as_ordinary_inline_text():
+    """It has no figure to caption, so it can label a list item or be part of a paragraph."""
+    elements = partition_html(
+        text=(
+            "<ul><li><figcaption>Label</figcaption><ul><li>Inner</li></ul></li></ul>"
+            "<div>Before <figcaption>label</figcaption> after</div>"
+        )
+    )
+
+    assert [(e.category, e.text) for e in elements] == [
+        ("ListItem", "Label"),
+        ("ListItem", "Inner"),
+        ("UncategorizedText", "Before label after"),
+    ]
+    assert _parent_texts(elements)["Inner"] == "Label"
+
+
+def test_partition_html_keeps_a_caption_after_an_unclosed_ruby_reading():
+    """A caption in a figure ends the reading as other blocks do, so it isn't removed with it."""
+    elements = partition_html(
+        text="<figure><ruby>\u6f22<rt>kan<figcaption>Caption.</figcaption></figure>"
+    )
+
+    assert [(e.category, e.text) for e in elements] == [
+        ("UncategorizedText", "\u6f22"),
+        ("FigureCaption", "Caption."),
+    ]
+
+
+def test_partition_html_removes_display_math_with_the_ruby_reading_it_is_in():
+    """Unlike a caption, display math doesn't end the reading, so the base text isn't split."""
+    elements = partition_html(
+        text='<ruby>\u6f22<rt><math display="block" alttext="kan"></math></rt></ruby>\u5b57'
+    )
+
+    assert [e.text for e in elements] == ["\u6f22\u5b57"]
