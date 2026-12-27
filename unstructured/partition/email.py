@@ -43,11 +43,19 @@ VALID_CONTENT_SOURCES: Final[tuple[str, ...]] = ("text/html", "text/plain")
 _SPECIALS_RE: Final[re.Pattern[str]] = re.compile(r'[][\\()<>@,:;".]')
 _ESCAPES_RE: Final[re.Pattern[str]] = re.compile(r'[\\"]')
 
+# -- Bytes that show that a text is UTF-8 and not Windows-1252: a BOM at the start, or a curly
+# -- quote, dash, ellipsis, "€" or "™", which are mojibake such as "â€™" in Windows-1252.
+_UTF_8_SIGN_RE: Final[re.Pattern[bytes]] = re.compile(
+    rb"\A\xef\xbb\xbf|\xe2[\x80\x82\x84][\x80-\xbf]"
+)
+
 
 def _windows_superset(charset: str) -> str | None:
-    """The Windows code page to fall back to when text labelled `charset` is not valid, if any."""
+    """The Windows code page that text labelled `charset` can really be written in, if any."""
     try:
-        return {"euc_kr": "cp949", "gb2312": "gbk"}.get(codecs.lookup(charset).name)
+        return {"euc_kr": "cp949", "gb2312": "gbk", "iso8859-1": "cp1252"}.get(
+            codecs.lookup(charset).name
+        )
     except LookupError:
         return None
 
@@ -76,6 +84,14 @@ def _part_content(part: MIMEPart) -> str | bytes | Message:
     lacks, such as "镕". The last step is not GB 18030, which can read a damaged character and the
     digits after it as one character.
 
+    Text labelled `iso-8859-1` is decoded as Windows-1252, as web browsers do. They differ only in
+    the bytes 0x80-0x9F, which are control characters in ISO-8859-1 and characters such as "€" in
+    Windows-1252. It is decoded as UTF-8 when it is valid UTF-8 and has a BOM or punctuation such as
+    "’" or "€", and as ISO-8859-1 when it has a byte that Windows-1252 does not define.
+
+    Known limit: UTF-8 text with neither, such as "ESPAÑA", is decoded as Windows-1252. Being valid
+    UTF-8 is not enough, because Windows-1252 text such as "JOSÉ’S" can be valid UTF-8 by chance.
+
     A text part that declares no charset is US-ASCII (RFC 2045), so Python replaces each other byte
     in it with U+FFFD. Mail programs do leave out the charset of UTF-8 text, of a CSV attachment in
     particular, so such text is read as UTF-8, of which US-ASCII is a subset, when it is valid
@@ -87,6 +103,13 @@ def _part_content(part: MIMEPart) -> str | bytes | Message:
     if charset and superset:
         payload = part.get_payload(decode=True)
         if isinstance(payload, bytes):
+            if superset == "cp1252":
+                is_utf_8 = _UTF_8_SIGN_RE.search(payload)
+                for encoding in ("utf-8-sig", superset) if is_utf_8 else (superset,):
+                    try:
+                        return payload.decode(encoding)
+                    except UnicodeDecodeError:
+                        pass
             try:
                 return payload.decode(charset)
             except UnicodeDecodeError:
