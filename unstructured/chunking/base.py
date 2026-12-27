@@ -1049,6 +1049,11 @@ class PreChunk:
                 return e.metadata.page_number
         return None
 
+    @property
+    def source_document(self) -> int:
+        """Ordinal, within the element stream, of the source document of this pre-chunk."""
+        return self._source_document
+
     @cached_property
     def segment_time_range(self) -> _SegmentTimeRange:
         """Bounds of this pre-chunk's own elements, excluding its synthetic overlap prefix."""
@@ -3901,8 +3906,11 @@ class PreChunkCombiner:
         for pre_chunk in self._pre_chunks:
             # -- finish accumulating pre-chunk when it's full or the next one is on a new page or
             # -- from another source document --
-            is_on_new_page = self._is_on_new_page(pre_chunk)
             is_in_new_document = self._is_in_new_source_document(pre_chunk)
+            # -- page numbers restart in each source document --
+            if is_in_new_document:
+                self._current_page_number = None
+            is_on_new_page = self._is_on_new_page(pre_chunk)
             if is_on_new_page or is_in_new_document or not accum.will_fit(pre_chunk):
                 yield from accum.flush()
 
@@ -4122,6 +4130,12 @@ def _source_document(element: Element) -> _DocumentIdentity | None:
     - after `elements_to_dicts()` / `elements_from_dicts()`, an unnamed attached message of an
       unnamed message and its parent's body, or the body of a second unnamed message and the last
       attachment of the first.
+
+    `url` is deliberately not part of the identity. It records where a document was fetched from,
+    not which document an element belongs to; `partition(url=...)` sets it on every element, which
+    then has no filename unless `metadata_filename` is given. So the elements of two documents
+    partitioned from different URLs without `metadata_filename` are not told apart and can share a
+    chunk; pass `metadata_filename` to keep them apart.
     """
     metadata = element.metadata
     identity = (
@@ -4195,14 +4209,23 @@ def is_on_next_page() -> BoundaryPredicate:
 
     An element with `page_number == None` or a page-number lower than the stored value is ignored
     and returns False.
+
+    Page tracking restarts at each new source document (see `is_in_next_source_document()`), so
+    the first element of a document, like an attachment following a 3-page PDF, starts its first
+    page as the first element of the stream does.
     """
     current_page_number: int = 1
     is_first: bool = True
+    is_in_next_document = is_in_next_source_document()
 
     def page_number_incremented(element: Element) -> bool:
         nonlocal current_page_number, is_first
 
         page_number = element.metadata.page_number
+
+        # -- page numbers of one document say nothing about the pages of the next --
+        if is_in_next_document(element):
+            is_first = True
 
         # -- The first element never reports a page break, it starts the first page of the
         # -- document. That page could be numbered (page_number is non-None) or not. If it is not

@@ -180,6 +180,59 @@ def test_chunking_carries_no_textless_time_bounds_into_the_next_source_document(
     ] == [("First document.", 0.0, 5.0), ("Second document.", 60.0, 70.0)]
 
 
+def _paged_report() -> list[Element]:
+    """A 3-page document, one paragraph on each page."""
+    return [
+        NarrativeText(
+            f"Report page {n}.", metadata=ElementMetadata(filename="r.pdf", page_number=n)
+        )
+        for n in (1, 2, 3)
+    ]
+
+
+def test_chunk_by_page_gives_no_page_number_from_another_source_document():
+    """An unnumbered attachment after a 3-page PDF is not labelled page 3."""
+    attachment = NarrativeText(
+        "Attachment text.", metadata=ElementMetadata(filename="a.txt", attached_to_filename="m.eml")
+    )
+
+    chunks = chunk_by_page([*_paged_report(), attachment])
+
+    assert [(c.text, c.metadata.page_number) for c in chunks] == [
+        ("Report page 1.", 1),
+        ("Report page 2.", 2),
+        ("Report page 3.", 3),
+        ("Attachment text.", None),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("chunker", "kwargs"),
+    [(chunk_by_page, {}), (chunk_by_title, {"multipage_sections": False})],
+)
+def test_page_tracking_restarts_in_each_source_document(
+    chunker: Callable[..., list[Element]], kwargs: dict[str, Any]
+):
+    """A document that starts unnumbered and then reaches page 1 is chunked as it is on its own."""
+    notes: list[Element] = [
+        NarrativeText("Notes start.", metadata=ElementMetadata(filename="n.docx")),
+        Title("Notes section", metadata=ElementMetadata(filename="n.docx", page_number=1)),
+        NarrativeText("Notes text.", metadata=ElementMetadata(filename="n.docx", page_number=1)),
+    ]
+
+    chunks = chunker([*_paged_report(), *notes], **kwargs)
+
+    assert [c.text for c in chunker(notes, **kwargs)] == [
+        "Notes start.\n\nNotes section\n\nNotes text."
+    ]
+    assert [c.text for c in chunks] == [
+        "Report page 1.",
+        "Report page 2.",
+        "Report page 3.",
+        "Notes start.\n\nNotes section\n\nNotes text.",
+    ]
+
+
 def test_chunk_by_title_combines_small_sections_of_one_document():
     """Small sections of the same document are still combined."""
     elements: list[Element] = [
