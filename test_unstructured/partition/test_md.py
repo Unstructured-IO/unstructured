@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import io
 import pathlib
+import re
 from typing import Any
 from unittest.mock import patch
 
 import markdown
 import pytest
 from markdown import Markdown
-from markdown.blockprocessors import BlockProcessor, UListProcessor
+from markdown.blockprocessors import BlockProcessor, ReferenceProcessor, UListProcessor
 from markdown.extensions import Extension
 from markdown.extensions.fenced_code import FencedCodeExtension
 from pytest_mock import MockFixture
@@ -974,6 +975,26 @@ def test_partition_md_keeps_the_url_of_a_footnote_followed_by_a_title(title: str
     assert elements[1].metadata.link_urls == [url]
 
 
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        # -- Python-Markdown leaves the backslash before a quote in the text --
+        (r'"The \"init\" module"', r'"The \"init\" module"'),
+        (r"'It\'s the module'", r"'It\'s the module'"),
+        (r"(see init\(\))", "(see init())"),
+    ],
+)
+def test_partition_md_keeps_the_url_of_a_footnote_with_escapes_in_its_title(
+    title: str, expected: str
+):
+    url = "https://example.com/pkg/__init__.py"
+
+    elements = partition_md(text=f"See the code[^1].\n\n[^1]: {url} {title}\n")
+
+    assert elements[1].text == f"[^1]: {url} {expected}"
+    assert elements[1].metadata.link_urls == [url]
+
+
 def test_partition_md_does_not_change_a_url_footnote_in_a_code_block():
     text = "Write it like this:\n\n    [^1]: https://example.com/a\n"
 
@@ -1004,6 +1025,20 @@ def test_partition_md_still_resolves_a_link_definition_next_to_a_footnote():
     assert elements[0].metadata.link_urls == ["https://example.com/q3"]
 
 
+def test_partition_md_does_not_use_a_footnote_as_a_link_definition():
+    """A label that starts with "^" is a footnote, so `[report][^src]` is not a link to it."""
+    text = "See [report][^src].\n\n[^src]: https://example.com/report\n"
+
+    elements = partition_md(text=text)
+
+    assert [e.text for e in elements] == [
+        "See [report][^src].",
+        "[^src]: https://example.com/report",
+    ]
+    assert elements[0].metadata.link_urls is None
+    assert elements[1].metadata.link_urls == ["https://example.com/report"]
+
+
 def test_partition_md_footnotes_extension_still_applies_when_requested():
     text = "Revenue grew[^1].\n\n[^1]: Unaudited\n"
 
@@ -1026,6 +1061,23 @@ def test_partition_md_keeps_a_reference_processor_from_a_caller_supplied_extensi
     elements = partition_md(text="[q3]: Unaudited\n", extensions=[NoReferencesExtension()])
 
     assert [e.text for e in elements] == ["[q3]: Unaudited"]
+
+
+def test_partition_md_keeps_a_configured_reference_processor_from_a_caller_supplied_extension():
+    class BraceReferencesExtension(Extension):
+        """Reads link definitions like `{id}: url`, at a priority of its own."""
+
+        def extendMarkdown(self, md: Markdown) -> None:
+            processor = ReferenceProcessor(md.parser)
+            processor.RE = re.compile(r"^{([^{}]*)}:[ ]*([^\s]+)()()()()$", re.MULTILINE)
+            md.parser.blockprocessors.register(processor, "reference", 18)
+
+    text = "See [the report][q3].\n\n{q3}: https://example.com/q3\n"
+
+    elements = partition_md(text=text, extensions=[BraceReferencesExtension()])
+
+    assert [e.text for e in elements] == ["See the report."]
+    assert elements[0].metadata.link_urls == ["https://example.com/q3"]
 
 
 # -- encoding -------------------------------------------------------------------------------------
