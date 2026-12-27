@@ -148,7 +148,7 @@
     }
   },
   {
-    "type": "UncategorizedText",
+    "type": "ListItem",
     "element_id": "19b28665899d344543f9f9a9e2966979",
     "text": "Weather Safety",
     "metadata": {
@@ -715,7 +715,7 @@
     }
   },
   {
-    "type": "UncategorizedText",
+    "type": "ListItem",
     "element_id": "5889df58e410789d0052732f0c36dea3",
     "text": "Safety Campaigns",
     "metadata": {
@@ -904,7 +904,7 @@
     }
   },
   {
-    "type": "UncategorizedText",
+    "type": "ListItem",
     "element_id": "463203feaa5cf4acc61715783d81e884",
     "text": "Ambassador",
     "metadata": {
@@ -1255,7 +1255,7 @@
     }
   },
   {
-    "type": "UncategorizedText",
+    "type": "ListItem",
     "element_id": "708a3ae53eff20f6102b5318c29d40dd",
     "text": "Education",
     "metadata": {
@@ -1552,7 +1552,7 @@
     }
   },
   {
-    "type": "UncategorizedText",
+    "type": "ListItem",
     "element_id": "d5da77dea756abfa89c1abc296f68d09",
     "text": "Collaboration",
     "metadata": {
@@ -1822,7 +1822,7 @@
     }
   },
   {
-    "type": "UncategorizedText",
+    "type": "ListItem",
     "element_id": "06532fe91e703b6b400d5f9ff31dd9e8",
     "text": "News & Events",
     "metadata": {
@@ -1984,7 +1984,7 @@
     }
   },
   {
-    "type": "UncategorizedText",
+    "type": "ListItem",
     "element_id": "e0997c1e5f9263ef4a3b65ce4968aafd",
     "text": "About",
     "metadata": {
