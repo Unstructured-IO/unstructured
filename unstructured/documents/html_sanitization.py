@@ -30,8 +30,8 @@ additionally runs the assembled document through :func:`sanitize_html_fragment`
 from __future__ import annotations
 
 import re
+from html import unescape
 
-import html5lib
 import nh3
 
 # -- Tags the ontology / convert paths legitimately emit. Anything outside this
@@ -202,8 +202,17 @@ _SCHEME_RE = re.compile(r"^([a-zA-Z][a-zA-Z0-9+.\-]*):")
 
 _REQUIRED_BLANK_TARGET_REL_VALUES: frozenset[str] = frozenset({"noopener", "noreferrer"})
 
-_ANCHOR_START_RE = re.compile(r"<a(?=[\t\n\f\r />])", flags=re.IGNORECASE | re.ASCII)
-_HTML_NAMESPACE = "{http://www.w3.org/1999/xhtml}"
+# nh3 emits double-quoted values. Quotes in names are data, and a quoted value
+# is consumed as a unit even if it contains characters that resemble markup.
+_HTML_SPACE = r"[\t\n\f\r ]"
+_NH3_ATTRIBUTE = r"""[^\t\n\f\r />=]++(?:="[^"]*+")?"""
+_NH3_START_TAG_RE = re.compile(
+    rf"<(?P<tag>[a-zA-Z][a-zA-Z0-9:-]*)(?P<attrs>(?:{_HTML_SPACE}+{_NH3_ATTRIBUTE})*+)"
+    rf"{_HTML_SPACE}*>"
+)
+_NH3_ATTRIBUTE_RE = re.compile(
+    rf"""{_HTML_SPACE}+(?P<name>[^\t\n\f\r />=]++)(?:="(?P<value>[^"]*+)")?"""
+)
 
 _CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", flags=re.DOTALL)
 _CSS_UNSAFE_VALUE_RE = re.compile(
@@ -378,7 +387,7 @@ def _nh3_attribute_filter(tag: str, attribute: str, value: str) -> str | None:
     return value
 
 
-def _add_rel_to_blank_target_links(html_fragment: str) -> str:
+def _add_rel_to_blank_target_links(cleaned: str) -> str:
     """Add reverse-tabnabbing ``rel`` tokens to ``target="_blank"`` anchors only.
 
     nh3's ``link_rel`` would stamp ``rel`` onto *every* link, stripping the
@@ -387,29 +396,37 @@ def _add_rel_to_blank_target_links(html_fragment: str) -> str:
     actually open a new browsing context and leave same-tab links untouched.
     """
 
-    if not _ANCHOR_START_RE.search(html_fragment):
-        return html_fragment
+    def add_rel(tag: re.Match[str]) -> str:
+        original = tag[0]
+        if tag["tag"] != "a":
+            return original
 
-    fragment = html5lib.parseFragment(html_fragment)
-    changed = False
-    for anchor in fragment.iter(f"{_HTML_NAMESPACE}a"):
-        if anchor.get("target", "").lower() != "_blank":
-            continue
-        existing_rel = anchor.get("rel")
-        rel = _link_rel_with_required_values(existing_rel)
-        if rel != existing_rel:
-            anchor.set("rel", rel)
-            changed = True
+        attributes = {
+            attr["name"]: attr for attr in _NH3_ATTRIBUTE_RE.finditer(cleaned, *tag.span("attrs"))
+        }
+        target = attributes.get("target")
+        if target is None or unescape(target["value"] or "").lower() != "_blank":
+            return original
 
-    if not changed:
-        return html_fragment
-    # The final HTML parser discards one leading newline inside a <pre>.
-    for pre in fragment.iter(f"{_HTML_NAMESPACE}pre"):
-        if pre.text and pre.text.startswith("\n"):
-            pre.text = "\n" + pre.text
-    return html5lib.serialize(
-        fragment, quote_attr_values="always", omit_optional_tags=False, escape_lt_in_attrs=True
-    )
+        rel = attributes.get("rel")
+        if rel is None:
+            return f'{original[:-1]} rel="{_link_rel_with_required_values(None)}">'
+
+        value = rel["value"] or ""
+        present = set(re.findall(r"[^\t\n\f\r ]+", unescape(value).lower()))
+        missing = " ".join(sorted(_REQUIRED_BLANK_TARGET_REL_VALUES - present))
+        if not missing:
+            return original
+        if rel["value"] is None:
+            end = rel.end() - tag.start()
+            return f'{original[:end]}="{missing}"{original[end:]}'
+        end = rel.end("value") - tag.start()
+        separator = " " if value else ""
+        return f"{original[:end]}{separator}{missing}{original[end:]}"
+
+    # Consume every start tag so an anchor inside another tag's attribute
+    # value cannot be mistaken for an element. Only fixed tokens are inserted.
+    return _NH3_START_TAG_RE.sub(add_rel, cleaned)
 
 
 def sanitize_html_fragment(html_fragment: str) -> str:
@@ -423,9 +440,8 @@ def sanitize_html_fragment(html_fragment: str) -> str:
     attributes: dict[str, set[str]] = {"*": set(_GLOBAL_ATTRIBUTES)}
     for tag, attrs in _TAG_ATTRIBUTES.items():
         attributes[tag] = set(attrs)
-    # Keep the sanitizer as the final step after parsing and serializing the rel update.
-    return nh3.clean(
-        _add_rel_to_blank_target_links(html_fragment),
+    cleaned = nh3.clean(
+        html_fragment,
         tags=set(ALLOWED_TAGS),
         attributes=attributes,
         url_schemes=set(ALLOWED_URL_SCHEMES),
@@ -438,3 +454,4 @@ def sanitize_html_fragment(html_fragment: str) -> str:
         link_rel=None,
         strip_comments=True,
     )
+    return _add_rel_to_blank_target_links(cleaned)

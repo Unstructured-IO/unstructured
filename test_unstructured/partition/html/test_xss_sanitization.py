@@ -17,7 +17,7 @@ from urllib.parse import urlparse
 import pytest
 from bs4 import BeautifulSoup
 
-from unstructured.documents.elements import ElementMetadata, Text
+from unstructured.documents.elements import ElementMetadata, Table, Text
 from unstructured.documents.html_sanitization import sanitize_html_fragment
 from unstructured.partition.html import partition_html
 from unstructured.partition.html.convert import elements_to_html
@@ -47,7 +47,9 @@ def _href_values(html: str) -> list[str]:
     ]
 
 
-@pytest.mark.parametrize("render_document", [False, True], ids=["fragment", "document"])
+@pytest.mark.parametrize(
+    "no_group_by_page", [None, False, True], ids=["fragment", "grouped", "ungrouped"]
+)
 @pytest.mark.parametrize(
     ("attributes", "expected_rel"),
     [
@@ -65,7 +67,7 @@ def _href_values(html: str) -> list[str]:
         ('''data-target="_blank" title="target='_blank'" target="_self" rel="next"''', ["next"]),
     ],
 )
-def test_blank_target_rel_preserves_other_attributes(attributes, expected_rel, render_document):
+def test_blank_target_rel_preserves_other_attributes(attributes, expected_rel, no_group_by_page):
     """Complete real rel tokens without rewriting text inside other attributes."""
     fragment = f"<a {attributes}>link</a>"
     original = BeautifulSoup(fragment, "html5lib").find("a")
@@ -73,10 +75,10 @@ def test_blank_target_rel_preserves_other_attributes(attributes, expected_rel, r
     expected = dict(original.attrs)
     expected["rel"] = expected_rel
 
-    if render_document:
-        element = Text(text="link", metadata=ElementMetadata(text_as_html=fragment))
+    if no_group_by_page is not None:
+        element = Text(text="link", metadata=ElementMetadata(text_as_html=fragment, page_number=1))
         expected.update({"id": element.id, "class": [element.category]})
-        output = elements_to_html([element], no_group_by_page=True)
+        output = elements_to_html([element], no_group_by_page=no_group_by_page)
     else:
         output = sanitize_html_fragment(fragment)
         assert sanitize_html_fragment(output) == output
@@ -86,6 +88,29 @@ def test_blank_target_rel_preserves_other_attributes(attributes, expected_rel, r
     assert anchor is not None
     assert not any(name.startswith("on") for tag in parsed.find_all(True) for name in tag.attrs)
     assert anchor.attrs == expected
+
+
+@pytest.mark.parametrize("no_group_by_page", [True, False])
+def test_elements_to_html_preserves_table_note_and_protects_blank_targets(no_group_by_page):
+    """Keep table-adjacent content and complete the emitted anchor in both layouts."""
+    element = Table(
+        text="Note x",
+        metadata=ElementMetadata(
+            page_number=1,
+            text_as_html=(
+                '<table><p>Note</p><tr><td><a href="/x" target="_blank">x</a></td></tr></table>'
+            ),
+        ),
+    )
+    output = elements_to_html([element], no_group_by_page=no_group_by_page)
+    parsed = BeautifulSoup(output, "html5lib")
+    note = parsed.find("p")
+    assert note is not None
+    assert note.get_text(strip=True) == "Note"
+    assert note.find_parent("table") is None
+    anchor = parsed.select_one("table td a")
+    assert anchor is not None
+    assert anchor.attrs == {"href": "/x", "target": "_blank", "rel": ["noopener", "noreferrer"]}
 
 
 class DescribeElementsToHtmlIsInert:

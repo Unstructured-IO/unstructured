@@ -287,6 +287,48 @@ class DescribeSanitizeHtmlFragment:
         cleaned = sanitize_html_fragment('<a target="_blank" rel="noopener&nbsp;next">x</a>')
         assert cleaned == '<a target="_blank" rel="noopener&nbsp;next noopener noreferrer">x</a>'
 
+    @pytest.mark.parametrize(
+        ("fragment", "expected"),
+        [
+            (
+                '<table><p>Note</p><tr><td><a target="_blank">x</a></td></tr></table>',
+                '<p>Note</p><table><tbody><tr><td><a target="_blank" rel="noopener noreferrer">'
+                "x</a></td></tr></tbody></table>",
+            ),
+            (
+                '<table><a href="/x" target="_blank">x</a></table>',
+                '<a href="/x" target="_blank" rel="noopener noreferrer">x</a><table></table>',
+            ),
+            (
+                '<svg><a href="/x" target="_blank">x</a></svg>',
+                '<svg><a href="/x" target="_blank" rel="noopener noreferrer">x</a></svg>',
+            ),
+            (
+                '<svg></p><a href="/x" target="_blank">x</a>',
+                '<svg></svg><p></p><a href="/x" target="_blank" rel="noopener noreferrer">x</a>',
+            ),
+            (
+                '<a href="/x" target="_blank" {x}rel="opener">x</a>',
+                '<a href="/x" target="_blank" rel="noopener noreferrer">x</a>',
+            ),
+            (
+                '<a href="/x" target="_blank">x</a><a href="/y" {x}target="_blank">y</a>',
+                '<a href="/x" target="_blank" rel="noopener noreferrer">x</a><a href="/y">y</a>',
+            ),
+        ],
+    )
+    def it_updates_only_anchors_emitted_by_the_sanitizer(self, fragment, expected):
+        """Base the rel update on the tags and attributes actually emitted by nh3."""
+        assert sanitize_html_fragment(fragment) == expected
+
+    def it_preserves_a_large_table_with_a_blank_target_link(self):
+        """Keep adjacent markup when updating a single anchor in a large fragment."""
+        rows = "<tr><td>One</td><td>Two</td></tr>" * 10_000
+        table = f"<table><tbody>{rows}</tbody></table>"
+        assert sanitize_html_fragment('<a target="_blank">x</a>' + table) == (
+            '<a target="_blank" rel="noopener noreferrer">x</a>' + table
+        )
+
     def it_filters_inline_styles(self):
         cleaned = sanitize_html_fragment(
             '<p style="position:fixed;inset:0;z-index:9999;color:red">x</p>'
