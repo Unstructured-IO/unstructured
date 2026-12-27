@@ -1,19 +1,22 @@
 from __future__ import annotations
 
+import dataclasses
 import io
 import os
 import re
 from functools import cached_property
-from typing import IO, Any, Iterator, Optional
+from typing import IO, Any, Final, Iterator, Optional, cast
 
 from oxmsg import Message
 from oxmsg.attachment import Attachment
-from oxmsg.domain.constants import PID_RECIPIENT_TYPE
+from oxmsg.domain.constants import PID_ATTACH_METHOD, PID_RECIPIENT_TYPE
+from oxmsg.domain.model import UnrecognizedCodePageError, UnsupportedEncodingError
+from oxmsg.storage import Storage
 
 from unstructured.documents.elements import Element, ElementMetadata
 from unstructured.file_utils.model import FileType
 from unstructured.logger import logger
-from unstructured.partition.common import EXPECTED_ATTACHMENT_ERRORS
+from unstructured.partition.common import EXPECTED_ATTACHMENT_ERRORS, UnsupportedFileFormatError
 from unstructured.partition.common.metadata import (
     get_last_modified_date,
     is_attachment_element,
@@ -23,6 +26,9 @@ from unstructured.partition.html import partition_html
 from unstructured.partition.text import partition_text
 from unstructured.telemetry import partition_runtime_telemetry
 from unstructured.utils import is_temp_file_path
+
+# -- `PidTagAttachMethod` value of an attachment that is an Outlook message, not a file --
+_ATTACH_EMBEDDED_MSG: Final[int] = 5
 
 
 @partition_runtime_telemetry("msg")
@@ -119,7 +125,9 @@ class MsgPartitionerOptions:
         metadata_last_modified: str | None,
         partition_attachments: bool,
         kwargs: dict[str, Any],
+        msg: Message | None = None,
     ):
+        self._msg = msg
         self._file = file
         self._file_path = file_path
         self._metadata_file_path = metadata_file_path
@@ -197,13 +205,12 @@ class MsgPartitionerOptions:
     @cached_property
     def metadata_last_modified(self) -> str | None:
         """Caller override for `.metadata.last_modified` to be applied to all elements."""
-        email_date = sent_date.isoformat() if (sent_date := self.msg.sent_date) else None
-        return self._metadata_last_modified or email_date or self._last_modified
+        return self._metadata_last_modified or self._sent_date or self._last_modified
 
     @cached_property
     def msg(self) -> Message:
-        """The `oxmsg.Message` object loaded from file or filename."""
-        return Message.load(self._msg_file)
+        """The `oxmsg.Message` object provided by the caller or loaded from file or filename."""
+        return self._msg or Message.load(self._msg_file)
 
     @cached_property
     def partition_attachments(self) -> bool:
@@ -237,6 +244,16 @@ class MsgPartitionerOptions:
             return file
 
         raise ValueError("one of `file` or `filename` arguments must be provided")
+
+    @cached_property
+    def _sent_date(self) -> str | None:
+        """ISO-8601 str representation of message sent-date, if available."""
+        try:
+            sent_date = self.msg.sent_date
+        except OverflowError:
+            # -- the message holds a date that is out of range for `datetime` --
+            return None
+        return sent_date.isoformat() if sent_date else None
 
 
 class _MsgPartitioner:
@@ -326,17 +343,23 @@ class _AttachmentPartitioner:
         return cls(attachment, opts)._iter_elements()
 
     def _iter_elements(self) -> Iterator[Element]:
-        """Partition the file in an `oxmsg.attachment.Attachment` into elements."""
+        """Partition the file or message in an `oxmsg.attachment.Attachment` into elements."""
         from unstructured.partition.auto import partition
+
+        attached_message = self._attached_message
 
         with io.BytesIO(self._file_bytes) as file:
             # -- partition the attachment --
             try:
-                elements = partition(
-                    file=file,
-                    metadata_filename=self._attachment_file_name,
-                    metadata_last_modified=self._attachment_last_modified,
-                    **self._opts.partitioning_kwargs,
+                elements = (
+                    self._partition_message(attached_message)
+                    if attached_message is not None
+                    else partition(
+                        file=file,
+                        metadata_filename=self._attachment_file_name,
+                        metadata_last_modified=self._attachment_last_modified,
+                        **self._opts.partitioning_kwargs,
+                    )
                 )
             except BaseException as e:
                 if not isinstance(e, EXPECTED_ATTACHMENT_ERRORS):
@@ -359,6 +382,60 @@ class _AttachmentPartitioner:
                 e.metadata.url = None
                 e.metadata.data_source = self._opts.partitioning_kwargs.get("data_source_metadata")
                 yield e
+
+    def _partition_message(self, message: Message) -> list[Element]:
+        """Partition the attached `message`, including its own attachments, into elements."""
+        opts = MsgPartitionerOptions(
+            file=None,
+            file_path=None,
+            metadata_file_path=self._attachment_file_name,
+            metadata_last_modified=self._attachment_last_modified,
+            partition_attachments=True,
+            kwargs=self._opts.partitioning_kwargs,
+            msg=message,
+        )
+        # -- Skip a damaged message rather than lose the one it is attached to. Its body and
+        # -- metadata are read before it is partitioned, so an error raised by one of its own
+        # -- attachments is not taken for damage to the message, but raised as for any other.
+        try:
+            _ = message.html_body or message.body
+            _ = opts.extra_msg_metadata
+        except (
+            LookupError,
+            TypeError,
+            UnicodeDecodeError,
+            UnrecognizedCodePageError,
+            UnsupportedEncodingError,
+        ) as e:
+            raise UnsupportedFileFormatError(f"cannot read attached message: {e}") from e
+
+        return list(_MsgPartitioner.iter_message_elements(opts))
+
+    @cached_property
+    def _attached_message(self) -> Message | None:
+        """The attached message, or `None` when the attachment is a file.
+
+        A message forwarded as an attachment, or dragged into another one, is not stored as the
+        bytes of an MSG file, so `Attachment.file_bytes` is `None`. It is a storage inside the
+        attachment's, laid out like the root of an MSG file except that the header of its properties
+        stream is 24 bytes, not 32: it lacks 8 reserved bytes at the end ([MS-OXMSG] 2.4.1.2).
+        `Message` expects the longer header, so those bytes are added here.
+        """
+        if self._attachment.properties.int_prop_value(PID_ATTACH_METHOD) != _ATTACH_EMBEDDED_MSG:
+            return None
+
+        storage = cast(Storage, self._attachment._storage)  # pyright: ignore[reportPrivateUsage]
+        for message_storage in storage.storages:
+            if message_storage.name != "__substg1.0_3701000D":
+                continue
+            streams = tuple(
+                dataclasses.replace(s, bytes_=s.bytes_[:24] + bytes(8) + s.bytes_[24:])
+                if s.name == "__properties_version1.0"
+                else s
+                for s in message_storage.streams
+            )
+            return Message(dataclasses.replace(message_storage, streams=streams))
+        return None
 
     @cached_property
     def _attachment_file_name(self) -> str:
