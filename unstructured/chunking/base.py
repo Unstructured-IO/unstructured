@@ -1123,7 +1123,12 @@ def _iter_pre_chunk_outputs(
 ) -> Iterator[CompositeElement | Table | TableChunk]:
     """Carry source time bounds across pre-chunks that actually emit no output."""
     pending = _SegmentTimeRange()
+    source_document = None
     for pre_chunk in pre_chunks:
+        # -- a textless run never lends its time bounds to the next source document --
+        if pre_chunk._source_document != source_document:
+            pending = _SegmentTimeRange()
+            source_document = pre_chunk._source_document
         emitted = False
         for chunk in pre_chunk.iter_chunks(carried_time_range=pending):
             emitted = True

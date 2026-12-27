@@ -146,6 +146,40 @@ def test_chunking_carries_no_overlap_into_the_next_source_document(
     assert [c.text for c in chunks] == ["Body of the message.", "Attachment text."]
 
 
+@pytest.mark.parametrize("chunker", CHUNKERS)
+@pytest.mark.parametrize("include_orig_elements", [True, False])
+def test_chunking_carries_no_textless_time_bounds_into_the_next_source_document(
+    chunker: Callable[..., list[Element]], include_orig_elements: bool
+):
+    """The time bounds of a textless element that ends a document stay out of the next one."""
+    elements: list[Element] = [
+        Text(
+            "First document.",
+            metadata=ElementMetadata(
+                filename="a.wav", segment_start_seconds=0.0, segment_end_seconds=5.0
+            ),
+        ),
+        Image(
+            "",
+            metadata=ElementMetadata(
+                filename="a.wav", segment_start_seconds=10.0, segment_end_seconds=20.0
+            ),
+        ),
+        Text(
+            "Second document.",
+            metadata=ElementMetadata(
+                filename="b.wav", segment_start_seconds=60.0, segment_end_seconds=70.0
+            ),
+        ),
+    ]
+
+    chunks = chunker(elements, new_after_n_chars=10, include_orig_elements=include_orig_elements)
+
+    assert [
+        (c.text, c.metadata.segment_start_seconds, c.metadata.segment_end_seconds) for c in chunks
+    ] == [("First document.", 0.0, 5.0), ("Second document.", 60.0, 70.0)]
+
+
 def test_chunk_by_title_combines_small_sections_of_one_document():
     """Small sections of the same document are still combined."""
     elements: list[Element] = [

@@ -159,7 +159,7 @@ def test_metadata_only_flush_carries_only_timestamps_into_oversized_text(chunk, 
             metadata=ElementMetadata(
                 segment_start_seconds=0.0,
                 segment_end_seconds=5.0,
-                filename="frame.png",
+                url="frame.png",
                 languages=["de"],
             ),
         ),
@@ -168,13 +168,13 @@ def test_metadata_only_flush_carries_only_timestamps_into_oversized_text(chunk, 
             metadata=ElementMetadata(
                 segment_start_seconds=3.0,
                 segment_end_seconds=10.0,
-                filename="other-frame.png",
+                url="other-frame.png",
                 languages=["es"],
             ),
         ),
     ]
-    text = segment("long audio segment " * 8, 60.0, 70.0, filename="speech.wav", languages=["en"])
-    tail = segment("later segment", 120.0, 130.0, filename="later.wav", languages=["it"])
+    text = segment("long audio segment " * 8, 60.0, 70.0, url="speech.wav", languages=["en"])
+    tail = segment("later segment", 120.0, 130.0, url="later.wav", languages=["it"])
 
     chunks = chunk(
         [*images, text, tail],
@@ -187,7 +187,7 @@ def test_metadata_only_flush_carries_only_timestamps_into_oversized_text(chunk, 
     assert chunks[-1].text == tail.text
     assert all(interval(item) == (0.0, 70.0) for item in chunks[:-1])
     assert interval(chunks[-1]) == (120.0, 130.0)
-    assert all(item.metadata.filename == "speech.wav" for item in chunks[:-1])
+    assert all(item.metadata.url == "speech.wav" for item in chunks[:-1])
     assert all(item.metadata.languages == ["en"] for item in chunks[:-1])
     assert all(
         item.metadata.orig_elements == ([text] if originals else None) for item in chunks[:-1]
