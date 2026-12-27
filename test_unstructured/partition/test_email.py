@@ -413,11 +413,25 @@ def test_partition_email_keeps_reading_other_text_in_its_declared_charset(
     assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == expected_value
 
 
-def test_partition_email_reads_UTF_8_text_in_a_part_labelled_as_iso_8859_1():
-    text = "it’s a café, 50 €"
+@pytest.mark.parametrize(
+    ("text", "encoding"),
+    [
+        ("it’s a café, 50 €", "utf-8"),
+        ("Łódź", "utf-8"),
+        ("Москва", "utf-8"),
+        # -- a BOM shows that the text is UTF-8 --
+        ("Ł", "utf-8-sig"),
+        # -- these Windows-1252 bytes are also valid UTF-8, for "JOSɒS" and "CAFɅ" --
+        ("JOSÉ’S", "cp1252"),
+        ("CAFÉ…", "cp1252"),
+    ],
+)
+def test_partition_email_tells_UTF_8_from_windows_1252_in_a_part_labelled_as_iso_8859_1(
+    text: str, encoding: str
+):
     msg = EmailMessage()
     msg["Subject"] = "Meeting"
-    msg.set_content(text.encode("utf-8"), maintype="text", subtype="plain", cte="base64")
+    msg.set_content(text.encode(encoding), maintype="text", subtype="plain", cte="base64")
     msg.set_param("charset", "iso-8859-1")
 
     assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == text

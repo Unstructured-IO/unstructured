@@ -81,6 +81,8 @@ def _part_content(part: MIMEPart) -> str | bytes | Message:
     Text labelled `iso-8859-1` is always valid ISO-8859-1, but the bytes 0x80-0x9F are control
     characters in it. Text with any of them is decoded as UTF-8 when it is valid UTF-8, otherwise as
     Windows-1252, where they are characters such as "€", and as ISO-8859-1 when neither can read it.
+    Windows-1252 text such as "JOSÉ’S" can be valid UTF-8 by chance, so without a BOM, UTF-8 is not
+    used when its only non-ASCII characters are isolated ones in U+0100-U+07FF.
 
     A text part that declares no charset is US-ASCII (RFC 2045), so Python replaces each other byte
     in it with U+FFFD. Mail programs do leave out the charset of UTF-8 text, of a CSV attachment in
@@ -96,9 +98,17 @@ def _part_content(part: MIMEPart) -> str | bytes | Message:
             if superset == "cp1252" and re.search(rb"[\x80-\x9f]", payload):
                 for encoding in ("utf-8-sig", superset):
                     try:
-                        return payload.decode(encoding)
+                        text = payload.decode(encoding)
                     except UnicodeDecodeError:
-                        pass
+                        continue
+                    if (
+                        encoding == "utf-8-sig"
+                        and not payload.startswith(codecs.BOM_UTF8)
+                        and all(c < "\x80" or "\u0100" <= c <= "\u07ff" for c in text)
+                        and not re.search(r"[^\x00-\x7f]{2}", text)
+                    ):
+                        continue
+                    return text
             try:
                 return payload.decode(charset)
             except UnicodeDecodeError:
