@@ -787,7 +787,9 @@ class _PptxPartitioner:
                 end = min(start + len(link["text"] or ""), kept)
                 start = max(start, 0)
                 if start < end:
-                    links.append(Link(text=kept_text[start:end], url=link["url"], start_index=start))
+                    links.append(
+                        Link(text=kept_text[start:end], url=link["url"], start_index=start)
+                    )
             offset += len(_break_lines(paragraph.text))
         metadata.emphasized_text_contents = contents or None
         metadata.emphasized_text_tags = tags or None
