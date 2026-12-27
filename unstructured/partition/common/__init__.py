@@ -1,5 +1,7 @@
 from typing import Final
 
+from unstructured.errors import UnreadableImageError
+
 
 class UnsupportedFileFormatError(Exception):
     """File-type is not supported for this operation.
@@ -16,4 +18,5 @@ EXPECTED_ATTACHMENT_ERRORS: Final[tuple[type[BaseException], ...]] = (
     UnsupportedFileFormatError,
     ImportError,
     FileNotFoundError,
+    UnreadableImageError,
 )

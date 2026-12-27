@@ -610,9 +610,7 @@ class _AttachmentPartitioner:
                 **partitioning_kwargs,
             )
         except BaseException as e:
-            # -- Pillow raises OSError for a truncated or unreadable image. That is an
-            # -- unreadable attachment, not a reason to discard the message body. --
-            if not isinstance(e, (*EXPECTED_ATTACHMENT_ERRORS, OSError)):
+            if not isinstance(e, EXPECTED_ATTACHMENT_ERRORS):
                 raise
             logger.warning(
                 "Skipping attachment %s: %s",

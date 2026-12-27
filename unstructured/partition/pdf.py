@@ -46,7 +46,11 @@ from unstructured.documents.elements import (
     Text,
     Title,
 )
-from unstructured.errors import PageCountExceededError, UnprocessableEntityError
+from unstructured.errors import (
+    PageCountExceededError,
+    UnprocessableEntityError,
+    UnreadableImageError,
+)
 from unstructured.file_utils.model import FileType
 from unstructured.logger import logger, trace_logger
 from unstructured.nlp.patterns import PARAGRAPH_PATTERN
@@ -456,6 +460,7 @@ def partition_pdf_or_image(
         check_image_max_pixels_exceeded(
             filename=filename, file=file, all_frames=strategy == PartitionStrategy.HI_RES
         )
+        _raise_if_image_cannot_be_decoded(filename=filename, file=file)
 
     if file is not None:
         file.seek(0)
@@ -908,6 +913,36 @@ def check_pdf_hi_res_max_pages_exceeded(
             raise PageCountExceededError(
                 document_pages=document_pages, pdf_hi_res_max_pages=pdf_hi_res_max_pages
             )
+
+
+def _raise_if_image_cannot_be_decoded(
+    filename: str = "",
+    file: Optional[bytes | IO[bytes]] = None,
+) -> None:
+    """Raise `UnreadableImageError` when the image cannot be opened or decoded.
+
+    A truncated file, an unidentified image, and a damaged PNG (`SyntaxError`) are unreadable.
+    Other errors, including a missing OCR install, are left to the caller. `file` is left open
+    at the position it had.
+    """
+    if isinstance(file, bytes):
+        file = io.BytesIO(file)
+    start = file.tell() if file is not None else 0
+    try:
+        with PILImage.open(file if file is not None else filename) as image:
+            image.load()
+    except (UnidentifiedImageError, SyntaxError) as e:
+        raise UnreadableImageError(str(e)) from e
+    except OSError as e:
+        if isinstance(e, UnreadableImageError):
+            raise
+        message = str(e).lower()
+        if any(token in message for token in ("truncated", "broken", "cannot identify")):
+            raise UnreadableImageError(str(e)) from e
+        raise
+    finally:
+        if file is not None:
+            file.seek(start)
 
 
 def check_image_max_pixels_exceeded(
