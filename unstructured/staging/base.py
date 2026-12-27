@@ -4,6 +4,7 @@ import base64
 import csv
 import io
 import json
+import math
 import re
 import tempfile
 import zlib
@@ -23,6 +24,8 @@ from unstructured.documents.elements import (
     Table,
     TableChunk,
     Title,
+    _data_source_copy_scope,
+    _DataSourceCopyState,
 )
 from unstructured.errors import DecompressedSizeExceededError
 from unstructured.file_utils.ndjson import dumps as ndjson_dumps
@@ -220,8 +223,18 @@ def elements_from_dicts(element_dicts: Iterable[dict[str, Any]]) -> list[Element
             # -- rehydrate and feed `reconstruct_table_from_chunks()` (see PR #4291) --
             elements.append(TableChunk(text=item["text"], element_id=element_id, metadata=metadata))
         elif item.get("type") == "CheckBox":
+            control_type = item.get("control_type")
+            if control_type is None or (
+                isinstance(control_type, float) and math.isnan(control_type)
+            ):
+                control_type = "checkbox"
             elements.append(
-                CheckBox(checked=item["checked"], element_id=element_id, metadata=metadata)
+                CheckBox(
+                    checked=item["checked"],
+                    element_id=element_id,
+                    metadata=metadata,
+                    control_type=control_type,
+                )
             )
 
     return elements
@@ -265,7 +278,11 @@ def elements_to_base64_gzipped_json(elements: Iterable[Element]) -> str:
     can raise an I/O error if that storage is unavailable.
     """
     compressor = zlib.compressobj()
-    with tempfile.SpooledTemporaryFile(max_size=1024 * 1024) as compressed:
+    # Streaming must not retain all consumed source graphs in an enclosing bulk-copy memo.
+    with (
+        _data_source_copy_scope(None),
+        tempfile.SpooledTemporaryFile(max_size=1024 * 1024) as compressed,
+    ):
         compressed.write(compressor.compress(b"["))
         for index, element in enumerate(elements):
             if index:
@@ -418,8 +435,19 @@ def _json_parts(
 
 
 def elements_to_dicts(elements: Iterable[Element]) -> list[dict[str, Any]]:
-    """Convert document elements to element-dicts."""
-    return [e.to_dict() for e in elements]
+    """Convert elements, copying each shared data-source graph once for this result list.
+
+    Nested source values remain shared between siblings in this bulk export, but are detached
+    from the input and from other exports. Element, metadata, and data-source field dictionaries
+    remain independent. If input iteration mutates a shared container between yields, later
+    elements reuse its first snapshot. The memo applies only during serialization.
+    """
+    state = _DataSourceCopyState()
+    result = []
+    for element in elements:
+        with _data_source_copy_scope(state):
+            result.append(element.to_dict())
+    return result
 
 
 # -- legacy aliases for elements_to_dicts() --
@@ -523,6 +551,11 @@ def create_file_from_elements(
     Use this after partitioning a document, optionally modifying elements (e.g. replacing
     Image elements with NarrativeText using alt text), then writing back to a file.
 
+    HTML image URLs retain their literal references, subject to sanitization. Relative references
+    resolve against the output location, which can identify a different resource from the source
+    document. No source base is inferred from element URLs or local file paths. For resource
+    identity across output locations, supply absolute image URLs or allow embedded image data.
+
     Supported formats: "markdown", "html", "text".
 
     Args:
@@ -531,7 +564,8 @@ def create_file_from_elements(
         filename: Optional path to write the document to.
         encoding: File encoding when writing to file (all formats).
         exclude_binary_image_data: If True, omit base64 image data. Applies only to
-            **markdown** and **html**; ignored for text.
+            **markdown** and **html**; ignored for text. HTML also excludes ``data:`` image URL
+            fallbacks. Explicit ``text_as_html`` retains its existing precedence.
         no_group_by_page: If True (default), include all elements in output. If False,
             group **html** by page (elements without metadata.page_number are skipped).
             Applies only to **html**; ignored for markdown and text. Placed before

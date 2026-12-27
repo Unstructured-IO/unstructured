@@ -160,10 +160,6 @@ def test_partition_xlsx_reads_each_cell_as_written(
         assert not trailing
         rows.append(("-1e+23", "", "", "", "", "", "", "", ""))
 
-    # A date column inferred by Pandas renders missing dates as NaT, as on main.
-    if include_header:
-        rows = [(*row[:7], "NaT", row[8]) if i > 1 else row for i, row in enumerate(rows)]
-
     assert table.text == " ".join(cell for row in rows for cell in row if cell)
     if infer_table_structure:
         html_rows = [
@@ -173,6 +169,91 @@ def test_partition_xlsx_reads_each_cell_as_written(
         assert table.metadata.text_as_html == "<table>" + "".join(html_rows) + "</table>"
     else:
         assert table.metadata.text_as_html is None
+
+
+_REPEATED_LABEL_ROWS = (
+    ("Code", "Amount", None, "Amount", "Amount.1", 1.5, 2, 1.5),
+    ("A-1", "12.30", "x", "14.10", "00001", "a", "b", "c"),
+)
+
+
+@pytest.fixture(params=["xlsx", "xls"])
+def repeated_label_workbook(request: FixtureRequest) -> bytes:
+    if request.param == "xls":
+        # -- generated from `_REPEATED_LABEL_ROWS` the way `mixed_cell_workbook` describes --
+        return zlib.decompress(
+            base64.b64decode(
+                "eNrtWE1oE0EU/mbzs0lM0qSmYiuUULBqrSGxHry02yjak6XVg0UFzd9BUhMJEdSL1ZqjIHhSvBR68VL1"
+                "4g8q6M2DUNGDIAiJHj0JFjy0Wd+87C6J9tCAFi37LfPmvTfz5r3dmTezu28Xw9W5hz01/IIROFDXvXA3"
+                "6QQVrymEQO26Llmz9lDRbfxX8HpoIt0uPAu8UeUcyvmuQcED5yuiwGcqp3Ae48VCLrqOOMAxpISMYZio"
+                "wF3SBNHNUXUyzTDdzPQ+93zOdJQ1N5gOU9+qOIFFbXxgv7GKp5Q+bgtCjvuYbT6yJoEuvJar+MpN0ejr"
+                "QrJ0NjX9bzb0Ov2YB83bWK6QK6Wmq4jQBM5jSY8C381MfRm19eurFyD9j1a9uor+luIEZqCf4QVeQQBL"
+                "DtniwrFyMZNfxiT8JG6iQh0PFrM5Ss/kueKFQtljMrEEmST3JFy0evfGhuK0Qi5Kfl8sEac6TkiQLkUl"
+                "TSXjk5s4J32oJekDnAx+oll0MB/mlAjRtr5879u7I+kJ7TRrZnijbxwH2+UdQMdVaUHGQW5RYB4HA8zv"
+                "ZnqNR93GfA/TCN0p1f0TXQZzeJb7XOfWfhphiPFe29HE7yS+8nXySW/li7aL+IWx2uXIwgdtDn10PGXJ"
+                "Xl6zGBSD4s5tiaeaWQtj6/jEtPu3bcSjhIzYdePM68AKfMyGmTYk+XSEJTlaJKfx5F5gK89lGCcVae3j"
+                "MSSvsh+xih/BfRzGWIL9OC1JIcllSdKr25KkV9WSpFePJblJ8lqSasQyonTiEU/VaNMh74MNGzZs2LBh"
+                "w4aNDQxhvK47Gt8Y/HopXypV47/OCpW6/Ztkw+IoinSV6cP0EApUl3CprfWzBS5hjiXWaGP+L5Q4Tt5L"
+                "yCPNceTbXr/0OSea72fNhqE/l0Lt+q+3E+df9v8THrTTWw=="
+            )
+        )
+
+    workbook = openpyxl.Workbook()
+    for row in _REPEATED_LABEL_ROWS:
+        workbook.active.append(row)
+    stream = io.BytesIO()
+    workbook.save(stream)
+    return stream.getvalue()
+
+
+@pytest.mark.parametrize("find_subtable", [True, False])
+def test_partition_xlsx_keeps_a_repeated_header_label_as_written(
+    repeated_label_workbook: bytes, find_subtable: bool
+):
+    (table,) = partition_xlsx(
+        file=io.BytesIO(repeated_label_workbook), find_subtable=find_subtable, include_header=True
+    )
+
+    assert table.text == (
+        "Code Amount Unnamed: 2 Amount Amount.1 1.5 2 1.5 A-1 12.30 x 14.10 00001 a b c"
+    )
+    assert table.metadata.text_as_html == (
+        "<table><tr><td>Code</td><td>Amount</td><td>Unnamed: 2</td><td>Amount</td>"
+        "<td>Amount.1</td><td>1.5</td><td>2</td><td>1.5</td></tr>"
+        "<tr><td>A-1</td><td>12.30</td><td>x</td><td>14.10</td>"
+        "<td>00001</td><td>a</td><td>b</td><td>c</td></tr></table>"
+    )
+
+
+def test_partition_xlsx_keeps_a_repeated_header_label_when_a_later_row_is_wider_than_the_header():
+    book = openpyxl.Workbook()
+    for row in [["Amount", "Amount"], [1, 2], [3, 4, 5]]:
+        book.active.append(row)
+    stream = io.BytesIO()
+    book.save(stream)
+
+    (table,) = partition_xlsx(file=stream, include_header=True)
+
+    assert table.text == "Amount Amount Unnamed: 2 1 2 3 4 5"
+
+
+@pytest.mark.parametrize("find_subtable", [True, False])
+def test_partition_xlsx_leaves_a_missing_date_empty_under_a_header(find_subtable: bool):
+    book = openpyxl.Workbook()
+    book.active.append(["Invoice", "Paid on", "Amount"])
+    book.active.append(["INV-1", datetime(2024, 1, 5), 1200])
+    book.active.append(["INV-2", None, 980])
+    stream = io.BytesIO()
+    book.save(stream)
+
+    (table,) = partition_xlsx(file=stream, find_subtable=find_subtable, include_header=True)
+
+    assert table.text == "Invoice Paid on Amount INV-1 2024-01-05 1200 INV-2 980"
+    assert table.metadata.text_as_html == (
+        "<table><tr><td>Invoice</td><td>Paid on</td><td>Amount</td></tr>"
+        "<tr><td>INV-1</td><td>2024-01-05</td><td>1200</td></tr>"
+        "<tr><td>INV-2</td><td/><td>980</td></tr></table>"
+    )
 
 
 @pytest.mark.parametrize("find_subtable", [False, True])
@@ -711,6 +792,41 @@ def test_partition_xlsx_with_find_subtables_False_emits_one_Table_element_per_wo
     ]
 
 
+@pytest.mark.parametrize("infer_table_structure", [True, False])
+@pytest.mark.parametrize("find_subtable", [True, False])
+def test_partition_xlsx_emits_no_element_for_a_blank_worksheet(
+    find_subtable: bool, infer_table_structure: bool
+):
+    workbook = openpyxl.Workbook()
+    workbook.active.title = "Empty"
+    data_sheet = workbook.create_sheet("Data")
+    data_sheet.append(["Team", "Cups"])
+    data_sheet.append(["Blues", 1])
+    file = io.BytesIO()
+    workbook.save(file)
+    file.seek(0)
+
+    elements = partition_xlsx(
+        file=file, find_subtable=find_subtable, infer_table_structure=infer_table_structure
+    )
+
+    assert elements == [Table("Team Cups Blues 1")]
+    assert elements[0].metadata.page_name == "Data"
+    assert elements[0].metadata.page_number == 2
+
+
+def test_partition_xlsx_with_find_subtable_False_keeps_a_header_only_worksheet():
+    workbook = openpyxl.Workbook()
+    workbook.active.append(["Team", "Cups"])
+    file = io.BytesIO()
+    workbook.save(file)
+    file.seek(0)
+
+    elements = partition_xlsx(file=file, find_subtable=False, include_header=True)
+
+    assert elements == [Table("Team Cups")]
+
+
 def test_partition_xlsx_with_find_subtables_False_and_infer_table_structure_False_works():
     elements = partition_xlsx(
         "example-docs/stanley-cups.xlsx", find_subtable=False, infer_table_structure=False
@@ -725,6 +841,72 @@ def test_partition_xlsx_with_find_subtables_False_and_infer_table_structure_Fals
         ),
     ]
     assert all(e.metadata.text_as_html is None for e in elements)
+
+
+@pytest.mark.parametrize("find_subtable", [True, False])
+@pytest.mark.parametrize("include_header", [True, False])
+def test_partition_xlsx_reads_a_line_break_or_tab_in_a_cell_as_whitespace(
+    tmp_path: Path, find_subtable: bool, include_header: bool
+):
+    file_path = _write_xlsx(
+        tmp_path,
+        {
+            "Sheet": {
+                (1, 1): "Item",
+                (1, 2): "Notes",
+                (2, 1): "Widget",
+                (2, 2): "first line\nsecond line",
+                (3, 1): "Gadget\tA",
+                (3, 2): "a\r\nb",
+            }
+        },
+    )
+
+    (table,) = partition_xlsx(file_path, find_subtable=find_subtable, include_header=include_header)
+
+    assert table.text == "Item Notes Widget first line second line Gadget A a b"
+    assert table.metadata.text_as_html is not None
+    assert "\\n" not in table.metadata.text_as_html
+    assert "\\t" not in table.metadata.text_as_html
+    assert "\\r" not in table.metadata.text_as_html
+    assert "<td>first line second line</td>" in table.metadata.text_as_html
+    assert "<td>Gadget A</td>" in table.metadata.text_as_html
+
+
+@pytest.mark.parametrize(
+    ("cells", "expected_text", "expected_html"),
+    [
+        # -- literal backslash sequences stay literal beside real line breaks and tabs --
+        (
+            {(1, 1): "A", (1, 2): "B", (2, 1): "a\nb\tc", (2, 2): r"path\nfile\tname"},
+            r"A B a b c path\nfile\tname",
+            r"<tr><td>a b c</td><td>path\nfile\tname</td></tr>",
+        ),
+        # -- a cell holding only a line break renders as an empty cell --
+        (
+            {(1, 1): "A", (1, 2): "B", (2, 1): "x", (2, 2): "\n"},
+            "A B x",
+            "<tr><td>x</td><td/></tr>",
+        ),
+        # -- a wrapped header cell is joined with a space like a body cell --
+        (
+            {(1, 1): "Unit\nprice", (1, 2): "Qty", (2, 1): "3", (2, 2): "4"},
+            "Unit price Qty 3 4",
+            "<tr><td>Unit price</td><td>Qty</td></tr>",
+        ),
+    ],
+    ids=["literal-backslash", "control-only-cell", "wrapped-header"],
+)
+def test_partition_xlsx_cell_whitespace_edge_cases(
+    tmp_path: Path, cells: dict[tuple[int, int], Any], expected_text: str, expected_html: str
+):
+    file_path = _write_xlsx(tmp_path, {"Sheet": cells})
+
+    (table,) = partition_xlsx(file_path, include_header=True)
+
+    assert table.text == expected_text
+    assert table.metadata.text_as_html is not None
+    assert expected_html in table.metadata.text_as_html
 
 
 # ------------------------------------------------------------------------------------------------

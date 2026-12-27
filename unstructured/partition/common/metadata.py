@@ -105,7 +105,10 @@ HEADING_TAGS = tuple(_HEADING_DEPTH)
 
 
 def category_depth_from_html_tag(
-    ElementCls: type[Element], tag: str | None, list_ancestor_count: int = 0
+    ElementCls: type[Element],
+    tag: str | None,
+    list_ancestor_count: int = 0,
+    details_ancestor_count: int = 0,
 ) -> int | None:
     """Compute `category_depth` from an element's HTML heading level (not DOM-nesting depth).
 
@@ -115,10 +118,16 @@ def category_depth_from_html_tag(
     - `Title` (which includes ontology Title/Subtitle/Heading, i.e. ``<h1>``-``<h6>``): the heading
       level, zero-indexed -- ``h1`` -> 0, ``h2`` -> 1, ... ``h6`` -> 5. A `Title` whose tag is not a
       heading (e.g. a styled paragraph) is treated as a top-level heading (0).
-    - `ListItem`: the number of enclosing list containers (``ol``/``ul``/``dl``), passed in by the
-      caller (the v1 HTML parser, which computes it from list nesting). The v2 converter serializes
-      a whole ``ol``/``ul``/``dl`` as one element and never emits a standalone ``ListItem``, so it
-      does not use this.
+    - `Title` from a ``<summary>`` label: one level below ``h6``, plus one for each ``<details>``
+      it is nested in beyond its own (``details_ancestor_count``, passed in by the caller). The
+      label has no heading level of its own, so this places it under whatever heading precedes it
+      and keeps the next heading of any level from nesting under it.
+    - `ListItem`: the list-nesting depth passed in by the caller, the v1 HTML parser, which counts
+      the list items (``li``/``dd``) the element is in, including itself. After parsing, the v1 HTML
+      partitioner sets the final depth from the list items containing each one, so a list not
+      nested in a list item starts again at 1 (see `iter_elements_with_list_item_depths()` in the
+      parser). The v2 converter serializes a whole ``ol``/``ul``/``dl`` as one element and never
+      emits a standalone ``ListItem``, so it does not use this.
     - Everything else: ``None`` (no meaningful depth).
 
     `tag` is the element's HTML tag name (e.g. ``"h2"``); it may be ``None`` for derived elements.
@@ -127,6 +136,8 @@ def category_depth_from_html_tag(
         return list_ancestor_count
 
     if ElementCls is Title:
+        if tag == "summary":
+            return len(_HEADING_DEPTH) + max(details_ancestor_count - 1, 0)
         return _HEADING_DEPTH.get(tag, 0)
 
     return None
@@ -140,10 +151,18 @@ def set_element_hierarchy(
     `parent_id` assignment is based on the element's category and depth. The importance of an
     element's category is determined by a rule set. The rule set trumps category_depth. That is,
     category_depth is only relevant when elements are of the same category.
+
+    An element whose `parent_id` is already set keeps it. When that parent is itself part of the
+    inferred hierarchy, the element still takes its place in the hierarchy, so the elements after it
+    are linked as they would be without the explicit link. For example, an HTML list item's
+    continuation paragraph, linked to that item, still ends the item's place in the hierarchy as an
+    unlinked paragraph would, so the item isn't taken as the parent of an item of a later list.
     """
     stack: list[Element] = []
+    hierarchy_ids: set[str] = set()
     for element in elements:
-        if element.metadata.parent_id is not None:
+        explicit_parent_id = element.metadata.parent_id
+        if explicit_parent_id is not None and explicit_parent_id not in hierarchy_ids:
             continue
         parent_id = None
         element_category = getattr(element, "category", None)
@@ -177,7 +196,9 @@ def set_element_hierarchy(
 
             stack.pop()
 
-        element.metadata.parent_id = parent_id
+        if explicit_parent_id is None:
+            element.metadata.parent_id = parent_id
+        hierarchy_ids.add(element.id)
         stack.append(element)
 
     return list(elements)

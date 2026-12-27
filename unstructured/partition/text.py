@@ -9,7 +9,7 @@ from unstructured.cleaners.core import (
     auto_paragraph_grouper,
     clean_bullets,
 )
-from unstructured.documents.coordinates import CoordinateSystem
+from unstructured.documents.coordinates import CoordinateSystem, Orientation
 from unstructured.documents.elements import (
     Address,
     Element,
@@ -51,10 +51,11 @@ def partition_text(
     detection_origin: str | None = "text",
     **kwargs: Any,
 ) -> list[Element]:
-    """Partition a .txt documents into its constituent paragraph elements.
+    """Partition a plain-text document into elements.
 
-    If paragraphs are below "min_partition" or above "max_partition" boundaries,
-    they are combined or split.
+    To combine or split the resulting elements into chunks with a character limit, pass
+    `chunking_strategy="basic"` and `max_characters`.
+
     Parameters
     ----------
     filename
@@ -63,12 +64,13 @@ def partition_text(
         A file-like object using "rb" mode --> open(filename, "rb").
     encoding
         The encoding method used to decode the input bytes when drawn from `filename` or `file`.
-        Defaults to "utf-8".
+        When omitted, the encoding is detected from the input.
     text
         The string representation of the .txt document.
-    paragrapher_grouper
-        A str -> str function for fixing paragraphs that are interrupted by line breaks
-        for formatting purposes.
+    paragraph_grouper
+        A function that takes and returns the document text before it is split into elements.
+        By default, line breaks are grouped heuristically. Pass `False` to skip grouping and
+        split the input at its existing line breaks.
     """
     if text is not None and text.strip() == "" and not file and not filename:
         return []
@@ -124,61 +126,95 @@ def element_from_text(
     coordinates: tuple[tuple[float, float], ...] | None = None,
     coordinate_system: CoordinateSystem | None = None,
 ) -> Element:
+    element = _element_from_text_without_nlp(
+        text,
+        coordinates=coordinates,
+        coordinate_system=coordinate_system,
+    )
+    if element is not None:
+        return element
+    return _element_from_text_with_nlp(
+        text,
+        coordinates=coordinates,
+        coordinate_system=coordinate_system,
+    )
+
+
+def _element_from_text_without_nlp(
+    text: str,
+    coordinates: tuple[tuple[float, float], ...] | None = None,
+    coordinate_system: CoordinateSystem | None = None,
+) -> Element | None:
+    """Return an element when non-NLP classification rules are conclusive."""
     if _is_in_header_position(coordinates, coordinate_system):
         return Header(
             text=text,
             coordinates=coordinates,
             coordinate_system=coordinate_system,
         )
-    elif _is_in_footer_position(coordinates, coordinate_system):
+    if _is_in_footer_position(coordinates, coordinate_system):
         return Footer(
             text=text,
             coordinates=coordinates,
             coordinate_system=coordinate_system,
         )
-    elif is_bulleted_text(text):
+    if is_bulleted_text(text):
         clean_text = clean_bullets(text)
         return ListItem(
             text=clean_text,
             coordinates=coordinates,
             coordinate_system=coordinate_system,
         )
-    elif is_email_address(text):
+    if is_email_address(text):
         return EmailAddress(
             text=text,
             coordinates=coordinates,
             coordinate_system=coordinate_system,
         )
-    elif is_us_city_state_zip(text):
+    if is_us_city_state_zip(text):
         return Address(
             text=text,
             coordinates=coordinates,
             coordinate_system=coordinate_system,
         )
-    elif is_possible_numbered_list(text):
+    if is_possible_numbered_list(text):
         return ListItem(
             text=text,
             coordinates=coordinates,
             coordinate_system=coordinate_system,
         )
-    elif is_possible_narrative_text(text):
-        return NarrativeText(
-            text=text,
-            coordinates=coordinates,
-            coordinate_system=coordinate_system,
-        )
-    elif is_possible_title(text):
-        return Title(
-            text=text,
-            coordinates=coordinates,
-            coordinate_system=coordinate_system,
-        )
-    else:
+    if text.isnumeric():
         return Text(
             text=text,
             coordinates=coordinates,
             coordinate_system=coordinate_system,
         )
+    return None
+
+
+def _element_from_text_with_nlp(
+    text: str,
+    coordinates: tuple[tuple[float, float], ...] | None = None,
+    coordinate_system: CoordinateSystem | None = None,
+) -> Element:
+    """Classify text using rules that may require sentence segmentation or POS tagging."""
+    if is_possible_narrative_text(text):
+        return NarrativeText(
+            text=text,
+            coordinates=coordinates,
+            coordinate_system=coordinate_system,
+        )
+    if is_possible_title(text):
+        return Title(
+            text=text,
+            coordinates=coordinates,
+            coordinate_system=coordinate_system,
+        )
+    return Text(
+        text=text,
+        coordinates=coordinates,
+        coordinate_system=coordinate_system,
+    )
 
 
 # ================================================================================================
@@ -190,7 +226,10 @@ def _get_height_percentage(
     coordinates: tuple[tuple[float, float], ...],
     coordinate_system: CoordinateSystem,
 ) -> float:
+    """Average vertical position measured from the top of the page."""
     avg_y = sum(coordinate[1] for coordinate in coordinates) / len(coordinates)
+    if coordinate_system.orientation is Orientation.CARTESIAN:
+        avg_y = coordinate_system.height - avg_y
     return avg_y / coordinate_system.height
 
 
