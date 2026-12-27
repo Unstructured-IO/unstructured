@@ -604,6 +604,8 @@ class CustomPDFPageAggregator(PDFPageAggregator):
                 for line in _group_vertical_lines(self.laparams, run):
                     if direction > 0 and line.word_margin:
                         _add_upward_spaces(line)
+                    if items and isinstance(items[-1], LTTextLineVertical):
+                        LTContainer.add(items[-1], LTAnno(" "))
                     items.append(line)
             figure._objs = items
         super().end_figure(name)
@@ -728,11 +730,16 @@ def drop_offpage_text_lines(
     chars = [child for child in item if isinstance(child, LTChar)]
     replacements: dict[int, List[LTItem]] = {}
     if not all(overlaps_page(char, page_layout) for char in chars):
-        for line in item.group_objects(_get_laparams(pdfminer_config), chars):
-            if not overlaps_page(line, page_layout):
-                line_chars = [char for char in line if isinstance(char, LTChar)]
-                replacements.update({id(char): [] for char in line_chars})
-                replacements[id(line_chars[0])] = [LTAnno(" ")]
+        laparams = _get_laparams(pdfminer_config)
+        for vertical, run in groupby(item, lambda child: isinstance(child, LTTextLineVertical)):
+            if vertical:
+                continue
+            run_chars = (child for child in run if isinstance(child, LTChar))
+            for line in item.group_objects(laparams, run_chars):
+                if not overlaps_page(line, page_layout):
+                    line_chars = [char for char in line if isinstance(char, LTChar)]
+                    replacements.update({id(char): [] for char in line_chars})
+                    replacements[id(line_chars[0])] = [LTAnno(" ")]
     for child in item:
         if isinstance(child, LTTextLineVertical) and not overlaps_page(child, page_layout):
             replacements[id(child)] = [LTAnno(" ")]
