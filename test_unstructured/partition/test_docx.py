@@ -792,6 +792,53 @@ def test_partition_docx_reads_the_text_of_an_inline_shape_between_the_text_aroun
     assert element.text == "wag woof wiggle"
 
 
+@pytest.mark.parametrize("tag", ["b", "i"])
+@pytest.mark.parametrize(
+    ("holder_is_formatted", "shape_run_properties", "expected"),
+    [
+        (True, "", [("wag", "{tag}"), ("wiggle", "{tag}")]),
+        (True, "<w:b/>", [("wag", "{tag}"), ("box", "b"), ("wiggle", "{tag}")]),
+        (True, "<w:i/>", [("wag", "{tag}"), ("box", "i"), ("wiggle", "{tag}")]),
+        (False, "<w:b/><w:i/>", [("box", "b"), ("box", "i")]),
+        # -- formatting of a shape that cannot be read is left out --
+        (True, '<w:b w:val="bad"/>', [("wag", "{tag}"), ("wiggle", "{tag}")]),
+    ],
+)
+def test_partition_docx_reports_emphasis_on_each_side_of_an_inline_shape(
+    tmp_path,
+    tag: str,
+    holder_is_formatted: bool,
+    shape_run_properties: str,
+    expected: list[tuple[str, str]],
+):
+    shape_xml = _drawingml_text_box_xml(
+        f"<w:p><w:r><w:rPr>{shape_run_properties}</w:rPr><w:t>box</w:t></w:r></w:p>", "inline"
+    )
+    properties = f"<w:rPr><w:{tag}/></w:rPr>" if holder_is_formatted else ""
+    run = f"<w:r>{properties}<w:t>wag</w:t>{shape_xml}<w:t>wiggle</w:t></w:r>"
+
+    [element] = partition_docx(_docx_with_body_xml(tmp_path, f"<w:p {_SHAPE_NS}>{run}</w:p>"))
+
+    assert element.text == "wagboxwiggle"
+    assert element.metadata.emphasized_text_contents == [text for text, _ in expected]
+    assert element.metadata.emphasized_text_tags == [t.format(tag=tag) for _, t in expected]
+
+
+def test_partition_docx_reports_emphasis_around_an_inline_shape_in_a_table_cell_as_one(tmp_path):
+    shape_xml = _drawingml_text_box_xml(f"<w:p>{_r('box')}</w:p>", placement="inline")
+    run = f"<w:r><w:rPr><w:b/></w:rPr><w:t>wag</w:t>{shape_xml}<w:t>wiggle</w:t></w:r>"
+    path = _docx_with_body_xml(
+        tmp_path,
+        f"<w:tbl {_SHAPE_NS}><w:tblGrid/><w:tr><w:tc><w:p>{run}</w:p></w:tc></w:tr></w:tbl>",
+    )
+
+    table = partition_docx(path)[0]
+
+    # -- the text of a cell does not have the text of an inline shape --
+    assert table.text == "wagwiggle"
+    assert table.metadata.emphasized_text_contents == ["wagwiggle"]
+
+
 def test_partition_docx_reads_a_document_with_a_page_break_outside_a_paragraph(tmp_path):
     body_xml = f'<w:ins {_W_NS} w:id="1" w:author="x">{_BREAK % "page"}</w:ins>'
 

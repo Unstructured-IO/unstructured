@@ -29,6 +29,7 @@ from docx.table import _Cell, _Row
 from docx.text.hyperlink import Hyperlink
 from docx.text.pagebreak import RenderedPageBreak
 from docx.text.paragraph import Paragraph
+from docx.text.run import Run
 from lxml import etree
 from typing_extensions import TypeAlias
 
@@ -1027,22 +1028,37 @@ class _DocxPartitioner:
                     text_box_paragraph, _text_boxes(text_box_paragraph._p)
                 )
 
-    def _iter_paragraph_emphasis(self, paragraph: Paragraph) -> Iterator[dict[str, str]]:
-        """Generate e.g. {"text": "MUST", "tag": "b"} for emphasis, including hyperlink runs."""
-        for item in paragraph.iter_inner_content():
-            for run in item.runs if isinstance(item, Hyperlink) else (item,):
-                text = run.text.strip() if run.text else ""
-                if not text:
+    def _iter_paragraph_emphasis(
+        self, paragraph: Paragraph, include_inline_shapes: bool = True
+    ) -> Iterator[dict[str, str]]:
+        """Generate e.g. {"text": "MUST", "tag": "b"} for emphasis, including hyperlink runs.
+
+        The text of an inline shape goes between the text before and after it in the run that holds
+        it, see `_paragraph_text()`, so such a run is reported in parts. The text of a table cell
+        does not have the text of inline shapes, so there they are left out.
+        """
+        p = paragraph._p
+        items = (
+            _PARAGRAPH_TEXT_XPATH(p, depth=_text_box_depth(p))
+            if include_inline_shapes
+            else p.xpath("w:r | w:hyperlink")
+        )
+        contents = _iter_run_contents(p, items, *_RUN_TEXT_TAGS)
+        for r, run_contents in itertools.groupby(contents, key=lambda e: e.getparent()):
+            text = "".join(str(e) for e in run_contents).strip()
+            if not text:
+                continue
+            run = Run(r, paragraph)
+            for attribute, tag in (("bold", "b"), ("italic", "i")):
+                try:
+                    enabled = getattr(run, attribute)
+                except InvalidXmlError:
+                    # -- only a run directly in the paragraph --
+                    if r.getparent() is p:
+                        raise
                     continue
-                for attribute, tag in (("bold", "b"), ("italic", "i")):
-                    try:
-                        enabled = getattr(run, attribute)
-                    except InvalidXmlError:
-                        if not isinstance(item, Hyperlink):
-                            raise
-                        continue
-                    if enabled:
-                        yield {"text": text, "tag": tag}
+                if enabled:
+                    yield {"text": text, "tag": tag}
 
     def _iter_paragraph_images(self, paragraph: Paragraph) -> Iterator[Image]:
         """Generate `Image` element for each picture shape in `paragraph` when so configured."""
@@ -1218,7 +1234,9 @@ class _DocxPartitioner:
                     # -- collect the paragraph's emphasis before yielding any, so a failure part
                     # -- way through drops the whole paragraph and leaves no partial entries --
                     try:
-                        emphases = list(self._iter_paragraph_emphasis(paragraph))
+                        emphases = list(
+                            self._iter_paragraph_emphasis(paragraph, include_inline_shapes=False)
+                        )
                     except Exception as e:
                         logging.warning(f"Skipping emphasis of a DOCX table paragraph due to: {e}")
                         continue
