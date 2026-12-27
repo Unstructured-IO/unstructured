@@ -417,25 +417,21 @@ def test_partition_email_keeps_reading_other_text_in_its_declared_charset(
 @pytest.mark.parametrize(
     ("text", "encoding"),
     [
+        # -- curly quotes, dashes, "€" and "™" show that the text is UTF-8 --
         ("it’s a café, 50 €", "utf-8"),
-        ("Łódź", "utf-8"),
-        ("Москва", "utf-8"),
-        # -- a BOM shows that the text is UTF-8 --
+        ("“Łódź” – Москва", "utf-8"),
+        ("ESPAÑA™", "utf-8"),
+        # -- and so does a BOM --
         ("Ł", "utf-8-sig"),
-        # -- these Windows-1252 bytes are also valid UTF-8, for "JOSɒS" and "CAFɅ" --
+        # -- these Windows-1252 bytes are also valid UTF-8, for other text --
         ("JOSÉ’S", "cp1252"),
         ("CAFÉ…", "cp1252"),
         ("café…”", "cp1252"),
-        ("čaj", "utf-8"),
-        ("cœur", "utf-8"),
-        # -- bytes C2 80 are "Â€" in Windows-1252 and a control character in UTF-8 --
+        ("IRMÃ”", "cp1252"),
         ("50 Â€", "cp1252"),
-        ("payé 50 \x80", "utf-8"),
-        # -- bytes C3 94 are "Ô" in UTF-8 and "Ã”" in Windows-1252 --
-        ("METRÔ", "utf-8"),
-        ("“IRMÃ”, disse", "cp1252"),
-        ("ESPAÑA", "utf-8"),
-        ("Straße", "utf-8"),
+        ("Â€Â€", "cp1252"),
+        ("Â€É’", "cp1252"),
+        ("NESTLÉ\xa0 JOSÉ’S", "cp1252"),
     ],
 )
 def test_partition_email_tells_UTF_8_from_windows_1252_in_a_part_labelled_as_iso_8859_1(
@@ -449,24 +445,20 @@ def test_partition_email_tells_UTF_8_from_windows_1252_in_a_part_labelled_as_iso
     assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == text
 
 
-@pytest.mark.parametrize(
-    ("payload", "expected_value"),
-    [
-        # -- a known limit: can also be "IRMÃ”" in Windows-1252 --
-        (b"IRM\xc3\x94", "IRMÔ"),
-        # -- can also be "one" and "two" with the control character U+0085 between them in UTF-8 --
-        (b"one\xc2\x85two", "oneÂ…two"),
-    ],
-)
-def test_partition_email_chooses_one_reading_of_ambiguous_bytes_labelled_as_iso_8859_1(
-    payload: bytes, expected_value: str
+@pytest.mark.parametrize("text", ["ESPAÑA", "Straße", "NESTLɠ JOSɒS"])
+def test_partition_email_does_not_detect_UTF_8_without_punctuation_labelled_as_iso_8859_1(
+    text: str,
 ):
+    """A known limit: the same bytes can be Windows-1252 text, such as "NESTLÉ" and "JOSÉ’S"."""
+    payload = text.encode("utf-8")
     msg = EmailMessage()
     msg["Subject"] = "Meeting"
     msg.set_content(payload, maintype="text", subtype="plain", cte="base64")
     msg.set_param("charset", "iso-8859-1")
 
-    assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == expected_value
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()))
+
+    assert elements[0].text == payload.decode("cp1252")
 
 
 def test_partition_email_reads_windows_1252_text_in_a_text_attachment_labelled_as_iso_8859_1():

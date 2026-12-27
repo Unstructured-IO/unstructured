@@ -43,11 +43,10 @@ VALID_CONTENT_SOURCES: Final[tuple[str, ...]] = ("text/html", "text/plain")
 _SPECIALS_RE: Final[re.Pattern[str]] = re.compile(r'[][\\()<>@,:;".]')
 _ESCAPES_RE: Final[re.Pattern[str]] = re.compile(r'[\\"]')
 
-# -- Bytes that can be valid UTF-8 but are more likely Windows-1252: "Â" and a byte in 0x80-0x9F, or
-# -- another accented letter and the marks after it (… ’ “ ” • – — ™ »). "Ã" is left out, as a known
-# -- limit of `_part_content()`, and so is C5 93, which is "œ" in UTF-8.
-_WINDOWS_1252_PAIR_RE: Final[re.Pattern[bytes]] = re.compile(
-    rb"(?:\xc2[\x80-\x9f]|(?!\xc5\x93)[\xc4-\xf4][\x85\x92-\x97\x99\xbb]+)(?![\x80-\xff])"
+# -- Bytes that show that a text is UTF-8 and not Windows-1252: a BOM at the start, or a curly
+# -- quote, dash, ellipsis, "€" or "™", which are mojibake such as "â€™" in Windows-1252.
+_UTF_8_SIGN_RE: Final[re.Pattern[bytes]] = re.compile(
+    rb"\A\xef\xbb\xbf|\xe2[\x80\x82\x84][\x80-\xbf]"
 )
 
 
@@ -85,15 +84,13 @@ def _part_content(part: MIMEPart) -> str | bytes | Message:
     lacks, such as "镕". The last step is not GB 18030, which can read a damaged character and the
     digits after it as one character.
 
-    Text labelled `iso-8859-1` is always valid ISO-8859-1, but the bytes 0x80-0x9F are control
-    characters in it. Text with any of them is decoded as UTF-8 when it is valid UTF-8, otherwise as
-    Windows-1252, where they are characters such as "€", and as ISO-8859-1 when neither can read it.
-    Windows-1252 text such as "JOSÉ’S" or "café…”" can be valid UTF-8 by chance, so UTF-8 is not
-    used when the only non-ASCII bytes are accented letters and the punctuation after them.
+    Text labelled `iso-8859-1` is decoded as Windows-1252, as web browsers do. They differ only in
+    the bytes 0x80-0x9F, which are control characters in ISO-8859-1 and characters such as "€" in
+    Windows-1252. It is decoded as UTF-8 when it is valid UTF-8 and has a BOM or punctuation such as
+    "’" or "€", and as ISO-8859-1 when it has a byte that Windows-1252 does not define.
 
-    Known limit: "Ã" and a punctuation mark in Windows-1252 can be the same bytes as one UTF-8
-    letter, such as "IRMÃ”" and "IRMÔ". If nothing else in the text tells them apart, UTF-8 is used,
-    because "ESPAÑA" or "Straße" in UTF-8 have the same form and are far more common.
+    Known limit: UTF-8 text with neither, such as "ESPAÑA", is decoded as Windows-1252. Being valid
+    UTF-8 is not enough, because Windows-1252 text such as "JOSÉ’S" can be valid UTF-8 by chance.
 
     A text part that declares no charset is US-ASCII (RFC 2045), so Python replaces each other byte
     in it with U+FFFD. Mail programs do leave out the charset of UTF-8 text, of a CSV attachment in
@@ -106,16 +103,13 @@ def _part_content(part: MIMEPart) -> str | bytes | Message:
     if charset and superset:
         payload = part.get_payload(decode=True)
         if isinstance(payload, bytes):
-            if superset == "cp1252" and re.search(rb"[\x80-\x9f]", payload):
-                try:
-                    if not _WINDOWS_1252_PAIR_RE.sub(b"", payload).isascii():
-                        return payload.decode("utf-8-sig")
-                except UnicodeDecodeError:
-                    pass
-                try:
-                    return payload.decode(superset)
-                except UnicodeDecodeError:
-                    pass
+            if superset == "cp1252":
+                is_utf_8 = _UTF_8_SIGN_RE.search(payload)
+                for encoding in ("utf-8-sig", superset) if is_utf_8 else (superset,):
+                    try:
+                        return payload.decode(encoding)
+                    except UnicodeDecodeError:
+                        pass
             try:
                 return payload.decode(charset)
             except UnicodeDecodeError:
