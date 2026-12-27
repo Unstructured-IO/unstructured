@@ -149,6 +149,35 @@ def test_partition_xml_text_ignores_a_conflicting_encoding_declaration(declarati
     assert [element.text for element in elements] == ["Café 中文"]
 
 
+def test_partition_xml_text_rewrites_the_declaration_without_an_encoding_override(
+    mocker: MockerFixture,
+):
+    """The text path rewrites the declaration and does not tell the parser an encoding.
+
+    Output tests can pass on newer libxml2 even if an encoding override is restored. Older
+    libxml2 then drops or misreads the document, so the bytes and the parser argument both
+    have to be checked.
+    """
+    seen: dict[str, object] = {}
+    real_iterparse = etree.iterparse
+
+    def capture(file: object, *args: object, **kwargs: object):
+        seen["encoding"] = kwargs.get("encoding")
+        seen["declaration"] = file.read(80)  # pyright: ignore[reportAttributeAccessIssue]
+        file.seek(0)  # pyright: ignore[reportAttributeAccessIssue]
+        return real_iterparse(file, *args, **kwargs)
+
+    mocker.patch("unstructured.partition.xml.etree.iterparse", side_effect=capture)
+    text = '<?xml version="1.0" encoding="ISO-8859-1"?><root><item>Café</item></root>'
+
+    elements = partition_xml(text=text, languages=["eng"])
+
+    assert [element.text for element in elements] == ["Café"]
+    assert seen["encoding"] is None
+    assert b'encoding="UTF-8"' in seen["declaration"]  # pyright: ignore[reportOperatorIssue]
+    assert b"ISO-8859-1" not in seen["declaration"]  # pyright: ignore[reportOperatorIssue]
+
+
 def test_partition_xml_text_keeps_a_declared_document_longer_than_32kb():
     """Rewriting the declaration has to cover the whole document, not only the first buffer.
 
