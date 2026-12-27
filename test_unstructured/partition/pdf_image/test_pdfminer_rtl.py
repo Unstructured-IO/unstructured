@@ -136,6 +136,22 @@ def test_it_adds_a_space_where_words_are_separated_only_by_a_gap():
     assert _lines(_page((0, "دقعلا"), (6, "طورش"))) == ["شروط العقد"]
 
 
+def test_it_joins_a_line_that_starts_and_ends_with_english_in_brackets():
+    # -- the parts of "(PMP) و(AWS)." as Word stores them, two of them before any Arabic letter --
+    parts = [(9, "PMP"), (12, "("), (3, "AWS"), (1, ".)"), (6, "("), (7, "و"), (8, ")")]
+    page = _page(*parts)
+    page.extend(_page((0, "ةينهملا تاداهشلا ىلع لوصحلل ةينازيم"), y=300))
+
+    assert _lines(page)[-1] == "(PMP)و(AWS)."
+
+
+def test_it_reads_an_english_sentence_on_an_arabic_page():
+    page = _page((0, "The word مالس means peace."))
+    page.extend(_page((0, "ةينهملا تاداهشلا ىلع لوصحلل ةينازيم"), y=300))
+
+    assert _lines(page)[-1] == "The word سلام means peace."
+
+
 def test_it_drops_a_space_drawn_over_the_full_stop():
     page = _page((0, ".دقعلا"))
     page.add(_char(" ", 0.5))
