@@ -74,13 +74,15 @@ def partition_ndjson(
         retain their individual source timestamps (including missing values). Arbitrary
         records use the NDJSON file's modification time when a filename is supplied.
     """
-    if text is not None and text.strip() == "" and not file and not filename:
-        return []
-
-    exactly_one(filename=filename, file=file, text=text)
+    # -- blank text yields no elements but, like any other input, still goes through chunking --
+    blank_text = text is not None and text.strip() == "" and not file and not filename
+    if not blank_text:
+        exactly_one(filename=filename, file=file, text=text)
 
     file_text = ""
-    if filename is not None:
+    if blank_text:
+        file_text = text or ""
+    elif filename is not None:
         file_text = read_json_text(filename=filename, encoding=encoding)
 
     elif file is not None:
@@ -100,10 +102,9 @@ def partition_ndjson(
     except (json.JSONDecodeError, RecursionError):
         raise ValueError("Not a valid ndjson")
 
-    if not values:
-        return []
-
-    is_rehydration = all(is_element_shaped_dict(value) for value in values)
+    # -- an empty or all-blank file has no values; it takes the arbitrary-NDJSON path with no
+    # -- elements, so the requested chunking strategy is still dispatched (and validated) --
+    is_rehydration = bool(values) and all(is_element_shaped_dict(value) for value in values)
     if is_rehydration:
         # -- Branch A: rehydrate serialized Unstructured elements --
         # -- an empty `element_id` is no id, so the record gets one like any record without one --

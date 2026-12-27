@@ -8,6 +8,7 @@ import os
 import pathlib
 import tempfile
 from types import SimpleNamespace
+from typing import Any, Iterable
 
 import pytest
 from pytest_mock import MockFixture
@@ -17,6 +18,7 @@ from test_unstructured.unit_utils import (
     example_doc_path,
     json_parses_deeper_than_it_pretty_prints,
 )
+from unstructured.chunking import register_chunking_strategy
 from unstructured.documents.elements import (
     CompositeElement,
     Element,
@@ -209,6 +211,32 @@ def test_partition_ndjson_works_with_empty_string():
 def test_partition_ndjson_works_with_a_blank_lines_only_file():
     # -- the file= route reaches the no-parsed-values guard (text="" is caught earlier) --
     assert partition_ndjson(file=io.BytesIO(b"\n  \n")) == []
+
+
+@pytest.mark.parametrize(
+    "arguments", [{"text": ""}, {"text": " \n"}, {"file": io.BytesIO(b"\n  \n")}]
+)
+def test_partition_ndjson_rejects_an_unknown_chunking_strategy_for_empty_input(arguments):
+    # -- empty input still goes through chunking dispatch, so a bad strategy is not swallowed --
+    with pytest.raises(ValueError, match="unrecognized chunking strategy 'unknown'"):
+        partition_ndjson(**arguments, chunking_strategy="unknown")
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [{"text": ""}, {"text": " \n"}, {"filename": "", "text": ""}, {"file": io.BytesIO(b"\n \n")}],
+)
+def test_partition_ndjson_passes_empty_input_to_a_registered_custom_chunker(arguments):
+    received: list[list[Element]] = []
+
+    def capture(elements: Iterable[Element], **kwargs: Any) -> list[Element]:
+        received.append(list(elements))
+        return []
+
+    register_chunking_strategy("ndjson-empty-input", capture)
+
+    assert partition_ndjson(**arguments, chunking_strategy="ndjson-empty-input") == []
+    assert received == [[]]
 
 
 def test_partition_ndjson_emits_Text_element_for_an_empty_object_line():
