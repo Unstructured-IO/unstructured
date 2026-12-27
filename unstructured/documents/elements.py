@@ -472,13 +472,21 @@ class ElementMetadata:
         super().__setattr__(__name, __value)
 
     @classmethod
-    def from_dict(cls, meta_dict: dict[str, Any]) -> ElementMetadata:
+    def from_dict(
+        cls,
+        meta_dict: dict[str, Any],
+        *,
+        _decode_orig_elements: Callable[[str], list[Element]] | None = None,
+    ) -> ElementMetadata:
         """Construct from a metadata-dict.
 
         This would generally be a dict formed using the `.to_dict()` method and stored as JSON
         before "rehydrating" it using this method.
         """
-        from unstructured.staging.base import elements_from_base64_gzipped_json
+        from unstructured.staging.base import _OriginalElementsDecoder
+
+        if _decode_orig_elements is None:
+            _decode_orig_elements = _OriginalElementsDecoder().decode
 
         # -- avoid unexpected mutation by working on a copy of provided dict --
         meta_dict = copy.deepcopy(meta_dict)
@@ -492,9 +500,11 @@ class ElementMetadata:
             elif field_name == "data_source":
                 self.data_source = DataSourceMetadata.from_dict(field_value)
             elif field_name == "orig_elements":
-                self.orig_elements = elements_from_base64_gzipped_json(field_value)
+                self.orig_elements = _decode_orig_elements(field_value)
             elif field_name == "key_value_pairs":
-                self.key_value_pairs = _kvform_rehydrate_internal_elements(field_value)
+                self.key_value_pairs = _kvform_rehydrate_internal_elements(
+                    field_value, _decode_orig_elements
+                )
             elif field_name == "text_as_html":
                 # -- serialized elements are untrusted input and this field is an HTML sink, so a
                 # -- value that is not a string cannot be sanitized and is not kept --
@@ -1247,7 +1257,9 @@ TYPE_TO_TEXT_ELEMENT_MAP: dict[str, type[Text]] = {
 }
 
 
-def _kvform_rehydrate_internal_elements(kv_pairs: list[dict[str, Any]]) -> list[FormKeyValuePair]:
+def _kvform_rehydrate_internal_elements(
+    kv_pairs: list[dict[str, Any]], decode_orig_elements: Callable[[str], list[Element]]
+) -> list[FormKeyValuePair]:
     """
     The key_value_pairs metadata field contains (in the vast majority of cases)
     nested Text elements. Those need to be turned from dicts into Elements explicitly,
@@ -1259,11 +1271,11 @@ def _kvform_rehydrate_internal_elements(kv_pairs: list[dict[str, Any]]) -> list[
     for kv_pair in kv_pairs:
         if kv_pair["key"]["custom_element"] is not None:
             (kv_pair["key"]["custom_element"],) = elements_from_dicts(
-                [kv_pair["key"]["custom_element"]]
+                [kv_pair["key"]["custom_element"]], _decode_orig_elements=decode_orig_elements
             )
         if kv_pair["value"] is not None and kv_pair["value"]["custom_element"] is not None:
             (kv_pair["value"]["custom_element"],) = elements_from_dicts(
-                [kv_pair["value"]["custom_element"]]
+                [kv_pair["value"]["custom_element"]], _decode_orig_elements=decode_orig_elements
             )
     return cast(list[FormKeyValuePair], kv_pairs)
 
