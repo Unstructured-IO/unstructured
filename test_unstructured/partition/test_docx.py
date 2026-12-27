@@ -1092,6 +1092,94 @@ def test_partition_docx_continues_counting_across_num_ids_sharing_a_definition(t
     assert [e.text for e in elements] == ["1. a", "2. b", "3. c", "4. d"]
 
 
+def test_partition_docx_labels_a_list_whose_levels_are_in_a_list_style(tmp_path):
+    # -- numId 2 uses the list style "Clauses" by reference, numId 1 is the list of that style --
+    numbering_xml = (
+        f"<w:numbering {_W_NS}>"
+        '<w:abstractNum w:abstractNumId="0"><w:numStyleLink w:val="Clauses"/></w:abstractNum>'
+        '<w:abstractNum w:abstractNumId="1"><w:styleLink w:val="Clauses"/>'
+        + _lvl_xml(0, "decimal", "%1.")
+        + _lvl_xml(1, "decimal", "%1.%2.")
+        + "</w:abstractNum>"
+        '<w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>'
+        '<w:num w:numId="2"><w:abstractNumId w:val="0"/></w:num>'
+        "</w:numbering>"
+    )
+    path = _numbered_docx(
+        tmp_path,
+        [("Scope", 2, 0), ("Purpose", 2, 1), ("Parties", 2, 1), ("Payment", 1, 0), ("Fees", 2, 1)],
+        numbering_xml=numbering_xml,
+    )
+
+    elements = partition_docx(path)
+
+    assert [e.text for e in elements] == [
+        "1. Scope",
+        "1.1. Purpose",
+        "1.2. Parties",
+        "2. Payment",
+        "2.1. Fees",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("style_link", "bound_num_id", "expected"),
+    [
+        # -- two definitions name the style, and the style points to the second --
+        ('<w:styleLink w:val="Clauses"/>', "2", "b) Scope"),
+        # -- the style points to a definition that does not name it --
+        ("", "2", "b) Scope"),
+        # -- the style points to the list that uses it, so only the names are left --
+        ('<w:styleLink w:val="Clauses"/>', "3", "2. Scope"),
+        # -- the style points to a list that does not exist --
+        ('<w:styleLink w:val="Clauses"/>', "9", "2. Scope"),
+    ],
+)
+def test_partition_docx_finds_the_levels_of_a_list_style_through_the_style(
+    tmp_path, style_link: str, bound_num_id: str, expected: str
+):
+    numbering_xml = (
+        f"<w:numbering {_W_NS}>"
+        f'<w:abstractNum w:abstractNumId="0">{style_link}'
+        + _lvl_xml(0, "decimal", "%1.", start=2)
+        + f'</w:abstractNum><w:abstractNum w:abstractNumId="1">{style_link}'
+        + _lvl_xml(0, "lowerLetter", "%1)", start=2)
+        + "</w:abstractNum>"
+        '<w:abstractNum w:abstractNumId="2"><w:numStyleLink w:val="Clauses"/></w:abstractNum>'
+        '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>'
+        '<w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>'
+        '<w:num w:numId="3"><w:abstractNumId w:val="2"/></w:num>'
+        "</w:numbering>"
+    )
+    path = _numbered_docx(tmp_path, [("Scope", 3, 0)], numbering_xml=numbering_xml)
+    document = docx.Document(path)
+    document.styles.element.append(
+        parse_xml(
+            f'<w:style {_W_NS} w:type="numbering" w:styleId="Clauses"><w:name w:val="Clauses"/>'
+            f'<w:pPr><w:numPr><w:numId w:val="{bound_num_id}"/></w:numPr></w:pPr></w:style>'
+        )
+    )
+    document.save(path)
+
+    (element,) = partition_docx(path)
+
+    assert element.text == expected
+
+
+def test_partition_docx_does_not_label_a_list_that_references_a_missing_list_style(tmp_path):
+    numbering_xml = (
+        f"<w:numbering {_W_NS}>"
+        '<w:abstractNum w:abstractNumId="0"><w:numStyleLink w:val="Gone"/></w:abstractNum>'
+        '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>'
+        "</w:numbering>"
+    )
+    path = _numbered_docx(tmp_path, [("Scope", 1, 0)], numbering_xml=numbering_xml)
+
+    elements = partition_docx(path)
+
+    assert [(type(e), e.text) for e in elements] == [(ListItem, "Scope")]
+
+
 def test_partition_docx_continues_the_shared_count_after_a_start_override(tmp_path):
     path = _numbered_docx(
         tmp_path, [("a", 1, 0), ("b", 1, 0), ("c", 3, 0), ("d", 3, 0), ("e", 1, 0)]
@@ -1100,6 +1188,72 @@ def test_partition_docx_continues_the_shared_count_after_a_start_override(tmp_pa
     elements = partition_docx(path)
 
     assert [e.text for e in elements] == ["1. a", "2. b", "5. c", "6. d", "7. e"]
+
+
+@pytest.mark.parametrize(
+    ("is_legal", "expected_labels"),
+    [
+        ("<w:isLgl/>", ["1.01", "1.02", "2.01"]),
+        ('<w:isLgl w:val="0"/>', ["I.01", "I.02", "II.01"]),
+        ("", ["I.01", "I.02", "II.01"]),
+    ],
+)
+def test_partition_docx_shows_every_number_of_a_legal_level_as_decimal(
+    tmp_path, is_legal: str, expected_labels: list[str]
+):
+    # -- Word's built-in "Article I. / Section 1.01 / (a)" list --
+    numbering_xml = _single_definition_numbering(
+        _lvl_xml(0, "upperRoman", "Article %1."),
+        _lvl_xml(1, "decimalZero", "Section %1.%2").replace("<w:lvlText", f"{is_legal}<w:lvlText"),
+        _lvl_xml(2, "lowerLetter", "(%3)"),
+    )
+    path = _numbered_docx(
+        tmp_path,
+        [("Definitions", 1, 0), ("Affiliate", 1, 1), ("Agreement", 1, 1), ("scope", 1, 2)]
+        + [("Term", 1, 0), ("Renewal", 1, 1)],
+        numbering_xml=numbering_xml,
+    )
+
+    elements = partition_docx(path)
+
+    first, second, third = expected_labels
+    assert [e.text for e in elements] == [
+        "Article I. Definitions",
+        f"Section {first} Affiliate",
+        f"Section {second} Agreement",
+        "(a) scope",
+        "Article II. Term",
+        f"Section {third} Renewal",
+    ]
+
+
+def test_partition_docx_labels_a_legal_level_below_one_in_a_format_it_cannot_render(tmp_path):
+    numbering_xml = _single_definition_numbering(
+        _lvl_xml(0, "chineseCountingThousand", "第%1章"),
+        _lvl_xml(1, "decimal", "%1.%2").replace("<w:lvlText", "<w:isLgl/><w:lvlText"),
+    )
+    path = _numbered_docx(
+        tmp_path, [("总则", 1, 0), ("目的", 1, 1), ("范围", 1, 1)], numbering_xml=numbering_xml
+    )
+
+    elements = partition_docx(path)
+
+    assert [e.text for e in elements] == ["总则", "1.1 目的", "1.2 范围"]
+
+
+@pytest.mark.parametrize("num_fmt", ["bullet", "none"])
+def test_partition_docx_does_not_make_up_a_number_for_an_unnumbered_parent_of_a_legal_level(
+    tmp_path, num_fmt: str
+):
+    numbering_xml = _single_definition_numbering(
+        _lvl_xml(0, num_fmt, ""),
+        _lvl_xml(1, "decimal", "%1.%2").replace("<w:lvlText", "<w:isLgl/><w:lvlText"),
+    )
+    path = _numbered_docx(tmp_path, [("Scope", 1, 0), ("Fees", 1, 1)], numbering_xml=numbering_xml)
+
+    elements = partition_docx(path)
+
+    assert [e.text for e in elements] == ["Scope", "Fees"]
 
 
 def test_partition_docx_restarts_numbered_children_after_a_bullet_parent(tmp_path):
