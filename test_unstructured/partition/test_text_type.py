@@ -288,6 +288,23 @@ def test_set_narrative_text_non_alpha_threshold_with_environment_variable(monkey
     mock_exceeds.assert_called_once_with(text, threshold=0.8)
 
 
+@pytest.mark.parametrize(
+    ("text", "threshold", "expected"),
+    [
+        # -- 2 of 10 non-space characters are letters --
+        ("ab12345678", 0.1, False),
+        ("ab12345678", 0.3, True),
+        # -- 8 of 10 non-space characters are letters --
+        ("abcdefgh12", 0.5, False),
+        ("abcdefgh12", 0.9, True),
+    ],
+)
+def test_under_non_alpha_ratio_compares_the_letter_proportion_with_threshold(
+    text: str, threshold: float, expected: bool
+):
+    assert text_type.under_non_alpha_ratio(text, threshold=threshold) is expected
+
+
 def test_set_title_max_word_length_with_environment_variable(monkeypatch):
     monkeypatch.setattr(text_type, "word_tokenize", mock_word_tokenize)
     monkeypatch.setattr(text_type, "sent_tokenize", mock_sent_tokenize)
@@ -351,3 +368,49 @@ def test_is_email_address(text, expected):
 def test_under_non_alpha_ratio_zero_divide():
     # Threw an error before changes
     text_type.under_non_alpha_ratio(" ")
+
+
+@pytest.mark.parametrize(
+    ("text", "env", "expected"),
+    [
+        ("This is a sentence.", {}, True),
+        ("Applicant Details", {}, True),
+        ("$ 1,234.00 (5.2%)", {}, False),
+        ("123456", {}, False),
+        ("", {}, False),
+        ("$ 1,234.00 a", {"UNSTRUCTURED_TITLE_NON_ALPHA_THRESHOLD": "0"}, True),
+        ("$ 1,234.00 a", {"UNSTRUCTURED_NARRATIVE_TEXT_NON_ALPHA_THRESHOLD": "0"}, True),
+        # -- letters make up 5 of 9 characters, so only the title check can reach spaCy --
+        ("Total 12 34", {"UNSTRUCTURED_NARRATIVE_TEXT_NON_ALPHA_THRESHOLD": "0.8"}, True),
+        ("Total 12 34,", {"UNSTRUCTURED_NARRATIVE_TEXT_NON_ALPHA_THRESHOLD": "0.8"}, False),
+        ("TOTAL 12 34.", {"UNSTRUCTURED_NARRATIVE_TEXT_NON_ALPHA_THRESHOLD": "0.8"}, False),
+        ("Total 12 34 " * 5, {"UNSTRUCTURED_NARRATIVE_TEXT_NON_ALPHA_THRESHOLD": "0.8"}, False),
+        ("Total 12 34", {"UNSTRUCTURED_TITLE_NON_ALPHA_THRESHOLD": "0.8"}, True),
+        ("Zxqv wvutq", {"UNSTRUCTURED_LANGUAGE_CHECKS": "true"}, False),
+        ("Zxqv wvutq", {"UNSTRUCTURED_LANGUAGE_CHECKS": "false"}, True),
+    ],
+)
+def test_is_nlp_candidate_agrees_with_the_checks_that_run_spacy(text, env, expected, monkeypatch):
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+
+    with patch.object(text_type, "sent_tokenize", return_value=[text]) as sent_tokenize:
+        text_type.is_possible_narrative_text(text)
+        text_type.is_possible_title(text)
+
+    assert sent_tokenize.called is expected
+    assert text_type.is_nlp_candidate(text) is expected
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "UNSTRUCTURED_NARRATIVE_TEXT_NON_ALPHA_THRESHOLD",
+        "UNSTRUCTURED_TITLE_NON_ALPHA_THRESHOLD",
+        "UNSTRUCTURED_TITLE_MAX_WORD_LENGTH",
+    ],
+)
+def test_is_nlp_candidate_leaves_an_invalid_threshold_to_the_checks(name, monkeypatch):
+    monkeypatch.setenv(name, "not a number")
+
+    assert text_type.is_nlp_candidate("This is a sentence.") is True

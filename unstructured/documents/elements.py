@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import cached_property
 from types import MappingProxyType
-from typing import Any, Callable, FrozenSet, Iterator, Optional, Sequence, cast
+from typing import Any, Callable, FrozenSet, Iterator, Literal, Optional, Sequence, cast
 
 from typing_extensions import ParamSpec, TypeAlias, TypedDict
 
@@ -456,7 +456,8 @@ class ElementMetadata:
 
     def __getattr__(self, attr_name: str) -> None:
         """Only called when attribute doesn't exist."""
-        if attr_name in self._known_field_names:
+        # The annotations already support membership without a per-instance copy.
+        if attr_name in self.__annotations__:
             return None
         raise AttributeError(f"'ElementMetadata' object has no attribute '{attr_name}'")
 
@@ -528,7 +529,7 @@ class ElementMetadata:
         instance by assignment are not. Note this is a *snapshot* and will not reflect changes that
         occur after this call.
         """
-        known_field_names = self._known_field_names
+        known_field_names = self.__annotations__
         return MappingProxyType(
             {
                 field_name: field_value
@@ -623,6 +624,12 @@ class ConsolidationStrategy(enum.Enum):
     FIRST = "first"
     """Use the first value encountered, omit if not present in any elements."""
 
+    MIN = "min"
+    """Use the minimum non-None value, omit if not present in any elements."""
+
+    MAX = "max"
+    """Use the maximum non-None value, omit if not present in any elements."""
+
     STRING_CONCATENATE = "string_concatenate"
     """Combine the values of this field across elements. Only suitable for fields of `str` type."""
 
@@ -693,12 +700,8 @@ class ConsolidationStrategy(enum.Enum):
             "chunk_index": cls.DROP,  # -- added by chunking, not before --
             "num_carried_over_header_rows": cls.DROP,  # -- added by chunking, not before --
             "url": cls.FIRST,
-            # TODO: ideally a chunk spanning multiple audio segments would keep min(start) and
-            # max(end) across its constituent elements. ConsolidationStrategy currently has no
-            # MIN/MAX variants, so DROP is the safe fallback for now. Add MIN/MAX strategies
-            # and switch these to cls.MIN / cls.MAX when that work is done.
-            "segment_start_seconds": cls.DROP,
-            "segment_end_seconds": cls.DROP,
+            "segment_start_seconds": cls.MIN,
+            "segment_end_seconds": cls.MAX,
             "key_value_pairs": cls.DROP,  # -- only occurs in FormKeysValues --
         }
 
@@ -950,9 +953,12 @@ class Element(abc.ABC):
 
 
 class CheckBox(Element):
-    """A checkbox with an attribute indicating whether its checked or not.
+    """A checkbox or radio button with an attribute indicating whether it is checked.
 
-    Primarily used in documents that are forms.
+    Primarily used in documents that are forms. ``control_type`` defaults to ``"checkbox"``;
+    ``"radio"`` preserves the kind of a detected radio button. Only radio buttons add the
+    optional ``control_type`` field to serialized elements, leaving legacy checkbox dictionaries
+    unchanged. Other control types are not supported.
     """
 
     def __init__(
@@ -963,6 +969,8 @@ class CheckBox(Element):
         checked: bool = False,
         metadata: Optional[ElementMetadata] = None,
         detection_origin: Optional[str] = None,
+        *,
+        control_type: Literal["checkbox", "radio"] = "checkbox",
     ):
         metadata = metadata if metadata else ElementMetadata()
         super().__init__(
@@ -973,6 +981,19 @@ class CheckBox(Element):
             detection_origin=detection_origin,
         )
         self.checked: bool = checked
+        self.control_type = control_type
+
+    _control_type: Literal["checkbox", "radio"] = "checkbox"
+
+    @property
+    def control_type(self) -> Literal["checkbox", "radio"]:
+        return self._control_type
+
+    @control_type.setter
+    def control_type(self, value: Literal["checkbox", "radio"]) -> None:
+        if value not in ("checkbox", "radio"):
+            raise ValueError("control_type must be 'checkbox' or 'radio'")
+        self._control_type = value
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, CheckBox):
@@ -980,6 +1001,7 @@ class CheckBox(Element):
         return all(
             (
                 self.checked == other.checked,
+                self.control_type == other.control_type,
                 self.metadata.coordinates == other.metadata.coordinates,
             )
         )
@@ -989,6 +1011,8 @@ class CheckBox(Element):
         out = super().to_dict()
         out["type"] = "CheckBox"
         out["checked"] = self.checked
+        if self.control_type == "radio":
+            out["control_type"] = self.control_type
         out["element_id"] = self.id
         return out
 

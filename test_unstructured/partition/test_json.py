@@ -22,6 +22,7 @@ from unstructured.chunking import register_chunking_strategy
 from unstructured.chunking.dispatch import reconstruct_table_from_chunks
 from unstructured.chunking.title import chunk_by_title
 from unstructured.documents.elements import (
+    CheckBox,
     CompositeElement,
     Element,
     ElementMetadata,
@@ -840,6 +841,43 @@ def and_it_preserves_that_text_when_reading_from_a_filename_too():
     assert elements[0].text == _ZWS_TEXT
 
 
+# -- non-ASCII text in arbitrary JSON --------------------------------------------------------------
+
+_NON_ASCII_RECORD = {"title": "東京の天気", "city": "São Paulo", "mood": "🙂"}
+_NON_ASCII_RECORD_TEXT = '{\n  "city": "São Paulo",\n  "mood": "🙂",\n  "title": "東京の天気"\n}'
+
+
+@pytest.mark.parametrize("ensure_ascii", [False, True])
+def it_keeps_non_ASCII_characters_in_the_text_of_an_arbitrary_payload(ensure_ascii: bool):
+    # -- the same text whether the payload holds the UTF-8 characters or the escapes that
+    # -- `json.dumps()` writes by default --
+    payload = json.dumps([_NON_ASCII_RECORD], ensure_ascii=ensure_ascii)
+
+    elements = partition_json(file=io.BytesIO(payload.encode("utf-8")))
+
+    assert [e.text for e in elements] == [_NON_ASCII_RECORD_TEXT]
+
+
+def and_it_keeps_them_when_reading_an_arbitrary_payload_from_a_filename(tmp_path: pathlib.Path):
+    path = tmp_path / "record.json"
+    path.write_bytes(json.dumps(_NON_ASCII_RECORD, ensure_ascii=False).encode("utf-8"))
+
+    elements = partition_json(filename=str(path))
+
+    assert [e.text for e in elements] == [_NON_ASCII_RECORD_TEXT]
+
+
+def it_partitions_an_arbitrary_payload_holding_a_lone_surrogate_escape():
+    # -- UTF-8 cannot encode a lone surrogate, so it stays escaped and the element id, hashed
+    # -- from the UTF-8 bytes of the text, can still be computed --
+    value = {"city": "São Paulo", "key": chr(0xD800)}
+
+    elements = partition_json(text=json.dumps(value))
+
+    assert len(elements) == 1
+    assert json.loads(elements[0].text) == value
+
+
 # -- the file-like contract ------------------------------------------------------------------------
 
 
@@ -981,3 +1019,21 @@ def test_empty_json_custom_chunker_receives_final_metadata_and_ids(route, unique
 @pytest.mark.parametrize("text", ["", " \n"])
 def test_blank_json_text_with_empty_filename_is_empty(text):
     assert partition_json(filename="", text=text) == []
+
+
+@pytest.mark.parametrize(
+    "extra", [{}, {"control_type": None}, {"control_type": "checkbox"}, {"control_type": "radio"}]
+)
+def test_partition_json_rehydrates_supported_controls(extra):
+    row = {"type": "CheckBox", "checked": True, **extra}
+    (element,) = partition_json(text=json.dumps([row]))
+    assert isinstance(element, CheckBox)
+    assert element.control_type == (extra.get("control_type") or "checkbox")
+
+
+def test_partition_json_treats_unknown_controls_as_arbitrary_json():
+    row = {"type": "CheckBox", "checked": True, "control_type": "switch"}
+    elements = partition_json(text=json.dumps([row]))
+    assert elements
+    assert all(isinstance(element, Text) for element in elements)
+    assert "switch" in " ".join(element.text for element in elements)
