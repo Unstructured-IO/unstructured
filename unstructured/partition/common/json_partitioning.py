@@ -91,7 +91,11 @@ def is_element_shaped_dict(item: Any) -> bool:
     if item_type in TYPE_TO_TEXT_ELEMENT_MAP:
         return isinstance(item.get("text"), str)
     if item_type == "CheckBox":
-        return isinstance(item.get("checked"), bool)
+        return isinstance(item.get("checked"), bool) and item.get("control_type") in (
+            None,
+            "checkbox",
+            "radio",
+        )
     if item_type == "TableChunk":
         return isinstance(item.get("text"), str)
     return False
