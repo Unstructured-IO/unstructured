@@ -248,8 +248,7 @@ class _RawHtmlAutolinks(Preprocessor):
         r"|<(?P<literal>script|style|textarea|xmp|iframe|noembed|noframes|title)"
         rf"(?=[\s>]){_ATTRIBUTES}"
         r".*?(?:</(?P=literal)\s*>|\Z)"
-        rf"|{_FENCE_PREFIX}(?P<fence>(?P<marker>[`~])(?P=marker){{2,}})(?!(?P=marker))[^\n]*\n"
-        rf".*?(?:{_FENCE_PREFIX}(?P=fence)(?P=marker)* *$|\Z)"
+        rf"|{_FENCE_PREFIX}(?P<fence>`{{3,}}|~{{3,}})(?=[^\n]*\n)"
         r"|(?<![\\`])(?P<ticks>`+)|\\\\"
         r"|(?P<escaped>\\)?<(?:(?P<url>(?:https?|ftps?)://[^\s<>]+)|(?:mailto:)?"
         r"(?P<email>[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9][a-z0-9.-]*))>"
@@ -271,9 +270,9 @@ class _RawHtmlAutolinks(Preprocessor):
         previous: dict[int, int] = {}
         ends: dict[int, int] = {}
         candidates: list[re.Match[str]] = []
-        line_start = scanned = 0
+        line_start = scanned = fence_end = 0
 
-        # Track tags even inside code spans, but only pair backticks in text.
+        # Track HTML inside code spans and fences, but skip links and backticks inside fences.
         for match in self._TOKENS.finditer(block):
             if name := match["tag"]:
                 tag = name.lower()
@@ -282,6 +281,14 @@ class _RawHtmlAutolinks(Preprocessor):
                         protected.append(tag)
                     elif protected and protected[-1] == tag:
                         protected.pop()
+            elif match.start() < fence_end:
+                continue
+            elif fence := match["fence"]:
+                closing = re.compile(
+                    rf"{self._FENCE_PREFIX}{fence[0]}{{{len(fence)},}} *$", re.MULTILINE
+                )
+                end = closing.search(block, match.end())
+                fence_end = end.end() if end else len(block)
             elif (ticks := match["ticks"]) and (not protected or protected == ["a"]):
                 width = len(ticks)
                 if width in previous:

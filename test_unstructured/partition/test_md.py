@@ -3,9 +3,6 @@ from __future__ import annotations
 import io
 import pathlib
 from email.message import EmailMessage
-from statistics import median
-from time import perf_counter
-from timeit import repeat
 from typing import Any
 from unittest.mock import PropertyMock, patch
 
@@ -233,24 +230,35 @@ def test_raw_html_autolinks_bound_line_searches_on_one_line():
     assert block.searched <= len(block)
 
 
-def test_raw_html_autolinks_scale_with_unmatched_backticks():
-    """Compare median time per input character as the number of distinct runs grows."""
-    md = markdown.Markdown()
-    processor = _RawHtmlAutolinks(md)
+def test_raw_html_autolinks_scale_with_unmatched_backticks(monkeypatch):
+    """Visit each distinct run once in a single forward token scan."""
+    processor = _RawHtmlAutolinks(markdown.Markdown())
+    tokens = processor._TOKENS
 
-    def cost(count):
+    class CountingTokens:
+        scans = 0
+
+        def finditer(self, block):
+            self.scans += 1
+            for match in tokens.finditer(block):
+                if match["ticks"]:
+                    widths.append(len(match["ticks"]))
+                yield match
+
+    for count in (48, 192):
+        widths = []
+        counter = CountingTokens()
+        monkeypatch.setattr(processor, "_TOKENS", counter)
         runs = " ".join("`" * n for n in range(1, count + 1))
         block = f"<div>text {runs} <team@example.com></div>"
 
-        def recover():
-            md.htmlStash.rawHtmlBlocks = [block]
-            processor.run([])
+        result = processor._recover(block)
 
-        times = repeat(recover, timer=perf_counter, number=3, repeat=5)
-        assert "mailto:team@example.com" in md.htmlStash.rawHtmlBlocks[0]
-        return median(times) / len(block)
-
-    assert cost(192) < 2 * cost(48)
+        assert counter.scans == 1
+        assert widths == list(range(1, count + 1))
+        assert result == block.replace(
+            "<team@example.com>", '<a href="mailto:team@example.com">team@example.com</a>'
+        )
 
 
 def test_raw_html_autolinks_skip_matching_backtick_runs():
@@ -278,6 +286,40 @@ def test_partition_md_does_not_recover_autolinks_from_fences_left_in_raw_html(pr
     assert [url for e in elements for url in e.metadata.link_urls or []] == [
         "mailto:team@example.com"
     ]
+
+
+def test_partition_md_tracks_anchor_opened_inside_raw_html_fence():
+    """The existing link still includes the text after the fence."""
+    text = (
+        "<div>\n"
+        " ```html\n"
+        '<a href="https://example.org">label\n'
+        " ```\n"
+        "<team@example.com> more</a>\n"
+        "</div>"
+    )
+
+    (element,) = partition_md(text=text, languages=[""])
+
+    assert element.metadata.link_urls == ["https://example.org"]
+    assert element.metadata.link_texts == ["label ``` more"]
+
+
+def test_partition_md_recovers_autolink_after_balanced_anchor_in_raw_html_fence():
+    """Only the address after the fence becomes a link."""
+    text = (
+        "<div>\n"
+        " ```html\n"
+        '<a href="https://example.org">label</a> <hidden@example.com> `\n'
+        " ```\n"
+        "<team@example.com> `\n"
+        "</div>"
+    )
+
+    (element,) = partition_md(text=text, languages=[""])
+
+    assert element.metadata.link_urls == ["https://example.org", "mailto:team@example.com"]
+    assert element.metadata.link_texts == ["label", "team@example.com"]
 
 
 @pytest.mark.parametrize("kind", ["eml", "msg"])
