@@ -802,13 +802,9 @@ class ObjectDetectionPerClassMetricsCalculator(ObjectDetectionMetricsCalculatorB
         return "aggregate-object-detection-metrics-per-class.tsv"
 
     def _process_document(self, doc: Path) -> Optional[list]:
-        """Calculate both class-aggregated and per-class metrics for a single document.
+        """Return one row of per-class scores for a detection dump.
 
-        Args:
-            doc (Path): path to the OD dump file
-
-        Returns:
-            tuple: a tuple of aggregated and per-class metrics for a single document
+        A class outside this document's vocabulary contributes no score to the aggregate.
         """
         try:
             doctype, prediction_file, ground_truth_file = self._get_paths(doc)
@@ -828,19 +824,14 @@ class ObjectDetectionPerClassMetricsCalculator(ObjectDetectionMetricsCalculatorB
             None,  # connector
         ]
 
-        for combined_metric_name in self.supported_metric_names:
-            metric = "_".join(combined_metric_name.split("_")[:-1])
-            class_name = combined_metric_name.split("_")[-1]
+        for column in self.supported_metric_names:
+            metric, class_name = self._metric_columns[column]
             class_metrics = getattr(per_class_metrics, metric)
-            per_class_metrics_row.append(class_metrics[class_name])
+            per_class_metrics_row.append(class_metrics.get(class_name, np.nan))
         return per_class_metrics_row
 
     def _set_supported_metrics(self):
-        """Sets the supported metrics based on the classes found in the ground truth files.
-        The difference between per class and aggregated calculator is that the list of classes
-        (so the metrics) bases on the contents of the GT / prediction files.
-        """
-        metrics = ["f1_score", "precision", "recall", "m_ap"]
+        """Build report columns for the union of all ground-truth vocabularies."""
         classes = set()
         for gt_file in self._ground_truth_paths:
             gt_file_path = self.ground_truths_dir / gt_file
@@ -848,11 +839,13 @@ class ObjectDetectionPerClassMetricsCalculator(ObjectDetectionMetricsCalculatorB
                 gt = json.load(f)
                 gt_classes = gt["object_detection_classes"]
                 classes.update(gt_classes)
-        per_class_metric_names = []
-        for metric in metrics:
-            for class_name in classes:
-                per_class_metric_names.append(f"{metric}_{class_name}")
-        self.per_class_metric_names = sorted(per_class_metric_names)
+        # Both metric and class names can contain underscores, so keep the original keys.
+        self._metric_columns = {
+            f"{metric}_{class_name}": (metric, class_name)
+            for metric in super().supported_metric_names
+            for class_name in classes
+        }
+        self.per_class_metric_names = sorted(self._metric_columns)
 
 
 class ObjectDetectionAggregatedMetricsCalculator(ObjectDetectionMetricsCalculatorBase):
