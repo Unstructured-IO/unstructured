@@ -17,6 +17,7 @@ import pytest
 from unstructured.documents.elements import NarrativeText
 from unstructured.file_utils.model import FileType
 from unstructured.partition.audio import partition_audio
+from unstructured.partition.auto import partition
 
 # ================================================================================================
 # Shared fixtures
@@ -505,6 +506,21 @@ def test_partition_audio_cleans_up_temp_file_when_transcription_raises(mock_get_
 # ================================================================================================
 # MIME type / filetype metadata
 # ================================================================================================
+
+
+@pytest.mark.parametrize("content_type", ["Audio/WebM", "audio/webm;codecs=opus"])
+def test_partition_audio_upload_with_content_type(content_type, mock_stt_agent):
+    """The supplied media type selects the audio partitioner and labels its output."""
+    segments = partition(file=io.BytesIO(bytes(44)), content_type=content_type)
+
+    assert [segment.metadata.filetype for segment in segments] == ["audio/webm"]
+    mock_stt_agent.transcribe_segments.assert_called_once()
+
+
+@pytest.mark.parametrize("content_type", ["audio/webm", "audio/webm;codecs=opus"])
+def test_partition_empty_audio_upload_skips_transcription(content_type, mock_stt_agent):
+    assert partition(file=io.BytesIO(b""), content_type=content_type) == []
+    mock_stt_agent.transcribe_segments.assert_not_called()
 
 
 @patch("unstructured.partition.audio.SpeechToTextAgent.get_agent")

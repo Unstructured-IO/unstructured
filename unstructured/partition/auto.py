@@ -10,7 +10,7 @@ from typing import IO, Any, Callable, Optional
 from typing_extensions import TypeAlias
 
 from unstructured.documents.elements import DataSourceMetadata, Element
-from unstructured.file_utils.filetype import detect_filetype
+from unstructured.file_utils.filetype import detect_filetype, normalize_audio_content_type
 from unstructured.file_utils.model import FileType
 from unstructured.logger import logger
 from unstructured.partition.common import UnsupportedFileFormatError
@@ -176,6 +176,7 @@ def partition(
                 "The headers kwarg is set but the url kwarg is not. "
                 "The headers kwarg will be ignored.",
             )
+        content_type = normalize_audio_content_type(content_type)
         file_type = detect_filetype(
             file_path=filename,
             file=file,
@@ -215,14 +216,19 @@ def partition(
     def augment_metadata(elements: list[Element]) -> list[Element]:
         """Add some metadata fields to each element."""
         for element in elements:
-            element.metadata.url = url
-            element.metadata.data_source = data_source_metadata
+            if url is not None:
+                element.metadata.url = url
+            if data_source_metadata is not None:
+                element.metadata.data_source = data_source_metadata
             # -- an attachment's elements were assigned their own (correct) filetype by the
             # -- nested `partition()` call that produced them; don't re-stamp them with the
             # -- containing document's type (e.g. an attached PDF is not `message/rfc822`).
             # -- Note this cannot key on `.metadata.attached_to_filename`, which is `None`
             # -- whenever the containing document's file-name is unknown. --
             if is_attachment_element(element):
+                continue
+            # -- elements rehydrated from JSON keep the file type of their source document --
+            if file_type in (FileType.JSON, FileType.NDJSON) and element.metadata.filetype:
                 continue
             if content_type is not None:
                 out_filetype = FileType.from_mime_type(content_type)
