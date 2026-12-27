@@ -39,6 +39,7 @@ from test_unstructured.unit_utils import (
     assert_round_trips_through_JSON,
     example_doc_path,
     function_mock,
+    skip_if_parser_drops_control_characters,
 )
 from unstructured.chunking.title import chunk_by_title
 from unstructured.cleaners.core import clean_extra_whitespace
@@ -1684,6 +1685,7 @@ def test_wider_logical_records_match_explicit_padding_at_the_cell_limit(
         partitioner(file=io.BytesIO(data), include_header=include_header)
 
 
+@skip_if_parser_drops_control_characters
 @pytest.mark.parametrize(("partitioner", "sep"), [(partition_csv, ","), (partition_tsv, "\t")])
 @pytest.mark.parametrize("control", ["\x0b", "\x0c", "\x16"])
 def test_control_characters_in_cells_preserve_both_words(partitioner, sep: str, control: str):

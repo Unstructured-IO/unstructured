@@ -7,6 +7,7 @@ import pytest
 from lxml import etree
 from lxml.html import fragment_fromstring
 
+from test_unstructured.unit_utils import skip_if_parser_drops_control_characters
 from unstructured.documents.html_sanitization import (
     ALLOWED_URL_SCHEMES,
     is_event_handler_attribute,
@@ -344,6 +345,7 @@ class DescribeSanitizeHtmlTree:
         )
         assert self._sanitized(table) == table
 
+    @skip_if_parser_drops_control_characters
     def it_replaces_xml_incompatible_characters_in_text_and_tails(self):
         """Keep words apart in cell text, inline tails and the root's own tail."""
         root = fragment_fromstring("<div><td>a\x01b<b>c</b>d\x16e</td>f\x1fg</div>")[0]
