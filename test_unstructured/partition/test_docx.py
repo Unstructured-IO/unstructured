@@ -881,6 +881,30 @@ def test_partition_docx_leaves_out_an_inline_shape_when_a_break_joins_two_words_
     assert partition_docx(path)[0].text == "wag\nwiggle"
 
 
+@pytest.mark.parametrize("break_type", ["page", "column"])
+def test_partition_docx_keeps_words_apart_at_a_break_in_a_header_a_footer_and_a_floating_text_box(
+    tmp_path, break_type: str
+):
+    break_ = _BREAK % break_type
+    document = docx.Document()
+    section = document.sections[0]
+    for part, runs in (
+        (section.header, _r("wag") + break_ + _r("wiggle")),
+        (section.footer, _r("sit") + break_ + _r("stay")),
+    ):
+        part.paragraphs[0]._p.getparent().append(parse_xml(f"<w:p {_W_NS}>{runs}</w:p>"))
+    _add_shape_run(
+        document.add_paragraph("Good dog"),
+        _text_box_xml(f"<w:p>{_r('woof')}{break_}{_r('zoomies')}</w:p>"),
+    )
+    path = str(tmp_path / "breaks.docx")
+    document.save(path)
+
+    texts = [e.text for e in partition_docx(path) if e.text]
+
+    assert texts == ["wag\nwiggle", "Good dog", "woof\nzoomies", "sit\nstay"]
+
+
 def test_partition_docx_leaves_out_a_content_control_that_only_shows_its_placeholder(tmp_path):
     path = _docx_with_body_xml(
         tmp_path,
