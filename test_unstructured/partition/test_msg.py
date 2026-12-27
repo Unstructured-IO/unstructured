@@ -648,6 +648,15 @@ class DescribeMsgPartitionerOptions:
         ]
         assert metadata.bcc_recipient is None
 
+    def it_keeps_a_colon_in_an_unquoted_sender_name(
+        self, request: FixtureRequest, opts_args: dict[str, Any]
+    ):
+        property_mock(request, Message, "sender", return_value="Support: EMEA")
+        opts_args["file_path"] = example_doc_path("fake-email.msg")
+        opts = MsgPartitionerOptions(**opts_args)
+
+        assert opts.extra_msg_metadata.sent_from == ["Support: EMEA"]
+
     def it_keeps_a_quote_inside_an_address_comment_from_merging_recipients(
         self, opts_args: dict[str, Any]
     ):
@@ -893,8 +902,21 @@ class DescribeMsgPartitionerOptions:
         ),
         (
             "Bob [a, b] <bob@example.com>, alice@example.com",
-            ["Bob [a, b] <bob@example.com>", "alice@example.com"],
+            ["Bob [a", "b] <bob@example.com>", "alice@example.com"],
         ),
+        (
+            "Bob [ext <bob@example.com>, Alice [EXT] <alice@example.com>, carol@example.com",
+            ["Bob [ext <bob@example.com>", "Alice [EXT] <alice@example.com>", "carol@example.com"],
+        ),
+        (
+            'Bob [ext <bob@example.com>, "Support ] Team" <alice@example.com>',
+            ["Bob [ext <bob@example.com>", '"Support ] Team" <alice@example.com>'],
+        ),
+        ("a@[192.0.2.1, Team [ops]: b@example.com;", ["a@[192.0.2.1", "b@example.com"]),
+        ("Support: EMEA", ["Support: EMEA"]),
+        ("Support:", ["Support:"]),
+        ("ACME: Billing <billing@acme.com>", ["ACME: Billing <billing@acme.com>"]),
+        ("a@example.com, (desk, b@example.com", ["a@example.com", "(desk, b@example.com"]),
     ],
 )
 def test_split_addresses(addresses: str, expected_value: list[str]):
@@ -904,3 +926,9 @@ def test_split_addresses(addresses: str, expected_value: list[str]):
 @pytest.mark.parametrize("address", ['"Doe, John" <john@example.com>', "john@example.com"])
 def test_split_addresses_splits_a_long_list_in_one_pass(address: str):
     assert _split_addresses(", ".join([address] * 20_000)) == [address] * 20_000
+
+
+@pytest.mark.parametrize("addresses", ["[" + "," * 20_000 + "]", "a@[1," * 5_000])
+def test_split_addresses_stays_linear_on_unclosed_brackets(addresses: str):
+    """An unclosed bracket does not rescan the rest of the header at every comma."""
+    _split_addresses(addresses)

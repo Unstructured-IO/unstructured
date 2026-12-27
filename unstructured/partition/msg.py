@@ -87,30 +87,33 @@ def _split_addresses(addresses: str) -> list[str]:
     `undisclosed-recipients:;` contributes nothing, and so does a blank entry from a doubled or
     trailing comma. A comment with no mailbox, such as the `(team)` after a group's semicolon or
     the only contents of `undisclosed-recipients: (hidden);`, is not an address. A comment that
-    follows a mailbox, such as `alice@example.com (desk)`, stays with that mailbox. An unclosed
-    `[` does not hide the next address: a comma or group end still separates recipients when the
-    bracket does not close before the next mailbox. A closed domain literal is left intact. This
-    is one forward pass over the value, with a short lookahead only for an unclosed bracket.
+    follows a mailbox, such as `alice@example.com (desk)`, stays with that mailbox. A square
+    bracket opens a domain literal only when the literal closes before a comma, quote, comment,
+    or angle bracket. Otherwise `[` is ordinary text, so an unclosed bracket does not hide the
+    next address. A colon opens a group only when a semicolon follows it with no other group
+    colon in between. An unquoted colon in a display name, such as `Support: EMEA`, stays part
+    of that name. This is a linear scan.
     """
     parts: list[str] = []
     start = 0
     in_quotes = False
     in_angles = False
-    in_domain = False
     in_group = False
     comment_depth = 0
     escaped = False
+    group_colons = _group_colon_indexes(addresses)
 
     def take(end: int) -> None:
-        nonlocal start, in_domain
+        nonlocal start
         part = addresses[start:end].strip().strip(",")
         if part and not _is_comment_only(part):
             parts.append(part)
         start = end + 1
-        # A comma is not legal inside a domain literal; the next address starts outside one.
-        in_domain = False
 
-    for i, ch in enumerate(addresses):
+    i = 0
+    length = len(addresses)
+    while i < length:
+        ch = addresses[i]
         if escaped:
             escaped = False
         elif ch == "\\" and (in_quotes or comment_depth):
@@ -122,48 +125,92 @@ def _split_addresses(addresses: str) -> list[str]:
         elif ch == ")" and comment_depth:
             comment_depth -= 1
         elif comment_depth:
-            continue
+            pass
         elif ch == '"':
             in_quotes = True
         elif ch == "<":
             in_angles = True
         elif ch == ">" and in_angles:
             in_angles = False
-        elif ch == "[":
-            in_domain = True
-        elif ch == "]" and in_domain:
-            in_domain = False
-        elif ch == ":" and not in_angles and not in_group and not in_domain:
+        elif ch == "[" and not in_angles:
+            literal = _DOMAIN_LITERAL.match(addresses, i)
+            if literal:
+                i = literal.end() - 1
+        elif ch == ":" and not in_angles and not in_group and i in group_colons:
             # Group display-name is not an address. Members start after the colon.
             in_group = True
             start = i + 1
-        elif (
-            ch == ";"
-            and in_group
-            and (not in_domain or not _bracket_closes_before_next_mailbox(addresses, i))
-        ):
+        elif ch == ";" and in_group:
             take(i)
             in_group = False
-        elif ch == "," and (not in_domain or not _bracket_closes_before_next_mailbox(addresses, i)):
+        elif ch == ",":
             take(i)
+        i += 1
     tail = addresses[start:].strip().strip(",")
     if tail and not _is_comment_only(tail):
         parts.append(tail)
     return parts
 
 
-def _bracket_closes_before_next_mailbox(addresses: str, index: int) -> bool:
-    """True when a `]` closes the open bracket before another mailbox starts.
+_DOMAIN_LITERAL = re.compile(r"\[[^][\\,\"()<>]*\]")
 
-    A comma inside a closed domain literal stays inside that address. A comma after an unclosed
-    `[` is the next address boundary, because no `]` appears before the following `@`.
+
+def _group_colon_indexes(addresses: str) -> set[int]:
+    """Indexes of colons that open a group, each closed by a later semicolon.
+
+    A colon is a group only when a semicolon follows and no other top-level colon sits between
+    them. `Support: EMEA` has no semicolon, so its colon is part of the name. Colons inside
+    quotes, comments, angle brackets, and domain literals are ignored.
     """
-    rest = addresses[index + 1 :]
-    close = rest.find("]")
-    if close == -1:
-        return False
-    at = rest.find("@")
-    return at == -1 or close < at
+    colons: list[int] = []
+    semicolons: list[int] = []
+    in_quotes = False
+    in_angles = False
+    comment_depth = 0
+    escaped = False
+    i = 0
+    length = len(addresses)
+    while i < length:
+        ch = addresses[i]
+        if escaped:
+            escaped = False
+        elif ch == "\\" and (in_quotes or comment_depth):
+            escaped = True
+        elif in_quotes:
+            in_quotes = ch != '"'
+        elif ch == "(":
+            comment_depth += 1
+        elif ch == ")" and comment_depth:
+            comment_depth -= 1
+        elif comment_depth:
+            pass
+        elif ch == '"':
+            in_quotes = True
+        elif ch == "<":
+            in_angles = True
+        elif ch == ">" and in_angles:
+            in_angles = False
+        elif ch == "[" and not in_angles:
+            literal = _DOMAIN_LITERAL.match(addresses, i)
+            if literal:
+                i = literal.end() - 1
+        elif not in_angles and ch == ":":
+            colons.append(i)
+        elif not in_angles and ch == ";":
+            semicolons.append(i)
+        i += 1
+
+    groups: set[int] = set()
+    semicolon_at = 0
+    for index, colon in enumerate(colons):
+        while semicolon_at < len(semicolons) and semicolons[semicolon_at] < colon:
+            semicolon_at += 1
+        if semicolon_at == len(semicolons):
+            break
+        next_colon = colons[index + 1] if index + 1 < len(colons) else length
+        if semicolons[semicolon_at] < next_colon:
+            groups.add(colon)
+    return groups
 
 
 def _is_comment_only(part: str) -> bool:
@@ -193,7 +240,8 @@ def _is_comment_only(part: str) -> bool:
         if ch.isspace() or ch == ",":
             continue
         return False
-    return True
+    # -- an unclosed comment is kept as text rather than dropped as comment-only --
+    return comment_depth == 0
 
 
 class MsgPartitionerOptions:
