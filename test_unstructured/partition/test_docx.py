@@ -724,6 +724,32 @@ def test_partition_docx_reads_a_page_or_column_break_that_joins_two_words_as_a_n
     assert [e.text for e in elements] == expected
 
 
+@pytest.mark.parametrize(
+    ("before", "shape_runs", "after", "expected"),
+    [
+        (_r("wag"), _r("box"), _BREAK % "page" + _r("wiggle"), "wagbox\nwiggle"),
+        (_r("wag") + _BREAK % "page", _r("box"), _r("wiggle"), "wag\nboxwiggle"),
+        (_r("wag "), _r("box"), _BREAK % "page" + _r("wiggle"), "wag box\nwiggle"),
+        (_r("wag") + _BREAK % "page", _r("box"), _r(" wiggle"), "wag\nbox wiggle"),
+        (_r("wag"), _BREAK % "column" + _r("box"), "", "wag\nbox"),
+        # -- the words are apart already --
+        (_r("wag"), _r("box "), _BREAK % "page" + _r("wiggle"), "wagbox wiggle"),
+        (_r("wag") + _BREAK % "page", _r(" box"), _r("wiggle"), "wag boxwiggle"),
+        # -- the paragraph is not split at a rendered page-break in the shape --
+        (_r("wag"), _RENDERED_BREAK, _BREAK % "page" + _r("wiggle"), "wag\nwiggle"),
+    ],
+)
+def test_partition_docx_includes_the_text_of_an_inline_shape_when_a_break_joins_two_words(
+    tmp_path, before: str, shape_runs: str, after: str, expected: str
+):
+    shape_xml = _drawingml_text_box_xml(f"<w:p>{shape_runs}</w:p>", placement="inline")
+    paragraph_xml = f"<w:p {_SHAPE_NS}>{before}<w:r>{shape_xml}</w:r>{after}</w:p>"
+
+    [element] = partition_docx(_docx_with_body_xml(tmp_path, paragraph_xml))
+
+    assert element.text == expected
+
+
 def test_partition_docx_reads_a_document_with_a_page_break_outside_a_paragraph(tmp_path):
     body_xml = f'<w:ins {_W_NS} w:id="1" w:author="x">{_BREAK % "page"}</w:ins>'
 
@@ -750,6 +776,20 @@ def test_partition_docx_keeps_words_apart_at_a_rendered_page_break_in_a_table_ce
     table = partition_docx(path)[0]
 
     assert table.text == expected
+
+
+def test_partition_docx_leaves_out_an_inline_shape_when_a_break_joins_two_words_in_a_table_cell(
+    tmp_path,
+):
+    shape_xml = _drawingml_text_box_xml(f"<w:p>{_r('box ')}</w:p>", placement="inline")
+    runs = f"{_r('wag')}<w:r>{shape_xml}</w:r>{_BREAK % 'page'}{_r('wiggle')}"
+    path = _docx_with_body_xml(
+        tmp_path,
+        f"<w:tbl {_SHAPE_NS}><w:tblGrid/><w:tr><w:tc><w:p>{runs}</w:p></w:tc></w:tr></w:tbl>",
+    )
+
+    # -- the text of a cell does not have the text of an inline shape --
+    assert partition_docx(path)[0].text == "wag\nwiggle"
 
 
 def test_partition_docx_leaves_out_a_content_control_that_only_shows_its_placeholder(tmp_path):

@@ -1569,17 +1569,26 @@ def _render_breaks_between_words(root: BaseOxmlElement) -> None:
     body: at a rendered page-break in a run, or after a hyperlink that contains one.
     """
     breaks = root.xpath('.//w:r/w:br[@w:type="page" or @w:type="column"]')
-    for p in dict.fromkeys(p for br in breaks for p in br.xpath("ancestor::w:p[1]")):
+    # -- a break in an inline shape is part of the text of each paragraph around it --
+    for p in dict.fromkeys(p for br in breaks for p in br.xpath("ancestor::w:p")):
         is_in_body = p.getparent().tag == qn("w:body")
+        # -- the items that make up the text of `p`, in order. It has the text of inline shapes in
+        # -- the body and in text boxes, see `_paragraph_text()`, but not in cells and headers. --
+        items = (
+            _PARAGRAPH_TEXT_XPATH(p, depth=_text_box_depth(p))
+            if is_in_body or p.getparent().tag == qn("w:txbxContent")
+            else p.xpath("w:r | w:hyperlink")
+        )
         # -- the last break since the last character, when that character is part of a word --
         after_word, break_ = False, None
-        for item in p.xpath("w:r | w:hyperlink"):
+        for item in items:
+            splits_paragraph = is_in_body and item.getparent() is p
             for e in item.xpath(
                 "(self::w:r | w:r)/*[self::w:t or self::w:tab or self::w:ptab or self::w:br"
                 " or self::w:cr or self::w:noBreakHyphen or self::w:lastRenderedPageBreak]"
             ):
                 if e.tag == qn("w:lastRenderedPageBreak"):
-                    if is_in_body and item.tag == qn("w:r"):
+                    if splits_paragraph and item.tag == qn("w:r"):
                         after_word, break_ = False, None
                 elif text := str(e):
                     if break_ is not None and not text[0].isspace():
@@ -1587,7 +1596,7 @@ def _render_breaks_between_words(root: BaseOxmlElement) -> None:
                     after_word, break_ = not text[-1].isspace(), None
                 elif e.tag == qn("w:br") and after_word:
                     break_ = e
-            if is_in_body and item.xpath("self::w:hyperlink/w:r/w:lastRenderedPageBreak"):
+            if splits_paragraph and item.xpath("self::w:hyperlink/w:r/w:lastRenderedPageBreak"):
                 after_word, break_ = False, None
 
 
