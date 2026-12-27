@@ -495,8 +495,9 @@ def partition_pptx(
 ) -> list[Element]:
     """Partition PowerPoint document in .pptx format into its document elements.
 
-    External click hyperlinks in titles, body paragraphs and table cells are retained,
-    with character offsets into the emitted element text. Internal slide actions remain text.
+    External click hyperlinks in titles, body paragraphs, table cells and slide notes are
+    retained, with character offsets into the emitted element text. Internal slide actions
+    remain text.
 
     Each paragraph of a SmartArt graphic becomes a `ListItem`, in the order of its text pane.
 
@@ -773,15 +774,20 @@ class _PptxPartitioner:
         for index, paragraph in enumerate(notes_text_frame.paragraphs):
             if index:
                 offset += 1
-            paragraph_metadata = self._paragraph_metadata(paragraph, category_depth=0)
+            try:
+                paragraph_metadata = self._paragraph_metadata(paragraph, category_depth=0)
+            except PythonPptxError:
+                # -- invalid run formatting must not fail the presentation; the notes text stays --
+                paragraph_metadata = ElementMetadata()
             contents.extend(paragraph_metadata.emphasized_text_contents or [])
             tags.extend(paragraph_metadata.emphasized_text_tags or [])
+            kept_text = raw.strip()
             for link in paragraph_metadata.links or []:
                 start = link["start_index"] + offset - lead
-                text = link["text"] or ""
-                if start < 0 or start + len(text) > kept:
-                    continue
-                links.append(Link(text=text, url=link["url"], start_index=start))
+                end = min(start + len(link["text"] or ""), kept)
+                start = max(start, 0)
+                if start < end:
+                    links.append(Link(text=kept_text[start:end], url=link["url"], start_index=start))
             offset += len(_break_lines(paragraph.text))
         metadata.emphasized_text_contents = contents or None
         metadata.emphasized_text_tags = tags or None

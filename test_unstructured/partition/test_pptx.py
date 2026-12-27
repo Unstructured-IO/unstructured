@@ -2917,6 +2917,62 @@ def test_partition_pptx_keeps_links_and_emphasis_in_slide_notes(tmp_path: pathli
     assert notes.metadata.emphasized_text_tags == ["b"]
 
 
+def test_partition_pptx_keeps_notes_when_a_run_has_invalid_bold(tmp_path: pathlib.Path):
+    """Invalid bold formatting in notes does not fail the presentation."""
+    filename = str(tmp_path / "notes-bad-bold.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    run = slide.notes_slide.notes_text_frame.paragraphs[0].add_run()
+    run.text = "note text"
+    run._r.get_or_add_rPr().set("b", "on")
+    presentation.save(filename)
+
+    notes = partition_pptx(filename, include_slide_notes=True)[0]
+
+    assert notes.text == "note text"
+
+
+def test_partition_pptx_clips_a_notes_link_that_reaches_a_trimmed_edge(tmp_path: pathlib.Path):
+    """A notes link that includes the space removed by strip keeps the visible link text."""
+    filename = str(tmp_path / "notes-edge-link.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    paragraph = slide.notes_slide.notes_text_frame.paragraphs[0]
+    paragraph.add_run().text = "Read the "
+    linked = paragraph.add_run()
+    linked.text = "guide "
+    linked.hyperlink.address = "https://notes.example"
+    presentation.save(filename)
+
+    notes = partition_pptx(filename, include_slide_notes=True)[0]
+
+    assert notes.text == "Read the guide"
+    (link,) = notes.metadata.links
+    assert link["text"] == "guide"
+    assert notes.text[link["start_index"] : link["start_index"] + len(link["text"])] == "guide"
+
+
+def test_partition_pptx_offsets_a_notes_link_in_a_later_paragraph(tmp_path: pathlib.Path):
+    """A link in a later notes paragraph is offset past the earlier paragraphs."""
+    filename = str(tmp_path / "notes-second-link.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    frame = slide.notes_slide.notes_text_frame
+    frame.paragraphs[0].text = "intro"
+    frame.add_paragraph()
+    linked = frame.add_paragraph().add_run()
+    linked.text = "guide"
+    linked.hyperlink.address = "https://notes.example"
+    presentation.save(filename)
+
+    notes = partition_pptx(filename, include_slide_notes=True)[0]
+
+    assert notes.text == "intro\n\nguide"
+    (link,) = notes.metadata.links
+    assert link["start_index"] == len("intro\n\n")
+    assert notes.text[link["start_index"] :] == "guide"
+
+
 def test_partition_pptx_reads_line_breaks_as_newlines(tmp_path: pathlib.Path):
     """A line break (Shift+Enter) reaches the text as a newline, not as a vertical tab."""
     filename = str(tmp_path / "test-line-breaks.pptx")
