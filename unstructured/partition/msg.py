@@ -402,6 +402,7 @@ class _AttachmentPartitioner:
             _ = opts.extra_msg_metadata
         except (
             LookupError,
+            OverflowError,
             TypeError,
             UnicodeDecodeError,
             UnrecognizedCodePageError,
@@ -421,7 +422,13 @@ class _AttachmentPartitioner:
         stream is 24 bytes, not 32: it lacks 8 reserved bytes at the end ([MS-OXMSG] 2.4.1.2).
         `Message` expects the longer header, so those bytes are added here.
         """
-        if self._attachment.properties.int_prop_value(PID_ATTACH_METHOD) != _ATTACH_EMBEDDED_MSG:
+        try:
+            attach_method = self._attachment.properties.int_prop_value(PID_ATTACH_METHOD)
+        except (LookupError, OverflowError, UnicodeDecodeError):
+            # -- a value that can't be read does not make the attachment a message --
+            return None
+
+        if attach_method != _ATTACH_EMBEDDED_MSG:
             return None
 
         storage = cast(Storage, self._attachment._storage)  # pyright: ignore[reportPrivateUsage]

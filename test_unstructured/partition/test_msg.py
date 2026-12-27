@@ -8,6 +8,8 @@ from typing import Any
 import pytest
 from oxmsg import Message
 from oxmsg.attachment import Attachment
+from oxmsg.domain.constants import PID_ATTACH_METHOD
+from oxmsg.properties import Properties
 
 from test_unstructured.unit_utils import (
     FixtureRequest,
@@ -16,6 +18,7 @@ from test_unstructured.unit_utils import (
     assert_round_trips_through_JSON,
     example_doc_path,
     function_mock,
+    method_mock,
     property_mock,
 )
 from unstructured.chunking.title import chunk_by_title
@@ -329,6 +332,7 @@ def test_partition_msg_does_not_partition_an_attached_message_when_attachments_a
         ("subject", "Test Email", KeyError("__substg1.0_0037001F")),
         ("recipients", (), KeyError("__properties_version1.0")),
         ("recipients", (), TypeError("unsupported operand type(s) for &: 'str' and 'int'")),
+        ("recipients", (), OverflowError("date value out of range")),
     ],
 )
 def test_partition_msg_skips_a_damaged_attached_message(
@@ -357,6 +361,27 @@ def test_partition_msg_keeps_an_attached_message_with_an_out_of_range_sent_date(
     )
 
     assert [e.text for e in partition_msg(path)] == expected
+
+
+@pytest.mark.parametrize(
+    "error", [KeyError("__substg1.0_3705001F"), OverflowError("date value out of range")]
+)
+def test_partition_msg_partitions_an_attached_file_whose_attach_method_is_damaged(
+    request: FixtureRequest, error: Exception
+):
+    int_prop_value = Properties.int_prop_value
+
+    def raise_for_attach_method(self: Properties, pid: int) -> int | None:
+        if pid == PID_ATTACH_METHOD:
+            raise error
+        return int_prop_value(self, pid)
+
+    method_mock(request, Properties, "int_prop_value", side_effect=raise_for_attach_method)
+
+    elements = partition_msg(example_doc_path("fake-email-attachment.msg"))
+
+    assert elements[-1].text == "Hey this is a fake attachment!"
+    assert elements[-1].metadata.filename == "fake-attachment.txt"
 
 
 # -- .metadata.filename --------------------------------------------------------------------------
