@@ -70,7 +70,11 @@ class _CodeLineFinder(Preprocessor):
 
     # -- `fenced_code` also accepts backticks in the attributes, like "```{.py title="`a`"}" --
     FENCE_RE = re.compile(r"[ ]{0,3}(`{3,}(?=[^`]*$|[ ]*\{.*\}[ ]*$)|~{3,})")
-    HTML_RE = re.compile(r"[ ]{0,3}<(!--|/?[a-zA-Z][a-zA-Z0-9]*(?![^\s/>]))")
+    HTML_RE = re.compile(
+        r"[ ]{0,3}<(!--|!\[CDATA\[|\?|![a-zA-Z]|/?[a-zA-Z][a-zA-Z0-9]*(?![^\s/>]))"
+    )
+    # -- what ends the raw HTML that is not in a tag; the last one is a declaration --
+    HTML_ENDS = {"!--": "-->", "![CDATA[": r"\]\]>", "?": r"\?>", "!": ">"}
     BLANK_RE = re.compile(r"[ ]*$")
 
     def __init__(self, md: markdown.Markdown, code_lines: set[str]):
@@ -154,11 +158,14 @@ class _CodeLineFinder(Preprocessor):
             return re.compile(rf"[ ]{{0,3}}{fence}{fence[0]}*[ ]*$")
 
         match = self.HTML_RE.match(line, start)
-        tag = match.group(1).lstrip("/").lower() if match else ""
-        if tag in ("!--", "pre", "script", "style", "textarea"):
+        start_text = match.group(1) if match else ""
+        tag = start_text.lstrip("/").lower()
+        if start_text.startswith(("!", "?")):
+            end = self.HTML_ENDS.get(start_text, self.HTML_ENDS["!"])
+            end_re = re.compile(f".*{end}")
+        elif tag in ("pre", "script", "style", "textarea"):
             # -- an end tag can have more in it, like "</script >" --
-            end = "-->" if tag == "!--" else rf"</{tag}(?:[\s/>]|$)"
-            end_re = re.compile(f".*{end}", re.IGNORECASE)
+            end_re = re.compile(rf".*</{tag}(?:[\s/>]|$)", re.IGNORECASE)
         elif self.md.is_block_level(tag):
             end_re = self.BLANK_RE
         else:
@@ -167,25 +174,32 @@ class _CodeLineFinder(Preprocessor):
 
 
 class _FencePreprocessor(Preprocessor):
-    """Rewrites the fences of a code block that `fenced_code` would not recognize.
+    """Stores a code block that `fenced_code` would not recognize, as `fenced_code` stores others.
 
     Any text can follow the language on an opening fence, e.g. "```python title="app.py"", and the
     closing fence can be indented or longer. The `fenced_code` extension only accepts its own
     options and an identical closing fence. It would not recognize the block and could read one of
     its fences as the start of another block, turning the text up to the next fence into code.
+
+    Each of these blocks is given to `fenced_code` alone, with fences it accepts. A placeholder
+    takes the place of the block, so its fences can't pair with any other line.
     """
 
     OPENING_RE = re.compile(r"(?P<fence>`{3,}|~{3,})(?P<short>[ ]*\.?[\w#.+-]*).*")
 
-    def __init__(self, md: markdown.Markdown, code_line_finder: _CodeLineFinder):
+    def __init__(
+        self,
+        md: markdown.Markdown,
+        code_line_finder: _CodeLineFinder,
+        fenced_code: FencedBlockPreprocessor,
+    ):
         super().__init__(md)
         self.code_line_finder = code_line_finder
+        self.fenced_code = fenced_code
 
     def run(self, lines: list[str]) -> list[str]:
-        out = list(lines)
-        # -- a length that no other fence has, so that no other line can end or start these blocks
-        used = {len(fence) for line in lines for fence in re.findall("`{3,}|~{3,}", line)}
-        length = next(n for n in itertools.count(3) if n not in used)
+        out: list[str] = []
+        next_idx = 0
         for start, end in self.code_line_finder.fenced_blocks:
             match = self.OPENING_RE.fullmatch(lines[start])
             assert match is not None
@@ -194,8 +208,15 @@ class _FencePreprocessor(Preprocessor):
             if is_accepted and lines[end].rstrip(" ") == fence:
                 continue
             info = lines[start][len(fence) :] if is_accepted else match["short"]
-            out[start], out[end] = fence[0] * length + info, fence[0] * length
-        return out
+            code = lines[start + 1 : end]
+            # -- The shortest fence that is not in the code. The length only depends on this block,
+            # -- so many short blocks can't each get a long fence.
+            used = {len(f) for line in code for f in re.findall("`{3,}|~{3,}", line)}
+            fence = fence[0] * next(n for n in itertools.count(3) if n not in used)
+            out += lines[next_idx:start]
+            out += self.fenced_code.run([fence + info, *code, fence])
+            next_idx = end + 1
+        return out + lines[next_idx:]
 
     @staticmethod
     def _is_accepted(line: str, fence: str) -> bool:
@@ -285,12 +306,12 @@ class _ListOrTableAfterTextExtension(Extension):
         md.preprocessors.register(code_line_finder, "code_line_finder", 26)
         # -- another extension can register its own preprocessor, which may use the whole info
         # -- string --
-        if (
-            "fenced_code_block" in md.preprocessors
-            and type(md.preprocessors["fenced_code_block"]) is FencedBlockPreprocessor
-        ):
-            # -- runs right after the one above, because it has the same priority --
-            md.preprocessors.register(_FencePreprocessor(md, code_line_finder), "fence", 26)
+        if "fenced_code_block" in md.preprocessors:
+            fenced_code = md.preprocessors["fenced_code_block"]
+            if type(fenced_code) is FencedBlockPreprocessor:
+                fence_preprocessor = _FencePreprocessor(md, code_line_finder, fenced_code)
+                # -- runs right after the one above, because it has the same priority --
+                md.preprocessors.register(fence_preprocessor, "unstructured_fence", 26)
         # -- just before the paragraph processor (10) --
         md.parser.blockprocessors.register(
             _ListOrTableAfterTextProcessor(md.parser, code_lines), "list_or_table_after_text", 12

@@ -10,6 +10,7 @@ import pytest
 from markdown.blockprocessors import UListProcessor
 from markdown.extensions import Extension
 from markdown.extensions.fenced_code import FencedBlockPreprocessor, FencedCodeExtension
+from markdown.postprocessors import Postprocessor
 from markdown.preprocessors import Preprocessor
 from pytest_mock import MockFixture
 
@@ -987,6 +988,111 @@ def test_partition_md_does_not_open_a_block_in_raw_html(start: str, end: str, bl
         (ElementType.TITLE, "Visible"),
         (ElementType.NARRATIVE_TEXT, "Start the server."),
         (ElementType.CODE_SNIPPET, "independent"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [
+        ("<![CDATA[", "]]>"),
+        ("<?php", "?>"),
+        ("<!DOCTYPE html", ">"),
+        ("   <![CDATA[ a > b", "c ]]> d"),
+        ("<?php $a->b();", "$c ?> d"),
+    ],
+)
+@pytest.mark.parametrize("info", ["", 'py title="a.py"'])
+def test_partition_md_does_not_read_a_code_fence_in_other_raw_html(start: str, end: str, info: str):
+    """`info` is for the block after the raw HTML. The one in it has a title."""
+    raw_html = f'{start}\n```py title="raw.py"\nraw = 1\n  ```\n{end}'
+    text = f"{raw_html}\n\n## Next\n\nStart the server.\n\n```{info}\nx = 1\n```\n"
+    raw_html_seen: list[str] = []
+
+    class RawHtmlExtension(Extension):
+        def extendMarkdown(self, md: markdown.Markdown) -> None:
+            class RawHtmlPostprocessor(Postprocessor):
+                def run(self, text: str) -> str:
+                    raw_html_seen.extend(md.htmlStash.rawHtmlBlocks)
+                    return text
+
+            md.postprocessors.register(RawHtmlPostprocessor(md), "raw_html_seen", 0)
+
+    elements = partition_md(text=text, extensions=["fenced_code", RawHtmlExtension()])
+
+    assert [(e.category, e.text) for e in elements[-3:]] == [
+        (ElementType.TITLE, "Next"),
+        (ElementType.NARRATIVE_TEXT, "Start the server."),
+        (ElementType.CODE_SNIPPET, "x = 1"),
+    ]
+    assert [e for e in elements if e.category == ElementType.CODE_SNIPPET] == [elements[-1]]
+    assert any('```py title="raw.py"\nraw = 1\n  ```' in block for block in raw_html_seen)
+
+
+def test_partition_md_does_not_make_many_short_blocks_longer_because_of_other_fences():
+    """Every fence length up to 300 is in the first block, which none of the others depend on."""
+    fences = "\n".join("`" * n for n in range(3, 301))
+    block = '```py title="a.py"\nx = 1\n```\n\n'
+    text = f"~~~\n{fences}\n~~~\n\n{block * 500}"
+    lengths: list[int] = []
+
+    class LengthPreprocessor(Preprocessor):
+        def run(self, lines: list[str]) -> list[str]:
+            lengths.append(len("\n".join(lines)))
+            return lines
+
+    class LengthExtension(Extension):
+        def extendMarkdown(self, md: markdown.Markdown) -> None:
+            # -- before and after the blocks are stored, and before `fenced_code` (25) --
+            md.preprocessors.register(LengthPreprocessor(md), "length_before", 27)
+            md.preprocessors.register(LengthPreprocessor(md), "length_after", 25.5)
+
+    elements = partition_md(text=text, extensions=["fenced_code", LengthExtension()])
+
+    assert [e.text for e in elements] == [fences] + ["x = 1"] * 500
+    before, after = lengths
+    assert after <= before
+
+
+def test_partition_md_runs_a_preprocessor_named_fence_from_another_extension():
+    class FencePreprocessor(Preprocessor):
+        def run(self, lines: list[str]) -> list[str]:
+            return [line.replace("NAME", "app") for line in lines]
+
+    class FenceExtension(Extension):
+        def extendMarkdown(self, md: markdown.Markdown) -> None:
+            md.preprocessors.register(FencePreprocessor(md), "fence", 28)
+
+    elements = partition_md(
+        text='Run NAME.\n\n```py title="a.py"\nimport NAME\n```\n',
+        extensions=["fenced_code", FenceExtension()],
+    )
+
+    assert [(e.category, e.text) for e in elements] == [
+        (ElementType.NARRATIVE_TEXT, "Run app."),
+        (ElementType.CODE_SNIPPET, "import app"),
+    ]
+
+
+def test_partition_md_closes_a_markdown_example_at_an_indented_fence_in_it():
+    """As in CommonMark, an example with a fence in it needs a longer fence around it."""
+    example = "1. Install it:\n\n   ```sh\n   npm i\n   ```\n\n2. Run it."
+    after = "\n\n## Next\n\nStart the server.\n\n```\nx = 1\n```\n"
+
+    short = partition_md(text=f'```md title="a.md"\n{example}\n```{after}')
+    long = partition_md(text=f'````md title="a.md"\n{example}\n````{after}')
+
+    assert [(e.category, e.text) for e in short] == [
+        (ElementType.CODE_SNIPPET, "1. Install it:\n\n   ```sh\n   npm i"),
+        (ElementType.LIST_ITEM, "Run it."),
+        # -- the example's own closing fence now starts a block --
+        (ElementType.CODE_SNIPPET, "## Next\n\nStart the server.\n"),
+        (ElementType.UNCATEGORIZED_TEXT, "x = 1 ```"),
+    ]
+    assert [(e.category, e.text) for e in long] == [
+        (ElementType.CODE_SNIPPET, example),
+        (ElementType.TITLE, "Next"),
+        (ElementType.NARRATIVE_TEXT, "Start the server."),
+        (ElementType.CODE_SNIPPET, "x = 1"),
     ]
 
 
