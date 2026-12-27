@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import xml.etree.ElementTree as etree
+from html import escape
 from typing import IO, Any, Optional
 
 import markdown
@@ -235,6 +236,55 @@ class _ListOrTableAfterTextExtension(Extension):
         )
 
 
+class _RawHtmlAutolinks(Preprocessor):
+    """Render autolinks in raw Markdown blocks that bypass inline parsing."""
+
+    _BLOCK = re.compile(r"<(?:details|div|section|blockquote)(?=[\s>])", re.IGNORECASE)
+    _ATTRIBUTES = r"""(?:"[^"]*"|'[^']*'|[^'"<>])*>"""
+    _FENCE_PREFIX = r"^ {0,3}(?:> {0,3})*"
+    _TOKENS = re.compile(
+        r"<!--.*?(?:--!?>|\Z)|<!\[CDATA\[.*?(?:\]\]>|\Z)|<\?.*?(?:\?>|\Z)"
+        rf"|<(?P<literal>a|code|pre|script|style|textarea|kbd|samp)(?=[\s>]){_ATTRIBUTES}"
+        r".*?(?:</(?P=literal)\s*>|\Z)"
+        rf"|{_FENCE_PREFIX}(?P<fence>(?P<marker>[`~])(?P=marker){{2,}})(?!(?P=marker))[^\n]*\n"
+        rf".*?(?:{_FENCE_PREFIX}(?P=fence)(?P=marker)* *$|\Z)"
+        r"|(?<![\\`])(?P<ticks>`+)(?!`).+?(?<!`)(?P=ticks)(?!`)|\\[\\<]"
+        r"|<(?:(?P<url>(?:https?|ftps?)://[^\s<>]+)|(?:mailto:)?"
+        r"(?P<email>[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9][a-z0-9.-]*))>"
+        rf"|</?[a-z][\w:.-]*(?=[\s/>]){_ATTRIBUTES}|<![a-z]{_ATTRIBUTES}",
+        re.IGNORECASE | re.MULTILINE | re.DOTALL,
+    )
+
+    def run(self, lines: list[str]) -> list[str]:
+        """Update the raw HTML stash after Markdown extracts it."""
+        blocks = self.md.htmlStash.rawHtmlBlocks
+        for index, block in enumerate(blocks):
+            if isinstance(block, str) and self._BLOCK.match(block):
+                blocks[index] = self._TOKENS.sub(self._render_link, block)
+        return lines
+
+    @staticmethod
+    def _render_link(match: re.Match[str]) -> str:
+        """Keep all tokens except standalone autolinks exactly as written."""
+        if email := match.group("email"):
+            text, href = email, f"mailto:{email}"
+        elif url := match.group("url"):
+            text = href = url
+        else:
+            return match[0]
+        line_start = match.string.rfind("\n", 0, match.start()) + 1
+        if match.string.startswith("    ", line_start):
+            return match[0]
+        return f'<a href="{escape(href)}">{escape(text, quote=False)}</a>'
+
+
+class _RawHtmlAutolinksExtension(Extension):
+    """Run autolink recovery immediately after Markdown stashes raw HTML."""
+
+    def extendMarkdown(self, md: markdown.Markdown) -> None:
+        md.preprocessors.register(_RawHtmlAutolinks(md), "raw_html_autolinks", 19)
+
+
 def _validate_markdown_extensions(extensions: Any) -> list[Any]:
     """Return ``extensions`` if it is a list of strings and/or ``Extension`` instances.
 
@@ -303,6 +353,9 @@ def partition_md(
     configured ``markdown.extensions.Extension`` instances. The default is
     ``["tables", "fenced_code"]``. Pass e.g. ``extensions=["tables"]`` if you need the legacy
     behavior where ``#`` inside unfenced content is parsed as a heading (see #4006).
+
+    Email and URL autolinks in raw ``details``, ``div``, ``section``, and ``blockquote`` blocks
+    are extracted as visible text and links.
     """
     # -- an empty document yields no elements, like the other text-based partitioners --
     if text == "" and file is None and filename is None and url is None:
@@ -340,7 +393,10 @@ def partition_md(
         kwargs.pop("extensions", _DEFAULT_MARKDOWN_EXTENSIONS)
     )
 
-    html = markdown.markdown(text, extensions=[*extensions, _ListOrTableAfterTextExtension()])
+    html = markdown.markdown(
+        text,
+        extensions=[*extensions, _ListOrTableAfterTextExtension(), _RawHtmlAutolinksExtension()],
+    )
 
     html_kwargs: dict[str, Any] = {
         "text": html,
