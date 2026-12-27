@@ -139,6 +139,49 @@ def test_raw_html_autolinks_respect_protected_context(protected):
     ]
 
 
+@pytest.mark.parametrize(
+    "content",
+    [
+        '`<a href="https://example.org">label` <team@example.com></a>',
+        '<a href="https://example.org">`label</a> <team@example.com>`',
+        '`<span title="`">label</span> <team@example.com>`',
+        "`<!-- ` --> <team@example.com>`",
+    ],
+    ids=["opening-tag", "closing-tag", "attribute", "comment"],
+)
+def test_partition_md_tracks_html_inside_code_spans(content):
+    elements = partition_md(text=f"<div>{content} <out@example.com></div>", languages=[""])
+
+    expected = ["https://example.org"] if "<a " in content else []
+    assert [url for e in elements for url in e.metadata.link_urls or []] == [
+        *expected,
+        "mailto:out@example.com",
+    ]
+
+
+def test_partition_md_ignores_backticks_in_literal_html_code():
+    elements = partition_md(text="<div><code>`</code> <out@example.com> `</div>", languages=[""])
+
+    assert [url for e in elements for url in e.metadata.link_urls or []] == [
+        "mailto:out@example.com"
+    ]
+
+
+def test_raw_html_autolinks_bound_line_searches_on_one_line():
+    class Block(str):
+        searched = 0
+
+        def rfind(self, sub, start=0, end=None):
+            self.searched += (len(self) if end is None else end) - start
+            return super().rfind(sub, start, end)
+
+    block = Block("<div>" + "<a@b.co> " * 4096 + "</div>")
+    result = _RawHtmlAutolinks(markdown.Markdown())._recover(block)
+
+    assert result.count("mailto:a@b.co") == 4096
+    assert block.searched <= len(block)
+
+
 def test_raw_html_autolinks_scale_with_unmatched_backticks():
     """Compare median time per input character as the number of distinct runs grows."""
     md = markdown.Markdown()

@@ -265,20 +265,14 @@ class _RawHtmlAutolinks(Preprocessor):
 
     def _recover(self, block: str) -> str:
         """Skip code spans and protected HTML while preserving the original markup."""
-        # Each run can close the preceding run of the same width, even across shorter runs.
+        protected: list[str] = []
         previous: dict[int, int] = {}
         ends: dict[int, int] = {}
-        for run in re.finditer(r"`+", block):
-            width = run.end() - run.start()
-            if width in previous:
-                ends[previous[width]] = run.end()
-            previous[width] = run.start()
+        candidates: list[re.Match[str]] = []
+        line_start = scanned = 0
 
-        protected: list[str] = []
-        parts: list[str] = []
-        pos = start = 0
-        while match := self._TOKENS.search(block, pos):
-            pos = match.end()
+        # Track tags even inside code spans, but only pair backticks in text.
+        for match in self._TOKENS.finditer(block):
             if name := match["tag"]:
                 tag = name.lower()
                 if tag in {"a", "code", "pre", "kbd", "samp"}:
@@ -286,13 +280,31 @@ class _RawHtmlAutolinks(Preprocessor):
                         protected.append(tag)
                     elif protected and protected[-1] == tag:
                         protected.pop()
-            elif not protected:
-                if match["ticks"]:
-                    pos = ends.get(match.start(), pos)
-                elif match["email"] or match["url"]:
-                    parts.append(block[start : match.start()])
-                    parts.append(self._render_link(match))
-                    start = pos
+            elif (ticks := match["ticks"]) and (not protected or protected == ["a"]):
+                width = len(ticks)
+                if width in previous:
+                    ends[previous[width]] = match.end()
+                previous[width] = match.start()
+                candidates.append(match)
+            elif not protected and (match["email"] or match["url"]):
+                newline = block.rfind("\n", scanned, match.start())
+                scanned = match.end()
+                if newline != -1:
+                    line_start = newline + 1
+                if not block.startswith("    ", line_start):
+                    candidates.append(match)
+
+        parts: list[str] = []
+        start = code_end = 0
+        for match in candidates:
+            if match.start() < code_end:
+                continue
+            if match["ticks"]:
+                code_end = ends.get(match.start(), match.end())
+            else:
+                parts.append(block[start : match.start()])
+                parts.append(self._render_link(match))
+                start = match.end()
 
         return "".join(parts) + block[start:]
 
@@ -304,9 +316,6 @@ class _RawHtmlAutolinks(Preprocessor):
         elif url := match.group("url"):
             text = href = url
         else:
-            return match[0]
-        line_start = match.string.rfind("\n", 0, match.start()) + 1
-        if match.string.startswith("    ", line_start):
             return match[0]
         return f'<a href="{escape(href)}">{escape(text, quote=False)}</a>'
 
