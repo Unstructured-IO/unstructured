@@ -199,6 +199,7 @@ def paddle_recognizer(monkeypatch):
     recognizer = MagicMock()
     monkeypatch.setenv("OCR_AGENT", OCR_AGENT_PADDLE)
     monkeypatch.setattr(OCRAgentPaddle, "load_agent", lambda self, language: recognizer)
+    monkeypatch.setattr("unstructured.partition.strategies.dependency_exists", lambda dep: True)
     OCRAgent.get_instance.cache_clear()
     yield recognizer
     OCRAgent.get_instance.cache_clear()
