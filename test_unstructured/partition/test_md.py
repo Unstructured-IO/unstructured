@@ -22,7 +22,7 @@ from test_unstructured.unit_utils import (
 from unstructured.chunking.title import chunk_by_title
 from unstructured.documents.elements import ElementType, Title
 from unstructured.partition.html import partition_html
-from unstructured.partition.md import partition_md
+from unstructured.partition.md import _bare_line, _CodeLineFinder, partition_md
 from unstructured.partition.utils.constants import UNSTRUCTURED_INCLUDE_DEBUG_METADATA
 
 
@@ -973,6 +973,70 @@ def test_partition_md_does_not_open_a_block_at_the_closing_fence_of_an_indented_
         (ElementType.NARRATIVE_TEXT, "Stop the server."),
         (ElementType.CODE_SNIPPET, "npm stop"),
     ]
+
+
+@pytest.mark.parametrize(
+    "stray",
+    [
+        "  ```bash\nnpm i\n```",
+        "  ````md\n```js\nx = 1\n```\n````",
+        "<!--\n```bash\nnpm i\n-->",
+        "<pre>\n```bash\nnpm i\n</pre>",
+        # -- the second line would end the block if only the first one were left alone --
+        "<!--\n~~~\n```\n-->",
+    ],
+)
+@pytest.mark.parametrize("n_strays", [1, 2])
+def test_partition_md_does_not_pair_a_stray_fence_with_a_block_after_a_rewritten_one(
+    stray: str, n_strays: int
+):
+    blocks = (
+        '\n\n## Configure\n\n```yaml title="config.yml"\nport: 80\n```\n\n'
+        "## Run\n\nStart the server.\n\n```bash\nnpm start\n```\n\n"
+    )
+
+    elements = partition_md(text=(stray + blocks) * n_strays)
+
+    expected = [
+        (ElementType.TITLE, "Configure"),
+        (ElementType.CODE_SNIPPET, "port: 80"),
+        (ElementType.TITLE, "Run"),
+        (ElementType.NARRATIVE_TEXT, "Start the server."),
+        (ElementType.CODE_SNIPPET, "npm start"),
+    ]
+    actual = [(e.category, e.text) for e in elements]
+    assert actual[-5:] == expected
+    assert [e for e in actual if e in expected] == expected * n_strays
+
+
+def test_partition_md_keeps_a_fence_in_a_details_element_with_a_blank_line_in_its_code():
+    """The code goes on after the blank line, although the raw HTML ends there."""
+    text = (
+        "<details>\n```bash\nnpm i\n\nnpm t\n```\n</details>\n\n"
+        "## Run\n\nStart the server.\n\n```bash\nnpm start\n```\n"
+    )
+
+    elements = partition_md(text=text)
+
+    assert [(e.category, e.text) for e in elements] == [
+        (ElementType.CODE_SNIPPET, "npm i\n\nnpm t"),
+        (ElementType.TITLE, "Run"),
+        (ElementType.NARRATIVE_TEXT, "Start the server."),
+        (ElementType.CODE_SNIPPET, "npm start"),
+    ]
+
+
+@pytest.mark.parametrize("start", ["<?php", "<![CDATA[", "<!DOCTYPE html"])
+def test_code_line_finder_does_not_read_the_rest_as_raw_html_when_it_never_ends(start: str):
+    """Some versions of Python read the rest as raw HTML, so this doesn't look at the elements."""
+    code_lines: set[str] = set()
+    finder = _CodeLineFinder(markdown.Markdown(), code_lines)
+
+    finder.run([start, "echo 1;", "", "Fruit:", "- apple", "- pear"])
+    assert code_lines == set()
+
+    finder.run([start, "echo 1;", "", "Fruit:", "]]> ?>", "- pear"])
+    assert code_lines == {_bare_line(start), "echo 1;", "", "Fruit:", "]]> ?"}
 
 
 @pytest.mark.parametrize(("start", "end"), [("<!--", "-->"), ("<pre>", "</pre>")])

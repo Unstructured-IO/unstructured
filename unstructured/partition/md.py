@@ -74,7 +74,7 @@ class _CodeLineFinder(Preprocessor):
         r"[ ]{0,3}<(!--|!\[CDATA\[|\?|![a-zA-Z]|/?[a-zA-Z][a-zA-Z0-9]*(?![^\s/>]))"
     )
     # -- what ends the raw HTML that is not in a tag; the last one is a declaration --
-    HTML_ENDS = {"!--": "-->", "![CDATA[": r"\]\]>", "?": r"\?>", "!": ">"}
+    HTML_ENDS = {"!--": "-->", "![CDATA[": "]]>", "?": "?>", "!": ">"}
     BLANK_RE = re.compile(r"[ ]*$")
 
     def __init__(self, md: markdown.Markdown, code_lines: set[str]):
@@ -82,11 +82,22 @@ class _CodeLineFinder(Preprocessor):
         self.code_lines = code_lines
         # -- the first and last line of each fenced code block that starts at the margin --
         self.fenced_blocks: list[tuple[int, int]] = []
+        # -- the same for other code and raw HTML, and whether a blank line ends it --
+        self.other_blocks: list[tuple[int, int, bool]] = []
+        # -- the last line with each of `HTML_ENDS` --
+        self.last_html_ends: dict[str, int] = {}
 
     def run(self, lines: list[str]) -> list[str]:
         self.code_lines.clear()
         self.fenced_blocks.clear()
-        fence_idx: int | None = None
+        self.other_blocks.clear()
+        self.last_html_ends = {
+            end: idx
+            for idx, line in enumerate(lines)
+            for end in self.HTML_ENDS.values()
+            if end in line
+        }
+        block_idx = 0
         # -- what the line is in, outermost first: 0 for a blockquote, otherwise the number of
         # -- columns a list item is indented by --
         containers: list[int] = []
@@ -107,16 +118,18 @@ class _CodeLineFinder(Preprocessor):
 
             if end_re is None:
                 start = self._add_containers(line, start, containers)
-                end_re = self._find_end(line, start)
+                end_re = self._find_end(line, start, idx)
                 if end_re is not None:
                     self.code_lines.add(_bare_line(line))
-                    fence_idx = idx if line.startswith(("`", "~")) else None
+                    block_idx = idx
                 continue
             self.code_lines.add(_bare_line(line))
             if end_re.match(line, start):
+                if lines[block_idx].startswith(("`", "~")):
+                    self.fenced_blocks.append((block_idx, idx))
+                else:
+                    self.other_blocks.append((block_idx, idx, end_re is self.BLANK_RE))
                 end_re = None
-                if fence_idx is not None:
-                    self.fenced_blocks.append((fence_idx, idx))
 
         return lines
 
@@ -151,7 +164,7 @@ class _CodeLineFinder(Preprocessor):
                 return start
             start = match.end()
 
-    def _find_end(self, line: str, start: int) -> re.Pattern[str] | None:
+    def _find_end(self, line: str, start: int, idx: int) -> re.Pattern[str] | None:
         """What ends the code or raw HTML that starts on this line and goes on after it."""
         if match := self.FENCE_RE.match(line, start):
             fence = match.group(1)
@@ -162,7 +175,10 @@ class _CodeLineFinder(Preprocessor):
         tag = start_text.lstrip("/").lower()
         if start_text.startswith(("!", "?")):
             end = self.HTML_ENDS.get(start_text, self.HTML_ENDS["!"])
-            end_re = re.compile(f".*{end}")
+            if start_text != "!--" and self.last_html_ends.get(end, -1) < idx:
+                # -- it never ends, so only some versions of Python read the rest as raw HTML --
+                return None
+            end_re = re.compile(f".*{re.escape(end)}")
         elif tag in ("pre", "script", "style", "textarea"):
             # -- an end tag can have more in it, like "</script >" --
             end_re = re.compile(rf".*</{tag}(?:[\s/>]|$)", re.IGNORECASE)
@@ -183,6 +199,9 @@ class _FencePreprocessor(Preprocessor):
 
     Each of these blocks is given to `fenced_code` alone, with fences it accepts. A placeholder
     takes the place of the block, so its fences can't pair with any other line.
+
+    A line at the margin can also look like an opening fence when it ends an indented block or is in
+    raw HTML. Such a line is indented by a space, so that it can't pair with a fence after it.
     """
 
     OPENING_RE = re.compile(r"(?P<fence>`{3,}|~{3,})(?P<short>[ ]*\.?[\w#.+-]*).*")
@@ -198,6 +217,10 @@ class _FencePreprocessor(Preprocessor):
         self.fenced_code = fenced_code
 
     def run(self, lines: list[str]) -> list[str]:
+        lines = lines.copy()
+        for idx in self._stray_fences(lines):
+            lines[idx] = f" {lines[idx]}"
+
         out: list[str] = []
         next_idx = 0
         for start, end in self.code_line_finder.fenced_blocks:
@@ -217,6 +240,29 @@ class _FencePreprocessor(Preprocessor):
             out += self.fenced_code.run([fence + info, *code, fence])
             next_idx = end + 1
         return out + lines[next_idx:]
+
+    def _stray_fences(self, lines: list[str]) -> list[int]:
+        """The lines that `fenced_code` would pair with a fence outside of the block they are in."""
+        strays: list[int] = []
+        for start, end, is_ended_by_blank in self.code_line_finder.other_blocks:
+            last_idx = {lines[idx].rstrip(" "): idx for idx in range(start, end + 1)}
+            idx = start
+            while idx <= end:
+                match = self.OPENING_RE.fullmatch(lines[idx])
+                if match and self._is_accepted(lines[idx], match["fence"]):
+                    fence = match["fence"]
+                    if last_idx.get(fence, -1) > idx:
+                        idx = next(
+                            i for i in range(idx + 1, end + 1) if lines[i].rstrip(" ") == fence
+                        )
+                    elif is_ended_by_blank:
+                        # -- For `fenced_code` the block goes on after the blank line, e.g. in a
+                        # -- `<details>`, so the blocks after this one may start at the wrong lines.
+                        return strays
+                    else:
+                        strays.append(idx)
+                idx += 1
+        return strays
 
     @staticmethod
     def _is_accepted(line: str, fence: str) -> bool:
