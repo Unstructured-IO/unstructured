@@ -4507,3 +4507,60 @@ def test_row_grid_width_normalizes_nonpositive_grid_span():
     grid_span.set(qn("w:val"), "-2")
     assert grid_span.get(qn("w:val")) == "-2"
     assert _row_grid_width(table.rows[0]) == 1
+
+
+def _build_oversized_text_docx(size_bytes: int = 11 * 1024 * 1024) -> io.BytesIO:
+    """Build an in-memory DOCX whose body contains a single XML text node larger than 10 MB."""
+    import zipfile
+
+    base_buf = io.BytesIO()
+    doc = docx.Document()
+    doc.add_paragraph("PLACEHOLDER")
+    doc.save(base_buf)
+    base_buf.seek(0)
+
+    out_buf = io.BytesIO()
+    payload = b"A" * size_bytes
+    with (
+        zipfile.ZipFile(base_buf, "r") as zin,
+        zipfile.ZipFile(out_buf, "w", zipfile.ZIP_DEFLATED) as zout,
+    ):
+        for item in zin.infolist():
+            data = zin.read(item.filename)
+            if item.filename == "word/document.xml":
+                data = data.replace(b"PLACEHOLDER", payload)
+            zout.writestr(item, data)
+    out_buf.seek(0)
+    return out_buf
+
+
+def test_partition_docx_oversized_xml_node_requires_huge_tree_opt_in(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from lxml import etree
+
+    monkeypatch.delenv("UNSTRUCTURED_DOCX_HUGE_TREE", raising=False)
+    oversized = _build_oversized_text_docx()
+    with pytest.raises(etree.XMLSyntaxError) as exc_info:
+        partition_docx(file=oversized)
+    assert any(
+        "UNSTRUCTURED_DOCX_HUGE_TREE=1" in note for note in getattr(exc_info.value, "__notes__", [])
+    )
+
+
+def test_partition_docx_oversized_xml_node_succeeds_with_huge_tree_and_restores_parser(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from lxml import etree
+
+    size_bytes = 11 * 1024 * 1024
+    oversized = _build_oversized_text_docx(size_bytes)
+    monkeypatch.setenv("UNSTRUCTURED_DOCX_HUGE_TREE", "1")
+    elements = partition_docx(file=oversized)
+    assert len(elements) == 1
+    assert len(elements[0].text) == size_bytes
+
+    monkeypatch.delenv("UNSTRUCTURED_DOCX_HUGE_TREE", raising=False)
+    oversized.seek(0)
+    with pytest.raises(etree.XMLSyntaxError):
+        partition_docx(file=oversized)
