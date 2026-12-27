@@ -60,7 +60,7 @@ def test_markdown_url_honors_an_explicit_encoding(encoding, monkeypatch):
     response.headers["Content-Type"] = "text/markdown"
     response.encoding = "utf-8"
     response._content = text.encode(encoding)
-    monkeypatch.setattr("unstructured.partition.md.safe_get", lambda url: response)
+    monkeypatch.setattr("unstructured.partition.md.safe_get", lambda url, **kwargs: response)
 
     elements = partition_md(url="https://example.test/doc.md", encoding=encoding, languages=[""])
 
@@ -80,7 +80,7 @@ def test_markdown_url_does_not_silently_replace_invalid_bytes(monkeypatch):
     response.status_code = 200
     response.headers["Content-Type"] = "text/markdown"
     response._content = b"\xff"
-    monkeypatch.setattr("unstructured.partition.md.safe_get", lambda url: response)
+    monkeypatch.setattr("unstructured.partition.md.safe_get", lambda url, **kwargs: response)
 
     with pytest.raises(UnicodeDecodeError):
         partition_md(url="https://example.test/doc.md", encoding="utf-8", languages=[""])

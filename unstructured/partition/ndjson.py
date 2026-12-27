@@ -17,6 +17,7 @@ from typing import IO, Any, Optional
 from unstructured.chunking.dispatch import chunk
 from unstructured.documents.elements import Element, Text, assign_and_map_hash_ids
 from unstructured.file_utils.model import FileType
+from unstructured.file_utils.ndjson import parse_line, split_lines
 from unstructured.partition.common.common import add_element_metadata, exactly_one
 from unstructured.partition.common.json_partitioning import (
     is_element_shaped_dict,
@@ -92,10 +93,10 @@ def partition_ndjson(
 
     values: list[Any] = []
     try:
-        for line in file_text.splitlines():
+        for line in split_lines(file_text):
             if not line.strip():
                 continue
-            values.append(loads_strict_json(line))
+            values.extend(parse_line(line, loads_strict_json))
     except (json.JSONDecodeError, RecursionError):
         raise ValueError("Not a valid ndjson")
 
