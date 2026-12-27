@@ -400,6 +400,7 @@ def test_partition_email_reads_windows_1252_text_in_a_part_labelled_as_iso_8859_
         ("iso-8859-2", b"Sto z\xb3oty \x80", "Sto złoty \x80"),
         # -- Windows-1252 does not define 0x81, so the whole part is still read as ISO-8859-1 --
         ("iso-8859-1", b"Coste: 50 \x80 \x81", "Coste: 50 \x80 \x81"),
+        ("iso-8859-1", b"Coste: 50 \xc2\x81", "Coste: 50 Â\x81"),
     ],
 )
 def test_partition_email_keeps_reading_other_text_in_its_declared_charset(
@@ -424,6 +425,12 @@ def test_partition_email_keeps_reading_other_text_in_its_declared_charset(
         # -- these Windows-1252 bytes are also valid UTF-8, for "JOSɒS" and "CAFɅ" --
         ("JOSÉ’S", "cp1252"),
         ("CAFÉ…", "cp1252"),
+        ("café…”", "cp1252"),
+        ("čaj", "utf-8"),
+        ("cœur", "utf-8"),
+        # -- bytes C2 80 are "Â€" in Windows-1252 and a control character in UTF-8 --
+        ("50 Â€", "cp1252"),
+        ("payé 50 \x80", "utf-8"),
         # -- bytes C3 94 are "Ô" in UTF-8 and "Ã”" in Windows-1252 --
         ("METRÔ", "utf-8"),
         ("“IRMÃ”, disse", "cp1252"),
@@ -442,14 +449,24 @@ def test_partition_email_tells_UTF_8_from_windows_1252_in_a_part_labelled_as_iso
     assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == text
 
 
-def test_partition_email_reads_an_ambiguous_pair_labelled_as_iso_8859_1_as_UTF_8():
-    # -- a known limit: these bytes can also be "IRMÃ”" in Windows-1252 --
+@pytest.mark.parametrize(
+    ("payload", "expected_value"),
+    [
+        # -- a known limit: can also be "IRMÃ”" in Windows-1252 --
+        (b"IRM\xc3\x94", "IRMÔ"),
+        # -- can also be "one" and "two" with the control character U+0085 between them in UTF-8 --
+        (b"one\xc2\x85two", "oneÂ…two"),
+    ],
+)
+def test_partition_email_chooses_one_reading_of_ambiguous_bytes_labelled_as_iso_8859_1(
+    payload: bytes, expected_value: str
+):
     msg = EmailMessage()
     msg["Subject"] = "Meeting"
-    msg.set_content(b"IRM\xc3\x94", maintype="text", subtype="plain", cte="base64")
+    msg.set_content(payload, maintype="text", subtype="plain", cte="base64")
     msg.set_param("charset", "iso-8859-1")
 
-    assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == "IRMÔ"
+    assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == expected_value
 
 
 def test_partition_email_reads_windows_1252_text_in_a_text_attachment_labelled_as_iso_8859_1():
