@@ -648,10 +648,9 @@ class _AttachmentPartitioner:
         """The original name of the attached file, `None` if not present in the MIME part."""
         return self._attachment.get_filename()
 
-    @cached_property
-    def _decoded_message_bytes(self) -> bytes | None:
+    @staticmethod
+    def _base64_message_child(part: Message) -> Message | None:
         """Python leaves the Base64 text of an attached email in a headerless child."""
-        part = self._attachment
         if (
             part.get_content_type() not in ("message/global", "message/rfc822")
             or part.get("Content-Transfer-Encoding", "").strip().lower() != "base64"
@@ -660,7 +659,13 @@ class _AttachmentPartitioner:
             return None
 
         child = part.get_payload(0)
-        if not isinstance(child, Message) or child.keys():
+        return child if isinstance(child, Message) and not child.keys() else None
+
+    @cached_property
+    def _decoded_message_bytes(self) -> bytes | None:
+        """Decoded bytes of a Base64-wrapped email, if valid."""
+        child = self._base64_message_child(self._attachment)
+        if child is None:
             return None
         payload = child.get_payload(decode=True)
         if not isinstance(payload, bytes):
@@ -712,8 +717,12 @@ class _AttachmentPartitioner:
         enclosed email is partitioned on its own.
         """
         enclosed = copy.deepcopy(message)
+        base64_child = None
         for part in enclosed.walk():
             if part.is_multipart():
+                base64_child = _AttachmentPartitioner._base64_message_child(part)
+                continue
+            if part is base64_child:
                 continue
             # -- the same test for Base64 that `get_payload(decode=True)` makes --
             if str(part.get("Content-Transfer-Encoding", "")).lower() == "base64":

@@ -1030,7 +1030,9 @@ def test_partition_email_does_not_raise_on_multipart_attachment():
 
 @pytest.mark.parametrize("subtype", ["global", "rfc822"])
 @pytest.mark.parametrize("filename", [None, "forward.eml"])
-def test_partition_email_decodes_base64_message_attachment(subtype, filename):
+@pytest.mark.parametrize("forwarded", [False, True])
+@pytest.mark.parametrize("linesep", [b"\n", b"\r\n"])
+def test_partition_email_decodes_base64_message_attachment(subtype, filename, forwarded, linesep):
     """Decode the enclosing part before reading the inner message and its own encoding."""
     inner = EmailMessage()
     inner["MIME-Version"] = "1.0"
@@ -1046,7 +1048,13 @@ def test_partition_email_decodes_base64_message_attachment(subtype, filename):
         cte="base64",
     )
 
-    elements = partition_email(file=io.BytesIO(outer.as_bytes()))
+    if forwarded:
+        envelope = EmailMessage()
+        envelope.add_attachment(outer)
+        outer = envelope
+
+    data = outer.as_bytes().replace(b"\n", linesep)
+    elements = partition_email(file=io.BytesIO(data))
 
     assert [e.text for e in elements] == ["See below.", "Invoice attached."]
     assert elements[1].metadata.subject == "Café"
@@ -1076,13 +1084,24 @@ def test_fragmented_base64_message_has_bounded_decode_memory():
     assert peak - start < 4 * len(payload)
 
 
-def test_partition_email_does_not_decode_invalid_base64_message():
-    """A non-alphabet character must not be silently discarded to create a message."""
+def test_partition_email_skips_empty_base64_message():
+    outer = EmailMessage()
+    outer.set_content("See below.")
+    outer.add_attachment(b"", maintype="message", subtype="rfc822", cte="base64")
+
+    elements = partition_email(file=io.BytesIO(outer.as_bytes(policy=email.policy.SMTP)))
+
+    assert [e.text for e in elements] == ["See below."]
+
+
+@pytest.mark.parametrize("template", ["!{}", "{}="])
+def test_partition_email_does_not_decode_invalid_base64_message(template):
+    """Invalid characters and excess padding must preserve the original text."""
     outer = EmailMessage()
     outer.set_content("See below.")
     outer.add_attachment(b"", maintype="message", subtype="rfc822")
     part = next(outer.iter_attachments())
-    payload = "!" + base64.b64encode(b"Subject: Test\n\nHello").decode("ascii")
+    payload = template.format(base64.b64encode(b"Subject: Test\n\nHello").decode("ascii"))
     part.set_payload(payload)
 
     elements = partition_email(file=io.BytesIO(outer.as_bytes()))
