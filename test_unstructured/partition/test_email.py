@@ -26,7 +26,9 @@ from unstructured.chunking.title import chunk_by_title
 from unstructured.cleaners.core import group_broken_paragraphs
 from unstructured.documents.elements import (
     CompositeElement,
+    DataSourceMetadata,
     Element,
+    ElementMetadata,
     ListItem,
     NarrativeText,
     Table,
@@ -41,6 +43,7 @@ from unstructured.partition.email import (
     _unwrap_flowed_text,  # pyright: ignore[reportPrivateUsage]
     partition_email,
 )
+from unstructured.staging.base import elements_to_json
 
 EXPECTED_OUTPUT = [
     NarrativeText(text="This is a test email to use for unit tests."),
@@ -297,6 +300,102 @@ def test_partition_email_reads_cp949_hangul_in_a_text_attachment_labelled_as_euc
 
     attached = [e.text for e in elements if e.metadata.filename == "notes.txt"]
     assert attached == ["똠방각하 뷁 회의 안내"]
+
+
+@pytest.mark.parametrize("charset", ["gb2312", "euc-cn"])
+@pytest.mark.parametrize("subtype", ["plain", "html"])
+@pytest.mark.parametrize("cte", ["base64", "quoted-printable"])
+def test_partition_email_reads_gbk_text_in_a_part_labelled_as_gb2312(
+    charset: str, subtype: str, cte: str
+):
+    # -- "镕" is in GBK (code page 936) but not in GB 2312 --
+    text = "朱镕基总理访问东京"
+    body = text if subtype == "plain" else f"<html><body><p>{text}</p></body></html>"
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content(body.encode("gbk"), maintype="text", subtype=subtype, cte=cte)
+    msg.set_param("charset", charset)
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()))
+
+    assert elements[0].text == text
+
+
+# -- strict GB 2312 must come first: GBK would read "・" and "―" as "·" and "—", and the bytes of
+# -- "通知" are valid UTF-8 too --
+@pytest.mark.parametrize("text", ["北京・上海―东京", "通知"])
+def test_partition_email_keeps_reading_valid_gb2312_as_gb2312(text: str):
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content(text.encode("gb2312"), maintype="text", subtype="plain", cte="base64")
+    msg.set_param("charset", "gb2312")
+
+    assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == text
+
+
+def test_partition_email_replaces_only_the_undecodable_bytes_of_a_damaged_gb2312_part():
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    # -- the second byte of "第" is missing in both places. GB 18030, a larger superset, would read
+    # -- the two bytes left and the digits after them as one character --
+    damaged = "第".encode("gbk")[:1]
+    payload = "朱镕基 ".encode("gbk") + damaged + b"1" + damaged + b"2" + "章".encode("gbk")
+    msg.set_content(payload, maintype="text", subtype="plain", cte="base64")
+    msg.set_param("charset", "gb2312")
+
+    assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == "朱镕基 \ufffd1\ufffd2章"
+
+
+@pytest.mark.parametrize("bom", [b"", b"\xef\xbb\xbf"])
+def test_partition_email_reads_UTF_8_text_in_a_part_labelled_as_gb2312(bom: bytes):
+    # -- GBK would read the last byte of "中" and the "a" after it as one character --
+    text = "版本中abc"
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content(bom + text.encode("utf-8"), maintype="text", subtype="plain", cte="base64")
+    msg.set_param("charset", "gb2312")
+
+    assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == text
+
+
+def test_partition_email_reads_gbk_text_in_a_text_attachment_labelled_as_gb2312():
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content("See the attached notes.")
+    msg.add_attachment(
+        "朱镕基总理访问东京".encode("gbk"),
+        maintype="text",
+        subtype="plain",
+        filename="notes.txt",
+    )
+    attachment = next(msg.iter_attachments())
+    attachment.set_param("charset", "gb2312")
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()), process_attachments=True)
+
+    attached = [e.text for e in elements if e.metadata.filename == "notes.txt"]
+    assert attached == ["朱镕基总理访问东京"]
+
+
+def test_partition_email_ignores_the_charset_label_of_an_attachment_that_is_not_text():
+    # -- the label holds a NUL character, for which `codecs.lookup()` raises ValueError --
+    raw = (
+        b"Subject: Meeting\n"
+        b"MIME-Version: 1.0\n"
+        b"Content-Type: multipart/mixed; boundary=XX\n\n"
+        b"--XX\n"
+        b"Content-Type: text/plain\n\n"
+        b"See the attached notes.\n"
+        b"--XX\n"
+        b"Content-Type: application/octet-stream; charset*=us-ascii''a%00b\n"
+        b'Content-Disposition: attachment; filename="notes.txt"\n\n'
+        b"The meeting is on Monday.\n"
+        b"--XX--\n"
+    )
+
+    elements = partition_email(file=io.BytesIO(raw), process_attachments=True)
+
+    assert [e.text for e in elements] == ["See the attached notes.", "The meeting is on Monday."]
 
 
 @pytest.mark.parametrize("charset", [None, "us-ascii"])
@@ -818,6 +917,46 @@ def test_partition_email_also_partitions_attachments_when_so_instructed():
         NarrativeText("Below is an example of an odd filename"),
         Title("Odd filename"),
     ]
+
+
+@pytest.mark.parametrize("data_source_metadata", [None, DataSourceMetadata(version="2")])
+@pytest.mark.parametrize("is_nested", [False, True])
+def test_partition_email_does_not_take_url_or_data_source_from_an_attachment(
+    data_source_metadata: DataSourceMetadata | None, is_nested: bool
+):
+    element = NarrativeText(
+        "The quick brown fox jumps over the lazy dog.",
+        metadata=ElementMetadata(
+            data_source=DataSourceMetadata(permissions_data=[{"read": ["everyone"]}]),
+            url="https://example.com/report.pdf",
+        ),
+    )
+    msg = EmailMessage()
+    msg["Subject"] = "Report"
+    msg.set_content("See the attached elements.")
+    msg.add_attachment(
+        elements_to_json([element]).encode(),
+        maintype="application",
+        subtype="json",
+        filename="elements.json",
+    )
+    if is_nested:
+        outer_msg = EmailMessage()
+        outer_msg["Subject"] = "Fwd: Report"
+        outer_msg.set_content("Forwarding this.")
+        outer_msg.add_attachment(msg)
+        msg = outer_msg
+
+    elements = partition_email(
+        file=io.BytesIO(msg.as_bytes()),
+        data_source_metadata=data_source_metadata,
+        process_attachments=True,
+    )
+
+    attached = [e for e in elements if e.metadata.filename == "elements.json"]
+    assert [e.text for e in attached] == [element.text]
+    assert attached[0].metadata.url is None
+    assert attached[0].metadata.data_source == data_source_metadata
 
 
 def test_partition_email_can_process_attachments():

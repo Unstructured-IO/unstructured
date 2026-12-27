@@ -1190,6 +1190,72 @@ def test_partition_docx_continues_the_shared_count_after_a_start_override(tmp_pa
     assert [e.text for e in elements] == ["1. a", "2. b", "5. c", "6. d", "7. e"]
 
 
+@pytest.mark.parametrize(
+    ("is_legal", "expected_labels"),
+    [
+        ("<w:isLgl/>", ["1.01", "1.02", "2.01"]),
+        ('<w:isLgl w:val="0"/>', ["I.01", "I.02", "II.01"]),
+        ("", ["I.01", "I.02", "II.01"]),
+    ],
+)
+def test_partition_docx_shows_every_number_of_a_legal_level_as_decimal(
+    tmp_path, is_legal: str, expected_labels: list[str]
+):
+    # -- Word's built-in "Article I. / Section 1.01 / (a)" list --
+    numbering_xml = _single_definition_numbering(
+        _lvl_xml(0, "upperRoman", "Article %1."),
+        _lvl_xml(1, "decimalZero", "Section %1.%2").replace("<w:lvlText", f"{is_legal}<w:lvlText"),
+        _lvl_xml(2, "lowerLetter", "(%3)"),
+    )
+    path = _numbered_docx(
+        tmp_path,
+        [("Definitions", 1, 0), ("Affiliate", 1, 1), ("Agreement", 1, 1), ("scope", 1, 2)]
+        + [("Term", 1, 0), ("Renewal", 1, 1)],
+        numbering_xml=numbering_xml,
+    )
+
+    elements = partition_docx(path)
+
+    first, second, third = expected_labels
+    assert [e.text for e in elements] == [
+        "Article I. Definitions",
+        f"Section {first} Affiliate",
+        f"Section {second} Agreement",
+        "(a) scope",
+        "Article II. Term",
+        f"Section {third} Renewal",
+    ]
+
+
+def test_partition_docx_labels_a_legal_level_below_one_in_a_format_it_cannot_render(tmp_path):
+    numbering_xml = _single_definition_numbering(
+        _lvl_xml(0, "chineseCountingThousand", "第%1章"),
+        _lvl_xml(1, "decimal", "%1.%2").replace("<w:lvlText", "<w:isLgl/><w:lvlText"),
+    )
+    path = _numbered_docx(
+        tmp_path, [("总则", 1, 0), ("目的", 1, 1), ("范围", 1, 1)], numbering_xml=numbering_xml
+    )
+
+    elements = partition_docx(path)
+
+    assert [e.text for e in elements] == ["总则", "1.1 目的", "1.2 范围"]
+
+
+@pytest.mark.parametrize("num_fmt", ["bullet", "none"])
+def test_partition_docx_does_not_make_up_a_number_for_an_unnumbered_parent_of_a_legal_level(
+    tmp_path, num_fmt: str
+):
+    numbering_xml = _single_definition_numbering(
+        _lvl_xml(0, num_fmt, ""),
+        _lvl_xml(1, "decimal", "%1.%2").replace("<w:lvlText", "<w:isLgl/><w:lvlText"),
+    )
+    path = _numbered_docx(tmp_path, [("Scope", 1, 0), ("Fees", 1, 1)], numbering_xml=numbering_xml)
+
+    elements = partition_docx(path)
+
+    assert [e.text for e in elements] == ["Scope", "Fees"]
+
+
 def test_partition_docx_restarts_numbered_children_after_a_bullet_parent(tmp_path):
     numbering_xml = _single_definition_numbering(
         _lvl_xml(0, "bullet", "•"), _lvl_xml(1, "decimal", "%2.")
