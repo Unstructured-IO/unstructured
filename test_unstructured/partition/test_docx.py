@@ -783,6 +783,46 @@ def test_partition_docx_reads_a_break_in_the_run_of_an_inline_shape_in_its_place
     assert [e.text for e in elements] == ([expected] if isinstance(expected, str) else expected)
 
 
+@pytest.mark.parametrize("break_type", ["page", "column"])
+@pytest.mark.parametrize("in_table", [True, False])
+@pytest.mark.parametrize(
+    ("before", "inner_text", "after", "expected"),
+    [
+        # -- apart in the text of the body paragraph, but not without the inner shape --
+        ("wag", "box ", "wiggle", "wagbox wiggle"),
+        # -- apart without the inner shape, but not in the text of the body paragraph --
+        ("wag ", "box", "wiggle", "wag box\nwiggle"),
+    ],
+)
+def test_partition_docx_reads_a_break_in_nested_inline_shapes_as_part_of_the_body_paragraph(
+    tmp_path,
+    break_type: str,
+    in_table: bool,
+    before: str,
+    inner_text: str,
+    after: str,
+    expected: str,
+):
+    inner_shape = _drawingml_text_box_xml(f"<w:p>{_r(inner_text)}</w:p>", placement="inline")
+    paragraph = (
+        f"<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>{before}</w:t></w:r><w:r>{inner_shape}</w:r>"
+        f"{_BREAK % break_type}{_r(after)}</w:p>"
+    )
+    outer_shape = _drawingml_text_box_xml(
+        _table_xml(paragraph) if in_table else paragraph, placement="inline"
+    )
+    path = _docx_with_body_xml(
+        tmp_path,
+        f"<w:p {_SHAPE_NS}><w:r>{outer_shape}</w:r>{_RENDERED_BREAK}{_r('good dog')}</w:p>",
+    )
+
+    elements = partition_docx(path)
+
+    assert [e.text for e in elements] == [expected, "", "good dog"]
+    assert [e.metadata.page_number for e in elements if e.text] == [1, 2]
+    assert elements[0].metadata.emphasized_text_contents == ["wag"]
+
+
 def test_partition_docx_reads_the_text_of_an_inline_shape_between_the_text_around_it(tmp_path):
     shape_xml = _drawingml_text_box_xml(f"<w:p>{_r('woof ')}</w:p>", placement="inline")
     run = f'<w:r><w:t xml:space="preserve">wag </w:t>{shape_xml}<w:t>wiggle</w:t></w:r>'

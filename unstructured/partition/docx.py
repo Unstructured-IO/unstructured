@@ -1587,7 +1587,9 @@ def _render_breaks_between_words(root: BaseOxmlElement) -> None:
     body: at a rendered page-break in a run, or after a hyperlink that contains one.
     """
     breaks = root.xpath('.//w:r/w:br[@w:type="page" or @w:type="column"]')
-    # -- a break in an inline shape is part of the text of each paragraph around it --
+    # -- A break in nested shapes is in several paragraphs. Only the outermost one whose text has it
+    # -- is read, so that one decides. It comes before the paragraphs in it. --
+    decided: set[BaseOxmlElement] = set()
     for p in dict.fromkeys(p for br in breaks for p in br.xpath("ancestor::w:p")):
         is_in_body = p.getparent().tag == qn("w:body")
         # -- the items that make up the text of `p`, in order. It has the text of inline shapes in
@@ -1613,8 +1615,10 @@ def _render_breaks_between_words(root: BaseOxmlElement) -> None:
                 if break_ is not None and not text[0].isspace():
                     del break_.attrib[qn("w:type")]
                 after_word, break_ = not text[-1].isspace(), None
-            elif e.tag == qn("w:br") and after_word:
-                break_ = e
+            elif e.tag == qn("w:br") and e not in decided:
+                decided.add(e)
+                if after_word:
+                    break_ = e
 
 
 _LATEX_ESCAPES = str.maketrans(
