@@ -16,7 +16,7 @@ from typing import IO, TYPE_CHECKING, Any, Generator, Iterator, NoReturn, Option
 
 import numpy as np
 import wrapt
-from pdfminer.layout import LTContainer, LTImage, LTItem, LTPage, LTTextBox
+from pdfminer.layout import LTContainer, LTImage, LTItem, LTPage, LTTextBox, LTTextLineVertical
 from pdfminer.pdfpage import PDFPage
 from pdfminer.utils import open_filename
 from pi_heif import register_heif_opener
@@ -1975,6 +1975,9 @@ def _process_uncategorized_text_elements(elements: list[Element]):
 def _extract_text(item: LTItem) -> str:
     """Recursively extracts text from PDFMiner objects to account
     for scenarios where the text is in a sub-container."""
+    if isinstance(item, LTTextLineVertical):
+        return get_text_with_deduplication(item, env_config.PDF_CHAR_DUPLICATE_THRESHOLD)
+
     if hasattr(item, "get_text"):
         return item.get_text()
 

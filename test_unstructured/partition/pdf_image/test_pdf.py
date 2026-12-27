@@ -802,15 +802,50 @@ def test_fast_respects_explicit_vertical_detection():
     assert config.detect_vertical is False
 
 
-def test_fast_preserves_native_vertical_chinese_column_order():
+@pytest.mark.parametrize("mixed", [False, True])
+def test_fast_preserves_native_vertical_chinese_column_order(mixed):
     font = b"""
     << /Type /Font /Subtype /Type0 /BaseFont /STSong-Light /Encoding /UniGB-UCS2-V
        /DescendantFonts [<< /Type /Font /Subtype /CIDFontType0 /BaseFont /STSong-Light
            /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) >> >>] >>
     """
-    data = _text_pdf(b"116 700 Td <7b2c4e005217> Tj -16 -22 Td <7b2c4e8c5217> Tj", font=font)
-    elements = pdf.partition_pdf(file=io.BytesIO(data), strategy="fast")
-    assert [e.text for e in elements] == ["第 一 列第 二 列"]
+    content = b"BT /CJK 12 Tf 116 700 Td <7b2c4e005217> Tj -16 -22 Td <7b2c4e8c5217> Tj ET"
+    if mixed:
+        content += b" BT /F1 12 Tf 0 1 -1 0 80 250 Tm (PO-78650) Tj ET"
+    writer = _writer_with_pages(content)
+    writer.pages[0]["/Resources"]["/Font"][NameObject("/CJK")] = DictionaryObject.read_from_stream(
+        io.BytesIO(font.lstrip()), pdf=None
+    )
+    elements = pdf.partition_pdf(file=io.BytesIO(_pdf_bytes(writer)), strategy="fast")
+    expected = ["PO-78650", "第 一 列第 二 列"] if mixed else ["第 一 列第 二 列"]
+    assert [e.text for e in elements] == expected
+    points = elements[-1].metadata.coordinates.points
+    assert points[0] == pytest.approx((94, 90.56))
+    assert points[2] == pytest.approx((122, 148.56))
+
+
+@pytest.mark.parametrize("depth", [1, 2])
+@pytest.mark.parametrize(
+    ("matrix", "expected"),
+    [("0 1 -1 0", "Order Bill"), ("0 -1 1 0", "Order Bill"), ("1 0 0 1", "OrderBBill")],
+)
+def test_fast_text_in_form(depth, matrix, expected):
+    writer = _writer_with_pages(f"q {matrix} 80 250 cm /Label Do Q".encode())
+    page = writer.pages[0]
+    resources = page["/Resources"]
+    # A gap before an overprinted B, followed by a line outside the page.
+    content = b"BT /F1 12 Tf 10 20 Td [(Order) -300 (B) 657 (Bill)] TJ 0 750 Td (Hidden) Tj ET"
+    for _ in range(depth):
+        form = _flate_stream(content)
+        form[NameObject("/Subtype")] = NameObject("/Form")
+        form[NameObject("/BBox")] = page.mediabox
+        form[NameObject("/Resources")] = resources
+        objects = DictionaryObject({NameObject("/Label"): writer._add_object(form)})
+        resources = DictionaryObject({NameObject("/XObject"): objects})
+        content = b"/Label Do"
+    page[NameObject("/Resources")] = resources
+    elements = pdf.partition_pdf(file=io.BytesIO(_pdf_bytes(writer)), strategy="fast")
+    assert [e.text for e in elements] == [expected]
 
 
 @pytest.mark.parametrize(

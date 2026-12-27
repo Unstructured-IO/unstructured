@@ -465,7 +465,13 @@ class CustomPDFPageInterpreter(PDFPageInterpreter):
         chars = getattr(cur_item, "_objs", ())[start:]
         direction = 0
         font = self.textstate.font
-        if chars and isinstance(cur_item, _DirectionalPage) and font and not font.is_vertical():
+        if (
+            chars
+            and isinstance(self.device, CustomPDFPageAggregator)
+            and self.device.auto_detect_vertical
+            and font
+            and not font.is_vertical()
+        ):
             # Only regroup rotated horizontal fonts. The matrix includes page rotation.
             dx, dy = chars[0].matrix[:2]
             # Only switch grouping within about 9.5 degrees of vertical. Diagonal watermarks
@@ -507,23 +513,7 @@ class _DirectionalPage(LTPage):
                 yield from super().group_objects(laparams, chars)
                 continue
 
-            # Use only PDFMiner's vertical alignment test: overprinted glyphs can satisfy both.
-            previous = next(chars)
-            line = LTTextLineVertical(laparams.word_margin)
-            line.add(previous)
-            for char in chars:
-                if not (
-                    previous.is_hoverlap(char)
-                    and previous.hoverlap(char)
-                    > min(previous.width, char.width) * laparams.line_overlap
-                    and previous.vdistance(char)
-                    < max(previous.height, char.height) * laparams.char_margin
-                ):
-                    yield line
-                    line = LTTextLineVertical(laparams.word_margin)
-                line.add(char)
-                previous = char
-            yield line
+            yield from _group_vertical_lines(laparams, chars)
 
     def analyze(self, laparams: LAParams) -> None:
         """PDFMiner assumes vertical lines run downwards and columns run right to left."""
@@ -539,6 +529,26 @@ class _DirectionalPage(LTPage):
             for line in upward:
                 if line.word_margin:
                     _add_upward_spaces(line)
+
+
+def _group_vertical_lines(
+    laparams: LAParams, chars: Iterator[LTComponent]
+) -> Iterator[LTTextLineVertical]:
+    # Use only PDFMiner's vertical alignment test: overprinted glyphs can satisfy both.
+    previous = next(chars)
+    line = LTTextLineVertical(laparams.word_margin)
+    line.add(previous)
+    for char in chars:
+        if not (
+            previous.is_hoverlap(char)
+            and previous.hoverlap(char) > min(previous.width, char.width) * laparams.line_overlap
+            and previous.vdistance(char) < max(previous.height, char.height) * laparams.char_margin
+        ):
+            yield line
+            line = LTTextLineVertical(laparams.word_margin)
+        line.add(char)
+        previous = char
+    yield line
 
 
 def _add_upward_spaces(line: LTTextLine) -> None:
@@ -581,6 +591,22 @@ class CustomPDFPageAggregator(PDFPageAggregator):
         x0, y0, x1, y1 = bbox
         corners = (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
         figure.set_bbox(apply_matrix_rect(figure.matrix, corners))
+
+    def end_figure(self, name: str) -> None:
+        """Group rotated runs in place because PDFMiner skips layout analysis inside forms."""
+        figure = self.cur_item
+        if self.laparams is not None and getattr(figure, "has_vertical", False):
+            items: list[LTComponent] = []
+            for direction, run in groupby(figure, _vertical_direction):
+                if not direction:
+                    items.extend(run)
+                    continue
+                for line in _group_vertical_lines(self.laparams, run):
+                    if direction > 0 and line.word_margin:
+                        _add_upward_spaces(line)
+                    items.append(line)
+            figure._objs = items
+        super().end_figure(name)
 
 
 class PDFMinerConfig(BaseModel):
@@ -708,6 +734,8 @@ def drop_offpage_text_lines(
                 replacements.update({id(char): [] for char in line_chars})
                 replacements[id(line_chars[0])] = [LTAnno(" ")]
     for child in item:
+        if isinstance(child, LTTextLineVertical) and not overlaps_page(child, page_layout):
+            replacements[id(child)] = [LTAnno(" ")]
         if isinstance(child, LTFigure):
             visible_child = drop_offpage_text_lines(child, page_layout, pdfminer_config)
             if visible_child is not child:
