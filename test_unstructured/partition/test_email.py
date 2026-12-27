@@ -9,6 +9,7 @@ import email.policy
 import io
 import os
 import tempfile
+import tracemalloc
 from email.message import EmailMessage
 from typing import IO, Any
 
@@ -40,6 +41,7 @@ from unstructured.file_utils.model import FileType
 from unstructured.partition.auto import _PartitionerLoader, partition
 from unstructured.partition.email import (
     EmailPartitioningContext,
+    _AttachmentPartitioner,  # pyright: ignore[reportPrivateUsage]
     _unwrap_flowed_text,  # pyright: ignore[reportPrivateUsage]
     partition_email,
 )
@@ -375,6 +377,108 @@ def test_partition_email_reads_gbk_text_in_a_text_attachment_labelled_as_gb2312(
 
     attached = [e.text for e in elements if e.metadata.filename == "notes.txt"]
     assert attached == ["朱镕基总理访问东京"]
+
+
+@pytest.mark.parametrize("charset", ["iso-8859-1", "latin1"])
+@pytest.mark.parametrize("subtype", ["plain", "html"])
+@pytest.mark.parametrize("cte", ["8bit", "base64", "quoted-printable"])
+def test_partition_email_reads_windows_1252_text_in_a_part_labelled_as_iso_8859_1(
+    charset: str, subtype: str, cte: str
+):
+    text = "Coste: 50 € “hola” – fin"
+    body = text if subtype == "plain" else f"<html><body><p>{text}</p></body></html>"
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content(body.encode("cp1252"), maintype="text", subtype=subtype, cte=cte)
+    msg.set_param("charset", charset)
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()))
+
+    assert elements[0].text == text
+
+
+@pytest.mark.parametrize(
+    ("charset", "payload", "expected_value"),
+    [
+        ("iso-8859-1", b"Un caf\xe9 con le\xf1a", "Un café con leña"),
+        # -- 0xB3 is "ł" in ISO-8859-2 and "³" in Windows-1252 --
+        ("iso-8859-2", b"Sto z\xb3oty \x80", "Sto złoty \x80"),
+        # -- Windows-1252 does not define 0x81, so the whole part is still read as ISO-8859-1 --
+        ("iso-8859-1", b"Coste: 50 \x80 \x81", "Coste: 50 \x80 \x81"),
+        ("iso-8859-1", b"Coste: 50 \xc2\x81", "Coste: 50 Â\x81"),
+    ],
+)
+def test_partition_email_keeps_reading_other_text_in_its_declared_charset(
+    charset: str, payload: bytes, expected_value: str
+):
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content(payload, maintype="text", subtype="plain", cte="base64")
+    msg.set_param("charset", charset)
+
+    assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == expected_value
+
+
+@pytest.mark.parametrize(
+    ("text", "encoding"),
+    [
+        # -- curly quotes, dashes, "€" and "™" show that the text is UTF-8 --
+        ("it’s a café, 50 €", "utf-8"),
+        ("“Łódź” – Москва", "utf-8"),
+        ("ESPAÑA™", "utf-8"),
+        # -- and so does a BOM --
+        ("Ł", "utf-8-sig"),
+        # -- these Windows-1252 bytes are also valid UTF-8, for other text --
+        ("JOSÉ’S", "cp1252"),
+        ("CAFÉ…", "cp1252"),
+        ("café…”", "cp1252"),
+        ("IRMÃ”", "cp1252"),
+        ("50 Â€", "cp1252"),
+        ("Â€Â€", "cp1252"),
+        ("Â€É’", "cp1252"),
+        ("NESTLÉ\xa0 JOSÉ’S", "cp1252"),
+    ],
+)
+def test_partition_email_tells_UTF_8_from_windows_1252_in_a_part_labelled_as_iso_8859_1(
+    text: str, encoding: str
+):
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content(text.encode(encoding), maintype="text", subtype="plain", cte="base64")
+    msg.set_param("charset", "iso-8859-1")
+
+    assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == text
+
+
+@pytest.mark.parametrize("text", ["ESPAÑA", "Straße", "NESTLɠ JOSɒS"])
+def test_partition_email_does_not_detect_UTF_8_without_punctuation_labelled_as_iso_8859_1(
+    text: str,
+):
+    """A known limit: the same bytes can be Windows-1252 text, such as "NESTLÉ" and "JOSÉ’S"."""
+    payload = text.encode("utf-8")
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content(payload, maintype="text", subtype="plain", cte="base64")
+    msg.set_param("charset", "iso-8859-1")
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()))
+
+    assert elements[0].text == payload.decode("cp1252")
+
+
+def test_partition_email_reads_windows_1252_text_in_a_text_attachment_labelled_as_iso_8859_1():
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content("See the attached notes.")
+    msg.add_attachment(
+        "Coste: 50 €".encode("cp1252"), maintype="text", subtype="plain", filename="notes.txt"
+    )
+    next(msg.iter_attachments()).set_param("charset", "iso-8859-1")
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()), process_attachments=True)
+
+    attached = [e.text for e in elements if e.metadata.filename == "notes.txt"]
+    assert attached == ["Coste: 50 €"]
 
 
 def test_partition_email_ignores_the_charset_label_of_an_attachment_that_is_not_text():
@@ -1024,6 +1128,87 @@ def test_partition_email_does_not_raise_on_multipart_attachment():
     assert elements[1] == NarrativeText("This is the signed forwarded message body.")
     assert elements[1].metadata.filename == "signed-message.eml"
     assert elements[1].metadata.attached_to_filename == "mime-attach-multipart-signed.eml"
+
+
+@pytest.mark.parametrize("subtype", ["global", "rfc822"])
+@pytest.mark.parametrize("filename", [None, "forward.eml"])
+@pytest.mark.parametrize("forwarded", [False, True])
+@pytest.mark.parametrize("linesep", [b"\n", b"\r\n"])
+def test_partition_email_decodes_base64_message_attachment(subtype, filename, forwarded, linesep):
+    """Decode the enclosing part before reading the inner message and its own encoding."""
+    inner = EmailMessage()
+    inner["MIME-Version"] = "1.0"
+    inner["Subject"] = "Café"
+    inner.set_content("Invoice attached.", cte="base64")
+    outer = EmailMessage()
+    outer.set_content("See below.")
+    outer.add_attachment(
+        inner.as_bytes(policy=email.policy.SMTPUTF8),
+        maintype="message",
+        subtype=subtype,
+        filename=filename,
+        cte="base64",
+    )
+
+    if forwarded:
+        envelope = EmailMessage()
+        envelope.add_attachment(outer)
+        outer = envelope
+
+    data = outer.as_bytes().replace(b"\n", linesep)
+    elements = partition_email(file=io.BytesIO(data))
+
+    assert [e.text for e in elements] == ["See below.", "Invoice attached."]
+    assert elements[1].metadata.subject == "Café"
+    assert elements[1].metadata.filename == filename
+
+
+def test_fragmented_base64_message_has_bounded_decode_memory():
+    """Whitespace between Base64 characters should not allocate a list of fragments."""
+    payload = b"Y W\tJ\vj\f\r\n" * 100_000
+    headers = b"Content-Type: message/rfc822\r\nContent-Transfer-Encoding: base64\r\n\r\n"
+    ctx = EmailPartitioningContext(file=io.BytesIO(headers + payload))
+    partitioner = _AttachmentPartitioner(ctx.msg, ctx)
+
+    tracing = tracemalloc.is_tracing()
+    if not tracing:
+        tracemalloc.start()
+    try:
+        start, _ = tracemalloc.get_traced_memory()
+        tracemalloc.reset_peak()
+        decoded = partitioner._decoded_message_bytes  # pyright: ignore[reportPrivateUsage]
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        if not tracing:
+            tracemalloc.stop()
+
+    assert decoded == b"abc" * 100_000
+    assert peak - start < 4 * len(payload)
+
+
+def test_partition_email_skips_empty_base64_message():
+    outer = EmailMessage()
+    outer.set_content("See below.")
+    outer.add_attachment(b"", maintype="message", subtype="rfc822", cte="base64")
+
+    elements = partition_email(file=io.BytesIO(outer.as_bytes(policy=email.policy.SMTP)))
+
+    assert [e.text for e in elements] == ["See below."]
+
+
+@pytest.mark.parametrize("template", ["!{}", "{}="])
+def test_partition_email_does_not_decode_invalid_base64_message(template):
+    """Invalid characters and excess padding must preserve the original text."""
+    outer = EmailMessage()
+    outer.set_content("See below.")
+    outer.add_attachment(b"", maintype="message", subtype="rfc822")
+    part = next(outer.iter_attachments())
+    payload = template.format(base64.b64encode(b"Subject: Test\n\nHello").decode("ascii"))
+    part.set_payload(payload)
+
+    elements = partition_email(file=io.BytesIO(outer.as_bytes()))
+
+    assert [e.text for e in elements] == ["See below.", payload]
 
 
 def test_partition_email_partitions_the_messages_of_a_multipart_digest():

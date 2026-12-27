@@ -356,6 +356,50 @@ def test_partition_ndjson_from_text_prefers_metadata_last_modified():
 # ------------------------------------------------------------------------------------------------
 
 
+def test_partition_ndjson_links_a_text_to_a_title_with_another_page_name():
+    elements = [
+        Title(
+            "Introduction",
+            element_id="0",
+            metadata=ElementMetadata(page_name="Chapter 1", filetype="text/plain"),
+        ),
+        Text(
+            "More on this",
+            element_id="1",
+            metadata=ElementMetadata(page_name="Chapter 2", filetype="text/plain"),
+        ),
+        Text("No page name", element_id="2"),
+    ]
+
+    title, *texts = partition_ndjson(text=elements_to_ndjson(elements))
+
+    assert title.metadata.parent_id is None
+    assert [e.metadata.parent_id for e in texts] == [title.id, title.id]
+
+
+@pytest.mark.parametrize("file_type", [FileType.XLS, FileType.XLSX])
+def test_partition_ndjson_does_not_link_an_element_to_a_title_on_another_worksheet(
+    file_type: FileType,
+):
+    elements = [
+        Title(
+            "Notes on sales",
+            element_id="0",
+            metadata=ElementMetadata(page_name="Sales", filetype=file_type.mime_type),
+        ),
+        Text(
+            "Employees",
+            element_id="1",
+            metadata=ElementMetadata(page_name="Staff", filetype=file_type.mime_type),
+        ),
+    ]
+
+    title, text = partition_ndjson(text=elements_to_ndjson(elements))
+
+    assert title.metadata.parent_id is None
+    assert text.metadata.parent_id is None
+
+
 def test_partition_ndjson_raises_with_invalid_json():
     text = '[{"hi": "there"}]]'
     with pytest.raises(ValueError):

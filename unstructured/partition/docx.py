@@ -29,6 +29,7 @@ from docx.table import _Cell, _Row
 from docx.text.hyperlink import Hyperlink
 from docx.text.pagebreak import RenderedPageBreak
 from docx.text.paragraph import Paragraph
+from docx.text.run import Run
 from lxml import etree
 from typing_extensions import TypeAlias
 
@@ -277,7 +278,8 @@ class DocxPartitionerOptions:
 
         Content python-docx would skip because a wrapper element encloses it is lifted into place
         first; see `_unwrap_nested_content()`. An equation is replaced with its text; see
-        `_render_equations()`.
+        `_render_equations()`. A page or column break between words becomes a line break; see
+        `_render_breaks_between_words()`.
         """
         document = docx.Document(self._docx_file)
         for part in document.part.package.iter_parts():
@@ -288,6 +290,7 @@ class DocxPartitionerOptions:
                     _remove_struck_text(part.element)
                 _unwrap_ruby_base(part.element)
                 _render_equations(part.element)
+                _render_breaks_between_words(part.element)
         return document
 
     @cached_property
@@ -1034,22 +1037,37 @@ class _DocxPartitioner:
                     text_box_paragraph, _text_boxes(text_box_paragraph._p)
                 )
 
-    def _iter_paragraph_emphasis(self, paragraph: Paragraph) -> Iterator[dict[str, str]]:
-        """Generate e.g. {"text": "MUST", "tag": "b"} for emphasis, including hyperlink runs."""
-        for item in paragraph.iter_inner_content():
-            for run in item.runs if isinstance(item, Hyperlink) else (item,):
-                text = run.text.strip() if run.text else ""
-                if not text:
+    def _iter_paragraph_emphasis(
+        self, paragraph: Paragraph, include_inline_shapes: bool = True
+    ) -> Iterator[dict[str, str]]:
+        """Generate e.g. {"text": "MUST", "tag": "b"} for emphasis, including hyperlink runs.
+
+        The text of an inline shape goes between the text before and after it in the run that holds
+        it, see `_paragraph_text()`, so such a run is reported in parts. The text of a table cell
+        does not have the text of inline shapes, so there they are left out.
+        """
+        p = paragraph._p
+        items = (
+            _PARAGRAPH_TEXT_XPATH(p, depth=_text_box_depth(p))
+            if include_inline_shapes
+            else p.xpath("w:r | w:hyperlink")
+        )
+        contents = _iter_run_contents(p, items, *_RUN_TEXT_TAGS)
+        for r, run_contents in itertools.groupby(contents, key=lambda e: e.getparent()):
+            text = "".join(str(e) for e in run_contents).strip()
+            if not text:
+                continue
+            run = Run(r, paragraph)
+            for attribute, tag in (("bold", "b"), ("italic", "i")):
+                try:
+                    enabled = getattr(run, attribute)
+                except InvalidXmlError:
+                    # -- only a run directly in the paragraph --
+                    if r.getparent() is p:
+                        raise
                     continue
-                for attribute, tag in (("bold", "b"), ("italic", "i")):
-                    try:
-                        enabled = getattr(run, attribute)
-                    except InvalidXmlError:
-                        if not isinstance(item, Hyperlink):
-                            raise
-                        continue
-                    if enabled:
-                        yield {"text": text, "tag": tag}
+                if enabled:
+                    yield {"text": text, "tag": tag}
 
     def _iter_paragraph_images(self, paragraph: Paragraph) -> Iterator[Image]:
         """Generate `Image` element for each picture shape in `paragraph` when so configured."""
@@ -1225,7 +1243,9 @@ class _DocxPartitioner:
                     # -- collect the paragraph's emphasis before yielding any, so a failure part
                     # -- way through drops the whole paragraph and leaves no partial entries --
                     try:
-                        emphases = list(self._iter_paragraph_emphasis(paragraph))
+                        emphases = list(
+                            self._iter_paragraph_emphasis(paragraph, include_inline_shapes=False)
+                        )
                     except Exception as e:
                         logging.warning(f"Skipping emphasis of a DOCX table paragraph due to: {e}")
                         continue
@@ -1568,6 +1588,48 @@ def _render_equations(root: BaseOxmlElement) -> None:
         parent.replace(math, run)
 
 
+def _render_breaks_between_words(root: BaseOxmlElement) -> None:
+    """Turn a page or column break into a line break where it would otherwise join two words.
+
+    python-docx reads a line break as a newline but a page or column break as nothing. The words
+    are apart already where the paragraph is split into elements, which happens only in the document
+    body: at a rendered page-break in a run, or after a hyperlink that contains one.
+    """
+    breaks = root.xpath('.//w:r/w:br[@w:type="page" or @w:type="column"]')
+    # -- A break in nested shapes is in several paragraphs. Only the outermost one whose text has it
+    # -- is read, so that one decides. It comes before the paragraphs in it. --
+    decided: set[BaseOxmlElement] = set()
+    for p in dict.fromkeys(p for br in breaks for p in br.xpath("ancestor::w:p")):
+        is_in_body = p.getparent().tag == qn("w:body")
+        # -- the items that make up the text of `p`, in order. It has the text of inline shapes in
+        # -- the body and in text boxes, see `_paragraph_text()`, but not in cells and headers. --
+        items = (
+            _PARAGRAPH_TEXT_XPATH(p, depth=_text_box_depth(p))
+            if is_in_body or p.getparent().tag == qn("w:txbxContent")
+            else p.xpath("w:r | w:hyperlink")
+        )
+        # -- the last break since the last character, when that character is part of a word --
+        after_word, break_ = False, None
+        page_break_in_link = None
+        for e in _iter_run_contents(p, items, *_RUN_TEXT_TAGS, qn("w:lastRenderedPageBreak")):
+            if page_break_in_link is not None and page_break_in_link not in e.iterancestors():
+                after_word, break_, page_break_in_link = False, None, None
+            if e.tag == qn("w:lastRenderedPageBreak"):
+                parent = e.getparent().getparent()
+                if is_in_body and parent is p:
+                    after_word, break_ = False, None
+                elif is_in_body and parent.tag == qn("w:hyperlink") and parent.getparent() is p:
+                    page_break_in_link = parent
+            elif text := str(e):
+                if break_ is not None and not text[0].isspace():
+                    del break_.attrib[qn("w:type")]
+                after_word, break_ = not text[-1].isspace(), None
+            elif e.tag == qn("w:br") and e not in decided:
+                decided.add(e)
+                if after_word:
+                    break_ = e
+
+
 _LATEX_ESCAPES = str.maketrans(
     {
         "\\": "\\backslash ",
@@ -1827,7 +1889,26 @@ def _paragraph_text(paragraph: Paragraph) -> str:
     not read.
     """
     p = paragraph._p
-    return "".join(e.text for e in _PARAGRAPH_TEXT_XPATH(p, depth=_text_box_depth(p)))
+    items = _PARAGRAPH_TEXT_XPATH(p, depth=_text_box_depth(p))
+    return "".join(str(e) for e in _iter_run_contents(p, items, *_RUN_TEXT_TAGS))
+
+
+# -- the children of a run that python-docx reads as text, a page or column break as "" --
+_RUN_TEXT_TAGS = tuple(
+    qn(tag) for tag in ("w:t", "w:tab", "w:ptab", "w:br", "w:cr", "w:noBreakHyphen")
+)
+
+
+def _iter_run_contents(
+    p: CT_P, items: Iterable[BaseOxmlElement], *tags: str
+) -> Iterator[BaseOxmlElement]:
+    """Generate each child with one of `tags` of the runs and hyperlinks `items`, in reading order.
+
+    A run can have text or a break before and after an inline shape in it, so the text of the shape
+    goes between them.
+    """
+    runs = {r for item in items for r in item.xpath("self::w:r | w:r")}
+    return (e for e in p.iter(*tags) if e.getparent() in runs)
 
 
 def _iter_paragraph_texts(p: CT_P) -> Iterator[str]:
