@@ -750,6 +750,48 @@ def test_partition_docx_includes_the_text_of_an_inline_shape_when_a_break_joins_
     assert element.text == expected
 
 
+@pytest.mark.parametrize("break_type", ["page", "column"])
+@pytest.mark.parametrize(
+    ("before", "holder_run", "after", "expected"),
+    [
+        # -- the break is after the shape --
+        ("wag", "{box }{break}", "wiggle", "wagbox wiggle"),
+        ("wag ", "{box}{break}", "wiggle", "wag box\nwiggle"),
+        ("wag", "{box}{break}", "wiggle", "wagbox\nwiggle"),
+        ("wag", "{box}{break}", " wiggle", "wagbox wiggle"),
+        ("", "{box}{break}<w:t>wiggle</w:t>", "", "box\nwiggle"),
+        ("", "<w:t>wag</w:t>{box }{break}", "wiggle", "wagbox wiggle"),
+        # -- the break is before the shape --
+        ("wag", "{break}{box}", "wiggle", "wag\nboxwiggle"),
+        ("wag", "{break}{ box}", "wiggle", "wag boxwiggle"),
+        ("wag ", "{break}{box}", "wiggle", "wag boxwiggle"),
+        # -- the page of a rendered page-break starts after the shape --
+        ("wag", "{box}{break}<w:lastRenderedPageBreak/>", "wiggle", ["wagbox", "", "wiggle"]),
+    ],
+)
+def test_partition_docx_reads_a_break_in_the_run_of_an_inline_shape_in_its_place(
+    tmp_path, break_type: str, before: str, holder_run: str, after: str, expected: str | list[str]
+):
+    run = holder_run.replace("{break}", f'<w:br w:type="{break_type}"/>')
+    for text in ("box ", " box", "box"):
+        shape_xml = _drawingml_text_box_xml(f"<w:p>{_r(text)}</w:p>", placement="inline")
+        run = run.replace("{%s}" % text, shape_xml)
+    paragraph_xml = f"<w:p {_SHAPE_NS}>{_r(before)}<w:r>{run}</w:r>{_r(after)}</w:p>"
+
+    elements = partition_docx(_docx_with_body_xml(tmp_path, paragraph_xml))
+
+    assert [e.text for e in elements] == ([expected] if isinstance(expected, str) else expected)
+
+
+def test_partition_docx_reads_the_text_of_an_inline_shape_between_the_text_around_it(tmp_path):
+    shape_xml = _drawingml_text_box_xml(f"<w:p>{_r('woof ')}</w:p>", placement="inline")
+    run = f'<w:r><w:t xml:space="preserve">wag </w:t>{shape_xml}<w:t>wiggle</w:t></w:r>'
+
+    [element] = partition_docx(_docx_with_body_xml(tmp_path, f"<w:p {_SHAPE_NS}>{run}</w:p>"))
+
+    assert element.text == "wag woof wiggle"
+
+
 def test_partition_docx_reads_a_document_with_a_page_break_outside_a_paragraph(tmp_path):
     body_xml = f'<w:ins {_W_NS} w:id="1" w:author="x">{_BREAK % "page"}</w:ins>'
 

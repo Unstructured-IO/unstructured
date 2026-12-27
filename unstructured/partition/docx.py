@@ -1581,23 +1581,22 @@ def _render_breaks_between_words(root: BaseOxmlElement) -> None:
         )
         # -- the last break since the last character, when that character is part of a word --
         after_word, break_ = False, None
-        for item in items:
-            splits_paragraph = is_in_body and item.getparent() is p
-            for e in item.xpath(
-                "(self::w:r | w:r)/*[self::w:t or self::w:tab or self::w:ptab or self::w:br"
-                " or self::w:cr or self::w:noBreakHyphen or self::w:lastRenderedPageBreak]"
-            ):
-                if e.tag == qn("w:lastRenderedPageBreak"):
-                    if splits_paragraph and item.tag == qn("w:r"):
-                        after_word, break_ = False, None
-                elif text := str(e):
-                    if break_ is not None and not text[0].isspace():
-                        del break_.attrib[qn("w:type")]
-                    after_word, break_ = not text[-1].isspace(), None
-                elif e.tag == qn("w:br") and after_word:
-                    break_ = e
-            if splits_paragraph and item.xpath("self::w:hyperlink/w:r/w:lastRenderedPageBreak"):
-                after_word, break_ = False, None
+        page_break_in_link = None
+        for e in _iter_run_contents(p, items, *_RUN_TEXT_TAGS, qn("w:lastRenderedPageBreak")):
+            if page_break_in_link is not None and page_break_in_link not in e.iterancestors():
+                after_word, break_, page_break_in_link = False, None, None
+            if e.tag == qn("w:lastRenderedPageBreak"):
+                parent = e.getparent().getparent()
+                if is_in_body and parent is p:
+                    after_word, break_ = False, None
+                elif is_in_body and parent.tag == qn("w:hyperlink") and parent.getparent() is p:
+                    page_break_in_link = parent
+            elif text := str(e):
+                if break_ is not None and not text[0].isspace():
+                    del break_.attrib[qn("w:type")]
+                after_word, break_ = not text[-1].isspace(), None
+            elif e.tag == qn("w:br") and after_word:
+                break_ = e
 
 
 _LATEX_ESCAPES = str.maketrans(
@@ -1842,7 +1841,26 @@ def _paragraph_text(paragraph: Paragraph) -> str:
     not read.
     """
     p = paragraph._p
-    return "".join(e.text for e in _PARAGRAPH_TEXT_XPATH(p, depth=_text_box_depth(p)))
+    items = _PARAGRAPH_TEXT_XPATH(p, depth=_text_box_depth(p))
+    return "".join(str(e) for e in _iter_run_contents(p, items, *_RUN_TEXT_TAGS))
+
+
+# -- the children of a run that python-docx reads as text, a page or column break as "" --
+_RUN_TEXT_TAGS = tuple(
+    qn(tag) for tag in ("w:t", "w:tab", "w:ptab", "w:br", "w:cr", "w:noBreakHyphen")
+)
+
+
+def _iter_run_contents(
+    p: CT_P, items: Iterable[BaseOxmlElement], *tags: str
+) -> Iterator[BaseOxmlElement]:
+    """Generate each child with one of `tags` of the runs and hyperlinks `items`, in reading order.
+
+    A run can have text or a break before and after an inline shape in it, so the text of the shape
+    goes between them.
+    """
+    runs = {r for item in items for r in item.xpath("self::w:r | w:r")}
+    return (e for e in p.iter(*tags) if e.getparent() in runs)
 
 
 def _iter_paragraph_texts(p: CT_P) -> Iterator[str]:
