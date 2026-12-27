@@ -802,15 +802,46 @@ def test_fast_respects_explicit_vertical_detection():
     assert config.detect_vertical is False
 
 
-def test_fast_vertical_font_with_upright_glyphs():
+def test_fast_preserves_native_vertical_chinese_column_order():
+    font = b"""
+    << /Type /Font /Subtype /Type0 /BaseFont /STSong-Light /Encoding /UniGB-UCS2-V
+       /DescendantFonts [<< /Type /Font /Subtype /CIDFontType0 /BaseFont /STSong-Light
+           /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) >> >>] >>
+    """
+    data = _text_pdf(b"116 700 Td <7b2c4e005217> Tj -16 -22 Td <7b2c4e8c5217> Tj", font=font)
+    elements = pdf.partition_pdf(file=io.BytesIO(data), strategy="fast")
+    assert [e.text for e in elements] == ["第 一 列第 二 列"]
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        (b"70 700 Td <65e5672c8a9e> Tj", "日 本 語"),
+        (
+            b"100 700 Td <6625590f> Tj 6 -24 Td <3002300d> Tj -6 -24 Td <79cb51ac> Tj",
+            "春 夏 。 」 秋 冬",
+        ),
+    ],
+)
+def test_fast_preserves_native_vertical_japanese_punctuation(content, expected):
     font = b"""
     << /Type /Font /Subtype /Type0 /BaseFont /HeiseiMin-W3 /Encoding /UniJIS-UCS2-V
        /DescendantFonts [<< /Type /Font /Subtype /CIDFontType0 /BaseFont /HeiseiMin-W3
            /CIDSystemInfo << /Registry (Adobe) /Ordering (Japan1) >> >>] >>
     """
-    data = _text_pdf(b"70 700 Td <65e5672c8a9e> Tj", font=font)
+    data = _text_pdf(content, font=font)
     elements = pdf.partition_pdf(file=io.BytesIO(data), strategy="fast")
-    assert [e.text for e in elements] == ["日本語"]
+    assert [e.text for e in elements] == [expected]
+
+
+@pytest.mark.parametrize("matrix", ["0 1 -1 0", "0 -1 1 0"])
+def test_fast_rotated_fake_bold(matrix):
+    # Back up by just under each glyph's width to print it twice.
+    data = _text_pdf(
+        f"{matrix} 80 250 Tm [(B) 657 (B) (O) 768 (O) (L) 546 (L) (D) 712 (D)] TJ".encode()
+    )
+    elements = pdf.partition_pdf(file=io.BytesIO(data), strategy="fast")
+    assert [e.text for e in elements] == ["BOLD"]
 
 
 def test_fast_vertical_detection_is_per_page():

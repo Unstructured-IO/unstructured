@@ -25,6 +25,7 @@ from pdfminer.layout import (
     LTTextBox,
     LTTextBoxVertical,
     LTTextLine,
+    LTTextLineVertical,
 )
 from pdfminer.pdffont import (
     PDFCIDFont,
@@ -463,10 +464,10 @@ class CustomPDFPageInterpreter(PDFPageInterpreter):
         render_mode = self.textstate.render
         chars = getattr(cur_item, "_objs", ())[start:]
         direction = 0
-        if chars and isinstance(cur_item, _DirectionalPage) and self.textstate.font:
-            # The glyph matrix already includes page rotation. Vertical fonts advance along -y.
-            a, b, c, d, _, _ = chars[0].matrix
-            dx, dy = (-c, -d) if self.textstate.font.is_vertical() else (a, b)
+        font = self.textstate.font
+        if chars and isinstance(cur_item, _DirectionalPage) and font and not font.is_vertical():
+            # Only regroup rotated horizontal fonts. The matrix includes page rotation.
+            dx, dy = chars[0].matrix[:2]
             # Only switch grouping within about 9.5 degrees of vertical. Diagonal watermarks
             # can satisfy both of PDFMiner's alignment tests and split into single letters.
             if abs(dy) > 6 * abs(dx):
@@ -501,10 +502,28 @@ class _DirectionalPage(LTPage):
         if not self.has_vertical:
             yield from super().group_objects(laparams, objs)
             return
-        vertical_params = copy.copy(laparams)
-        vertical_params.detect_vertical = True
         for direction, chars in groupby(objs, _vertical_direction):
-            yield from super().group_objects(vertical_params if direction else laparams, chars)
+            if not direction:
+                yield from super().group_objects(laparams, chars)
+                continue
+
+            # Use only PDFMiner's vertical alignment test: overprinted glyphs can satisfy both.
+            previous = next(chars)
+            line = LTTextLineVertical(laparams.word_margin)
+            line.add(previous)
+            for char in chars:
+                if not (
+                    previous.is_hoverlap(char)
+                    and previous.hoverlap(char)
+                    > min(previous.width, char.width) * laparams.line_overlap
+                    and previous.vdistance(char)
+                    < max(previous.height, char.height) * laparams.char_margin
+                ):
+                    yield line
+                    line = LTTextLineVertical(laparams.word_margin)
+                line.add(char)
+                previous = char
+            yield line
 
     def analyze(self, laparams: LAParams) -> None:
         """PDFMiner assumes vertical lines run downwards and columns run right to left."""
