@@ -49,7 +49,10 @@ class OCRAgentGoogleVision(OCRAgent):
 
     def _detect_document(self, image: PILImage.Image) -> TextAnnotation:
         """Request OCR once and reject service errors before interpreting the annotation."""
-        image_context = ImageContext(language_hints=[self.language]) if self.language else None
+        # -- Tesseract codes like "spa+spa_old" or "chi_sim" are not valid hints, and Google Vision
+        # -- can reject a request that has one. It detects the language itself without a hint.
+        has_valid_hint = self.language and not any(char in self.language for char in "+_")
+        image_context = ImageContext(language_hints=[self.language]) if has_valid_hint else None
         response = self.client.document_text_detection(
             image=Image(content=_as_png_bytes(image)), image_context=image_context
         )
