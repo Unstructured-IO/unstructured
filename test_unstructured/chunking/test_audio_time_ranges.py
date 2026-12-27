@@ -43,8 +43,8 @@ def interval(element):
 
 @pytest.mark.parametrize("boundary", ["hard", "soft"])
 def test_overlap_interval_follows_text_across_forced_boundary(chunk, originals, boundary):
-    first = segment("first source ends TAIL", 0.0, 10.0, filename="first.wav", languages=["en"])
-    second = segment("second source has data", 60.0, 70.0, filename="second.wav", languages=["fr"])
+    first = segment("first source ends TAIL", 0.0, 10.0, url="first.wav", languages=["en"])
+    second = segment("second source has data", 60.0, 70.0, url="second.wav", languages=["fr"])
     options = (
         {"max_characters": 32}
         if boundary == "hard"
@@ -64,7 +64,7 @@ def test_overlap_interval_follows_text_across_forced_boundary(chunk, originals, 
 
     assert [item.text for item in chunks] == [first.text, "TAIL\n\n" + second.text]
     assert [interval(item) for item in chunks] == [(0.0, 10.0), (0.0, 70.0)]
-    assert chunks[1].metadata.filename == "second.wav"
+    assert chunks[1].metadata.url == "second.wav"
     assert chunks[1].metadata.languages == ["fr"]
     assert chunks[1].metadata.orig_elements == ([second] if originals else None)
     assert interval(second) == (60.0, 70.0)
@@ -261,19 +261,19 @@ def test_by_title_recombination_keeps_existing_element_metadata(originals):
     image = Image(
         "",
         metadata=ElementMetadata(
-            segment_start_seconds=0.0, segment_end_seconds=10.0, filename="frame.png"
+            segment_start_seconds=0.0, segment_end_seconds=10.0, url="frame.png"
         ),
     )
     title = Title(
         "First",
         metadata=ElementMetadata(
-            segment_start_seconds=60.0, segment_end_seconds=70.0, filename="text.wav"
+            segment_start_seconds=60.0, segment_end_seconds=70.0, url="text.wav"
         ),
     )
     second = Title(
         "Second",
         metadata=ElementMetadata(
-            segment_start_seconds=120.0, segment_end_seconds=130.0, filename="later.wav"
+            segment_start_seconds=120.0, segment_end_seconds=130.0, url="later.wav"
         ),
     )
 
@@ -287,7 +287,7 @@ def test_by_title_recombination_keeps_existing_element_metadata(originals):
     assert len(chunks) == 1
     assert chunks[0].text == "First\n\nSecond"
     assert interval(chunks[0]) == (0.0, 130.0)
-    assert chunks[0].metadata.filename == "frame.png"
+    assert chunks[0].metadata.url == "frame.png"
     assert chunks[0].metadata.orig_elements == ([image, title, second] if originals else None)
 
 
