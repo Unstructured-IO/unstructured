@@ -2237,6 +2237,10 @@ class _ListLabels:
         if num_fmt in ("lowerLetter", "upperLetter") and value > 0:
             letters = chr(ord("a") + (value - 1) % 26) * ((value - 1) // 26 + 1)
             return letters if num_fmt == "lowerLetter" else letters.upper()
+        if num_fmt in _ARABIC_LETTERS and value > 0:
+            # -- Word also puts an invisible U+200C beside each letter, left out here --
+            letters = _ARABIC_LETTERS[num_fmt]
+            return letters[(value - 1) % 28] * ((value - 1) // 28 + 1)
         if num_fmt in ("lowerRoman", "upperRoman") and 0 < value < 4000:
             roman = ""
             for numeral, size in _ROMAN_NUMERALS:
@@ -2261,6 +2265,12 @@ class _UnrenderableLabel(Exception):
 
 _MAX_LIST_LEVEL = 8
 _MAX_LIST_NUMBER = 32767
+
+# -- the letters of Arabic lists, in alphabetical order and in the older abjad order --
+_ARABIC_LETTERS = {
+    "arabicAlpha": "أبتثجحخدذرزسشصضطظعغفقكلمنهوي",
+    "arabicAbjad": "أبجدهوزحطيكلمنسعفصقرشتثخذضظغ",
+}
 
 _ROMAN_NUMERALS = (
     ("M", 1000),
