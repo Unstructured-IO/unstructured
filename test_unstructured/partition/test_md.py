@@ -5,7 +5,10 @@ import pathlib
 from typing import Any
 from unittest.mock import patch
 
+import markdown
 import pytest
+from markdown.blockprocessors import UListProcessor
+from markdown.extensions import Extension
 from markdown.extensions.fenced_code import FencedCodeExtension
 from pytest_mock import MockFixture
 
@@ -16,6 +19,7 @@ from test_unstructured.unit_utils import (
 )
 from unstructured.chunking.title import chunk_by_title
 from unstructured.documents.elements import ElementType, Title
+from unstructured.partition.html import partition_html
 from unstructured.partition.md import partition_md
 from unstructured.partition.utils.constants import UNSTRUCTURED_INCLUDE_DEBUG_METADATA
 
@@ -30,6 +34,438 @@ def test_partition_md_recognizes_loose_and_tight_lists(marker: str, separator: s
     assert [e.category for e in elements] == ["ListItem"] * 3
     assert [e.text for e in elements] == [f"list item {word}." for word in ["one", "two", "three"]]
     assert [e.metadata.category_depth for e in elements] == [1, 1, 1]
+
+
+@pytest.mark.parametrize("marker", ["-", "*", "+", "1."])
+def test_partition_md_recognizes_a_list_right_after_a_line_of_text(marker: str):
+    # -- see #3280, CommonMark and GitHub do not need a blank line before the list --
+    text = f"My list\n{marker} item one\n{marker} item two\n\nThis is text after the list."
+
+    elements = partition_md(text=text, languages=[""])
+
+    assert [(e.category, e.text) for e in elements[1:]] == [
+        ("ListItem", "item one"),
+        ("ListItem", "item two"),
+        ("NarrativeText", "This is text after the list."),
+    ]
+    assert elements[0].text == "My list"
+    assert elements[0].category != "ListItem"
+
+
+@pytest.mark.parametrize(
+    "table",
+    ["| Item | Price |\n|------|-------|\n| Tea | 3 |", "Item | Price\n---- | -----\nTea | 3"],
+    ids=["borders", "no-borders"],
+)
+def test_partition_md_recognizes_a_table_right_after_a_line_of_text(table: str):
+    intro, table_element = partition_md(text=f"Prices this week:\n{table}")
+
+    assert intro.text == "Prices this week:"
+    assert table_element.category == "Table"
+    assert table_element.metadata.text_as_html == (
+        "<table><thead><tr><th>Item</th><th>Price</th></tr></thead>"
+        "<tbody><tr><td>Tea</td><td>3</td></tr></tbody></table>"
+    )
+
+
+def test_partition_md_recognizes_several_lists_and_tables_after_text():
+    text = (
+        "Fruit:\n- apple\n- pear\n\n"
+        "Prices:\n| A | B |\n|---|---|\n| 1 | 2 |\n\n"
+        "Steps:\n1. Wash\n2. Eat"
+    )
+
+    elements = partition_md(text=text, languages=[""])
+
+    assert [e.text for e in elements] == [
+        "Fruit:",
+        "apple",
+        "pear",
+        "Prices:",
+        "A B 1 2",
+        "Steps:",
+        "Wash",
+        "Eat",
+    ]
+    assert [i for i, e in enumerate(elements) if e.category == "ListItem"] == [1, 2, 6, 7]
+    assert [i for i, e in enumerate(elements) if e.category == "Table"] == [4]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The hotel was finished in\n2024. It has nine floors.",
+        "The meeting is on the third floor\n*\nask at the desk.",
+        "The meeting is on the third floor\n-not the fourth.",
+        "It costs | a lot\nbut it is | worth it.",
+        "It runs `a\n    - b` in a shell.",
+        "The meeting is on the third floor\n- -\nask at the desk.",
+        "The meeting is on the third floor\n*   *   *\nask at the desk.",
+        # -- only the first two lines look like a list or a table --
+        "Intro\n- item\n===",
+        "Intro\n- item\n--",
+        "Intro\n" + "| A |\n|---|\nplain\n" * 100,
+    ],
+    ids=[
+        "number-not-1",
+        "empty-item",
+        "no-space",
+        "pipes-without-a-table",
+        "indented-line",
+        "empty-item-in-an-item",
+        "wide-thematic-break",
+        "item-then-equals-signs",
+        "item-then-dashes",
+        "repeated-table-start",
+    ],
+)
+def test_partition_md_keeps_a_wrapped_paragraph_together(text: str):
+    elements = partition_md(text=text, languages=[""])
+
+    assert len(elements) == 1
+    assert elements[0].category not in ("ListItem", "Table")
+
+
+def test_partition_md_does_not_look_for_lists_or_tables_in_code():
+    text = (
+        "Run this:\n```\nfiles\n- a\n- b\n```\n\n"
+        "1. Then this:\n\n    ```\n    files\n    - a\n    ```"
+    )
+
+    elements = partition_md(text=text, languages=[""])
+
+    assert [e.text for e in elements if e.category == "CodeSnippet"] == ["files\n- a\n- b"]
+    assert [e.text for e in elements if e.category == "ListItem"] == ["Then this:"]
+
+
+@pytest.mark.parametrize(
+    ("text", "code"),
+    [
+        (
+            "1. Apply this change:\n\n"
+            "    ```diff\n    context\n\n    more context\n    - old line\n    + new line\n    ```",
+            "more context\n- old line\n+ new line",
+        ),
+        (
+            "> ```diff\n> context\n>\n> more context\n> - old line\n> + new line\n> ```",
+            "more context\n- old line\n+ new line",
+        ),
+        ("> ~~~\n> a: 1\n>\n> steps:\n> 1. build\n> ~~~", "steps:\n1. build"),
+        ("> ```\n> a\n>\n> SQL:\n> | A | B |\n> |---|---|\n> ```", "SQL:\n| A | B |\n|---|---|"),
+        ('```js title="app.js"\n/*\n\nNotes\n- one\n*/\n```', "Notes\n- one\n*/"),
+        (
+            "> ````markdown\n> ```yaml\n> steps:\n> - name: build\n> ```\n> ````",
+            "steps:\n- name: build",
+        ),
+        ("> ```\n> ~~~\n> a\n> - b\n> ```", "a\n- b"),
+        (
+            "- Config:\n\n    ```yaml\n    services:\n      - web\n      - db\n    ```",
+            "- web\n- db",
+        ),
+        (
+            "> - Config:\n>\n"
+            ">     ```yaml\n>     services:\n>       - web\n>       - db\n>     ```",
+            "- web\n- db",
+        ),
+        ("1. Config:\n\n    ```yaml\n    services:\n       - web\n    ```", "services:\n- web"),
+    ],
+    ids=[
+        "in-a-list-item",
+        "in-a-blockquote",
+        "numbered-list",
+        "table",
+        "unknown-info-string",
+        "fence-in-a-longer-fence",
+        "other-fence-in-a-fence",
+        "indented-in-a-list-item",
+        "indented-in-a-list-item-in-a-blockquote",
+        "indented-in-a-numbered-item",
+    ],
+)
+def test_partition_md_does_not_look_for_lists_or_tables_in_a_fence_left_in_place(
+    text: str, code: str
+):
+    """The `fenced_code` extension only takes out a fence that is not nested or unusual."""
+    elements = partition_md(text=text, languages=[""])
+
+    assert [
+        e.text
+        for e in elements
+        if e.category in ("ListItem", "Table") and e.text not in ("Apply this change:", "Config:")
+    ] == []
+    assert " ".join(code.split()) in " ".join(e.text for e in elements)
+
+
+@pytest.mark.parametrize("extension", ["tables", "codehilite"])
+def test_partition_md_recognizes_a_list_after_a_fence_with_an_unknown_info_string(extension: str):
+    """The `fenced_code` extension pairs the end of the first fence with the end of the second."""
+    text = (
+        '```py title="app.py"\nx = 1\n```\n\nInstall:\n\n```bash\npip install x\n```\n\n'
+        "Fruit:\n- apple\n- pear\n\none\n* * *\ntwo"
+    )
+
+    elements = partition_md(text=text, extensions=["fenced_code", extension], languages=[""])
+
+    assert [e.text for e in elements[-5:]] == ["Fruit:", "apple", "pear", "one", "two"]
+    assert [e.text for e in elements if e.category == "ListItem"] == ["apple", "pear"]
+
+
+@pytest.mark.parametrize("extension", ["tables", "codehilite"])
+def test_partition_md_does_not_look_for_a_list_after_a_fence_with_a_longer_end(extension: str):
+    """The `fenced_code` extension pairs the start of the first fence with the start of the next."""
+    text = "```\ncode\n````\n\nThen:\n\n```\nfiles\n- a\n- b\n```"
+
+    elements = partition_md(text=text, extensions=["fenced_code", extension], languages=[""])
+
+    assert [e.category for e in elements if e.category == "ListItem"] == []
+    assert "files - a - b" in elements[-1].text
+
+
+@pytest.mark.parametrize(
+    ("text", "extension"),
+    [
+        ("Text[^1].\n\n[^1]: ```yaml\n    services:\n    - web\n    ```", "footnotes"),
+        ("Text[^1].\n\n[^1]: ```yaml\n    services:\n    - web\n\n    a: 1\n    ```", "footnotes"),
+        ("Term\n:   ```yaml\n    services:\n    - web\n    ```", "def_list"),
+        ("Term\n: ```yaml\n    services:\n    - web\n\n    a: 1\n    ```", "def_list"),
+    ],
+    ids=["footnote", "footnote-with-blank-line", "definition", "definition-with-blank-line"],
+)
+def test_partition_md_finds_a_fence_in_a_footnote_or_definition(text: str, extension: str):
+    elements = partition_md(
+        text=f"{text}\n\nFruit:\n- apple",
+        extensions=["tables", "fenced_code", extension],
+        languages=[""],
+    )
+
+    assert "services: - web" in " ".join(e.text for e in elements)
+    assert "web" not in [e.text.rstrip(" `") for e in elements]
+    assert "apple" in [e.text for e in elements if e.category == "ListItem"]
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        "<!--\n```\n-->",
+        "> <!--\n> ```\n> -->",
+        "<!-- a -->",
+        "<pre>\n\n```\n</pre>",
+        "<pre>\n</style>\n```\n</pre>",
+        "<script>\n```\n</script >",
+        "<pre-commit>\n",
+        "<script_name>\n",
+        "<div>\n```\n</div>",
+        "<details>\n<summary>More</summary>\n\nText\n\n</details>",
+    ],
+    ids=[
+        "comment",
+        "comment-in-a-blockquote",
+        "one-line-comment",
+        "pre",
+        "other-end-tag-in-pre",
+        "space-in-end-tag",
+        "tag-that-starts-like-pre",
+        "tag-that-starts-like-script",
+        "div",
+        "details",
+    ],
+)
+def test_partition_md_does_not_look_for_a_fence_in_raw_html(html: str):
+    elements = partition_md(text=f"{html}\n\n- - -\n\nFruit:\n- apple", languages=[""])
+
+    assert [e.text for e in elements][-2:] == ["Fruit:", "apple"]
+    assert [e.text for e in elements if e.category == "ListItem"] == ["apple"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "> ```\n> a\n> - - -\n> b\n> ```",
+        "> ```\n> # Prices\n> | A | B |\n> |---|---|\n> | 1 | 2 |\n> ```",
+        "> ```\n> > a\n> > - b\n> ```",
+        "<!--\n```\n-->\n- - -\nText",
+        "> <!--\n> Fruit:\n> - apple\n> -->",
+        "```{.yaml} {.wide}\na:\n- b\n```",
+        "Steps:\n1. Add this:\n   ```yaml\n   services:\n   - web\n   ```\n2. Run it",
+        "* * *\n  ```js title='a.js'\n/*\n- b\n\n*/\n```",
+        "```{.yaml} {.wide}\na: 1\n```\n\nThen:\n\n```\nfiles\n- a\n- b\n```",
+        # -- a list with a line that is also in code or in raw HTML --
+        "<!--\n- apple\n-->\n\nFruit:\n- apple\n- pear",
+        "- Config:\n\n   ```yaml\n   parts:\n   - web\n   ```\n\nParts:\n- web\n- db",
+        "```\n- pear\n```\n\nFruit:\n- apple\n- pear",
+        "Steps:\n1. ```bash\n\n   pip install x\n   ```\n2. Run it",
+        "- Linux\n\n    Steps:\n    1. Install:\n\n        ```\n        # install it\n        ```",
+        # -- a line that would make an item a heading or a table --
+        "Intro\n- a\n- b\n===",
+        "Intro\n- a\n- b\n--",
+        "Intro\n- a\n- b | c\n---|---",
+        # -- an item that defines a link, which has no text of its own --
+        "Links:\n- [x]: http://a.example\n- b\n\nSee [x].",
+        "Links:\n- a\n- - [x]: http://a.example\n\nSee [x].",
+        "Links:\n1. [x]: http://a.example\n2. b\n===\n\nSee [x].",
+    ],
+    ids=[
+        "thematic-break",
+        "table-after-a-heading",
+        "blockquote",
+        "fence-in-a-comment",
+        "list-in-a-comment",
+        "unknown-attributes",
+        "list-with-a-list-in-its-code",
+        "after-a-thematic-break",
+        "unknown-attributes-then-a-fence",
+        "item-also-in-a-comment",
+        "item-also-in-a-fence-left-in-place",
+        "item-also-in-a-fence",
+        "start-of-a-fence-in-an-item",
+        "code-after-a-list-in-a-list-item",
+        "equals-signs-after-the-last-item",
+        "dashes-after-the-last-item",
+        "table-in-the-last-item",
+        "link-definition",
+        "link-definition-in-an-item-in-an-item",
+        "link-definition-and-equals-signs",
+    ],
+)
+def test_partition_md_leaves_code_and_the_lists_around_it_to_python_markdown(text: str):
+    html = markdown.markdown(text, extensions=["tables", "fenced_code"])
+    expected = partition_html(text=html, languages=[""])
+
+    elements = partition_md(text=text, languages=[""])
+
+    assert [(e.category, e.text) for e in elements] == [(e.category, e.text) for e in expected]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Steps:\n1. Install:\n\n    # install it\n    pip install x",
+        "Steps:\n1. Install:\n\n    ```bash\n    # install it\n    pip install x\n    ```",
+        "Steps:\n1. Install:\n\n\n\n    # install it\n    pip install x",
+        "> Steps:\n> 1. Install:\n>\n>     # install it\n>     pip install x",
+        "> Steps:\n> 1. Install:\n\n>     # install it\n>     pip install x",
+        "Steps:\n- Install:\n\n[docs]: https://example.com\n\n    # install it\n    pip install x",
+        "!!! note\n    Steps:\n    - Install:\n\n        # install it\n        pip install x",
+        "!!! note\n\n    Steps:\n    - Install:\n\n    [d]: http://a.example\n\n        # install",
+    ],
+    ids=[
+        "indented",
+        "indented-fence",
+        "more-blank-lines",
+        "in-a-blockquote",
+        "in-the-next-of-two-blockquotes",
+        "after-a-link-definition",
+        "in-an-admonition",
+        "after-a-link-definition-in-an-admonition",
+    ],
+)
+def test_partition_md_keeps_code_after_a_list_as_it_is(text: str):
+    """Python-Markdown reads an indented block after a list as text in the last item."""
+    extensions = ["tables", "fenced_code", "admonition"]
+    html = markdown.markdown(text, extensions=extensions)
+    code = partition_html(text=html, languages=[""])[-1]
+
+    elements = partition_md(text=text, extensions=extensions, languages=[""])
+
+    assert code.category == "CodeSnippet"
+    assert [e.text for e in elements[-3:]] == ["Steps:", "Install:", code.text]
+    assert [e.category for e in elements[-2:]] == ["ListItem", "CodeSnippet"]
+
+
+def test_partition_md_recognizes_a_loose_list_right_after_a_line_of_text():
+    text = "Fruit:\n- apple\n\n- pear\n\n    It is green.\n\nThis is text after the list."
+
+    elements = partition_md(text=text, languages=[""])
+
+    assert [e.text for e in elements] == [
+        "Fruit:",
+        "apple",
+        "pear",
+        "It is green.",
+        "This is text after the list.",
+    ]
+    assert [e.text for e in elements if e.category == "ListItem"] == ["apple", "pear"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "```sql\nSELECT\n * FROM users\n```",
+        "Text\n\n    :::sql\n    ```\n    SELECT\n    * FROM users\n    ```",
+    ],
+    ids=["fence", "fence-in-an-indented-block"],
+)
+def test_partition_md_keeps_highlighted_code_as_it_is(text: str):
+    elements = partition_md(text=text, extensions=["fenced_code", "codehilite"], languages=[""])
+
+    assert elements[-1].category == "CodeSnippet"
+    assert "* FROM users" in elements[-1].text
+    assert "\x02" not in elements[-1].text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "> ```\n> a\n>\n> b\n> ```\n>\n> Fruit:\n> - apple",
+        "> ```\n> a\n> `````\n>\n> Fruit:\n> - apple",
+        "> ```\n> a\n\nFruit:\n- apple",
+        "1. Step\n\n    ```\n    a\n\nFruit:\n- apple",
+        '```js title="app.js"\na\n```\n\nFruit:\n- apple',
+        '```js title="app.js"\na\n```\nFruit:\n- apple',
+    ],
+    ids=[
+        "closed",
+        "closed-by-a-longer-fence",
+        "blockquote-ends",
+        "list-item-ends",
+        "top-level",
+        "no-blank-line",
+    ],
+)
+def test_partition_md_recognizes_a_list_after_text_again_when_a_fence_ends(text: str):
+    elements = partition_md(text=text, languages=[""])
+
+    assert [e.text for e in elements if e.category == "ListItem"][-1:] == ["apple"]
+
+
+@pytest.mark.parametrize("extension", ["extra", "md_in_html", "sane_lists"])
+def test_partition_md_recognizes_a_list_after_text_with_other_extensions(extension: str):
+    elements = partition_md(text="Fruit:\n- apple", extensions=[extension], languages=[""])
+
+    assert [e.text for e in elements] == ["Fruit:", "apple"]
+    assert elements[1].category == "ListItem"
+
+
+def test_partition_md_reads_a_definition_after_a_list_that_follows_text():
+    text = "Fruit:\n- apple\n\n:   A sweet one."
+
+    elements = partition_md(text=text, extensions=["def_list"], languages=[""])
+
+    assert [e.text for e in elements] == ["Fruit:", "apple", "A sweet one."]
+
+
+def test_partition_md_keeps_the_paragraph_when_a_list_processor_of_the_caller_refuses_the_list():
+    class NoList(UListProcessor):
+        def run(self, parent: Any, blocks: list[str]) -> bool:
+            return False
+
+    class NoListExtension(Extension):
+        def extendMarkdown(self, md: markdown.Markdown) -> None:
+            md.parser.blockprocessors.register(NoList(md.parser), "ulist", 30)
+
+    elements = partition_md(
+        text="Fruit:\n- apple", extensions=["tables", NoListExtension()], languages=[""]
+    )
+
+    assert [e.text for e in elements] == ["Fruit: - apple"]
+
+
+def test_partition_md_finds_a_table_after_text_only_when_the_extension_is_on():
+    text = "Prices:\n| A | B |\n|---|---|\n| 1 | 2 |\n\nFruit:\n- apple"
+
+    elements = partition_md(text=text, extensions=["fenced_code"], languages=[""])
+
+    assert [e.category for e in elements if e.category in ("ListItem", "Table")] == ["ListItem"]
 
 
 def test_partition_md_links_continuation_paragraphs_of_a_loose_list_to_their_list_item():
