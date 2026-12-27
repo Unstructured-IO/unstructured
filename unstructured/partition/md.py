@@ -244,14 +244,14 @@ class _RawHtmlAutolinks(Preprocessor):
     _FENCE_PREFIX = r"^ {0,3}(?:> {0,3})*"
     _TOKENS = re.compile(
         r"<!--.*?(?:--!?>|\Z)|<!\[CDATA\[.*?(?:\]\]>|\Z)|<\?.*?(?:\?>|\Z)"
-        rf"|<(?P<literal>a|code|pre|script|style|textarea|kbd|samp)(?=[\s>]){_ATTRIBUTES}"
+        rf"|<(?P<literal>script|style|textarea)(?=[\s>]){_ATTRIBUTES}"
         r".*?(?:</(?P=literal)\s*>|\Z)"
         rf"|{_FENCE_PREFIX}(?P<fence>(?P<marker>[`~])(?P=marker){{2,}})(?!(?P=marker))[^\n]*\n"
         rf".*?(?:{_FENCE_PREFIX}(?P=fence)(?P=marker)* *$|\Z)"
-        r"|(?<![\\`])(?P<ticks>`+)(?!`).+?(?<!`)(?P=ticks)(?!`)|\\[\\<]"
+        r"|(?<![\\`])(?P<ticks>`+)|\\[\\<]"
         r"|<(?:(?P<url>(?:https?|ftps?)://[^\s<>]+)|(?:mailto:)?"
         r"(?P<email>[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9][a-z0-9.-]*))>"
-        rf"|</?[a-z][\w:.-]*(?=[\s/>]){_ATTRIBUTES}|<![a-z]{_ATTRIBUTES}",
+        rf"|<(?P<closing>/?)(?P<tag>[a-z][\w:.-]*)(?=[\s/>]){_ATTRIBUTES}|<![a-z]{_ATTRIBUTES}",
         re.IGNORECASE | re.MULTILINE | re.DOTALL,
     )
 
@@ -260,8 +260,41 @@ class _RawHtmlAutolinks(Preprocessor):
         blocks = self.md.htmlStash.rawHtmlBlocks
         for index, block in enumerate(blocks):
             if isinstance(block, str) and self._BLOCK.match(block):
-                blocks[index] = self._TOKENS.sub(self._render_link, block)
+                blocks[index] = self._recover(block)
         return lines
+
+    def _recover(self, block: str) -> str:
+        """Skip code spans and protected HTML while preserving the original markup."""
+        # Each run can close the preceding run of the same width, even across shorter runs.
+        previous: dict[int, int] = {}
+        ends: dict[int, int] = {}
+        for run in re.finditer(r"`+", block):
+            width = run.end() - run.start()
+            if width in previous:
+                ends[previous[width]] = run.end()
+            previous[width] = run.start()
+
+        protected: list[str] = []
+        parts: list[str] = []
+        pos = start = 0
+        while match := self._TOKENS.search(block, pos):
+            pos = match.end()
+            if name := match["tag"]:
+                tag = name.lower()
+                if tag in {"a", "code", "pre", "kbd", "samp"}:
+                    if not match["closing"]:
+                        protected.append(tag)
+                    elif protected and protected[-1] == tag:
+                        protected.pop()
+            elif not protected:
+                if match["ticks"]:
+                    pos = ends.get(match.start(), pos)
+                elif match["email"] or match["url"]:
+                    parts.append(block[start : match.start()])
+                    parts.append(self._render_link(match))
+                    start = pos
+
+        return "".join(parts) + block[start:]
 
     @staticmethod
     def _render_link(match: re.Match[str]) -> str:

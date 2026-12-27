@@ -3,6 +3,9 @@ from __future__ import annotations
 import io
 import pathlib
 from email.message import EmailMessage
+from statistics import median
+from time import perf_counter
+from timeit import repeat
 from typing import Any
 from unittest.mock import PropertyMock, patch
 
@@ -24,7 +27,7 @@ from unstructured.documents.elements import ElementType, Title
 from unstructured.partition.auto import partition
 from unstructured.partition.email import partition_email
 from unstructured.partition.html import partition_html
-from unstructured.partition.md import partition_md
+from unstructured.partition.md import _RawHtmlAutolinks, partition_md
 from unstructured.partition.msg import partition_msg
 from unstructured.partition.utils.constants import UNSTRUCTURED_INCLUDE_DEBUG_METADATA
 
@@ -114,6 +117,56 @@ Literal `<inline@example.com>` here.
     assert {"<html-code@example.com>", "<fenced@example.com>"} <= {e.text for e in expected}
     assert [(type(e), e.text, e.metadata.to_dict()) for e in [*actual[:-2], actual[-1]]] == [
         (type(e), e.text, e.metadata.to_dict()) for e in expected
+    ]
+
+
+@pytest.mark.parametrize(
+    "protected",
+    [
+        '<a href="https://example.org"><!-- </a> --><team@example.com></a>',
+        "<kbd><kbd>inner</kbd><team@example.com></kbd>",
+        "<pre><code>inner</code><https://example.org></pre>",
+    ],
+)
+def test_raw_html_autolinks_respect_protected_context(protected):
+    """Only recover the link after the outermost protected element."""
+    block = f"<div>{protected} <out@example.com></div>"
+    md = markdown.Markdown()
+    md.htmlStash.store(block)
+    _RawHtmlAutolinks(md).run([])
+    assert md.htmlStash.rawHtmlBlocks == [
+        f'<div>{protected} <a href="mailto:out@example.com">out@example.com</a></div>'
+    ]
+
+
+def test_raw_html_autolinks_scale_with_unmatched_backticks():
+    """Compare median time per input character as the number of distinct runs grows."""
+    md = markdown.Markdown()
+    processor = _RawHtmlAutolinks(md)
+
+    def cost(count):
+        runs = " ".join("`" * n for n in range(1, count + 1))
+        block = f"<div>text {runs} <team@example.com></div>"
+
+        def recover():
+            md.htmlStash.rawHtmlBlocks = [block]
+            processor.run([])
+
+        times = repeat(recover, timer=perf_counter, number=3, repeat=5)
+        assert "mailto:team@example.com" in md.htmlStash.rawHtmlBlocks[0]
+        return median(times) / len(block)
+
+    assert cost(192) < 2 * cost(48)
+
+
+def test_raw_html_autolinks_skip_matching_backtick_runs():
+    """A shorter run inside a code span does not end it."""
+    code = "``x ` <hidden@example.org>``"
+    md = markdown.Markdown()
+    md.htmlStash.store(f"<div>```` unmatched {code} <out@example.com></div>")
+    _RawHtmlAutolinks(md).run([])
+    assert md.htmlStash.rawHtmlBlocks == [
+        f'<div>```` unmatched {code} <a href="mailto:out@example.com">out@example.com</a></div>'
     ]
 
 
