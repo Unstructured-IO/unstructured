@@ -159,12 +159,13 @@ EMAIL_DATETIMETZ_PATTERN_RE = re.compile(EMAIL_DATETIMETZ_PATTERN)
 EMAIL_ADDRESS_PATTERN = r"[a-z0-9\.\-+_]++(?:'[a-z0-9\.\-+_]++)*+@[a-z0-9\.\-+_]+\.[a-z]+"
 EMAIL_ADDRESS_PATTERN_RE = re.compile(EMAIL_ADDRESS_PATTERN)
 
-# NOTE - in a string literal such as b'jane@example.com' or N'jane@example.com' the first quote
-# opens the literal, so the prefix is not part of the address. Group 1 is the address in such a
-# literal (its closing quote has to follow on the same line), group 2 any other address.
+# NOTE - in a string literal such as b'jane@example.com', E'jane@example.com' or the option value
+# -f'jane@example.com' the first quote opens the literal, so what precedes it is not part of the
+# address. Group 1 is the address in such a literal (its closing quote has to follow directly, or
+# after escapes such as \r\n), group 2 any other address.
 EMAIL_ADDRESS_EXTRACTION_PATTERN_RE = re.compile(
-    r"(?<![a-z0-9\.\-+_'])(?:[bfnru]|br|rb|fr|rf)'"
-    rf"((?>{EMAIL_ADDRESS_PATTERN}))(?=[^'\n]*'(?!\w))"
+    r"(?<![a-z0-9\.\-+_'])-?(?:[befnrtu]|br|rb|fr|rf|rt|tr)'"
+    rf"((?>{EMAIL_ADDRESS_PATTERN}))(?=(?:\\[a-z])*'(?!\w))"
     rf"|({EMAIL_ADDRESS_PATTERN})"
 )
 

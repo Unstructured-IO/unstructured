@@ -75,6 +75,15 @@ def test_extract_email_address():
         ),
         ("n'diaye@example.com's inbox", ["n'diaye@example.com"]),
         ("'d'arcy@example.com' and d'arcy@example.com", ["d'arcy@example.com"] * 2),
+        ("sendmail -f'bounce@example.com'", ["bounce@example.com"]),
+        ("e'jane@example.com'", ["jane@example.com"]),
+        (r"SELECT E'jane@example.com\n'", ["jane@example.com"]),
+        ("t'jane@example.com'", ["jane@example.com"]),
+        # A name can start like a literal, so the closing quote has to follow the address
+        ("n'diaye@example.com is the teams' contact", ["n'diaye@example.com"]),
+        ("t'hooft@example.com is the teams' contact", ["t'hooft@example.com"]),
+        # An elided word looks the same as a name such as "d'arcy" and is kept
+        ("de la part d'alice@example.com", ["d'alice@example.com"]),
     ],
 )
 def test_extract_email_address_with_apostrophe(text, expected):
