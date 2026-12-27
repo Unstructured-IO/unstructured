@@ -51,6 +51,7 @@ from pdfminer.utils import Matrix, Rect, apply_matrix_rect
 from pydantic import BaseModel
 
 from unstructured.logger import logger
+from unstructured.partition.pdf_image.pdfminer_rtl import ReadingOrderFigure, ReadingOrderPage
 from unstructured.partition.utils.config import env_config
 from unstructured.utils import requires_dependencies
 
@@ -477,11 +478,18 @@ class CustomPDFPageAggregator(PDFPageAggregator):
     origin is at (0, 0); otherwise the figure box misses the form's content. This aggregator
     replaces that box with the form's `/BBox` corners transformed by the form and page matrices,
     which is the area the form can draw in.
+
+    Its pages and figures also put right-to-left text in reading order.
     """
+
+    def begin_page(self, page: PDFPage, ctm: Matrix) -> None:
+        super().begin_page(page, ctm)
+        self.cur_item = ReadingOrderPage(self.cur_item.pageid, self.cur_item.bbox)
 
     def begin_figure(self, name: str, bbox: Rect, matrix: Matrix) -> None:
         super().begin_figure(name, bbox, matrix)
-        figure = self.cur_item
+        figure = ReadingOrderFigure(name, bbox, self.cur_item.matrix)
+        self.cur_item = figure
         x0, y0, x1, y1 = bbox
         corners = (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
         figure.set_bbox(apply_matrix_rect(figure.matrix, corners))
