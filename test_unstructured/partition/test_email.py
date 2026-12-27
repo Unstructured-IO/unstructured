@@ -9,6 +9,7 @@ import email.policy
 import io
 import os
 import tempfile
+import tracemalloc
 from email.message import EmailMessage
 from typing import IO, Any
 
@@ -40,6 +41,7 @@ from unstructured.file_utils.model import FileType
 from unstructured.partition.auto import _PartitionerLoader, partition
 from unstructured.partition.email import (
     EmailPartitioningContext,
+    _AttachmentPartitioner,  # pyright: ignore[reportPrivateUsage]
     _unwrap_flowed_text,  # pyright: ignore[reportPrivateUsage]
     partition_email,
 )
@@ -1049,6 +1051,29 @@ def test_partition_email_decodes_base64_message_attachment(subtype, filename):
     assert [e.text for e in elements] == ["See below.", "Invoice attached."]
     assert elements[1].metadata.subject == "Café"
     assert elements[1].metadata.filename == filename
+
+
+def test_fragmented_base64_message_has_bounded_decode_memory():
+    """Whitespace between Base64 characters should not allocate a list of fragments."""
+    payload = b"Y W\tJ\vj\f\r\n" * 100_000
+    headers = b"Content-Type: message/rfc822\r\nContent-Transfer-Encoding: base64\r\n\r\n"
+    ctx = EmailPartitioningContext(file=io.BytesIO(headers + payload))
+    partitioner = _AttachmentPartitioner(ctx.msg, ctx)
+
+    tracing = tracemalloc.is_tracing()
+    if not tracing:
+        tracemalloc.start()
+    try:
+        start, _ = tracemalloc.get_traced_memory()
+        tracemalloc.reset_peak()
+        decoded = partitioner._decoded_message_bytes  # pyright: ignore[reportPrivateUsage]
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        if not tracing:
+            tracemalloc.stop()
+
+    assert decoded == b"abc" * 100_000
+    assert peak - start < 4 * len(payload)
 
 
 def test_partition_email_does_not_decode_invalid_base64_message():

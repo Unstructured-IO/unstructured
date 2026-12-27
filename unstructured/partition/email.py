@@ -666,7 +666,7 @@ class _AttachmentPartitioner:
         if not isinstance(payload, bytes):
             return None
         try:
-            return base64.b64decode(b"".join(payload.split()), validate=True)
+            return base64.b64decode(payload.translate(None, b" \t\n\r\v\f"), validate=True)
         except ValueError:
             return None
 
