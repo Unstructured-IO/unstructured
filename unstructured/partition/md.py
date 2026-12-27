@@ -47,7 +47,8 @@ class _LinkReferenceProcessor(ReferenceProcessor):
     )
     URL_FOOTNOTE_RE = re.compile(
         r"^([ ]{0,3}\[\^[^\[\]]+\]:[ ]*(?:\n[ ]*)?)(https?://[^\s<>]+)"
-        r"(?=(?:[ ]+(?:\"[^\"\n]*\"|'[^'\n]*'|\([^)\n]*\)))?[ ]*$)",
+        # -- like Python-Markdown, this lets a title contain the characters that enclose it --
+        r"(?=(?:[ ]+(?:\".*\"|'.*'|\(.*\)))?[ ]*$)",
         re.IGNORECASE | re.MULTILINE,
     )
 
@@ -62,13 +63,13 @@ class _KeepFootnotesExtension(Extension):
     The `footnotes` extension of Python-Markdown is not used by default because it renders a marker
     as a bare superscript number, so the text of "grew 12%[^1]" would become "grew 12%1". It still
     applies when a caller asks for it because its block processor runs before this one.
+
+    This comes before the caller's extensions, so one that registers or removes the "reference"
+    processor still has the last word.
     """
 
     def extendMarkdown(self, md: markdown.Markdown) -> None:
-        processors = md.parser.blockprocessors
-        # -- leave a "reference" processor registered or removed by a caller's extension alone --
-        if "reference" in processors and type(processors["reference"]) is ReferenceProcessor:
-            processors.register(_LinkReferenceProcessor(md.parser), "reference", 15)
+        md.parser.blockprocessors.register(_LinkReferenceProcessor(md.parser), "reference", 15)
 
 
 # -- As in CommonMark, an item must have text and a numbered list must start at 1. A wrapped line
@@ -382,7 +383,7 @@ def partition_md(
 
     html = markdown.markdown(
         text,
-        extensions=[*extensions, _KeepFootnotesExtension(), _ListOrTableAfterTextExtension()],
+        extensions=[_KeepFootnotesExtension(), *extensions, _ListOrTableAfterTextExtension()],
     )
 
     html_kwargs: dict[str, Any] = {
