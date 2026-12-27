@@ -1026,6 +1026,45 @@ def test_partition_email_does_not_raise_on_multipart_attachment():
     assert elements[1].metadata.attached_to_filename == "mime-attach-multipart-signed.eml"
 
 
+@pytest.mark.parametrize("subtype", ["global", "rfc822"])
+@pytest.mark.parametrize("filename", [None, "forward.eml"])
+def test_partition_email_decodes_base64_message_attachment(subtype, filename):
+    """Decode the enclosing part before reading the inner message and its own encoding."""
+    inner = EmailMessage()
+    inner["MIME-Version"] = "1.0"
+    inner["Subject"] = "Café"
+    inner.set_content("Invoice attached.", cte="base64")
+    outer = EmailMessage()
+    outer.set_content("See below.")
+    outer.add_attachment(
+        inner.as_bytes(policy=email.policy.SMTPUTF8),
+        maintype="message",
+        subtype=subtype,
+        filename=filename,
+        cte="base64",
+    )
+
+    elements = partition_email(file=io.BytesIO(outer.as_bytes()))
+
+    assert [e.text for e in elements] == ["See below.", "Invoice attached."]
+    assert elements[1].metadata.subject == "Café"
+    assert elements[1].metadata.filename == filename
+
+
+def test_partition_email_does_not_decode_invalid_base64_message():
+    """A non-alphabet character must not be silently discarded to create a message."""
+    outer = EmailMessage()
+    outer.set_content("See below.")
+    outer.add_attachment(b"", maintype="message", subtype="rfc822")
+    part = next(outer.iter_attachments())
+    payload = "!" + base64.b64encode(b"Subject: Test\n\nHello").decode("ascii")
+    part.set_payload(payload)
+
+    elements = partition_email(file=io.BytesIO(outer.as_bytes()))
+
+    assert [e.text for e in elements] == ["See below.", payload]
+
+
 def test_partition_email_partitions_the_messages_of_a_multipart_digest():
     """Each part of a `multipart/digest` is a `message/rfc822` part, i.e. an email in its own right.
 

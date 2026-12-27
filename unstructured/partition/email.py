@@ -5,6 +5,7 @@ Suitable for use with `.eml` files, which can be exported from many email client
 
 from __future__ import annotations
 
+import base64
 import codecs
 import copy
 import datetime as dt
@@ -598,7 +599,10 @@ class _AttachmentPartitioner:
         partitioning_kwargs = self._ctx.partitioning_kwargs
         # -- a `message/rfc822` part is an email whatever its first header is; libmagic reports
         # -- e.g. a message starting with "MIME-Version:" as "text/plain" --
-        if self._attachment.get_content_type() == "message/rfc822":
+        if (
+            self._attachment.get_content_type() == "message/rfc822"
+            or self._decoded_message_bytes is not None
+        ):
             partitioning_kwargs = {**partitioning_kwargs, "content_type": "message/rfc822"}
 
         # -- partition the attachment --
@@ -645,6 +649,28 @@ class _AttachmentPartitioner:
         return self._attachment.get_filename()
 
     @cached_property
+    def _decoded_message_bytes(self) -> bytes | None:
+        """Python leaves the Base64 text of an attached email in a headerless child."""
+        part = self._attachment
+        if (
+            part.get_content_type() not in ("message/global", "message/rfc822")
+            or part.get("Content-Transfer-Encoding", "").strip().lower() != "base64"
+            or not part.is_multipart()
+        ):
+            return None
+
+        child = part.get_payload(0)
+        if not isinstance(child, Message) or child.keys():
+            return None
+        payload = child.get_payload(decode=True)
+        if not isinstance(payload, bytes):
+            return None
+        try:
+            return base64.b64decode(b"".join(payload.split()), validate=True)
+        except ValueError:
+            return None
+
+    @cached_property
     def _file_bytes(self) -> bytes:
         """The bytes of the attached file."""
         # -- `email.contentmanager` has no `get_content()` handler registered for any
@@ -656,6 +682,9 @@ class _AttachmentPartitioner:
         # -- bytes in that case rather than letting `get_content()` raise `KeyError`.
         if self._attachment.get_content_type().startswith("multipart/"):
             return self._serialized_multipart_bytes
+
+        if self._decoded_message_bytes is not None:
+            return self._decoded_message_bytes
 
         content = _part_content(self._attachment)
 
