@@ -244,12 +244,14 @@ class _RawHtmlAutolinks(Preprocessor):
     _FENCE_PREFIX = r"^ {0,3}(?:> {0,3})*"
     _TOKENS = re.compile(
         r"<!--.*?(?:--!?>|\Z)|<!\[CDATA\[.*?(?:\]\]>|\Z)|<\?.*?(?:\?>|\Z)"
-        rf"|<(?P<literal>script|style|textarea)(?=[\s>]){_ATTRIBUTES}"
+        rf"|<plaintext(?=[\s>]){_ATTRIBUTES}.*\Z"
+        r"|<(?P<literal>script|style|textarea|xmp|iframe|noembed|noframes|title)"
+        rf"(?=[\s>]){_ATTRIBUTES}"
         r".*?(?:</(?P=literal)\s*>|\Z)"
         rf"|{_FENCE_PREFIX}(?P<fence>(?P<marker>[`~])(?P=marker){{2,}})(?!(?P=marker))[^\n]*\n"
         rf".*?(?:{_FENCE_PREFIX}(?P=fence)(?P=marker)* *$|\Z)"
-        r"|(?<![\\`])(?P<ticks>`+)|\\[\\<]"
-        r"|<(?:(?P<url>(?:https?|ftps?)://[^\s<>]+)|(?:mailto:)?"
+        r"|(?<![\\`])(?P<ticks>`+)|\\\\"
+        r"|(?P<escaped>\\)?<(?:(?P<url>(?:https?|ftps?)://[^\s<>]+)|(?:mailto:)?"
         r"(?P<email>[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9][a-z0-9.-]*))>"
         rf"|<(?P<closing>/?)(?P<tag>[a-z][\w:.-]*)(?=[\s/>]){_ATTRIBUTES}|<![a-z]{_ATTRIBUTES}",
         re.IGNORECASE | re.MULTILINE | re.DOTALL,
@@ -286,7 +288,7 @@ class _RawHtmlAutolinks(Preprocessor):
                     ends[previous[width]] = match.end()
                 previous[width] = match.start()
                 candidates.append(match)
-            elif not protected and (match["email"] or match["url"]):
+            elif not protected and not match["escaped"] and (match["email"] or match["url"]):
                 newline = block.rfind("\n", scanned, match.start())
                 scanned = match.end()
                 if newline != -1:

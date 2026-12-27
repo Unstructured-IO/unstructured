@@ -159,6 +159,57 @@ def test_partition_md_tracks_html_inside_code_spans(content):
     ]
 
 
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ("<xmp><team@example.com></xmp>", "before <team@example.com> after"),
+        (
+            "<plaintext>raw</plaintext> <team@example.com>",
+            "before raw</plaintext> <team@example.com> after</div>",
+        ),
+    ],
+)
+def test_partition_md_preserves_literal_autolink_text(content, expected):
+    (element,) = partition_md(text=f"<div>before {content} after</div>", languages=[""])
+
+    assert element.text == expected
+    assert element.metadata.link_urls is None
+
+
+@pytest.mark.parametrize("tag", ["iframe", "noembed", "noframes", "title"])
+def test_partition_md_ignores_literal_anchor_end_tags(tag):
+    text = (
+        f'<div><a href="https://example.org">label <{tag}></a></{tag}> '
+        "<team@example.com> more</a></div>"
+    )
+
+    (element,) = partition_md(text=text, languages=[""])
+
+    assert element.text == "label more"
+    assert element.metadata.link_urls == ["https://example.org"]
+    assert element.metadata.link_texts == ["label more"]
+
+
+def test_partition_md_tracks_anchor_after_backslash():
+    text = r'<div>\<a href="https://example.org">label <team@example.com> more</a></div>'
+
+    (element,) = partition_md(text=text, languages=[""])
+
+    assert element.text == r"\label more"
+    assert element.metadata.link_urls == ["https://example.org"]
+    assert element.metadata.link_texts == ["label more"]
+
+
+@pytest.mark.parametrize(
+    ("source", "urls"),
+    [(r"\<x@example.com>", None), (r"\\<x@example.com>", ["mailto:x@example.com"])],
+)
+def test_partition_md_respects_backslash_parity_before_autolinks(source, urls):
+    (element,) = partition_md(text=f"<div>before {source} after</div>", languages=[""])
+
+    assert element.metadata.link_urls == urls
+
+
 def test_partition_md_ignores_backticks_in_literal_html_code():
     elements = partition_md(text="<div><code>`</code> <out@example.com> `</div>", languages=[""])
 
