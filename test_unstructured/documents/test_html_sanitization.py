@@ -344,6 +344,19 @@ class DescribeSanitizeHtmlTree:
         )
         assert self._sanitized(table) == table
 
+    def it_replaces_xml_incompatible_characters_in_text_and_tails(self):
+        """Keep words apart in cell text, inline tails and the root's own tail."""
+        root = fragment_fromstring("<div><td>a\x01b<b>c</b>d\x16e</td>f\x1fg</div>")[0]
+
+        sanitize_html_tree(root)
+
+        assert etree.tostring(root, encoding=str) == "<td>a b<b>c</b>d e</td>f g"
+
+    def it_preserves_xml_compatible_whitespace_and_unicode(self):
+        """Keep valid whitespace and Unicode exactly as parsed."""
+        cell = "<td>café\t雪\n<b>😀</b> \u00a0end</td>"
+        assert self._sanitized(cell) == cell
+
     def it_refuses_a_root_with_a_disallowed_tag(self):
         with pytest.raises(ValueError, match="disallowed tag"):
             sanitize_html_tree(fragment_fromstring("<script>alert(1)</script>"))

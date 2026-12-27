@@ -1684,6 +1684,20 @@ def test_wider_logical_records_match_explicit_padding_at_the_cell_limit(
         partitioner(file=io.BytesIO(data), include_header=include_header)
 
 
+@pytest.mark.parametrize(("partitioner", "sep"), [(partition_csv, ","), (partition_tsv, "\t")])
+@pytest.mark.parametrize("control", ["\x0b", "\x0c", "\x16"])
+def test_control_characters_in_cells_preserve_both_words(partitioner, sep: str, control: str):
+    """A control character inside a cell acts like a space with or without HTML."""
+    data = f"id{sep}note\n1{sep}one{control}two\n2{sep}fine\n".encode()
+
+    (table,) = partitioner(file=io.BytesIO(data), infer_table_structure=True)
+    (plain,) = partitioner(file=io.BytesIO(data), infer_table_structure=False)
+
+    assert table.text == plain.text == "id note 1 one two 2 fine"
+    assert "<td>one two</td>" in table.metadata.text_as_html
+    assert plain.metadata.text_as_html is None
+
+
 class _Pipe(io.RawIOBase):
     """A readable stream that cannot seek, like the read end of a pipe."""
 
