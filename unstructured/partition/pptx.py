@@ -830,7 +830,7 @@ class _PptxPartitioner:
                 elif shape in indexes and shape.find(f".//{_DGM}relIds") is not None:
                     try:
                         position = shape.y or 0, shape.x or 0
-                    except (ValueError, PythonPptxError):
+                    except (KeyError, OverflowError, ValueError, PythonPptxError):
                         logger.warning("Skipping malformed PPTX SmartArt")
                         # -- removed because the shapes are also ordered by their position --
                         shapes.remove(shape)
@@ -887,7 +887,7 @@ class _PptxPartitioner:
             elif not off_slide and data_part not in parts:
                 parts[data_part] = []
                 parts[data_part] = list(self._iter_smart_art_text(data_part))
-        except (KeyError, ValueError, etree.LxmlError, PythonPptxError):
+        except (KeyError, OverflowError, ValueError, etree.LxmlError, PythonPptxError):
             logger.warning("Skipping malformed PPTX SmartArt")
             return
 

@@ -2644,6 +2644,7 @@ def test_partition_pptx_treats_off_slide_smart_art_like_other_shapes(
         "no position",
         "bad position",
         "bad size",
+        "huge size",
     ],
 )
 def test_partition_pptx_skips_malformed_smart_art(problem: str, caplog: pytest.LogCaptureFixture):
@@ -2670,6 +2671,8 @@ def test_partition_pptx_skips_malformed_smart_art(problem: str, caplog: pytest.L
         slide.shapes._spTree[-1].find(f".//{qn('a:off')}").set("y", "top")
     elif problem == "bad size":
         slide.shapes._spTree[-1].find(f".//{qn('a:ext')}").set("cx", "wide")
+    elif problem == "huge size":
+        slide.shapes._spTree[-1].find(f".//{qn('a:ext')}").set("cx", "9" * 400)
     text_box = slide.shapes.add_textbox(0, Inches(5), Inches(4), Inches(1))
     text_box.text_frame.text = "This text is below the graphic."
 
@@ -2982,7 +2985,7 @@ def test_partition_pptx_does_not_count_smart_art_in_a_choice_that_is_not_used(
 
 
 @pytest.mark.usefixtures("fake_picture_partitioner")
-@pytest.mark.parametrize("position", [None, "left"], ids=["missing", "not a number"])
+@pytest.mark.parametrize("position", [None, "left", "12px", "infin"])
 @pytest.mark.parametrize(
     ("broken", "expected"),
     [("first choice", ["Two"]), ("second choice", ["One"]), ("fallback", ["One"])],
@@ -3007,6 +3010,38 @@ def test_partition_pptx_ignores_a_broken_position_in_a_part_that_is_not_used(
         frame.find(f"{qn('p:xfrm')}/{qn('a:off')}").set("x", position)
 
     assert [e.text for e in partition_pptx(file=_saved(prs))] == expected
+
+
+@pytest.mark.usefixtures("fake_picture_partitioner")
+@pytest.mark.parametrize("offset", ["12px", "infin"])
+@pytest.mark.parametrize("axis", ["x", "y"])
+def test_partition_pptx_uses_the_fallback_picture_of_empty_smart_art_with_a_broken_position(
+    axis: str, offset: str
+):
+    prs = pptx.Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    wrapper = _add_smart_art_with_fallback(slide, 1, "")
+    wrapper.find(f".//{qn('a:off')}").set(axis, offset)
+
+    assert [e.text for e in partition_pptx(file=_saved(prs))] == ["fallback picture"]
+
+
+@pytest.mark.usefixtures("fake_picture_partitioner")
+def test_partition_pptx_reads_a_later_choice_only_after_the_one_before_it(mocker: MockFixture):
+    """Also when the later one is higher up on the slide, or here further to the left."""
+    mocker.patch("unstructured.partition.pptx._MAX_SMART_ART_PARAGRAPHS", 1)
+    prs = pptx.Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    wrapper = _add_smart_art_with_fallback(slide, 1, "", left=200)
+    later = _add_smart_art_with_fallback(slide, 2, _run("Later choice"), left=0)
+    wrapper.insert(1, later[0])
+    slide.shapes._spTree.remove(later)
+    _add_smart_art_with_fallback(slide, 3, _run("Other graphic"), left=100)
+
+    assert [e.text for e in partition_pptx(file=_saved(prs))] == [
+        "Other graphic",
+        "fallback picture",
+    ]
 
 
 @pytest.mark.usefixtures("fake_picture_partitioner")
