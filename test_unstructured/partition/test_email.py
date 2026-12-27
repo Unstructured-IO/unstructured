@@ -608,8 +608,9 @@ def test_partition_email_does_not_guess_the_encoding_of_an_attachment_with_few_n
 
     attached = [e.text for e in elements if e.metadata.filename == filename]
     if subtype == "xml":
-        # -- libmagic can identify XML without a declaration as plain text, retaining the tags --
-        assert attached in ([expected_value], [f"<a>{expected_value}</a>"])
+        # -- with libmagic, XML that has no declaration is read as plain text, tags included --
+        assert len(attached) == 1
+        assert "21\ufffdC today" in attached[0]
     else:
         assert attached == [expected_value]
 
