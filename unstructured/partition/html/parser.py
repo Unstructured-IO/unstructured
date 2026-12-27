@@ -764,7 +764,12 @@ class TableBlock(Flow):
         r"vertical-align\s*:\s*(?:(?:super|top|text-top)\b|\+?[\d.]*[1-9])"
         r"|top\s*:\s*-[\d.]*[1-9]"
         r"|bottom\s*:\s*\+?[\d.]*[1-9]"
-        r"|display\s*:\s*(?:block|flow-root|flex|grid|list-item|table)\b"
+        r"|display\s*:\s*(?:none|block|flow-root|flex|grid|list-item|table)\b"
+        r"|visibility\s*:\s*hidden\b"
+        r"|(?:margin|padding)-(?:left|right)\s*:\s*[+-]?[\d.]*[1-9]"
+        # -- the shorthand: one value for all sides, or the second or fourth value --
+        r"|(?:margin|padding)\s*:\s*(?:[+-]?[0.]*[1-9][\d.]*[a-z%]*\s*(?:[;!]|$)"
+        r"|(?:[^\s;]+\s+|(?:[^\s;]+\s+){3})[+-]?[\d.]*[1-9])"
         r"|float\s*:\s*(?:left|right)\b"
         r"|position\s*:\s*(?:absolute|fixed)\b"
         r")",
@@ -789,12 +794,14 @@ class TableBlock(Flow):
             apart. A block item does, as do a line break and an element whose content is removed
             from paragraphs, like a button. Cells of a nested table, options, and the parts of a
             fieldset or figure have no element-class of their own, and `<sup>` stands apart so
-            10<sup>6</sup> isn't "106". An inline style can do the same as those tags.
+            10<sup>6</sup> isn't "106". An inline style can do the same as those tags. Hidden text,
+            such as a sort key, is not part of a word beside it either.
             """
             return (
                 not cast("Flow | Phrasing", child).is_phrasing
                 or isinstance(child, (LineBreak, RemovedPhrasing))
                 or child.tag in ("fieldset", "figcaption", "legend", "option", "sup", "td", "th")
+                or child.get("hidden") is not None
                 or self.STANDS_APART_STYLE_REGEX.search(child.get("style", "")) is not None
             )
 
@@ -842,7 +849,7 @@ class TableBlock(Flow):
                         if label := option.get("label"):
                             yield label
                         else:
-                            yield from text_nodes(option)
+                            yield from text_nodes(option, is_math)
                 elif is_element:
                     # -- comments and processing instructions contribute no text, as with
                     # -- `.itertext()`, but their tail still does

@@ -1372,6 +1372,22 @@ class DescribeTableBlock:
                 '<span style="float:left">Total</span><span style="float:right">assets</span>',
                 "Total assets",
             ),
+            (
+                '<span style="display:none">Smith, John</span><a href="u">John Smith</a>',
+                "Smith, John John Smith",
+            ),
+            (
+                '<span style="visibility: hidden">Smith, John</span><a href="u">John Smith</a>',
+                "Smith, John John Smith",
+            ),
+            ('<span hidden>Smith, John</span><a href="u">John Smith</a>', "Smith, John John Smith"),
+            ('<span style="padding-right:1em">Total</span><span>assets</span>', "Total assets"),
+            ('Total<span style="color:red; Padding-Left: .5em">assets</span>', "Total assets"),
+            ('<span style="margin-right:0.05in">Total</span><span>assets</span>', "Total assets"),
+            ('Total<span style="margin-left:4px">assets</span>', "Total assets"),
+            ('Total<span style="padding:0 4px">assets</span>', "Total assets"),
+            ('Total<span style="margin:2px">assets</span>', "Total assets"),
+            ('Total<span style="margin:0 0 0 4px">assets</span>', "Total assets"),
         ],
     )
     def it_keeps_content_separate_that_only_its_style_sets_apart(
@@ -1393,6 +1409,12 @@ class DescribeTableBlock:
             ('e<span style="vertical-align:0">mph</span>asis', "emphasis"),
             ('e<span style="position:relative;top:0;bottom:0pt">mph</span>asis', "emphasis"),
             ('e<span style="x-display:block">mph</span>asis', "emphasis"),
+            ('e<span style="visibility:visible">mph</span>asis', "emphasis"),
+            ('e<span style="margin-left:0;padding-right:0.0em">mph</span>asis', "emphasis"),
+            ('e<span style="margin:0;padding:0px 0px">mph</span>asis', "emphasis"),
+            ('e<span style="padding-top:2px;margin-bottom:1em">mph</span>asis', "emphasis"),
+            ('e<span style="padding:2px 0">mph</span>asis', "emphasis"),
+            ('e<span style="margin:0 0 4px">mph</span>asis', "emphasis"),
         ],
     )
     def it_keeps_a_word_whole_when_its_style_does_not_set_a_part_apart(
@@ -1404,6 +1426,17 @@ class DescribeTableBlock:
         cell = '<span class="katex">x' * 100 + "</span>y" * 100
 
         assert self._table(cell).text == " ".join("x" * 100 + "y" * 100)
+
+    def it_separates_the_symbols_of_math_in_a_selected_option(self):
+        cell = "<math><select><option selected>x<b>y</b></option></select></math>"
+
+        assert self._table(cell).text == "x y"
+
+    def it_reads_a_style_with_a_very_long_number(self):
+        """This takes many minutes when the pattern backtracks over the digits."""
+        cell = f'e<span style="margin:{"1" * 200_000}_">mph</span>asis'
+
+        assert self._table(cell).text == "emphasis"
 
     def it_preserves_a_line_break_inside_math(self):
         table = self._table("<math><annotation>x\ny</annotation></math>")
