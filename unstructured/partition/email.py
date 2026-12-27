@@ -84,6 +84,10 @@ def _part_content(part: MIMEPart) -> str | bytes | Message:
     Windows-1252 text such as "JOSÉ’S" can be valid UTF-8 by chance, so without a BOM, UTF-8 is not
     used when its only non-ASCII characters are isolated ones in U+0100-U+07FF.
 
+    Known limit: "Ã" and a punctuation mark in Windows-1252 can be the same bytes as one UTF-8
+    letter, such as "IRMÃ”" and "IRMÔ". If nothing else in the text tells them apart, UTF-8 is used,
+    because "ESPAÑA" or "Straße" in UTF-8 have the same form and are far more common.
+
     A text part that declares no charset is US-ASCII (RFC 2045), so Python replaces each other byte
     in it with U+FFFD. Mail programs do leave out the charset of UTF-8 text, of a CSV attachment in
     particular, so such text is read as UTF-8, of which US-ASCII is a subset, when it is valid
