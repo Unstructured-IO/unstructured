@@ -37,6 +37,9 @@ logger.debug(f"language detection backend: {detect_langs.__module__}")
 
 _ASCII_RE = re.compile(r"^[\x00-\x7F]+$")
 
+# -- a two- or three-letter language code followed by a script or region, like "en-US" or "pt_BR" --
+_LOCALE_TAG_RE = re.compile(r"([A-Za-z]{2,3})[-_]")
+
 # pytesseract.get_languages(config="") only shows user installed language packs,
 # so manually include the list of all currently supported Tesseract languages
 PYTESSERACT_LANG_CODES = [
@@ -353,6 +356,11 @@ def _convert_language_code_to_pytesseract_lang_code(lang: str) -> str:
     if lang in PYTESSERACT_LANG_CODES:
         return lang
 
+    # a locale tag gives the same result as its language code, so "jpn-JP" is "jpn"
+    lang = _primary_language_subtag(lang)
+    if lang in PYTESSERACT_LANG_CODES:
+        return lang
+
     lang_iso639 = _get_iso639_language_object(lang)
 
     # tesseract uses 3 digit codes (639-3, 639-2b, etc) as prefixes, with suffixes for orthography
@@ -380,6 +388,15 @@ def _convert_language_code_to_pytesseract_lang_code(lang: str) -> str:
             return ""
     logger.warning(f"{lang} is not a language supported by Tesseract.")
     return ""
+
+
+def _primary_language_subtag(lang: str) -> str:
+    """The language code of a locale tag, like "en" for "en-US" or "zh" for "zh_Hans_CN".
+
+    Any other value, such as "eng" or "english", is returned unchanged.
+    """
+    match = _LOCALE_TAG_RE.match(lang)
+    return match.group(1) if match else lang
 
 
 def _get_iso639_language_object(lang: str) -> Optional[iso639.Language]:
@@ -483,8 +500,9 @@ def detect_languages(
     if languages and "auto" not in languages:
         for lang in languages:
             str_lang = TESSERACT_LANGUAGES_AND_CODES.get(lang.lower(), lang)
-            language = _get_iso639_language_object(str_lang[:3])
-            if language:
+            language = _get_iso639_language_object(_primary_language_subtag(str_lang)[:3])
+            # different values can be the same language, like "en-US" and "en-GB"
+            if language and language.part3 not in doc_languages:
                 doc_languages.append(language.part3)
 
     # language detection:

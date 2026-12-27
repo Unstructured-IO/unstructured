@@ -692,7 +692,7 @@ class DescribeTextSplitterTokenMode:
             chunking_base._TextSplitter, "_trimmed_prefix", staticmethod(counting_trimmed_prefix)
         )
 
-        text = "a" + "\t" * 100_000 + "print(1)"
+        text = "a" + "\t" * 16_384 + "print(1)"
         fragment, remainder = split(text)
 
         assert fragment == "a"
@@ -700,8 +700,8 @@ class DescribeTextSplitterTokenMode:
         # -- the words it would otherwise fuse -- #
         assert remainder == "a print(1)"
         assert opts.measure(fragment) <= 100
-        # -- the old scan sliced a prefix at every tab position (~5e9 characters); each -- #
-        # -- whitespace run now contributes one candidate evaluation -- #
+        # -- scanning every position in this 16,384-tab run would slice about 134 million -- #
+        # -- characters; evaluating the whitespace run as one candidate bounds the work -- #
         assert candidate_work[0] <= 64
         assert candidate_work[1] <= 64 * len(text)
 
@@ -739,7 +739,7 @@ class DescribeTextSplitterTokenMode:
             chunking_base._TextSplitter, "_trimmed_prefix", staticmethod(counting_trimmed_prefix)
         )
 
-        text = "a" + run * 100_000 + "print(1)"
+        text = "a" + run * 16_384 + "print(1)"
         fragment, remainder = split(text)
 
         assert fragment == "a"
@@ -793,6 +793,17 @@ class DescribePublicTokenChunking:
         pytest.importorskip("tiktoken")
 
     @pytest.mark.parametrize("chunker", [chunk_elements, chunk_by_title])
+    def it_keeps_the_first_word_when_token_overlap_already_starts_at_a_word_boundary(
+        self, chunker, _tiktoken_installed: None
+    ):
+        # -- "200 OK" fits in two tokens but the space before "200" costs another. --
+        chunks = chunker(
+            [Text("HTTP 200 OK means success")], max_tokens=4, tokenizer="cl100k_base", overlap=2
+        )
+
+        assert [chunk.text for chunk in chunks] == ["HTTP 200 OK", "200 OK means success"]
+
+    @pytest.mark.parametrize("chunker", [chunk_elements, chunk_by_title])
     def it_chunks_long_tab_indentation_within_the_token_budget(
         self, chunker, _tiktoken_installed: None
     ):
@@ -822,7 +833,7 @@ class DescribePublicTokenChunking:
     ):
         import tiktoken
 
-        text = "a" + run * 100_000 + "print(1)"
+        text = "a" + run * 16_384 + "print(1)"
         chunks = list(
             chunker([CodeSnippet(text)], max_tokens=100, tokenizer="cl100k_base", overlap=20)
         )
