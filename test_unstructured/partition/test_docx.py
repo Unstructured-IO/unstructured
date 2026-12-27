@@ -170,6 +170,117 @@ def test_partition_docx_keeps_hyperlinks_inside_a_table():
     assert table.text[start : start + len("A Link example")] == "A Link example"
 
 
+def _add_table_hyperlink(paragraph, text: str, url_id: str) -> None:
+    paragraph._p.append(
+        parse_xml(
+            f'<w:hyperlink {_W_NS} xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/'
+            f'relationships" r:id="{url_id}"><w:r><w:t xml:space="preserve">{text}</w:t></w:r>'
+            "</w:hyperlink>"
+        )
+    )
+
+
+def test_partition_docx_keeps_table_text_when_a_cell_hyperlink_has_no_relationship(tmp_path):
+    """A cell link whose relationship is missing keeps the table text and does not fail."""
+    path = tmp_path / "broken-link.docx"
+    document = docx.Document()
+    table = document.add_table(rows=1, cols=2)
+    table.cell(0, 0).text = "before"
+    _add_table_hyperlink(table.cell(0, 1).paragraphs[0], "missing", "rId999")
+    document.save(path)
+
+    (element,) = [e for e in partition_docx(path) if isinstance(e, Table)]
+
+    assert element.text == "before missing"
+    assert element.metadata.links is None
+
+
+def test_partition_docx_clips_a_table_link_that_includes_edge_spaces(tmp_path):
+    """A link whose text includes the space stripped from the cell still keeps the link."""
+    path = tmp_path / "edge-space-link.docx"
+    document = docx.Document()
+    url_id = document.part.relate_to(
+        "https://example.com/docs",
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink",
+        is_external=True,
+    )
+    table = document.add_table(rows=1, cols=2)
+    _add_table_hyperlink(table.cell(0, 0).paragraphs[0], "Docs ", url_id)
+    paragraph = table.cell(0, 1).paragraphs[0]
+    _add_table_hyperlink(paragraph, " Home", url_id)
+    document.save(path)
+
+    (element,) = [e for e in partition_docx(path) if isinstance(e, Table)]
+
+    assert element.text == "Docs Home"
+    assert [link["text"] for link in element.metadata.links] == ["Docs", "Home"]
+    for link in element.metadata.links:
+        start = link["start_index"]
+        assert element.text[start : start + len(link["text"])] == link["text"]
+
+
+def test_partition_docx_measures_table_link_offsets_on_the_table_text(tmp_path):
+    """Link offsets follow paragraph.text, not text that only an inline shape contains."""
+    path = tmp_path / "shape-link.docx"
+    document = docx.Document()
+    url_id = document.part.relate_to(
+        "https://example.com/after",
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink",
+        is_external=True,
+    )
+    table = document.add_table(rows=1, cols=2)
+    cell = table.cell(0, 0)
+    cell.text = ""
+    # -- an inline shape's text is part of _paragraph_text(), but not of paragraph.text --
+    cell.paragraphs[0]._p.append(
+        parse_xml(
+            f'<w:r {_W_NS}><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/'
+            'drawingml/2006/wordprocessingDrawing"><wp:extent cx="100" cy="100"/>'
+            '<wp:docPr id="1" name="Shape"/>'
+            '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+            '<a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">'
+            '<wps:wsp xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">'
+            "<wps:txbx><w:txbxContent><w:p><w:r><w:t>BOXTEXT</w:t></w:r></w:p></w:txbxContent>"
+            "</wps:txbx></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"
+        )
+    )
+    _add_table_hyperlink(table.cell(0, 1).paragraphs[0], "after", url_id)
+    document.save(path)
+
+    (element,) = [e for e in partition_docx(path) if isinstance(e, Table)]
+
+    assert "after" in element.text
+    (link,) = element.metadata.links
+    start = link["start_index"]
+    assert element.text[start : start + len(link["text"])] == "after"
+
+
+def test_partition_docx_places_each_table_link_inside_the_joined_text(tmp_path):
+    """Every table link, including one in a merged cell and one in a nested table, fits the text."""
+    path = tmp_path / "many-links.docx"
+    document = docx.Document()
+    url_id = document.part.relate_to(
+        "https://example.com/",
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink",
+        is_external=True,
+    )
+    table = document.add_table(rows=2, cols=2)
+    table.cell(0, 0).merge(table.cell(0, 1))
+    _add_table_hyperlink(table.cell(0, 0).paragraphs[0], "merged", url_id)
+    table.cell(1, 0).text = "plain"
+    nested = table.cell(1, 1).add_table(rows=1, cols=1)
+    _add_table_hyperlink(nested.cell(0, 0).paragraphs[0], "nested", url_id)
+    document.save(path)
+
+    (element,) = [e for e in partition_docx(path) if isinstance(e, Table)]
+
+    assert element.metadata.links
+    for link in element.metadata.links:
+        start = link["start_index"]
+        assert element.text[start : start + len(link["text"])] == link["text"]
+    assert {link["text"] for link in element.metadata.links} == {"merged", "nested"}
+
+
 def test_partition_docx_table_with_merged_cells_reports_spans_instead_of_duplicating_text():
     """A merged cell's text must appear in exactly one `<td>`, marked with colspan/rowspan.
 
@@ -517,6 +628,126 @@ def _p(inner: str) -> str:
 
 def _r(text: str) -> str:
     return f"<w:r><w:t>{text}</w:t></w:r>"
+
+
+def _paged_p(text: str) -> str:
+    """`w:p` with one run containing `text`, where each "|" is a rendered page-break."""
+    content = "<w:lastRenderedPageBreak/>".join(
+        f"<w:t>{t}</w:t>" * bool(t) for t in text.split("|")
+    )
+    return _p(f"<w:r>{content}</w:r>")
+
+
+def _paged_table(*rows: list[str]) -> str:
+    """`w:tbl` with a cell for each item in `rows`, either cell text or the XML of its content."""
+    trs = (
+        "".join(f"<w:tc>{c if c.startswith('<') else _paged_p(c)}</w:tc>" for c in row)
+        for row in rows
+    )
+    return f"<w:tbl {_W_NS}>{''.join(f'<w:tr>{tr}</w:tr>' for tr in trs)}</w:tbl>"
+
+
+_FIELD_START = (
+    '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+    "<w:r><w:instrText> REF t1 </w:instrText></w:r>"
+    '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+)
+
+
+# -- the page-breaks follow the pattern Word writes, see `_table_page_breaks()` --
+@pytest.mark.parametrize(
+    ("body_xml", "expected"),
+    [
+        pytest.param(
+            [_paged_table(["a", "b"], ["|c", "d"], ["e", "f"], ["|g", "h"]), _paged_p("After.")],
+            [("a b c d e f g h", 1), ("", None), ("", None), ("After.", 3)],
+            id="rows-that-start-a-page",
+        ),
+        pytest.param(
+            [_paged_table(["|a", "b"]), _paged_p("After.")],
+            [("", None), ("a b", 2), ("After.", 2)],
+            id="table-that-starts-a-page",
+        ),
+        pytest.param(
+            [_paged_table(["a|a", "|b|b", "|c"], ["|d", "e", "f"]), _paged_p("After.")],
+            [("aa bb c d e f", 1), ("", None), ("After.", 2)],
+            id="row-split-across-pages",
+        ),
+        pytest.param(
+            [_paged_table(["a", "b|b|b"]), _paged_p("|After."), _paged_p("|Next.")],
+            [("a bbb", 1), ("", None), ("", None), ("After.", 3), ("", None), ("Next.", 4)],
+            id="last-row-split-across-pages",
+        ),
+        pytest.param(
+            [_paged_table(["a", "b|b"]), _p(""), _paged_p("|After.")],
+            [("a bb", 1), ("", None), ("", None), ("After.", 3)],
+            id="empty-paragraph-after-a-split-row",
+        ),
+        pytest.param(
+            [
+                _paged_table(["a", "b|b"]),
+                _p("<w:r/><w:r><w:lastRenderedPageBreak/><w:t>After.</w:t></w:r>"),
+                _paged_p("Next."),
+            ],
+            [("a bb", 1), ("", None), ("After.", 2), ("Next.", 2)],
+            id="empty-run-before-the-break-after-a-split-row",
+        ),
+        pytest.param(
+            [
+                _paged_table(["a", "b|b"]),
+                _p(
+                    '<w:hyperlink w:anchor="x"><w:r><w:lastRenderedPageBreak/><w:t>After.</w:t>'
+                    "</w:r></w:hyperlink>"
+                ),
+                _paged_p("Next."),
+            ],
+            [("a bb", 1), ("", None), ("After.", 2), ("Next.", 2)],
+            id="hyperlink-starting-with-the-break-after-a-split-row",
+        ),
+        pytest.param(
+            [
+                _paged_table(["a", "b|b"]),
+                _p(f"{_FIELD_START}<w:r><w:lastRenderedPageBreak/><w:t>Table 1</w:t></w:r>"),
+                _paged_p("Next."),
+            ],
+            [("a bb", 1), ("", None), ("Table 1", 2), ("Next.", 2)],
+            id="field-starting-with-the-break-after-a-split-row",
+        ),
+        pytest.param(
+            [
+                _paged_table(
+                    ["a", "b|b"],
+                    [_p(f"{_FIELD_START}<w:r><w:lastRenderedPageBreak/><w:t>c</w:t></w:r>"), "d"],
+                ),
+                _paged_p("After."),
+            ],
+            [("a bb c d", 1), ("", None), ("After.", 2)],
+            id="cell-field-starting-with-the-break-after-a-split-row",
+        ),
+        pytest.param(
+            [_paged_table(["a", "b|b"]), _paged_p("|Af|ter."), _paged_p("Next.")],
+            [("a bb", 1), ("", None), ("Af", 2), ("", None), ("ter.", 3), ("Next.", 3)],
+            id="second-break-in-the-paragraph-after-a-split-row",
+        ),
+        pytest.param(
+            [
+                _paged_table(
+                    ["a", _paged_p("b") + _paged_table(["c"], ["|d"]) + _p("")],
+                    ["|e", _paged_table(["f"], ["|g|g"]) + _paged_p("|h")],
+                ),
+                _paged_p("|After."),
+            ],
+            [("a b c d e f gg h", 1), *[("", None)] * 3, ("After.", 4)],
+            id="nested-tables",
+        ),
+    ],
+)
+def test_partition_docx_counts_the_pages_a_table_goes_on_for(
+    tmp_path: pathlib.Path, body_xml: list[str], expected: list[tuple[str, int | None]]
+):
+    elements = partition_docx(_docx_with_body_xml(tmp_path, *body_xml))
+
+    assert [(e.text, e.metadata.page_number) for e in elements] == expected
 
 
 @pytest.mark.parametrize(
@@ -983,6 +1214,94 @@ def test_partition_docx_continues_counting_across_num_ids_sharing_a_definition(t
     assert [e.text for e in elements] == ["1. a", "2. b", "3. c", "4. d"]
 
 
+def test_partition_docx_labels_a_list_whose_levels_are_in_a_list_style(tmp_path):
+    # -- numId 2 uses the list style "Clauses" by reference, numId 1 is the list of that style --
+    numbering_xml = (
+        f"<w:numbering {_W_NS}>"
+        '<w:abstractNum w:abstractNumId="0"><w:numStyleLink w:val="Clauses"/></w:abstractNum>'
+        '<w:abstractNum w:abstractNumId="1"><w:styleLink w:val="Clauses"/>'
+        + _lvl_xml(0, "decimal", "%1.")
+        + _lvl_xml(1, "decimal", "%1.%2.")
+        + "</w:abstractNum>"
+        '<w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>'
+        '<w:num w:numId="2"><w:abstractNumId w:val="0"/></w:num>'
+        "</w:numbering>"
+    )
+    path = _numbered_docx(
+        tmp_path,
+        [("Scope", 2, 0), ("Purpose", 2, 1), ("Parties", 2, 1), ("Payment", 1, 0), ("Fees", 2, 1)],
+        numbering_xml=numbering_xml,
+    )
+
+    elements = partition_docx(path)
+
+    assert [e.text for e in elements] == [
+        "1. Scope",
+        "1.1. Purpose",
+        "1.2. Parties",
+        "2. Payment",
+        "2.1. Fees",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("style_link", "bound_num_id", "expected"),
+    [
+        # -- two definitions name the style, and the style points to the second --
+        ('<w:styleLink w:val="Clauses"/>', "2", "b) Scope"),
+        # -- the style points to a definition that does not name it --
+        ("", "2", "b) Scope"),
+        # -- the style points to the list that uses it, so only the names are left --
+        ('<w:styleLink w:val="Clauses"/>', "3", "2. Scope"),
+        # -- the style points to a list that does not exist --
+        ('<w:styleLink w:val="Clauses"/>', "9", "2. Scope"),
+    ],
+)
+def test_partition_docx_finds_the_levels_of_a_list_style_through_the_style(
+    tmp_path, style_link: str, bound_num_id: str, expected: str
+):
+    numbering_xml = (
+        f"<w:numbering {_W_NS}>"
+        f'<w:abstractNum w:abstractNumId="0">{style_link}'
+        + _lvl_xml(0, "decimal", "%1.", start=2)
+        + f'</w:abstractNum><w:abstractNum w:abstractNumId="1">{style_link}'
+        + _lvl_xml(0, "lowerLetter", "%1)", start=2)
+        + "</w:abstractNum>"
+        '<w:abstractNum w:abstractNumId="2"><w:numStyleLink w:val="Clauses"/></w:abstractNum>'
+        '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>'
+        '<w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>'
+        '<w:num w:numId="3"><w:abstractNumId w:val="2"/></w:num>'
+        "</w:numbering>"
+    )
+    path = _numbered_docx(tmp_path, [("Scope", 3, 0)], numbering_xml=numbering_xml)
+    document = docx.Document(path)
+    document.styles.element.append(
+        parse_xml(
+            f'<w:style {_W_NS} w:type="numbering" w:styleId="Clauses"><w:name w:val="Clauses"/>'
+            f'<w:pPr><w:numPr><w:numId w:val="{bound_num_id}"/></w:numPr></w:pPr></w:style>'
+        )
+    )
+    document.save(path)
+
+    (element,) = partition_docx(path)
+
+    assert element.text == expected
+
+
+def test_partition_docx_does_not_label_a_list_that_references_a_missing_list_style(tmp_path):
+    numbering_xml = (
+        f"<w:numbering {_W_NS}>"
+        '<w:abstractNum w:abstractNumId="0"><w:numStyleLink w:val="Gone"/></w:abstractNum>'
+        '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>'
+        "</w:numbering>"
+    )
+    path = _numbered_docx(tmp_path, [("Scope", 1, 0)], numbering_xml=numbering_xml)
+
+    elements = partition_docx(path)
+
+    assert [(type(e), e.text) for e in elements] == [(ListItem, "Scope")]
+
+
 def test_partition_docx_continues_the_shared_count_after_a_start_override(tmp_path):
     path = _numbered_docx(
         tmp_path, [("a", 1, 0), ("b", 1, 0), ("c", 3, 0), ("d", 3, 0), ("e", 1, 0)]
@@ -991,6 +1310,72 @@ def test_partition_docx_continues_the_shared_count_after_a_start_override(tmp_pa
     elements = partition_docx(path)
 
     assert [e.text for e in elements] == ["1. a", "2. b", "5. c", "6. d", "7. e"]
+
+
+@pytest.mark.parametrize(
+    ("is_legal", "expected_labels"),
+    [
+        ("<w:isLgl/>", ["1.01", "1.02", "2.01"]),
+        ('<w:isLgl w:val="0"/>', ["I.01", "I.02", "II.01"]),
+        ("", ["I.01", "I.02", "II.01"]),
+    ],
+)
+def test_partition_docx_shows_every_number_of_a_legal_level_as_decimal(
+    tmp_path, is_legal: str, expected_labels: list[str]
+):
+    # -- Word's built-in "Article I. / Section 1.01 / (a)" list --
+    numbering_xml = _single_definition_numbering(
+        _lvl_xml(0, "upperRoman", "Article %1."),
+        _lvl_xml(1, "decimalZero", "Section %1.%2").replace("<w:lvlText", f"{is_legal}<w:lvlText"),
+        _lvl_xml(2, "lowerLetter", "(%3)"),
+    )
+    path = _numbered_docx(
+        tmp_path,
+        [("Definitions", 1, 0), ("Affiliate", 1, 1), ("Agreement", 1, 1), ("scope", 1, 2)]
+        + [("Term", 1, 0), ("Renewal", 1, 1)],
+        numbering_xml=numbering_xml,
+    )
+
+    elements = partition_docx(path)
+
+    first, second, third = expected_labels
+    assert [e.text for e in elements] == [
+        "Article I. Definitions",
+        f"Section {first} Affiliate",
+        f"Section {second} Agreement",
+        "(a) scope",
+        "Article II. Term",
+        f"Section {third} Renewal",
+    ]
+
+
+def test_partition_docx_labels_a_legal_level_below_one_in_a_format_it_cannot_render(tmp_path):
+    numbering_xml = _single_definition_numbering(
+        _lvl_xml(0, "chineseCountingThousand", "第%1章"),
+        _lvl_xml(1, "decimal", "%1.%2").replace("<w:lvlText", "<w:isLgl/><w:lvlText"),
+    )
+    path = _numbered_docx(
+        tmp_path, [("总则", 1, 0), ("目的", 1, 1), ("范围", 1, 1)], numbering_xml=numbering_xml
+    )
+
+    elements = partition_docx(path)
+
+    assert [e.text for e in elements] == ["总则", "1.1 目的", "1.2 范围"]
+
+
+@pytest.mark.parametrize("num_fmt", ["bullet", "none"])
+def test_partition_docx_does_not_make_up_a_number_for_an_unnumbered_parent_of_a_legal_level(
+    tmp_path, num_fmt: str
+):
+    numbering_xml = _single_definition_numbering(
+        _lvl_xml(0, num_fmt, ""),
+        _lvl_xml(1, "decimal", "%1.%2").replace("<w:lvlText", "<w:isLgl/><w:lvlText"),
+    )
+    path = _numbered_docx(tmp_path, [("Scope", 1, 0), ("Fees", 1, 1)], numbering_xml=numbering_xml)
+
+    elements = partition_docx(path)
+
+    assert [e.text for e in elements] == ["Scope", "Fees"]
 
 
 def test_partition_docx_restarts_numbered_children_after_a_bullet_parent(tmp_path):
