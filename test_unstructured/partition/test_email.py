@@ -607,7 +607,11 @@ def test_partition_email_does_not_guess_the_encoding_of_an_attachment_with_few_n
     elements = partition_email(file=io.BytesIO(msg.as_bytes()), process_attachments=True)
 
     attached = [e.text for e in elements if e.metadata.filename == filename]
-    assert attached == [expected_value]
+    if subtype == "xml":
+        # -- libmagic can identify XML without a declaration as plain text, retaining the tags --
+        assert attached in ([expected_value], [f"<a>{expected_value}</a>"])
+    else:
+        assert attached == [expected_value]
 
 
 @pytest.mark.parametrize(
@@ -659,6 +663,55 @@ def test_partition_email_reads_an_attachment_with_few_non_ASCII_bytes_when_its_e
 
     attached = [e.text for e in elements if e.metadata.filename == filename]
     assert attached == ["It was 21°C today."]
+
+
+@pytest.mark.parametrize("charset", [None, "us-ascii"])
+@pytest.mark.parametrize(
+    ("head", "text", "encoding", "expected"),
+    [
+        (
+            '<script charset="utf-8" src="x.js"></script><meta charset="windows-1252">',
+            "Price: 40€ per seat",
+            None,
+            "Price: 40€ per seat",
+        ),
+        (
+            '<script>const charset = "big5";</script><meta charset="windows-1252">',
+            "Temperature was 21°C today.",
+            None,
+            "Temperature was 21°C today.",
+        ),
+        ('<meta charset=\n"windows-1252">', "Set to 20°C or 25°C", None, "Set to 20°C or 25°C"),
+        ('<meta charset="iso-8859-1">', "It was 21°C today.", None, "It was 21°C today."),
+        # -- a declaration inside a comment does not count --
+        ('<!--<meta charset="big5">-->', "It was 21°C today.", None, "It was 21\ufffdC today."),
+        # -- the caller's encoding takes precedence over the document's --
+        ('<meta charset="iso-8859-1">', "Price: 40€ per seat", "cp1252", "Price: 40€ per seat"),
+        # -- these ASCII tags cannot be in UTF-16 or UTF-32, even if decoding succeeds --
+        ('<meta charset="utf-16">', "Set to 20°C or 25°C", None, "Set to 20\ufffdC or 25\ufffdC"),
+        (
+            '<meta charset="UTF_32_LE">',
+            "Set to 20°C or 25°C",
+            None,
+            "Set to 20\ufffdC or 25\ufffdC",
+        ),
+    ],
+)
+def test_partition_email_uses_the_declared_encoding_of_an_HTML_attachment(
+    head: str, text: str, encoding: str | None, expected: str, charset: str | None
+):
+    msg = EmailMessage()
+    msg.set_content("See the attached file.")
+    content = f"<html>{head}<p>{text}</p></html>".encode("cp1252")
+    msg.add_attachment(content, maintype="text", subtype="html", filename="notes.html")
+    if charset:
+        next(msg.iter_attachments()).set_param("charset", charset)
+
+    elements = partition_email(
+        file=io.BytesIO(msg.as_bytes()), process_attachments=True, encoding=encoding
+    )
+
+    assert [e.text for e in elements if e.metadata.filename == "notes.html"] == [expected]
 
 
 def test_partition_email_partitions_an_html_part_with_quoted_printable_encoded_ISO_8859_1_charset():
