@@ -17,6 +17,7 @@ from pytest_mock import MockerFixture
 from test_unstructured.unit_utils import example_doc_path
 from unstructured.chunking.title import chunk_by_title
 from unstructured.documents.elements import NarrativeText, Title
+from unstructured.partition.auto import partition
 from unstructured.partition.json import partition_json
 from unstructured.partition.utils.constants import UNSTRUCTURED_INCLUDE_DEBUG_METADATA
 from unstructured.partition.xml import _partition_events, get_leaf_elements, partition_xml
@@ -639,3 +640,17 @@ def test_partition_xml_still_raises_on_a_document_that_is_not_empty(tmp_path: Pa
         partition_xml(filename=str(file_path))
     with pytest.raises(etree.XMLSyntaxError):
         partition_xml(file=BytesIO(content))
+
+
+def test_partition_xml_keeps_the_error_after_elements_even_if_the_source_reports_empty(
+    mocker: MockerFixture,
+):
+    mocker.patch("unstructured.partition.xml._is_empty", return_value=True)
+    content = b"<r>" + b"<p>kept</p>" * 1200 + b"&x;</r>"
+
+    with pytest.raises(etree.XMLSyntaxError):
+        partition_xml(file=BytesIO(content))
+
+
+def test_partition_of_an_empty_stream_with_an_xml_content_type_produces_no_elements():
+    assert partition(file=BytesIO(), content_type="application/xml") == []

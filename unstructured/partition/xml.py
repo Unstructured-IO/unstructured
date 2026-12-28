@@ -93,8 +93,9 @@ def partition_xml(
                     elements.append(element)
         except etree.XMLSyntaxError as error:
             # -- an empty document holds no elements, like an empty CSV file. The message alone
-            # -- is not enough, lxml also reports it for an undeclared entity.
-            if error.msg != "no element found" or not _is_empty(filename, file):
+            # -- is not enough, lxml also reports it for an undeclared entity. An empty document
+            # -- can't have produced an element, even if the source was emptied mid-parse.
+            if elements or error.msg != "no element found" or not _is_empty(filename, file):
                 raise
 
     return elements
