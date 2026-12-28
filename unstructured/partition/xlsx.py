@@ -5,6 +5,8 @@ from __future__ import annotations
 import io
 import math
 import struct
+import warnings
+import zipfile
 from collections import defaultdict
 from contextlib import contextmanager
 from functools import cached_property
@@ -15,6 +17,7 @@ import numpy as np
 import openpyxl
 import pandas as pd
 import xlrd
+from lxml import etree
 from msoffcrypto import OfficeFile
 from msoffcrypto.exceptions import FileFormatError
 from openpyxl.cell.cell import TYPE_ERROR
@@ -354,7 +357,16 @@ def open_excel_workbook(
     else:
         raise UnprocessableEntityError("Not a valid XLSX or XLS file.")
     compact_empty_rows = compact_empty_rows and engine == "openpyxl"
-    _check_worksheet_cell_count(file_bytes, engine, env_config.XLSX_MAX_CELLS, compact_empty_rows)
+    max_cells = env_config.XLSX_MAX_CELLS
+    try:
+        _check_worksheet_cell_count(file_bytes, engine, max_cells, compact_empty_rows)
+    except (IndexError, TypeError, ValueError):
+        # -- openpyxl raises one of these when it cannot read the cell styles. When the cause is
+        # -- something else, the second attempt raises the same error.
+        if engine != "openpyxl":
+            raise
+        file_bytes = _keep_only_number_formats(file_bytes)
+        _check_worksheet_cell_count(file_bytes, engine, max_cells, compact_empty_rows)
     stream = io.BytesIO(file_bytes)
     if engine == "openpyxl" and (compact_empty_rows or for_display or preserve_error_cells):
         reader = _RowCompactingOpenpyxlReader(
@@ -371,6 +383,51 @@ def open_excel_workbook(
         yield ExcelWorkbookReader(reader, for_display=for_display)
     finally:
         reader.close()
+
+
+_STYLES_PART = "xl/styles.xml"
+_SHEET_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+
+# -- the styles openpyxl needs to define its default "Normal" style --
+_DEFAULT_STYLES = f"""\
+<styleSheet xmlns="{_SHEET_NS}">
+  <fonts><font/></fonts>
+  <fills><fill><patternFill/></fill></fills>
+  <borders><border/></borders>
+  <cellStyleXfs><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+  <cellStyles><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
+</styleSheet>"""
+
+
+def _keep_only_number_formats(file_bytes: bytes) -> bytes:
+    """The XLSX file `file_bytes` without fonts, fills, borders and named styles.
+
+    Some programs write styles that other spreadsheet applications accept but openpyxl does not,
+    such as an empty `<fill/>`, and openpyxl then cannot load the workbook at all. Only the number
+    format of each cell is needed here, to tell a date from a number.
+    """
+    buffer = io.BytesIO(file_bytes)
+    with zipfile.ZipFile(buffer, "a", zipfile.ZIP_DEFLATED) as archive:
+        if _STYLES_PART not in archive.namelist():
+            return file_bytes
+        parser = etree.XMLParser(resolve_entities=False)
+        original = etree.fromstring(archive.read(_STYLES_PART), parser)
+        styles = etree.fromstring(_DEFAULT_STYLES)
+        styles.extend(original.findall("{*}numFmts"))
+        cell_formats = etree.SubElement(styles, f"{{{_SHEET_NS}}}cellXfs")
+        # -- A cell refers to its `xf` by position. An `mc:AlternateContent` holds several versions
+        # -- of a single `xf`, so it takes one position too. --
+        for child in original.iterfind("{*}cellXfs/*"):
+            cell_format = next(child.iter("{*}xf"), child)
+            etree.SubElement(
+                cell_formats, f"{{{_SHEET_NS}}}xf", numFmtId=cell_format.get("numFmtId", "0")
+            )
+        with warnings.catch_warnings():
+            # -- The new part has the same name as the original, and readers use the last one. This
+            # -- avoids decompressing and compressing the rest of the file. --
+            warnings.filterwarnings("ignore", message="Duplicate name")
+            archive.writestr(_STYLES_PART, etree.tostring(styles))
+    return buffer.getvalue()
 
 
 def _reject_encrypted_workbook(file_bytes: bytes) -> None:
