@@ -14,9 +14,12 @@ import pytest
 
 from unstructured.documents.elements import (
     CheckBox,
+    CompositeElement,
+    DataSourceMetadata,
     Element,
     ElementMetadata,
     FigureCaption,
+    FormKeysValues,
     Header,
     Image,
     ListItem,
@@ -30,8 +33,71 @@ from unstructured.partition.common.metadata import (
     _assign_hash_ids,
     apply_metadata,
     get_last_modified_date,
+    set_attachment_element_source,
     set_element_hierarchy,
 )
+
+# ================================================================================================
+# ATTACHMENT ELEMENTS
+# ================================================================================================
+
+
+class Describe_set_attachment_element_source:
+    """Unit-test suite for `set_attachment_element_source()` function."""
+
+    @pytest.mark.parametrize("data_source", [None, DataSourceMetadata(version="2")])
+    def it_replaces_the_stored_source_of_the_element(self, data_source: DataSourceMetadata | None):
+        element = Text("a", metadata=self.stored_metadata())
+
+        set_attachment_element_source(element, data_source)
+
+        assert element.metadata.url is None
+        assert element.metadata.data_source == data_source
+
+    def and_it_removes_the_stored_source_of_orig_elements_at_any_depth(self):
+        text = Text("a", metadata=self.stored_metadata())
+        inner_chunk = CompositeElement("a", metadata=self.stored_metadata(orig_elements=[text]))
+        chunk = CompositeElement("a", metadata=self.stored_metadata(orig_elements=[inner_chunk]))
+
+        set_attachment_element_source(chunk, DataSourceMetadata(version="2"))
+
+        assert chunk.metadata.data_source == DataSourceMetadata(version="2")
+        for e in (inner_chunk, text):
+            assert e.metadata.url is None
+            assert e.metadata.data_source is None
+
+    def and_it_removes_the_stored_source_of_form_keys_and_values(self):
+        key = Text("Name", metadata=self.stored_metadata())
+        value = Text("Ann", metadata=self.stored_metadata())
+        form = FormKeysValues("Name Ann", metadata=self.stored_metadata())
+        form.metadata.key_value_pairs = [
+            {
+                "key": {"text": "Name", "layout_element_id": None, "custom_element": key},
+                "value": {"text": "Ann", "layout_element_id": None, "custom_element": value},
+                "confidence": 1.0,
+            },
+            {
+                "key": {"text": "Date", "layout_element_id": None, "custom_element": None},
+                "value": None,
+                "confidence": 1.0,
+            },
+        ]
+
+        set_attachment_element_source(form, None)
+
+        for e in (form, key, value):
+            assert e.metadata.url is None
+            assert e.metadata.data_source is None
+
+    # -- helpers ---------------------------------------------------------------------------------
+
+    def stored_metadata(self, **kwargs: Any) -> ElementMetadata:
+        return ElementMetadata(
+            data_source=DataSourceMetadata(permissions_data=[{"read": ["everyone"]}]),
+            url="https://example.com/report.pdf",
+            **kwargs,
+        )
+
 
 # ================================================================================================
 # LAST-MODIFIED

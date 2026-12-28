@@ -30,6 +30,7 @@ from unstructured.documents.elements import (
     DataSourceMetadata,
     Element,
     ElementMetadata,
+    FormKeysValues,
     ListItem,
     NarrativeText,
     Table,
@@ -1061,6 +1062,84 @@ def test_partition_email_does_not_take_url_or_data_source_from_an_attachment(
     assert [e.text for e in attached] == [element.text]
     assert attached[0].metadata.url is None
     assert attached[0].metadata.data_source == data_source_metadata
+
+
+@pytest.mark.parametrize("chunking_strategy", [None, "basic"])
+def test_partition_email_does_not_take_url_or_data_source_from_a_chunk_in_an_attachment(
+    chunking_strategy: str | None,
+):
+    data_source_metadata = DataSourceMetadata(version="2")
+    stored_metadata = {
+        "data_source": DataSourceMetadata(permissions_data=[{"read": ["everyone"]}]),
+        "url": "https://example.com/report.pdf",
+    }
+    element = NarrativeText("The quick brown fox.", metadata=ElementMetadata(**stored_metadata))
+    chunk = CompositeElement(
+        element.text, metadata=ElementMetadata(orig_elements=[element], **stored_metadata)
+    )
+    msg = EmailMessage()
+    msg["Subject"] = "Report"
+    msg.set_content("See the attached elements.")
+    msg.add_attachment(
+        elements_to_json([chunk]).encode(),
+        maintype="application",
+        subtype="json",
+        filename="elements.json",
+    )
+
+    elements = partition_email(
+        file=io.BytesIO(msg.as_bytes()),
+        chunking_strategy=chunking_strategy,
+        data_source_metadata=data_source_metadata,
+        process_attachments=True,
+    )
+
+    (attached,) = [e for e in elements if e.metadata.filename == "elements.json"]
+    (orig_element,) = attached.metadata.orig_elements or []
+    assert orig_element.text == element.text
+    assert attached.metadata.url is None
+    assert attached.metadata.data_source == data_source_metadata
+    assert orig_element.metadata.url is None
+    assert orig_element.metadata.data_source is None
+
+
+def test_partition_email_does_not_take_url_or_data_source_from_a_form_in_an_attachment():
+    stored_metadata = {
+        "data_source": DataSourceMetadata(permissions_data=[{"read": ["everyone"]}]),
+        "url": "https://example.com/report.pdf",
+    }
+    key = Text("Name", metadata=ElementMetadata(**stored_metadata))
+    value = Text("Ann", metadata=ElementMetadata(**stored_metadata))
+    form = FormKeysValues("Name Ann", metadata=ElementMetadata(**stored_metadata))
+    form.metadata.key_value_pairs = [
+        {
+            "key": {"text": "Name", "layout_element_id": None, "custom_element": key},
+            "value": {"text": "Ann", "layout_element_id": None, "custom_element": value},
+            "confidence": 1.0,
+        }
+    ]
+    msg = EmailMessage()
+    msg["Subject"] = "Form"
+    msg.set_content("See the attached form.")
+    msg.add_attachment(
+        elements_to_json([form]).encode(),
+        maintype="application",
+        subtype="json",
+        filename="elements.json",
+    )
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()), process_attachments=True)
+
+    (attached,) = [e for e in elements if e.metadata.filename == "elements.json"]
+    (pair,) = attached.metadata.key_value_pairs or []
+    assert pair["value"] is not None
+    attached_key, attached_value = pair["key"]["custom_element"], pair["value"]["custom_element"]
+    assert isinstance(attached_key, Text)
+    assert isinstance(attached_value, Text)
+    assert [attached_key.text, attached_value.text] == ["Name", "Ann"]
+    for e in (attached, attached_key, attached_value):
+        assert e.metadata.url is None
+        assert e.metadata.data_source is None
 
 
 def test_partition_email_can_process_attachments():

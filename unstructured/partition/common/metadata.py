@@ -10,7 +10,13 @@ from typing import Any, Callable, Iterator, Sequence
 
 from typing_extensions import ParamSpec
 
-from unstructured.documents.elements import Element, ElementMetadata, ListItem, Title
+from unstructured.documents.elements import (
+    DataSourceMetadata,
+    Element,
+    ElementMetadata,
+    ListItem,
+    Title,
+)
 from unstructured.file_utils.model import FileType
 from unstructured.partition.common.lang import apply_lang_metadata
 from unstructured.utils import get_call_args_applying_defaults
@@ -38,6 +44,34 @@ def mark_as_attachment_element(element: Element) -> None:
 def is_attachment_element(element: Element) -> bool:
     """True when `element` was produced by partitioning an attachment."""
     return getattr(element, _ATTACHMENT_ELEMENT_ATTR, False) is True
+
+
+def set_attachment_element_source(element: Element, data_source: DataSourceMetadata | None) -> None:
+    """Give an attachment `element` the caller's `data_source` and no `url`.
+
+    The sender of a message controls the content of its attachments, e.g. an element JSON file, so
+    an attachment must not set where the message came from or who may read it. This applies to the
+    elements stored in the metadata of `element` too. Those get neither field, the same as the
+    `orig_elements` of any other attachment that is chunked.
+    """
+    for nested_element in _iter_nested_elements(element):
+        nested_element.metadata.url = None
+        nested_element.metadata.data_source = None
+    element.metadata.url = None
+    element.metadata.data_source = data_source
+
+
+def _iter_nested_elements(element: Element) -> Iterator[Element]:
+    """Generate each element stored in the metadata of `element`, at any depth."""
+    nested_elements = list(element.metadata.orig_elements or [])
+    for pair in element.metadata.key_value_pairs or []:
+        for key_or_value in (pair["key"], pair["value"]):
+            if key_or_value is not None and key_or_value["custom_element"] is not None:
+                nested_elements.append(key_or_value["custom_element"])
+
+    for nested_element in nested_elements:
+        yield nested_element
+        yield from _iter_nested_elements(nested_element)
 
 
 def get_last_modified_date(filename: str) -> str | None:

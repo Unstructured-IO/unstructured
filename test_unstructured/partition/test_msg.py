@@ -20,6 +20,7 @@ from test_unstructured.unit_utils import (
 )
 from unstructured.chunking.title import chunk_by_title
 from unstructured.documents.elements import (
+    CompositeElement,
     DataSourceMetadata,
     ElementMetadata,
     ListItem,
@@ -269,6 +270,40 @@ def test_partition_msg_does_not_take_url_or_data_source_from_an_attachment(
     assert [e.text for e in attached] == [element.text]
     assert attached[0].metadata.url is None
     assert attached[0].metadata.data_source == data_source_metadata
+
+
+@pytest.mark.parametrize("chunking_strategy", [None, "basic"])
+def test_partition_msg_does_not_take_url_or_data_source_from_a_chunk_in_an_attachment(
+    request: FixtureRequest,
+    chunking_strategy: str | None,
+):
+    data_source_metadata = DataSourceMetadata(version="2")
+    stored_metadata = {
+        "data_source": DataSourceMetadata(permissions_data=[{"read": ["everyone"]}]),
+        "url": "https://example.com/report.pdf",
+    }
+    element = NarrativeText("The quick brown fox.", metadata=ElementMetadata(**stored_metadata))
+    chunk = CompositeElement(
+        element.text, metadata=ElementMetadata(orig_elements=[element], **stored_metadata)
+    )
+    property_mock(request, Attachment, "file_name", return_value="elements.json")
+    property_mock(
+        request, Attachment, "file_bytes", return_value=elements_to_json([chunk]).encode()
+    )
+
+    elements = partition_msg(
+        example_doc_path("fake-email-attachment.msg"),
+        chunking_strategy=chunking_strategy,
+        data_source_metadata=data_source_metadata,
+    )
+
+    (attached,) = [e for e in elements if e.metadata.filename == "elements.json"]
+    (orig_element,) = attached.metadata.orig_elements or []
+    assert orig_element.text == element.text
+    assert attached.metadata.url is None
+    assert attached.metadata.data_source == data_source_metadata
+    assert orig_element.metadata.url is None
+    assert orig_element.metadata.data_source is None
 
 
 def test_partition_msg_silently_skips_attachments_it_cannot_partition(request: FixtureRequest):
