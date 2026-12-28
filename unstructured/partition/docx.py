@@ -213,9 +213,11 @@ def partition_docx(
     -----
     For trusted documents only, set the process-wide environment variable
     `UNSTRUCTURED_DOCX_HUGE_TREE=1` to relax lxml's parser resource limits when loading oversized
-    XML nodes. Because `partition_doc` and `partition_odt` convert inputs to `.docx` before
-    partitioning, this setting covers them as well. While an opted-in load is running, other code
-    in the same process that uses `python-docx` also receives the relaxed parser (with
+    XML nodes in document XML parts (package metadata such as `[Content_Types].xml` and `.rels`
+    uses `python-docx`'s separate `docx.opc.oxml` parser and is not affected). Because
+    `partition_doc` and `partition_odt` convert inputs to `.docx` before partitioning, this
+    setting covers them as well. While an opted-in load is running, other code in the same
+    process that uses `python-docx` also receives the relaxed parser (with
     `resolve_entities=False` preserved).
     """
     opts = DocxPartitionerOptions.load(

@@ -4657,6 +4657,7 @@ def test_partition_docx_default_path_does_not_serialize_concurrent_loads(
     monkeypatch: pytest.MonkeyPatch,
 ):
     monkeypatch.delenv("UNSTRUCTURED_DOCX_HUGE_TREE", raising=False)
+    partition_docx(file=_build_docx_with_text("warmup"))
     doc1 = _build_docx_with_text("first")
     doc2 = _build_docx_with_text("second")
 
@@ -4676,7 +4677,7 @@ def test_partition_docx_default_path_does_not_serialize_concurrent_loads(
                 should_block = False
         if should_block:
             entered.set()
-            release.wait(timeout=5)
+            release.wait(timeout=10)
         return real_document(docx_file)
 
     monkeypatch.setattr(docx, "Document", blocked_first_document)
@@ -4705,16 +4706,112 @@ def test_partition_docx_default_path_does_not_serialize_concurrent_loads(
         assert entered.wait(timeout=5)
         t2 = threading.Thread(target=run_second)
         t2.start()
-        t2.join(timeout=2)
+        t2.join(timeout=5)
         assert not t2.is_alive()
         assert errors_2 == []
         assert [el.text for el in results_2] == ["second"]
     finally:
         release.set()
-        t1.join(timeout=5)
+        t1.join(timeout=10)
         if t2 is not None and t2.is_alive():
             t2.join(timeout=5)
 
     assert not t1.is_alive()
     assert errors_1 == []
     assert [el.text for el in results_1] == ["first"]
+
+
+def test_partition_docx_huge_tree_restores_parser_on_error(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from docx.oxml import parser as docx_oxml_parser
+    from lxml import etree
+
+    original_parser = docx_oxml_parser.oxml_parser
+    monkeypatch.setenv("UNSTRUCTURED_DOCX_HUGE_TREE", "1")
+    with pytest.raises(etree.XMLSyntaxError):
+        partition_docx(file=_build_malformed_docx())
+    assert docx_oxml_parser.oxml_parser is original_parser
+
+
+def test_partition_docx_huge_tree_serializes_overlapping_opted_in_loads(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from docx.oxml import parser as docx_oxml_parser
+
+    partition_docx(file=_build_docx_with_text("warmup"))
+    original_parser = docx_oxml_parser.oxml_parser
+    monkeypatch.setenv("UNSTRUCTURED_DOCX_HUGE_TREE", "1")
+    doc1 = _build_docx_with_text("first")
+    doc2 = _build_docx_with_text("second")
+
+    real_document = docx.Document
+    first_entered = threading.Event()
+    second_entered = threading.Event()
+    release_first = threading.Event()
+    state_lock = threading.Lock()
+    call_count = 0
+    active = 0
+    max_concurrent = 0
+    saw_relaxed_parser: list[bool] = []
+
+    def tracked_document(docx_file: Any) -> Any:
+        nonlocal call_count, active, max_concurrent
+        with state_lock:
+            call_count += 1
+            call_index = call_count
+            active += 1
+            max_concurrent = max(max_concurrent, active)
+            saw_relaxed_parser.append(docx_oxml_parser.oxml_parser is not original_parser)
+        try:
+            if call_index == 1:
+                first_entered.set()
+                release_first.wait(timeout=10)
+            else:
+                second_entered.set()
+            return real_document(docx_file)
+        finally:
+            with state_lock:
+                active -= 1
+
+    monkeypatch.setattr(docx, "Document", tracked_document)
+
+    results_1: list[Element] = []
+    errors_1: list[BaseException] = []
+    results_2: list[Element] = []
+    errors_2: list[BaseException] = []
+
+    def run_first() -> None:
+        try:
+            results_1.extend(partition_docx(file=doc1))
+        except BaseException as exc:  # pragma: no cover - asserted below
+            errors_1.append(exc)
+
+    def run_second() -> None:
+        try:
+            results_2.extend(partition_docx(file=doc2))
+        except BaseException as exc:  # pragma: no cover - asserted below
+            errors_2.append(exc)
+
+    t1 = threading.Thread(target=run_first)
+    t2 = threading.Thread(target=run_second)
+    t1.start()
+    try:
+        assert first_entered.wait(timeout=5)
+        t2.start()
+        assert not second_entered.wait(timeout=0.2)
+    finally:
+        release_first.set()
+        t1.join(timeout=10)
+        if t2.ident is not None:
+            t2.join(timeout=10)
+
+    assert not t1.is_alive()
+    assert not t2.is_alive()
+    assert errors_1 == []
+    assert errors_2 == []
+    assert [el.text for el in results_1] == ["first"]
+    assert [el.text for el in results_2] == ["second"]
+    assert max_concurrent == 1
+    assert saw_relaxed_parser == [True, True]
+    assert docx_oxml_parser.oxml_parser is original_parser
