@@ -357,3 +357,39 @@ def read_response_text(
             return text
 
     return response.text
+
+
+def find_declared_encoding(response: "requests.Response") -> Optional[str]:
+    """The encoding to read the body of `response` in, by the charset its Content-Type declares.
+
+    None when the body is best read like a file: the header declares no charset, the body starts
+    with a Unicode BOM or is valid UTF-8, or it is not valid in the declared charset. So this only
+    replaces a statistical guess.
+
+    The larger codec that browsers use for a name is preferred, such as Windows-1252 for ISO-8859-1.
+    """
+    content = response.content
+    content_type = response.headers.get("Content-Type", "")
+    # -- `response.encoding` is ISO-8859-1 for a `text/*` type that declares no charset --
+    if not response.encoding or not re.search(r";\s*charset\s*=", content_type, re.IGNORECASE):
+        return None
+    if content.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE, codecs.BOM_UTF32_BE)):
+        return None
+    try:
+        content.decode("utf-8")
+        return None
+    except UnicodeDecodeError:
+        pass
+
+    try:
+        codec = codecs.lookup(format_encoding_str(response.encoding)).name
+    except (LookupError, ValueError):  # -- ValueError is for a name with a NUL character --
+        return None
+    superset = "cp1252" if codec == "iso8859-1" else HTML_CODEC_SUPERSETS.get(codec)
+    for candidate in (superset, codec):
+        if candidate:
+            # -- LookupError is for a codec that is not a text encoding, such as "hex" --
+            with contextlib.suppress(UnicodeError, LookupError):
+                content.decode(candidate)
+                return candidate
+    return None

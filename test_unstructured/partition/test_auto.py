@@ -29,6 +29,7 @@ from test_unstructured.unit_utils import (
     LogCaptureFixture,
     example_doc_path,
     function_mock,
+    http_response,
     method_mock,
     pdf_language_doc_path,
 )
@@ -1340,6 +1341,42 @@ def test_auto_partition_fetches_a_CSV_or_TSV_document_from_url_with_one_safe_fet
     assert table.metadata.filename is None
 
 
+@pytest.mark.parametrize(
+    ("content_type", "content", "expected_text"),
+    [
+        ("text/html; charset=windows-1251", "<p>Привет, мир</p>", "Привет, мир"),
+        ("text/plain; charset=windows-1251", "Привет, мир", "Привет, мир"),
+        ("text/csv; charset=windows-1251", "Привет;мир\nодин;два\n", "Привет мир один два"),
+    ],
+)
+def test_auto_partition_from_url_reads_text_in_the_charset_the_server_declares(
+    request: FixtureRequest, content_type: str, content: str, expected_text: str
+):
+    function_mock(
+        request,
+        "unstructured.partition.auto.safe_get",
+        return_value=http_response(content.encode("cp1251"), content_type),
+    )
+
+    (element,) = partition(url="https://example.com/greeting")
+
+    assert element.text == expected_text
+
+
+def test_auto_partition_from_url_prefers_an_explicit_encoding_to_the_declared_charset(
+    request: FixtureRequest,
+):
+    function_mock(
+        request,
+        "unstructured.partition.auto.safe_get",
+        return_value=http_response("Привет, мир".encode("cp1251"), "text/plain; charset=koi8-r"),
+    )
+
+    (element,) = partition(url="https://example.com/greeting", encoding="cp1251")
+
+    assert element.text == "Привет, мир"
+
+
 def test_auto_partition_warns_if_header_set_and_not_url(caplog: LogCaptureFixture):
     partition(
         example_doc_path("eml/fake-email.eml"),
@@ -1409,9 +1446,10 @@ def test_file_and_type_from_url_preserves_successful_response(
     detector = function_mock(
         request, "unstructured.partition.auto.detect_filetype", return_value=FileType.TXT
     )
-    file, filetype = file_and_type_from_url("https://example.com/document")
+    file, filetype, declared_encoding = file_and_type_from_url("https://example.com/document")
     assert file.getvalue() == b"sample text"
     assert filetype == FileType.TXT
+    assert declared_encoding is None
     detector.assert_called_once_with(file=file, encoding="utf-8", content_type="text/plain")
 
 

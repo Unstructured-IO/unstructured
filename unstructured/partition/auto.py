@@ -10,6 +10,7 @@ from typing import IO, Any, Callable, Optional
 from typing_extensions import TypeAlias
 
 from unstructured.documents.elements import DataSourceMetadata, Element
+from unstructured.file_utils.encoding import find_declared_encoding
 from unstructured.file_utils.filetype import detect_filetype, normalize_audio_content_type
 from unstructured.file_utils.model import FileType
 from unstructured.logger import logger
@@ -23,6 +24,18 @@ from unstructured.telemetry import partition_runtime_telemetry, set_partition_do
 from unstructured.utils import dependency_exists
 
 Partitioner: TypeAlias = Callable[..., list[Element]]
+
+# -- Text documents whose encoding is guessed when they are not UTF-8. XML is not one of them, since
+# -- it declares its own encoding, and neither is an email, since each of its parts does. --
+_GUESSED_ENCODING_FILE_TYPES = (
+    FileType.CSV,
+    FileType.HTML,
+    FileType.JSON,
+    FileType.MD,
+    FileType.NDJSON,
+    FileType.TSV,
+    FileType.TXT,
+)
 
 
 @partition_runtime_telemetry()
@@ -73,7 +86,8 @@ def partition(
         Defaults to "utf-8".
     url
         The url for a remote document. It is fetched once, with the checks of
-        `unstructured.safe_http.safe_get()`, and the response is partitioned like `file`. Pass in
+        `unstructured.safe_http.safe_get()`, and the response is partitioned like `file`, except
+        that text that is not UTF-8 is read in the charset its Content-Type header declares. Pass in
         content_type if you want partition to treat the document as a specific content_type.
         Exactly one of `filename`, `file`, and `url` must be provided.
     headers
@@ -163,13 +177,14 @@ def partition(
     languages = check_language_args(languages or [], ocr_languages)
 
     if url is not None:
-        file, file_type = file_and_type_from_url(
+        file, file_type, declared_encoding = file_and_type_from_url(
             url=url,
             content_type=content_type,
             headers=headers,
             ssl_verify=ssl_verify,
             request_timeout=request_timeout,
         )
+        encoding = encoding or declared_encoding
     else:
         if headers != {}:
             logger.warning(
@@ -323,7 +338,12 @@ def file_and_type_from_url(
     headers: dict[str, str] = {},
     ssl_verify: bool = True,
     request_timeout: Optional[int] = None,
-) -> tuple[io.BytesIO, FileType]:
+) -> tuple[io.BytesIO, FileType, Optional[str]]:
+    """The content of the document at `url`, its file-type, and the encoding to read it in.
+
+    The encoding is the one the server declares, for a text document that would otherwise be read in
+    a guessed encoding. It is None for any other document.
+    """
     response = safe_get(url, headers=headers, verify=ssl_verify, timeout=request_timeout)
     if not response.ok:
         raise ValueError(f"URL returned an error: {response.status_code}")
@@ -337,7 +357,10 @@ def file_and_type_from_url(
     encoding = response.encoding
 
     filetype = detect_filetype(file=file, encoding=encoding, content_type=content_type)
-    return file, filetype
+    declared_encoding = (
+        find_declared_encoding(response) if filetype in _GUESSED_ENCODING_FILE_TYPES else None
+    )
+    return file, filetype, declared_encoding
 
 
 def decide_table_extraction(

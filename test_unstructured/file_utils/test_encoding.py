@@ -1,5 +1,7 @@
 """Test encoding detection error handling (PR #4071)."""
 
+from __future__ import annotations
+
 import codecs
 import io
 import os
@@ -14,6 +16,7 @@ from test_unstructured.unit_utils import http_response
 from unstructured.errors import UnprocessableEntityError
 from unstructured.file_utils.encoding import (
     detect_file_encoding,
+    find_declared_encoding,
     read_response_text,
     read_txt_file,
 )
@@ -169,3 +172,30 @@ def test_read_response_text_prefers_an_explicit_encoding_to_the_declared_charset
 def test_read_response_text_decodes_an_explicit_encoding_strictly():
     with pytest.raises(UnicodeDecodeError):
         read_response_text(http_response(b"caf\xe9", "text/html"), encoding="utf-8")
+
+
+# -- find_declared_encoding() --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("content_type", "body", "expected_value"),
+    [
+        ("text/html; charset=windows-1251", "Привет, мир".encode("cp1251"), "cp1251"),
+        ('text/html;Charset="koi8-r"', "Привет, мир".encode("koi8-r"), "koi8-r"),
+        # -- the larger codec is used when the body is valid in it, as in a browser --
+        ("text/plain; charset=iso-8859-1", "It’s 5 €".encode("cp1252"), "cp1252"),
+        ("text/plain; charset=iso-8859-1", b"caf\xe9 \x81", "iso8859-1"),
+        ("text/html; charset=shift_jis", "髙﨑様".encode("cp932"), "cp932"),
+        # -- no charset declared, `requests` assumes ISO-8859-1 --
+        ("text/html", "Привет, мир".encode("cp1251"), None),
+        # -- valid UTF-8 and a BOM tell more than the header, and need no encoding to be read --
+        ("text/html; charset=iso-8859-1", "Café".encode("utf-8"), None),
+        ("text/html; charset=windows-1251", "Привет, мир".encode("utf-16"), None),
+        # -- not valid in the declared charset, or no such text encoding --
+        ("text/html; charset=utf-8", "Café fermé".encode("latin-1"), None),
+        ("text/html; charset=x-unknown", "Café fermé".encode("latin-1"), None),
+        ("text/html; charset=hex", "Café fermé".encode("latin-1"), None),
+    ],
+)
+def test_find_declared_encoding(content_type: str, body: bytes, expected_value: str | None):
+    assert find_declared_encoding(http_response(body, content_type)) == expected_value
