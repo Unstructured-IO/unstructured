@@ -1967,3 +1967,29 @@ def test_partition_csv_finds_a_sep_line_split_across_reads():
     (table,) = partition_csv(file=_OneByteAtATime(b'\xef\xbb\xbf"sep=;"\r\na;b\r\n1;2\r\n'))
 
     assert table.text == "a b 1 2"
+
+
+@pytest.mark.parametrize("sep_line", [b"sep=;\n", b'"sep=;"\r\n'])
+@pytest.mark.parametrize("bytes_per_read", [1, None])
+def test_partition_csv_drops_a_byte_order_mark_after_a_sep_line(
+    sep_line: bytes, bytes_per_read: int | None
+):
+    class _ShortReads(io.BytesIO):
+        def read(self, size: int | None = -1) -> bytes:
+            return super().read(bytes_per_read or size)
+
+    contents = sep_line + b'\xef\xbb\xbf"a;b";c\nx;y;z\n'
+
+    (table,) = partition_csv(file=_ShortReads(contents))
+
+    assert table.text == "a;b c x y z"
+
+
+def test_partition_csv_skips_only_the_first_of_two_sep_lines():
+    class _OneByteAtATime(io.BytesIO):
+        def read(self, size: int | None = -1) -> bytes:
+            return super().read(1)
+
+    (table,) = partition_csv(file=_OneByteAtATime(b'"sep=;"\r\nsep=,;x\n1;2\n'))
+
+    assert table.text == "sep=, x 1 2"
