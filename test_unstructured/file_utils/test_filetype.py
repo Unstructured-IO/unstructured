@@ -181,6 +181,46 @@ def test_it_recognizes_an_asserted_document_type_with_parameters(
     assert detect_filetype(file=io.BytesIO(file_bytes), content_type=content_type) is expected_value
 
 
+@pytest.mark.parametrize("content_type", ["text/html", "text/html; charset=utf-8", "text/plain"])
+@pytest.mark.parametrize(
+    ("file_name", "expected_value"),
+    [
+        ("pdf/DA-1p.pdf", FileType.PDF),
+        ("img/bmp_24.bmp", FileType.BMP),
+        ("img/DA-1p.heic", FileType.HEIC),
+        ("img/DA-1p.jpg", FileType.JPG),
+        ("img/DA-1p.png", FileType.PNG),
+        ("img/layout-parser-paper-fast.tiff", FileType.TIFF),
+        ("img/DA-1p.webp", FileType.WEBP),
+    ],
+)
+def test_it_prefers_a_PDF_or_image_signature_to_an_asserted_text_type(
+    file_name: str, expected_value: FileType, content_type: str
+):
+    with open(example_doc_path(file_name), "rb") as f:
+        assert detect_filetype(file=f, content_type=content_type) is expected_value
+
+
+@pytest.mark.parametrize(
+    ("content_type", "file_bytes", "expected_value"),
+    [
+        ("text/csv", b"BMI,Age\n21,30\n", FileType.CSV),
+        ("text/html", b"BMW sells cars.", FileType.HTML),
+        ("text/plain", b"%PDFLaTeX source\n\\documentclass{article}\n", FileType.TXT),
+        ("text/markdown", b"A PDF starts with %PDF-1.7\n", FileType.MD),
+    ],
+)
+def test_it_trusts_an_asserted_text_type_when_the_text_only_resembles_a_signature(
+    content_type: str, file_bytes: bytes, expected_value: FileType
+):
+    assert detect_filetype(file=io.BytesIO(file_bytes), content_type=content_type) is expected_value
+
+
+def test_it_trusts_an_asserted_text_type_of_a_file_that_is_opened_in_text_mode():
+    file = io.StringIO("%PDF-1.7 is how a PDF starts.")
+    assert detect_filetype(file=file, content_type="text/markdown") is FileType.MD
+
+
 def test_it_preserves_an_explicitly_registered_parameterized_type():
     """A custom format registered with its parameters still takes precedence."""
     mime = "audio/example;version=2"
@@ -577,6 +617,11 @@ def test_it_detects_EMPTY_from_file_path_to_empty_file():
 def test_it_detects_EMPTY_from_empty_file_like_object():
     with open(example_doc_path("empty.txt"), "rb") as f:
         assert detect_filetype(file=f) == FileType.EMPTY
+
+
+@pytest.mark.parametrize("file_type", FileType)
+def test_it_detects_EMPTY_from_an_empty_file_with_any_asserted_content_type(file_type: FileType):
+    assert detect_filetype(file=io.BytesIO(), content_type=file_type.mime_type) is FileType.EMPTY
 
 
 @pytest.mark.parametrize("max_size", [0, 1])

@@ -162,6 +162,8 @@ def partition(
     disable_language_detection = languages == [""] and not ocr_languages
     languages = check_language_args(languages or [], ocr_languages)
 
+    content_type = normalize_content_type(content_type)
+
     if url is not None:
         file, file_type = file_and_type_from_url(
             url=url,
@@ -176,7 +178,6 @@ def partition(
                 "The headers kwarg is set but the url kwarg is not. "
                 "The headers kwarg will be ignored.",
             )
-        content_type = normalize_content_type(content_type)
         file_type = detect_filetype(
             file_path=filename,
             file=file,

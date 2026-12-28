@@ -61,6 +61,20 @@ _JSON_DISAMBIGUATION_CHUNK_SIZE = 8192
 _JSON_DISAMBIGUATION_MAX_CHARS = 1024 * 1024
 # -- what a client sends for a document it knows no more specific type for --
 _GENERIC_MIME_TYPES = ("application/octet-stream", "text/plain")
+_TEXT_FILE_TYPES = (
+    FileType.CSV,
+    FileType.EML,
+    FileType.HTML,
+    FileType.JSON,
+    FileType.MD,
+    FileType.NDJSON,
+    FileType.ORG,
+    FileType.RST,
+    FileType.RTF,
+    FileType.TSV,
+    FileType.TXT,
+    FileType.XML,
+)
 
 try:
     importlib.import_module("magic")
@@ -103,7 +117,8 @@ def detect_filetype(
     Args:
         content_type: MIME-type of document-source, when already known. Providing
           a value for this argument disables auto-detection unless it does not map
-          to a FileType member or is ambiguous, in which case it is ignored.
+          to a FileType member, is ambiguous, or is contradicted by the content of
+          a binary file, in which case it is ignored.
         encoding: Only used for textual file-types. When omitted, `utf-8` is
           assumed. Should generally be omitted except to resolve a problem with
           textual file-types like HTML.
@@ -300,15 +315,34 @@ class _FileTypeDetector:
         # -- otherwise we trust the passed `content_type` as long as `FileType` recognizes it --
         file_type = FileType.from_mime_type(self._ctx.content_type)
 
-        # -- empty recordings have nothing to transcribe, even with an explicit audio type --
-        if file_type and file_type.partitioner_shortname == "audio":
-            with self._ctx.open() as file:
-                if not file.read(1):
-                    return FileType.EMPTY
+        # -- an empty file has nothing to partition, whatever type was asserted for it --
+        if file_type and not self._ctx.file_head:
+            return FileType.EMPTY
+
+        # -- a PDF or an image is never text, so the asserted text type is wrong --
+        if file_type in _TEXT_FILE_TYPES and (binary_file_type := self._pdf_or_image_file_type):
+            return binary_file_type
 
         # -- except "application/octet-stream", which maps to `FileType.UNK`. Servers commonly send
         # -- it for any binary download, so it says nothing about the file-type --
         return None if file_type is FileType.UNK else file_type
+
+    @property
+    def _pdf_or_image_file_type(self) -> FileType | None:
+        """File-type of a PDF or image, by the signature it starts with, `None` for other files."""
+        file_head = self._ctx.file_head
+        # -- a file-like object that was opened in text mode --
+        if isinstance(file_head, str):
+            return None
+
+        file_type = FileType.from_mime_type(ft.guess_mime(file_head))
+        # -- "%PDF" and "BM" are all that `filetype` looks for, but a text can start with those --
+        if file_type is FileType.PDF:
+            return file_type if b"%PDF-" in file_head[:8] else None
+        if file_type is FileType.BMP:
+            return file_type if b"\x00" in file_head[:14] else None
+
+        return file_type if file_type and file_type.partitioner_shortname == "image" else None
 
     @property
     def _disambiguate_json_file_type(self) -> FileType:

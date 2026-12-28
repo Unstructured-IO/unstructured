@@ -1,6 +1,7 @@
 # pyright: reportPrivateUsage=false
 from __future__ import annotations
 
+import io
 import json
 import os
 import pathlib
@@ -29,6 +30,7 @@ from test_unstructured.unit_utils import (
     LogCaptureFixture,
     example_doc_path,
     function_mock,
+    http_response,
     method_mock,
     pdf_language_doc_path,
 )
@@ -1288,6 +1290,22 @@ def test_auto_partition_from_url_without_providing_content_type():
     assert all(e.metadata.url == url for e in elements)
 
 
+@pytest.mark.parametrize("content_type", ["text/html; charset=utf-8", "Text/HTML"])
+def test_auto_partition_from_url_adds_filetype_when_content_type_is_a_whole_header(
+    request: FixtureRequest, content_type: str
+):
+    function_mock(
+        request,
+        "unstructured.partition.auto.safe_get",
+        return_value=http_response(b"<p>Hello there.</p>", "application/octet-stream"),
+    )
+
+    (element,) = partition(url="https://example.com/greeting", content_type=content_type)
+
+    assert element.text == "Hello there."
+    assert element.metadata.filetype == "text/html"
+
+
 def test_auto_partition_from_url_detects_file_type_when_served_as_octet_stream(
     request: FixtureRequest,
 ):
@@ -1844,6 +1862,13 @@ def test_auto_partition_from_filename_works_on_empty_file():
 def test_auto_partition_from_file_works_on_empty_file():
     with open(example_doc_path("empty.txt"), "rb") as f:
         assert partition(file=f) == []
+
+
+@pytest.mark.parametrize(
+    "content_type", ["application/xml", "application/xml; charset=utf-8", "application/pdf"]
+)
+def test_auto_partition_from_file_works_on_empty_file_with_a_content_type(content_type: str):
+    assert partition(file=io.BytesIO(b""), content_type=content_type) == []
 
 
 def test_auto_partition_that_requires_extras_raises_when_dependencies_are_not_installed(
