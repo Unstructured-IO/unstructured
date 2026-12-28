@@ -273,7 +273,7 @@ class _MetaEncodingParser(HTMLParser):
                 self.declared_encoding = match[1]
 
 
-def _find_html_declared_encoding(content: bytes) -> Optional[str]:
+def find_html_declared_encoding(content: bytes) -> Optional[str]:
     """The encoding an HTML page names in a `<meta>` tag, or else in its XML declaration.
 
     The `<meta>` tag must end within the first 2048 bytes. Comments don't count towards those, but
@@ -287,9 +287,11 @@ def _find_html_declared_encoding(content: bytes) -> Optional[str]:
     # -- older Python releases raise `AssertionError` for broken markup such as "<![x[" --
     with contextlib.suppress(AssertionError):
         parser.feed(head.decode("iso-8859-1"))
-    if parser.declared_encoding:
-        return parser.declared_encoding
+    return parser.declared_encoding or find_xml_declared_encoding(content)
 
+
+def find_xml_declared_encoding(content: bytes) -> Optional[str]:
+    """The encoding named in an XML declaration in the first 1024 bytes, if any."""
     xml_declaration = re.match(
         rb"<\?xml[^>]*?encoding\s*=\s*[\"']([^\"'>\s]+)[\"'][^>]*>", content[:1024]
     )
@@ -302,7 +304,7 @@ def _decode_as_html_declares(content: bytes) -> Optional[str]:
     None when there is no declaration, when it names an encoding that is not in
     `HTML_DECLARED_CODECS`, or when `content` is not valid in that encoding or its superset.
     """
-    declared_encoding = _find_html_declared_encoding(content)
+    declared_encoding = find_html_declared_encoding(content)
     if not declared_encoding:
         return None
     try:
