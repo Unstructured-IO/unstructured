@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import io
 import os
-import shutil
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -67,13 +67,22 @@ def test_partition_org_adds_only_the_fields_the_file_has():
 
 # -- a file name can't contain "?" on Windows --
 @pytest.mark.parametrize("folder", ["a%2Fb", "a#b", *(["a?b"] if os.name != "nt" else [])])
-def test_partition_org_works_when_the_install_path_has_url_characters(
+def test_partition_org_works_when_the_temp_path_has_url_characters(
     folder: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    template = tmp_path / folder / ORG_TO_HTML_TEMPLATE.name
-    template.parent.mkdir()
-    shutil.copyfile(ORG_TO_HTML_TEMPLATE, template)
-    monkeypatch.setattr(file_conversion, "ORG_TO_HTML_TEMPLATE", template)
+    temp_dir = tmp_path / folder
+    temp_dir.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temp_dir))
+
+    assert partition_org(file=io.BytesIO(b"#+TITLE: Migration plan\n")) == [Title("Migration plan")]
+    assert list(temp_dir.iterdir()) == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the extra slash names a network share on Windows")
+def test_partition_org_works_when_the_install_path_looks_like_a_url(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(file_conversion, "ORG_TO_HTML_TEMPLATE", Path(f"/{ORG_TO_HTML_TEMPLATE}"))
 
     assert partition_org(file=io.BytesIO(b"#+TITLE: Migration plan\n")) == [Title("Migration plan")]
 
