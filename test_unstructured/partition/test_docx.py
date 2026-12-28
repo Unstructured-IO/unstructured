@@ -55,6 +55,7 @@ from unstructured.partition.auto import partition
 from unstructured.partition.docx import (
     DocxPartitionerOptions,
     _DocxPartitioner,
+    _load_docx_document,
     _row_grid_width,
     partition_docx,
     register_picture_partitioner,
@@ -4656,8 +4657,10 @@ def test_partition_docx_older_lxml_missing_err_resource_limit(
 def test_partition_docx_default_path_does_not_serialize_concurrent_loads(
     monkeypatch: pytest.MonkeyPatch,
 ):
+    # Test `_load_docx_document()` directly to isolate `_DOCX_PARSER_LOCK` from Python 3.11's
+    # `functools.cached_property` class-level descriptor lock on `DocxPartitionerOptions.document`
+    # and `_DocxPartitioner._document`.
     monkeypatch.delenv("UNSTRUCTURED_DOCX_HUGE_TREE", raising=False)
-    partition_docx(file=_build_docx_with_text("warmup"))
     doc1 = _build_docx_with_text("first")
     doc2 = _build_docx_with_text("second")
 
@@ -4682,20 +4685,20 @@ def test_partition_docx_default_path_does_not_serialize_concurrent_loads(
 
     monkeypatch.setattr(docx, "Document", blocked_first_document)
 
-    results_1: list[Element] = []
+    results_1: list[Document] = []
     errors_1: list[BaseException] = []
-    results_2: list[Element] = []
+    results_2: list[Document] = []
     errors_2: list[BaseException] = []
 
     def run_first() -> None:
         try:
-            results_1.extend(partition_docx(file=doc1))
+            results_1.append(_load_docx_document(doc1))
         except BaseException as exc:  # pragma: no cover - asserted below
             errors_1.append(exc)
 
     def run_second() -> None:
         try:
-            results_2.extend(partition_docx(file=doc2))
+            results_2.append(_load_docx_document(doc2))
         except BaseException as exc:  # pragma: no cover - asserted below
             errors_2.append(exc)
 
@@ -4709,7 +4712,7 @@ def test_partition_docx_default_path_does_not_serialize_concurrent_loads(
         t2.join(timeout=5)
         assert not t2.is_alive()
         assert errors_2 == []
-        assert [el.text for el in results_2] == ["second"]
+        assert [p.text for p in results_2[0].paragraphs] == ["second"]
     finally:
         release.set()
         t1.join(timeout=10)
@@ -4718,7 +4721,7 @@ def test_partition_docx_default_path_does_not_serialize_concurrent_loads(
 
     assert not t1.is_alive()
     assert errors_1 == []
-    assert [el.text for el in results_1] == ["first"]
+    assert [p.text for p in results_1[0].paragraphs] == ["first"]
 
 
 def test_partition_docx_huge_tree_restores_parser_on_error(
@@ -4739,11 +4742,34 @@ def test_partition_docx_huge_tree_serializes_overlapping_opted_in_loads(
 ):
     from docx.oxml import parser as docx_oxml_parser
 
-    partition_docx(file=_build_docx_with_text("warmup"))
+    from unstructured.partition import docx as docx_module
+
     original_parser = docx_oxml_parser.oxml_parser
     monkeypatch.setenv("UNSTRUCTURED_DOCX_HUGE_TREE", "1")
     doc1 = _build_docx_with_text("first")
     doc2 = _build_docx_with_text("second")
+
+    real_lock = docx_module._DOCX_PARSER_LOCK
+    second_waiting_on_lock = threading.Event()
+
+    class _SignalingLock:
+        def __init__(self, inner: threading.Lock) -> None:
+            self._inner = inner
+            self._meta_lock = threading.Lock()
+            self._acquires = 0
+
+        def __enter__(self) -> bool:
+            with self._meta_lock:
+                self._acquires += 1
+                is_second = self._acquires == 2
+            if is_second:
+                second_waiting_on_lock.set()
+            return self._inner.acquire()
+
+        def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+            self._inner.release()
+
+    monkeypatch.setattr(docx_module, "_DOCX_PARSER_LOCK", _SignalingLock(real_lock))
 
     real_document = docx.Document
     first_entered = threading.Event()
@@ -4776,20 +4802,20 @@ def test_partition_docx_huge_tree_serializes_overlapping_opted_in_loads(
 
     monkeypatch.setattr(docx, "Document", tracked_document)
 
-    results_1: list[Element] = []
+    results_1: list[Document] = []
     errors_1: list[BaseException] = []
-    results_2: list[Element] = []
+    results_2: list[Document] = []
     errors_2: list[BaseException] = []
 
     def run_first() -> None:
         try:
-            results_1.extend(partition_docx(file=doc1))
+            results_1.append(_load_docx_document(doc1))
         except BaseException as exc:  # pragma: no cover - asserted below
             errors_1.append(exc)
 
     def run_second() -> None:
         try:
-            results_2.extend(partition_docx(file=doc2))
+            results_2.append(_load_docx_document(doc2))
         except BaseException as exc:  # pragma: no cover - asserted below
             errors_2.append(exc)
 
@@ -4799,7 +4825,8 @@ def test_partition_docx_huge_tree_serializes_overlapping_opted_in_loads(
     try:
         assert first_entered.wait(timeout=5)
         t2.start()
-        assert not second_entered.wait(timeout=0.2)
+        assert second_waiting_on_lock.wait(timeout=5)
+        assert not second_entered.is_set()
     finally:
         release_first.set()
         t1.join(timeout=10)
@@ -4810,8 +4837,8 @@ def test_partition_docx_huge_tree_serializes_overlapping_opted_in_loads(
     assert not t2.is_alive()
     assert errors_1 == []
     assert errors_2 == []
-    assert [el.text for el in results_1] == ["first"]
-    assert [el.text for el in results_2] == ["second"]
+    assert [p.text for p in results_1[0].paragraphs] == ["first"]
+    assert [p.text for p in results_2[0].paragraphs] == ["second"]
     assert max_concurrent == 1
     assert saw_relaxed_parser == [True, True]
     assert docx_oxml_parser.oxml_parser is original_parser
