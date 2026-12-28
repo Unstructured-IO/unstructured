@@ -17,6 +17,7 @@ from test_unstructured.unit_utils import (
     assert_round_trips_through_JSON,
     assign_hash_ids,
     example_doc_path,
+    skip_if_parser_drops_control_characters,
 )
 from unstructured.cleaners.core import clean_bullets, clean_prefix
 from unstructured.documents.coordinates import (
@@ -1030,6 +1031,13 @@ class DescribeElementMetadataFromDictSanitization:
             '<tbody><tr><td rowspan="2">a</td><td>b</td></tr></tbody></table>'
         )
         assert ElementMetadata.from_dict({"text_as_html": table}).text_as_html == table
+
+    @skip_if_parser_drops_control_characters
+    def it_replaces_a_control_character_in_a_cell_and_keeps_the_table(self):
+        table = "<table><tr><td>one\x0btwo</td><td>b</td></tr></table>"
+        assert ElementMetadata.from_dict({"text_as_html": table}).text_as_html == (
+            "<table><tr><td>one two</td><td>b</td></tr></table>"
+        )
 
     @pytest.mark.parametrize("value", [["<img src=x onerror=alert(1)>"], {"x": "<script>"}, 7])
     def it_does_not_keep_a_text_as_html_that_is_not_a_string(self, value: object):
