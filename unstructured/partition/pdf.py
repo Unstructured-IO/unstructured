@@ -80,6 +80,7 @@ from unstructured.partition.pdf_image.pdfminer_utils import (
 from unstructured.partition.strategies import (
     determine_pdf_or_image_strategy,
     pdf_strategy_can_resolve_to_fast,
+    require_ocr_agent,
     validate_strategy,
 )
 from unstructured.partition.text import element_from_text
@@ -1365,13 +1366,9 @@ def _partition_pdf_or_image_local(
         process_file_with_pdfminer,
     )
 
-    if ocr_agent is None:
-        ocr_agent = OCRAgent.get_configured_ocr_agent_module()
-    OCRAgent.validate_agent_module(ocr_agent)
+    ocr_agent = require_ocr_agent(ocr_agent, "page")
     if infer_table_structure:
-        if table_ocr_agent is None:
-            table_ocr_agent = OCRAgent.get_configured_ocr_agent_module()
-        OCRAgent.validate_agent_module(table_ocr_agent)
+        table_ocr_agent = require_ocr_agent(table_ocr_agent, "table")
 
     hi_res_model_name = hi_res_model_name or model_name or default_hi_res_model()
     if pdf_image_dpi is None:

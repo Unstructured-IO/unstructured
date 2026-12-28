@@ -841,25 +841,44 @@ def test_partition_pdf_falls_back_to_fast_from_ocr_only(monkeypatch, caplog):
     assert "pytesseract is not installed" in caplog.text
 
 
-def test_partition_pdf_falls_back_to_hi_res_from_ocr_only(monkeypatch, caplog):
-    filename = example_doc_path("pdf/layout-parser-paper-fast.pdf")
+@pytest.mark.parametrize("strategy", [PartitionStrategy.OCR_ONLY, PartitionStrategy.AUTO])
+def test_scanned_pdf_rejects_missing_configured_ocr_before_hi_res(monkeypatch, mocker, strategy):
+    monkeypatch.setenv("OCR_AGENT", OCR_AGENT_PADDLE)
+    monkeypatch.setattr(strategies, "dependency_exists", lambda dep: dep != "paddle")
+    mocker.patch.object(pdf, "extractable_elements", return_value=[])
+    local = mocker.patch.object(pdf, "_partition_pdf_or_image_local", side_effect=AssertionError)
+    infer = mocker.patch.object(layout, "process_file_with_model", side_effect=AssertionError)
 
-    def mock_exists(dep):
-        return dep not in ["unstructured_pytesseract"]
+    with pytest.raises(ValueError, match="OCRAgentPaddle"):
+        pdf.partition_pdf(filename=example_doc_path("pdf/loremipsum-flat.pdf"), strategy=strategy)
 
-    monkeypatch.setattr(strategies, "dependency_exists", mock_exists)
-    monkeypatch.setattr(pdf, "extractable_elements", lambda *args, **kwargs: [])
+    local.assert_not_called()
+    infer.assert_not_called()
 
-    mock_return = [Text("Hello there!")]
-    with mock.patch.object(
-        pdf,
-        "_partition_pdf_or_image_local",
-        return_value=mock_return,
-    ) as mock_partition:
-        pdf.partition_pdf(filename=filename, url=None, strategy=PartitionStrategy.OCR_ONLY)
 
-    mock_partition.assert_called_once()
-    assert "pytesseract is not installed" in caplog.text
+@pytest.mark.parametrize("role", ["page", "table"])
+def test_hi_res_rejects_missing_ocr_before_rendering(monkeypatch, mocker, role):
+    monkeypatch.setattr(
+        strategies, "dependency_exists", lambda dep: dep != "unstructured_paddleocr"
+    )
+    mocker.patch.object(pdf, "pdf_has_extractable_text", return_value=False)
+    mocker.patch.object(pdf, "_inference_reuses_page_images", return_value=True)
+    render = mocker.patch.object(
+        pdf_image_utils, "convert_pdf_to_image", side_effect=AssertionError
+    )
+    infer = mocker.patch.object(layout, "process_file_with_model", side_effect=AssertionError)
+
+    with pytest.raises(ValueError, match=rf"{role}.*OCRAgentPaddle"):
+        pdf.partition_pdf(
+            filename=example_doc_path("pdf/loremipsum-flat.pdf"),
+            strategy=PartitionStrategy.HI_RES,
+            ocr_agent=OCR_AGENT_PADDLE if role == "page" else OCR_AGENT_TESSERACT,
+            infer_table_structure=role == "table",
+            table_ocr_agent=OCR_AGENT_PADDLE,
+        )
+
+    render.assert_not_called()
+    infer.assert_not_called()
 
 
 def test_partition_pdf_falls_back_to_ocr_only(monkeypatch, caplog):
@@ -2673,6 +2692,7 @@ def test_partition_pdf_with_password(file_mode, strategy):
 
 
 def test_partition_pdf_with_specified_ocr_agents(mock_ocr_get_instance, mocker):
+    mocker.patch.object(strategies, "dependency_exists", return_value=True)
     pdf.partition_pdf(
         filename=example_doc_path("pdf/layout-parser-paper-with-table.pdf"),
         strategy=PartitionStrategy.HI_RES,
@@ -2996,7 +3016,15 @@ def test_partition_pdf_hi_res_defaults_to_env_ocr_agent(
     monkeypatch.setattr(
         strategies,
         "dependency_exists",
-        lambda dep: dep in {"unstructured_inference", "paddle", "unstructured_paddleocr"},
+        lambda dep: (
+            dep
+            in {
+                "unstructured_inference",
+                "paddle",
+                "unstructured_paddleocr",
+                "unstructured_pytesseract",
+            }
+        ),
     )
 
     img_path = tmp_path / "page1.png"

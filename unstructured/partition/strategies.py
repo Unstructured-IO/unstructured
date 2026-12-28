@@ -35,6 +35,17 @@ def _ocr_agent_dependency_label(resolved_ocr_agent: str) -> str:
     return resolved_ocr_agent
 
 
+def require_ocr_agent(ocr_agent: Optional[str], role: str) -> str:
+    """Resolve an agent and check its dependencies before rendering a document."""
+    resolved = _resolve_ocr_agent(ocr_agent)
+    if not _ocr_agent_installed(resolved):
+        raise ValueError(
+            f"The {role} OCR agent {resolved!r} is unavailable. "
+            "Install its dependencies or configure another OCR agent."
+        )
+    return resolved
+
+
 def _unextractable_pdf_error(ocr_label: str) -> ValueError:
     return ValueError(
         f"unstructured_inference is not installed, {ocr_label} is not installed "
@@ -99,14 +110,13 @@ def determine_pdf_or_image_strategy(
         return strategy
 
     ocr_label = _ocr_agent_dependency_label(resolved_ocr_agent)
-    if (
-        not ocr_installed
-        and not pdf_text_extractable
-        and (
-            strategy == PartitionStrategy.HI_RES or not dependency_exists("unstructured_inference")
+    if not ocr_installed and not pdf_text_extractable:
+        if strategy == PartitionStrategy.HI_RES or not dependency_exists("unstructured_inference"):
+            raise _unextractable_pdf_error(ocr_label)
+        raise ValueError(
+            f"{ocr_label} is not installed. Both ocr_only and hi_res require the page OCR "
+            "agent. Install its dependencies or configure another OCR agent."
         )
-    ):
-        raise _unextractable_pdf_error(ocr_label)
 
     if strategy == PartitionStrategy.HI_RES:
         logger.warning(
@@ -127,12 +137,8 @@ def determine_pdf_or_image_strategy(
             f"{ocr_label} is not installed. Cannot use the ocr_only partitioning "
             "strategy. Falling back to partitioning with another strategy.",
         )
-        if pdf_text_extractable:
-            logger.warning("Falling back to partitioning with fast.")
-            return PartitionStrategy.FAST
-        else:
-            logger.warning("Falling back to partitioning with hi_res.")
-            return PartitionStrategy.HI_RES
+        logger.warning("Falling back to partitioning with fast.")
+        return PartitionStrategy.FAST
 
     return strategy
 
