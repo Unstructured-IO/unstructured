@@ -723,7 +723,8 @@ def assign_and_map_hash_ids(
     (a `Table` with `skip_table_chunking=True`). It still takes its place in the per-page sequence,
     so the ids the other elements get do not depend on it being preserved. Only the first element
     with a given non-empty preserved id keeps it, and a hashed id that matches a kept id is hashed
-    again with an unused sequence number, so the ids stay unique.
+    again with an unused sequence number, so no other element takes a kept id. With no preserved
+    ids, the result is the same as before this option existed.
 
     Args:
         elements: A list of Element objects to update.
@@ -756,20 +757,19 @@ def assign_and_map_hash_ids(
 
     # -- assign hash IDs to elements --
     old_to_new_mapping: dict[str, str] = {}
-    taken_ids = set(kept_ids)
     next_unused_seq = len(elements)
     for element, seq_on_page_counter, keep in zip(elements, page_seq_pairs, keeps_id):
         old_id = element.id
         if keep:
             continue
         new_id = element.id_to_hash(seq_on_page_counter)
-        # -- a hash can land on a kept id (or on an id already re-hashed below), e.g. a chunk with
-        # -- the text of a passed-through table at that table's input position; hash it again with
-        # -- a sequence number no element on the page uses until it is unique --
-        while new_id in taken_ids:
+        # -- a hash can land on a kept id, e.g. a chunk with the text of a passed-through table at
+        # -- that table's input position; hash it again with a sequence number no element on the
+        # -- page uses. Only kept ids are checked, so when nothing is preserved the ids are exactly
+        # -- what they were without `preserved_ids` --
+        while new_id in kept_ids:
             new_id = element.id_to_hash(next_unused_seq)
             next_unused_seq += 1
-        taken_ids.add(new_id)
         old_to_new_mapping[old_id] = new_id
     # -- a kept id always maps to itself, even when a later element with that id was re-hashed --
     old_to_new_mapping.update({kept_id: kept_id for kept_id in kept_ids})

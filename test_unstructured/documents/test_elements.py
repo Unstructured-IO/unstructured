@@ -963,6 +963,20 @@ def test_hash_ids_do_not_keep_an_empty_preserved_id():
     assert updated[1].id != updated[0].id
 
 
+def test_hash_ids_do_not_rehash_a_colliding_hash_when_nothing_is_preserved():
+    # -- page number and position are joined without a separator, so the 11th element on page 1
+    # -- and the first element on page 11 hash alike when their text matches --
+    filler = [Text(f"filler {i}", metadata=ElementMetadata(page_number=1)) for i in range(10)]
+    shared = Title("Notes", metadata=ElementMetadata(page_number=1)).id_to_hash(10)
+    first = Title("Notes", element_id=shared, metadata=ElementMetadata(page_number=1))
+    child = Text("body", metadata=ElementMetadata(page_number=1, parent_id=shared))
+    second = Title("Notes", element_id=shared, metadata=ElementMetadata(page_number=11))
+
+    assign_and_map_hash_ids([*filler, first, child, second])
+
+    assert (first.id, second.id, child.metadata.parent_id) == (shared, shared, shared)
+
+
 def test_hash_ids_are_unique_for_duplicate_elements():
     # GIVEN
     parent = Text(text="Parent", metadata=ElementMetadata(page_number=1))
