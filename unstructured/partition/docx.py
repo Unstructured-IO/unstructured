@@ -29,6 +29,7 @@ from docx.table import _Cell, _Row
 from docx.text.hyperlink import Hyperlink
 from docx.text.pagebreak import RenderedPageBreak
 from docx.text.paragraph import Paragraph
+from docx.text.run import Run
 from lxml import etree
 from typing_extensions import TypeAlias
 
@@ -169,6 +170,7 @@ def partition_docx(
     strategy: str | None = None,
     languages: list[str] | None = None,
     language_fallback: Callable[[str], list[str] | None] | None = None,
+    skip_strikethrough: bool = False,
     **kwargs: Any,
 ) -> list[Element]:
     """Partitions Microsoft Word Documents in .docx format into its document elements.
@@ -207,10 +209,14 @@ def partition_docx(
         Optional callable for short ASCII text (fewer than 5 words) when language is auto-detected.
         Receives the text; returns a list of ISO 639-3 codes or None. Applies to both element
         classification and `metadata.languages`.
+    skip_strikethrough
+        Omit text with explicit single/double strikethrough run formatting. Defaults to False.
+        Style-inherited strikethrough is not resolved. Drawings and page breaks are preserved.
     """
     opts = DocxPartitionerOptions.load(
         file=file,
         file_path=filename,
+        skip_strikethrough=skip_strikethrough,
         include_page_breaks=include_page_breaks,
         include_image_alt_text=include_image_alt_text,
         infer_table_structure=infer_table_structure,
@@ -250,9 +256,11 @@ class DocxPartitionerOptions:
         languages: list[str] | None = None,
         language_fallback: Callable[[str], list[str] | None] | None = None,
         include_image_alt_text: bool = False,
+        skip_strikethrough: bool = False,
     ):
         self._file = file
         self._file_path = file_path
+        self._skip_strikethrough = skip_strikethrough
         self._include_page_breaks = include_page_breaks
         self.include_image_alt_text = include_image_alt_text
         self._infer_table_structure = infer_table_structure
@@ -278,15 +286,19 @@ class DocxPartitionerOptions:
 
         Content python-docx would skip because a wrapper element encloses it is lifted into place
         first; see `_unwrap_nested_content()`. An equation is replaced with its text; see
-        `_render_equations()`.
+        `_render_equations()`. A page or column break between words becomes a line break; see
+        `_render_breaks_between_words()`.
         """
         document = docx.Document(self._docx_file)
         for part in document.part.package.iter_parts():
             if isinstance(part, (DocumentPart, HeaderPart, FooterPart)):
                 _unwrap_nested_content(part.element)
-                _unwrap_ruby_base(part.element)
                 _render_legacy_checkboxes(part.element)
+                if self._skip_strikethrough:
+                    _remove_struck_text(part.element)
+                _unwrap_ruby_base(part.element)
                 _render_equations(part.element)
+                _render_breaks_between_words(part.element)
         return document
 
     @cached_property
@@ -1033,22 +1045,37 @@ class _DocxPartitioner:
                     text_box_paragraph, _text_boxes(text_box_paragraph._p)
                 )
 
-    def _iter_paragraph_emphasis(self, paragraph: Paragraph) -> Iterator[dict[str, str]]:
-        """Generate e.g. {"text": "MUST", "tag": "b"} for emphasis, including hyperlink runs."""
-        for item in paragraph.iter_inner_content():
-            for run in item.runs if isinstance(item, Hyperlink) else (item,):
-                text = run.text.strip() if run.text else ""
-                if not text:
+    def _iter_paragraph_emphasis(
+        self, paragraph: Paragraph, include_inline_shapes: bool = True
+    ) -> Iterator[dict[str, str]]:
+        """Generate e.g. {"text": "MUST", "tag": "b"} for emphasis, including hyperlink runs.
+
+        The text of an inline shape goes between the text before and after it in the run that holds
+        it, see `_paragraph_text()`, so such a run is reported in parts. The text of a table cell
+        does not have the text of inline shapes, so there they are left out.
+        """
+        p = paragraph._p
+        items = (
+            _PARAGRAPH_TEXT_XPATH(p, depth=_text_box_depth(p))
+            if include_inline_shapes
+            else p.xpath("w:r | w:hyperlink")
+        )
+        contents = _iter_run_contents(p, items, *_RUN_TEXT_TAGS)
+        for r, run_contents in itertools.groupby(contents, key=lambda e: e.getparent()):
+            text = "".join(str(e) for e in run_contents).strip()
+            if not text:
+                continue
+            run = Run(r, paragraph)
+            for attribute, tag in (("bold", "b"), ("italic", "i")):
+                try:
+                    enabled = getattr(run, attribute)
+                except InvalidXmlError:
+                    # -- only a run directly in the paragraph --
+                    if r.getparent() is p:
+                        raise
                     continue
-                for attribute, tag in (("bold", "b"), ("italic", "i")):
-                    try:
-                        enabled = getattr(run, attribute)
-                    except InvalidXmlError:
-                        if not isinstance(item, Hyperlink):
-                            raise
-                        continue
-                    if enabled:
-                        yield {"text": text, "tag": tag}
+                if enabled:
+                    yield {"text": text, "tag": tag}
 
     def _iter_paragraph_images(self, paragraph: Paragraph) -> Iterator[Image]:
         """Generate `Image` element for each picture shape in `paragraph` when so configured."""
@@ -1224,7 +1251,9 @@ class _DocxPartitioner:
                     # -- collect the paragraph's emphasis before yielding any, so a failure part
                     # -- way through drops the whole paragraph and leaves no partial entries --
                     try:
-                        emphases = list(self._iter_paragraph_emphasis(paragraph))
+                        emphases = list(
+                            self._iter_paragraph_emphasis(paragraph, include_inline_shapes=False)
+                        )
                     except Exception as e:
                         logging.warning(f"Skipping emphasis of a DOCX table paragraph due to: {e}")
                         continue
@@ -1567,6 +1596,48 @@ def _render_equations(root: BaseOxmlElement) -> None:
         parent.replace(math, run)
 
 
+def _render_breaks_between_words(root: BaseOxmlElement) -> None:
+    """Turn a page or column break into a line break where it would otherwise join two words.
+
+    python-docx reads a line break as a newline but a page or column break as nothing. The words
+    are apart already where the paragraph is split into elements, which happens only in the document
+    body: at a rendered page-break in a run, or after a hyperlink that contains one.
+    """
+    breaks = root.xpath('.//w:r/w:br[@w:type="page" or @w:type="column"]')
+    # -- A break in nested shapes is in several paragraphs. Only the outermost one whose text has it
+    # -- is read, so that one decides. It comes before the paragraphs in it. --
+    decided: set[BaseOxmlElement] = set()
+    for p in dict.fromkeys(p for br in breaks for p in br.xpath("ancestor::w:p")):
+        is_in_body = p.getparent().tag == qn("w:body")
+        # -- the items that make up the text of `p`, in order. It has the text of inline shapes in
+        # -- the body and in text boxes, see `_paragraph_text()`, but not in cells and headers. --
+        items = (
+            _PARAGRAPH_TEXT_XPATH(p, depth=_text_box_depth(p))
+            if is_in_body or p.getparent().tag == qn("w:txbxContent")
+            else p.xpath("w:r | w:hyperlink")
+        )
+        # -- the last break since the last character, when that character is part of a word --
+        after_word, break_ = False, None
+        page_break_in_link = None
+        for e in _iter_run_contents(p, items, *_RUN_TEXT_TAGS, qn("w:lastRenderedPageBreak")):
+            if page_break_in_link is not None and page_break_in_link not in e.iterancestors():
+                after_word, break_, page_break_in_link = False, None, None
+            if e.tag == qn("w:lastRenderedPageBreak"):
+                parent = e.getparent().getparent()
+                if is_in_body and parent is p:
+                    after_word, break_ = False, None
+                elif is_in_body and parent.tag == qn("w:hyperlink") and parent.getparent() is p:
+                    page_break_in_link = parent
+            elif text := str(e):
+                if break_ is not None and not text[0].isspace():
+                    del break_.attrib[qn("w:type")]
+                after_word, break_ = not text[-1].isspace(), None
+            elif e.tag == qn("w:br") and e not in decided:
+                decided.add(e)
+                if after_word:
+                    break_ = e
+
+
 _LATEX_ESCAPES = str.maketrans(
     {
         "\\": "\\backslash ",
@@ -1799,6 +1870,23 @@ def _content_control_children(sdt: BaseOxmlElement) -> list[BaseOxmlElement] | N
 # ================================================================================================
 
 
+def _remove_struck_text(root: Any) -> None:
+    """Remove explicitly struck run text while retaining structural and drawing content."""
+    text_tags = {
+        qn(tag) for tag in ("w:t", "w:tab", "w:ptab", "w:cr", "w:noBreakHyphen", "w:softHyphen")
+    }
+    for run in root.xpath(".//w:r[w:rPr/w:strike or w:rPr/w:dstrike]"):
+        marks = run.xpath("./w:rPr/w:strike | ./w:rPr/w:dstrike")
+        if not any(mark.get(qn("w:val"), "true") in ("true", "1", "on") for mark in marks):
+            continue
+        for child in list(run):
+            line_break = child.tag == qn("w:br") and child.get(qn("w:type"), "textWrapping") == (
+                "textWrapping"
+            )
+            if child.tag in text_tags or line_break:
+                run.remove(child)
+
+
 def _paragraph_text(paragraph: Paragraph) -> str:
     """The text of `paragraph` that becomes element text: its runs, hyperlinks and inline runs.
 
@@ -1809,7 +1897,26 @@ def _paragraph_text(paragraph: Paragraph) -> str:
     not read.
     """
     p = paragraph._p
-    return "".join(e.text for e in _PARAGRAPH_TEXT_XPATH(p, depth=_text_box_depth(p)))
+    items = _PARAGRAPH_TEXT_XPATH(p, depth=_text_box_depth(p))
+    return "".join(str(e) for e in _iter_run_contents(p, items, *_RUN_TEXT_TAGS))
+
+
+# -- the children of a run that python-docx reads as text, a page or column break as "" --
+_RUN_TEXT_TAGS = tuple(
+    qn(tag) for tag in ("w:t", "w:tab", "w:ptab", "w:br", "w:cr", "w:noBreakHyphen")
+)
+
+
+def _iter_run_contents(
+    p: CT_P, items: Iterable[BaseOxmlElement], *tags: str
+) -> Iterator[BaseOxmlElement]:
+    """Generate each child with one of `tags` of the runs and hyperlinks `items`, in reading order.
+
+    A run can have text or a break before and after an inline shape in it, so the text of the shape
+    goes between them.
+    """
+    runs = {r for item in items for r in item.xpath("self::w:r | w:r")}
+    return (e for e in p.iter(*tags) if e.getparent() in runs)
 
 
 def _iter_paragraph_texts(p: CT_P) -> Iterator[str]:
@@ -1958,13 +2065,19 @@ class _ListLabels:
             self._numbering = None
         self._nums: dict[str, Any] = {}
         self._abstracts: dict[str, Any] = {}
+        self._abstract_ids_by_style: dict[str, str] = {}
+        self._abstract_ids_of_styles: dict[str, str | None] = {}
         if self._numbering is not None:
             for num in self._numbering.findall(qn("w:num")):
                 self._nums.setdefault(num.get(qn("w:numId")), num)
             for abstract in self._numbering.findall(qn("w:abstractNum")):
-                self._abstracts.setdefault(abstract.get(qn("w:abstractNumId")), abstract)
+                abstract_id = abstract.get(qn("w:abstractNumId"))
+                self._abstracts.setdefault(abstract_id, abstract)
+                if style_id := self._val(abstract, "w:styleLink"):
+                    self._abstract_ids_by_style.setdefault(style_id, abstract_id)
         self._levels: dict[tuple[str, int], Any | None] = {}
         self._styles: dict[str | None, Any] = {}
+        self._document = document
         self._counters: dict[str, list[int | None]] = {}
         self._restarted: set[tuple[str, int]] = set()
         self._style_num_prs: dict[str | None, tuple[str | None, int | None, str | None]] = {}
@@ -2031,7 +2144,7 @@ class _ListLabels:
         num = self._nums.get(num_id)
         if num is None:
             return ""
-        abstract_id = self._val(num, "w:abstractNumId")
+        abstract_id = self._resolve_abstract_id(num)
         abstract = self._abstracts.get(abstract_id)
         if abstract is None:
             return ""
@@ -2067,6 +2180,11 @@ class _ListLabels:
         if self._val(lvl, "w:numFmt") in ("bullet", "none"):
             return ""
 
+        # -- "legal" numbering shows every number in this label as decimal: "Section 1.01" below
+        # -- "Article I". Word keeps the leading zero of a level that has one. --
+        legal = lvl.find(qn("w:isLgl"))
+        is_legal = legal is not None and legal.get(qn("w:val")) not in _OFF_VALUES
+
         def render_placeholder(match: re.Match[str]) -> str:
             level = int(match.group(1)) - 1
             if level > ilvl:
@@ -2075,15 +2193,45 @@ class _ListLabels:
             if referenced is None:
                 return ""
             count = counters[level]
+            num_fmt = self._val(referenced, "w:numFmt") or "decimal"
+            if is_legal and num_fmt not in ("decimalZero", "bullet", "none"):
+                num_fmt = "decimal"
             return self._format_number(
-                self._level_start(num, referenced, level) if count is None else count,
-                self._val(referenced, "w:numFmt") or "decimal",
+                self._level_start(num, referenced, level) if count is None else count, num_fmt
             )
 
         try:
             return re.sub(r"%(\d)", render_placeholder, self._val(lvl, "w:lvlText") or "").strip()
         except _UnrenderableLabel:
             return ""
+
+    def _resolve_abstract_id(self, num: Any) -> str | None:
+        """The id of the abstract definition that holds the levels of `num`.
+
+        Word gives a list that uses a list style an abstract definition with no levels, only a
+        `w:numStyleLink` naming the style. The levels are in the abstract definition the style
+        points to, and the list shares its counters. When the style does not lead to one, it is the
+        definition that names the same style in its `w:styleLink`.
+        """
+        abstract_id = self._val(num, "w:abstractNumId")
+        abstract = self._abstracts.get(abstract_id)
+        style_id = None if abstract is None else self._val(abstract, "w:numStyleLink")
+        if style_id is None:
+            return abstract_id
+        if style_id not in self._abstract_ids_of_styles:
+            self._abstract_ids_of_styles[style_id] = self._abstract_id_of_style(style_id)
+        return self._abstract_ids_of_styles[style_id] or abstract_id
+
+    def _abstract_id_of_style(self, style_id: str) -> str | None:
+        """The id of the abstract definition with the levels of list style `style_id`, if any."""
+        style = self._document.styles.element.get_by_id(style_id)
+        num_prs = [] if style is None else style.xpath("./w:pPr/w:numPr")
+        num = self._nums.get(self._num_pr_values(num_prs)[0])
+        abstract_id = None if num is None else self._val(num, "w:abstractNumId")
+        abstract = self._abstracts.get(abstract_id)
+        if abstract is not None and self._val(abstract, "w:numStyleLink") is None:
+            return abstract_id
+        return self._abstract_ids_by_style.get(style_id)
 
     def _resolve_num_pr(self, paragraph: Paragraph) -> tuple[str | None, int | None, str | None]:
         """The `(numId, ilvl, style_id)` in effect for `paragraph`, `None` for any not specified.
