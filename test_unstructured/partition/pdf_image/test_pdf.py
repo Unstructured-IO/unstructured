@@ -802,13 +802,15 @@ def test_fast_respects_explicit_vertical_detection():
     assert config.detect_vertical is False
 
 
-def _vertical_chinese_pdf(content: bytes) -> bytes:
-    """Draw a native vertical column with Helvetica available for rotated text."""
+def _vertical_chinese_pdf(content: bytes, *, horizontal_font: bool = False) -> bytes:
+    """Draw a Chinese column with Helvetica available for rotated text."""
     font = b"""
     << /Type /Font /Subtype /Type0 /BaseFont /STSong-Light /Encoding /UniGB-UCS2-V
        /DescendantFonts [<< /Type /Font /Subtype /CIDFontType0 /BaseFont /STSong-Light
            /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) >> >>] >>
     """
+    if horizontal_font:
+        font = font.replace(b"UniGB-UCS2-V", b"UniGB-UCS2-H")
     writer = _writer_with_pages(content)
     writer.pages[0]["/Resources"]["/Font"][NameObject("/CJK")] = DictionaryObject.read_from_stream(
         io.BytesIO(font.lstrip()), pdf=None
@@ -842,6 +844,113 @@ def test_fast_keeps_rotated_digits_inside_native_vertical_column():
     points = elements[1].metadata.coordinates.points
     assert points[0] == pytest.approx((94, 90.56))
     assert points[2] == pytest.approx((106, 165.248))
+
+
+@pytest.mark.parametrize(
+    ("content", "horizontal_font", "expected", "top"),
+    [
+        pytest.param(
+            b"BT /CJK 12 Tf 100 700 Td <516c5143> Tj 1 0 0 1 100 649.312 Tm <5e74590f> Tj\n"
+            b"/F1 12 Tf 0 -1 1 0 96.484 677.44 Tm (2024) Tj ET",
+            False,
+            "公 元 2 0 2 4 年 夏",
+            90.56,
+            id="digits-drawn-last",
+        ),
+        pytest.param(
+            b"BT /CJK 12 Tf 94 689.44 Td <516c> Tj 0 -12 Td <5143> Tj "
+            b"/F1 12 Tf 0 -1 1 0 96.484 677.44 Tm (2024) Tj "
+            b"/CJK 12 Tf 1 0 0 1 94 638.752 Tm <5e74> Tj 0 -12 Td <590f> Tj ET",
+            True,
+            "公 元 2 0 2 4 年 夏",
+            90.56,
+            id="horizontal-font",
+        ),
+        pytest.param(
+            b"BT /F1 12 Tf 0 -1 1 0 96.484 677.44 Tm (2024) Tj "
+            b"/CJK 12 Tf 1 0 0 1 100 649.312 Tm <5e74590f> Tj ET",
+            False,
+            "2 0 2 4 年 夏",
+            114.56,
+            id="digits-at-top",
+        ),
+    ],
+)
+def test_fast_keeps_rotated_digits_in_column(content, horizontal_font, expected, top):
+    """Keep aligned digits with their column across font modes and drawing orders."""
+    data = _vertical_chinese_pdf(content, horizontal_font=horizontal_font)
+    elements = pdf.partition_pdf(file=io.BytesIO(data), strategy="fast")
+    assert [e.text for e in elements] == [expected]
+    points = elements[0].metadata.coordinates.points
+    assert points[0] == pytest.approx((94, top))
+    assert points[2] == pytest.approx((106, 165.248))
+
+
+@pytest.mark.parametrize(
+    ("content", "expected", "top", "bottom"),
+    [
+        pytest.param(
+            b"BT /CJK 12 Tf 100 700 Td <4ee4548c> Tj "
+            b"/F1 12 Tf 0 -1 1 0 96.484 677.44 Tm ( 6 ) Tj "
+            b"/CJK 12 Tf 1 0 0 1 100 662.656 Tm <5e74> Tj "
+            b"/F1 12 Tf 0 -1 1 0 96.484 652.096 Tm ( 12 ) Tj "
+            b"/CJK 12 Tf 1 0 0 1 100 630.64 Tm <6708> Tj ET",
+            "令 和 6 年 1 2 月",
+            90.56,
+            171.92,
+            id="space-glyphs-around-digits",
+        ),
+        pytest.param(
+            b"BT /CJK 12 Tf 100 671.872 Td <5e74> Tj 0 -25.344 Td <6708> Tj "
+            b"/F1 12 Tf 0 -1 1 0 96.484 700 Tm (2024) Tj "
+            b"0 -1 1 0 96.484 661.312 Tm (12) Tj "
+            b"0 -1 1 0 96.484 635.968 Tm (25) Tj ET",
+            "2 0 2 4 年 1 2 月 2 5",
+            92,
+            169.376,
+            id="upright-characters-between-digit-runs",
+        ),
+    ],
+)
+def test_fast_keeps_rotated_digits_with_interior_column_neighbors(content, expected, top, bottom):
+    """Keep dates in one column when the aligned digits are inside a rotated line."""
+    data = _vertical_chinese_pdf(content)
+    elements = pdf.partition_pdf(file=io.BytesIO(data), strategy="fast")
+    assert [e.text for e in elements] == [expected]
+    points = elements[0].metadata.coordinates.points
+    assert points[0] == pytest.approx((94, top))
+    assert points[2] == pytest.approx((106, bottom))
+
+
+def test_fast_keeps_rotated_label_separate_from_left_aligned_paragraph():
+    """Keep aligned multi-character lines out of the vertical column check."""
+    data = _text_pdf(
+        b"94 680 Td (Here is a regular paragraph.) Tj 0 -1 1 0 96.484 677.44 Tm (PO-78650) Tj"
+    )
+    elements = pdf.partition_pdf(file=io.BytesIO(data), strategy="fast")
+    assert [e.text for e in elements] == ["Here is a regular paragraph.", "PO-78650"]
+
+
+@pytest.mark.parametrize(
+    ("cells", "expected"),
+    [
+        pytest.param(
+            b"1 0 0 1 100 685 Tm (0) Tj 28 0 Td (1) Tj -28 -15 Td (2) Tj 28 0 Td (3) Tj",
+            ["Safety", "0 2", "Forklift", "1 3"],
+            id="digits",
+        ),
+        pytest.param(b"1 0 0 1 100 685 Tm (X) Tj", ["Safety", "X", "Forklift"], id="x"),
+        pytest.param(b"", ["Safety", "Forklift"], id="empty"),
+    ],
+)
+def test_fast_keeps_upward_rotated_table_headings_in_order(cells, expected):
+    """Read 11-point upward headings over single-character or empty table cells."""
+    data = _text_pdf(
+        b"/F1 11 Tf 0 1 -1 0 108.723 698 Tm (Safety) Tj 0 1 -1 0 136.723 698 Tm (Forklift) Tj "
+        + cells
+    )
+    elements = pdf.partition_pdf(file=io.BytesIO(data), strategy="fast")
+    assert [e.text for e in elements] == expected
 
 
 @pytest.mark.parametrize("depth", [1, 2])

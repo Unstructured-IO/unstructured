@@ -25,6 +25,7 @@ from pdfminer.layout import (
     LTTextBox,
     LTTextBoxVertical,
     LTTextLine,
+    LTTextLineHorizontal,
     LTTextLineVertical,
 )
 from pdfminer.pdffont import (
@@ -50,7 +51,7 @@ from pdfminer.pdftypes import (
 )
 from pdfminer.psexceptions import PSEOF, PSSyntaxError
 from pdfminer.psparser import PSLiteral, literal_name
-from pdfminer.utils import Matrix, Rect, apply_matrix_rect
+from pdfminer.utils import Matrix, Plane, Rect, apply_matrix_rect
 from pydantic import BaseModel
 
 from unstructured.logger import logger
@@ -464,7 +465,6 @@ class CustomPDFPageInterpreter(PDFPageInterpreter):
         render_mode = self.textstate.render
         chars = getattr(cur_item, "_objs", ())[start:]
         direction = 0
-        native_vertical = False
         font = self.textstate.font
         if (
             chars
@@ -472,12 +472,11 @@ class CustomPDFPageInterpreter(PDFPageInterpreter):
             and self.device.auto_detect_vertical
             and font
         ):
-            native_vertical = font.is_vertical()
             # Only regroup rotated horizontal fonts. The matrix includes page rotation.
             dx, dy = chars[0].matrix[:2]
             # Only switch grouping within about 9.5 degrees of vertical. Diagonal watermarks
             # can satisfy both of PDFMiner's alignment tests and split into single letters.
-            if not native_vertical and abs(dy) > 6 * abs(dx):
+            if not font.is_vertical() and abs(dy) > 6 * abs(dx):
                 direction = 1 if dy > 0 else -1
                 cur_item.has_vertical = True
         for obj in chars:
@@ -485,8 +484,6 @@ class CustomPDFPageInterpreter(PDFPageInterpreter):
                 obj.rendermode = render_mode
                 if direction:
                     obj.vertical_direction = direction
-                elif native_vertical:
-                    obj.native_vertical = True
 
     def do_TJ(self, seq):
         start = len(getattr(getattr(self.device, "cur_item", None), "_objs", ()))
@@ -511,24 +508,54 @@ class _DirectionalPage(LTPage):
         if not self.has_vertical:
             yield from super().group_objects(laparams, objs)
             return
-        chars = objs if isinstance(objs, list) else list(objs)
-        start = 0
-        for direction, run in groupby(chars, _vertical_direction):
-            group = list(run)
-            end = start + len(group)
-            # Use native grouping only when the run continues the column at both ends.
-            if not direction or (
-                start > 0
-                and end < len(chars)
-                and getattr(chars[start - 1], "native_vertical", False)
-                and getattr(chars[end], "native_vertical", False)
-                and _vertically_aligned(chars[start - 1], group[0], laparams)
-                and _vertically_aligned(group[-1], chars[end], laparams)
-            ):
-                yield from super().group_objects(laparams, group)
+        lines: list[LTTextLine] = []
+        for direction, run in groupby(objs, _vertical_direction):
+            if direction:
+                lines.extend(_group_vertical_lines(laparams, run))
             else:
-                yield from _group_vertical_lines(laparams, iter(group))
-            start = end
+                lines.extend(super().group_objects(laparams, run))
+
+        in_column = self._rotated_lines_in_columns(lines, laparams)
+        for line in lines:
+            if line in in_column:
+                chars = (obj for obj in line if isinstance(obj, LTChar))
+                yield from super().group_objects(laparams, chars)
+            else:
+                yield line
+
+    def _rotated_lines_in_columns(
+        self, lines: list[LTTextLine], laparams: LAParams
+    ) -> set[LTTextLine]:
+        """Find downward-rotated lines that continue a column of upright single characters."""
+        singles = [
+            line
+            for line in lines
+            if isinstance(line, LTTextLineHorizontal)
+            and len(line) == 1
+            and isinstance(line._objs[0], LTChar)
+            and line._objs[0].upright
+            and not line.is_empty()
+        ]
+        if not singles:
+            return set()
+
+        rotated_chars: dict[LTTextLine, LTTextLineVertical] = {}
+        for line in lines:
+            if isinstance(line, LTTextLineVertical) and _vertical_direction(line._objs[0]) < 0:
+                for char in line._objs:
+                    if isinstance(char, LTChar) and not char.get_text().isspace():
+                        char_line = LTTextLineHorizontal(laparams.word_margin)
+                        char_line.add(char)
+                        rotated_chars[char_line] = line
+
+        # PDFMiner scales the neighbor tolerance by the querying line's height.
+        plane: Plane[LTTextLine] = Plane(self.bbox)
+        plane.extend(rotated_chars)
+        return {
+            rotated_chars[neighbor]
+            for line in singles
+            for neighbor in line.find_neighbors(plane, laparams.line_margin)
+        }
 
     def analyze(self, laparams: LAParams) -> None:
         """PDFMiner assumes vertical lines run downwards and columns run right to left."""
