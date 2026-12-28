@@ -10,8 +10,8 @@ from unstructured.errors import UnprocessableEntityError
 from unstructured.partition.common.common import exactly_one
 from unstructured.utils import requires_dependencies
 
-# -- the "↩︎" link pandoc adds after each footnote, which leads back to the reference to it --
-_FOOTNOTE_BACKLINK_RE = re.compile(r'<a\s[^>]*\bclass="footnote-back"[^>]*>[^<]*</a>')
+# -- a link whose text is only a "↩", with or without the variation selector pandoc adds to it --
+_RETURN_ARROW_LINK_RE = re.compile("<a\\s[^<>]*>\u21a9\ufe0e?</a>")
 
 
 @requires_dependencies(["pypandoc"])
@@ -85,4 +85,6 @@ def convert_file_to_html_text_using_pandoc(
             filename=filename, source_format=source_format, target_format="html"
         )
 
-    return _FOOTNOTE_BACKLINK_RE.sub("", html_text)
+    return _RETURN_ARROW_LINK_RE.sub(
+        lambda link: "" if 'class="footnote-back"' in link[0] else link[0], html_text
+    )

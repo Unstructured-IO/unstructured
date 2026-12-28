@@ -150,3 +150,15 @@ def test_partition_rst_leaves_out_the_link_back_from_a_footnote(tmp_path: Path):
 
     assert footnote.text == "It is the second most consumed drink."
     assert footnote.metadata.link_urls is None
+
+
+def test_partition_rst_keeps_the_text_of_an_authored_link_with_the_class_of_a_footnote_link(
+    tmp_path: Path,
+):
+    file_path = tmp_path / "raw.rst"
+    file_path.write_text(
+        '.. raw:: html\n\n   <p><a href="#top" class="footnote-back">Back to the top</a></p>\n',
+        encoding="utf-8",
+    )
+
+    assert [e.text for e in partition_rst(str(file_path))] == ["Back to the top"]
