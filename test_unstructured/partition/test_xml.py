@@ -454,6 +454,29 @@ def test_partition_xml_keeps_the_text_after_an_entity_from_an_external_dtd():
     assert [e.text for e in elements] == ["Open from 9&nbsp;am to 5&nbsp;pm on weekdays."]
 
 
+@pytest.mark.parametrize("xml_path", [None, "."])
+@pytest.mark.parametrize(
+    ("content", "expected_texts"),
+    [
+        ("<p>One.</p>&product;<p>Two.</p>", ["One.", "&product;", "Two."]),
+        ("<p>One.</p>\n&product;\n<p>Two.</p>", ["One.", "&product;", "Two."]),
+        ("&product;<p>One.</p><p>Two.</p>&version;", ["&product;", "One.", "Two.", "&version;"]),
+        (
+            "<r><n>x</n><v>1</v></r>&product;<r><n>y</n><v>2</v></r>",
+            ["x", "1", "&product;", "y", "2"],
+        ),
+    ],
+)
+def test_partition_xml_keeps_blocks_apart_around_an_entity_reference(
+    content: str, expected_texts: list[str], xml_path: str | None
+):
+    xml_text = f"{_ENTITY_DOCTYPE}<doc>{content}</doc>"
+
+    elements = partition_xml(text=xml_text, xml_path=xml_path)
+
+    assert [e.text for e in elements] == expected_texts
+
+
 class _TrickleFile(io.RawIOBase):
     """A file whose reads return at most `size` bytes, so text is split across parser reads."""
 
@@ -502,6 +525,31 @@ def test_partition_xml_reads_entity_references_wherever_the_parser_reads_end(rea
         "Bob",
         "&version;",
         " end &product;",
+    ]
+
+
+@pytest.mark.parametrize("read_size", [1, 2, 3, 7])
+def test_partition_xml_keeps_blocks_apart_wherever_the_parser_reads_end(read_size: int):
+    xml = (
+        f"{_ENTITY_DOCTYPE}<doc><p>One.</p>&product;<p>Two.</p>"
+        "<r><n>x</n><v>1</v></r>&version;<r><n>y</n><v>2</v></r></doc>"
+    ).encode()
+
+    texts = list(get_leaf_elements(None, _TrickleFile(xml, read_size), None, None))
+
+    assert texts == ["One.", "&product;", "Two.", "x", "1", "&version;", "y", "2"]
+
+
+def test_partition_xml_does_not_join_many_blocks_because_of_an_entity_reference():
+    paragraphs = "<p>Some text.</p>" * 1500
+    xml_text = f"{_ENTITY_DOCTYPE}<doc>{paragraphs}&product;{paragraphs}</doc>"
+
+    elements = partition_xml(text=xml_text)
+
+    assert [e.text for e in elements] == [
+        *["Some text."] * 1500,
+        "&product;",
+        *["Some text."] * 1500,
     ]
 
 

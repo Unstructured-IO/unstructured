@@ -301,11 +301,15 @@ class _Frame:
 
         Entities are not resolved, so a reference like `&product;` is a node of its own that splits
         the text around it. It is read as it is written, and the text after it is its tail. The
-        parser reports no event for it, so it is read with the text or tail it follows.
+        parser reports no event for it, so it is read with the text or tail it follows. It counts
+        as an inline child, not as text of the element, so one between two blocks does not join
+        them.
         """
         while node is not None and node.tag is etree.Entity:
             following = node.getnext()
-            self.run.add_text(node.text)
+            reference = _Run()
+            reference.add_text(node.text)
+            self.run.add_inline(reference)
             self.run.add_text(node.tail)
             if self.clear:
                 self.element.remove(node)
@@ -365,6 +369,9 @@ def _partition_events(
             clean = min(clean, max(len(stack) - 1, 0))
             frame.catch_up()
             run = frame.run
+            if not frame.has_children and run.items:
+                # -- only entity references, as in `<p>&first;&last;</p>`, which are one text --
+                run.has_text = True
             if not frame.structural and frame.has_children and not run.has_text and run.items > 1:
                 yield from flush()
                 frame.structural = True
