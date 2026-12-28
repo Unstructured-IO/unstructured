@@ -919,6 +919,50 @@ def test_hash_ids_keep_preserved_ids_and_do_not_shift_the_ids_of_other_elements(
     assert updated[2].metadata.parent_id == "serialized-table"
 
 
+def test_hash_ids_rehash_an_element_whose_hash_matches_a_preserved_id():
+    # -- the text at position 1 hashes to exactly the id the table was serialized with --
+    table_id = Text(text="a b", metadata=ElementMetadata(page_number=1)).id_to_hash(1)
+    elements: list[Element] = [
+        Table(text="a b", element_id=table_id, metadata=ElementMetadata(page_number=1)),
+        Text(text="a b", metadata=ElementMetadata(page_number=1)),
+        Text(text="Child", metadata=ElementMetadata(page_number=1, parent_id=table_id)),
+    ]
+
+    updated = assign_and_map_hash_ids(elements, preserved_ids={table_id})
+
+    assert updated[0].id == table_id
+    assert updated[1].id != table_id
+    assert updated[2].metadata.parent_id == table_id
+    ids = [e.id for e in updated]
+    assert len(set(ids)) == len(ids)
+
+
+def test_hash_ids_keep_a_shared_preserved_id_only_on_the_first_element():
+    elements: list[Element] = [
+        Table(text="a b", element_id="shared", metadata=ElementMetadata(page_number=1)),
+        Text(text="Child", metadata=ElementMetadata(page_number=1, parent_id="shared")),
+        Table(text="a b", element_id="shared", metadata=ElementMetadata(page_number=1)),
+    ]
+
+    updated = assign_and_map_hash_ids(elements, preserved_ids={"shared"})
+
+    assert updated[0].id == "shared"
+    assert updated[2].id not in {"shared", updated[1].id}
+    assert updated[1].metadata.parent_id == "shared"
+
+
+def test_hash_ids_do_not_keep_an_empty_preserved_id():
+    elements: list[Element] = [
+        Text(text="Before", metadata=ElementMetadata(page_number=1)),
+        Table(text="a b", element_id="", metadata=ElementMetadata(page_number=1)),
+    ]
+
+    updated = assign_and_map_hash_ids(elements, preserved_ids={""})
+
+    assert updated[1].id
+    assert updated[1].id != updated[0].id
+
+
 def test_hash_ids_are_unique_for_duplicate_elements():
     # GIVEN
     parent = Text(text="Parent", metadata=ElementMetadata(page_number=1))

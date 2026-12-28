@@ -161,7 +161,9 @@ def partition_json(
             # -- chunking passed through unchanged (a `Table` with `skip_table_chunking=True`)
             # -- keeps the id it was serialized with --
             serialized_ids = {
-                v["element_id"] for v in value if isinstance(v.get("element_id"), str)
+                v["element_id"]
+                for v in value
+                if isinstance(v.get("element_id"), str) and v["element_id"]
             }
             elements = assign_and_map_hash_ids(elements, preserved_ids=serialized_ids)
     else:
