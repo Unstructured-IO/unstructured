@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import cached_property
 from types import MappingProxyType
-from typing import Any, Callable, FrozenSet, Iterator, Literal, Optional, Sequence, cast
+from typing import Any, Callable, Collection, FrozenSet, Iterator, Literal, Optional, Sequence, cast
 
 from typing_extensions import ParamSpec, TypeAlias, TypedDict
 
@@ -719,15 +719,26 @@ class ConsolidationStrategy(enum.Enum):
 _P = ParamSpec("_P")
 
 
-def assign_and_map_hash_ids(elements: list[Element]) -> list[Element]:
+def assign_and_map_hash_ids(
+    elements: list[Element], preserved_ids: Collection[str] = ()
+) -> list[Element]:
     """Converts `id` and `parent_id` of elements from UUIDs to hashes.
 
     This function ensures deterministic IDs by:
     1. Converting each element's UUID into a hash.
     2. Updating the `parent_id` to match the new hash ID of parent elements.
 
+    An element whose id is in `preserved_ids` keeps that id. This is for elements that already
+    carry a meaningful id, such as a serialized element that chunking passed through unchanged
+    (a `Table` with `skip_table_chunking=True`). It still takes its place in the per-page sequence,
+    so the ids the other elements get do not depend on it being preserved. Only the first element
+    with a given non-empty preserved id keeps it, and a hashed id that matches a kept id is hashed
+    again with a negative sequence number, so no other element takes a kept id. With no preserved
+    ids, the result is the same as before this option existed.
+
     Args:
         elements: A list of Element objects to update.
+        preserved_ids: Ids to leave as they are.
 
     Returns:
         List of updated Element objects with hashes for `id` and `parent_id`.
@@ -743,11 +754,39 @@ def assign_and_map_hash_ids(elements: list[Element]) -> list[Element]:
         page_seq_pairs.append(page_seq_counts.get(page_number, 0))
         page_seq_counts[page_number] = page_seq_pairs[-1] + 1
 
+    # -- the first element carrying each non-empty preserved id keeps it; any later element with
+    # -- the same id is hashed like the others, so no two elements share an id --
+    kept_ids: set[str] = set()
+    keeps_id: list[bool] = []
+    for element in elements:
+        element_id = element.id
+        keep = bool(element_id) and element_id in preserved_ids and element_id not in kept_ids
+        if keep:
+            kept_ids.add(element_id)
+        keeps_id.append(keep)
+
     # -- assign hash IDs to elements --
-    old_to_new_mapping = {
-        element.id: element.id_to_hash(seq_on_page_counter)
-        for element, seq_on_page_counter in zip(elements, page_seq_pairs)
-    }
+    old_to_new_mapping: dict[str, str] = {}
+    fallback_seq = -1
+    for element, seq_on_page_counter, keep in zip(elements, page_seq_pairs, keeps_id):
+        old_id = element.id
+        if keep:
+            continue
+        new_id = element.id_to_hash(seq_on_page_counter)
+        # -- a hash can land on a kept id, e.g. a chunk with the text of a passed-through table at
+        # -- that table's input position; hash it again with a negative sequence number. The hash
+        # -- input joins page number and sequence number with no separator, so a large positive
+        # -- number could reproduce the hash of an element on another page (page 1 sequence 10
+        # -- and page 11 sequence 0 both end in "110"). An ordinary hash input never has a "-"
+        # -- there, so for the same file name and text it cannot match this one. Only kept ids
+        # -- are checked, so when nothing is preserved the ids are exactly what they were without
+        # -- `preserved_ids` --
+        while new_id in kept_ids:
+            new_id = element.id_to_hash(fallback_seq)
+            fallback_seq -= 1
+        old_to_new_mapping[old_id] = new_id
+    # -- a kept id always maps to itself, even when a later element with that id was re-hashed --
+    old_to_new_mapping.update({kept_id: kept_id for kept_id in kept_ids})
 
     # -- map old parent IDs to new ones --
     for e in elements:

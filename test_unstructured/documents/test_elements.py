@@ -34,6 +34,7 @@ from unstructured.documents.elements import (
     ElementMetadata,
     Image,
     Points,
+    Table,
     Text,
     Title,
     assign_and_map_hash_ids,
@@ -903,6 +904,100 @@ def test_hash_ids_are_unique_when_a_page_is_not_contiguous_in_the_element_list()
     # first element of page 1, which also says "Section"
     ids = [element.id for element in updated_elements]
     assert len(ids) == len(set(ids)), "Recalculated IDs must be unique."
+
+
+def test_hash_ids_keep_preserved_ids_and_do_not_shift_the_ids_of_other_elements():
+    elements: list[Element] = [
+        Text(text="Before", metadata=ElementMetadata(page_number=1)),
+        Table(text="a b", element_id="serialized-table", metadata=ElementMetadata(page_number=1)),
+        Text(text="After", metadata=ElementMetadata(page_number=1, parent_id="serialized-table")),
+    ]
+    all_hashed = assign_and_map_hash_ids(copy.deepcopy(elements))
+
+    updated = assign_and_map_hash_ids(copy.deepcopy(elements), preserved_ids={"serialized-table"})
+
+    assert [e.id for e in updated] == [all_hashed[0].id, "serialized-table", all_hashed[2].id]
+    assert updated[2].metadata.parent_id == "serialized-table"
+
+
+def test_hash_ids_rehash_an_element_whose_hash_matches_a_preserved_id():
+    # -- the text at position 1 hashes to exactly the id the table was serialized with --
+    table_id = Text(text="a b", metadata=ElementMetadata(page_number=1)).id_to_hash(1)
+    elements: list[Element] = [
+        Table(text="a b", element_id=table_id, metadata=ElementMetadata(page_number=1)),
+        Text(text="a b", metadata=ElementMetadata(page_number=1)),
+        Text(text="Child", metadata=ElementMetadata(page_number=1, parent_id=table_id)),
+    ]
+
+    updated = assign_and_map_hash_ids(elements, preserved_ids={table_id})
+
+    assert updated[0].id == table_id
+    assert updated[1].id != table_id
+    assert updated[2].metadata.parent_id == table_id
+    ids = [e.id for e in updated]
+    assert len(set(ids)) == len(ids)
+
+
+def test_hash_ids_rehash_does_not_reproduce_the_hash_of_an_element_on_another_page():
+    # -- the fallback hash must not match an ordinary one: page 1 with sequence 10 and page 11
+    # -- with sequence 0 give the same hash input when they are joined with no separator --
+    def md(page: int) -> ElementMetadata:
+        return ElementMetadata(page_number=page)
+
+    # -- the table was third on its page in the input --
+    table_id = Text(text="a b", metadata=md(1)).id_to_hash(2)
+    elements: list[Element] = [
+        Text(text="Before", metadata=md(1)),
+        Table(text="a b", element_id=table_id, metadata=md(1)),
+        Text(text="a b", metadata=md(1)),
+        *[Text(text=f"filler {i}", metadata=md(1)) for i in range(6)],
+        Text(text="a b", metadata=md(11)),
+    ]
+
+    ids = [e.id for e in assign_and_map_hash_ids(elements, preserved_ids={table_id})]
+
+    assert ids[1] == table_id
+    assert len(set(ids)) == len(ids)
+
+
+def test_hash_ids_keep_a_shared_preserved_id_only_on_the_first_element():
+    elements: list[Element] = [
+        Table(text="a b", element_id="shared", metadata=ElementMetadata(page_number=1)),
+        Text(text="Child", metadata=ElementMetadata(page_number=1, parent_id="shared")),
+        Table(text="a b", element_id="shared", metadata=ElementMetadata(page_number=1)),
+    ]
+
+    updated = assign_and_map_hash_ids(elements, preserved_ids={"shared"})
+
+    assert updated[0].id == "shared"
+    assert updated[2].id not in {"shared", updated[1].id}
+    assert updated[1].metadata.parent_id == "shared"
+
+
+def test_hash_ids_do_not_keep_an_empty_preserved_id():
+    elements: list[Element] = [
+        Text(text="Before", metadata=ElementMetadata(page_number=1)),
+        Table(text="a b", element_id="", metadata=ElementMetadata(page_number=1)),
+    ]
+
+    updated = assign_and_map_hash_ids(elements, preserved_ids={""})
+
+    assert updated[1].id
+    assert updated[1].id != updated[0].id
+
+
+def test_hash_ids_do_not_rehash_a_colliding_hash_when_nothing_is_preserved():
+    # -- page number and position are joined without a separator, so the 11th element on page 1
+    # -- and the first element on page 11 hash alike when their text matches --
+    filler = [Text(f"filler {i}", metadata=ElementMetadata(page_number=1)) for i in range(10)]
+    shared = Title("Notes", metadata=ElementMetadata(page_number=1)).id_to_hash(10)
+    first = Title("Notes", element_id=shared, metadata=ElementMetadata(page_number=1))
+    child = Text("body", metadata=ElementMetadata(page_number=1, parent_id=shared))
+    second = Title("Notes", element_id=shared, metadata=ElementMetadata(page_number=11))
+
+    assign_and_map_hash_ids([*filler, first, child, second])
+
+    assert (first.id, second.id, child.metadata.parent_id) == (shared, shared, shared)
 
 
 def test_hash_ids_are_unique_for_duplicate_elements():

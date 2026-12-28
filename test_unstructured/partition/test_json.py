@@ -447,6 +447,111 @@ def test_partition_json_rehydrated_chunks_preserve_original_timestamps(
         assert all(original.metadata.last_modified == expected for original in originals)
 
 
+_TABLE_AND_TEXT_HTML = (
+    "<h1>Report</h1><p>The paragraph before the table.</p>"
+    "<table><tr><td>a</td><td>b</td></tr></table>"
+    "<p>The paragraph after the table.</p>"
+)
+
+
+@pytest.mark.parametrize("strategy", ["basic", "by_title"])
+def test_partition_json_keeps_the_id_of_a_table_passed_through_by_skip_table_chunking(strategy):
+    originals = partition_html(text=_TABLE_AND_TEXT_HTML, metadata_filename="report.html")
+    (table,) = [e for e in originals if isinstance(e, Table)]
+    serialized = elements_to_json(originals)
+
+    chunks = partition_json(text=serialized, chunking_strategy=strategy, skip_table_chunking=True)
+
+    # -- the table comes back unchanged, so it keeps the id it was serialized with --
+    tables = [c for c in chunks if isinstance(c, Table)]
+    assert [t.id for t in tables] == [table.id]
+    # -- the neighbouring text is chunked into new elements, which get deterministic hash ids --
+    composites = [c for c in chunks if isinstance(c, CompositeElement)]
+    assert len(composites) == 2
+    assert all(c.id not in {e.id for e in originals} for c in composites)
+    rechunked = partition_json(
+        text=serialized, chunking_strategy=strategy, skip_table_chunking=True
+    )
+    assert [c.id for c in rechunked] == [c.id for c in chunks]
+    assert len({c.id for c in chunks}) == len(chunks)
+
+
+@pytest.mark.parametrize("strategy", ["basic", "by_title"])
+def test_partition_json_does_not_give_a_chunk_the_id_of_a_passed_through_table(strategy):
+    # -- the last paragraph has the table's text and its chunk lands on the table's input
+    # -- position, so a plain hash would give it exactly the table's serialized id --
+    originals = partition_html(
+        text="<h1>Report</h1><p>Before.</p><table><tr><td>a</td><td>b</td></tr></table><p>a b</p>",
+        metadata_filename="report.html",
+    )
+    (table,) = [e for e in originals if isinstance(e, Table)]
+
+    chunks = partition_json(
+        text=elements_to_json(originals), chunking_strategy=strategy, skip_table_chunking=True
+    )
+
+    assert [c.id for c in chunks if isinstance(c, Table)] == [table.id]
+    ids = [c.id for c in chunks]
+    assert len(set(ids)) == len(ids)
+
+
+@pytest.mark.parametrize("strategy", ["basic", "by_title"])
+def test_partition_json_keeps_a_shared_table_id_only_on_the_first_table(strategy):
+    # -- two serialized outputs of one document concatenated: both tables have the same id --
+    originals = partition_html(text=_TABLE_AND_TEXT_HTML, metadata_filename="report.html")
+    (table,) = [e for e in originals if isinstance(e, Table)]
+    records = elements_to_dicts(originals) * 2
+
+    chunks = partition_json(
+        text=json.dumps(records), chunking_strategy=strategy, skip_table_chunking=True
+    )
+
+    tables = [c for c in chunks if isinstance(c, Table)]
+    assert len(tables) == 2
+    assert tables[0].id == table.id
+    assert tables[1].id != table.id
+    ids = [c.id for c in chunks]
+    assert len(set(ids)) == len(ids)
+
+
+def test_partition_json_does_not_keep_an_empty_table_id():
+    records = [
+        {"type": "NarrativeText", "element_id": "p1", "text": "Before."},
+        {
+            "type": "Table",
+            "element_id": "",
+            "text": "a b",
+            "metadata": {"text_as_html": "<table></table>"},
+        },
+        {"type": "NarrativeText", "element_id": "p2", "text": "After."},
+    ]
+
+    chunks = partition_json(
+        text=json.dumps(records), chunking_strategy="basic", skip_table_chunking=True
+    )
+
+    assert [type(c) for c in chunks] == [CompositeElement, Table, CompositeElement]
+    assert all(c.id for c in chunks)
+    assert len({c.id for c in chunks}) == len(chunks)
+
+
+def test_partition_json_still_hashes_a_passed_through_table_serialized_without_an_id():
+    records = [
+        {"type": "NarrativeText", "text": "Before."},
+        {"type": "Table", "text": "a b", "metadata": {"text_as_html": "<table></table>"}},
+        {"type": "NarrativeText", "text": "After."},
+    ]
+
+    def chunk_ids() -> list[str]:
+        chunks = partition_json(
+            text=json.dumps(records), chunking_strategy="basic", skip_table_chunking=True
+        )
+        assert [type(c) for c in chunks] == [CompositeElement, Table, CompositeElement]
+        return [c.id for c in chunks]
+
+    assert chunk_ids() == chunk_ids()
+
+
 def test_partition_json_from_file_gets_last_modified_None():
     with open("example-docs/spring-weather.html.json", "rb") as f:
         elements = partition_json(file=f)
