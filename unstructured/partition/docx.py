@@ -1481,7 +1481,7 @@ _FIELD_PARENT_TAGS = _UNWRAPPED_TAGS | {_W + "p", _W + "sdtContent"}
 _FIELD_TOKEN_RE = re.compile(r'"((?:[^"\\]|\\.)*)"?|([^\s"]+)')
 
 _UNLINKABLE_CONTENT_XPATH = etree.XPath(
-    "boolean(.//w:hyperlink | .//w:txbxContent | .//w:lastRenderedPageBreak)", namespaces=nsmap
+    "boolean(.//w:hyperlink | .//w:txbxContent)", namespaces=nsmap
 )
 
 
@@ -1493,14 +1493,25 @@ def _link_hyperlink_fields(part: DocumentPart | HeaderPart | FooterPart) -> None
     "begin" mark, the instruction, a "separate" mark, the text of the link and an "end" mark.
 
     A field stays as it is when it is a jump within the document, when it does not end in the same
-    paragraph, when it is inside or around another link, or when it holds another field, a text box
-    or a rendered page-break.
+    paragraph, when it is inside or around another link, or when it holds another field or a text
+    box. So does a field in a paragraph with a rendered page-break, because python-docx looks only
+    at the runs directly in the paragraph to tell whether there is text before or after the break.
     """
     root = part.element
+    split_paragraphs = {
+        next(e.iterancestors(_W + "p"), None) for e in root.iter(_W + "lastRenderedPageBreak")
+    }
+
+    def is_split(e: etree._Element) -> bool:
+        return next(e.iterancestors(_W + "p"), None) in split_paragraphs
+
     for field in root.xpath(".//w:fldSimple"):
-        _link_field_result(part, field.get(_W + "instr") or "", list(field))
+        if not is_split(field):
+            _link_field_result(part, field.get(_W + "instr") or "", list(field))
     for begin in root.xpath('.//w:r[w:fldChar/@w:fldCharType="begin"]'):
-        if begin.getparent().tag in _FIELD_PARENT_TAGS and (field := _read_complex_field(begin)):
+        if begin.getparent().tag not in _FIELD_PARENT_TAGS or is_split(begin):
+            continue
+        if field := _read_complex_field(begin):
             _link_field_result(part, *field)
 
 
@@ -1542,8 +1553,13 @@ def _link_field_result(
     if next(result[0].iterancestors(_W + "hyperlink"), None) is not None:
         return
     address, fragment = target
+    # -- `part.relate_to()` looks at every relationship of the part to find a free id, which is slow
+    # -- when it holds thousands of links --
+    r_id = f"field:{address}"
+    if r_id not in part.rels:
+        part.rels.add_relationship(RT.HYPERLINK, address, r_id, is_external=True)
     hyperlink = OxmlElement("w:hyperlink")
-    hyperlink.set(qn("r:id"), part.relate_to(address, RT.HYPERLINK, is_external=True))
+    hyperlink.set(qn("r:id"), r_id)
     if fragment:
         hyperlink.set(qn("w:anchor"), fragment)
     result[0].addprevious(hyperlink)

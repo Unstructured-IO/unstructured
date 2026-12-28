@@ -134,6 +134,19 @@ def test_partition_docx_keeps_the_page_of_text_around_a_page_break_in_a_hyperlin
     ]
 
 
+def test_partition_docx_keeps_the_text_of_a_hyperlink_field_before_a_page_break():
+    elements = _partition(
+        "<w:fldSimple w:instr='HYPERLINK \"https://a.com\"'>"
+        + _run("Our site")
+        + "</w:fldSimple><w:r><w:lastRenderedPageBreak/><w:t>has details.</w:t></w:r>"
+    )
+
+    assert [(e.text, e.metadata.page_number) for e in elements if e.text] == [
+        ("Our site", 1),
+        ("has details.", 2),
+    ]
+
+
 @pytest.mark.parametrize(
     ("instruction", "expected_value"),
     [
