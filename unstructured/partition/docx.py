@@ -277,7 +277,8 @@ class DocxPartitionerOptions:
         """The python-docx `Document` object loaded from file or filename.
 
         Content python-docx would skip because a wrapper element encloses it is lifted into place
-        first; see `_unwrap_nested_content()`. An equation is replaced with its text; see
+        first; see `_unwrap_nested_content()`. A table row deleted with track changes on is removed;
+        see `_remove_deleted_rows()`. An equation is replaced with its text; see
         `_render_equations()`. A page or column break between words becomes a line break; see
         `_render_breaks_between_words()`.
         """
@@ -285,6 +286,7 @@ class DocxPartitionerOptions:
         for part in document.part.package.iter_parts():
             if isinstance(part, (DocumentPart, HeaderPart, FooterPart)):
                 _unwrap_nested_content(part.element)
+                _remove_deleted_rows(part.element)
                 _render_legacy_checkboxes(part.element)
                 if self._skip_strikethrough:
                     _remove_struck_text(part.element)
@@ -1550,6 +1552,20 @@ def _unwrap_nested_content(root: BaseOxmlElement) -> None:
             continue
         index = parent.index(wrapper)
         parent[index : index + 1] = children
+
+
+def _remove_deleted_rows(root: BaseOxmlElement) -> None:
+    """Remove each table row that was deleted with track changes on, in place.
+
+    Word keeps such a row until the change is accepted and marks it with a `w:del` in its row
+    properties. python-docx skips the deleted text in its cells but not the row, which would be read
+    as an empty one. A table whose rows were all deleted is removed with them.
+    """
+    for tr in root.xpath(".//w:tr[w:trPr/w:del]"):
+        tbl = tr.getparent()
+        tbl.remove(tr)
+        if tbl.tag == _W + "tbl" and tbl.find(_W + "tr") is None:
+            tbl.getparent().remove(tbl)
 
 
 def _unwrap_ruby_base(root: BaseOxmlElement) -> None:
