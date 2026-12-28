@@ -154,9 +154,11 @@ EMAIL_DATETIMETZ_PATTERN = (
 )
 EMAIL_DATETIMETZ_PATTERN_RE = re.compile(EMAIL_DATETIMETZ_PATTERN)
 
-# NOTE - an apostrophe is part of the local part only between other characters ("o'brien"),
-# so the quotes around 'someone@example.com' are still left out.
-EMAIL_ADDRESS_PATTERN = r"[a-z0-9\.\-+_]++(?:'[a-z0-9\.\-+_]++)*+@[a-z0-9\.\-+_]+\.[a-z]+"
+# NOTE - an apostrophe is part of the local part only after a letter or digit ("o'brien"), so the
+# quotes around 'someone@example.com' are still left out.
+EMAIL_ADDRESS_PATTERN = (
+    r"[a-z0-9\.\-+_]++(?:(?<=[a-z0-9])'[a-z0-9\.\-+_]++)*+@[a-z0-9\.\-+_]+\.[a-z]+"
+)
 EMAIL_ADDRESS_PATTERN_RE = re.compile(EMAIL_ADDRESS_PATTERN)
 
 # NOTE - in a string literal such as b'jane@example.com', E'jane@example.com' or the option value
@@ -164,7 +166,7 @@ EMAIL_ADDRESS_PATTERN_RE = re.compile(EMAIL_ADDRESS_PATTERN)
 # address. Group 1 is the address in such a literal (its closing quote has to follow directly, or
 # after escapes such as \r\n), group 2 any other address.
 EMAIL_ADDRESS_EXTRACTION_PATTERN_RE = re.compile(
-    r"(?<![a-z0-9\.\-+_'])-?(?:[befnrtu]|br|rb|fr|rf|rt|tr)'"
+    r"(?<![a-z0-9\.\-+_'])(?:-[a-z]|[befnrtu]|br|rb|fr|rf|rt|tr)'"
     rf"((?>{EMAIL_ADDRESS_PATTERN}))(?=(?:\\[a-z])*'(?!\w))"
     rf"|({EMAIL_ADDRESS_PATTERN})"
 )
