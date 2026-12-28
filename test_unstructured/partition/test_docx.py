@@ -10,6 +10,7 @@ import logging
 import pathlib
 import re
 import tempfile
+import threading
 from typing import Any, Callable, Iterator
 
 import docx
@@ -4564,3 +4565,156 @@ def test_partition_docx_oversized_xml_node_succeeds_with_huge_tree_and_restores_
     oversized.seek(0)
     with pytest.raises(etree.XMLSyntaxError):
         partition_docx(file=oversized)
+
+
+def _build_docx_with_text(text: str) -> io.BytesIO:
+    """Build an in-memory DOCX with a single paragraph containing `text`."""
+    buf = io.BytesIO()
+    doc = docx.Document()
+    doc.add_paragraph(text)
+    doc.save(buf)
+    buf.seek(0)
+    return buf
+
+
+def _build_malformed_docx() -> io.BytesIO:
+    """Build an in-memory DOCX whose `word/document.xml` is malformed XML."""
+    import zipfile
+
+    base_buf = _build_docx_with_text("PLACEHOLDER")
+    out_buf = io.BytesIO()
+    with (
+        zipfile.ZipFile(base_buf, "r") as zin,
+        zipfile.ZipFile(out_buf, "w", zipfile.ZIP_DEFLATED) as zout,
+    ):
+        for item in zin.infolist():
+            data = zin.read(item.filename)
+            if item.filename == "word/document.xml":
+                data = b"<w:document><w:body><w:p>"
+            zout.writestr(item, data)
+    out_buf.seek(0)
+    return out_buf
+
+
+def test_partition_docx_malformed_xml_raises_without_huge_tree_note(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from lxml import etree
+
+    monkeypatch.delenv("UNSTRUCTURED_DOCX_HUGE_TREE", raising=False)
+    with pytest.raises(etree.XMLSyntaxError) as exc_info:
+        partition_docx(file=_build_malformed_docx())
+    assert not any(
+        "UNSTRUCTURED_DOCX_HUGE_TREE" in note for note in getattr(exc_info.value, "__notes__", [])
+    )
+
+
+def test_partition_docx_older_lxml_missing_err_resource_limit(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from lxml import etree
+
+    monkeypatch.delenv("UNSTRUCTURED_DOCX_HUGE_TREE", raising=False)
+    monkeypatch.delattr(etree.ErrorTypes, "ERR_RESOURCE_LIMIT", raising=False)
+
+    # Part A: malformed DOCX raises XMLSyntaxError (not AttributeError) without the note.
+    with pytest.raises(etree.XMLSyntaxError) as exc_info:
+        partition_docx(file=_build_malformed_docx())
+    assert not any(
+        "UNSTRUCTURED_DOCX_HUGE_TREE" in note for note in getattr(exc_info.value, "__notes__", [])
+    )
+
+    # Part B: older libxml2 resource-limit messages (with code=None) still get the note.
+    valid_docx = _build_docx_with_text("ok")
+    for message in ("huge text node", "AttValue length too long"):
+
+        def raise_limit(_docx_file: Any, msg: str = message) -> Any:
+            raise etree.XMLSyntaxError(msg, None, 1, 1)
+
+        monkeypatch.setattr(docx, "Document", raise_limit)
+        valid_docx.seek(0)
+        with pytest.raises(etree.XMLSyntaxError) as exc_info:
+            partition_docx(file=valid_docx)
+        assert any(
+            "UNSTRUCTURED_DOCX_HUGE_TREE=1" in note
+            for note in getattr(exc_info.value, "__notes__", [])
+        )
+
+    # Part C: non-limit error with code=None does not false-positive on None == None.
+    def raise_syntax(_docx_file: Any) -> Any:
+        raise etree.XMLSyntaxError("Opening and ending tag mismatch", None, 1, 1)
+
+    monkeypatch.setattr(docx, "Document", raise_syntax)
+    valid_docx.seek(0)
+    with pytest.raises(etree.XMLSyntaxError) as exc_info:
+        partition_docx(file=valid_docx)
+    assert not any(
+        "UNSTRUCTURED_DOCX_HUGE_TREE" in note for note in getattr(exc_info.value, "__notes__", [])
+    )
+
+
+def test_partition_docx_default_path_does_not_serialize_concurrent_loads(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.delenv("UNSTRUCTURED_DOCX_HUGE_TREE", raising=False)
+    doc1 = _build_docx_with_text("first")
+    doc2 = _build_docx_with_text("second")
+
+    real_document = docx.Document
+    entered = threading.Event()
+    release = threading.Event()
+    call_lock = threading.Lock()
+    held_first = False
+
+    def blocked_first_document(docx_file: Any) -> Any:
+        nonlocal held_first
+        with call_lock:
+            if not held_first:
+                held_first = True
+                should_block = True
+            else:
+                should_block = False
+        if should_block:
+            entered.set()
+            release.wait(timeout=5)
+        return real_document(docx_file)
+
+    monkeypatch.setattr(docx, "Document", blocked_first_document)
+
+    results_1: list[Element] = []
+    errors_1: list[BaseException] = []
+    results_2: list[Element] = []
+    errors_2: list[BaseException] = []
+
+    def run_first() -> None:
+        try:
+            results_1.extend(partition_docx(file=doc1))
+        except BaseException as exc:  # pragma: no cover - asserted below
+            errors_1.append(exc)
+
+    def run_second() -> None:
+        try:
+            results_2.extend(partition_docx(file=doc2))
+        except BaseException as exc:  # pragma: no cover - asserted below
+            errors_2.append(exc)
+
+    t1 = threading.Thread(target=run_first)
+    t1.start()
+    t2: threading.Thread | None = None
+    try:
+        assert entered.wait(timeout=5)
+        t2 = threading.Thread(target=run_second)
+        t2.start()
+        t2.join(timeout=2)
+        assert not t2.is_alive()
+        assert errors_2 == []
+        assert [el.text for el in results_2] == ["second"]
+    finally:
+        release.set()
+        t1.join(timeout=5)
+        if t2 is not None and t2.is_alive():
+            t2.join(timeout=5)
+
+    assert not t1.is_alive()
+    assert errors_1 == []
+    assert [el.text for el in results_1] == ["first"]

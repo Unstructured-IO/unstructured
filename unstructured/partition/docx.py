@@ -208,8 +208,15 @@ def partition_docx(
     skip_strikethrough
         Omit text with explicit single/double strikethrough run formatting. Defaults to False.
         Style-inherited strikethrough is not resolved. Drawings and page breaks are preserved.
-        For trusted documents only, set `UNSTRUCTURED_DOCX_HUGE_TREE=1` to relax lxml's
-        parser resource limits when loading oversized XML nodes.
+
+    Notes
+    -----
+    For trusted documents only, set the process-wide environment variable
+    `UNSTRUCTURED_DOCX_HUGE_TREE=1` to relax lxml's parser resource limits when loading oversized
+    XML nodes. Because `partition_doc` and `partition_odt` convert inputs to `.docx` before
+    partitioning, this setting covers them as well. While an opted-in load is running, other code
+    in the same process that uses `python-docx` also receives the relaxed parser (with
+    `resolve_entities=False` preserved).
     """
     opts = DocxPartitionerOptions.load(
         file=file,
@@ -229,6 +236,20 @@ def partition_docx(
 
 
 _DOCX_PARSER_LOCK = threading.Lock()
+_HUGE_TREE_ERROR_MARKERS = (
+    "XML_PARSE_HUGE",
+    "huge text node",
+    "AttValue length too long",
+)
+
+
+def _is_huge_tree_error(exc: etree.XMLSyntaxError) -> bool:
+    """Return True when `exc` reports an lxml/libxml2 parser resource limit."""
+    resource_limit_code = getattr(etree.ErrorTypes, "ERR_RESOURCE_LIMIT", None)
+    if resource_limit_code is not None and exc.code == resource_limit_code:
+        return True
+    message = str(exc)
+    return any(marker in message for marker in _HUGE_TREE_ERROR_MARKERS)
 
 
 def _load_docx_document(docx_file: str | IO[bytes]) -> Document:
@@ -238,8 +259,8 @@ def _load_docx_document(docx_file: str | IO[bytes]) -> Document:
         "true",
         "yes",
     )
-    with _DOCX_PARSER_LOCK:
-        if huge_tree:
+    if huge_tree:
+        with _DOCX_PARSER_LOCK:
             original_parser = docx_oxml_parser.oxml_parser
             parser = etree.XMLParser(
                 remove_blank_text=True,
@@ -252,15 +273,15 @@ def _load_docx_document(docx_file: str | IO[bytes]) -> Document:
                 return docx.Document(docx_file)
             finally:
                 docx_oxml_parser.oxml_parser = original_parser
-        try:
-            return docx.Document(docx_file)
-        except etree.XMLSyntaxError as exc:
-            if exc.code == etree.ErrorTypes.ERR_RESOURCE_LIMIT or "XML_PARSE_HUGE" in str(exc):
-                exc.add_note(
-                    "DOCX XML exceeded lxml's parser resource limit. "
-                    "For trusted inputs only, you can set UNSTRUCTURED_DOCX_HUGE_TREE=1."
-                )
-            raise
+    try:
+        return docx.Document(docx_file)
+    except etree.XMLSyntaxError as exc:
+        if _is_huge_tree_error(exc):
+            exc.add_note(
+                "DOCX XML exceeded lxml's parser resource limit. "
+                "For trusted inputs only, you can set UNSTRUCTURED_DOCX_HUGE_TREE=1."
+            )
+        raise
 
 
 class DocxPartitionerOptions:
