@@ -1081,17 +1081,19 @@ class Text(Element):
         return "" if self.text is None else self.text
 
     def apply(self, *cleaners: Callable[[str], str]):
-        """Applies a cleaning brick to the text element.
+        """Apply string-to-string cleaners in order.
 
-        The function that's passed in should take a string as input and produce a string as
-        output.
+        If a cleaner returns a non-string, raise `ValueError` without changing the element.
         """
         cleaned_text = self.text
         for cleaner in cleaners:
             cleaned_text = cleaner(cleaned_text)
-
-        if not isinstance(cleaned_text, str):  # pyright: ignore[reportUnnecessaryIsInstance]
-            raise ValueError("Cleaner produced a non-string output.")
+            if not isinstance(cleaned_text, str):  # pyright: ignore[reportUnnecessaryIsInstance]
+                func = cleaner.func if isinstance(cleaner, functools.partial) else cleaner
+                name = getattr(func, "__name__", type(func).__name__)
+                raise ValueError(
+                    f"Cleaner {name!r} returned {type(cleaned_text).__name__} instead of str."
+                )
 
         self.text = cleaned_text
 
