@@ -406,9 +406,15 @@ class EmailPartitioningContext:
 
     @cached_property
     def msg(self) -> EmailMessage:
-        """The Python stdlib `email.message.EmailMessage` object parsed from the EML file."""
+        """The Python stdlib `email.message.EmailMessage` object parsed from the EML file.
+
+        A UTF-8 BOM, which some Windows programs write at the start of a text file, is skipped. The
+        parser takes it for the start of the body, so all headers would become body text.
+        """
         if self._file_path is not None:
             with open(self._file_path, "rb") as f:
+                if f.peek(len(codecs.BOM_UTF8)).startswith(codecs.BOM_UTF8):
+                    f.read(len(codecs.BOM_UTF8))
                 return cast(
                     EmailMessage, email.message_from_binary_file(f, policy=email.policy.default)
                 )
@@ -429,6 +435,7 @@ class EmailPartitioningContext:
         else:
             file_bytes = self._file.read()
 
+        file_bytes = file_bytes.removeprefix(codecs.BOM_UTF8)
         return cast(EmailMessage, email.message_from_bytes(file_bytes, policy=email.policy.default))
 
     @cached_property
