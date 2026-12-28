@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import datetime as dt
 import difflib
 import json
@@ -21,9 +22,12 @@ from unittest.mock import (
     patch,
 )
 
+import requests
 from pytest import CaptureFixture, FixtureRequest, LogCaptureFixture, MonkeyPatch  # noqa: PT013
 
 from unstructured.documents.elements import Element
+from unstructured.documents.html_sanitization import sanitize_html_markup
+from unstructured.partition.utils.constants import PartitionStrategy
 from unstructured.staging.base import elements_from_json, elements_to_json
 
 __all__ = (
@@ -44,6 +48,18 @@ __all__ = (
 )
 
 
+def pdf_language_doc_path(strategy: str) -> str:
+    """Use all French OLAP pages for FAST, or original pages 1 and 12 for OCR/HI_RES.
+
+    The reduced fixture numbers those original pages as 1 and 2, respectively.
+    """
+    return example_doc_path(
+        "language-docs/fr_olap.pdf"
+        if strategy == PartitionStrategy.FAST
+        else "language-docs/fr_olap-first-last.pdf"
+    )
+
+
 def assert_round_trips_through_JSON(elements: List[Element]) -> None:
     """Raises AssertionError if `elements -> JSON -> List[Element] -> JSON` are not equal.
 
@@ -54,6 +70,8 @@ def assert_round_trips_through_JSON(elements: List[Element]) -> None:
         3. Serialize that `List[Element]` to JSON.
         3. Compare the original and round-tripped JSON, raise if they are different.
 
+    Deserializing sanitizes `metadata.text_as_html`, which can rewrite its markup (an entity such
+    as `&#x27;` comes back as `'`), so the original side is compared in its sanitized form.
     """
     original_json = elements_to_json(elements)
     assert original_json is not None
@@ -63,9 +81,32 @@ def assert_round_trips_through_JSON(elements: List[Element]) -> None:
     round_tripped_json = elements_to_json(round_tripped_elements)
     assert round_tripped_json is not None
 
-    assert round_tripped_json == original_json, _diff(
-        "JSON differs:", round_tripped_json, original_json
+    expected_elements = copy.deepcopy(elements)
+    _normalize_text_as_html(expected_elements)
+    expected_json = elements_to_json(expected_elements)
+    assert expected_json is not None
+
+    assert round_tripped_json == expected_json, _diff(
+        "JSON differs:", round_tripped_json, expected_json
     )
+
+
+def _normalize_text_as_html(elements: List[Element]) -> None:
+    """Rewrite `text_as_html` as rehydration does, including nested elements.
+
+    A value that is not a string is dropped on rehydration, so it is `None` here.
+    """
+    for element in elements:
+        value = element.metadata.text_as_html
+        element.metadata.text_as_html = (
+            sanitize_html_markup(value) if isinstance(value, str) else None
+        )
+        if element.metadata.orig_elements:
+            _normalize_text_as_html(element.metadata.orig_elements)
+        for pair in element.metadata.key_value_pairs or []:
+            for part in (pair["key"], pair["value"]):
+                if part is not None and part["custom_element"] is not None:
+                    _normalize_text_as_html([part["custom_element"]])
 
 
 def assign_hash_ids(elements: list[Element]) -> list[Element]:
@@ -125,6 +166,21 @@ def example_doc_text(file_name: str) -> str:
     """Contents of example-doc `file_name` as text (decoded as utf-8)."""
     with open(example_doc_path(file_name)) as f:
         return f.read()
+
+
+def http_response(body: bytes, content_type: str) -> requests.Response:
+    """A 200 `requests.Response` of `body`, with `.encoding` set the way `requests` sets it.
+
+    `HTTPAdapter.build_response()` takes `.encoding` from the Content-Type header, which makes it
+    ISO-8859-1 for a `text/*` type without a charset. A bare `requests.Response()` has no encoding,
+    so its `.text` would guess one instead.
+    """
+    response = requests.Response()
+    response.status_code = 200
+    response.headers["Content-Type"] = content_type
+    response._content = body
+    response.encoding = requests.utils.get_encoding_from_headers(response.headers)
+    return response
 
 
 def parse_optional_datetime(datetime_str: Optional[str]) -> Optional[dt.datetime]:

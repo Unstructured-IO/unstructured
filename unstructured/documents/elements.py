@@ -9,9 +9,11 @@ import hashlib
 import os
 import pathlib
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import cached_property
 from types import MappingProxyType
-from typing import Any, Callable, FrozenSet, Optional, Sequence, cast
+from typing import Any, Callable, FrozenSet, Iterator, Literal, Optional, Sequence, cast
 
 from typing_extensions import ParamSpec, TypeAlias, TypedDict
 
@@ -20,6 +22,7 @@ from unstructured.documents.coordinates import (
     CoordinateSystem,
     RelativeCoordinateSystem,
 )
+from unstructured.documents.html_sanitization import sanitize_html_markup
 from unstructured.partition.utils.constants import UNSTRUCTURED_INCLUDE_DEBUG_METADATA
 from unstructured.utils import get_call_args_applying_defaults
 
@@ -39,8 +42,19 @@ class DataSourceMetadata:
     date_processed: Optional[str] = None
     permissions_data: Optional[list[dict[str, Any]]] = None
 
-    def to_dict(self):
-        return {key: value for key, value in self.__dict__.items() if value is not None}
+    def to_dict(self) -> dict[str, Any]:
+        """Detach populated fields, preserving aliases within one bulk export.
+
+        Standalone calls have independent copies. ``elements_to_dicts()`` shares the detached
+        graph across its results, retaining sibling aliasing without sharing with the source.
+        Each call still returns its own field dictionary.
+        """
+        state = _DATA_SOURCE_COPY_STATE.get() or _DataSourceCopyState()
+        return {
+            key: _copy_data_source_value(value, state)
+            for key, value in self.__dict__.items()
+            if value is not None
+        }
 
     @classmethod
     def from_dict(cls, input_dict: dict[str, Any]):
@@ -49,6 +63,85 @@ class DataSourceMetadata:
         args = {k: v for k, v in input_dict.items() if k in supported_fields}
 
         return cls(**args)
+
+
+@dc.dataclass
+class _DataSourceCopyState:
+    """Memo for one export, retaining originals so their ids cannot be reused."""
+
+    memo: dict[int, Any] = dc.field(default_factory=dict)
+    originals: list[Any] = dc.field(default_factory=list)
+
+
+_DATA_SOURCE_COPY_STATE: ContextVar[_DataSourceCopyState | None] = ContextVar(
+    "data_source_copy_state", default=None
+)
+
+
+@contextmanager
+def _data_source_copy_scope(state: _DataSourceCopyState | None) -> Iterator[None]:
+    """Set a private copy scope without changing element subclasses' ``to_dict()`` API."""
+    token = _DATA_SOURCE_COPY_STATE.set(state)
+    try:
+        yield
+    finally:
+        _DATA_SOURCE_COPY_STATE.reset(token)
+
+
+def _copy_data_source_value(value: Any, state: _DataSourceCopyState) -> Any:
+    """Copy ordinary JSON containers with an explicit stack and preserve shared references.
+
+    Tuples retain their type. Other objects and container subclasses keep ``deepcopy`` semantics;
+    this does not extend the supported nesting of custom objects. Mutable cycles are memoized as
+    before, leaving rejection of non-JSON circular graphs to the serializer.
+    """
+    if type(value) in (str, int, float, bool, type(None)):
+        return value
+    result = [None]
+    # Tasks carry (finish_tuple, source, destination, key); dictionaries/lists are allocated
+    # before their children, while immutable tuples are assembled after their children.
+    tasks: list[tuple[bool, Any, Any, Any]] = [(False, value, result, 0)]
+    tuple_items: dict[int, list[Any]] = {}
+    while tasks:
+        finish_tuple, source, destination, key = tasks.pop()
+        source_id = id(source)
+        if finish_tuple:
+            items = tuple_items.pop(source_id)
+            if source_id not in state.memo:
+                state.memo[source_id] = (
+                    source if all(a is b for a, b in zip(source, items)) else tuple(items)
+                )
+            destination[key] = state.memo[source_id]
+        elif type(source) in (str, int, float, bool, type(None)):
+            destination[key] = source
+        elif source_id in state.memo:
+            destination[key] = state.memo[source_id]
+        elif type(source) is dict:
+            copied: dict[Any, Any] = {}
+            state.memo[source_id] = destination[key] = copied
+            state.originals.append(source)
+            for item_key, item in reversed(tuple(source.items())):
+                tasks.append((False, item, copied, copy.deepcopy(item_key, state.memo)))
+        elif type(source) is list:
+            copied_items: list[Any] = [None] * len(source)
+            state.memo[source_id] = destination[key] = copied_items
+            state.originals.append(source)
+            tasks.extend(
+                (False, source[index], copied_items, index)
+                for index in range(len(source) - 1, -1, -1)
+            )
+        elif type(source) is tuple and source_id not in tuple_items:
+            tuple_items[source_id] = items = [None] * len(source)
+            state.originals.append(source)
+            tasks.append((True, source, destination, key))
+            tasks.extend(
+                (False, source[index], items, index) for index in range(len(source) - 1, -1, -1)
+            )
+        else:
+            # An active tuple can only be revisited through a mutable child already in the
+            # memo. deepcopy uses that child to close the cycle without walking it again.
+            destination[key] = copy.deepcopy(source, state.memo)
+    return result[0]
 
 
 @dc.dataclass
@@ -363,7 +456,8 @@ class ElementMetadata:
 
     def __getattr__(self, attr_name: str) -> None:
         """Only called when attribute doesn't exist."""
-        if attr_name in self._known_field_names:
+        # The annotations already support membership without a per-instance copy.
+        if attr_name in self.__annotations__:
             return None
         raise AttributeError(f"'ElementMetadata' object has no attribute '{attr_name}'")
 
@@ -378,26 +472,45 @@ class ElementMetadata:
         super().__setattr__(__name, __value)
 
     @classmethod
-    def from_dict(cls, meta_dict: dict[str, Any]) -> ElementMetadata:
+    def from_dict(
+        cls,
+        meta_dict: dict[str, Any],
+        *,
+        _decode_orig_elements: Callable[[str], list[Element]] | None = None,
+    ) -> ElementMetadata:
         """Construct from a metadata-dict.
 
         This would generally be a dict formed using the `.to_dict()` method and stored as JSON
         before "rehydrating" it using this method.
         """
-        from unstructured.staging.base import elements_from_base64_gzipped_json
+        from unstructured.staging.base import _OriginalElementsDecoder
+
+        if _decode_orig_elements is None:
+            _decode_orig_elements = _OriginalElementsDecoder().decode
 
         # -- avoid unexpected mutation by working on a copy of provided dict --
         meta_dict = copy.deepcopy(meta_dict)
         self = ElementMetadata()
         for field_name, field_value in meta_dict.items():
+            # Optional fields may be explicitly null instead of omitted from serialized data.
+            if field_value is None:
+                continue
             if field_name == "coordinates":
                 self.coordinates = CoordinatesMetadata.from_dict(field_value)
             elif field_name == "data_source":
                 self.data_source = DataSourceMetadata.from_dict(field_value)
             elif field_name == "orig_elements":
-                self.orig_elements = elements_from_base64_gzipped_json(field_value)
+                self.orig_elements = _decode_orig_elements(field_value)
             elif field_name == "key_value_pairs":
-                self.key_value_pairs = _kvform_rehydrate_internal_elements(field_value)
+                self.key_value_pairs = _kvform_rehydrate_internal_elements(
+                    field_value, _decode_orig_elements
+                )
+            elif field_name == "text_as_html":
+                # -- serialized elements are untrusted input and this field is an HTML sink, so a
+                # -- value that is not a string cannot be sanitized and is not kept --
+                self.text_as_html = (
+                    sanitize_html_markup(field_value) if isinstance(field_value, str) else None
+                )
             else:
                 setattr(self, field_name, field_value)
 
@@ -426,7 +539,7 @@ class ElementMetadata:
         instance by assignment are not. Note this is a *snapshot* and will not reflect changes that
         occur after this call.
         """
-        known_field_names = self._known_field_names
+        known_field_names = self.__annotations__
         return MappingProxyType(
             {
                 field_name: field_value
@@ -521,6 +634,12 @@ class ConsolidationStrategy(enum.Enum):
     FIRST = "first"
     """Use the first value encountered, omit if not present in any elements."""
 
+    MIN = "min"
+    """Use the minimum non-None value, omit if not present in any elements."""
+
+    MAX = "max"
+    """Use the maximum non-None value, omit if not present in any elements."""
+
     STRING_CONCATENATE = "string_concatenate"
     """Combine the values of this field across elements. Only suitable for fields of `str` type."""
 
@@ -591,12 +710,8 @@ class ConsolidationStrategy(enum.Enum):
             "chunk_index": cls.DROP,  # -- added by chunking, not before --
             "num_carried_over_header_rows": cls.DROP,  # -- added by chunking, not before --
             "url": cls.FIRST,
-            # TODO: ideally a chunk spanning multiple audio segments would keep min(start) and
-            # max(end) across its constituent elements. ConsolidationStrategy currently has no
-            # MIN/MAX variants, so DROP is the safe fallback for now. Add MIN/MAX strategies
-            # and switch these to cls.MIN / cls.MAX when that work is done.
-            "segment_start_seconds": cls.DROP,
-            "segment_end_seconds": cls.DROP,
+            "segment_start_seconds": cls.MIN,
+            "segment_end_seconds": cls.MAX,
             "key_value_pairs": cls.DROP,  # -- only occurs in FormKeysValues --
         }
 
@@ -835,6 +950,10 @@ class Element(abc.ABC):
         return self._element_id
 
     def to_dict(self) -> dict[str, Any]:
+        """Export this element with its own copy of nested data-source values.
+
+        Use ``elements_to_dicts()`` to share one detached copy across a batch.
+        """
         return {
             "type": None,
             "element_id": self.id,
@@ -844,9 +963,12 @@ class Element(abc.ABC):
 
 
 class CheckBox(Element):
-    """A checkbox with an attribute indicating whether its checked or not.
+    """A checkbox or radio button with an attribute indicating whether it is checked.
 
-    Primarily used in documents that are forms.
+    Primarily used in documents that are forms. ``control_type`` defaults to ``"checkbox"``;
+    ``"radio"`` preserves the kind of a detected radio button. Only radio buttons add the
+    optional ``control_type`` field to serialized elements, leaving legacy checkbox dictionaries
+    unchanged. Other control types are not supported.
     """
 
     def __init__(
@@ -857,6 +979,8 @@ class CheckBox(Element):
         checked: bool = False,
         metadata: Optional[ElementMetadata] = None,
         detection_origin: Optional[str] = None,
+        *,
+        control_type: Literal["checkbox", "radio"] = "checkbox",
     ):
         metadata = metadata if metadata else ElementMetadata()
         super().__init__(
@@ -867,6 +991,19 @@ class CheckBox(Element):
             detection_origin=detection_origin,
         )
         self.checked: bool = checked
+        self.control_type = control_type
+
+    _control_type: Literal["checkbox", "radio"] = "checkbox"
+
+    @property
+    def control_type(self) -> Literal["checkbox", "radio"]:
+        return self._control_type
+
+    @control_type.setter
+    def control_type(self, value: Literal["checkbox", "radio"]) -> None:
+        if value not in ("checkbox", "radio"):
+            raise ValueError("control_type must be 'checkbox' or 'radio'")
+        self._control_type = value
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, CheckBox):
@@ -874,6 +1011,7 @@ class CheckBox(Element):
         return all(
             (
                 self.checked == other.checked,
+                self.control_type == other.control_type,
                 self.metadata.coordinates == other.metadata.coordinates,
             )
         )
@@ -883,6 +1021,8 @@ class CheckBox(Element):
         out = super().to_dict()
         out["type"] = "CheckBox"
         out["checked"] = self.checked
+        if self.control_type == "radio":
+            out["control_type"] = self.control_type
         out["element_id"] = self.id
         return out
 
@@ -1117,7 +1257,9 @@ TYPE_TO_TEXT_ELEMENT_MAP: dict[str, type[Text]] = {
 }
 
 
-def _kvform_rehydrate_internal_elements(kv_pairs: list[dict[str, Any]]) -> list[FormKeyValuePair]:
+def _kvform_rehydrate_internal_elements(
+    kv_pairs: list[dict[str, Any]], decode_orig_elements: Callable[[str], list[Element]]
+) -> list[FormKeyValuePair]:
     """
     The key_value_pairs metadata field contains (in the vast majority of cases)
     nested Text elements. Those need to be turned from dicts into Elements explicitly,
@@ -1129,11 +1271,11 @@ def _kvform_rehydrate_internal_elements(kv_pairs: list[dict[str, Any]]) -> list[
     for kv_pair in kv_pairs:
         if kv_pair["key"]["custom_element"] is not None:
             (kv_pair["key"]["custom_element"],) = elements_from_dicts(
-                [kv_pair["key"]["custom_element"]]
+                [kv_pair["key"]["custom_element"]], _decode_orig_elements=decode_orig_elements
             )
         if kv_pair["value"] is not None and kv_pair["value"]["custom_element"] is not None:
             (kv_pair["value"]["custom_element"],) = elements_from_dicts(
-                [kv_pair["value"]["custom_element"]]
+                [kv_pair["value"]["custom_element"]], _decode_orig_elements=decode_orig_elements
             )
     return cast(list[FormKeyValuePair], kv_pairs)
 

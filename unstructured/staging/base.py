@@ -5,12 +5,13 @@ import csv
 import html
 import io
 import json
+import math
 import re
 import tempfile
 import zlib
-from copy import copy
+from copy import copy, deepcopy
 from datetime import datetime
-from typing import Any, Iterable, Iterator, Optional, Sequence, cast
+from typing import Any, Callable, Iterable, Iterator, Optional, Sequence, cast
 from urllib.parse import quote
 
 from unstructured.documents.coordinates import PixelSpace
@@ -25,6 +26,8 @@ from unstructured.documents.elements import (
     Table,
     TableChunk,
     Title,
+    _data_source_copy_scope,
+    _DataSourceCopyState,
 )
 from unstructured.errors import DecompressedSizeExceededError
 from unstructured.file_utils.ndjson import dumps as ndjson_dumps
@@ -169,7 +172,32 @@ def _emit_formula_markdown(
     return f"$$\n{body}\n$$"
 
 
-def elements_from_base64_gzipped_json(b64_encoded_elements: str) -> list[Element]:
+class _OriginalElementsDecoder:
+    """Reuse the last original-elements payload within a single read."""
+
+    def __init__(self) -> None:
+        self._previous: tuple[str, list[Element]] | None = None
+
+    def decode(self, payload: str) -> list[Element]:
+        """Decode a payload or return an independent copy of the previous result."""
+        if type(payload) is str and self._previous is not None and payload == self._previous[0]:
+            try:
+                return deepcopy(self._previous[1])
+            except (RecursionError, TypeError):
+                # Older metadata can contain ad-hoc fields that shadow Python's copy hooks.
+                pass
+
+        originals = elements_from_base64_gzipped_json(payload, _decode_orig_elements=self.decode)
+        if type(payload) is str:
+            self._previous = (payload, originals)
+        return originals
+
+
+def elements_from_base64_gzipped_json(
+    b64_encoded_elements: str,
+    *,
+    _decode_orig_elements: Callable[[str], list[Element]] | None = None,
+) -> list[Element]:
     """Restore Base64-encoded gzipped JSON elements to element objects.
 
     This is used to when deserializing `ElementMetadata.orig_elements` from its compressed form in
@@ -198,11 +226,20 @@ def elements_from_base64_gzipped_json(b64_encoded_elements: str) -> list[Element
     element_dicts = json.loads(elements_json_str)
     del elements_json_str
     # -- dicts -> elements --
-    return elements_from_dicts(element_dicts)
+    return elements_from_dicts(element_dicts, _decode_orig_elements=_decode_orig_elements)
 
 
-def elements_from_dicts(element_dicts: Iterable[dict[str, Any]]) -> list[Element]:
-    """Convert a list of element-dicts to a list of elements."""
+def elements_from_dicts(
+    element_dicts: Iterable[dict[str, Any]],
+    *,
+    _decode_orig_elements: Callable[[str], list[Element]] | None = None,
+) -> list[Element]:
+    """Convert element dictionaries to elements with independent mutable metadata.
+
+    Within a read, consecutive occurrences of the same encoded originals reuse the decoded result.
+    """
+    if _decode_orig_elements is None:
+        _decode_orig_elements = _OriginalElementsDecoder().decode
     elements: list[Element] = []
 
     for item in element_dicts:
@@ -210,7 +247,9 @@ def elements_from_dicts(element_dicts: Iterable[dict[str, Any]]) -> list[Element
         metadata = (
             ElementMetadata()
             if item.get("metadata") is None
-            else ElementMetadata.from_dict(item["metadata"])
+            else ElementMetadata.from_dict(
+                item["metadata"], _decode_orig_elements=_decode_orig_elements
+            )
         )
 
         if item.get("type") in TYPE_TO_TEXT_ELEMENT_MAP:
@@ -222,8 +261,18 @@ def elements_from_dicts(element_dicts: Iterable[dict[str, Any]]) -> list[Element
             # -- rehydrate and feed `reconstruct_table_from_chunks()` (see PR #4291) --
             elements.append(TableChunk(text=item["text"], element_id=element_id, metadata=metadata))
         elif item.get("type") == "CheckBox":
+            control_type = item.get("control_type")
+            if control_type is None or (
+                isinstance(control_type, float) and math.isnan(control_type)
+            ):
+                control_type = "checkbox"
             elements.append(
-                CheckBox(checked=item["checked"], element_id=element_id, metadata=metadata)
+                CheckBox(
+                    checked=item["checked"],
+                    element_id=element_id,
+                    metadata=metadata,
+                    control_type=control_type,
+                )
             )
 
     return elements
@@ -267,7 +316,11 @@ def elements_to_base64_gzipped_json(elements: Iterable[Element]) -> str:
     can raise an I/O error if that storage is unavailable.
     """
     compressor = zlib.compressobj()
-    with tempfile.SpooledTemporaryFile(max_size=1024 * 1024) as compressed:
+    # Streaming must not retain all consumed source graphs in an enclosing bulk-copy memo.
+    with (
+        _data_source_copy_scope(None),
+        tempfile.SpooledTemporaryFile(max_size=1024 * 1024) as compressed,
+    ):
         compressed.write(compressor.compress(b"["))
         for index, element in enumerate(elements):
             if index:
@@ -420,8 +473,19 @@ def _json_parts(
 
 
 def elements_to_dicts(elements: Iterable[Element]) -> list[dict[str, Any]]:
-    """Convert document elements to element-dicts."""
-    return [e.to_dict() for e in elements]
+    """Convert elements, copying each shared data-source graph once for this result list.
+
+    Nested source values remain shared between siblings in this bulk export, but are detached
+    from the input and from other exports. Element, metadata, and data-source field dictionaries
+    remain independent. If input iteration mutates a shared container between yields, later
+    elements reuse its first snapshot. The memo applies only during serialization.
+    """
+    state = _DataSourceCopyState()
+    result = []
+    for element in elements:
+        with _data_source_copy_scope(state):
+            result.append(element.to_dict())
+    return result
 
 
 # -- legacy aliases for elements_to_dicts() --
@@ -538,6 +602,11 @@ def create_file_from_elements(
     Use this after partitioning a document, optionally modifying elements (e.g. replacing
     Image elements with NarrativeText using alt text), then writing back to a file.
 
+    HTML image URLs retain their literal references, subject to sanitization. Relative references
+    resolve against the output location, which can identify a different resource from the source
+    document. No source base is inferred from element URLs or local file paths. For resource
+    identity across output locations, supply absolute image URLs or allow embedded image data.
+
     Supported formats: "markdown", "html", "text".
 
     Args:
@@ -546,7 +615,8 @@ def create_file_from_elements(
         filename: Optional path to write the document to.
         encoding: File encoding when writing to file (all formats).
         exclude_binary_image_data: If True, omit base64 image data. Applies only to
-            **markdown** and **html**; ignored for text.
+            **markdown** and **html**; ignored for text. HTML also excludes ``data:`` image URL
+            fallbacks. Explicit ``text_as_html`` retains its existing precedence.
         no_group_by_page: If True (default), include all elements in output. If False,
             group **html** by page (elements without metadata.page_number are skipped).
             Applies only to **html**; ignored for markdown and text. Placed before

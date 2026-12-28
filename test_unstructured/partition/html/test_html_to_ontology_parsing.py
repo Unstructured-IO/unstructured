@@ -492,7 +492,7 @@ def test_malformed_html():
         <title>Super Malformed HTML</title>
       </head>
       <body class="Document">
-        <!-- Unclosed comment
+        <!-- Closed comment -->
         <div class=>
           <p>Paragraph with missing closing angle bracket
         <div>
@@ -513,32 +513,29 @@ def test_malformed_html():
 
     input_html = indent_html(input_html, html_parser="html5lib")
 
-    # Ontology has 1 element and everything inside is just Text.
-    # SECURITY (GHSA-v5mq-3xhg-98m9): the collapsed markup stored as this element's
-    # text is HTML-escaped on output, so the embedded <script>/<div>/<p> survive as
-    # inert escaped text (&lt;script&gt; ...) instead of being re-materialized as live
-    # tags. Previously this test asserted a live <script> tag in the output.
     # language=HTML
-    expected_html = """
-    <body class="Document">
-      <p class="Paragraph">
-       Unclosed comment
-        &lt;div class=&gt;
-          &lt;p&gt;Paragraph with missing closing angle bracket
-        &lt;div&gt;
-          &lt;span&gt;
-            &lt;p&gt;Improperly nested paragraph within a span&lt;/span&gt;
-          &lt;/p&gt;
-        &lt;/div&gt;
-        &lt;script&gt;
-          var x = "Unclosed script tag example;
-        &lt;/script&gt;
-        &lt;p&gt;Paragraph with invalid characters: � � �&lt;/p&gt;
-      &lt;/div&gt;
-    &lt;/html&gt;
-      </p>
-    </body>
-    """
+    expected_html = """<body class="Document">
+ <div class="UncategorizedText">
+  &lt;p&gt;
+    Paragraph with missing closing angle bracket
+   &lt;/p&gt;
+
+&lt;span&gt;
+&lt;p&gt;
+      Improperly nested paragraph within a span
+     &lt;/p&gt;
+&lt;/span&gt;
+
+&lt;script&gt;
+    var x = "Unclosed script tag example;
+   &lt;/script&gt;
+
+&lt;p&gt;
+    Paragraph with invalid characters: � � �
+   &lt;/p&gt;
+ </div>
+</body>
+"""
 
     expected_html = indent_html(expected_html)
 

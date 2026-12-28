@@ -44,7 +44,9 @@ from unstructured.chunking.title import chunk_by_title
 from unstructured.cleaners.core import clean_extra_whitespace
 from unstructured.documents.elements import Table
 from unstructured.errors import UnprocessableEntityError
+from unstructured.file_utils.encoding import EncodingDetectionWarning
 from unstructured.partition import csv as csv_module
+from unstructured.partition.auto import partition
 from unstructured.partition.csv import (
     _CsvPartitioningContext,
     _first_record_width,
@@ -57,6 +59,168 @@ from unstructured.partition.tsv import partition_tsv
 from unstructured.partition.utils.constants import UNSTRUCTURED_INCLUDE_DEBUG_METADATA
 
 EXPECTED_FILETYPE = "text/csv"
+
+
+def test_partition_csv_without_encoding_reads_the_utf_16_file_by_its_byte_order_mark():
+    elements = partition_csv(example_doc_path("stanley-cups-utf-16.csv"))
+
+    assert clean_extra_whitespace(elements[0].text) == EXPECTED_TEXT
+
+
+@pytest.mark.parametrize(
+    ("encoding", "rows"),
+    [
+        (
+            "cp949",
+            [
+                ["이름", "기관", "내용"],
+                ["홍길동", "국민건강보험공단", "건강검진 결과를 통보했습니다"],
+            ],
+        ),
+        (
+            "shift_jis",
+            [["名前", "都市", "備考"], ["山田太郎", "東京都", "健康診断の結果を通知しました"]],
+        ),
+    ],
+)
+def test_partition_csv_without_encoding_detects_a_legacy_code_page(
+    encoding: str, rows: list[list[str]], tmp_path: Path
+):
+    data = "".join(",".join(row) + "\r\n" for row in rows * 20).encode(encoding)
+    path = tmp_path / "legacy.csv"
+    path.write_bytes(data)
+
+    from_path = partition_csv(str(path), include_header=True)
+    from_file = partition_csv(file=io.BytesIO(data), include_header=True)
+
+    assert rows[1][2] in from_path[0].text
+    assert from_file[0].text == from_path[0].text
+
+
+@pytest.mark.parametrize("from_path", [True, False])
+def test_partition_csv_detects_legacy_encoding_after_first_mib(
+    tmp_path: Path, from_path: bool, mocker: MockFixture
+):
+    # Keep enough Korean text in the tail for the detector to identify the code page.
+    prefix = b"name,city\n" + (b"ASCII," + b"x" * 4096 + b"\n") * 256
+    city = "서울 똠방각하 뷁 건강검진 결과 통보"
+    tail = ("홍길동," + " ".join([city] * 130) + "\n") * 80
+    data = prefix + tail.encode("cp949")
+    path = tmp_path / "legacy.csv"
+    path.write_bytes(data)
+    stream = io.BytesIO(data)
+    stream.seek(1)
+    source: dict[str, Any] = {"filename": str(path)} if from_path else {"file": stream}
+    detect = mocker.spy(csv_module, "detect_file_encoding")
+
+    with pytest.warns(EncodingDetectionWarning):
+        (table,) = partition_csv(**source, include_header=True)
+
+    assert table.text.startswith("name city ASCII ")
+    assert table.text.endswith(city)
+    detect.assert_called_once_with(file=data)
+    if not from_path:
+        assert stream.tell() == 0
+
+    with pytest.raises(UnicodeDecodeError):
+        partition_csv(**source, include_header=True, encoding="utf-8")
+    assert detect.call_count == 1
+
+
+@pytest.mark.parametrize("codec", ["utf-16-le", "utf-16-be"])
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_partition_csv_without_encoding_reads_utf_16_records(codec: str, newline: str):
+    # -- binary lines split a UTF-16 "\n" between its two bytes, so the sniffer has to decode the
+    # -- sample as one text --
+    data = ("\ufeff" + newline.join(["a,b", "1,2", "3,4", "가,😀"]) + newline).encode(codec)
+
+    (table,) = partition_csv(file=io.BytesIO(data))
+
+    assert table.text == "a b 1 2 3 4 가 😀"
+
+
+def test_partition_csv_detects_encoding_from_a_sample_that_splits_a_surrogate_pair(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # -- BOM, "a", "," then the first half of the surrogate pair of "😀": the sample ends mid
+    # -- character but the file goes on, so the cut is not an error --
+    monkeypatch.setattr(csv_module, "_ENCODING_SAMPLE_BYTES", 8)
+    data = "\ufeffa,😀\n1,2\n".encode("utf-16-le")
+
+    assert csv_module.detect_delimited_text_encoding(io.BytesIO(data)) == "utf-16"
+    assert partition_csv(file=io.BytesIO(data))[0].text == "a 😀 1 2"
+
+
+def test_partition_csv_detects_encoding_through_short_reads():
+    class OneByteReads(io.BytesIO):
+        def read(self, size: int | None = -1) -> bytes:
+            return super().read(1 if size is None or size < 0 else min(size, 1))
+
+    data = "이름,내용\r\n홍길동,똠방각하 뷁\r\n".encode("cp949")
+
+    assert (csv_module.detect_delimited_text_encoding(OneByteReads(data)) or "").lower() == "cp949"
+    assert partition_csv(file=OneByteReads(data))[0].text == "이름 내용 홍길동 똠방각하 뷁"
+
+
+def test_partition_csv_rejects_an_oversized_file_without_reading_it_all(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setenv("CSV_MAX_CELLS", "50")
+    data = b"a,b\n" + b"1,2\n" * 1_000_000
+    n_bytes_read = 0
+
+    class CountingBytesIO(io.BytesIO):
+        def read(self, size: int | None = -1) -> bytes:
+            nonlocal n_bytes_read
+            chunk = super().read(size)
+            n_bytes_read += len(chunk)
+            return chunk
+
+    with pytest.raises(UnprocessableEntityError, match="CSV_MAX_CELLS"):
+        partition_csv(file=CountingBytesIO(data))
+
+    assert n_bytes_read <= csv_module._ENCODING_SAMPLE_BYTES + 4 * csv_module._CSV_CHUNK_CHARS
+
+
+def test_partition_csv_rejects_an_oversized_compressed_file_without_decompressing_it_all(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("CSV_MAX_CELLS", "50")
+    file_path = tmp_path / "table.csv.gz"
+    with gzip.open(file_path, "wb") as f:
+        f.write(b"a,b\n" + b"1,2\n" * 1_000_000)
+    n_bytes_read = 0
+    gzip_read = gzip.GzipFile.read
+
+    def counting_read(self: gzip.GzipFile, size: int | None = -1) -> bytes:
+        nonlocal n_bytes_read
+        chunk = gzip_read(self, size)
+        n_bytes_read += len(chunk)
+        return chunk
+
+    monkeypatch.setattr(gzip.GzipFile, "read", counting_read)
+
+    with pytest.raises(UnprocessableEntityError, match="CSV_MAX_CELLS"):
+        partition_csv(str(file_path))
+
+    assert n_bytes_read <= csv_module._ENCODING_SAMPLE_BYTES + 4 * csv_module._CSV_CHUNK_CHARS
+
+
+@pytest.mark.parametrize(
+    "content_type", ["text/plain; charset=utf-8", "application/octet-stream; charset=utf-8"]
+)
+def test_partition_preserves_csv_detection_with_generic_upload_type(
+    content_type: str, mocker: MockFixture
+):
+    # Keep the MIME guess independent of the installed libmagic version.
+    mocker.patch("unstructured.file_utils.filetype._FileTypeDetectionContext.mime_type", "text/csv")
+    with open(example_doc_path("stanley-cups.csv"), "rb") as f:
+        elements = partition(file=io.BytesIO(f.read()), content_type=content_type)
+
+    (table,) = elements
+    assert isinstance(table, Table)
+    assert table.metadata.text_as_html == EXPECTED_TABLE
+    assert table.metadata.filetype is None
 
 
 @pytest.mark.parametrize(
@@ -456,6 +620,120 @@ def test_partition_csv_finds_the_delimiter_outside_quoted_cells(sep: str, includ
     )
 
 
+@pytest.mark.parametrize("sep", [";", "|", "\t"])
+@pytest.mark.parametrize("header", ["", "Name{sep}Price\n", "Name{sep}Price (EUR, net)\n"])
+@pytest.mark.parametrize("number", ["1,5", "-1.234,56", "$1,234", "1,50 €", "1 234,50"])
+def test_partition_csv_keeps_a_number_with_a_comma_in_one_cell(sep: str, header: str, number: str):
+    # -- the comma of the numbers is on every row, as regular as the delimiter --
+    data = header.format(sep=sep) + f"A{sep}{number}\n" * 30 + f"B{sep}2\nC{sep}\n"
+
+    (table,) = partition_csv(file=io.BytesIO(data.encode()))
+
+    assert table.metadata.text_as_html == (
+        "<table>"
+        + "".join(
+            f"<tr><td>{name}</td>{f'<td>{price}</td>' if price else '<td/>'}</tr>"
+            for name, price in (line.split(sep) for line in data.splitlines())
+        )
+        + "</table>"
+    )
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        # -- the header has no ";", so the ones on the rows are part of a cell --
+        "id,pair\n" + "1,2;3\n" * 30,
+        # -- the pieces between the ";" are not a column of numbers --
+        "1,x;y\n2,z;w\n",
+        "1,2,x;y\n3,4,z;w\n",
+        "x;1,2\ny;z,3\n4;5,6\n",
+    ],
+)
+def test_partition_csv_keeps_other_punctuation_in_a_cell_of_a_comma_delimited_file(content: str):
+    (table,) = partition_csv(file=io.BytesIO(content.encode()))
+
+    assert table.metadata.text_as_html == (
+        "<table>"
+        + "".join(
+            "<tr>" + "".join(f"<td>{cell}</td>" for cell in line.split(",")) + "</tr>"
+            for line in content.splitlines()
+        )
+        + "</table>"
+    )
+
+
+@pytest.mark.parametrize(
+    ("content", "rows"),
+    [
+        # -- a delimiter at the end of every line leaves nothing beside the numbers --
+        (
+            "10,20,30;\n40,50,60;\n70,80,90;\n",
+            [["10", "20", "30;"], ["40", "50", "60;"], ["70", "80", "90;"]],
+        ),
+        ("a,b,c;\n1,2,3;\n4,5,6;\n", [["a", "b", "c;"], ["1", "2", "3;"], ["4", "5", "6;"]]),
+        ("1,2,3\t\n4,5,6\t\n", [["1", "2", "3"], ["4", "5", "6"]]),
+        ("1,5;\n2,5;\n", [["1", "5;"], ["2", "5;"]]),
+        # -- a list of numbers is not a number, and neither is a number with a comma at its end --
+        ("1,2,3;x\n4,5,6;y\n", [["1", "2", "3;x"], ["4", "5", "6;y"]]),
+        ("id,\tname\n1,\tfoo\n2,\tbar\n", [["id", "name"], ["1", "foo"], ["2", "bar"]]),
+        # -- the commas on the other side of the ";" or "|" separate fields --
+        ("3,10;20,red\n4,15;30,blue\n", [["3", "10;20", "red"], ["4", "15;30", "blue"]]),
+        (
+            "1001,5|7,Alice,NY\n1002,3|9,Bob,LA\n",
+            [["1001", "5|7", "Alice", "NY"], ["1002", "3|9", "Bob", "LA"]],
+        ),
+        ("3,10;20,7,8\n4,15;30,9,1\n", [["3", "10;20", "7", "8"], ["4", "15;30", "9", "1"]]),
+        ("3,10;20,7,8 \n4,15;30,9,1 \n", [["3", "10;20", "7", "8"], ["4", "15;30", "9", "1"]]),
+        ("3,10;20, \n4,15;30, \n", [["3", "10;20", ""], ["4", "15;30", ""]]),
+        (
+            "3,10;20,2026-01-02\n4,15;30,2.5\n",
+            [["3", "10;20", "2026-01-02"], ["4", "15;30", "2.5"]],
+        ),
+        ('3,10;20,\n4,15;30,"a, b"\n', [["3", "10;20", ""], ["4", "15;30", "a, b"]]),
+        ("red,1;2,50\nblue,3;4,60\n", [["red", "1;2", "50"], ["blue", "3;4", "60"]]),
+        # -- one line does not show which of the two is the delimiter --
+        ("1,5;2\n3,4\n5\n", [["1", "5;2"], ["3", "4"], ["5", ""]]),
+        ("1,5;2\n", [["1", "5;2"]]),
+    ],
+)
+def test_partition_csv_keeps_the_comma_of_a_comma_delimited_file(
+    content: str, rows: list[list[str]]
+):
+    (table,) = partition_csv(file=io.BytesIO(content.encode()))
+
+    assert table.metadata.text_as_html == (
+        "<table>"
+        + "".join(
+            "<tr>" + "".join(f"<td>{cell}</td>" if cell else "<td/>" for cell in row) + "</tr>"
+            for row in rows
+        )
+        + "</table>"
+    )
+
+
+@pytest.mark.parametrize("text", ["Doe, Jane", "Brett 2,5x3,5", "2,5 kg", "sizes 1, 2, 3"])
+@pytest.mark.parametrize("sep", [";", "|", "\t"])
+def test_partition_csv_keeps_text_with_a_comma_beside_a_number_with_a_comma(text: str, sep: str):
+    data = f"A{sep}{text}{sep}1,50\nB{sep}{text}{sep}8,90\n"
+
+    (table,) = partition_csv(file=io.BytesIO(data.encode()))
+
+    assert table.metadata.text_as_html == (
+        f"<table><tr><td>A</td><td>{text}</td><td>1,50</td></tr>"
+        f"<tr><td>B</td><td>{text}</td><td>8,90</td></tr></table>"
+    )
+
+
+def test_delimiter_beside_numbers_does_not_split_a_sample_with_a_very_long_line():
+    # -- a sample is about 64 KB, but its first line is kept whole however long it is --
+    line = ";".join(["1,5"] * 100)
+    long_line = ";".join(["1,5"] * 100_000)
+
+    assert csv_module._delimiter_beside_numbers(f"{line}\n{line}\n") == ";"
+    assert csv_module._delimiter_beside_numbers(f"{long_line}\n{long_line}\n") is None
+
+
 def test_partition_csv_preserves_a_literal_quote_after_punctuation_in_an_unquoted_cell():
     (table,) = partition_csv(file=io.BytesIO(b'first,second\nsay;"hi,2\n'))
 
@@ -463,6 +741,41 @@ def test_partition_csv_preserves_a_literal_quote_after_punctuation_in_an_unquote
     assert table.metadata.text_as_html == (
         '<table><tr><td>first</td><td>second</td></tr><tr><td>say;"hi</td><td>2</td></tr></table>'
     )
+
+
+@pytest.mark.parametrize("include_header", [False, True])
+def test_partition_csv_reads_a_field_a_row_does_not_have_as_an_empty_cell(include_header):
+    # -- a row that stops short of the last column. The whole-file sniffer fails on ragged rows, so
+    # -- Pandas reads this file with its Python engine, which hands that field back as `None`; a
+    # -- `None` cell is written as the literal word "None" by `DataFrame.to_html()` before `na_rep`
+    # -- is consulted, so it must not reach the element text or the table HTML --
+    elements = partition_csv(file=io.BytesIO(b"a,b,c\n1,2,3\n4,5\n"), include_header=include_header)
+
+    assert elements[0].text == "a b c 1 2 3 4 5"
+    assert elements[0].metadata.text_as_html == (
+        "<table><tr><td>a</td><td>b</td><td>c</td></tr><tr><td>1</td><td>2</td><td>3</td></tr>"
+        "<tr><td>4</td><td>5</td><td/></tr></table>"
+    )
+
+
+@pytest.mark.parametrize("include_header", [False, True])
+@pytest.mark.parametrize(
+    ("content", "expected_text"),
+    [
+        # -- a row missing two fields adds no "None" for either of them --
+        pytest.param(b"a,b,c\n1,2,3\n4\n", "a b c 1 2 3 4", id="missing-two-fields"),
+        # -- cells that really say None or nan stay as written --
+        pytest.param(
+            b"a,b,c\nNone,nan,3\n4,5\n", "a b c None nan 3 4 5", id="literal-none-and-nan"
+        ),
+    ],
+)
+def test_partition_csv_missing_fields_do_not_swallow_written_values(
+    content: bytes, expected_text: str, include_header: bool
+):
+    elements = partition_csv(file=io.BytesIO(content), include_header=include_header)
+
+    assert elements[0].text == expected_text
 
 
 # ================================================================================================
@@ -479,9 +792,7 @@ class Describe_CsvPartitioningContext:
         ctx = _CsvPartitioningContext.load(
             file_path=example_doc_path("stanley-cups.csv"),
             file=None,
-            encoding=None,
             include_header=True,
-            infer_table_structure=True,
         )
         assert isinstance(ctx, _CsvPartitioningContext)
 
@@ -490,12 +801,10 @@ class Describe_CsvPartitioningContext:
             _CsvPartitioningContext.load(
                 file_path=None,
                 file=None,
-                encoding=None,
                 include_header=True,
-                infer_table_structure=True,
             )
 
-    # -- .delimiter ---------------------------------------------
+    # -- .sniff_delimiter() --------------------------------------
 
     @pytest.mark.parametrize(
         "file_name",
@@ -508,15 +817,15 @@ class Describe_CsvPartitioningContext:
     )
     def it_auto_detects_the_delimiter_for_a_comma_delimited_CSV_file(self, file_name: str):
         ctx = _CsvPartitioningContext(example_doc_path(file_name))
-        assert ctx.delimiter == ","
+        assert ctx.sniff_delimiter("utf-8") == ","
 
     def and_it_auto_detects_the_delimiter_for_a_semicolon_delimited_CSV_file(self):
         ctx = _CsvPartitioningContext(example_doc_path("semicolon-delimited.csv"))
-        assert ctx.delimiter == ";"
+        assert ctx.sniff_delimiter("utf-8") == ";"
 
     def but_it_returns_None_as_the_delimiter_for_a_single_column_CSV_file(self):
         ctx = _CsvPartitioningContext(example_doc_path("single-column.csv"))
-        assert ctx.delimiter is None
+        assert ctx.sniff_delimiter("utf-8") is None
 
     # -- .header ------------------------------------------------
 

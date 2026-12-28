@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Sequence, Type
 
-from bs4 import BeautifulSoup, Tag
+from bs4 import BeautifulSoup, Comment, Tag
 
 from unstructured.documents import elements, ontology
 from unstructured.documents.html_sanitization import sanitize_attributes
@@ -406,27 +406,41 @@ def unstructured_elements_to_ontology(
     return root_element
 
 
-def parse_html_to_ontology(html_code: str) -> ontology.OntologyElement:
+def parse_html_to_ontology(
+    html_code: str, *, skip_headers_and_footers: bool = False
+) -> ontology.OntologyElement:
     """
     Parses the given HTML code and converts it into an Element object.
 
     Args:
         html_code (str): The HTML code to be parsed.
             Parsing HTML will start from <div class="Page">.
+            HTML comments (`<!-- ... -->`) are not page content and are removed first.
+        skip_headers_and_footers (bool): Whether to remove `<header>` and `<footer>` tags, with
+            their contents, before parsing. Defaults to False.
     Returns:
-        OntologyElement: The parsed Element object.
+        OntologyElement: The parsed Element object. This is an empty Document when
+            `skip_headers_and_footers` removed the only page root.
 
     Raises:
-        ValueError: If no <body class="Document"> element is found in the HTML.
+        ValueError: If the HTML has no <body class="Document"> or <div class="Page"> element.
     """
+    original_html_code = html_code
+    if skip_headers_and_footers:
+        html_code = remove_headers_and_footers_from_html_content(html_code)
     html_code = remove_empty_divs_from_html_content(html_code)
     html_code = remove_empty_tags_from_html_content(html_code)
     soup = BeautifulSoup(html_code, "html.parser")
-    document = soup.find("body", class_="Document")
-    if not document:
-        document = soup.find("div", class_="Page")
+    document = _find_page_root(soup)
 
     if not document:
+        # -- the page was inside a skipped <header> or <footer>, so nothing is left to parse --
+        if skip_headers_and_footers and _find_page_root(
+            BeautifulSoup(original_html_code, "html.parser")
+        ):
+            return ontology.Document(
+                additional_attributes={"id": ontology.OntologyElement.generate_unique_id()}
+            )
         raise ValueError(
             "No <body class='Document'> or <div class='Page'> element found in the HTML."
         )
@@ -435,13 +449,40 @@ def parse_html_to_ontology(html_code: str) -> ontology.OntologyElement:
     return document_element
 
 
+def _find_page_root(soup: BeautifulSoup) -> Tag | None:
+    """The `<body class="Document">` or, without one, the first `<div class="Page">`."""
+    return soup.find("body", class_="Document") or soup.find("div", class_="Page")
+
+
+def remove_headers_and_footers_from_html_content(html_content: str) -> str:
+    """Remove `<header>` and `<footer>` tags with their contents.
+
+    This goes by the HTML tag. The ontology class can differ from it, as in
+    `<header class="Letterhead">` or `<p class="Header">`, and a wrapper can be collapsed into a
+    single text element that no longer shows which tags it held.
+    """
+    soup = BeautifulSoup(html_content, "html.parser")
+    for tag in soup.find_all(["header", "footer"]):
+        # -- a nested one is already gone with the tag that contained it --
+        if not tag.decomposed:
+            tag.decompose()
+    return str(soup)
+
+
 def remove_empty_divs_from_html_content(html_content: str) -> str:
+    """Unwrap `<div>` tags without attributes and drop HTML comments while re-serializing.
+
+    Comments are not page content. They are skipped when the tree is written back out rather
+    than extracted from it, which takes one pass and leaves the siblings untouched.
+    """
     soup = BeautifulSoup(html_content, "html.parser")
     divs = soup.find_all("div")
     for div in reversed(divs):
         if not div.attrs:
             div.unwrap()
-    return str(soup)
+    return soup.decode(
+        iterator=(node for node in soup.descendants if not isinstance(node, Comment))
+    )
 
 
 def remove_empty_tags_from_html_content(html_content: str) -> str:
@@ -614,7 +655,13 @@ def get_sanitized_attributes(soup: Tag, tag_name: str | None = None) -> dict[str
     Returns:
         dict: A dictionary with the safe subset of attributes.
     """
-    return sanitize_attributes(dict(soup.attrs), tag_name=tag_name)  # type: ignore[return-value]
+    # -- BeautifulSoup stores multi-valued HTML attributes (e.g. `rel`, `headers`) as lists;
+    # -- join them before sanitization so downstream helpers see standard HTML strings. --
+    attributes: dict[str, object] = {
+        key: " ".join(str(item) for item in value) if isinstance(value, (list, tuple)) else value
+        for key, value in soup.attrs.items()
+    }
+    return sanitize_attributes(attributes, tag_name=tag_name)  # type: ignore[return-value]
 
 
 # -- Backwards-compatible alias; the previous name implied it html-escaped, which
