@@ -464,19 +464,20 @@ class CustomPDFPageInterpreter(PDFPageInterpreter):
         render_mode = self.textstate.render
         chars = getattr(cur_item, "_objs", ())[start:]
         direction = 0
+        native_vertical = False
         font = self.textstate.font
         if (
             chars
             and isinstance(self.device, CustomPDFPageAggregator)
             and self.device.auto_detect_vertical
             and font
-            and not font.is_vertical()
         ):
+            native_vertical = font.is_vertical()
             # Only regroup rotated horizontal fonts. The matrix includes page rotation.
             dx, dy = chars[0].matrix[:2]
             # Only switch grouping within about 9.5 degrees of vertical. Diagonal watermarks
             # can satisfy both of PDFMiner's alignment tests and split into single letters.
-            if abs(dy) > 6 * abs(dx):
+            if not native_vertical and abs(dy) > 6 * abs(dx):
                 direction = 1 if dy > 0 else -1
                 cur_item.has_vertical = True
         for obj in chars:
@@ -484,6 +485,8 @@ class CustomPDFPageInterpreter(PDFPageInterpreter):
                 obj.rendermode = render_mode
                 if direction:
                     obj.vertical_direction = direction
+                elif native_vertical:
+                    obj.native_vertical = True
 
     def do_TJ(self, seq):
         start = len(getattr(getattr(self.device, "cur_item", None), "_objs", ()))
@@ -508,12 +511,24 @@ class _DirectionalPage(LTPage):
         if not self.has_vertical:
             yield from super().group_objects(laparams, objs)
             return
-        for direction, chars in groupby(objs, _vertical_direction):
-            if not direction:
-                yield from super().group_objects(laparams, chars)
-                continue
-
-            yield from _group_vertical_lines(laparams, chars)
+        chars = objs if isinstance(objs, list) else list(objs)
+        start = 0
+        for direction, run in groupby(chars, _vertical_direction):
+            group = list(run)
+            end = start + len(group)
+            # Use native grouping only when the run continues the column at both ends.
+            if not direction or (
+                start > 0
+                and end < len(chars)
+                and getattr(chars[start - 1], "native_vertical", False)
+                and getattr(chars[end], "native_vertical", False)
+                and _vertically_aligned(chars[start - 1], group[0], laparams)
+                and _vertically_aligned(group[-1], chars[end], laparams)
+            ):
+                yield from super().group_objects(laparams, group)
+            else:
+                yield from _group_vertical_lines(laparams, iter(group))
+            start = end
 
     def analyze(self, laparams: LAParams) -> None:
         """PDFMiner assumes vertical lines run downwards and columns run right to left."""
@@ -531,6 +546,15 @@ class _DirectionalPage(LTPage):
                     _add_upward_spaces(line)
 
 
+def _vertically_aligned(first: LTComponent, second: LTComponent, laparams: LAParams) -> bool:
+    """Apply PDFMiner's vertical alignment test to adjacent characters."""
+    return (
+        first.is_hoverlap(second)
+        and first.hoverlap(second) > min(first.width, second.width) * laparams.line_overlap
+        and first.vdistance(second) < max(first.height, second.height) * laparams.char_margin
+    )
+
+
 def _group_vertical_lines(
     laparams: LAParams, chars: Iterator[LTComponent]
 ) -> Iterator[LTTextLineVertical]:
@@ -539,11 +563,7 @@ def _group_vertical_lines(
     line = LTTextLineVertical(laparams.word_margin)
     line.add(previous)
     for char in chars:
-        if not (
-            previous.is_hoverlap(char)
-            and previous.hoverlap(char) > min(previous.width, char.width) * laparams.line_overlap
-            and previous.vdistance(char) < max(previous.height, char.height) * laparams.char_margin
-        ):
+        if not _vertically_aligned(previous, char, laparams):
             yield line
             line = LTTextLineVertical(laparams.word_margin)
         line.add(char)
@@ -734,7 +754,9 @@ def drop_offpage_text_lines(
         for vertical, run in groupby(item, lambda child: isinstance(child, LTTextLineVertical)):
             if vertical:
                 continue
-            run_chars = (child for child in run if isinstance(child, LTChar))
+            run_chars = [child for child in run if isinstance(child, LTChar)]
+            if not run_chars:
+                continue
             for line in item.group_objects(laparams, run_chars):
                 if not overlaps_page(line, page_layout):
                     line_chars = [char for char in line if isinstance(char, LTChar)]

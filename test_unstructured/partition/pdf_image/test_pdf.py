@@ -802,26 +802,46 @@ def test_fast_respects_explicit_vertical_detection():
     assert config.detect_vertical is False
 
 
-@pytest.mark.parametrize("mixed", [False, True])
-def test_fast_preserves_native_vertical_chinese_column_order(mixed):
+def _vertical_chinese_pdf(content: bytes) -> bytes:
+    """Draw a native vertical column with Helvetica available for rotated text."""
     font = b"""
     << /Type /Font /Subtype /Type0 /BaseFont /STSong-Light /Encoding /UniGB-UCS2-V
        /DescendantFonts [<< /Type /Font /Subtype /CIDFontType0 /BaseFont /STSong-Light
            /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) >> >>] >>
     """
-    content = b"BT /CJK 12 Tf 116 700 Td <7b2c4e005217> Tj -16 -22 Td <7b2c4e8c5217> Tj ET"
-    if mixed:
-        content += b" BT /F1 12 Tf 0 1 -1 0 80 250 Tm (PO-78650) Tj ET"
     writer = _writer_with_pages(content)
     writer.pages[0]["/Resources"]["/Font"][NameObject("/CJK")] = DictionaryObject.read_from_stream(
         io.BytesIO(font.lstrip()), pdf=None
     )
-    elements = pdf.partition_pdf(file=io.BytesIO(_pdf_bytes(writer)), strategy="fast")
+    return _pdf_bytes(writer)
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_fast_preserves_native_vertical_chinese_column_order(mixed):
+    content = b"BT /CJK 12 Tf 116 700 Td <7b2c4e005217> Tj -16 -22 Td <7b2c4e8c5217> Tj ET"
+    if mixed:
+        content += b" BT /F1 12 Tf 0 1 -1 0 80 250 Tm (PO-78650) Tj ET"
+    elements = pdf.partition_pdf(file=io.BytesIO(_vertical_chinese_pdf(content)), strategy="fast")
     expected = ["PO-78650", "第 一 列第 二 列"] if mixed else ["第 一 列第 二 列"]
     assert [e.text for e in elements] == expected
     points = elements[-1].metadata.coordinates.points
     assert points[0] == pytest.approx((94, 90.56))
     assert points[2] == pytest.approx((122, 148.56))
+
+
+def test_fast_keeps_rotated_digits_inside_native_vertical_column():
+    """Keep the date in its column and group a separate rotated label on the same page."""
+    data = _vertical_chinese_pdf(
+        b"BT /CJK 12 Tf 100 700 Td <516c5143> Tj "
+        b"/F1 12 Tf 0 -1 1 0 96.484 677.44 Tm (2024) Tj "
+        b"/CJK 12 Tf 1 0 0 1 100 649.312 Tm <5e74590f> Tj ET "
+        b"BT /F1 12 Tf 0 1 -1 0 80 250 Tm (PO-78650) Tj ET"
+    )
+    elements = pdf.partition_pdf(file=io.BytesIO(data), strategy="fast")
+    assert [e.text for e in elements] == ["PO-78650", "公 元 2 0 2 4 年 夏"]
+    points = elements[1].metadata.coordinates.points
+    assert points[0] == pytest.approx((94, 90.56))
+    assert points[2] == pytest.approx((106, 165.248))
 
 
 @pytest.mark.parametrize("depth", [1, 2])

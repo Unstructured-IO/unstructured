@@ -912,6 +912,27 @@ def test_fast_rotated_form_line_separates_horizontal_runs_at_page_edge():
     assert [text for _, text, _ in _fast_elements([page])] == ["TotalSIDE"]
 
 
+@pytest.mark.parametrize("graphic", ["0 0 10 10 re S", "q 10 0 0 10 0 0 cm /Im1 Do Q", "/Inner Do"])
+def test_fast_graphics_before_rotated_form_text_keep_both_pages(graphic):
+    """A run without characters must not abort extraction or expose off-page text."""
+    form = {
+        "bbox": (0, 0, 700, 792),
+        "content": (
+            f"{graphic}\n"
+            "BT /F1 12 Tf 0 1 -1 0 80 250 Tm (SIDE) Tj ET\n" + _show_text("SECRET", 614, 700)
+        ),
+        "forms": {"Inner": {"bbox": (0, 0, 10, 10), "content": "0 0 10 10 re S"}},
+    }
+    pages = [
+        {"content": "q /Fm Do Q", "forms": {"Fm": form}},
+        {"content": _show_text("Second page", 72, 700)},
+    ]
+    assert [(page, text) for page, text, _ in _fast_elements(pages)] == [
+        (1, "SIDE"),
+        (2, "Second page"),
+    ]
+
+
 @pytest.mark.parametrize("matrix", ["0 1 -1 0", "0 -1 1 0"])
 def test_fast_consecutive_rotated_form_lines_have_a_space(matrix):
     content = f"BT /F1 12 Tf {matrix} 250 400 Tm 14 TL (Ship to:) Tj T* (Jane Roe) Tj ET"
