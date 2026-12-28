@@ -366,14 +366,20 @@ def find_declared_encoding(response: "requests.Response") -> Optional[str]:
     with a Unicode BOM or is valid UTF-8, or it is not valid in the declared charset. So this only
     replaces a statistical guess.
 
-    The larger codec that browsers use for a name is preferred, such as Windows-1252 for ISO-8859-1.
+    None also for a charset that is not in `HTML_DECLARED_CODECS`, such as UTF-16 or ISO-8859-1, and
+    for Windows-1252. Almost any bytes are valid in those, and servers send the last two for text in
+    any encoding, so the header tells less than the text does.
+
+    The larger codec that browsers use for a name is preferred, such as cp932 for Shift_JIS.
     """
     content = response.content
     content_type = response.headers.get("Content-Type", "")
     # -- `response.encoding` is ISO-8859-1 for a `text/*` type that declares no charset --
     if not response.encoding or not re.search(r";\s*charset\s*=", content_type, re.IGNORECASE):
         return None
-    if content.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE, codecs.BOM_UTF32_BE)):
+    if content.startswith(
+        (codecs.BOM_UTF8, codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE, codecs.BOM_UTF32_BE)
+    ):
         return None
     try:
         content.decode("utf-8")
@@ -385,11 +391,12 @@ def find_declared_encoding(response: "requests.Response") -> Optional[str]:
         codec = codecs.lookup(format_encoding_str(response.encoding)).name
     except (LookupError, ValueError):  # -- ValueError is for a name with a NUL character --
         return None
-    superset = "cp1252" if codec == "iso8859-1" else HTML_CODEC_SUPERSETS.get(codec)
-    for candidate in (superset, codec):
+    if codec not in HTML_DECLARED_CODECS or codec == "cp1252":
+        return None
+
+    for candidate in (HTML_CODEC_SUPERSETS.get(codec), codec):
         if candidate:
-            # -- LookupError is for a codec that is not a text encoding, such as "hex" --
-            with contextlib.suppress(UnicodeError, LookupError):
+            with contextlib.suppress(UnicodeDecodeError):
                 content.decode(candidate)
                 return candidate
     return None

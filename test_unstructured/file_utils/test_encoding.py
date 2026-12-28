@@ -183,14 +183,19 @@ def test_read_response_text_decodes_an_explicit_encoding_strictly():
         ("text/html; charset=windows-1251", "Привет, мир".encode("cp1251"), "cp1251"),
         ('text/html;Charset="koi8-r"', "Привет, мир".encode("koi8-r"), "koi8-r"),
         # -- the larger codec is used when the body is valid in it, as in a browser --
-        ("text/plain; charset=iso-8859-1", "It’s 5 €".encode("cp1252"), "cp1252"),
-        ("text/plain; charset=iso-8859-1", b"caf\xe9 \x81", "iso8859-1"),
         ("text/html; charset=shift_jis", "髙﨑様".encode("cp932"), "cp932"),
+        # -- almost any text is valid in these, so a wrong header can't be told from a right one --
+        ("text/plain; charset=iso-8859-1", "It’s 5 €".encode("cp1252"), None),
+        ("text/plain; charset=iso-8859-1", b"caf\xe9 \x81", None),
+        ("text/plain; charset=windows-1252", "Привет, мир".encode("cp1251"), None),
+        ("text/plain; charset=utf-16", "Привет, мир!".encode("cp1251"), None),
+        ("text/plain; charset=unicode_escape", "Привет, мир".encode("cp1251"), None),
         # -- no charset declared, `requests` assumes ISO-8859-1 --
         ("text/html", "Привет, мир".encode("cp1251"), None),
         # -- valid UTF-8 and a BOM tell more than the header, and need no encoding to be read --
         ("text/html; charset=iso-8859-1", "Café".encode("utf-8"), None),
         ("text/html; charset=windows-1251", "Привет, мир".encode("utf-16"), None),
+        ("text/html; charset=windows-1251", codecs.BOM_UTF8 + b"Caf\xe9", None),
         # -- not valid in the declared charset, or no such text encoding --
         ("text/html; charset=utf-8", "Café fermé".encode("latin-1"), None),
         ("text/html; charset=x-unknown", "Café fermé".encode("latin-1"), None),

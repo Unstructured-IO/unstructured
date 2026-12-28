@@ -87,8 +87,9 @@ def partition(
     url
         The url for a remote document. It is fetched once, with the checks of
         `unstructured.safe_http.safe_get()`, and the response is partitioned like `file`, except
-        that text that is not UTF-8 is read in the charset its Content-Type header declares. Pass in
-        content_type if you want partition to treat the document as a specific content_type.
+        that text that is not UTF-8 is read in the charset its Content-Type header declares, unless
+        that charset is ISO-8859-1 or Windows-1252, which servers send for text in any encoding.
+        Pass in content_type if you want partition to treat the document as a specific content_type.
         Exactly one of `filename`, `file`, and `url` must be provided.
     headers
         The headers to be used in conjunction with the HTTP request if URL is set.
@@ -177,7 +178,7 @@ def partition(
     languages = check_language_args(languages or [], ocr_languages)
 
     if url is not None:
-        file, file_type, declared_encoding = file_and_type_from_url(
+        file, file_type, declared_encoding = _file_type_and_encoding_from_url(
             url=url,
             content_type=content_type,
             headers=headers,
@@ -338,6 +339,24 @@ def file_and_type_from_url(
     headers: dict[str, str] = {},
     ssl_verify: bool = True,
     request_timeout: Optional[int] = None,
+) -> tuple[io.BytesIO, FileType]:
+    """The content of the document at `url` and its file-type."""
+    file, filetype, _ = _file_type_and_encoding_from_url(
+        url=url,
+        content_type=content_type,
+        headers=headers,
+        ssl_verify=ssl_verify,
+        request_timeout=request_timeout,
+    )
+    return file, filetype
+
+
+def _file_type_and_encoding_from_url(
+    url: str,
+    content_type: Optional[str],
+    headers: dict[str, str],
+    ssl_verify: bool,
+    request_timeout: Optional[int],
 ) -> tuple[io.BytesIO, FileType, Optional[str]]:
     """The content of the document at `url`, its file-type, and the encoding to read it in.
 

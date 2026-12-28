@@ -1363,6 +1363,22 @@ def test_auto_partition_from_url_reads_text_in_the_charset_the_server_declares(
     assert element.text == expected_text
 
 
+@pytest.mark.parametrize("charset", ["iso-8859-1", "windows-1252", "utf-16"])
+def test_auto_partition_from_url_detects_the_encoding_when_the_declared_charset_fits_any_text(
+    request: FixtureRequest, charset: str
+):
+    text = "Съешь же ещё этих мягких французских булок, да выпей чаю"
+    function_mock(
+        request,
+        "unstructured.partition.auto.safe_get",
+        return_value=http_response(text.encode("cp1251"), f"text/plain; charset={charset}"),
+    )
+
+    (element,) = partition(url="https://example.com/pangram")
+
+    assert element.text == text
+
+
 def test_auto_partition_from_url_prefers_an_explicit_encoding_to_the_declared_charset(
     request: FixtureRequest,
 ):
@@ -1391,7 +1407,7 @@ def test_auto_partition_warns_if_header_set_and_not_url(caplog: LogCaptureFixtur
 def test_auto_partition_from_url_routes_timeout_to_HTTP_request(request: FixtureRequest):
     file_and_type_from_url_ = function_mock(
         request,
-        "unstructured.partition.auto.file_and_type_from_url",
+        "unstructured.partition.auto._file_type_and_encoding_from_url",
         side_effect=ConnectionError("Trouble on the wire ..."),
     )
 
@@ -1446,10 +1462,9 @@ def test_file_and_type_from_url_preserves_successful_response(
     detector = function_mock(
         request, "unstructured.partition.auto.detect_filetype", return_value=FileType.TXT
     )
-    file, filetype, declared_encoding = file_and_type_from_url("https://example.com/document")
+    file, filetype = file_and_type_from_url("https://example.com/document")
     assert file.getvalue() == b"sample text"
     assert filetype == FileType.TXT
-    assert declared_encoding is None
     detector.assert_called_once_with(file=file, encoding="utf-8", content_type="text/plain")
 
 
