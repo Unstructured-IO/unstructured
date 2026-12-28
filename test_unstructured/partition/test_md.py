@@ -19,6 +19,7 @@ from test_unstructured.unit_utils import (
 )
 from unstructured.chunking.title import chunk_by_title
 from unstructured.documents.elements import ElementType, Title
+from unstructured.partition.auto import partition
 from unstructured.partition.html import partition_html
 from unstructured.partition.md import partition_md
 from unstructured.partition.utils.constants import UNSTRUCTURED_INCLUDE_DEBUG_METADATA
@@ -499,6 +500,18 @@ def test_partition_md_from_file():
     with open(filename, "rb") as f:
         elements = partition_md(file=f)
     assert len(elements) > 0
+
+
+@pytest.mark.parametrize("content_type", ["text/markdown; charset=utf-8", "Text/Markdown"])
+def test_partition_reads_a_file_as_markdown_when_its_content_type_is_a_whole_header(
+    content_type: str,
+):
+    file = io.BytesIO(b"# Release notes\n\nSee the **changelog** below.\n")
+
+    elements = partition(file=file, content_type=content_type)
+
+    assert [e.text for e in elements] == ["Release notes", "See the changelog below."]
+    assert all(e.metadata.filetype == "text/markdown" for e in elements)
 
 
 def test_partition_md_from_text():

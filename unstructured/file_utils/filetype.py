@@ -59,6 +59,8 @@ from unstructured.utils import get_call_args_applying_defaults, loads_strict_jso
 
 _JSON_DISAMBIGUATION_CHUNK_SIZE = 8192
 _JSON_DISAMBIGUATION_MAX_CHARS = 1024 * 1024
+# -- what a client sends for a document it knows no more specific type for --
+_GENERIC_MIME_TYPES = ("application/octet-stream", "text/plain")
 
 try:
     importlib.import_module("magic")
@@ -67,16 +69,22 @@ except ImportError:
     LIBMAGIC_AVAILABLE = False  # pyright: ignore[reportConstantRedefinition]
 
 
-def normalize_audio_content_type(content_type: str | None) -> str | None:
-    """Strip codec parameters from audio uploads without overriding document detection."""
-    if not content_type:
+def normalize_content_type(content_type: str | None) -> str | None:
+    """The media type in `content_type`, in lower case and without parameters.
+
+    A caller often passes on a whole Content-Type header, such as "text/html; charset=utf-8" or
+    "audio/webm;codecs=opus". A type that is registered with its parameters is returned as is.
+
+    So is a generic type with parameters, such as "text/plain; charset=utf-8". It is not recognized
+    as a file-type then, and the type detected from the document is used.
+    """
+    if not content_type or FileType.from_mime_type(content_type) is not None:
         return content_type
     value = content_type.strip().lower()
-    if not value.startswith("audio/"):
-        return content_type
-    if ";" in value and FileType.from_mime_type(value) is not None:
+    if FileType.from_mime_type(value) is not None:
         return value
-    return value.partition(";")[0].rstrip()
+    media_type = value.partition(";")[0].rstrip()
+    return content_type if media_type in _GENERIC_MIME_TYPES else media_type
 
 
 def detect_filetype(
@@ -496,7 +504,7 @@ class _FileTypeDetectionContext:
         self._file_path_arg = file_path
         self._file_arg = file
         self._encoding_arg = encoding
-        self._content_type = normalize_audio_content_type(content_type)
+        self._content_type = normalize_content_type(content_type)
         self._metadata_file_path = metadata_file_path
 
     @classmethod

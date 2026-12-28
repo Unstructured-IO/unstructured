@@ -165,6 +165,22 @@ def test_it_recognizes_an_asserted_audio_type_with_parameters():
     assert detect_filetype(file=file, content_type='Audio/WebM; codecs="opus"') is FileType.WEBM
 
 
+@pytest.mark.parametrize(
+    ("content_type", "file_bytes", "expected_value"),
+    [
+        ("text/html; charset=utf-8", b"<p>Hello there.</p>", FileType.HTML),
+        ("text/markdown;charset=UTF-8", b"# Title\n\n- item\n", FileType.MD),
+        ("Text/X-RST ; charset=utf-8", b"Title\n=====\n\n* item\n", FileType.RST),
+        ("text/tsv; charset=utf-8", b"a\tb\n1\t2\n", FileType.TSV),
+        ("application/xml; charset=utf-8", b"<a><b>Hello</b></a>", FileType.XML),
+    ],
+)
+def test_it_recognizes_an_asserted_document_type_with_parameters(
+    content_type: str, file_bytes: bytes, expected_value: FileType
+):
+    assert detect_filetype(file=io.BytesIO(file_bytes), content_type=content_type) is expected_value
+
+
 def test_it_preserves_an_explicitly_registered_parameterized_type():
     """A custom format registered with its parameters still takes precedence."""
     mime = "audio/example;version=2"
