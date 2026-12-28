@@ -24,14 +24,14 @@ class OCRAgentMiniCPM(OCRAgent):
     need OCR. If the layout detector misses a line and it falls outside every
     crop, MiniCPM never sees it and the line can be missing from the output.
 
-    ``hi_res`` takes the agent explicitly, so the ``OCR_AGENT`` environment
-    variable alone does not select it:
+    Set ``OCR_AGENT`` to the class path for ``ocr_only`` or ``hi_res``.
+    To select MiniCPM for a single ``hi_res`` call, pass it explicitly:
 
         partition_pdf(..., strategy="hi_res", ocr_agent=OCR_AGENT_MINICPM)
 
-    For the ``ocr_only`` strategy, set ``OCR_AGENT`` to the class path instead.
-    In both cases ``MINICPM_OCR_BASE_URL`` must point at the service's
-    OpenAI-compatible base URL.
+    When ``OCR_AGENT`` selects MiniCPM and table extraction is enabled,
+    pass a spatial agent such as ``OCR_AGENT_TESSERACT`` for ``table_ocr_agent``.
+    Set ``MINICPM_OCR_BASE_URL`` to the service's OpenAI-compatible base URL.
     """
 
     page_layout_supported = False

@@ -217,6 +217,35 @@ class Describe_set_element_hierarchy:
 
         assert [e.metadata.parent_id for e in result] == [None, "0", "0"]
 
+    def it_starts_a_new_hierarchy_on_each_worksheet(self):
+        def on_sheet(element: Element, sheet_name: str) -> Element:
+            element.metadata = ElementMetadata(
+                page_name=sheet_name, filetype=FileType.XLSX.mime_type
+            )
+            return element
+
+        elements = [
+            on_sheet(Title(element_id="0", text="Sales 2025"), "Sales"),
+            on_sheet(Text(element_id="1", text="Growth"), "Sales"),
+            on_sheet(Text(element_id="2", text="Employees"), "Staff"),
+            on_sheet(Title(element_id="3", text="Contractors"), "Staff"),
+            on_sheet(Text(element_id="4", text="Agencies"), "Staff"),
+        ]
+
+        result = set_element_hierarchy(elements)
+
+        assert [e.metadata.parent_id for e in result] == [None, "0", None, None, "3"]
+
+    def it_does_not_start_a_new_hierarchy_when_page_name_is_not_a_worksheet(self):
+        title = Title(element_id="0", text="Introduction")
+        title.metadata = ElementMetadata(page_name="Chapter 1")
+        text = Text(element_id="1", text="More on this")
+        text.metadata = ElementMetadata(page_name="Chapter 2")
+
+        result = set_element_hierarchy([title, text])
+
+        assert [e.metadata.parent_id for e in result] == [None, "0"]
+
     def it_applies_custom_rule_set(self):
         elements_to_set = [
             Header(text="Header"),  # 0

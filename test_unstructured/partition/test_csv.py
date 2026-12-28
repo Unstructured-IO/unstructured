@@ -39,6 +39,7 @@ from test_unstructured.unit_utils import (
     assert_round_trips_through_JSON,
     example_doc_path,
     function_mock,
+    skip_if_parser_drops_control_characters,
 )
 from unstructured.chunking.title import chunk_by_title
 from unstructured.documents.elements import Table
@@ -383,6 +384,52 @@ def test_add_chunking_strategy_to_partition_csv_non_default():
     chunks = chunk_by_title(elements, max_characters=9, combine_text_under_n_chars=0)
     assert chunk_elements != elements
     assert chunk_elements == chunks
+
+
+@pytest.mark.parametrize(
+    ("infer_table_structure", "max_characters", "expected_texts"),
+    [
+        (
+            False,
+            60,
+            [
+                "Item Description Qty\n\nWidget A Standard size 10",
+                "Widget B Large size 20\n\nGadget C Compact model 30",
+                "Gadget D Heavy duty 40",
+            ],
+        ),
+        (
+            True,
+            45,
+            [
+                "Item Description Qty",
+                "Widget A Standard size 10",
+                "Widget B Large size 20",
+                "Gadget C Compact model 30",
+                "Gadget D Heavy duty 40",
+            ],
+        ),
+    ],
+)
+def test_partition_csv_text_only_chunking_keeps_row_boundaries(
+    infer_table_structure: bool, max_characters: int, expected_texts: list[str]
+):
+    data = (
+        b"Item,Description,Qty\n"
+        b"Widget A,Standard size,10\n"
+        b"Widget B,Large size,20\n"
+        b"Gadget C,Compact model,30\n"
+        b"Gadget D,Heavy duty,40\n"
+    )
+    chunks = partition_csv(
+        file=io.BytesIO(data),
+        infer_table_structure=infer_table_structure,
+        chunking_strategy="basic",
+        max_characters=max_characters,
+    )
+
+    assert [c.text for c in chunks] == expected_texts
+    assert all(c.metadata.text_as_html is None for c in chunks)
 
 
 # NOTE (jennings) partition_csv returns a single TableElement per sheet,
@@ -1681,6 +1728,21 @@ def test_wider_logical_records_match_explicit_padding_at_the_cell_limit(
     monkeypatch.setenv("CSV_MAX_CELLS", "11")
     with pytest.raises(UnprocessableEntityError, match="4 rows x 3 columns"):
         partitioner(file=io.BytesIO(data), include_header=include_header)
+
+
+@skip_if_parser_drops_control_characters
+@pytest.mark.parametrize(("partitioner", "sep"), [(partition_csv, ","), (partition_tsv, "\t")])
+@pytest.mark.parametrize("control", ["\x0b", "\x0c", "\x16"])
+def test_control_characters_in_cells_preserve_both_words(partitioner, sep: str, control: str):
+    """A control character inside a cell acts like a space with or without HTML."""
+    data = f"id{sep}note\n1{sep}one{control}two\n2{sep}fine\n".encode()
+
+    (table,) = partitioner(file=io.BytesIO(data), infer_table_structure=True)
+    (plain,) = partitioner(file=io.BytesIO(data), infer_table_structure=False)
+
+    assert table.text == plain.text == "id note\n\n1 one two\n\n2 fine"
+    assert "<td>one two</td>" in table.metadata.text_as_html
+    assert plain.metadata.text_as_html is None
 
 
 class _Pipe(io.RawIOBase):

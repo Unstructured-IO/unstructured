@@ -4,11 +4,38 @@ import os
 import re
 import shutil
 import tempfile
-from typing import IO
+from contextlib import contextmanager
+from pathlib import Path
+from typing import IO, Iterator
 
 from unstructured.errors import UnprocessableEntityError
 from unstructured.partition.common.common import exactly_one
 from unstructured.utils import requires_dependencies
+
+ORG_TO_HTML_TEMPLATE = Path(__file__).with_name("org_to_html.template")
+
+
+@contextmanager
+def _pandoc_template_args(source_format: str, target_format: str) -> Iterator[list[str]]:
+    """Pandoc arguments that keep the title, author, date and abstract of an Org file.
+
+    Pandoc reads those as document metadata, and only writes metadata when a template asks for it.
+    """
+    if (source_format, target_format) != ("org", "html"):
+        yield []
+        return
+
+    # -- Pandoc fetches a template path that starts with "//" or "\\" (such as a Windows network
+    # -- share) as a URL, so it gets a temporary copy instead of the path in the install folder. It
+    # -- also percent-decodes the path, and older versions (such as 2.19) end it at "#" or "?", so
+    # -- those are escaped --
+    template_dir = tempfile.mkdtemp()
+    try:
+        template_path = shutil.copy(str(ORG_TO_HTML_TEMPLATE), template_dir)
+        template_path = template_path.replace("%", "%25").replace("#", "%23").replace("?", "%3F")
+        yield [f"--template={template_path}"]
+    finally:
+        shutil.rmtree(template_dir, ignore_errors=True)
 
 
 @requires_dependencies(["pypandoc"])
@@ -17,9 +44,10 @@ def convert_file_to_text(filename: str, source_format: str, target_format: str) 
     import pypandoc
 
     try:
-        text: str = pypandoc.convert_file(
-            filename, target_format, format=source_format, sandbox=True
-        )
+        with _pandoc_template_args(source_format, target_format) as extra_args:
+            text: str = pypandoc.convert_file(
+                filename, target_format, format=source_format, extra_args=extra_args, sandbox=True
+            )
     except FileNotFoundError as err:
         msg = (
             f"Error converting the file to text. Ensure you have the pandoc package installed on"

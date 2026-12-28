@@ -448,6 +448,24 @@ class DescribeHtmlTable:
     def it_preserves_caption_and_bare_text_and_ignores_comments(self, html: str, expected: str):
         assert HtmlTable(fragment_fromstring(html)).text == expected
 
+    @pytest.mark.parametrize(
+        "html",
+        [
+            "<table><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table>",
+            "<table><thead><tr><th>H</th></tr></thead><tbody><tr><td>a<br/>b</td></tr>"
+            "<tr><td>Total <b>Revenue</b></td></tr></tbody>"
+            "<tfoot><tr><td>Sum</td></tr></tfoot></table>",
+            "<table><caption>Cap</caption><tr><td><!-- note -->x</td></tr></table>",
+            "<table>intro<tr><td>a</td></tr>after</table>",
+            "<table><tr><td colspan='2'>merged</td><td>r</td></tr></table>",
+        ],
+    )
+    def it_normalizes_to_the_same_words_as_table_itertext(self, html: str):
+        table = fragment_fromstring(html)
+        expected = " ".join(" ".join(table.itertext()).split())
+        assert " ".join(HtmlTable(table).text.split()) == expected
+        assert " ".join(HtmlTable.from_html_text(html).text.split()) == expected
+
 
 class DescribeHtmlRow:
     """Unit-test suite for `unstructured.common.html_table.HtmlRow`."""
