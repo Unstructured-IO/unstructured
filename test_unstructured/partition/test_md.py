@@ -1026,6 +1026,65 @@ def test_partition_md_keeps_a_fence_in_a_details_element_with_a_blank_line_in_it
     ]
 
 
+@pytest.mark.parametrize(
+    ("start", "first_code"),
+    [
+        # -- the comment ends at the arrow, so the closing fence looks like an opening one --
+        ("<!--\n```mermaid\ngraph TD\nA --> B\n```\n-->", []),
+        ("<?php\necho 1;\n\n```php\n$x ?> $y\n```\n?>", []),
+        # -- the raw HTML ends at the blank line, so the closing fence looks like an opening one --
+        ("<details>\n```bash\nnpm i\n\nnpm t\n```\n</details>", ["npm i\n\nnpm t"]),
+    ],
+)
+def test_partition_md_does_not_read_text_as_code_after_a_block_with_an_unclear_end(
+    start: str, first_code: list[str]
+):
+    text = f"{start}\n\n## Next\n\nSome prose.\n\n```bash\nnpm start\n```\n"
+
+    elements = partition_md(text=text)
+
+    assert [(e.category, e.text) for e in elements][-3:] == [
+        (ElementType.TITLE, "Next"),
+        (ElementType.UNCATEGORIZED_TEXT, "Some prose."),
+        (ElementType.CODE_SNIPPET, "npm start"),
+    ]
+    assert [e.text for e in elements if e.category == ElementType.CODE_SNIPPET] == [
+        *first_code,
+        "npm start",
+    ]
+
+
+def test_partition_md_does_not_pair_a_stray_fence_with_a_plain_block():
+    text = "  ```bash\nnpm i\n```\n\nSome prose.\n\n```\nnpm start\n```\n"
+
+    elements = partition_md(text=text)
+
+    assert [(e.category, e.text) for e in elements][-2:] == [
+        (ElementType.UNCATEGORIZED_TEXT, "Some prose."),
+        (ElementType.CODE_SNIPPET, "npm start"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("block", "expected"),
+    [
+        ("1. Install it:\n\n   ```sh\n   npm i\n   ```", []),
+        ("````md\n```js\nx = 1\n```\n````", ["```js\nx = 1\n```"]),
+        ("<div>\n````md\nx = 1\n\n```\n````\n</div>", ["x = 1\n\n```"]),
+    ],
+)
+def test_partition_md_leaves_the_blocks_after_a_details_element_with_code_in_place(
+    block: str, expected: list[str]
+):
+    text = f"<details>\n```bash\nnpm i\n\nnpm t\n```\n</details>\n\n{block}\n\n## Next\n"
+
+    elements = partition_md(text=text)
+
+    codes = [e.text for e in elements if e.category == ElementType.CODE_SNIPPET]
+    assert codes == ["npm i\n\nnpm t", *expected]
+    assert (elements[-1].category, elements[-1].text) == (ElementType.TITLE, "Next")
+
+
 @pytest.mark.parametrize("start", ["<?php", "<![CDATA[", "<!DOCTYPE html"])
 def test_code_line_finder_does_not_read_the_rest_as_raw_html_when_it_never_ends(start: str):
     """Some versions of Python read the rest as raw HTML, so this doesn't look at the elements."""

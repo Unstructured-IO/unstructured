@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import bisect
 import itertools
 import re
 import xml.etree.ElementTree as etree
@@ -82,14 +83,17 @@ class _CodeLineFinder(Preprocessor):
         self.code_lines = code_lines
         # -- the first and last line of each fenced code block that starts at the margin --
         self.fenced_blocks: list[tuple[int, int]] = []
-        # -- the same for other code and raw HTML, and whether a blank line ends it --
-        self.other_blocks: list[tuple[int, int, bool]] = []
+        # -- the first line of the code or raw HTML that goes on to the end of the document --
+        self.unclosed_block = -1
+        # -- the same for other code and raw HTML, and what ends it --
+        self.other_blocks: list[tuple[int, int, str]] = []
         # -- the last line with each of `HTML_ENDS` --
         self.last_html_ends: dict[str, int] = {}
 
     def run(self, lines: list[str]) -> list[str]:
         self.code_lines.clear()
         self.fenced_blocks.clear()
+        self.unclosed_block = -1
         self.other_blocks.clear()
         self.last_html_ends = {
             end: idx
@@ -98,6 +102,7 @@ class _CodeLineFinder(Preprocessor):
             if end in line
         }
         block_idx = 0
+        is_fence = False
         # -- what the line is in, outermost first: 0 for a blockquote, otherwise the number of
         # -- columns a list item is indented by --
         containers: list[int] = []
@@ -122,15 +127,19 @@ class _CodeLineFinder(Preprocessor):
                 if end_re is not None:
                     self.code_lines.add(_bare_line(line))
                     block_idx = idx
+                    is_fence = self.FENCE_RE.match(line, start) is not None
                 continue
             self.code_lines.add(_bare_line(line))
             if end_re.match(line, start):
                 if lines[block_idx].startswith(("`", "~")):
                     self.fenced_blocks.append((block_idx, idx))
                 else:
-                    self.other_blocks.append((block_idx, idx, end_re is self.BLANK_RE))
+                    end = "blank" if end_re is self.BLANK_RE else "fence" if is_fence else "html"
+                    self.other_blocks.append((block_idx, idx, end))
                 end_re = None
 
+        if end_re is not None:
+            self.unclosed_block = block_idx
         return lines
 
     def _match_containers(self, line: str, containers: list[int]) -> tuple[int, int]:
@@ -202,6 +211,9 @@ class _FencePreprocessor(Preprocessor):
 
     A line at the margin can also look like an opening fence when it ends an indented block or is in
     raw HTML. Such a line is indented by a space, so that it can't pair with a fence after it.
+
+    `_CodeLineFinder` and `fenced_code` can disagree on where a block ends. Every block after that
+    may then start at the wrong line, so the rest of the document is left as it is.
     """
 
     OPENING_RE = re.compile(r"(?P<fence>`{3,}|~{3,})(?P<short>[ ]*\.?[\w#.+-]*).*")
@@ -218,12 +230,15 @@ class _FencePreprocessor(Preprocessor):
 
     def run(self, lines: list[str]) -> list[str]:
         lines = lines.copy()
-        for idx in self._stray_fences(lines):
+        strays, n_reliable = self._stray_fences(lines)
+        for idx in strays:
             lines[idx] = f" {lines[idx]}"
 
         out: list[str] = []
         next_idx = 0
         for start, end in self.code_line_finder.fenced_blocks:
+            if start >= n_reliable:
+                break
             match = self.OPENING_RE.fullmatch(lines[start])
             assert match is not None
             fence = match["fence"]
@@ -241,28 +256,38 @@ class _FencePreprocessor(Preprocessor):
             next_idx = end + 1
         return out + lines[next_idx:]
 
-    def _stray_fences(self, lines: list[str]) -> list[int]:
-        """The lines that `fenced_code` would pair with a fence outside of the block they are in."""
+    def _stray_fences(self, lines: list[str]) -> tuple[list[int], int]:
+        """The lines that `fenced_code` would pair with a fence outside of the block they are in.
+
+        Also returns how many lines there are before the first one where `fenced_code` can read a
+        block that `_CodeLineFinder` does not.
+        """
+        openings = {start for start, _ in self.code_line_finder.fenced_blocks}
+        openings.add(self.code_line_finder.unclosed_block)
+        closings: dict[str, list[int]] = {}
+        for idx, line in enumerate(lines):
+            if line.startswith(("```", "~~~")):
+                closings.setdefault(line.rstrip(" "), []).append(idx)
+
         strays: list[int] = []
-        for start, end, is_ended_by_blank in self.code_line_finder.other_blocks:
-            last_idx = {lines[idx].rstrip(" "): idx for idx in range(start, end + 1)}
+        for start, end, ended_by in self.code_line_finder.other_blocks:
             idx = start
             while idx <= end:
                 match = self.OPENING_RE.fullmatch(lines[idx])
                 if match and self._is_accepted(lines[idx], match["fence"]):
-                    fence = match["fence"]
-                    if last_idx.get(fence, -1) > idx:
-                        idx = next(
-                            i for i in range(idx + 1, end + 1) if lines[i].rstrip(" ") == fence
-                        )
-                    elif is_ended_by_blank:
-                        # -- For `fenced_code` the block goes on after the blank line, e.g. in a
-                        # -- `<details>`, so the blocks after this one may start at the wrong lines.
-                        return strays
+                    same = closings.get(match["fence"], [])
+                    pos = bisect.bisect_right(same, idx)
+                    closing = same[pos] if pos < len(same) else len(lines)
+                    if closing <= end:
+                        idx = closing
+                    elif ended_by == "blank" or (ended_by == "html" and closing in openings):
+                        # -- For `fenced_code` the block goes on, e.g. after a blank line in a
+                        # -- `<details>` or after an arrow in a diagram that is commented out.
+                        return strays, idx
                     else:
                         strays.append(idx)
                 idx += 1
-        return strays
+        return strays, len(lines)
 
     @staticmethod
     def _is_accepted(line: str, fence: str) -> bool:
