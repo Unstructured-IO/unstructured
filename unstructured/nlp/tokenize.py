@@ -4,6 +4,7 @@ import hashlib
 import importlib
 import logging
 import os
+import re
 import shutil
 import sys
 import sysconfig
@@ -335,6 +336,34 @@ def sent_tokenize(text: str) -> List[str]:
     """A wrapper so that we can cache the result of sentence tokenization as an
     immutable, while returning the expected return type (list)."""
     return list(_tokenize_for_cache(text))
+
+
+# -- The closing punctuation of a sentence, including any quote or bracket that follows it. --
+_SENTENCE_CLOSE: Final[re.Pattern[str]] = re.compile(
+    r"""[.!?\u2026\u3002\uff01\uff1f\uff61\u0964\u0965]["'\u201d\u2019\u00bb)\]\u300d\u300f\uff09]*\Z"""
+)
+# -- Full-width and Devanagari marks only ever end a sentence, so no model is needed for these. The
+# -- English model doesn't recognize them. --
+_UNAMBIGUOUS_SENTENCE_CLOSE: Final[re.Pattern[str]] = re.compile(
+    r"""[\u3002\uff01\uff1f\uff61\u0964\u0965]+["'\u201d\u2019\u00bb)\]\u300d\u300f\uff09]*"""
+)
+
+
+def sentence_ends(text: str) -> List[int]:
+    """Offset in `text` of the end of each sentence, in ascending order.
+
+    `text[:offset]` includes the closing punctuation of the sentence but not the whitespace after
+    it. A sentence is only reported when it has closing punctuation, because where the model breaks
+    unpunctuated text is a guess.
+    """
+    ends = {match.end() for match in _UNAMBIGUOUS_SENTENCE_CLOSE.finditer(text)}
+    if any(ch in text for ch in ".!?\u2026"):
+        for sent in _process(text).sents:
+            end = sent.end_char
+            is_at_space = end == len(text) or text[end].isspace()
+            if is_at_space and _SENTENCE_CLOSE.search(text, max(0, end - 8), end):
+                ends.add(end)
+    return sorted(ends)
 
 
 _T = TypeVar("_T")

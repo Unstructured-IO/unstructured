@@ -63,6 +63,15 @@ Every chunk split from an oversized element carries that whole element in
 split from a larger element get no `.metadata.orig_elements`.
 """
 
+SENTENCE_LOOKAHEAD_CHARS: int = 100
+"""Characters after the chunking window considered when locating sentences inside it."""
+
+SENTENCE_LOOKBACK_MIN_CHARS: int = 1_000
+"""Characters at the end of the chunking window that are first searched for a sentence end."""
+
+SENTENCE_LOOKBACK_MAX_CHARS: int = 16_000
+"""A sentence longer than this is split between words, like one that overflows the window."""
+
 BoundaryPredicate: TypeAlias = Callable[[Element], bool]
 """Detects when element represents crossing a semantic boundary like section or page."""
 
@@ -194,6 +203,11 @@ class ChunkingOptions:
         `False` to allow tables to share pre-chunks with adjacent elements (the pre-#4307
         behavior), which is sometimes useful when downstream consumers expect mixed-content
         composite chunks.
+    split_on_sentences
+        Default: `False`. When `True`, an oversized text element is split at the end of the last
+        sentence that fits in the chunking window rather than at the last word that fits. Falls back
+        to `text_splitting_separators` when no sentence ends inside the window, so `max_characters`
+        and `max_tokens` are still hard limits. Does not apply to tables or code.
     text_splitting_separators
         A sequence of strings like `("\n", " ")` to be used as target separators during
         text-splitting. Text-splitting only applies to splitting an oversized element into two or
@@ -364,6 +378,25 @@ class ChunkingOptions:
         options specified by the caller as part of this chunking-options instance.
         """
         return _TextSplitter(self)
+
+    @cached_property
+    def split_on_sentences(self) -> bool:
+        """When True, prefer the end of a sentence when splitting the text of an oversized element.
+
+        Default value is `False`.
+        """
+        arg_value = self._kwargs.get("split_on_sentences")
+        return False if arg_value is None else bool(arg_value)
+
+    @cached_property
+    def split_prose(self) -> _TextSplitter:
+        """Like `.split`, but respects sentence boundaries when `.split_on_sentences` is True.
+
+        Kept separate from `.split` because table text and code have no sentences to respect.
+        """
+        return (
+            _TextSplitter(self, split_on_sentences=True) if self.split_on_sentences else self.split
+        )
 
     @cached_property
     def text_separator(self) -> str:
@@ -1174,7 +1207,8 @@ class _Chunker:
             return
 
         # -- `split()` is the text-splitting function used to split an oversized element --
-        split = self._opts.split
+        is_code = any(isinstance(e, CodeSnippet) for e in self._elements)
+        split = self._opts.split if is_code else self._opts.split_prose
 
         # -- emit first chunk --
         if self._prefix_len and not self._opts.use_token_counting:
@@ -3292,10 +3326,13 @@ class _TextSplitter:
 
     This allows it to be configured with length-options etc. on construction and used throughout a
     chunking operation on a given element-stream.
+
+    When `split_on_sentences` is True, the end of a sentence is preferred over any separator.
     """
 
-    def __init__(self, opts: ChunkingOptions):
+    def __init__(self, opts: ChunkingOptions, split_on_sentences: bool = False):
         self._opts = opts
+        self._split_on_sentences = split_on_sentences
         self._max_token_chars: int | None = None
 
     def __call__(
@@ -3332,6 +3369,12 @@ class _TextSplitter:
         # -- character-based splitting (original logic) --
         if len(s) <= maxlen:
             return s, ""
+
+        if self._split_on_sentences:
+            # -- the split must extend beyond any carried prefix or overlap to make progress --
+            min_end = max(prefix_len, self._opts.overlap)
+            for end in self._iter_sentence_ends(s, min_end, maxlen):
+                return self._split_after_sentence(s, end, self._char_overlap_tail)
 
         for p, sep_len in self._patterns:
             # -- length of separator must be added to include that separator when it happens to be
@@ -3431,6 +3474,21 @@ class _TextSplitter:
         # -- routes its whole flattened text through here when HTML is disabled).
         window_end = self._token_window_end(s, maxlen, measure)
         search_end = min(len(s), window_end + 16)
+
+        if self._split_on_sentences:
+            for end in self._iter_sentence_ends(s, 0, search_end):
+                fragment_tokens = measure(s[:end])
+                if fragment_tokens > maxlen:
+                    continue
+                # -- a sentence wholly covered by overlap cannot make progress, nor can any --
+                # -- earlier one --
+                if fragment_tokens <= overlap:
+                    break
+                fragment, remainder = self._split_after_sentence(
+                    s, end, lambda text: self._get_token_overlap_tail(text, overlap)
+                )
+                if len(remainder) < len(s):
+                    return fragment, remainder
 
         # -- try each separator in order of preference --
         for pattern, sep_len in self._patterns:
@@ -3538,6 +3596,57 @@ class _TextSplitter:
             remainder = s[max(1, split_pos) :]
 
         return fragment, remainder
+
+    def _split_after_sentence(
+        self, s: str, end: int, get_tail: Callable[[str], str]
+    ) -> tuple[str, str]:
+        """Return (split, remainder) pair for `s` where `end` is the end of a sentence.
+
+        No text is removed other than whitespace following the sentence.
+        """
+        fragment, rest = s[:end], s[end:]
+        tail = get_tail(fragment) if self._opts.overlap else ""
+        if not tail:
+            return fragment, rest.lstrip()
+        # -- sentences in e.g. Chinese are not separated by whitespace, so don't introduce any --
+        separator = " " if rest[:1].isspace() else ""
+        return fragment, tail + separator + rest.lstrip()
+
+    def _char_overlap_tail(self, fragment: str) -> str:
+        """Last characters of `fragment` to repeat, leaving room for a one-character separator."""
+        tail_len = self._opts.overlap - 1
+        return fragment[-tail_len:].lstrip() if tail_len > 0 else ""
+
+    @staticmethod
+    def _iter_sentence_ends(s: str, min_end: int, max_end: int) -> Iterator[int]:
+        """Generate each position in `s` where a sentence ends, last one first.
+
+        Only positions where `min_end < position <= max_end` are generated.
+
+        Sentence detection is much slower than a regex and `s` can be a long remainder that is
+        examined again for each chunk, so text is examined backward from `max_end`, and only as far
+        as the caller needs. This makes the work per chunk independent of the length of `s`.
+        """
+        # -- deferred because this loads spaCy, which chunking doesn't otherwise require --
+        from unstructured.nlp.tokenize import sentence_ends
+
+        lookback = SENTENCE_LOOKBACK_MIN_CHARS
+        while max_end > min_end:
+            start = max(0, max_end - lookback)
+            if start > 0:
+                # -- start at a word rather than in the middle of one, when words have spaces --
+                next_space = s.find(" ", start, start + 50)
+                start = start if next_space == -1 else next_space + 1
+            # -- text after `max_end` is needed to tell "U.S. Steel" from the end of a sentence --
+            window = s[start : max_end + SENTENCE_LOOKAHEAD_CHARS]
+            for offset in reversed(sentence_ends(window)):
+                end = start + offset
+                if min_end < end <= max_end:
+                    yield end
+                    max_end = end - 1
+            if start <= min_end or lookback >= SENTENCE_LOOKBACK_MAX_CHARS:
+                return
+            lookback *= 4
 
     def _token_window_end(self, s: str, maxlen: int, measure: Callable[[str], int]) -> int:
         """Last prefix length probed as fitting within `maxlen` tokens, at least 1.

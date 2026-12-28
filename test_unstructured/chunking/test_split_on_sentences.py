@@ -1,0 +1,308 @@
+"""Test-suite for the `split_on_sentences` chunking option."""
+
+from __future__ import annotations
+
+from typing import Any, Callable
+
+import pytest
+
+from test_unstructured.unit_utils import Mock
+from unstructured.chunking.base import SENTENCE_LOOKBACK_MAX_CHARS, ChunkingOptions, _TextSplitter
+from unstructured.chunking.basic import chunk_elements, iter_chunk_elements
+from unstructured.chunking.by_page import chunk_by_page, iter_chunk_by_page
+from unstructured.chunking.dispatch import chunk
+from unstructured.chunking.title import chunk_by_title, iter_chunks_by_title
+from unstructured.documents.elements import CodeSnippet, Element, NarrativeText, Table, Text
+from unstructured.nlp import tokenize
+from unstructured.partition.text import partition_text
+
+SENTENCES = [
+    "The company reported revenue of $3.5 million for the year.",
+    "Dr. Smith said the U.S. market grew faster than expected.",
+    "Costs rose too!",
+    "Will the trend continue into the next quarter?",
+    'The board said "we expect it to." Analysts were less certain.',
+    "See Fig. 3 for a comparison with the previous five years.",
+]
+PROSE = " ".join(SENTENCES)
+
+
+def _texts(chunks: list[Element]) -> list[str]:
+    return [c.text for c in chunks]
+
+
+def _ends_sentence(text: str) -> bool:
+    return text.endswith((".", "!", "?", '"'))
+
+
+# -- strategies ----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "chunker",
+    [
+        chunk_elements,
+        chunk_by_title,
+        chunk_by_page,
+        iter_chunk_elements,
+        iter_chunks_by_title,
+        iter_chunk_by_page,
+    ],
+)
+def test_every_chunking_strategy_supports_the_option(chunker: Callable[..., Any]):
+    text = "This is a test string. This is the second sentence. Here is the third."
+
+    without = _texts(list(chunker([NarrativeText(text)], max_characters=30)))
+    with_option = _texts(
+        list(chunker([NarrativeText(text)], max_characters=30, split_on_sentences=True))
+    )
+
+    assert without == [
+        "This is a test string. This is",
+        "the second sentence. Here is",
+        "the third.",
+    ]
+    assert with_option == [
+        "This is a test string.",
+        "This is the second sentence.",
+        "Here is the third.",
+    ]
+
+
+def test_the_option_is_available_by_strategy_name_and_from_a_partitioner():
+    dispatched = chunk([NarrativeText(PROSE)], "basic", max_characters=130, split_on_sentences=True)
+    partitioned = partition_text(
+        text=PROSE, chunking_strategy="basic", max_characters=130, split_on_sentences=True
+    )
+
+    assert len(dispatched) > 1
+    assert all(_ends_sentence(t) for t in _texts(dispatched))
+    assert _texts(partitioned) == _texts(dispatched)
+
+
+@pytest.mark.parametrize(("arg", "expected"), [(True, True), (False, False), (None, False)])
+def test_the_option_is_off_by_default(arg: bool | None, expected: bool):
+    opts = ChunkingOptions(split_on_sentences=arg)
+
+    assert opts.split_on_sentences is expected
+    assert (opts.split_prose is not opts.split) is expected
+
+
+def test_chunking_does_not_run_the_sentence_model_unless_asked(monkeypatch: pytest.MonkeyPatch):
+    def fail(text: str):
+        raise AssertionError("sentence model should not be used")
+
+    monkeypatch.setattr(tokenize, "sentence_ends", fail)
+
+    # -- neither when the option is off nor when there is nothing to split --
+    assert len(chunk_elements([NarrativeText(PROSE)], max_characters=100)) > 1
+    assert len(chunk_elements([NarrativeText("Fits.")], split_on_sentences=True)) == 1
+
+
+# -- limits and fallback -------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("max_characters", [70, 100, 130, 200])
+def test_chunks_are_whole_sentences_and_no_text_is_lost(max_characters: int):
+    chunks = _texts(
+        chunk_elements(
+            [NarrativeText(PROSE)], max_characters=max_characters, split_on_sentences=True
+        )
+    )
+
+    assert all(len(t) <= max_characters for t in chunks)
+    assert all(_ends_sentence(t) for t in chunks)
+    assert " ".join(chunks) == PROSE
+
+
+def test_it_fills_the_window_with_as_many_sentences_as_fit():
+    text = "One is here. Two is here. Three is here. Four is here."
+
+    chunks = _texts(chunk_elements([Text(text)], max_characters=26, split_on_sentences=True))
+
+    # -- the second sentence ends one character before the limit --
+    assert chunks == ["One is here. Two is here.", "Three is here.", "Four is here."]
+
+
+def test_a_sentence_ending_exactly_at_the_limit_is_kept_whole():
+    text = "One is here. Two is here. Three is here."
+
+    chunks = _texts(chunk_elements([Text(text)], max_characters=25, split_on_sentences=True))
+
+    assert chunks == ["One is here. Two is here.", "Three is here."]
+
+
+def test_a_sentence_too_long_for_a_chunk_is_split_between_words():
+    long_sentence = "This sentence " + "goes on and on " * 10 + "until it stops."
+    text = f"Short one. {long_sentence} Last one."
+
+    chunks = _texts(chunk_elements([Text(text)], max_characters=60, split_on_sentences=True))
+
+    assert chunks[0] == "Short one."
+    assert all(len(t) <= 60 for t in chunks)
+    assert " ".join(chunks) == text
+
+
+def test_text_without_sentences_is_split_as_it_is_without_the_option():
+    text = "alpha beta gamma delta " * 40
+
+    assert _texts(
+        chunk_elements([Text(text)], max_characters=100, split_on_sentences=True)
+    ) == _texts(chunk_elements([Text(text)], max_characters=100))
+
+
+# -- overlap -------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("overlap", [1, 2, 20, 60])
+def test_it_applies_overlap_and_still_ends_chunks_on_a_sentence(overlap: int):
+    chunks = _texts(
+        chunk_elements(
+            [NarrativeText(PROSE)], max_characters=140, overlap=overlap, split_on_sentences=True
+        )
+    )
+
+    assert len(chunks) > 2
+    assert all(len(t) <= 140 for t in chunks)
+    assert all(_ends_sentence(t) for t in chunks)
+    for previous, current in zip(chunks, chunks[1:]):
+        tail = previous[-(overlap - 1) :].lstrip() if overlap > 1 else ""
+        assert current.startswith(tail)
+        # -- what follows the overlap continues exactly where the previous chunk stopped --
+        assert f"{previous} {current[len(tail) :].lstrip()}" in PROSE
+
+
+def test_a_carried_prefix_is_never_emitted_as_a_chunk_by_itself():
+    long_sentence = "word " * 30 + "end."
+    elements = [Text("First element is here."), Text(long_sentence)]
+
+    chunks = _texts(
+        chunk_elements(
+            elements, max_characters=60, overlap=20, overlap_all=True, split_on_sentences=True
+        )
+    )
+
+    assert chunks[0] == "First element is here."
+    assert "word" in chunks[1]
+
+
+# -- tokens --------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("overlap", [0, 4])
+def test_it_respects_sentences_when_chunking_by_tokens(word_token_counter_: Mock, overlap: int):
+    # -- one token per word --
+    chunks = _texts(
+        chunk_elements(
+            [NarrativeText(PROSE)],
+            max_tokens=20,
+            tokenizer="cl100k_base",
+            overlap=overlap,
+            split_on_sentences=True,
+        )
+    )
+
+    assert len(chunks) > 2
+    assert all(len(t.split()) <= 20 for t in chunks)
+    assert all(_ends_sentence(t) for t in chunks)
+    # -- removing the overlap leaves the original text --
+    assert " ".join([chunks[0], *(" ".join(t.split()[overlap:]) for t in chunks[1:])]) == PROSE
+
+
+def test_a_sentence_with_too_many_tokens_is_split_between_words(word_token_counter_: Mock):
+    text = "Short one. " + "word " * 25 + "end. Last one."
+
+    chunks = _texts(
+        chunk_elements(
+            [Text(text)], max_tokens=10, tokenizer="cl100k_base", split_on_sentences=True
+        )
+    )
+
+    assert chunks[0] == "Short one."
+    assert all(len(t.split()) <= 10 for t in chunks)
+    assert " ".join(chunks) == text
+
+
+# -- content the option doesn't apply to ---------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "element",
+    [
+        Table("Mr. Lee owes. Total is due. " * 10),
+        CodeSnippet("# Load it. Then save it.\nx = load()\n" * 10),
+    ],
+)
+def test_tables_and_code_are_split_as_they_are_without_the_option(element: Element):
+    assert _texts(chunk_elements([element], max_characters=80, split_on_sentences=True)) == _texts(
+        chunk_elements([element], max_characters=80)
+    )
+
+
+# -- languages -----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "今天天气很好。我们去公园散步。你想一起来吗？",
+            ["今天天气很好。", "我们去公园散步。", "你想一起来吗？"],
+        ),
+        ("यह पहला वाक्य है। यह दूसरा है।", ["यह पहला वाक्य है।", "यह दूसरा है।"]),
+        ("¿Cómo estás hoy? El Sr. García llegó.", ["¿Cómo estás hoy?", "El Sr. García llegó."]),
+    ],
+)
+def test_it_finds_sentences_in_other_languages(text: str, expected: list[str]):
+    longest = max(len(t) for t in expected)
+
+    chunks = _texts(chunk_elements([Text(text)], max_characters=longest, split_on_sentences=True))
+
+    assert chunks == expected
+
+
+def test_overlap_does_not_add_a_space_between_sentences_that_have_none():
+    text = "今天天气很好。我们去公园散步。你想一起来吗？"
+
+    chunks = _texts(
+        chunk_elements([Text(text)], max_characters=12, overlap=4, split_on_sentences=True)
+    )
+
+    assert chunks[1] == "很好。我们去公园散步。"
+
+
+# -- amount of work ------------------------------------------------------------------------------
+
+
+def test_the_text_examined_for_a_split_does_not_grow_with_the_text_that_follows(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    examined: list[int] = []
+    sentence_ends = tokenize.sentence_ends
+
+    def spy(text: str) -> list[int]:
+        examined.append(len(text))
+        return sentence_ends(text)
+
+    monkeypatch.setattr(tokenize, "sentence_ends", spy)
+    split = _TextSplitter(ChunkingOptions(max_characters=500), split_on_sentences=True)
+
+    fragment, _ = split(f"{PROSE} " * 1_000)
+
+    assert _ends_sentence(fragment)
+    assert sum(examined) < 1_000
+
+
+def test_it_looks_further_back_only_when_the_last_sentence_is_long(monkeypatch: pytest.MonkeyPatch):
+    opts = ChunkingOptions(max_characters=10_000)
+    split = _TextSplitter(opts, split_on_sentences=True)
+
+    fragment, remainder = split("Short one. " + "word " * 4_000)
+    assert fragment == "Short one."
+    assert remainder.startswith("word word")
+
+    # -- but not without limit --
+    opts = ChunkingOptions(max_characters=4 * SENTENCE_LOOKBACK_MAX_CHARS)
+    split = _TextSplitter(opts, split_on_sentences=True)
+    fragment, _ = split("Short one. " + "word " * SENTENCE_LOOKBACK_MAX_CHARS)
+    assert len(fragment) > 3 * SENTENCE_LOOKBACK_MAX_CHARS

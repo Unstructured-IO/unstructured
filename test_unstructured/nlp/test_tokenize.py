@@ -570,3 +570,23 @@ def test_the_install_lock_serializes_separate_process_groups(tmp_path: Path):
     assert [worker.returncode for worker in workers] == [0, 0], output
     installs = list(logs.iterdir())
     assert len(installs) == 1, "exactly one worker may install, got " + repr(output)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("", []),
+        ("No closing punctuation here", []),
+        ("Dr. Smith left. He was late.", ["Dr. Smith left.", "He was late."]),
+        (
+            "It cost $3.50 in the U.S. last year. OK?",
+            ["It cost $3.50 in the U.S. last year.", "OK?"],
+        ),
+        ("Unfinished at the end. And then", ["Unfinished at the end."]),
+        ("第一句。「第二句！」第三句", ["第一句。", "「第二句！」"]),
+    ],
+)
+def test_sentence_ends(text: str, expected: list[str]):
+    ends = tokenize.sentence_ends(text)
+    starts = [0, *ends]
+    assert [text[start:end].strip() for start, end in zip(starts, ends)] == expected

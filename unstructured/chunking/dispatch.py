@@ -80,6 +80,9 @@ def add_chunking_strategy(func: Callable[_P, list[Element]]) -> Callable[_P, lis
             + "\n\t\t\tDefault: True. When True, Table/TableChunk elements are always"
             + "\n\t\t\tstaged in their own pre-chunk. Set to False to allow tables to"
             + "\n\t\t\tshare pre-chunks with adjacent non-table elements."
+            + "\n\t\tsplit_on_sentences"
+            + "\n\t\t\tDefault: False. When True, text too long for one chunk is split"
+            + "\n\t\t\tat the end of a sentence when possible."
         )
 
     @functools.wraps(func)
