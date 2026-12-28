@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import os
 import shutil
 from pathlib import Path
 
@@ -64,10 +65,12 @@ def test_partition_org_adds_only_the_fields_the_file_has():
     ]
 
 
-def test_partition_org_works_when_the_install_path_has_a_percent_escape(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+# -- a file name can't contain "?" on Windows --
+@pytest.mark.parametrize("folder", ["a%2Fb", "a#b", *(["a?b"] if os.name != "nt" else [])])
+def test_partition_org_works_when_the_install_path_has_url_characters(
+    folder: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    template = tmp_path / "a%2Fb" / ORG_TO_HTML_TEMPLATE.name
+    template = tmp_path / folder / ORG_TO_HTML_TEMPLATE.name
     template.parent.mkdir()
     shutil.copyfile(ORG_TO_HTML_TEMPLATE, template)
     monkeypatch.setattr(file_conversion, "ORG_TO_HTML_TEMPLATE", template)

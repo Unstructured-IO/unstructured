@@ -21,8 +21,10 @@ def convert_file_to_text(filename: str, source_format: str, target_format: str) 
 
     # -- Pandoc reads the title, author, date and abstract of an Org file as document metadata, and
     # -- only writes metadata when a template asks for it. Pandoc also percent-decodes the template
-    # -- path, so a "%" in it must be escaped --
-    template_path = str(ORG_TO_HTML_TEMPLATE).replace("%", "%25")
+    # -- path, and older versions (such as 2.19) end it at "#" or "?", so those are escaped --
+    template_path = (
+        str(ORG_TO_HTML_TEMPLATE).replace("%", "%25").replace("#", "%23").replace("?", "%3F")
+    )
     extra_args = (
         [f"--template={template_path}"] if (source_format, target_format) == ("org", "html") else []
     )
