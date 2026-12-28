@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+from io import BufferedReader
 from typing import IO, Any, Optional, Sequence
 
 import requests
@@ -10,7 +11,7 @@ from unstructured_client.utils import retries
 
 from unstructured.documents.elements import Element
 from unstructured.logger import logger
-from unstructured.partition.common.common import exactly_one
+from unstructured.partition.common.common import convert_to_bytes, exactly_one
 from unstructured.staging.base import elements_from_dicts, elements_from_json
 from unstructured.telemetry import partition_runtime_telemetry
 
@@ -115,8 +116,6 @@ def partition_via_api(
     # Note(austin) - the sdk takes the base url, but we have the full api_url
     # For consistency, just strip off the path when it's given
     base_url = api_url[:-19] if "/general/v0/general" in api_url else api_url
-    sdk = UnstructuredClient(api_key_auth=api_key, server_url=base_url)
-
     # -- `content_type` lives on `PartitionParameters` (a multipart form field) across the
     # -- advertised SDK range (`>=0.25.9`); `shared.Files` only gains the field in 0.26.0+, so
     # -- passing it there raises TypeError on the declared minimum SDK. Leave it unset when the
@@ -140,49 +139,64 @@ def partition_via_api(
         else {"content_type": content_type}
     )
 
-    if filename is not None:
-        with open(filename, "rb") as f:
-            files = shared.Files(
-                content=f.read(),
-                file_name=filename,
-            )
+    sdk = UnstructuredClient(api_key_auth=api_key, server_url=base_url)
+    # SDK 0.25.9 exposes the sync transport but lacks context manager methods.
+    with contextlib.ExitStack() as stack:
+        if hasattr(type(sdk), "__enter__"):
+            stack.enter_context(sdk)
+        else:
+            stack.callback(sdk.sdk_configuration.client.close)
+        # The split-PDF hook wraps the HTTP transport without forwarding close().
+        transport = getattr(sdk.sdk_configuration.client, "_transport", None)
+        inner = getattr(transport, "base_transport", None)
+        if inner is not None:
+            stack.callback(inner.close)
+        if filename is not None:
+            with open(filename, "rb") as f:
+                files = shared.Files(
+                    content=f.read(),
+                    file_name=filename,
+                )
 
-    elif file is not None:
-        if metadata_filename is None:
+        elif file is not None:
+            if metadata_filename is None:
+                raise ValueError(
+                    "If file is specified in partition_via_api, "
+                    "metadata_filename must be specified as well.",
+                )
+            content = (
+                file
+                if isinstance(file, (BufferedReader, bytes, bytearray, str))
+                else convert_to_bytes(file)
+            )
+            files = shared.Files(content=content, file_name=metadata_filename)
+
+        req = operations.PartitionRequest(
+            partition_parameters=shared.PartitionParameters(
+                files=files, **content_type_kwargs, **request_kwargs
+            )
+        )
+
+        retries_config = get_retries_config(
+            retries_connection_errors=retries_connection_errors,
+            retries_exponent=retries_exponent,
+            retries_initial_interval=retries_initial_interval,
+            retries_max_elapsed_time=retries_max_elapsed_time,
+            retries_max_interval=retries_max_interval,
+            sdk=sdk,
+        )
+
+        response = sdk.general.partition(
+            request=req,
+            retries=retries_config,
+        )
+
+        if response.status_code == 200:
+            return elements_from_json(text=response.raw_response.text)
+        else:
             raise ValueError(
-                "If file is specified in partition_via_api, "
-                "metadata_filename must be specified as well.",
+                f"Receive unexpected status code {response.status_code} from the API.",
             )
-        files = shared.Files(content=file, file_name=metadata_filename)
-
-    req = operations.PartitionRequest(
-        partition_parameters=shared.PartitionParameters(
-            files=files,
-            **content_type_kwargs,
-            **request_kwargs,
-        )
-    )
-
-    retries_config = get_retries_config(
-        retries_connection_errors=retries_connection_errors,
-        retries_exponent=retries_exponent,
-        retries_initial_interval=retries_initial_interval,
-        retries_max_elapsed_time=retries_max_elapsed_time,
-        retries_max_interval=retries_max_interval,
-        sdk=sdk,
-    )
-
-    response = sdk.general.partition(
-        request=req,
-        retries=retries_config,
-    )
-
-    if response.status_code == 200:
-        return elements_from_json(text=response.raw_response.text)
-    else:
-        raise ValueError(
-            f"Receive unexpected status code {response.status_code} from the API.",
-        )
 
 
 def get_retries_config(
@@ -298,13 +312,14 @@ def partition_multiple_via_api(
     Parameters
     ----------
     filenames
-        A list of strings defining the target filename paths.
+        A nonempty list of strings defining the target filename paths. Specify exactly one
+        of filenames and files.
     content_types
         A list of strings defining the file contents in MIME types.
     files
-        A list of file-like object using "rb" mode --> open(filename, "rb").
-    metadata_filename
-        When file is not None, the filename (string) to store in element metadata. E.g. "foo.txt"
+        A nonempty sequence of file-like objects using "rb" mode --> open(filename, "rb").
+    metadata_filenames
+        When files is not None, the filenames to store in element metadata, one per file.
     api_url
         The URL for the Unstructured API. Defaults to the hosted Unstructured API.
     api_key
@@ -313,6 +328,12 @@ def partition_multiple_via_api(
         Additional parameters to pass to the data field of the request to the Unstructured API.
         For example the `strategy` parameter.
     """
+    if (filenames is None) == (files is None):
+        raise ValueError("Exactly one of filenames or files must be specified.")
+    documents = filenames if filenames is not None else files
+    if documents is None or len(documents) == 0:
+        raise ValueError("At least one document must be specified in filenames or files.")
+
     headers = {
         "ACCEPT": "application/json",
         _API_KEY_HEADER: api_key,
@@ -332,7 +353,7 @@ def partition_multiple_via_api(
         )
 
     if filenames is not None:
-        if content_types and len(content_types) != len(filenames):
+        if content_types is not None and len(content_types) != len(filenames):
             raise ValueError("content_types and filenames must have the same length.")
 
         with contextlib.ExitStack() as stack:
@@ -353,7 +374,7 @@ def partition_multiple_via_api(
                 )
 
     elif files is not None:
-        if content_types and len(content_types) != len(files):
+        if content_types is not None and len(content_types) != len(files):
             raise ValueError("content_types and files must have the same length.")
 
         if not metadata_filenames:
