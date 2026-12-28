@@ -415,6 +415,45 @@ def test_partition_xml_keeps_the_text_around_a_comment_or_processing_instruction
     assert [e.text for e in elements] == ["alpha beta", "gamma delta"]
 
 
+_ENTITY_DOCTYPE = '<!DOCTYPE doc [<!ENTITY product "Acme"><!ENTITY version "4.2">]>'
+
+
+@pytest.mark.parametrize("xml_path", [None, ".//p"])
+@pytest.mark.parametrize(
+    ("content", "expected_text"),
+    [
+        ("Install &product; on each host.", "Install &product; on each host."),
+        ("&product; runs on each host.", "&product; runs on each host."),
+        ("Install &product; &version; now", "Install &product; &version; now"),
+        ("&product;&version;", "&product;&version;"),
+        ("Run <b>the &product; tool</b> now.", "Run the &product; tool now."),
+        ("Run <b>it</b> with &product; now.", "Run it with &product; now."),
+        ("Run &product; <b>twice</b>.", "Run &product; twice."),
+        ("Run <!-- c -->&product; now.", "Run &product; now."),
+    ],
+)
+def test_partition_xml_keeps_the_text_around_an_entity_reference(
+    content: str, expected_text: str, xml_path: str | None
+):
+    xml_text = f"{_ENTITY_DOCTYPE}<doc><p>{content}</p><p>Second.</p></doc>"
+
+    elements = partition_xml(text=xml_text, xml_path=xml_path)
+
+    assert [e.text for e in elements] == [expected_text, "Second."]
+
+
+def test_partition_xml_keeps_the_text_after_an_entity_from_an_external_dtd():
+    xml_text = (
+        '<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN"'
+        ' "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd">'
+        "<html><body><p>Open from 9&nbsp;am to 5&nbsp;pm on weekdays.</p></body></html>"
+    )
+
+    elements = partition_xml(text=xml_text)
+
+    assert [e.text for e in elements] == ["Open from 9&nbsp;am to 5&nbsp;pm on weekdays."]
+
+
 class _TrickleFile(io.RawIOBase):
     """A file whose reads return at most `size` bytes, so text is split across parser reads."""
 
@@ -443,6 +482,27 @@ def test_partition_xml_does_not_depend_on_where_the_parser_reads_end(read_size: 
     texts = list(get_leaf_elements(None, _TrickleFile(xml, read_size), None, None))
 
     assert texts == ["Intro bold and café & more.", "Alice", "12", "tail text end."]
+
+
+@pytest.mark.parametrize("read_size", [1, 2, 3, 7])
+def test_partition_xml_reads_entity_references_wherever_the_parser_reads_end(read_size: int):
+    xml = (
+        f"{_ENTITY_DOCTYPE}<doc>&product; intro<record><name>Alice &version; B</name>"
+        "<price>12</price></record>&product; between &version;<record><name>Bob</name>"
+        "<price>&version;</price></record> end &product;</doc>"
+    ).encode()
+
+    texts = list(get_leaf_elements(None, _TrickleFile(xml, read_size), None, None))
+
+    assert texts == [
+        "&product; intro",
+        "Alice &version; B",
+        "12",
+        "&product; between &version;",
+        "Bob",
+        "&version;",
+        " end &product;",
+    ]
 
 
 def _whitespace_records(count: int) -> bytes:
