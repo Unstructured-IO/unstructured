@@ -149,8 +149,19 @@ def detect_file_encoding(
         None,
     )
     encoding = bom_encoding
-    # -- Pure ASCII keeps its detected `ascii` label. NUL is excluded because BOM-less UTF-16/32
-    # -- pads ASCII characters with NUL bytes, which UTF-8 also accepts.
+    # -- Pure ASCII is read as ASCII. The detector can take a short ASCII file for Shift JIS 2004
+    # -- or UTF-16, which turns "~" into an overline or the whole text into other characters. The
+    # -- 7-bit encodings are still left to it: ISO-2022 switches with ESC and HZ with "~{" "~}".
+    # -- NUL is excluded because BOM-less UTF-16/32 pads ASCII characters with NUL bytes.
+    if (
+        encoding is None
+        and byte_data.isascii()
+        and b"\x00" not in byte_data
+        and b"\x1b" not in byte_data
+        and not (b"~{" in byte_data and b"~}" in byte_data)
+    ):
+        encoding = "ascii"
+    # -- NUL is excluded here for the same reason: UTF-8 also accepts it.
     if encoding is None and not byte_data.isascii() and b"\x00" not in byte_data:
         # Valid UTF-8 is structurally unlikely by accident, while permissive single-byte
         # codecs accept anything. Detectors can still prefer one at full confidence when

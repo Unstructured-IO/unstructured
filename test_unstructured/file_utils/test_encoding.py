@@ -169,3 +169,14 @@ def test_read_response_text_prefers_an_explicit_encoding_to_the_declared_charset
 def test_read_response_text_decodes_an_explicit_encoding_strictly():
     with pytest.raises(UnicodeDecodeError):
         read_response_text(http_response(b"caf\xe9", "text/html"), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "content",
+    [b"~~~\nx = 1\n~~~\n", b"~/.config\n~/.cache\n", b"x\\y\\z\n", b"H~2~O and ~~gone~~\n"],
+)
+def test_detect_file_encoding_reads_pure_ascii_as_ascii(content: bytes):
+    encoding, text = detect_file_encoding(file=content)
+
+    assert encoding == "ascii"
+    assert text == content.decode("ascii")
