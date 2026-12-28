@@ -102,6 +102,79 @@ def test_skip_table_chunking_does_not_combine_table_with_adjacent_text():
     assert chunks[1].text == table_text.strip()
 
 
+@pytest.mark.parametrize("image_type", ["Figure", "Image"])
+def test_skip_element_types_keeps_empty_images_between_sections(image_type: str) -> None:
+    """A skipped image retains its payload and separates even short, combinable sections."""
+    image = Image("", metadata=ElementMetadata(image_base64="payload"))
+    elements = [Title("A"), Text("Before"), image, Title("B"), Text("After")]
+
+    before, middle, after = chunk_by_title(
+        elements,
+        skip_element_types=[image_type],
+        include_orig_elements=False,
+        overlap=3,
+        overlap_all=True,
+    )
+
+    assert isinstance(before, CompositeElement)
+    assert before.text == "A\n\nBefore"
+    assert middle is image
+    assert middle.metadata.image_base64 == "payload"
+    assert isinstance(after, CompositeElement)
+    assert after.text == "B\n\nAfter"
+
+
+def test_skip_element_types_passes_consecutive_elements_through_in_order() -> None:
+    """Selected types bypass splitting and combining, even with table isolation disabled."""
+    table = Table("cell " * 20)
+    checkbox = CheckBox(checked=True)
+
+    first, second, last = chunk_by_title(
+        iter([table, checkbox, Text("After")]),
+        skip_element_types=["Table", "CheckBox"],
+        isolate_table=False,
+        max_characters=20,
+    )
+
+    assert first is table
+    assert second is checkbox
+    assert isinstance(last, CompositeElement)
+    assert last.text == "After"
+
+
+def test_skip_element_types_starts_a_fresh_page_tracker_after_a_skipped_element() -> None:
+    """A run starting without a page number uses page one just as a new document would."""
+    elements = [
+        Text("Before", metadata=ElementMetadata(page_number=2)),
+        Image("Figure"),
+        Text("After"),
+        Text("Next page", metadata=ElementMetadata(page_number=2)),
+    ]
+
+    chunks = chunk_by_title(elements, skip_element_types=["Image"], multipage_sections=False)
+
+    assert [chunk.text for chunk in chunks] == ["Before", "Figure", "After", "Next page"]
+
+
+def test_iter_chunks_by_title_captures_skip_types_before_iteration() -> None:
+    """Changing the input list later does not change how a document is chunked."""
+    image = Image("Figure")
+    elements = iter([image])
+    skip_types = ["Image"]
+
+    chunks = iter_chunks_by_title(elements, skip_element_types=skip_types)
+    skip_types.clear()
+
+    assert next(chunks) is image
+
+
+@pytest.mark.parametrize("invalid", ["Image", [None]])
+def test_skip_element_types_rejects_invalid_types_eagerly(invalid: Any) -> None:
+    """Invalid type lists fail before consuming any elements from a lazy source."""
+    with pytest.raises(ValueError, match="skip_element_types"):
+        iter_chunks_by_title([], skip_element_types=invalid)
+
+
 def test_it_repeats_table_headers_by_default_but_can_opt_out():
     table_html = (
         "<table>"
@@ -452,6 +525,18 @@ def test_add_chunking_strategy_respects_max_characters():
         assert len(chunk_element.text) <= 100
     assert chunk_elements != elements
     assert chunk_elements == chunks
+
+
+def test_add_chunking_strategy_forwards_skip_element_types() -> None:
+    """A partitioner can keep headings separate from the body via the by-title strategy."""
+    chunks = partition_html(
+        text="<h1>Introduction</h1><p>First paragraph.</p>",
+        chunking_strategy="by_title",
+        skip_element_types=["Title"],
+    )
+
+    assert [chunk.category for chunk in chunks] == ["Title", "CompositeElement"]
+    assert [chunk.text for chunk in chunks] == ["Introduction", "First paragraph."]
 
 
 def test_add_chunking_strategy_forwards_repeat_table_headers():

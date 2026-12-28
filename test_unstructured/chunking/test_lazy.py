@@ -184,7 +184,8 @@ _BY_TITLE_OPTION_SETS = [
     # -- default combines up to `max_characters`, which puts them right back together. Suppress
     # -- combining to see the soft maximum at all.
     ("soft_max", {"new_after_n_chars": 100, "combine_text_under_n_chars": 0}),
-    # -- and these two options are by-title's alone --
+    # -- these options are by-title's alone --
+    ("skip_titles", {"skip_element_types": ["Title"]}),
     ("no_combining", {"combine_text_under_n_chars": 0}),
     ("break_on_page_boundary", {"multipage_sections": False}),
 ]
