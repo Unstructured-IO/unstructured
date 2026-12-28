@@ -788,6 +788,9 @@ def test_partition_email_reads_an_attachment_with_few_non_ASCII_bytes_when_its_e
         ),
         ('<meta charset=\n"windows-1252">', "Set to 20°C or 25°C", None, "Set to 20°C or 25°C"),
         ('<meta charset="iso-8859-1">', "It was 21°C today.", None, "It was 21°C today."),
+        # -- as in browsers, ISO-8859-1 is read as Windows-1252 --
+        ('<meta charset="iso-8859-1">', "Please don’t reply.", None, "Please don’t reply."),
+        ('<meta charset="latin1">', "Wait…then pay 40€", None, "Wait…then pay 40€"),
         # -- a declaration inside a comment does not count --
         ('<!--<meta charset="big5">-->', "It was 21°C today.", None, "It was 21\ufffdC today."),
         # -- the caller's encoding takes precedence over the document's --
@@ -817,6 +820,61 @@ def test_partition_email_uses_the_declared_encoding_of_an_HTML_attachment(
     )
 
     assert [e.text for e in elements if e.metadata.filename == "notes.html"] == [expected]
+
+
+@pytest.mark.parametrize(
+    ("subtype", "content", "expected"),
+    [
+        # -- 0x81 is not defined in Windows-1252, so this can only be ISO-8859-1 --
+        (
+            "html",
+            b'<html><meta charset="iso-8859-1"><p>It was 21\xb0C\x81 today.</p></html>',
+            "It was 21°C\x81 today.",
+        ),
+        # -- "똠" is in cp949 but not in EUC-KR --
+        (
+            "html",
+            '<html><meta charset="euc-kr"><p>Room 7: 똠</p></html>'.encode("cp949"),
+            "Room 7: 똠",
+        ),
+        # -- XML is read in exactly the encoding it declares: 0x92 is a control character here --
+        (
+            "xml",
+            b'<?xml version="1.0" encoding="iso-8859-1"?><a>Room\x927 is 21\xb0C</a>',
+            "Room\x927 is 21°C",
+        ),
+    ],
+)
+def test_partition_email_reads_a_declared_encoding_as_its_superset_only_in_HTML_and_when_valid(
+    subtype: str, content: bytes, expected: str
+):
+    msg = EmailMessage()
+    msg.set_content("See the attached file.")
+    msg.add_attachment(content, maintype="text", subtype=subtype, filename=f"notes.{subtype}")
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()), process_attachments=True)
+
+    assert [e.text for e in elements if e.metadata.filename == f"notes.{subtype}"] == [expected]
+
+
+def test_partition_email_does_not_retry_an_attachment_after_a_memory_error(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    msg = EmailMessage()
+    msg.set_content("See the attached file.")
+    content = "個人情報の取り扱いについてご案内します。".encode("shift_jis")
+    msg.add_attachment(content, maintype="text", subtype="plain", filename="notes.txt")
+    calls: list[Any] = []
+
+    def raise_memory_error(**kwargs: Any):
+        calls.append(kwargs)
+        raise MemoryError
+
+    monkeypatch.setattr("unstructured.partition.auto.partition", raise_memory_error)
+
+    with pytest.raises(MemoryError):
+        partition_email(file=io.BytesIO(msg.as_bytes()), process_attachments=True)
+    assert len(calls) == 1
 
 
 def test_partition_email_partitions_an_html_part_with_quoted_printable_encoded_ISO_8859_1_charset():

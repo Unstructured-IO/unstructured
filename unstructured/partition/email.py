@@ -25,6 +25,7 @@ from dateutil import parser
 
 from unstructured.documents.elements import Element, ElementMetadata
 from unstructured.file_utils.encoding import (
+    HTML_CODEC_SUPERSETS,
     HTML_DECLARED_CODECS,
     detect_file_encoding,
     find_html_declared_encoding,
@@ -86,9 +87,16 @@ def _is_ascii(charset: str) -> bool:
 
 
 def _declared_encoding(document: bytes, subtype: str) -> str | None:
-    """The encoding declared by an HTML or XML attachment, if it can decode the document."""
+    """The encoding to read an HTML or XML attachment in, if it declares one that can decode it.
+
+    As in browsers, an HTML document is read in the larger Windows encoding when it declares one
+    that has such a superset, e.g. "’" in a document that declares ISO-8859-1. The declared encoding
+    is the fallback, because Windows-1252 leaves five bytes undefined.
+    """
+    supersets: dict[str, str] = {}
     if subtype == "html":
         encoding = find_html_declared_encoding(document)
+        supersets = {**HTML_CODEC_SUPERSETS, "iso8859-1": "cp1252"}
     elif subtype == "xml":
         encoding = find_xml_declared_encoding(document)
     else:
@@ -99,12 +107,19 @@ def _declared_encoding(document: bytes, subtype: str) -> str | None:
         # -- An ASCII declaration cannot be UTF-16 or UTF-32, even if decoding succeeds.
         # -- Include Latin-1 explicitly since attachments lack the HTTP Latin-1 default. --
         codec = codecs.lookup(encoding).name
-        if codec not in HTML_DECLARED_CODECS and codec != "iso8859-1":
-            return None
-        document.decode(codec)
     except (LookupError, ValueError):
         return None
-    return encoding
+    if codec not in HTML_DECLARED_CODECS and codec != "iso8859-1":
+        return None
+
+    for candidate in (supersets.get(codec), codec):
+        if candidate:
+            try:
+                document.decode(candidate)
+                return candidate
+            except UnicodeDecodeError:
+                pass
+    return None
 
 
 def _part_content(part: MIMEPart) -> str | bytes | Message:
@@ -686,11 +701,13 @@ class _AttachmentPartitioner:
                 # -- cause is raised again by this second attempt. --
                 try:
                     elements = partition_bytes(payload, encoding=encoding)
-                except Exception as e:
+                except MemoryError:
+                    raise
+                except Exception:
                     logger.debug(
-                        "Partitioning attachment %s from its text, not its original bytes: %s",
+                        "Partitioning attachment %s from its text, not its original bytes",
                         self._attachment_file_name,
-                        type(e).__name__,
+                        exc_info=True,
                     )
                     # -- Without libmagic or a filename even the recovered plain text can be
                     # -- unrecognizable. Keep the part's type for this retry only. --
