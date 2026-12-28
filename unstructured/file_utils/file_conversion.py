@@ -20,11 +20,11 @@ def convert_file_to_text(filename: str, source_format: str, target_format: str) 
     import pypandoc
 
     # -- Pandoc reads the title, author, date and abstract of an Org file as document metadata, and
-    # -- only writes metadata when a template asks for it --
+    # -- only writes metadata when a template asks for it. Pandoc also percent-decodes the template
+    # -- path, so a "%" in it must be escaped --
+    template_path = str(ORG_TO_HTML_TEMPLATE).replace("%", "%25")
     extra_args = (
-        [f"--template={ORG_TO_HTML_TEMPLATE}"]
-        if (source_format, target_format) == ("org", "html")
-        else []
+        [f"--template={template_path}"] if (source_format, target_format) == ("org", "html") else []
     )
 
     try:

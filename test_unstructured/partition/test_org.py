@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import io
+import shutil
 from pathlib import Path
 
+import pytest
 from pytest_mock import MockFixture
 
 from test_unstructured.unit_utils import (
@@ -12,6 +14,8 @@ from test_unstructured.unit_utils import (
 )
 from unstructured.chunking.title import chunk_by_title
 from unstructured.documents.elements import NarrativeText, Text, Title
+from unstructured.file_utils import file_conversion
+from unstructured.file_utils.file_conversion import ORG_TO_HTML_TEMPLATE
 from unstructured.partition.org import partition_org
 
 
@@ -58,6 +62,17 @@ def test_partition_org_adds_only_the_fields_the_file_has():
         Text("Jane Doe"),
         NarrativeText("The first tables move in March."),
     ]
+
+
+def test_partition_org_works_when_the_install_path_has_a_percent_escape(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    template = tmp_path / "a%2Fb" / ORG_TO_HTML_TEMPLATE.name
+    template.parent.mkdir()
+    shutil.copyfile(ORG_TO_HTML_TEMPLATE, template)
+    monkeypatch.setattr(file_conversion, "ORG_TO_HTML_TEMPLATE", template)
+
+    assert partition_org(file=io.BytesIO(b"#+TITLE: Migration plan\n")) == [Title("Migration plan")]
 
 
 # -- .metadata.filename --------------------------------------------------------------------------
