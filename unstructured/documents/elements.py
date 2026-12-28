@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import cached_property
 from types import MappingProxyType
-from typing import Any, Callable, FrozenSet, Iterator, Optional, Sequence, cast
+from typing import Any, Callable, FrozenSet, Iterator, Literal, Optional, Sequence, cast
 
 from typing_extensions import ParamSpec, TypeAlias, TypedDict
 
@@ -472,13 +472,21 @@ class ElementMetadata:
         super().__setattr__(__name, __value)
 
     @classmethod
-    def from_dict(cls, meta_dict: dict[str, Any]) -> ElementMetadata:
+    def from_dict(
+        cls,
+        meta_dict: dict[str, Any],
+        *,
+        _decode_orig_elements: Callable[[str], list[Element]] | None = None,
+    ) -> ElementMetadata:
         """Construct from a metadata-dict.
 
         This would generally be a dict formed using the `.to_dict()` method and stored as JSON
         before "rehydrating" it using this method.
         """
-        from unstructured.staging.base import elements_from_base64_gzipped_json
+        from unstructured.staging.base import _OriginalElementsDecoder
+
+        if _decode_orig_elements is None:
+            _decode_orig_elements = _OriginalElementsDecoder().decode
 
         # -- avoid unexpected mutation by working on a copy of provided dict --
         meta_dict = copy.deepcopy(meta_dict)
@@ -492,9 +500,11 @@ class ElementMetadata:
             elif field_name == "data_source":
                 self.data_source = DataSourceMetadata.from_dict(field_value)
             elif field_name == "orig_elements":
-                self.orig_elements = elements_from_base64_gzipped_json(field_value)
+                self.orig_elements = _decode_orig_elements(field_value)
             elif field_name == "key_value_pairs":
-                self.key_value_pairs = _kvform_rehydrate_internal_elements(field_value)
+                self.key_value_pairs = _kvform_rehydrate_internal_elements(
+                    field_value, _decode_orig_elements
+                )
             elif field_name == "text_as_html":
                 # -- serialized elements are untrusted input and this field is an HTML sink, so a
                 # -- value that is not a string cannot be sanitized and is not kept --
@@ -953,9 +963,12 @@ class Element(abc.ABC):
 
 
 class CheckBox(Element):
-    """A checkbox with an attribute indicating whether its checked or not.
+    """A checkbox or radio button with an attribute indicating whether it is checked.
 
-    Primarily used in documents that are forms.
+    Primarily used in documents that are forms. ``control_type`` defaults to ``"checkbox"``;
+    ``"radio"`` preserves the kind of a detected radio button. Only radio buttons add the
+    optional ``control_type`` field to serialized elements, leaving legacy checkbox dictionaries
+    unchanged. Other control types are not supported.
     """
 
     def __init__(
@@ -966,6 +979,8 @@ class CheckBox(Element):
         checked: bool = False,
         metadata: Optional[ElementMetadata] = None,
         detection_origin: Optional[str] = None,
+        *,
+        control_type: Literal["checkbox", "radio"] = "checkbox",
     ):
         metadata = metadata if metadata else ElementMetadata()
         super().__init__(
@@ -976,6 +991,19 @@ class CheckBox(Element):
             detection_origin=detection_origin,
         )
         self.checked: bool = checked
+        self.control_type = control_type
+
+    _control_type: Literal["checkbox", "radio"] = "checkbox"
+
+    @property
+    def control_type(self) -> Literal["checkbox", "radio"]:
+        return self._control_type
+
+    @control_type.setter
+    def control_type(self, value: Literal["checkbox", "radio"]) -> None:
+        if value not in ("checkbox", "radio"):
+            raise ValueError("control_type must be 'checkbox' or 'radio'")
+        self._control_type = value
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, CheckBox):
@@ -983,6 +1011,7 @@ class CheckBox(Element):
         return all(
             (
                 self.checked == other.checked,
+                self.control_type == other.control_type,
                 self.metadata.coordinates == other.metadata.coordinates,
             )
         )
@@ -992,6 +1021,8 @@ class CheckBox(Element):
         out = super().to_dict()
         out["type"] = "CheckBox"
         out["checked"] = self.checked
+        if self.control_type == "radio":
+            out["control_type"] = self.control_type
         out["element_id"] = self.id
         return out
 
@@ -1226,7 +1257,9 @@ TYPE_TO_TEXT_ELEMENT_MAP: dict[str, type[Text]] = {
 }
 
 
-def _kvform_rehydrate_internal_elements(kv_pairs: list[dict[str, Any]]) -> list[FormKeyValuePair]:
+def _kvform_rehydrate_internal_elements(
+    kv_pairs: list[dict[str, Any]], decode_orig_elements: Callable[[str], list[Element]]
+) -> list[FormKeyValuePair]:
     """
     The key_value_pairs metadata field contains (in the vast majority of cases)
     nested Text elements. Those need to be turned from dicts into Elements explicitly,
@@ -1238,11 +1271,11 @@ def _kvform_rehydrate_internal_elements(kv_pairs: list[dict[str, Any]]) -> list[
     for kv_pair in kv_pairs:
         if kv_pair["key"]["custom_element"] is not None:
             (kv_pair["key"]["custom_element"],) = elements_from_dicts(
-                [kv_pair["key"]["custom_element"]]
+                [kv_pair["key"]["custom_element"]], _decode_orig_elements=decode_orig_elements
             )
         if kv_pair["value"] is not None and kv_pair["value"]["custom_element"] is not None:
             (kv_pair["value"]["custom_element"],) = elements_from_dicts(
-                [kv_pair["value"]["custom_element"]]
+                [kv_pair["value"]["custom_element"]], _decode_orig_elements=decode_orig_elements
             )
     return cast(list[FormKeyValuePair], kv_pairs)
 
