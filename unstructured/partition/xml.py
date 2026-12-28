@@ -183,7 +183,7 @@ class _Run:
     whose pieces are referenced rather than copied, so nested inline elements are joined once.
     """
 
-    __slots__ = ("pieces", "has_text", "items", "weight", "size")
+    __slots__ = ("pieces", "has_text", "items", "refs", "weight", "size")
 
     def __init__(self):
         self.pieces: list[str | _Inline] = []
@@ -191,6 +191,8 @@ class _Run:
         self.has_text = False
         # -- inline children with text that is more than whitespace --
         self.items = 0
+        # -- how many of `items` are entity references of the element itself --
+        self.refs = 0
         # -- the pieces held, counting those of inline children, which `pieces` only references --
         self.weight = 0
         # -- the characters of text held, counting those of inline children --
@@ -310,6 +312,7 @@ class _Frame:
             reference = _Run()
             reference.add_text(node.text)
             self.run.add_inline(reference)
+            self.run.refs += 1
             self.run.add_text(node.tail)
             if self.clear:
                 self.element.remove(node)
@@ -372,7 +375,10 @@ def _partition_events(
             if not frame.has_children and run.items:
                 # -- only entity references, as in `<p>&first;&last;</p>`, which are one text --
                 run.has_text = True
-            if not frame.structural and frame.has_children and not run.has_text and run.items > 1:
+            # -- a reference next to a single child, as in `<a><em>guide</em>&nbsp;</a>`, does not
+            # -- make a container of separate texts --
+            children = run.items - run.refs
+            if not frame.structural and frame.has_children and not run.has_text and children > 1:
                 yield from flush()
                 frame.structural = True
             if frame.structural or not stack:

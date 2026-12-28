@@ -465,6 +465,10 @@ def test_partition_xml_keeps_the_text_after_an_entity_from_an_external_dtd():
             "<r><n>x</n><v>1</v></r>&product;<r><n>y</n><v>2</v></r>",
             ["x", "1", "&product;", "y", "2"],
         ),
+        # -- text between blocks joins them, whether or not it holds a reference --
+        ("<p>One.</p>&product; note<p>Two.</p>", ["One.&product; noteTwo."]),
+        # -- a reference does not make a container of an element with a single child --
+        ("<s><p>One.</p>&product;</s><s><p>Two.</p></s>", ["One.&product;", "Two."]),
     ],
 )
 def test_partition_xml_keeps_blocks_apart_around_an_entity_reference(
@@ -475,6 +479,29 @@ def test_partition_xml_keeps_blocks_apart_around_an_entity_reference(
     elements = partition_xml(text=xml_text, xml_path=xml_path)
 
     assert [e.text for e in elements] == expected_texts
+
+
+_SENTENCES_WITH_A_REFERENCE_NEXT_TO_AN_INLINE_ELEMENT = [
+    ("Total: <span><b>5</b>&product;</span> items.", "Total: 5&product; items."),
+    ("Total: <span>&product;<b>5</b></span> items.", "Total: &product;5 items."),
+    ("See <a><em>the guide</em>&product;</a> for <i>more</i>.", "See the guide&product; for more."),
+    ("<b>Run</b> &product;", "Run &product;"),
+    ("&product; <b>Run</b>", "&product; Run"),
+]
+
+
+@pytest.mark.parametrize("xml_path", [None, "."])
+@pytest.mark.parametrize(
+    ("content", "expected_text"), _SENTENCES_WITH_A_REFERENCE_NEXT_TO_AN_INLINE_ELEMENT
+)
+def test_partition_xml_keeps_a_sentence_whole_when_a_reference_is_next_to_an_inline_element(
+    content: str, expected_text: str, xml_path: str | None
+):
+    xml_text = f"{_ENTITY_DOCTYPE}<doc><p>{content}</p><p>Second.</p></doc>"
+
+    elements = partition_xml(text=xml_text, xml_path=xml_path)
+
+    assert [e.text for e in elements] == [expected_text, "Second."]
 
 
 class _TrickleFile(io.RawIOBase):
@@ -538,6 +565,20 @@ def test_partition_xml_keeps_blocks_apart_wherever_the_parser_reads_end(read_siz
     texts = list(get_leaf_elements(None, _TrickleFile(xml, read_size), None, None))
 
     assert texts == ["One.", "&product;", "Two.", "x", "1", "&version;", "y", "2"]
+
+
+@pytest.mark.parametrize("read_size", [1, 2, 3, 7])
+@pytest.mark.parametrize(
+    ("content", "expected_text"), _SENTENCES_WITH_A_REFERENCE_NEXT_TO_AN_INLINE_ELEMENT
+)
+def test_partition_xml_keeps_a_sentence_whole_wherever_the_parser_reads_end(
+    content: str, expected_text: str, read_size: int
+):
+    xml = f"{_ENTITY_DOCTYPE}<doc><p>{content}</p><p>Second.</p></doc>".encode()
+
+    texts = list(get_leaf_elements(None, _TrickleFile(xml, read_size), None, None))
+
+    assert texts == [expected_text, "Second."]
 
 
 def test_partition_xml_does_not_join_many_blocks_because_of_an_entity_reference():
