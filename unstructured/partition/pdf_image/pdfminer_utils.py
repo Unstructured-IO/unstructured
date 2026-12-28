@@ -508,8 +508,25 @@ class _DirectionalPage(LTPage):
         if not self.has_vertical:
             yield from super().group_objects(laparams, objs)
             return
+
+        page_chars = list(objs)
+
+        def direction_at(i: int) -> int:
+            """Keep an isolated rotated symbol in the horizontal line it touches."""
+            char = page_chars[i]
+            direction = _vertical_direction(char)
+            if not direction:
+                return 0
+            neighbors = [page_chars[j] for j in (i - 1, i + 1) if 0 <= j < len(page_chars)]
+            if any(_vertical_direction(other) for other in neighbors):
+                return direction
+            if any(_horizontally_aligned(char, other, laparams) for other in neighbors):
+                return 0
+            return direction
+
         lines: list[LTTextLine] = []
-        for direction, run in groupby(objs, _vertical_direction):
+        for direction, indices in groupby(range(len(page_chars)), direction_at):
+            run = (page_chars[i] for i in indices)
             if direction:
                 lines.extend(_group_vertical_lines(laparams, run))
             else:
@@ -571,6 +588,15 @@ class _DirectionalPage(LTPage):
             for line in upward:
                 if line.word_margin:
                     _add_upward_spaces(line)
+
+
+def _horizontally_aligned(first: LTComponent, second: LTComponent, laparams: LAParams) -> bool:
+    """Apply PDFMiner's horizontal alignment test to adjacent characters."""
+    return (
+        first.is_voverlap(second)
+        and first.voverlap(second) > min(first.height, second.height) * laparams.line_overlap
+        and first.hdistance(second) < max(first.width, second.width) * laparams.char_margin
+    )
 
 
 def _vertically_aligned(first: LTComponent, second: LTComponent, laparams: LAParams) -> bool:

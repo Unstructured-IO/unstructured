@@ -922,6 +922,28 @@ def test_fast_keeps_rotated_digits_with_interior_column_neighbors(content, expec
     assert points[2] == pytest.approx((106, bottom))
 
 
+@pytest.mark.parametrize("matrix", ["0 1 -1 0 116 700", "0 -1 1 0 107 707"])
+@pytest.mark.parametrize(
+    ("before", "after", "expected"),
+    [
+        ("", "1 0 0 1 120 700 Tm ( to continue) Tj", "> to continue"),
+        ("72 700 Td (Press ) Tj", "1 0 0 1 120 700 Tm ( to continue) Tj", "Press > to continue"),
+        ("72 700 Td (Press ) Tj", "", "Press >"),
+        (
+            "72 714 Td (Follow the instructions.) Tj 0 -14 Td (Press ) Tj",
+            "1 0 0 1 120 700 Tm ( to continue) Tj 1 0 0 1 72 686 Tm (and then wait.) Tj",
+            "Follow the instructions. Press > to continue and then wait.",
+        ),
+    ],
+    ids=["start", "middle", "end", "paragraph"],
+)
+def test_fast_keeps_single_rotated_glyph_in_horizontal_text(matrix, before, after, expected):
+    """Keep an inline symbol with its sentence, including across line breaks."""
+    data = _text_pdf(f"{before} {matrix} Tm (>) Tj {after}".encode())
+    elements = pdf.partition_pdf(file=io.BytesIO(data), strategy="fast")
+    assert [e.text for e in elements] == [expected]
+
+
 def test_fast_keeps_rotated_label_separate_from_left_aligned_paragraph():
     """Keep aligned multi-character lines out of the vertical column check."""
     data = _text_pdf(
