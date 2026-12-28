@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import base64
 import io
+import re
 import sys
 import tempfile
 import zlib
@@ -1537,6 +1538,8 @@ def test_partition_xlsx_writes_a_date_outside_a_table_without_a_time(tmp_path: P
     [
         (datetime(2026, 1, 2), "yyyy-mm-dd hh:mm"),
         (datetime(2026, 1, 2), 'yyyy-mm-dd "at" h AM/PM'),
+        # -- the value picks the section, and the one for this date shows a time --
+        (datetime(2026, 1, 2), "[<1]yyyy-mm-dd;yyyy-mm-dd hh:mm"),
         # -- a time the format hides is still in the file --
         (datetime(2026, 1, 2, 15, 30), "yyyy-mm-dd"),
     ],
@@ -1561,6 +1564,26 @@ def test_partition_xlsx_does_not_parse_a_number_format_longer_than_excel_allows(
     assert table.text == (
         "Date Paid 2026-01-01 00:00:00 1 2026-01-02 00:00:00 2 2026-01-03 00:00:00 3"
     )
+
+
+def test_partition_xlsx_reads_a_date_whose_style_is_not_in_the_workbook(tmp_path: Path):
+    file_path = _write_date_cells(tmp_path, [["Date", "Paid"], [date(2026, 1, 2), 5]], None)
+    broken_file_path = str(tmp_path / "broken.xlsx")
+    with ZipFile(file_path) as source, ZipFile(broken_file_path, "w") as target:
+        for name in source.namelist():
+            content = source.read(name)
+            if name == "xl/worksheets/sheet1.xml":
+                content, count = re.subn(
+                    rb'<c r="A2"[^>]*>.*?</c>',
+                    b'<c r="A2" s="99" t="d"><v>2026-01-02T00:00:00</v></c>',
+                    content,
+                )
+                assert count == 1
+            target.writestr(name, content)
+
+    (table,) = partition_xlsx(broken_file_path)
+
+    assert table.text == "Date Paid 2026-01-02 00:00:00 5"
 
 
 def test_partition_xlsx_parses_each_number_format_once(

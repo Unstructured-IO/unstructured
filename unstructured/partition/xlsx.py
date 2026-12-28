@@ -278,6 +278,8 @@ def _cell_for_display(value: Any) -> Any:
 # -- the parts of a number format that are not date or time codes: quoted text, a locale, color or
 # -- elapsed time in brackets, and a character that is escaped, skipped or repeated --
 _FORMAT_LITERAL_RE = re.compile(r'"[^"]*"|\[[^\]]*\]|[\\_*].')
+# -- a section used only for some values, like "[<1]" --
+_FORMAT_CONDITION_RE = re.compile(r"\[[<>=]")
 
 # -- the most characters Excel allows in a number format. openpyxl reads a longer one from the file,
 # -- and matching many unclosed brackets takes quadratic time --
@@ -287,9 +289,10 @@ _NUMBER_FORMAT_MAX_CHARS = 255
 def _is_date_only_format(number_format: str) -> bool:
     """Whether a cell with this Excel number format shows the date of its value and no time.
 
-    A format longer than Excel allows is not parsed, so its cells keep their time.
+    A format longer than Excel allows is not parsed, so its cells keep their time. So do those of a
+    format with a condition, like "[<1]", where the value decides which section is shown.
     """
-    if len(number_format) > _NUMBER_FORMAT_MAX_CHARS:
+    if len(number_format) > _NUMBER_FORMAT_MAX_CHARS or _FORMAT_CONDITION_RE.search(number_format):
         return False
     codes = _FORMAT_LITERAL_RE.sub("", number_format).partition(";")[0].lower()
     return any(c in codes for c in "dy") and not any(c in codes for c in "hs")
@@ -810,12 +813,16 @@ class _RowCompactingOpenpyxlReader(OpenpyxlReader):
             self._for_display
             and isinstance(cell.value, dt.datetime)
             and cell.value.time() == dt.time()
-            and self._shows_only_a_date(cell.number_format)
+            and self._shows_only_a_date(cell)
         ):
             return cell.value.date()
         return super()._convert_cell(cell)
 
-    def _shows_only_a_date(self, number_format: str) -> bool:
+    def _shows_only_a_date(self, cell: Any) -> bool:
+        try:
+            number_format = cell.number_format
+        except IndexError:  # -- the cell's style is not in the workbook --
+            return False
         if number_format not in self._date_only_by_format:
             self._date_only_by_format[number_format] = _is_date_only_format(number_format)
         return self._date_only_by_format[number_format]
