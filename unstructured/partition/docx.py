@@ -1231,20 +1231,24 @@ class _DocxPartitioner:
         """Generate e.g. {"text": "word", "tag": "b"} for each emphasis in `table`.
 
         Each cell is visited once, like `._iter_table_texts()`, rather than once per layout-grid
-        position it spans. A paragraph whose formatting cannot be read (e.g. a `w:b` value that is
-        not a boolean) contributes no emphasis, and the rest of the table is unaffected.
+        position it spans. Nested tables are visited in document order, just like their text.
+        A paragraph whose formatting cannot be read (e.g. a `w:b` value that is not a boolean)
+        contributes no emphasis, and the rest of the table is unaffected.
         """
         for row in table.rows:
             for tc in row._tr.tc_lst:
                 # -- vMerge="continue" indicates a spanned cell in a vertical merge --
                 if tc.vMerge == "continue":
                     continue
-                for paragraph in _Cell(tc, table).paragraphs:
+                for block_item in _Cell(tc, table).iter_inner_content():
+                    if isinstance(block_item, DocxTable):
+                        yield from self._iter_table_emphasis(block_item)
+                        continue
                     # -- collect the paragraph's emphasis before yielding any, so a failure part
                     # -- way through drops the whole paragraph and leaves no partial entries --
                     try:
                         emphases = list(
-                            self._iter_paragraph_emphasis(paragraph, include_inline_shapes=False)
+                            self._iter_paragraph_emphasis(block_item, include_inline_shapes=False)
                         )
                     except Exception as e:
                         logging.warning(f"Skipping emphasis of a DOCX table paragraph due to: {e}")
