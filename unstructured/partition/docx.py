@@ -964,9 +964,18 @@ class _DocxPartitioner:
                 return
 
             page_break = paragraph.rendered_page_breaks[0]
+            # -- python-docx looks only at the runs directly in the paragraph to tell whether there
+            # -- is content before or after the page-break, so it misses a hyperlink there --
+            lrpb = paragraph._p.lastRenderedPageBreaks[0]
 
             # -- preceding-fragment is None when first paragraph content is a page-break --
             preceding_paragraph_fragment = page_break.preceding_paragraph_fragment
+            if not preceding_paragraph_fragment and lrpb.xpath(
+                "./parent::w:r/preceding-sibling::w:hyperlink"
+            ):
+                preceding_paragraph_fragment = Paragraph(
+                    lrpb.preceding_fragment_p, paragraph._parent
+                )
             if preceding_paragraph_fragment:
                 yield preceding_paragraph_fragment
 
@@ -976,6 +985,12 @@ class _DocxPartitioner:
             # -- probably quite rare (Word moves these to the start of the next paragraph) but
             # -- easier to check for it than prove it can't happen.
             following_paragraph_fragment = page_break.following_paragraph_fragment
+            if not following_paragraph_fragment and lrpb.xpath(
+                "./parent::w:r/following-sibling::w:hyperlink"
+            ):
+                following_paragraph_fragment = Paragraph(
+                    lrpb.following_fragment_p, paragraph._parent
+                )
             # -- the paragraph fragment following a page-break can itself contain another
             # -- page-break; this would also be quite rare, but it can happen so we just recurse
             # -- into the second fragment the same way we handled the original paragraph
