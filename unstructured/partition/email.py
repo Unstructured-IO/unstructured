@@ -38,6 +38,7 @@ from unstructured.partition.common.metadata import (
     get_last_modified_date,
     is_attachment_element,
     mark_as_attachment_element,
+    new_attachment_id,
 )
 from unstructured.partition.html import partition_html
 from unstructured.partition.text import partition_text
@@ -730,11 +731,12 @@ class _AttachmentPartitioner:
             )
             return
 
+        attachment_id = new_attachment_id()
         for e in elements:
             # Preserve nested attachments' immediate parent, including an unknown name.
             if not is_attachment_element(e):
                 e.metadata.attached_to_filename = self._attached_to_filename
-                mark_as_attachment_element(e)
+                mark_as_attachment_element(e, attachment_id)
             # -- the sender controls an attachment's content, e.g. an element JSON file, so it
             # -- must not set where the message came from or who may read it. This covers the
             # -- element's own metadata only, not the elements inside `orig_elements` --

@@ -43,6 +43,9 @@ def chunk_by_title(
     happens when page numbers or sections change. Cuts off sections once they have exceeded a
     character length of max_characters (or token count of max_tokens).
 
+    Text from different source documents, like an email message and each of its attachments, is
+    never combined into one chunk or carried into another as overlap.
+
     Parameters
     ----------
     elements
