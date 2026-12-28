@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import base64
 import io
+import re
 import sys
 import tempfile
 import zlib
@@ -443,6 +444,109 @@ def test_partition_xlsx_from_file_with_header():
 def test_partition_xlsx_password_protected_raises_exception():
     with pytest.raises(UnprocessableEntityError):
         partition_xlsx(filename="example-docs/password_protected.xlsx")
+
+
+@pytest.mark.parametrize(
+    ("element", "replacement"),
+    [
+        # -- openpyxl raises TypeError for the first two, then IndexError and ValueError --
+        ("fills", "<fills><fill/><fill/></fills>"),
+        ("cellStyles", '<cellStyles><cellStyle xfId="0"/></cellStyles>'),
+        ("fonts", "<fonts/>"),
+        ("borders", '<borders><border><left style="unknown"/></border></borders>'),
+    ],
+)
+@pytest.mark.parametrize("find_subtable", [True, False])
+def test_partition_xlsx_reads_a_workbook_with_cell_styles_openpyxl_rejects(
+    tmp_path: Path, find_subtable: bool, element: str, replacement: str
+):
+    file_path = _write_xlsx(
+        tmp_path,
+        {
+            "Orders": {
+                (1, 1): "Order",
+                (1, 2): "Date",
+                (1, 3): "Units",
+                (2, 1): "A1",
+                (2, 2): datetime(2026, 3, 1),
+                (2, 3): 46082,
+            }
+        },
+    )
+    expected = partition_xlsx(file_path, find_subtable=find_subtable)
+    # -- a date and a number are told apart only by the number format --
+    assert expected[0].text == "Order Date Units A1 2026-03-01 00:00:00 46082"
+    file = _replace_in_styles(file_path, element, replacement)
+    with pytest.raises((IndexError, TypeError, ValueError)):
+        openpyxl.load_workbook(file)
+
+    elements = partition_xlsx(file=file, find_subtable=find_subtable)
+
+    assert [e.text for e in elements] == [e.text for e in expected]
+    assert [e.metadata.text_as_html for e in elements] == [
+        e.metadata.text_as_html for e in expected
+    ]
+
+
+def test_partition_xlsx_keeps_a_custom_date_format_when_openpyxl_rejects_the_cell_styles(
+    tmp_path: Path,
+):
+    workbook = openpyxl.Workbook()
+    worksheet = workbook.active
+    assert worksheet is not None
+    for row in (["Order", "Date", "Price"], ["A1", 46082, 46082]):
+        worksheet.append(row)
+    worksheet["B2"].number_format = 'dd "de" mmmm'
+    worksheet["C2"].number_format = '#,##0.00 "EUR"'
+    file_path = str(tmp_path / "workbook.xlsx")
+    workbook.save(file_path)
+
+    elements = partition_xlsx(file=_replace_in_styles(file_path, "fills", "<fills><fill/></fills>"))
+
+    text = elements[0].text
+    assert text.startswith("Order Date Price A1 2026-03-01")
+    assert text.endswith(" 46082")
+
+
+def test_partition_xlsx_reads_dates_when_a_cell_style_has_alternate_versions(tmp_path: Path):
+    """Hancom Office wraps some cell styles in `mc:AlternateContent`."""
+    file_path = _write_xlsx(
+        tmp_path,
+        {
+            "Orders": {
+                (1, 1): "Order",
+                (1, 2): "Date",
+                (1, 3): "Units",
+                (2, 1): "A1",
+                (2, 2): datetime(2026, 3, 1),
+                (2, 3): 46082,
+            }
+        },
+    )
+    file = _replace_in_styles(
+        file_path,
+        "cellXfs",
+        "<cellXfs>"
+        '<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">'
+        '<mc:Choice Requires="hs"><xf numFmtId="0"/></mc:Choice>'
+        '<mc:Fallback><xf numFmtId="0"/></mc:Fallback>'
+        "</mc:AlternateContent>"
+        '<xf numFmtId="22"/>'
+        "</cellXfs>"
+        "<fills><fill/></fills>",
+    )
+
+    elements = partition_xlsx(file=file)
+
+    assert elements[0].text == "Order Date Units A1 2026-03-01 00:00:00 46082"
+
+
+def test_partition_xlsx_still_raises_when_the_cell_styles_are_not_the_problem(tmp_path: Path):
+    file_path = _write_xlsx(tmp_path, {"Sheet": {(1, 1): "a", (1, 2): "b"}})
+    file = _replace_in_part(file_path, "xl/worksheets/sheet1.xml", 'r="B1"', 'r="B"')
+
+    with pytest.raises(ValueError, match="invalid literal"):
+        partition_xlsx(file=file)
 
 
 def test_partition_xlsx_reads_xls_whose_workbook_stream_ends_in_padding():
@@ -1500,3 +1604,25 @@ def _write_xlsx(tmp_path: Path, sheets: dict[str, dict[tuple[int, int], Any]]) -
     file_path = str(tmp_path / "workbook.xlsx")
     workbook.save(file_path)
     return file_path
+
+
+def _replace_in_styles(file_path: str, element: str, replacement: str) -> io.BytesIO:
+    """The workbook at `file_path` with `replacement` instead of `element` in its stylesheet."""
+    return _replace_in_part(
+        file_path, "xl/styles.xml", rf"<{element}\b.*?</{element}>", replacement
+    )
+
+
+def _replace_in_part(file_path: str, part: str, pattern: str, replacement: str) -> io.BytesIO:
+    """The workbook at `file_path` with the match of `pattern` in `part` replaced."""
+    file = io.BytesIO()
+    with ZipFile(file_path) as source, ZipFile(file, "w") as target:
+        for name in source.namelist():
+            content = source.read(name)
+            if name == part:
+                xml, count = re.subn(pattern, replacement, content.decode(), flags=re.DOTALL)
+                assert count == 1
+                content = xml.encode()
+            target.writestr(name, content)
+    file.seek(0)
+    return file

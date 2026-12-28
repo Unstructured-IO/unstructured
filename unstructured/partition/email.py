@@ -24,7 +24,13 @@ from typing import IO, Any, Final, Iterator, cast
 from dateutil import parser
 
 from unstructured.documents.elements import Element, ElementMetadata
-from unstructured.file_utils.encoding import detect_file_encoding
+from unstructured.file_utils.encoding import (
+    HTML_CODEC_SUPERSETS,
+    HTML_DECLARED_CODECS,
+    detect_file_encoding,
+    find_html_declared_encoding,
+    find_xml_declared_encoding,
+)
 from unstructured.file_utils.model import FileType
 from unstructured.logger import logger
 from unstructured.partition.common import EXPECTED_ATTACHMENT_ERRORS
@@ -44,6 +50,17 @@ VALID_CONTENT_SOURCES: Final[tuple[str, ...]] = ("text/html", "text/plain")
 _SPECIALS_RE: Final[re.Pattern[str]] = re.compile(r'[][\\()<>@,:;".]')
 _ESCAPES_RE: Final[re.Pattern[str]] = re.compile(r'[\\"]')
 
+# -- how many different non-ASCII bytes a text attachment needs before its encoding is guessed. With
+# -- fewer, a Windows-1252 "°" or "’" is often detected as a multi-byte encoding such as Big5, which
+# -- reads the symbol and the ASCII letter after it as one character. Different bytes are counted
+# -- because repeating a symbol adds no evidence: "21°C" on each of 40 lines is still misread. --
+_MIN_DISTINCT_NON_ASCII_BYTES: Final[int] = 8
+_BOMS: Final[tuple[bytes, ...]] = (
+    codecs.BOM_UTF16_LE,
+    codecs.BOM_UTF16_BE,
+    codecs.BOM_UTF32_LE,
+    codecs.BOM_UTF32_BE,
+)
 # -- Bytes that show that a text is UTF-8 and not Windows-1252: a BOM at the start, or a curly
 # -- quote, dash, ellipsis, "€" or "™", which are mojibake such as "â€™" in Windows-1252.
 _UTF_8_SIGN_RE: Final[re.Pattern[bytes]] = re.compile(
@@ -67,6 +84,42 @@ def _is_ascii(charset: str) -> bool:
         return codecs.lookup(charset).name == "ascii"
     except LookupError:
         return False
+
+
+def _declared_encoding(document: bytes, subtype: str) -> str | None:
+    """The encoding to read an HTML or XML attachment in, if it declares one that can decode it.
+
+    As in browsers, an HTML document is read in the larger Windows encoding when it declares one
+    that has such a superset, e.g. "’" in a document that declares ISO-8859-1. The declared encoding
+    is the fallback, because Windows-1252 leaves five bytes undefined.
+    """
+    supersets: dict[str, str] = {}
+    if subtype == "html":
+        encoding = find_html_declared_encoding(document)
+        supersets = {**HTML_CODEC_SUPERSETS, "iso8859-1": "cp1252"}
+    elif subtype == "xml":
+        encoding = find_xml_declared_encoding(document)
+    else:
+        return None
+    if not encoding:
+        return None
+    try:
+        # -- An ASCII declaration cannot be UTF-16 or UTF-32, even if decoding succeeds.
+        # -- Include Latin-1 explicitly since attachments lack the HTTP Latin-1 default. --
+        codec = codecs.lookup(encoding).name
+    except (LookupError, ValueError):
+        return None
+    if codec not in HTML_DECLARED_CODECS and codec != "iso8859-1":
+        return None
+
+    for candidate in (supersets.get(codec), codec):
+        if candidate:
+            try:
+                document.decode(candidate)
+                return candidate
+            except UnicodeDecodeError:
+                pass
+    return None
 
 
 def _part_content(part: MIMEPart) -> str | bytes | Message:
@@ -617,8 +670,6 @@ class _AttachmentPartitioner:
         # -- avoid a circular import.
         from unstructured.partition.auto import partition
 
-        file = io.BytesIO(self._file_bytes)
-
         partitioning_kwargs = self._ctx.partitioning_kwargs
         # -- a `message/rfc822` part is an email whatever its first header is; libmagic reports
         # -- e.g. a message starting with "MIME-Version:" as "text/plain" --
@@ -628,14 +679,47 @@ class _AttachmentPartitioner:
         ):
             partitioning_kwargs = {**partitioning_kwargs, "content_type": "message/rfc822"}
 
-        # -- partition the attachment --
-        try:
-            elements = partition(
-                file=file,
+        def partition_bytes(file_bytes: bytes, **kwargs: Any) -> list[Element]:
+            return partition(
+                file=io.BytesIO(file_bytes),
                 metadata_filename=self._attachment_file_name,
                 metadata_last_modified=self._ctx.metadata_last_modified,
-                **partitioning_kwargs,
+                **{**partitioning_kwargs, **kwargs},
             )
+
+        # -- partition the attachment --
+        try:
+            raw_text = self._undeclared_text
+            if raw_text is None:
+                elements = partition_bytes(self._file_bytes)
+            else:
+                payload, encoding = raw_text
+                # -- These bytes may be in an encoding that is not the one the caller specified,
+                # -- cannot be detected or is not valid in the document format, or their file-type
+                # -- may not be recognized. Then partition the text with U+FFFD in place of each
+                # -- byte that is not ASCII, which is always valid UTF-8. An error that has another
+                # -- cause is raised again by this second attempt. --
+                try:
+                    elements = partition_bytes(payload, encoding=encoding)
+                except MemoryError:
+                    raise
+                except Exception:
+                    logger.debug(
+                        "Partitioning attachment %s from its text, not its original bytes",
+                        self._attachment_file_name,
+                        exc_info=True,
+                    )
+                    # -- Without libmagic or a filename even the recovered plain text can be
+                    # -- unrecognizable. Keep the part's type for this retry only. --
+                    if (
+                        not self._attachment_file_name
+                        and self._attachment.get_content_type() == "text/plain"
+                    ):
+                        elements = partition_bytes(
+                            self._file_bytes, encoding="utf-8", content_type="text/plain"
+                        )
+                    else:
+                        elements = partition_bytes(self._file_bytes, encoding="utf-8")
         except BaseException as e:
             if not isinstance(e, EXPECTED_ATTACHMENT_ERRORS):
                 raise
@@ -726,6 +810,42 @@ class _AttachmentPartitioner:
 
         assert isinstance(content, bytes)
         return content
+
+    @cached_property
+    def _undeclared_text(self) -> tuple[bytes, str | None] | None:
+        """Original attachment bytes paired with an encoding, or None to use the MIME text.
+
+        A text file is often attached without a `charset`, which makes it US-ASCII by default, and
+        `_part_content()` can only replace its other bytes with U+FFFD when they are not UTF-8.
+        Pass a verified declaration to the partitioner. Detecting the encoding again can pick
+        up an unrelated charset in a script or miss a declaration split across lines. A pair
+        with no encoding leaves detection to the partitioner.
+
+        `None` for any other attachment, and for one whose encoding could only be guessed from too
+        few bytes. U+FFFD is better there than a wrong guess, which can remove ASCII letters too.
+        """
+        if self._attachment.get_content_maintype() != "text":
+            return None
+        if not _is_ascii(self._attachment.get_content_charset("us-ascii")):
+            return None
+        payload = self._attachment.get_payload(decode=True)
+        if not isinstance(payload, bytes):
+            return None
+        try:
+            payload.decode("utf-8")
+            return None
+        except UnicodeDecodeError:
+            pass
+
+        if encoding := self._ctx.partitioning_kwargs.get("encoding"):
+            return payload, encoding
+        if payload.startswith(_BOMS):
+            return payload, None
+        if encoding := _declared_encoding(payload, self._attachment.get_content_subtype()):
+            return payload, encoding
+        if len({byte for byte in payload if byte > 0x7F}) >= _MIN_DISTINCT_NON_ASCII_BYTES:
+            return payload, None
+        return None
 
     @staticmethod
     def _serialize_message(message: Message) -> bytes:
