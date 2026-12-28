@@ -23,6 +23,7 @@ import pytest
 from pandas.io.excel._openpyxl import OpenpyxlReader
 from pytest_mock import MockerFixture
 
+import unstructured.partition.xlsx as xlsx_module
 from test_unstructured.partition.test_constants import (
     EXPECTED_TABLE_XLSX,
     EXPECTED_TEXT_XLSX,
@@ -1548,6 +1549,38 @@ def test_partition_xlsx_keeps_the_time_of_a_point_in_time(
     (table,) = partition_xlsx(file_path)
 
     assert table.text == f"When Paid {value:%Y-%m-%d %H:%M:%S} 5"
+
+
+def test_partition_xlsx_does_not_parse_a_number_format_longer_than_excel_allows(tmp_path: Path):
+    # -- matching the unclosed brackets of such a format takes quadratic time --
+    rows = [["Date", "Paid"], *([date(2026, 1, day), day] for day in range(1, 4))]
+    file_path = _write_date_cells(tmp_path, rows, "d" + "[" * 10_000)
+
+    (table,) = partition_xlsx(file_path)
+
+    assert table.text == (
+        "Date Paid 2026-01-01 00:00:00 1 2026-01-02 00:00:00 2 2026-01-03 00:00:00 3"
+    )
+
+
+def test_partition_xlsx_parses_each_number_format_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    parsed: list[str] = []
+    is_date_only_format = xlsx_module._is_date_only_format
+
+    def spy(number_format: str) -> bool:
+        parsed.append(number_format)
+        return is_date_only_format(number_format)
+
+    monkeypatch.setattr(xlsx_module, "_is_date_only_format", spy)
+    rows = [["Date", "Paid"], *([date(2026, 1, day), day] for day in range(1, 4))]
+    file_path = _write_date_cells(tmp_path, rows, "dd/mm/yyyy")
+
+    (table,) = partition_xlsx(file_path)
+
+    assert table.text == "Date Paid 2026-01-01 1 2026-01-02 2 2026-01-03 3"
+    assert parsed == ["dd/mm/yyyy"]
 
 
 # ------------------------------------------------------------------------------------------------

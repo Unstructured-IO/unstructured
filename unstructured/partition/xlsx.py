@@ -279,9 +279,18 @@ def _cell_for_display(value: Any) -> Any:
 # -- elapsed time in brackets, and a character that is escaped, skipped or repeated --
 _FORMAT_LITERAL_RE = re.compile(r'"[^"]*"|\[[^\]]*\]|[\\_*].')
 
+# -- the most characters Excel allows in a number format. openpyxl reads a longer one from the file,
+# -- and matching many unclosed brackets takes quadratic time --
+_NUMBER_FORMAT_MAX_CHARS = 255
+
 
 def _is_date_only_format(number_format: str) -> bool:
-    """Whether a cell with this Excel number format shows the date of its value and no time."""
+    """Whether a cell with this Excel number format shows the date of its value and no time.
+
+    A format longer than Excel allows is not parsed, so its cells keep their time.
+    """
+    if len(number_format) > _NUMBER_FORMAT_MAX_CHARS:
+        return False
     codes = _FORMAT_LITERAL_RE.sub("", number_format).partition(";")[0].lower()
     return any(c in codes for c in "dy") and not any(c in codes for c in "hs")
 
@@ -785,6 +794,8 @@ class _RowCompactingOpenpyxlReader(OpenpyxlReader):
         self._compact_empty_rows = compact_empty_rows
         self._for_display = for_display
         self._preserve_error_cells = preserve_error_cells
+        # -- many cells share a number format, so each one is parsed once per workbook --
+        self._date_only_by_format: dict[str, bool] = {}
 
     def _convert_cell(self, cell: Any) -> Any:
         if self._preserve_error_cells and cell.value is not None and cell.data_type == TYPE_ERROR:
@@ -799,10 +810,15 @@ class _RowCompactingOpenpyxlReader(OpenpyxlReader):
             self._for_display
             and isinstance(cell.value, dt.datetime)
             and cell.value.time() == dt.time()
-            and _is_date_only_format(cell.number_format)
+            and self._shows_only_a_date(cell.number_format)
         ):
             return cell.value.date()
         return super()._convert_cell(cell)
+
+    def _shows_only_a_date(self, number_format: str) -> bool:
+        if number_format not in self._date_only_by_format:
+            self._date_only_by_format[number_format] = _is_date_only_format(number_format)
+        return self._date_only_by_format[number_format]
 
     def get_sheet_data(self, sheet: Any, file_rows_needed: int | None = None) -> list[list[Any]]:
         if not self._compact_empty_rows or file_rows_needed is not None:
