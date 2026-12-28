@@ -764,6 +764,13 @@ class _LoneCarriageReturnReader(io.TextIOBase):
         text = self._decoder.decode(chunk, final=not chunk)
         if self._at_start:
             text, self._at_start = _strip_leading_bom(text)
+            # -- a short first read can end partway through a "sep=;" line --
+            while chunk and len(text) < _SEP_LINE_MAX_CHARS:
+                chunk = self._file.read(_CSV_CHUNK_CHARS)
+                text += self._decoder.decode(chunk, final=not chunk)
+                text, self._at_start = _strip_leading_bom(text)
+            if sep_line := _SEP_LINE.match(text):
+                text = text[sep_line.end() :]
         if self._held_cr:
             text = "\r" + text
             self._held_cr = False
@@ -789,6 +796,12 @@ class _LoneCarriageReturnReader(io.TextIOBase):
 
 
 _LONE_CARRIAGE_RETURN = re.compile("\r(?!\n)")
+
+# The line Excel reads the delimiter from, like "sep=;", when it is the first one in the file. It is
+# not data, and Excel does not show it. Excel quotes the line when it saves such a file with another
+# delimiter. A letter, a digit or a space is not taken for a delimiter, so "sep=1" stays data.
+_SEP_LINE = re.compile(r'(?P<quote>"?)sep=(?P<delimiter>[^\w\s"]|\t)(?P=quote)(?:\r\n?|\n)', re.I)
+_SEP_LINE_MAX_CHARS = len('"sep=;"\r\n')
 
 
 def _is_blank_whitespace(line: str) -> bool:
@@ -1176,6 +1189,8 @@ class _CsvPartitioningContext:
             # -- a "\n" code unit between two binary lines --
             decoder = codecs.getincrementaldecoder(encoding or "utf-8")()
             text = decoder.decode(b"".join(_read_whole_lines(file, num_bytes)))
+            if sep_line := _SEP_LINE.match(_strip_leading_bom(text)[0]):
+                return sep_line["delimiter"]
             lines = text.split("\n")
             data = "\n".join([ln + "\n" for ln in lines[:-1]] + ([lines[-1]] if lines[-1] else []))
 

@@ -1908,3 +1908,62 @@ def test_partition_csv_rewinds_a_reader_without_a_seekable_query(
     assert stream.tell() == 0
     assert not stream.closed
     assert spooled_copies == []
+
+
+@pytest.mark.parametrize(
+    ("contents", "expected_text"),
+    [
+        (b"sep=;\nItem;Price\nTea;1,50\n", "Item Price Tea 1,50"),
+        (b"sep=;\r\nItem;Price\r\nTea;1,50\r\n", "Item Price Tea 1,50"),
+        (b"SEP=;\rItem;Price\rTea;1,50\r", "Item Price Tea 1,50"),
+        (b"sep=,\nItem,Price\nTea,2\n", "Item Price Tea 2"),
+        # -- delimiters that are not found by sniffing --
+        (b"sep=\t\nItem\tPrice\nTea\t2\n", "Item Price Tea 2"),
+        (b"sep=^\nItem^Price\nTea^2\n", "Item Price Tea 2"),
+        # -- the comma of a number does not outweigh the delimiter the file states --
+        (b"sep=|\nTea|1,50\n", "Tea 1,50"),
+        # -- Excel quotes the line when it saves the file again --
+        (b'"sep=;"\nItem;Price\nTea;2\n', "Item Price Tea 2"),
+        (b"\xef\xbb\xbfsep=;\nItem;Price\nTea;2\n", "Item Price Tea 2"),
+        ("sep=;\nItem;Price\nTea;2\n".encode("utf-16"), "Item Price Tea 2"),
+    ],
+)
+@pytest.mark.parametrize("include_header", [False, True])
+def test_partition_csv_reads_the_delimiter_from_the_sep_line_of_excel(
+    contents: bytes, expected_text: str, include_header: bool
+):
+    (table,) = partition_csv(file=io.BytesIO(contents), include_header=include_header)
+
+    assert table.text == expected_text
+
+
+@pytest.mark.parametrize(
+    ("contents", "expected_text"),
+    [
+        (b"sep=1\nsep=2\n", "sep=1 sep=2"),
+        (b"sep=;x;y\n1;2;3\n", "sep= x y 1 2 3"),
+        (b"a;b\nsep=;\n", "a b sep="),
+    ],
+)
+def test_partition_csv_keeps_other_text_that_looks_like_a_sep_line(
+    contents: bytes, expected_text: str
+):
+    (table,) = partition_csv(file=io.BytesIO(contents))
+
+    assert table.text == expected_text
+
+
+def test_partition_csv_keeps_a_row_wider_than_the_first_after_a_sep_line():
+    (table,) = partition_csv(file=io.BytesIO(b"sep=;\nItem;Price\nTea;2;new\n"))
+
+    assert table.text == "Item Price Tea 2 new"
+
+
+def test_partition_csv_finds_a_sep_line_split_across_reads():
+    class _OneByteAtATime(io.BytesIO):
+        def read(self, size: int | None = -1) -> bytes:
+            return super().read(1)
+
+    (table,) = partition_csv(file=_OneByteAtATime(b'\xef\xbb\xbf"sep=;"\r\na;b\r\n1;2\r\n'))
+
+    assert table.text == "a b 1 2"
