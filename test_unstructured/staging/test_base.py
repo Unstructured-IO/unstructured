@@ -160,6 +160,65 @@ def test_elements_from_dicts_bounds_the_skipped_type_it_logs(caplog: pytest.LogC
     ]
 
 
+def _dict_with_orig_elements(*types: str) -> dict:
+    """An element-dict whose `orig_elements` holds one element of each of `types`."""
+    orig_elements = json.dumps([{"text": "secret text", "type": type_} for type_ in types])
+    payload = base64.b64encode(zlib.compress(orig_elements.encode())).decode()
+    return {"text": "chunk", "type": "CompositeElement", "metadata": {"orig_elements": payload}}
+
+
+@pytest.mark.parametrize("entry", ["dicts", "partition-json", "partition-ndjson"])
+def test_nested_skipped_types_are_logged_in_one_warning_per_read(
+    entry: str, caplog: pytest.LogCaptureFixture
+):
+    # -- alternating payloads, so that no two reads in a row can reuse the decoded result --
+    element_dicts = [
+        _dict_with_orig_elements("FromTheFuture"),
+        _dict_with_orig_elements("AlsoNew", "Title"),
+    ] * 50
+
+    with caplog.at_level(logging.WARNING, logger="unstructured"):
+        if entry == "dicts":
+            elements = base.elements_from_dicts(element_dicts)
+        elif entry == "partition-json":
+            elements = partition_json(text=json.dumps(element_dicts))
+        else:
+            elements = partition_ndjson(text="\n".join(json.dumps(d) for d in element_dicts))
+
+    assert len(elements) == 100
+    # -- partitioners can log a usage notice of their own --
+    messages = [r.getMessage() for r in caplog.records]
+    assert [m for m in messages if m.startswith("Skipped")] == [
+        "Skipped 100 element(s) with a missing or unrecognized type: "
+        "'FromTheFuture' (50), 'AlsoNew' (50)"
+    ]
+
+
+def test_skipped_types_are_counted_again_when_a_payload_is_reused(caplog: pytest.LogCaptureFixture):
+    element_dicts = [_dict_with_orig_elements("FromTheFuture", "Title")] * 5
+    element_dicts.append({"text": "secret text", "type": "FromTheFuture"})
+
+    with caplog.at_level(logging.WARNING, logger="unstructured"):
+        base.elements_from_dicts(element_dicts)
+
+    assert [r.getMessage() for r in caplog.records] == [
+        "Skipped 6 element(s) with a missing or unrecognized type: 'FromTheFuture' (6)"
+    ]
+
+
+def test_metadata_from_dict_warns_once_about_skipped_types(caplog: pytest.LogCaptureFixture):
+    metadata_dict = _dict_with_orig_elements("FromTheFuture", "AlsoNew", "Title")["metadata"]
+
+    with caplog.at_level(logging.WARNING, logger="unstructured"):
+        metadata = ElementMetadata.from_dict(metadata_dict)
+
+    assert metadata.orig_elements == [Title("secret text")]
+    assert [r.getMessage() for r in caplog.records] == [
+        "Skipped 2 element(s) with a missing or unrecognized type: "
+        "'FromTheFuture' (1), 'AlsoNew' (1)"
+    ]
+
+
 def test_elements_from_dicts_does_not_warn_when_nothing_is_skipped(
     caplog: pytest.LogCaptureFixture,
 ):
