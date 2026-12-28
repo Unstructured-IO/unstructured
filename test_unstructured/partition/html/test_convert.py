@@ -2,13 +2,27 @@
 # pyright: reportAttributeAccessIssue=false, reportUnknownLambdaType=false
 import io
 from collections import defaultdict
+from copy import deepcopy
 from typing import Any, Optional
 
 import pytest
 from bs4 import BeautifulSoup, Tag
 from pytest_mock import MockerFixture
 
-from unstructured.documents.elements import Element, ElementMetadata, ElementType, Title
+from unstructured.documents.elements import (
+    CodeSnippet,
+    Element,
+    ElementMetadata,
+    ElementType,
+    Footer,
+    Header,
+    Image,
+    NarrativeText,
+    PageNumber,
+    TableChunk,
+    Title,
+)
+from unstructured.partition.common.metadata import set_element_hierarchy
 from unstructured.partition.html.convert import (
     HTML_PARSER,
     ElementHtml,
@@ -392,6 +406,33 @@ def test_table_element_html_wraps_raw_text_in_a_cell(
     assert cell.get_text() == "cell text"
 
 
+def test_elements_to_html_renders_plain_table_chunks_as_tables() -> None:
+    """Each plain-text chunk should keep its table structure and content."""
+    chunks = [TableChunk("North 12"), TableChunk("South 34")]
+
+    soup = BeautifulSoup(elements_to_html(chunks, no_group_by_page=True), HTML_PARSER)
+
+    assert [cell.get_text(strip=True) for cell in soup.select("table.TableChunk td")] == [
+        "North 12",
+        "South 34",
+    ]
+
+
+def test_elements_to_html_preserves_existing_cells_in_table_chunks() -> None:
+    """A chunk that already has markup should not get an extra wrapper cell."""
+    chunk = TableChunk(
+        "North 12",
+        metadata=ElementMetadata(text_as_html="<table><tr><td>North</td><td>12</td></tr></table>"),
+    )
+
+    soup = BeautifulSoup(elements_to_html([chunk], no_group_by_page=True), HTML_PARSER)
+
+    assert [cell.get_text(strip=True) for cell in soup.select("table.TableChunk td")] == [
+        "North",
+        "12",
+    ]
+
+
 def test_table_element_html_leaves_empty_table_without_a_cell(
     table_element_html: TableElementHtml,
 ) -> None:
@@ -488,6 +529,26 @@ def test_elements_to_html_tags_by_parent(
     assert result[3].children[2].element.id == "test-element-10"
 
 
+def test_elements_to_html_tags_by_parent_keeps_an_element_whose_parent_is_absent() -> None:
+    child = TextElementHtml(Element(metadata=ElementMetadata(parent_id="not-in-these-elements")))
+    root = TextElementHtml(Element())
+
+    assert _elements_to_html_tags_by_parent([root, child]) == [root, child]
+
+
+def test_elements_to_html_keeps_a_heading_child_on_a_later_page() -> None:
+    elements = partition_html(
+        text=(
+            '<h1 data-page-number="1">Heading on page one</h1>'
+            '<p data-page-number="2">Paragraph on page two.</p>'
+        ),
+        languages=[""],
+    )
+    assert elements[1].metadata.parent_id == elements[0].id
+
+    assert "Paragraph on page two." in elements_to_html(elements)
+
+
 def test_elements_to_html_tags(mocker: MockerFixture, elements: list[Element]) -> None:
     def _mock_get_html_element(self: ElementHtml, **kwargs: Any):
         return BeautifulSoup(f"<div>{self.element.id}</div>", HTML_PARSER).find()
@@ -545,6 +606,22 @@ def test_elements_to_html_tags_by_page(mocker: MockerFixture, elements: list[Ele
     assert len(result[2].contents) == 5
     for i, el in enumerate(result[2].contents, start=6):
         assert el.string == f"test-element-{i}"
+
+
+def test_elements_to_html_tags_by_page_uses_the_real_page_numbers() -> None:
+    elements: list[Element] = [
+        Title("On page five", metadata=ElementMetadata(page_number=5)),
+        Title("On page three", metadata=ElementMetadata(page_number=3)),
+        Title("Also on page five", metadata=ElementMetadata(page_number=5)),
+    ]
+
+    result = _elements_to_html_tags_by_page(elements)
+
+    assert [tag["data-page_number"] for tag in result] == [5, 3]
+    assert [[child.get_text() for child in tag.contents] for tag in result] == [
+        ["On page five", "Also on page five"],
+        ["On page three"],
+    ]
 
 
 def test_group_elements_by_page(caplog: pytest.LogCaptureFixture, elements: list[Element]) -> None:
@@ -615,6 +692,21 @@ def test_elements_to_html_group_by_page(
     mock_elements_to_html_tags.assert_not_called()
 
 
+def test_elements_to_html_preserves_page_numbers_when_repartitioned() -> None:
+    """Reading a grouped export should recover its original page numbers."""
+    elements = [
+        Title("First topic", metadata=ElementMetadata(page_number=3)),
+        Title("Second topic", metadata=ElementMetadata(page_number=5)),
+    ]
+
+    result = partition_html(text=elements_to_html(elements), languages=["eng"])
+
+    assert [(e.text, e.metadata.page_number) for e in result] == [
+        ("First topic", 3),
+        ("Second topic", 5),
+    ]
+
+
 def test_elements_to_html_invalid_html_template(
     mocker: MockerFixture, elements: list[Element]
 ) -> None:
@@ -625,3 +717,87 @@ def test_elements_to_html_invalid_html_template(
 
     with pytest.raises(ValueError, match="Body tag not found in the HTML template"):
         elements_to_html(elements)
+
+
+@pytest.mark.parametrize("content_type", ["code", "image"])
+def test_elements_to_html_keeps_partitioned_children_of_a_heading_on_another_page(
+    content_type: str,
+) -> None:
+    image_base64 = (
+        "iVBORw0KGgoAAAANSUhEUgAAAAUAAAAFCAYAAACNbyblAAAAHElEQVQI12P4//8/"
+        "w38GIAXDIBKE0DHxgljNBAAO9TXL0Y4OHwAAAABJRU5ErkJggg=="
+    )
+    content = (
+        "<pre>x = 1</pre>"
+        if content_type == "code"
+        else f'<img src="data:image/png;base64,{image_base64}" alt="Pipeline diagram">'
+    )
+    elements = partition_html(
+        text=(
+            '<div data-page-number="1"><h1>Section</h1></div>'
+            f'<div data-page-number="2">{content}'
+            "<p>The pipeline has three stages.</p>"
+            "<h2>Subsection</h2><p>Each stage is described below.</p></div>"
+        ),
+        extract_image_block_to_payload=True,
+        extract_image_block_types=["Image"],
+    )
+    heading, *page_two = elements
+    subsection, subsection_text = page_two[-2:]
+    assert [element.category for element in elements] == [
+        "Title",
+        "CodeSnippet" if content_type == "code" else "Image",
+        "NarrativeText",
+        "Title",
+        "NarrativeText",
+    ]
+    assert heading.metadata.page_number == 1
+    assert all(element.metadata.page_number == 2 for element in page_two)
+    assert all(element.metadata.parent_id == heading.id for element in page_two[:-1])
+    assert subsection_text.metadata.parent_id == subsection.id
+    if content_type == "image":
+        assert page_two[0].metadata.image_base64 == image_base64
+    before_export = deepcopy([element.to_dict() for element in elements])
+
+    soup = BeautifulSoup(elements_to_html(elements), HTML_PARSER)
+
+    for page_number, page_elements in ((1, [heading]), (2, page_two)):
+        page = soup.find("div", {"data-page_number": str(page_number)})
+        assert page is not None
+        for element in page_elements:
+            (tag,) = soup.find_all(id=element.id)
+            assert tag.find_parent("div", {"data-page_number": str(page_number)}) is page
+            if element.category == "Image":
+                assert tag["src"] == f"data:image/png;base64,{image_base64}"
+            else:
+                assert tag.get_text(strip=True) == element.text
+    assert soup.find(id=subsection_text.id).parent is soup.find(id=subsection.id).parent
+    assert [element.to_dict() for element in elements] == before_export
+
+
+@pytest.mark.parametrize("content_class", [CodeSnippet, Image, PageNumber, Footer])
+def test_elements_to_html_keeps_children_of_a_header_on_another_page(content_class) -> None:
+    header = Header("Section", metadata=ElementMetadata(page_number=1))
+    content = content_class("Pipeline", metadata=ElementMetadata(page_number=2))
+    following = NarrativeText(
+        "The pipeline has three stages.", metadata=ElementMetadata(page_number=2)
+    )
+    subsection = Title("Subsection", metadata=ElementMetadata(page_number=2))
+    subsection_text = NarrativeText(
+        "Each stage is described below.", metadata=ElementMetadata(page_number=2)
+    )
+    elements = set_element_hierarchy([header, content, following, subsection, subsection_text])
+    assert content.metadata.parent_id == header.id
+    assert following.metadata.parent_id == header.id
+    assert subsection.metadata.parent_id == header.id
+    assert subsection_text.metadata.parent_id == subsection.id
+    before_export = deepcopy([element.to_dict() for element in elements])
+
+    soup = BeautifulSoup(elements_to_html(elements), HTML_PARSER)
+
+    page_two = soup.find("div", {"data-page_number": "2"})
+    for element in (content, following, subsection, subsection_text):
+        (tag,) = soup.find_all(id=element.id)
+        assert tag.find_parent("div", {"data-page_number": "2"}) is page_two
+    assert soup.find(id=subsection_text.id).parent is soup.find(id=subsection.id).parent
+    assert [element.to_dict() for element in elements] == before_export

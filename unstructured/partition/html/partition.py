@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import os
 from functools import cached_property
 from typing import IO, Any, Callable, Iterator, List, Literal, Optional, cast
 
@@ -11,10 +12,17 @@ from lxml import etree
 
 from unstructured.chunking import add_chunking_strategy
 from unstructured.documents.elements import Element, ElementType
-from unstructured.file_utils.encoding import read_txt_file
+from unstructured.file_utils.encoding import read_response_text, read_txt_file
 from unstructured.file_utils.model import FileType
+from unstructured.logger import logger
 from unstructured.partition.common.metadata import apply_metadata, get_last_modified_date
-from unstructured.partition.html.parser import Flow, Math, html_parser
+from unstructured.partition.html.parser import (
+    Flow,
+    Math,
+    close_implied_ruby_ends,
+    create_html_parser,
+    iter_elements_with_list_item_depths,
+)
 from unstructured.partition.html.transformations import (
     ontology_to_unstructured_elements,
     parse_html_to_ontology,
@@ -67,13 +75,21 @@ def partition_html(
         If the URL parameter is set, determines whether or not SSL verification is performed
         on the HTTP request.
     encoding
-        The encoding method used to decode the text input. If None, utf-8 will be used.
+        The source encoding for filename, file, or URL bytes. When None, local files use
+        best-effort detection, and URLs use the charset in the response's Content-Type header.
+        A response that declares no charset is read as UTF-8 when it is valid UTF-8, otherwise in
+        the encoding the page names in a <meta> tag or XML declaration when it is valid in that
+        encoding, and otherwise as ISO-8859-1. An explicit encoding is decoded strictly and is
+        never replaced by an automatic guess.
     skip_headers_and_footers
         If True, ignores any content that is within <header> or <footer> tags
 
     html_parser_version (Literal['v1', 'v2']):
         The version of the HTML parser to use. The default is 'v1'. For 'v2' the parser will
         use the ontology schema to parse the HTML document.
+        For trusted documents only, set `UNSTRUCTURED_HTML_HUGE_TREE=1` to relax the v1
+        parser's depth and size limits for all documents processed in that environment.
+        Element extraction is still subject to Python's recursion limit.
 
     image_alt_mode (Literal['to_text']):
         When set 'to_text', the v2 parser will include the alternative text of images in the output.
@@ -167,10 +183,10 @@ class HtmlPartitionerOptions:
                     f"Error status code on GET of provided URL: {response.status_code}"
                 )
             content_type = response.headers.get("Content-Type", "")
-            if not content_type.startswith("text/html"):
+            if content_type.partition(",")[0].partition(";")[0].strip().lower() != "text/html":
                 raise ValueError(f"Expected content type text/html. Got {content_type}.")
 
-            return response.text
+            return read_response_text(response, encoding=self._encoding, is_html=True)
 
         raise ValueError("Exactly one of filename, file, text, or url must be specified.")
 
@@ -230,7 +246,7 @@ class _HtmlPartitioner:
             return
 
         elements_iter = (
-            self._main.iter_elements()
+            iter_elements_with_list_item_depths(self._iter_v1_elements())
             if self._opts.html_parser_version == "v1"
             else self._from_ontology
         )
@@ -245,6 +261,18 @@ class _HtmlPartitioner:
                 e.metadata.image_mime_type = None
             yield e
 
+    def _iter_v1_elements(self) -> Iterator[Element]:
+        try:
+            # -- `_main` walks a `<main>` to see whether it yields anything, so a recursion
+            # -- error during that walk has to get the same nesting-depth note as the parse. --
+            root = self._main
+            yield from root.iter_elements()
+        except RecursionError as exc:
+            exc.add_note(
+                "HTML element traversal reached Python's recursion limit. Check nesting depth."
+            )
+            raise
+
     @cached_property
     def _main(self) -> Flow:
         """The root HTML element."""
@@ -252,22 +280,46 @@ class _HtmlPartitioner:
         # recoverable parsing error.
         html_text = self._opts.html_text
 
+        huge_tree = os.environ.get("UNSTRUCTURED_HTML_HUGE_TREE", "").lower() in (
+            "1",
+            "true",
+            "yes",
+        )
+        parser = create_html_parser(huge_tree=huge_tree)
+
         # NOTE(scanny) - `lxml` will not parse a `str` that includes an XML encoding declaration
         # and will raise the following error:
         #     ValueError: Unicode strings with encoding declaration are not supported. ...
         # This is not valid HTML (would be in XHTML), but Chrome accepts it so we work around it
         # by UTF-8 encoding the str bytes and parsing those.
         try:
-            root = etree.fromstring(html_text, html_parser)
+            root = etree.fromstring(html_text, parser)
         except ValueError:
-            root = etree.fromstring(html_text.encode("utf-8"), html_parser)
+            root = etree.fromstring(html_text.encode("utf-8"), parser)
+
+        # -- a document of only comments or processing instructions parses to no root; treat it
+        # -- like an empty document so it partitions to no elements
+        if root is None:
+            root = etree.fromstring("<html><body></body></html>", parser)
+
+        if any(
+            entry.message.startswith("Excessive depth in document") for entry in parser.error_log
+        ):
+            message = "HTML exceeded the parser's depth limit. Extracted content may be incomplete."
+            if not huge_tree:
+                message += " For trusted inputs only, you can set UNSTRUCTURED_HTML_HUGE_TREE=1."
+            logger.warning(message)
 
         Math._normalize_katex(root)
+        close_implied_ruby_ends(root)
 
         # -- remove a variety of HTML element types like <script> and <style> that we prefer not
-        # -- to encounter while parsing.
+        # -- to encounter while parsing. `<rt>` is a reading aid like furigana for ruby base text
+        # -- and `<rp>` is its fallback parentheses.
         etree.strip_elements(
-            root, ["del", "link", "meta", "noscript", "script", "style"], with_tail=False
+            root,
+            ["del", "link", "meta", "noscript", "rp", "rt", "script", "style"],
+            with_tail=False,
         )
 
         # -- remove <header> and <footer> tags if the caller doesn't want their contents --
@@ -275,7 +327,9 @@ class _HtmlPartitioner:
             etree.strip_elements(root, ["header", "footer"], with_tail=False)
 
         # -- jump to the core content if the document indicates where it is --
-        if (main := root.find(".//main")) is not None:
+        if (main := root.find(".//main")) is not None and _flow_has_extractable_content(
+            cast(Flow, main)
+        ):
             return cast(Flow, main)
         if (body := root.find(".//body")) is not None:
             return cast(Flow, body)
@@ -290,8 +344,19 @@ class _HtmlPartitioner:
         if not html_text or html_text.strip() == "":
             return []
 
-        ontology = parse_html_to_ontology(html_text)
+        ontology = parse_html_to_ontology(
+            html_text, skip_headers_and_footers=self._opts.skip_headers_and_footers
+        )
         unstructured_elements = ontology_to_unstructured_elements(
             ontology, add_img_alt_text=self._opts.add_img_alt_text
         )
         return unstructured_elements
+
+
+def _flow_has_extractable_content(node: Flow) -> bool:
+    """True when parsing `node` would emit at least one document element.
+
+    Raw text is not enough: tags such as `<nav>` and `<form>` are dropped by the HTML parser, so a
+    `<main>` that holds only that text would otherwise hide the rest of the body.
+    """
+    return next(node.iter_elements(), None) is not None

@@ -139,7 +139,11 @@ def _get_leaf_elements(
     if xml_path is not None:
         # -- the root's start, after any comment or processing instruction ahead of it --
         element = next(node for event, node in element_iterator if event == "start")
-        matches = [match for match in etree.XPath(xml_path)(element) if isinstance(match.tag, str)]
+        results = etree.XPath(xml_path)(element)
+        # -- "text()", "@attr", "string()" and "count()" give strings or numbers, which have no tag
+        if not isinstance(results, list) or not all(hasattr(node, "tag") for node in results):
+            raise ValueError(f"xml_path must select elements, but got: {xml_path!r}")
+        matches = [match for match in results if isinstance(match.tag, str)]
         selected = set(matches)
         for match in matches:
             # -- a match inside another match is already part of that one's text --
@@ -285,6 +289,9 @@ class _Frame:
             if self.clear:
                 # -- the run holds the tail now; the node, still attached, need not --
                 self.tail_owner.tail = None
+                # -- clearing a node keeps a native XML-tree placeholder; detach it once its
+                # -- tail is consumed so a wide document does not retain every parsed sibling --
+                self.element.remove(self.tail_owner)
             self.tail_owner = None
 
 

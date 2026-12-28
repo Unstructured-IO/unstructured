@@ -31,6 +31,8 @@ jobs:
             runs-on: ubuntu-24.04-arm
     runs-on: ${{ matrix.runs-on }}
     needs: set-short-sha
+    # Publishing credentials live only in this environment, which admits only main.
+    environment: quay-publish
     env:
       SHORT_SHA: ${{ needs.set-short-sha.outputs.short_sha }}
     steps:
@@ -71,6 +73,8 @@ jobs:
   publish-images:
     runs-on: ubuntu-latest-m
     needs: [set-short-sha, build-images]
+    # Publishing credentials live only in this environment, which admits only main.
+    environment: quay-publish
     env:
       SHORT_SHA: ${{ needs.set-short-sha.outputs.short_sha }}
     steps:
@@ -83,25 +87,22 @@ jobs:
         registry: quay.io
         username: ${{ secrets.QUAY_IO_ROBOT_USERNAME }}
         password: ${{ secrets.QUAY_IO_ROBOT_TOKEN }}
-    - name: Pull AMD image
+    - name: Publish architecture cache tags
       run: |
-        docker pull $DOCKER_BUILD_REPOSITORY:amd64-$SHORT_SHA
-    - name: Pull ARM image
-      run: |
-        docker pull $DOCKER_BUILD_REPOSITORY:arm64-$SHORT_SHA
-    - name: Push latest build tags for AMD and ARM
-      run: |
-        # these are used to construct the final manifest but also cache-from in subsequent runs
-        docker tag $DOCKER_BUILD_REPOSITORY:amd64-$SHORT_SHA $DOCKER_BUILD_REPOSITORY:amd64
-        docker push $DOCKER_BUILD_REPOSITORY:amd64
-        docker tag $DOCKER_BUILD_REPOSITORY:arm64-$SHORT_SHA $DOCKER_BUILD_REPOSITORY:arm64
-        docker push $DOCKER_BUILD_REPOSITORY:arm64
+        # Later builds use these tags as cache-from. Retag the tested images inside Quay;
+        # --prefer-index=false copies each manifest unchanged, so its digest is kept.
+        for ARCH in amd64 arm64; do
+          docker buildx imagetools create --prefer-index=false \
+            -t "$DOCKER_BUILD_REPOSITORY:$ARCH" \
+            "$DOCKER_BUILD_REPOSITORY:$ARCH-$SHORT_SHA"
+        done
     - name: Push multiarch manifest
       run: |
-        docker manifest create ${DOCKER_REPOSITORY}:latest $DOCKER_BUILD_REPOSITORY:amd64 $DOCKER_BUILD_REPOSITORY:arm64
-        docker manifest push $DOCKER_REPOSITORY:latest
-        docker manifest create ${DOCKER_REPOSITORY}:$SHORT_SHA $DOCKER_BUILD_REPOSITORY:amd64 $DOCKER_BUILD_REPOSITORY:arm64
-        docker manifest push $DOCKER_REPOSITORY:$SHORT_SHA
         VERSION=$(grep -Po '(?<=__version__ = ")[^"]*' unstructured/__version__.py)
-        docker manifest create ${DOCKER_REPOSITORY}:$VERSION $DOCKER_BUILD_REPOSITORY:amd64 $DOCKER_BUILD_REPOSITORY:arm64
-        docker manifest push $DOCKER_REPOSITORY:$VERSION
+        # Use the images this run tested, not the moving amd64/arm64 tags, which a concurrent run
+        # can replace. Per-architecture builds may be image indexes that carry attestations.
+        docker buildx imagetools create \
+          -t "$DOCKER_REPOSITORY:latest" \
+          -t "$DOCKER_REPOSITORY:$SHORT_SHA" \
+          -t "$DOCKER_REPOSITORY:$VERSION" \
+          "$DOCKER_BUILD_REPOSITORY:amd64-$SHORT_SHA" "$DOCKER_BUILD_REPOSITORY:arm64-$SHORT_SHA"

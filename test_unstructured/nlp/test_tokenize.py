@@ -1,3 +1,14 @@
+import contextlib
+import hashlib
+import os
+import subprocess
+import sys
+import sysconfig
+from pathlib import Path
+from zipfile import ZipFile
+
+import pytest
+
 from unstructured.nlp import tokenize
 
 
@@ -43,10 +54,178 @@ def test_tokenizers_functions_run():
     tokenize.pos_tag(sentence)
 
 
-def test_process_truncates_text_exceeding_spacy_max_length(caplog):
-    # Build text well above spaCy's default 1,000,000-char limit, like the prod trace.
+def test_batch_process_texts_reuses_pipe_docs_without_changing_results(monkeypatch):
+    texts = (
+        "This is one sentence. This is another sentence.",
+        "THIS REPORT SHOWS RESULTS",
+    )
+
+    def analyze():
+        return [
+            (
+                tokenize.sent_tokenize(text),
+                tokenize.word_tokenize(text),
+                tokenize.pos_tag(text),
+            )
+            for text in texts
+        ]
+
+    expected = analyze()
+    tokenize._tokenize_for_cache.cache_clear()
+    tokenize.word_tokenize.cache_clear()
+    tokenize.pos_tag.cache_clear()
+    tokenize._process_cached.cache_clear()
+
+    real_nlp = tokenize._get_nlp()
+    pipe_calls = []
+
+    class CountingNlp:
+        max_length = real_nlp.max_length
+
+        def __call__(self, text):
+            raise AssertionError(f"unexpected individual spaCy call for {text!r}")
+
+        def pipe(self, inputs, *, batch_size):
+            inputs = tuple(inputs)
+            pipe_calls.append((inputs, batch_size))
+            return real_nlp.pipe(inputs, batch_size=batch_size)
+
+    monkeypatch.setattr(tokenize, "_get_nlp", lambda: CountingNlp())
+
+    with tokenize.batch_process_texts(texts, batch_size=64):
+        actual = analyze()
+
+    assert actual == expected
+    assert pipe_calls == [(texts, 64)]
+    assert tokenize._BATCH_DOCS.get() is None
+
+
+class _RecordingNlp:
+    """Records which texts reach spaCy, and by which route."""
+
+    def __init__(self):
+        self._nlp = tokenize._get_nlp()
+        self.max_length = self._nlp.max_length
+        self.piped: list[list[str]] = []
+        self.single: list[str] = []
+
+    def __call__(self, text):
+        self.single.append(text)
+        return self._nlp(text)
+
+    def pipe(self, texts, *, batch_size):
+        self.piped.append(list(texts))
+        return self._nlp.pipe(self.piped[-1], batch_size=batch_size)
+
+
+@pytest.fixture
+def recording_nlp(monkeypatch: pytest.MonkeyPatch) -> _RecordingNlp:
+    _clear_tokenize_caches()
+    nlp = _RecordingNlp()
+    monkeypatch.setattr(tokenize, "_get_nlp", lambda: nlp)
+    return nlp
+
+
+def test_batches_are_bounded_by_characters_and_exclude_oversized_text(recording_nlp):
+    large = [f"{i} " + "word " * 1600 for i in range(12)]
+    oversized = "word " * (tokenize.MAX_CACHEABLE_CHARS // 5 + 1)
+    texts = ["A small text.", *large[:6], oversized, *large[6:], "Another small text."]
+
+    batches = list(tokenize.split_into_batches(texts))
+    for batch in batches:
+        with tokenize.batch_process_texts(texts[i] for i in batch):
+            held = tokenize._BATCH_DOCS.get()
+            assert oversized not in held
+            assert sum(map(len, held)) <= tokenize.MAX_BATCH_CHARS
+            for i in batch:
+                tokenize.word_tokenize(texts[i])
+
+    assert [i for batch in batches for i in batch] == list(range(len(texts)))
+    assert len(recording_nlp.piped) == len(batches) == 2
+    assert [t for piped in recording_nlp.piped for t in piped] == [
+        t for t in texts if t != oversized
+    ]
+    assert recording_nlp.single == [oversized]
+
+
+def test_batch_stays_bounded_when_the_caller_does_not_split(recording_nlp):
+    texts = [f"{i} " + "word " * 1600 for i in range(12)]
+
+    with tokenize.batch_process_texts(texts):
+        assert sum(map(len, tokenize._BATCH_DOCS.get())) <= tokenize.MAX_BATCH_CHARS
+        for text in texts:
+            assert tokenize.word_tokenize(text)[1] == "word"
+
+    assert recording_nlp.piped[0] + recording_nlp.single == texts
+
+
+def test_split_into_batches_is_bounded_by_text_count():
+    size = tokenize.BATCH_SIZE
+
+    assert list(tokenize.split_into_batches([])) == []
+    assert list(tokenize.split_into_batches(["a"] * size)) == [range(size)]
+    assert list(tokenize.split_into_batches(["a"] * (size + 1))) == [
+        range(size),
+        range(size, size + 1),
+    ]
+
+
+def test_consecutive_batches_only_process_new_text(recording_nlp):
+    repeated = ["Please sign this form.", "Applicant Details"]
+
+    for page in range(3):
+        with tokenize.batch_process_texts([*repeated, f"Page {page} has an answer."]):
+            pass
+
+    assert recording_nlp.piped == [
+        [*repeated, "Page 0 has an answer."],
+        ["Page 1 has an answer."],
+        ["Page 2 has an answer."],
+    ]
+    # -- and text processed in a batch is free outside one, and the reverse --
+    tokenize.pos_tag(repeated[0])
+    tokenize.pos_tag("Processed on its own.")
+    with tokenize.batch_process_texts(["Processed on its own."]):
+        pass
+    assert recording_nlp.single == ["Processed on its own."]
+    assert len(recording_nlp.piped) == 3
+
+
+def test_repeated_text_ending_a_dense_batch_stays_cached(recording_nlp):
+    """New text must not evict a cached text that was used after it."""
+    for page in range(3):
+        unique = [f"Page {page} row {i}." for i in range(tokenize.CACHE_MAX_SIZE + 10)]
+        with tokenize.batch_process_texts([*unique, "Please sign this form."]):
+            pass
+
+    assert ["Please sign this form." in piped for piped in recording_nlp.piped] == [
+        True,
+        False,
+        False,
+    ]
+
+
+def test_text_repeated_within_a_dense_batch_is_cached_by_its_last_use(recording_nlp):
+    repeated = "Please sign this form."
+    for page in range(2):
+        unique = [f"Page {page} row {i}." for i in range(tokenize.CACHE_MAX_SIZE + 10)]
+        with tokenize.batch_process_texts([repeated, *unique, repeated]):
+            pass
+
+    assert [repeated in piped for piped in recording_nlp.piped] == [True, False]
+
+
+def test_batch_context_is_reset_after_an_error(recording_nlp):
+    with pytest.raises(ValueError), tokenize.batch_process_texts(["Some text."]):
+        raise ValueError
+    assert tokenize._BATCH_DOCS.get() is None
+
+
+def test_process_truncates_text_exceeding_spacy_max_length(caplog, monkeypatch):
     nlp = tokenize._get_nlp()
-    long_text = "This is a sentence. " * ((nlp.max_length // 20) + 10_000)
+    monkeypatch.setattr(nlp, "max_length", 1_000)
+    long_text = "This is a sentence. " * ((tokenize.MAX_CACHEABLE_CHARS // 20) + 10)
+    assert len(long_text) > tokenize.MAX_CACHEABLE_CHARS
     assert len(long_text) > nlp.max_length
 
     with caplog.at_level("WARNING", logger=tokenize.logger.name):
@@ -153,3 +332,262 @@ def _count_pipeline_runs(monkeypatch) -> dict[str, int]:
 
     monkeypatch.setattr(tokenize, "_get_nlp", lambda: CountingNlp())
     return runs
+
+
+def _model_is_missing(*_args, **_kwargs):
+    """Stand-in for `spacy.load` when the pinned model is not installed."""
+    raise OSError("no such model")
+
+
+def _model_load_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make `spacy.load` and the install lock cheap, so only the decision is under test."""
+    monkeypatch.setattr(tokenize, "spacy", type("FakeSpacy", (), {"load": _model_is_missing}))
+    monkeypatch.setattr(tokenize, "FileLock", lambda *args, **kwargs: contextlib.nullcontext())
+
+
+def test_auto_install_can_be_disabled(monkeypatch: pytest.MonkeyPatch):
+    """Air-gapped deployments must be able to fail instead of downloading at runtime."""
+    installs = []
+
+    _model_load_fails(monkeypatch)
+    monkeypatch.setenv("UNSTRUCTURED_SPACY_AUTO_INSTALL", "false")
+    monkeypatch.setattr(tokenize, "_install_spacy_model", lambda: installs.append("installed"))
+
+    with pytest.raises(RuntimeError, match="UNSTRUCTURED_SPACY_AUTO_INSTALL"):
+        tokenize._load_spacy_model()
+
+    assert installs == []
+
+
+def test_the_model_is_ready_when_spacy_can_discover_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A reader can call spacy.load as soon as the distribution metadata appears."""
+    site = tmp_path / "site-packages"
+    site.mkdir()
+    paths = {**sysconfig.get_paths(), "purelib": str(site), "platlib": str(site)}
+    monkeypatch.setattr(sysconfig, "get_paths", lambda *a, **kw: paths)
+
+    name = tokenize._SPACY_MODEL_NAME
+    info = f"{name}-{tokenize._SPACY_MODEL_VERSION}.dist-info"
+    wheel = tmp_path / "model.whl"
+    with ZipFile(wheel, "w") as package:
+        package.writestr(f"{name}/__init__.py", "def load(): pass")
+        package.writestr(f"{info}/WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\n")
+        package.writestr(f"{info}/RECORD", "")
+    monkeypatch.setattr(tokenize, "_SPACY_MODEL_URL", wheel.as_uri())
+    monkeypatch.setattr(
+        tokenize, "_SPACY_MODEL_SHA256", hashlib.sha256(wheel.read_bytes()).hexdigest()
+    )
+
+    # Directory iteration may return the metadata before the importable package.
+    listdir = os.listdir
+    monkeypatch.setattr(os, "listdir", lambda path: sorted(listdir(path), reverse=True))
+    rename = os.rename
+    ready = []
+
+    def publish(src: str, dst: str) -> None:
+        """Check what an unlocked reader sees when the metadata becomes visible."""
+        if Path(dst).parent == site:
+            # Temp and site-packages may be on different devices in a container.
+            assert site in Path(src).parents
+        rename(src, dst)
+        if Path(dst) == site / info:
+            ready.append((site / name / "__init__.py").is_file())
+
+    monkeypatch.setattr(os, "rename", publish)
+    tokenize._install_spacy_model()
+    assert ready == [True]
+
+
+def test_the_install_lock_sits_beside_the_model_it_guards():
+    """The lock has to be found by every worker that writes this destination."""
+    lock = Path(tokenize._install_lock_path())
+
+    assert lock.parent == Path(sysconfig.get_paths()["purelib"])
+    assert lock.name == f"{tokenize._SPACY_MODEL_NAME}.install.lock"
+
+
+@pytest.mark.parametrize("temp_dir", ["tmp/4321", "tmp/8765"])
+def test_the_install_lock_does_not_follow_the_process_temp_dir(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, temp_dir: str
+):
+    """`GLOBAL_WORKING_DIR_ENABLED` gives each process group its own `tempfile` directory.
+
+    A lock derived from `tempfile.gettempdir()` would then be a different file in every worker
+    while they all install into the same site-packages, so two workers could replace the model
+    directory under each other. Whatever the running configuration did to `tempfile` -- and
+    whether the configuration module was imported before or after this one -- the lock has to
+    resolve to one path. This is the import-order half of the regression: the path is a function
+    of the destination alone, so there is no order to get wrong.
+    """
+    fake_tempdir = str(tmp_path / temp_dir)
+    monkeypatch.setattr(tokenize.tempfile, "tempdir", fake_tempdir, raising=False)
+    monkeypatch.setattr(tokenize.tempfile, "gettempdir", lambda: fake_tempdir, raising=False)
+    assert tokenize.tempfile.gettempdir() == fake_tempdir
+
+    assert tokenize._install_lock_path() == str(
+        Path(sysconfig.get_paths()["purelib"]) / f"{tokenize._SPACY_MODEL_NAME}.install.lock"
+    )
+
+
+def test_auto_install_disabled_never_takes_the_install_lock(monkeypatch: pytest.MonkeyPatch):
+    """Nothing is installed, so the opt-out must not queue behind other installers.
+
+    It also keeps a read-only site-packages from turning the opt-out into a permission error,
+    since taking the lock creates the file next to the model.
+    """
+    locks = []
+
+    _model_load_fails(monkeypatch)
+    monkeypatch.setattr(
+        tokenize,
+        "FileLock",
+        lambda *args, **kwargs: locks.append(args[0]) or contextlib.nullcontext(),
+    )
+    monkeypatch.setenv("UNSTRUCTURED_SPACY_AUTO_INSTALL", "false")
+
+    with pytest.raises(RuntimeError, match="UNSTRUCTURED_SPACY_AUTO_INSTALL"):
+        tokenize._load_spacy_model()
+
+    assert locks == []
+
+
+def test_auto_install_stays_the_default(monkeypatch: pytest.MonkeyPatch):
+    """Without the variable the pinned model is still fetched, as it was before."""
+    installs = []
+
+    def record_and_fail() -> None:
+        installs.append(tokenize._SPACY_MODEL_URL)
+        raise RuntimeError("download failed")
+
+    _model_load_fails(monkeypatch)
+    monkeypatch.setattr(tokenize, "_install_spacy_model", record_and_fail)
+    monkeypatch.delenv("UNSTRUCTURED_SPACY_AUTO_INSTALL", raising=False)
+
+    with pytest.raises(RuntimeError, match="download failed"):
+        tokenize._load_spacy_model()
+
+    assert installs == [tokenize._SPACY_MODEL_URL]
+
+
+_WORKER_SCRIPT = """
+import json
+import os
+import sys
+import sysconfig
+import time
+from pathlib import Path
+
+sys.path.insert(0, os.environ["WORKER_REPO"])
+
+from unstructured.nlp import tokenize  # noqa: E402
+
+cache = Path(os.environ["WORKER_CACHE"])
+log = Path(os.environ["WORKER_LOG"])
+real_paths = sysconfig.get_paths
+
+
+def shared_paths(*args, **kwargs):
+    # -- every worker resolves the installation destination to the same directory --
+    paths = dict(real_paths(*args, **kwargs))
+    paths["purelib"] = os.environ["WORKER_SITE"]
+    paths["platlib"] = os.environ["WORKER_SITE"]
+    return paths
+
+
+tokenize.sysconfig.get_paths = shared_paths
+
+
+def load(name, **kwargs):
+    if (cache / "installed").exists():
+        return "model"
+    raise OSError("model is not installed")
+
+
+def install():
+    started = time.time()
+    (cache / "installing").write_text(os.environ["WORKER_NAME"])
+    time.sleep(0.5)
+    if (cache / "installing").read_text() != os.environ["WORKER_NAME"]:
+        raise AssertionError("two workers installed at the same time")
+    (cache / "installed").write_text("1")
+    log.write_text(json.dumps({"started": started, "finished": time.time()}))
+
+
+tokenize.spacy = type("FakeSpacy", (), {"load": staticmethod(load)})
+tokenize._install_spacy_model = install
+assert tokenize._load_spacy_model() == "model"
+"""
+
+
+def _start_worker(name: str, tmp_path: Path, site: Path, cache: Path, logs: Path):
+    """Start one worker with its own process group and its own temporary directory."""
+    workdir = tmp_path / f"tmp-{name}"
+    workdir.mkdir(exist_ok=True)
+    env = dict(os.environ)
+    env.pop("UNSTRUCTURED_SPACY_AUTO_INSTALL", None)
+    env["TMPDIR"] = str(workdir)
+    env["TEMP"] = str(workdir)
+    env["TMP"] = str(workdir)
+    env["WORKER_NAME"] = name
+    env["WORKER_SITE"] = str(site)
+    env["WORKER_CACHE"] = str(cache)
+    env["WORKER_LOG"] = str(logs / f"{name}.json")
+    env["WORKER_REPO"] = str(Path(__file__).resolve().parents[2])
+    if os.name == "nt":
+        kwargs = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    else:
+        kwargs = {"start_new_session": True}
+    return subprocess.Popen(
+        [sys.executable, "-c", _WORKER_SCRIPT],
+        env=env,
+        cwd=env["WORKER_REPO"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        **kwargs,
+    )
+
+
+def test_the_install_lock_serializes_separate_process_groups(tmp_path: Path):
+    """Two workers with different temporary directories install the model once.
+
+    `GLOBAL_WORKING_DIR_ENABLED` gives every process group its own `tempfile` directory, so a
+    lock derived from the temporary directory is a different file in every worker while they all
+    install into the same site-packages. The second worker has to wait for the first one and then
+    load the installed model instead of installing again.
+    """
+    site = tmp_path / "site-packages"
+    site.mkdir()
+    cache = tmp_path / "installation"
+    cache.mkdir()
+    logs = tmp_path / "logs"
+    logs.mkdir()
+
+    workers = [_start_worker(name, tmp_path, site, cache, logs) for name in ("first", "second")]
+    output = [worker.communicate(timeout=180)[0].decode() for worker in workers]
+
+    assert [worker.returncode for worker in workers] == [0, 0], output
+    installs = list(logs.iterdir())
+    assert len(installs) == 1, "exactly one worker may install, got " + repr(output)
+
+
+def test_sent_tokenize_splits_on_danda_and_double_danda():
+    assert tokenize.sent_tokenize("हिंदी सबसे अधिक बोली जाने वाली भाषा है। गंगा पवित्र नदी है।") == [
+        "हिंदी सबसे अधिक बोली जाने वाली भाषा है।",
+        "गंगा पवित्र नदी है।",
+    ]
+    assert tokenize.sent_tokenize("राम वन को गए॥ सीता साथ गईं॥") == [
+        "राम वन को गए॥",
+        "सीता साथ गईं॥",
+    ]
+
+
+def test_sent_tokenize_splits_on_danda_followed_by_newline():
+    # -- the newline is consumed, and a verse number becomes its own short segment --
+    assert tokenize.sent_tokenize("राम वन को गए।\nसीता साथ गईं॥ १ ॥\nलक्ष्मण भी गए।") == [
+        "राम वन को गए।",
+        "सीता साथ गईं॥",
+        "१ ॥",
+        "लक्ष्मण भी गए।",
+    ]

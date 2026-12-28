@@ -11,7 +11,7 @@
       "page_number": 1,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -33,7 +33,7 @@
       "page_number": 1,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -55,7 +55,7 @@
       "page_number": 1,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -77,7 +77,7 @@
       "page_number": 1,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -100,7 +100,7 @@
       "page_number": 1,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -122,7 +122,7 @@
       "page_number": 1,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -134,8 +134,8 @@
   },
   {
     "type": "UncategorizedText",
-    "element_id": "32c128c3cfeca2ab12b98d336ccfddfc",
-    "text": "arX1V",
+    "element_id": "8b3a294fd23888f0372d19d8af86cc8c",
+    "text": "arxiv",
     "metadata": {
       "filetype": "application/pdf",
       "languages": [
@@ -144,7 +144,7 @@
       "page_number": 1,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -166,7 +166,7 @@
       "page_number": 1,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -188,7 +188,7 @@
       "page_number": 1,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -210,7 +210,7 @@
       "page_number": 1,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -232,7 +232,7 @@
       "page_number": 1,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -255,7 +255,7 @@
       "page_number": 1,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -267,8 +267,8 @@
   },
   {
     "type": "NarrativeText",
-    "element_id": "607ee712429ac9cf3540dbdc5e55e143",
-    "text": "Zejiang Shen! (4), Ruochen Zhang”, Melissa Dell?, Benjamin Charles Germain Lee*, Jacob Carlson?, and Weining Li®",
+    "element_id": "8266a0fac3e0685d304323c63004aec6",
+    "text": "Zejiang Shen® (XJ), Ruochen Zhang?, Melissa Dell®, Benjamin Charles Germain Lee?, Jacob Carlson?®, and Weining Li®",
     "metadata": {
       "is_extracted": "true",
       "filetype": "application/pdf",
@@ -278,7 +278,7 @@
       "page_number": 1,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -301,7 +301,7 @@
       "page_number": 1,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -331,7 +331,7 @@
       "page_number": 1,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -354,7 +354,7 @@
       "page_number": 1,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -377,7 +377,7 @@
       "page_number": 1,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -400,7 +400,7 @@
       "page_number": 1,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -430,7 +430,7 @@
       "page_number": 1,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -453,7 +453,7 @@
       "page_number": 2,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -503,7 +503,7 @@
       "page_number": 2,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -543,7 +543,7 @@
       "page_number": 2,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -566,7 +566,7 @@
       "page_number": 2,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -589,7 +589,7 @@
       "page_number": 2,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -612,7 +612,7 @@
       "page_number": 2,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -635,7 +635,7 @@
       "page_number": 2,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -658,7 +658,7 @@
       "page_number": 2,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -681,7 +681,7 @@
       "page_number": 2,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -721,7 +721,7 @@
       "page_number": 2,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -744,7 +744,7 @@
       "page_number": 3,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -784,7 +784,7 @@
       "page_number": 3,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -834,7 +834,7 @@
       "page_number": 3,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -857,7 +857,7 @@
       "page_number": 3,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -927,7 +927,7 @@
       "page_number": 3,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -1007,7 +1007,7 @@
       "page_number": 3,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -1037,7 +1037,7 @@
       "page_number": 3,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -1060,7 +1060,7 @@
       "page_number": 3,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -1083,7 +1083,7 @@
       "page_number": 3,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -1106,7 +1106,7 @@
       "page_number": 3,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -1129,7 +1129,7 @@
       "page_number": 3,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -1152,7 +1152,7 @@
       "page_number": 3,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -1175,7 +1175,7 @@
       "page_number": 3,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -1198,7 +1198,7 @@
       "page_number": 3,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -1221,7 +1221,7 @@
       "page_number": 4,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -1243,7 +1243,7 @@
       "page_number": 4,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -1266,7 +1266,7 @@
       "page_number": 4,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -1311,7 +1311,7 @@
       "page_number": 4,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -1366,7 +1366,7 @@
       "page_number": 4,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -1389,7 +1389,7 @@
       "page_number": 4,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -1412,7 +1412,7 @@
       "page_number": 4,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -1435,7 +1435,7 @@
       "page_number": 5,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -1458,7 +1458,7 @@
       "page_number": 5,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -1501,7 +1501,7 @@
           "start_index": 65
         }
       ],
-      "text_as_html": "<table><thead><tr><th>Dataset</th><th>Base Model’</th><th>Large Model</th><th>Notes</th></tr></thead><tbody><tr><td>PubLayNet [38]</td><td>F/M</td><td>M</td><td>Layouts of modern scientific documents</td></tr><tr><td>PRImA [3]</td><td>M</td><td></td><td>Layouts of scanned modern magazines and scientific reports</td></tr><tr><td>Newspaper [17]</td><td>F</td><td></td><td>Layouts of scanned US newspapers from the 20th century</td></tr><tr><td>TableBank [18]</td><td>F</td><td></td><td>Table region on modern scientific and business document</td></tr><tr><td>HJDataset [31]</td><td>F/M</td><td></td><td>Layouts of history Japanese documents</td></tr></tbody></table>",
+      "text_as_html": "<table><thead><tr><th>Dataset</th><th>Base Model®</th><th>Large Model</th><th>Notes</th></tr></thead><tbody><tr><td>PubLayNet [38]</td><td>F/M</td><td>M</td><td>Layouts of modern scientific documents</td></tr><tr><td>PRImA [3]</td><td>M</td><td></td><td>Layouts of scanned modern magazines and scientific reports</td></tr><tr><td>Newspaper [17]</td><td>F</td><td></td><td>Layouts of scanned US newspapers from the 20th century</td></tr><tr><td>TableBank [18]</td><td>F</td><td></td><td>Table region on modern scientific and business document</td></tr><tr><td>HJDataset [31]</td><td>F/M</td><td></td><td>Layouts of history Japanese documents</td></tr></tbody></table>",
       "filetype": "application/pdf",
       "languages": [
         "eng"
@@ -1509,7 +1509,7 @@
       "page_number": 5,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -1549,7 +1549,7 @@
       "page_number": 5,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -1572,7 +1572,7 @@
       "page_number": 5,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -1595,7 +1595,7 @@
       "page_number": 5,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -1635,7 +1635,7 @@
       "page_number": 5,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -1658,7 +1658,7 @@
       "page_number": 5,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -1681,7 +1681,7 @@
       "page_number": 5,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -1704,7 +1704,7 @@
       "page_number": 5,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -1727,7 +1727,7 @@
       "page_number": 5,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -1750,7 +1750,7 @@
       "page_number": 5,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -1773,7 +1773,7 @@
       "page_number": 5,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -1803,7 +1803,7 @@
       "page_number": 5,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -1826,7 +1826,7 @@
       "page_number": 6,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -1838,8 +1838,8 @@
   },
   {
     "type": "Image",
-    "element_id": "b03c134c31ac99a48d297deeb16360c4",
-    "text": "o ) # ay Ss cH 3 Rectangle Quadrilateral g 4 M< -d fe) 3 v Es 4 4 o for) ° q a Coordinate 8S 4 P 9 + () ‘ 3 ri) Block Block Reading] g Extra features Text Tye | | onder E ° 4 a ¢ a [ coordinatel textblock1 4 » 1 pees ‘ 3 ES .., textblock2 layout1 ] F 1 Uf lf a q o A list of the layout elements E",
+    "element_id": "2660489c94ef0798c8030c7adfb6965d",
+    "text": "o 0 2 By : 4 :E,' Rectangle Quadrilateral g H < 1 o 3 + s Y] - o N o g % Coordinate g 3 g 9 + o % i ) Block Block Reading| K] Extra features o Twe | | order E <) [ 0 -] o [ coordinatel textblockl H » , 7o \" 3 > .. textblock2 layoutl ] E © 4 4 ] - 0 A list of the layout elements ﬁ",
     "metadata": {
       "filetype": "application/pdf",
       "languages": [
@@ -1848,7 +1848,7 @@
       "page_number": 6,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -1871,7 +1871,7 @@
       "page_number": 6,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -1901,7 +1901,7 @@
       "page_number": 6,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -1924,7 +1924,7 @@
       "page_number": 6,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -1947,7 +1947,7 @@
       "page_number": 6,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -1970,7 +1970,7 @@
       "page_number": 7,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -2010,7 +2010,7 @@
       "page_number": 7,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -2033,7 +2033,7 @@
       "page_number": 7,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -2056,7 +2056,7 @@
       "page_number": 7,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -2079,7 +2079,7 @@
       "page_number": 7,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -2102,7 +2102,7 @@
       "page_number": 7,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -2125,7 +2125,7 @@
       "page_number": 7,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -2148,7 +2148,7 @@
       "page_number": 7,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -2171,7 +2171,7 @@
       "page_number": 7,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -2206,7 +2206,7 @@
       "page_number": 7,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -2229,7 +2229,7 @@
       "page_number": 7,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -2252,7 +2252,7 @@
       "page_number": 8,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -2275,7 +2275,7 @@
       "page_number": 8,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -2291,7 +2291,7 @@
     "text": "Operation Name Description block.pad(top, bottom, right, left) Enlarge the current block according to the input block.scale(fx, fy) Scale the current block given the ratio in x and y direction block.shift(dx, dy) Move the current block with the shift distances in x and y direction block1.is in(block2) Whether block1 is inside of block2 block1.intersect(block2) Return the intersection region of block1 and block2. Coordinate type to be determined based on the inputs. block1.union(block2) Return the union region of block1 and block2. Coordinate type to be determined based on the inputs. block1.relative to(block2) Convert the absolute coordinates of block1 to relative coordinates to block2 block1.condition on(block2) Calculate the absolute coordinates of block1 given the canvas block2’s absolute coordinates block.crop image(image) Obtain the image segments in the block region",
     "metadata": {
       "is_extracted": "true",
-      "text_as_html": "<table><thead><tr><th>block.pad(top,</th><th>bottom, right,</th><th>left)</th><th>Enlarge the current block according to the input</th></tr></thead><tbody><tr><td>block.scale(fx,</td><td>fy)</td><td></td><td>Scale the current block given the ratio in x and y direction</td></tr><tr><td>block.shift(dx,</td><td>dy)</td><td></td><td>Move the current block with the shift distances in x and y direction</td></tr><tr><td>block1.is_in(block2)</td><td></td><td></td><td>Whether block] is inside of block2</td></tr><tr><td>block1.intersect</td><td>(block2)</td><td></td><td>Return the intersection region of block1 and block2. Coordinate type to be determined based on the inputs.</td></tr><tr><td></td><td></td><td></td><td></td></tr><tr><td>block1.union(block2)</td><td></td><td></td><td>Return the union region of blockl and block2. Coordinate type to be determined based on the inputs. Convert the absolute coordinates of block1 to</td></tr><tr><td>block1.relative_to(block2)</td><td></td><td></td><td>relative coordinates to block2 Calculate the absolute coordinates of block1 given</td></tr><tr><td>block1.condition_on(block2) block. crop_image</td><td>(image)</td><td></td><td>the canvas block2’s absolute coordinates Obtain the image segments in the block region</td></tr></tbody></table>",
+      "text_as_html": "<table><thead><tr><th>block.pad(top,</th><th>bottom, right,</th><th>left)</th><th>Enlarge the current block according to the input</th></tr></thead><tbody><tr><td>block.scale(fx,</td><td>fy)</td><td></td><td>Scale the current block given the ratio in x and y direction</td></tr><tr><td>block.shift(dx,</td><td>dy)</td><td></td><td>Move the current block with the shift distances in x and y direction</td></tr><tr><td>blockl.is_in(block2)</td><td></td><td></td><td>Whether blockl is inside of block2</td></tr><tr><td>blockl.intersect</td><td>(block2)</td><td></td><td>Return the intersection region of blockl and block2. Coordinate type to be determined based on the inputs.</td></tr><tr><td></td><td></td><td></td><td></td></tr><tr><td>blockl.union(block2)</td><td></td><td></td><td>Return the union region of blockl and block2. Coordinate type to be determined based on the inputs. Convert the absolute coordinates of blockl to</td></tr><tr><td>blockl.relative_to(block2)</td><td></td><td></td><td>relative coordinates to block2 Calculate the absolute coordinates of blockl given</td></tr><tr><td>blockl.condition_on(block2) block.crop_-image</td><td>(image)</td><td></td><td>the canvas block2’s absolute coordinates Obtain the image segments in the block region</td></tr></tbody></table>",
       "filetype": "application/pdf",
       "languages": [
         "eng"
@@ -2299,7 +2299,7 @@
       "page_number": 8,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -2322,7 +2322,7 @@
       "page_number": 8,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -2367,7 +2367,7 @@
       "page_number": 8,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -2397,7 +2397,7 @@
       "page_number": 8,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -2420,7 +2420,7 @@
       "page_number": 8,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -2443,7 +2443,7 @@
       "page_number": 8,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -2466,7 +2466,7 @@
       "page_number": 8,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -2489,7 +2489,7 @@
       "page_number": 9,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -2512,7 +2512,7 @@
       "page_number": 9,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -2524,8 +2524,8 @@
   },
   {
     "type": "Image",
-    "element_id": "8c7735c2c17a96741a9d5d6b3740f8d6",
-    "text": "4 Anonymous ICDAR 2021 Submission 3 ynonymous_)FCDAR_] 2021) Submission <= + + xog Buipunog uayo, Aejdsig :1 uondo ated | vith fimetions for! layout | ‘etailed descriptions for’ each! xog Bulpunog uayo) apiy :z uondo Mode |: Showing Layout on the Original Image Mode II: Drawing OCR’d Text at the Correspoding Position",
+    "element_id": "5537da9d3ba3d82fd1b92e3f9ae38b84",
+    "text": "1 Anonymous ICDAR 2021 Submission s nonymous | ICDAR | 8021 Submission e 4 4 xog buipunog uaxoy Aejdsiq :| uondo sted | it ncions | for fayout | etaild Hescriptions | for each xog Buipunog uaxoJ apiH -z uondo Mode I: Showing Layout on the Original Image Mode II: Drawing OCR'd Text at the Correspoding Position",
     "metadata": {
       "filetype": "application/pdf",
       "languages": [
@@ -2534,7 +2534,7 @@
       "page_number": 9,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -2557,7 +2557,7 @@
       "page_number": 9,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -2580,7 +2580,7 @@
       "page_number": 9,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -2610,7 +2610,7 @@
       "page_number": 9,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -2645,7 +2645,7 @@
       "page_number": 9,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -2668,7 +2668,7 @@
       "page_number": 10,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -2680,8 +2680,8 @@
   },
   {
     "type": "Image",
-    "element_id": "a6aa8357c70f57fb94d3168f2f32c24a",
-    "text": "Intra-column reading order Token Categories 2 (Address £ = / Number 3 Variable {7 company type Column Categories Title = ier, Ba KS ie A ATL ge HR a OH a A a S| Rolls Soper ee eres be] Address B Rm a Sanne i es g ee a RUC AH unl een cen RENE Section Header S| ganm Bin MR TR RM AM L_ ES Baap hn} 4 Hb es GH A AR 25% B ei FE : ie § Aa at FL eta BE & ih 3 as GJ rr S me (b) Illustration of the recreated document with dense text structure for better OCR performance",
+    "element_id": "3172b62e9a6cdffd9e978f5bd10078ea",
+    "text": "Intra-column reading order Token Categories g’ [ Address e g | Number § Variable [ companyType Column Categories Title = w0k = K K TR g OO A O 0 g 5| Rolsk ”“’ﬂE-‘”ﬁﬁ\"—‘gml@lmmq‘lfgfsm Address ® Al b Pt R e g K g ”’%Eg mvb‘.ﬁ'mwﬂnﬂw,ﬂiﬁ.i*kﬂmgbﬁ/‘eﬁ Section Header E| marw LI et T e L 2 m:wg int s B AR R B 4R st - §: Py 1 : I { g P i - i 9 3 gme g% £ fit 5 W ] vy = ] (b) llustration of the recreated document with dense text structure for better OCR performance",
     "metadata": {
       "filetype": "application/pdf",
       "languages": [
@@ -2690,7 +2690,7 @@
       "page_number": 10,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -2713,7 +2713,7 @@
       "page_number": 10,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -2736,7 +2736,7 @@
       "page_number": 10,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -2766,7 +2766,7 @@
       "page_number": 10,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -2789,7 +2789,7 @@
       "page_number": 10,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -2812,7 +2812,7 @@
       "page_number": 10,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -2835,7 +2835,7 @@
       "page_number": 10,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -2858,7 +2858,7 @@
       "page_number": 11,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -2881,7 +2881,7 @@
       "page_number": 11,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -2904,7 +2904,7 @@
       "page_number": 11,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -2927,7 +2927,7 @@
       "page_number": 11,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -2957,7 +2957,7 @@
       "page_number": 11,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -2992,7 +2992,7 @@
       "page_number": 11,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -3004,8 +3004,8 @@
   },
   {
     "type": "Image",
-    "element_id": "22458898f1f58cfb0b54a438a4737567",
-    "text": "Active Learning Layout Annotate Layout Dataset | + Model Training & Inference Post processing Handy Dat Structures & —e—e€v Text Recognition | <—— ations Layout Structure Visualization & Export | «| V3. alization & Storage Default and Customized OCR Models The Japanese Document Helpful LayoutParser Digitization Pipeline Modules",
+    "element_id": "593092a5ef747e026e70d40b276885b5",
+    "text": ": : Active Learning Layout Annotate Layout Dataset | +—— < Model Training & Inference Postprooessing Hinsy?anz Structtgrets& S o ayon e Text Recognition | +—— I Layout Structure Visualization & Export | | ;. _1ization & Storage Default and Customized OCR Models The Japanese Document Helpful LayoutParser Digitization Pipeline Modules",
     "metadata": {
       "filetype": "application/pdf",
       "languages": [
@@ -3014,7 +3014,7 @@
       "page_number": 11,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -3037,7 +3037,7 @@
       "page_number": 11,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -3060,7 +3060,7 @@
       "page_number": 11,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -3083,7 +3083,7 @@
       "page_number": 12,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -3106,7 +3106,7 @@
       "page_number": 12,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -3141,7 +3141,7 @@
       "page_number": 12,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -3171,7 +3171,7 @@
       "page_number": 12,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -3211,7 +3211,7 @@
       "page_number": 12,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -3234,7 +3234,7 @@
       "page_number": 12,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -3257,7 +3257,7 @@
       "page_number": 12,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -3280,7 +3280,7 @@
       "page_number": 12,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -3303,7 +3303,7 @@
       "page_number": 13,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -3315,8 +3315,8 @@
   },
   {
     "type": "Image",
-    "element_id": "d7ab3da5ec0adb1b2b4fb5f800a545a0",
-    "text": "ra (a) Partial table at the bottom (b) Full page table (c) Partial table at the top (d) Mis-detected text line",
+    "element_id": "9c11a2643536a7a5e4e3c89e6dfaf7dc",
+    "text": "= (a) Partial table at the bottom (b) Full page table (c) Partial table at the top (d) Mis-detected text line",
     "metadata": {
       "filetype": "application/pdf",
       "languages": [
@@ -3325,7 +3325,7 @@
       "page_number": 13,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -3348,7 +3348,7 @@
       "page_number": 13,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -3371,7 +3371,7 @@
       "page_number": 13,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -3416,7 +3416,7 @@
       "page_number": 13,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -3456,7 +3456,7 @@
       "page_number": 13,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -3479,7 +3479,7 @@
       "page_number": 13,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -3502,7 +3502,7 @@
       "page_number": 14,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -3525,7 +3525,7 @@
       "page_number": 14,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -3565,7 +3565,7 @@
       "page_number": 14,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -3588,7 +3588,7 @@
       "page_number": 14,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -3611,7 +3611,7 @@
       "page_number": 14,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -3641,7 +3641,7 @@
       "page_number": 14,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -3664,7 +3664,7 @@
       "page_number": 14,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -3687,7 +3687,7 @@
       "page_number": 14,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -3710,7 +3710,7 @@
       "page_number": 14,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -3733,7 +3733,7 @@
       "page_number": 14,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -3756,7 +3756,7 @@
       "page_number": 14,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -3779,7 +3779,7 @@
       "page_number": 14,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -3802,7 +3802,7 @@
       "page_number": 15,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -3825,7 +3825,7 @@
       "page_number": 15,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -3848,7 +3848,7 @@
       "page_number": 15,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -3871,7 +3871,7 @@
       "page_number": 15,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -3894,7 +3894,7 @@
       "page_number": 15,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -3917,7 +3917,7 @@
       "page_number": 15,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -3940,7 +3940,7 @@
       "page_number": 15,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -3963,7 +3963,7 @@
       "page_number": 15,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -3986,7 +3986,7 @@
       "page_number": 15,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -4026,7 +4026,7 @@
       "page_number": 15,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -4049,7 +4049,7 @@
       "page_number": 15,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -4072,7 +4072,7 @@
       "page_number": 15,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -4095,7 +4095,7 @@
       "page_number": 15,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -4118,7 +4118,7 @@
       "page_number": 15,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -4141,7 +4141,7 @@
       "page_number": 15,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -4164,7 +4164,7 @@
       "page_number": 15,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -4187,7 +4187,7 @@
       "page_number": 16,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -4210,7 +4210,7 @@
       "page_number": 16,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -4233,7 +4233,7 @@
       "page_number": 16,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -4256,7 +4256,7 @@
       "page_number": 16,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -4279,7 +4279,7 @@
       "page_number": 16,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -4302,7 +4302,7 @@
       "page_number": 16,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -4325,7 +4325,7 @@
       "page_number": 16,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -4348,7 +4348,7 @@
       "page_number": 16,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -4371,7 +4371,7 @@
       "page_number": 16,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -4394,7 +4394,7 @@
       "page_number": 16,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -4417,7 +4417,7 @@
       "page_number": 16,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -4440,7 +4440,7 @@
       "page_number": 16,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -4463,7 +4463,7 @@
       "page_number": 16,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -4486,7 +4486,7 @@
       "page_number": 16,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -4509,7 +4509,7 @@
       "page_number": 16,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -4532,7 +4532,7 @@
       "page_number": 16,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
@@ -4555,7 +4555,7 @@
       "page_number": 16,
       "data_source": {
         "record_locator": {
-          "path": "/home/runner/work/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
+          "path": "/__w/unstructured/unstructured/test_unstructured_ingest/example-docs/layout-parser-paper.pdf"
         },
         "permissions_data": [
           {
