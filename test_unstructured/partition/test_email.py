@@ -9,6 +9,7 @@ import codecs
 import email.policy
 import io
 import os
+import pathlib
 import tempfile
 import tracemalloc
 from email.message import EmailMessage
@@ -190,6 +191,28 @@ def test_partition_email_still_rewinds_a_stream_without_a_seekable_query():
 
     assert elements == expected
     assert stream.tell() == len(eml_bytes)
+
+
+@pytest.mark.parametrize("from_file", [False, True])
+def test_partition_email_reads_an_email_that_starts_with_a_UTF_8_BOM(
+    tmp_path: pathlib.Path, from_file: bool
+):
+    with open(example_doc_path("eml/fake-email.eml"), "rb") as f:
+        eml_bytes = codecs.BOM_UTF8 + f.read()
+    file_path = tmp_path / "with-bom.eml"
+    file_path.write_bytes(eml_bytes)
+
+    elements = (
+        partition_email(file=io.BytesIO(eml_bytes))
+        if from_file
+        else partition_email(str(file_path))
+    )
+
+    assert elements == EXPECTED_OUTPUT
+    assert all(e.metadata.subject == "Test Email" for e in elements)
+    assert all(
+        e.metadata.sent_to == ["NotMatthew <NotMatthew@notunstructured.com>"] for e in elements
+    )
 
 
 def test_partition_email_can_partition_an_HTML_only_email_with_Base64_ISO_8859_1_charset():
