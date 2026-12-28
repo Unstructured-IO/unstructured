@@ -248,7 +248,7 @@ class _RawHtmlAutolinks(Preprocessor):
         r"|<(?P<literal>script|style|textarea|xmp|iframe|noembed|noframes|title)"
         rf"(?=[\s>]){_ATTRIBUTES}"
         r".*?(?:</(?P=literal)\s*>|\Z)"
-        rf"|{_FENCE_PREFIX}(?P<fence>`{{3,}}|~{{3,}})(?=[^\n]*\n)"
+        rf"|{_FENCE_PREFIX}(?P<fence>`{{3,}}(?!`)|~{{3,}}(?!~))(?=[^\n]*\n)"
         r"|(?<![\\`])(?P<ticks>`+)|\\\\"
         r"|(?P<escaped>\\)?<(?:(?P<url>(?:https?|ftps?)://[^\s<>]+)|(?:mailto:)?"
         r"(?P<email>[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9][a-z0-9.-]*))>"

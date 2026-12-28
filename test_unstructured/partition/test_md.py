@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import pathlib
+import time
 from email.message import EmailMessage
 from typing import Any
 from unittest.mock import PropertyMock, patch
@@ -259,6 +260,19 @@ def test_raw_html_autolinks_scale_with_unmatched_backticks(monkeypatch):
         assert result == block.replace(
             "<team@example.com>", '<a href="mailto:team@example.com">team@example.com</a>'
         )
+
+
+@pytest.mark.parametrize("ch", ["`", "~"])
+def test_raw_html_autolinks_scan_a_long_fence_run_once(ch: str):
+    """A run with no newline after it is not retried at every shorter length."""
+    block = "<div>\n" + ch * 200_000 + "</div>"
+    processor = _RawHtmlAutolinks(markdown.Markdown())
+
+    start = time.perf_counter()
+    result = processor._recover(block)
+
+    assert result == block
+    assert time.perf_counter() - start < 2
 
 
 def test_raw_html_autolinks_skip_matching_backtick_runs():
