@@ -407,7 +407,7 @@ def unstructured_elements_to_ontology(
 
 
 def parse_html_to_ontology(
-    html_code: str, *, skip_headers_and_footers: bool = False
+    html_code: str, *, skip_headers_and_footers: bool = False, skip_strikethrough: bool = False
 ) -> ontology.OntologyElement:
     """
     Parses the given HTML code and converts it into an Element object.
@@ -418,26 +418,31 @@ def parse_html_to_ontology(
             HTML comments (`<!-- ... -->`) are not page content and are removed first.
         skip_headers_and_footers (bool): Whether to remove `<header>` and `<footer>` tags, with
             their contents, before parsing. Defaults to False.
+        skip_strikethrough (bool): Whether to remove `<s>`, `<strike>` and `<del>` tags and their
+            contents before parsing. Defaults to False.
     Returns:
-        OntologyElement: The parsed Element object. This is an empty Document when
-            `skip_headers_and_footers` removed the only page root.
+        OntologyElement: The parsed Element object, or an empty Document when a skipped tag
+            contained the only page root.
 
     Raises:
         ValueError: If the HTML has no <body class="Document"> or <div class="Page"> element.
     """
     original_html_code = html_code
+    skipped_tags = []
     if skip_headers_and_footers:
-        html_code = remove_headers_and_footers_from_html_content(html_code)
+        skipped_tags.extend(["header", "footer"])
+    if skip_strikethrough:
+        skipped_tags.extend(["s", "strike", "del"])
+    if skipped_tags:
+        html_code = _remove_tags_from_html_content(html_code, skipped_tags)
     html_code = remove_empty_divs_from_html_content(html_code)
     html_code = remove_empty_tags_from_html_content(html_code)
     soup = BeautifulSoup(html_code, "html.parser")
     document = _find_page_root(soup)
 
     if not document:
-        # -- the page was inside a skipped <header> or <footer>, so nothing is left to parse --
-        if skip_headers_and_footers and _find_page_root(
-            BeautifulSoup(original_html_code, "html.parser")
-        ):
+        # -- the page was inside a skipped tag, so nothing is left to parse --
+        if skipped_tags and _find_page_root(BeautifulSoup(original_html_code, "html.parser")):
             return ontology.Document(
                 additional_attributes={"id": ontology.OntologyElement.generate_unique_id()}
             )
@@ -461,8 +466,13 @@ def remove_headers_and_footers_from_html_content(html_content: str) -> str:
     `<header class="Letterhead">` or `<p class="Header">`, and a wrapper can be collapsed into a
     single text element that no longer shows which tags it held.
     """
+    return _remove_tags_from_html_content(html_content, ["header", "footer"])
+
+
+def _remove_tags_from_html_content(html_content: str, tags: list[str]) -> str:
+    """Remove selected subtrees before their text and HTML are folded into other elements."""
     soup = BeautifulSoup(html_content, "html.parser")
-    for tag in soup.find_all(["header", "footer"]):
+    for tag in soup.find_all(tags):
         # -- a nested one is already gone with the tag that contained it --
         if not tag.decomposed:
             tag.decompose()
