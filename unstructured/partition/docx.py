@@ -17,7 +17,7 @@ from docx.enum.section import WD_SECTION_START
 from docx.exceptions import InvalidXmlError
 from docx.oxml import OxmlElement
 from docx.oxml.ns import nsmap, qn
-from docx.oxml.table import CT_Tbl, CT_Tc
+from docx.oxml.table import CT_Row, CT_Tbl, CT_Tc
 from docx.oxml.text.hyperlink import CT_Hyperlink
 from docx.oxml.text.paragraph import CT_P
 from docx.oxml.xmlchemy import BaseOxmlElement
@@ -1561,11 +1561,40 @@ def _remove_deleted_rows(root: BaseOxmlElement) -> None:
     properties. python-docx skips the deleted text in its cells but not the row, which would be read
     as an empty one. A table whose rows were all deleted is removed with them.
     """
+    tables: dict[etree._Element, None] = {}
     for tr in root.xpath(".//w:tr[w:trPr/w:del]"):
+        _start_vertical_merges_in_next_row(tr)
         tbl = tr.getparent()
         tbl.remove(tr)
+        tables[tbl] = None
+    for tbl in tables:
         if tbl.tag == _W + "tbl" and tbl.find(_W + "tr") is None:
             tbl.getparent().remove(tbl)
+
+
+def _start_vertical_merges_in_next_row(tr: CT_Row) -> None:
+    """Make each vertical merge that starts in `tr` start in the row below, in place.
+
+    Without its first row the rest of the merge would be read as part of the cell above it.
+    """
+
+    def cells_with_offset(tr: CT_Row) -> Iterator[tuple[int, CT_Tc]]:
+        offset = tr.grid_before
+        for tc in tr.tc_lst:
+            yield offset, tc
+            offset += max(tc.grid_span, 1)
+
+    next_tr = next(tr.itersiblings(_W + "tr"), None)
+    if next_tr is None:
+        return
+    try:
+        starts = {offset for offset, tc in cells_with_offset(tr) if tc.vMerge == "restart"}
+        for offset, tc in cells_with_offset(next_tr) if starts else ():
+            if offset in starts and tc.vMerge == "continue":
+                tc.vMerge = "restart"
+    except Exception as e:
+        # -- e.g. a `w:gridSpan` value that is not a number --
+        logging.warning(f"Leaving the vertical merges of a deleted DOCX table row as is: {e}")
 
 
 def _unwrap_ruby_base(root: BaseOxmlElement) -> None:

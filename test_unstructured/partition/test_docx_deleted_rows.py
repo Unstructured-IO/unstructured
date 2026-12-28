@@ -91,6 +91,38 @@ def test_partition_docx_keeps_the_rest_of_a_vertical_merge_that_lost_a_row():
     )
 
 
+def test_partition_docx_does_not_join_the_rest_of_a_vertical_merge_to_the_row_above():
+    document = docx.Document()
+    table = _add_table(
+        document, [["Kind", "Name"], ["Fruit", "Apple"], ["", "Pear"], ["", "Plum"], ["", "Fig"]]
+    )
+    table.cell(1, 0).merge(table.cell(4, 0)).text = "Fruit"
+    # -- the row that starts the merge and the one after it --
+    _delete(table.rows[1])
+    _delete(table.rows[2])
+
+    (element,) = _partition(document)
+
+    assert element.metadata.text_as_html == (
+        "<table><tr><td>Kind</td><td>Name</td></tr>"
+        '<tr><td rowspan="2"/><td>Plum</td></tr><tr><td>Fig</td></tr></table>'
+    )
+
+
+def test_partition_docx_reads_a_table_whose_deleted_row_has_an_invalid_cell_span():
+    document = docx.Document()
+    table = _add_table(document, [["Fruit", "Apple"], ["", "Pear"]])
+    table.cell(0, 0).merge(table.cell(1, 0)).text = "Fruit"
+    table.cell(0, 1)._tc.get_or_add_tcPr().append(
+        parse_xml(f'<w:gridSpan {nsdecls("w")} w:val="many"/>')
+    )
+    _delete(table.rows[0])
+
+    (element,) = _partition(document)
+
+    assert element.text == "Pear"
+
+
 def test_partition_docx_keeps_an_inserted_table_row():
     document = docx.Document()
     table = _add_table(document, [["Item"], ["New"]])
