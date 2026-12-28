@@ -3,14 +3,20 @@
 from __future__ import annotations
 
 import io
+from typing import Iterator
 
 import docx
 import pytest
 from docx.oxml import parse_xml
 from docx.oxml.ns import nsdecls
+from docx.text.paragraph import Paragraph
 
-from unstructured.documents.elements import Element
-from unstructured.partition.docx import _parse_hyperlink_instruction, partition_docx
+from unstructured.documents.elements import Element, Image
+from unstructured.partition.docx import (
+    DocxPartitionerOptions,
+    _parse_hyperlink_instruction,
+    partition_docx,
+)
 
 
 def _run(text: str) -> str:
@@ -148,6 +154,35 @@ def test_partition_docx_keeps_the_text_of_a_hyperlink_field_before_a_page_break(
 
 
 @pytest.mark.parametrize(
+    "field",
+    [
+        _field('HYPERLINK "https://a.com"', "{picture}"),
+        "<w:fldSimple w:instr='HYPERLINK \"https://a.com\"'>{picture}</w:fldSimple>",
+    ],
+)
+@pytest.mark.parametrize("picture", ["<w:drawing/>", "<w:pict/>"])
+def test_partition_docx_shows_a_picture_in_a_hyperlink_field_to_the_picture_partitioner(
+    monkeypatch: pytest.MonkeyPatch, field: str, picture: str
+):
+    class FakePicturePartitioner:
+        @classmethod
+        def iter_elements(
+            cls, paragraph: Paragraph, opts: DocxPartitionerOptions
+        ) -> Iterator[Image]:
+            for run in paragraph.runs:
+                if run._r.xpath("w:drawing | w:pict"):
+                    yield Image("A picture")
+
+    monkeypatch.setattr(DocxPartitionerOptions, "_PicturePartitionerCls", FakePicturePartitioner)
+
+    elements = _partition(
+        _run("See ") + field.replace("{picture}", f"<w:r>{picture}</w:r>") + _run("this.")
+    )
+
+    assert [e.text for e in elements] == ["See this.", "A picture"]
+
+
+@pytest.mark.parametrize(
     ("instruction", "expected_value"),
     [
         (' HYPERLINK "https://a.com" ', ("https://a.com", "")),
@@ -159,7 +194,11 @@ def test_partition_docx_keeps_the_text_of_a_hyperlink_field_before_a_page_break(
         ('HYPERLINK \\t "_blank" "https://a.com"', ("https://a.com", "")),
         (r'HYPERLINK "file:///C:\\docs\\a b.docx"', (r"file:///C:\docs\a b.docx", "")),
         ('HYPERLINK "https://a.com', ("https://a.com", "")),
+        (r'HYPERLINK \* MERGEFORMAT "https://a.com"', ("https://a.com", "")),
+        (r'HYPERLINK "https://a.com" \l "part-2" \* MERGEFORMAT', ("https://a.com", "part-2")),
+        (r'HYPERLINK \# "0.00" \@ "d MMMM yyyy" "https://a.com"', ("https://a.com", "")),
         (' HYPERLINK \\l "_Toc1" ', None),
+        (r'HYPERLINK \l "_Toc1" \* MERGEFORMAT', None),
         ("HYPERLINK", None),
         ("PAGEREF _Toc1 \\h", None),
         ("", None),

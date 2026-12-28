@@ -1481,7 +1481,7 @@ _FIELD_PARENT_TAGS = _UNWRAPPED_TAGS | {_W + "p", _W + "sdtContent"}
 _FIELD_TOKEN_RE = re.compile(r'"((?:[^"\\]|\\.)*)"?|([^\s"]+)')
 
 _UNLINKABLE_CONTENT_XPATH = etree.XPath(
-    "boolean(.//w:hyperlink | .//w:txbxContent)", namespaces=nsmap
+    "boolean(.//w:hyperlink | .//w:txbxContent | .//w:drawing | .//w:pict)", namespaces=nsmap
 )
 
 
@@ -1493,9 +1493,11 @@ def _link_hyperlink_fields(part: DocumentPart | HeaderPart | FooterPart) -> None
     "begin" mark, the instruction, a "separate" mark, the text of the link and an "end" mark.
 
     A field stays as it is when it is a jump within the document, when it does not end in the same
-    paragraph, when it is inside or around another link, or when it holds another field or a text
-    box. So does a field in a paragraph with a rendered page-break, because python-docx looks only
-    at the runs directly in the paragraph to tell whether there is text before or after the break.
+    paragraph, when it is inside or around another link, or when it holds a text box or a picture.
+    A picture partitioner looks for pictures in `paragraph.runs`, which leaves out the runs of a
+    link. A field written as runs also stays as it is when it holds another field. So does a field
+    in a paragraph with a rendered page-break, because python-docx looks only at the runs directly
+    in the paragraph to tell whether there is text before or after the break.
     """
     root = part.element
     split_paragraphs = {
@@ -1577,8 +1579,9 @@ def _parse_hyperlink_instruction(instruction: str) -> tuple[str, str] | None:
     address = fragment = ""
     for quoted, bare in tokens:
         if bare.startswith("\\"):
-            # -- of the switches, only these are followed by a value --
-            if (switch := bare[1:].lower()) in ("l", "o", "t"):
+            # -- of the switches, only these are followed by a value. The last three format the
+            # -- result of any field: Word's Insert Field dialog adds `\* MERGEFORMAT`. --
+            if (switch := bare[1:].lower()) in ("l", "o", "t", "*", "#", "@"):
                 value = "".join(next(tokens, ("", "")))
                 fragment = value if switch == "l" else fragment
         elif not address:
