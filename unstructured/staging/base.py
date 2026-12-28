@@ -4,12 +4,13 @@ import base64
 import csv
 import io
 import json
+import math
 import re
 import tempfile
 import zlib
-from copy import copy
+from copy import copy, deepcopy
 from datetime import datetime
-from typing import Any, Iterable, Iterator, Optional, Sequence, cast
+from typing import Any, Callable, Iterable, Iterator, Optional, Sequence, cast
 
 from unstructured.documents.coordinates import (
     CoordinateSystem,
@@ -173,7 +174,32 @@ def _emit_formula_markdown(
     return f"$$\n{body}\n$$"
 
 
-def elements_from_base64_gzipped_json(b64_encoded_elements: str) -> list[Element]:
+class _OriginalElementsDecoder:
+    """Reuse the last original-elements payload within a single read."""
+
+    def __init__(self) -> None:
+        self._previous: tuple[str, list[Element]] | None = None
+
+    def decode(self, payload: str) -> list[Element]:
+        """Decode a payload or return an independent copy of the previous result."""
+        if type(payload) is str and self._previous is not None and payload == self._previous[0]:
+            try:
+                return deepcopy(self._previous[1])
+            except (RecursionError, TypeError):
+                # Older metadata can contain ad-hoc fields that shadow Python's copy hooks.
+                pass
+
+        originals = elements_from_base64_gzipped_json(payload, _decode_orig_elements=self.decode)
+        if type(payload) is str:
+            self._previous = (payload, originals)
+        return originals
+
+
+def elements_from_base64_gzipped_json(
+    b64_encoded_elements: str,
+    *,
+    _decode_orig_elements: Callable[[str], list[Element]] | None = None,
+) -> list[Element]:
     """Restore Base64-encoded gzipped JSON elements to element objects.
 
     This is used to when deserializing `ElementMetadata.orig_elements` from its compressed form in
@@ -202,11 +228,20 @@ def elements_from_base64_gzipped_json(b64_encoded_elements: str) -> list[Element
     element_dicts = json.loads(elements_json_str)
     del elements_json_str
     # -- dicts -> elements --
-    return elements_from_dicts(element_dicts)
+    return elements_from_dicts(element_dicts, _decode_orig_elements=_decode_orig_elements)
 
 
-def elements_from_dicts(element_dicts: Iterable[dict[str, Any]]) -> list[Element]:
-    """Convert a list of element-dicts to a list of elements."""
+def elements_from_dicts(
+    element_dicts: Iterable[dict[str, Any]],
+    *,
+    _decode_orig_elements: Callable[[str], list[Element]] | None = None,
+) -> list[Element]:
+    """Convert element dictionaries to elements with independent mutable metadata.
+
+    Within a read, consecutive occurrences of the same encoded originals reuse the decoded result.
+    """
+    if _decode_orig_elements is None:
+        _decode_orig_elements = _OriginalElementsDecoder().decode
     elements: list[Element] = []
 
     for item in element_dicts:
@@ -214,20 +249,46 @@ def elements_from_dicts(element_dicts: Iterable[dict[str, Any]]) -> list[Element
         metadata = (
             ElementMetadata()
             if item.get("metadata") is None
-            else ElementMetadata.from_dict(item["metadata"])
+            else ElementMetadata.from_dict(
+                item["metadata"], _decode_orig_elements=_decode_orig_elements
+            )
         )
 
         if item.get("type") in TYPE_TO_TEXT_ELEMENT_MAP:
             ElementCls = TYPE_TO_TEXT_ELEMENT_MAP[item["type"]]
-            elements.append(ElementCls(text=item["text"], element_id=element_id, metadata=metadata))
+            elements.append(
+                ElementCls(
+                    text=item["text"],
+                    element_id=element_id,
+                    metadata=metadata,
+                    embeddings=copy(item.get("embeddings")),
+                )
+            )
         elif item.get("type") == "TableChunk":
             # -- not in TYPE_TO_TEXT_ELEMENT_MAP (the map also feeds the COCO category
             # -- vocabulary); special-cased like CheckBox so serialized chunker output can
             # -- rehydrate and feed `reconstruct_table_from_chunks()` (see PR #4291) --
-            elements.append(TableChunk(text=item["text"], element_id=element_id, metadata=metadata))
-        elif item.get("type") == "CheckBox":
             elements.append(
-                CheckBox(checked=item["checked"], element_id=element_id, metadata=metadata)
+                TableChunk(
+                    text=item["text"],
+                    element_id=element_id,
+                    metadata=metadata,
+                    embeddings=copy(item.get("embeddings")),
+                )
+            )
+        elif item.get("type") == "CheckBox":
+            control_type = item.get("control_type")
+            if control_type is None or (
+                isinstance(control_type, float) and math.isnan(control_type)
+            ):
+                control_type = "checkbox"
+            elements.append(
+                CheckBox(
+                    checked=item["checked"],
+                    element_id=element_id,
+                    metadata=metadata,
+                    control_type=control_type,
+                )
             )
 
     return elements
@@ -823,6 +884,8 @@ def convert_to_csv(elements: Iterable[Element]) -> str:
     # NOTE(robinson) - flatten metadata and add it to the table
     for row in rows:
         metadata = row.pop("metadata")
+        # -- the CSV has no column for the vectors --
+        row.pop("embeddings", None)
         for key, value in flatten_dict(metadata).items():
             if key in table_fieldnames:
                 row[key] = value

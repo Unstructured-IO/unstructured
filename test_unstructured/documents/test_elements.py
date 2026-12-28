@@ -17,6 +17,7 @@ from test_unstructured.unit_utils import (
     assert_round_trips_through_JSON,
     assign_hash_ids,
     example_doc_path,
+    skip_if_parser_drops_control_characters,
 )
 from unstructured.cleaners.core import clean_bullets, clean_prefix
 from unstructured.documents.coordinates import (
@@ -38,7 +39,7 @@ from unstructured.documents.elements import (
     assign_and_map_hash_ids,
 )
 from unstructured.partition.json import partition_json
-from unstructured.staging.base import elements_from_base64_gzipped_json
+from unstructured.staging.base import elements_from_base64_gzipped_json, elements_from_dicts
 
 
 @pytest.mark.parametrize("element", [Element(), Text(text=""), CheckBox()])
@@ -126,6 +127,88 @@ def test_non_text_elements_are_serializable_to_text():
     assert element.text is not None
     assert element.text == ""
     assert str(element) == ""
+
+
+@pytest.mark.parametrize("control_type", ["checkbox", "radio"])
+@pytest.mark.parametrize("checked", [False, True])
+def test_CheckBox_control_type_round_trips_without_changing_legacy_fields(control_type, checked):
+    control = CheckBox(element_id="answer", checked=checked, control_type=control_type)
+    expected = {
+        "type": "CheckBox",
+        "element_id": "answer",
+        "text": "",
+        "metadata": {},
+        "checked": checked,
+    }
+    if control_type == "radio":
+        expected["control_type"] = "radio"
+
+    serialized = control.to_dict()
+    assert serialized == expected
+    restored = elements_from_dicts(json.loads(json.dumps([serialized])))[0]
+    assert restored == control
+    assert restored.control_type == control_type
+    assert restored.to_dict() == expected
+
+
+@pytest.mark.parametrize("checked", [False, True])
+def test_CheckBox_legacy_dict_defaults_to_checkbox(checked):
+    legacy = {
+        "type": "CheckBox",
+        "element_id": "answer",
+        "text": "",
+        "metadata": {},
+        "checked": checked,
+    }
+
+    restored = elements_from_dicts([legacy])[0]
+
+    assert restored.control_type == "checkbox"
+    assert restored == CheckBox(checked=checked)
+    assert restored.to_dict() == legacy
+
+
+@pytest.mark.parametrize("checked", [False, True])
+def test_CheckBox_equality_distinguishes_radio_buttons(checked):
+    checkbox = CheckBox(checked=checked)
+    radio = CheckBox(checked=checked, control_type="radio")
+
+    assert checkbox != radio
+    assert radio != checkbox
+    assert checkbox == CheckBox(checked=checked, control_type="checkbox")
+    assert radio == CheckBox(checked=checked, control_type="radio")
+
+
+def test_CheckBox_nullable_column_restores_legacy_checkbox():
+    row = {"type": "CheckBox", "checked": True, "control_type": None}
+    restored = elements_from_dicts([row])[0]
+    assert restored.control_type == "checkbox"
+    assert "control_type" not in restored.to_dict()
+    assert row["control_type"] is None
+    with pytest.raises(ValueError, match="control_type"):
+        CheckBox(control_type=None)
+
+
+def test_CheckBox_legacy_instance_and_reassignment():
+    control = CheckBox(checked=True)
+    del control._control_type
+    assert control.control_type == "checkbox"
+    control.control_type = "radio"
+    with pytest.raises(ValueError, match="control_type"):
+        control.control_type = "text"
+    assert control.to_dict()["control_type"] == "radio"
+
+
+@pytest.mark.parametrize("control_type", ["", "text", "Radio", True, False])
+@pytest.mark.parametrize("deserialize", [False, True])
+def test_CheckBox_rejects_unsupported_control_types(control_type, deserialize):
+    with pytest.raises(ValueError, match="control_type must be 'checkbox' or 'radio'"):
+        if deserialize:
+            elements_from_dicts(
+                [{"type": "CheckBox", "checked": False, "control_type": control_type}]
+            )
+        else:
+            CheckBox(control_type=control_type)
 
 
 def test_apply_raises_if_func_does_not_produce_string():
@@ -948,6 +1031,13 @@ class DescribeElementMetadataFromDictSanitization:
             '<tbody><tr><td rowspan="2">a</td><td>b</td></tr></tbody></table>'
         )
         assert ElementMetadata.from_dict({"text_as_html": table}).text_as_html == table
+
+    @skip_if_parser_drops_control_characters
+    def it_replaces_a_control_character_in_a_cell_and_keeps_the_table(self):
+        table = "<table><tr><td>one\x0btwo</td><td>b</td></tr></table>"
+        assert ElementMetadata.from_dict({"text_as_html": table}).text_as_html == (
+            "<table><tr><td>one two</td><td>b</td></tr></table>"
+        )
 
     @pytest.mark.parametrize("value", [["<img src=x onerror=alert(1)>"], {"x": "<script>"}, 7])
     def it_does_not_keep_a_text_as_html_that_is_not_a_string(self, value: object):

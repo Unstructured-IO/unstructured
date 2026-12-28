@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import importlib
 import io
 import json
@@ -23,6 +24,7 @@ from pdfminer.pdfdocument import PDFPasswordIncorrect
 from pdfminer.pdfpage import PDFPage
 from PIL import Image
 from pypdf import PdfReader, PdfWriter
+from pypdf.annotations import Link
 from pypdf.errors import LimitReachedError
 from pypdf.generic import (
     ArrayObject,
@@ -57,6 +59,7 @@ from unstructured.documents.elements import (
     Title,
 )
 from unstructured.errors import PageCountExceededError, UnprocessableEntityError
+from unstructured.nlp import tokenize
 from unstructured.partition import pdf, strategies
 from unstructured.partition.pdf_image import ocr, pdf_image_utils, pdfminer_processing
 from unstructured.partition.pdf_image.pdfminer_processing import get_uris_from_annots
@@ -1613,6 +1616,149 @@ def test_partition_pdf_with_fast_finds_headers_footers():
     elements = pdf.partition_pdf(filename, strategy="fast")
     assert isinstance(elements[0], Header)
     assert isinstance(elements[-1], Footer)
+    assert [element.text for element in elements] == [
+        "I Am A Header",
+        "Title",
+        "Here is a lovely sentences.",
+        "I Am A Footer",
+    ]
+
+
+def test_partition_pdf_with_fast_reuses_docs_for_text_repeated_on_later_pages(tmp_path):
+    path = tmp_path / "repeated.pdf"
+    writer = PdfWriter()
+    for _ in range(3):
+        writer.append(example_doc_path("pdf/header-test-doc.pdf"))
+    writer.write(path)
+
+    for cached in (
+        tokenize.word_tokenize,
+        tokenize.pos_tag,
+        tokenize._tokenize_for_cache,
+        tokenize._process_cached,
+    ):
+        cached.cache_clear()
+    nlp = tokenize._get_nlp()
+    piped = []
+
+    def recording_pipe(texts, **kwargs):
+        piped.append(list(texts))
+        return type(nlp).pipe(nlp, piped[-1], **kwargs)
+
+    with (
+        mock.patch.object(nlp, "pipe", recording_pipe),
+        mock.patch.object(tokenize, "_run_pipeline", side_effect=AssertionError("not batched")),
+    ):
+        elements = pdf.partition_pdf(str(path), strategy="fast")
+
+    assert piped == [["Title", "Here is a lovely sentences."]]
+    page_types = [Header, Title, NarrativeText, Footer]
+    assert [type(e) for e in elements] == page_types * 3
+
+
+def _pdf_with_content(content: str, *annotations: DictionaryObject) -> io.BytesIO:
+    """One-page PDF with the given content stream, where `/F1` is Helvetica."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=612, height=792)
+    font = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+        }
+    )
+    page[NameObject("/Resources")] = DictionaryObject(
+        {NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})}
+    )
+    stream = DecodedStreamObject()
+    stream.set_data(content.encode())
+    page[NameObject("/Contents")] = writer._add_object(stream)
+    for annotation in annotations:
+        writer.add_annotation(page_number=0, annotation=annotation)
+    file = io.BytesIO()
+    writer.write(file)
+    file.seek(0)
+    return file
+
+
+def _pdf_with_text_blocks(*texts: str) -> io.BytesIO:
+    """One-page PDF with each text in its own block, clear of the header and footer areas."""
+    return _pdf_with_content(
+        "\n".join(
+            f"BT /F1 12 Tf 72 {600 - 80 * i} Td ({text}) Tj ET" for i, text in enumerate(texts)
+        )
+    )
+
+
+def test_partition_pdf_with_fast_keeps_links_separate_for_overlapping_text_boxes():
+    """A link under a large stamp lies inside both text boxes, which share its annotation."""
+    url = "https://example.com/report"
+    file = _pdf_with_content(
+        "BT /F1 12 Tf 200 420 Td (Please read the full report today.) Tj ET\n"
+        "BT /F1 90 Tf 72 400 Td (OLD DRAFT) Tj ET",
+        # -- covers "full report" --
+        Link(rect=(285, 419, 339, 428), url=url),
+    )
+
+    elements = pdf.partition_pdf(file=file, strategy="fast")
+
+    assert {e.text: e.metadata.links for e in elements} == {
+        "Please read the full report today.": [
+            {"text": "full report", "url": url, "start_index": 16}
+        ],
+        "OLD DRAFT": [{"text": "DRAFT", "url": url, "start_index": 4}],
+    }
+
+
+def test_partition_pdf_with_fast_keeps_symbolic_text_out_of_the_nlp_batch():
+    file = _pdf_with_text_blocks("The total is shown below.", "$ 1,234.00 / 5.2%", "$ 99.50")
+
+    batches = []
+
+    def recording_batch_process_texts(texts):
+        batches.append(list(texts))
+        return tokenize.batch_process_texts(batches[-1])
+
+    with mock.patch.object(pdf, "batch_process_texts", recording_batch_process_texts):
+        elements = pdf.partition_pdf(file=file, strategy="fast")
+
+    assert batches == [["The total is shown below."]]
+    assert [(type(e), e.text) for e in elements] == [
+        (NarrativeText, "The total is shown below."),
+        (Text, "$ 1,234.00 / 5.2%"),
+        (Text, "$ 99.50"),
+    ]
+
+
+def test_partition_pdf_with_fast_ignores_an_invalid_title_threshold_when_no_title_check_runs(
+    monkeypatch,
+):
+    monkeypatch.setenv("UNSTRUCTURED_TITLE_NON_ALPHA_THRESHOLD", "not a number")
+    file = _pdf_with_text_blocks("The total is shown below.", "This is the second paragraph.")
+
+    elements = pdf.partition_pdf(file=file, strategy="fast")
+
+    assert [type(e) for e in elements] == [NarrativeText, NarrativeText]
+
+
+def test_partition_pdf_with_fast_batches_only_nlp_candidates(monkeypatch):
+    filename = example_doc_path("pdf/header-test-doc.pdf")
+    real_batch_process_texts = pdf.batch_process_texts
+    text_batches = []
+
+    @contextlib.contextmanager
+    def recording_batch_process_texts(texts):
+        texts = tuple(texts)
+        text_batches.append(texts)
+        with real_batch_process_texts(texts):
+            yield
+
+    monkeypatch.setattr(tokenize, "BATCH_SIZE", 1)
+    monkeypatch.setattr(pdf, "batch_process_texts", recording_batch_process_texts)
+
+    elements = pdf.partition_pdf(filename, strategy="fast")
+
+    assert text_batches == [("Title",), ("Here is a lovely sentences.",)]
     assert [element.text for element in elements] == [
         "I Am A Header",
         "Title",

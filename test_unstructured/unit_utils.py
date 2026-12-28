@@ -22,7 +22,9 @@ from unittest.mock import (
     patch,
 )
 
+import pytest
 import requests
+from lxml.html import fragment_fromstring
 from pytest import CaptureFixture, FixtureRequest, LogCaptureFixture, MonkeyPatch  # noqa: PT013
 
 from unstructured.documents.elements import Element
@@ -45,6 +47,12 @@ __all__ = (
     "instance_mock",
     "method_mock",
     "property_mock",
+)
+
+# -- lxml 5's parser drops control characters, so the sanitizer never sees one to replace --
+skip_if_parser_drops_control_characters = pytest.mark.skipif(
+    fragment_fromstring("<p>a\x0bb</p>").text == "ab",
+    reason="the installed lxml's HTML parser drops control characters",
 )
 
 

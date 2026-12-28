@@ -5,6 +5,7 @@ Suitable for use with `.eml` files, which can be exported from many email client
 
 from __future__ import annotations
 
+import base64
 import codecs
 import copy
 import datetime as dt
@@ -43,13 +44,21 @@ VALID_CONTENT_SOURCES: Final[tuple[str, ...]] = ("text/html", "text/plain")
 _SPECIALS_RE: Final[re.Pattern[str]] = re.compile(r'[][\\()<>@,:;".]')
 _ESCAPES_RE: Final[re.Pattern[str]] = re.compile(r'[\\"]')
 
+# -- Bytes that show that a text is UTF-8 and not Windows-1252: a BOM at the start, or a curly
+# -- quote, dash, ellipsis, "€" or "™", which are mojibake such as "â€™" in Windows-1252.
+_UTF_8_SIGN_RE: Final[re.Pattern[bytes]] = re.compile(
+    rb"\A\xef\xbb\xbf|\xe2[\x80\x82\x84][\x80-\xbf]"
+)
 
-def _is_euc_kr(charset: str) -> bool:
-    """Whether Python reads the charset label `charset` as the strict EUC-KR codec."""
+
+def _windows_superset(charset: str) -> str | None:
+    """The Windows code page that text labelled `charset` can really be written in, if any."""
     try:
-        return codecs.lookup(charset).name == "euc_kr"
+        return {"euc_kr": "cp949", "gb2312": "gbk", "iso8859-1": "cp1252"}.get(
+            codecs.lookup(charset).name
+        )
     except LookupError:
-        return False
+        return None
 
 
 def _is_ascii(charset: str) -> bool:
@@ -69,20 +78,50 @@ def _part_content(part: MIMEPart) -> str | bytes | Message:
     as EUC-KR when it is valid EUC-KR, as before, and otherwise as cp949, its superset, the way
     browsers read these labels.
 
+    Chinese text labelled `gb2312` is decoded as GB 2312 when it is valid GB 2312, as before. If
+    not, it is decoded as UTF-8 when it is valid UTF-8, because UTF-8 text can carry this label
+    too, and GBK would read the end of a UTF-8 character and an ASCII letter after it as one
+    character. Otherwise it is decoded as GBK (code page 936), which has characters that GB 2312
+    lacks, such as "镕". The last step is not GB 18030, which can read a damaged character and the
+    digits after it as one character.
+
+    Text labelled `iso-8859-1` is decoded as Windows-1252, as web browsers do. They differ only in
+    the bytes 0x80-0x9F, which are control characters in ISO-8859-1 and characters such as "€" in
+    Windows-1252. It is decoded as UTF-8 when it is valid UTF-8 and has a BOM or punctuation such as
+    "’" or "€", and as ISO-8859-1 when it has a byte that Windows-1252 does not define.
+
+    Known limit: UTF-8 text with neither, such as "ESPAÑA", is decoded as Windows-1252. Being valid
+    UTF-8 is not enough, because Windows-1252 text such as "JOSÉ’S" can be valid UTF-8 by chance.
+
     A text part that declares no charset is US-ASCII (RFC 2045), so Python replaces each other byte
     in it with U+FFFD. Mail programs do leave out the charset of UTF-8 text, of a CSV attachment in
     particular, so such text is read as UTF-8, of which US-ASCII is a subset, when it is valid
     UTF-8. Other encodings cannot be told apart reliably, so their bytes are still replaced.
     """
     charset = part.get_content_charset()
-    if part.get_content_maintype() == "text" and charset and _is_euc_kr(charset):
+    is_text = part.get_content_maintype() == "text"
+    superset = _windows_superset(charset) if is_text and charset else None
+    if charset and superset:
         payload = part.get_payload(decode=True)
         if isinstance(payload, bytes):
+            if superset == "cp1252":
+                is_utf_8 = _UTF_8_SIGN_RE.search(payload)
+                for encoding in ("utf-8-sig", superset) if is_utf_8 else (superset,):
+                    try:
+                        return payload.decode(encoding)
+                    except UnicodeDecodeError:
+                        pass
             try:
-                return payload.decode("euc_kr")
+                return payload.decode(charset)
             except UnicodeDecodeError:
-                return payload.decode("cp949", errors="replace")
-    if part.get_content_maintype() == "text" and _is_ascii(charset or "us-ascii"):
+                pass
+            if superset == "gbk":
+                try:
+                    return payload.decode("utf-8-sig")
+                except UnicodeDecodeError:
+                    pass
+            return payload.decode(superset, errors="replace")
+    if is_text and _is_ascii(charset or "us-ascii"):
         payload = part.get_payload(decode=True)
         if isinstance(payload, bytes):
             try:
@@ -113,7 +152,7 @@ def _unwrap_flowed_text(text: str, delete_space: bool) -> str:
     A line is joined only to one with the same quote depth, the number of ">" it starts with, and
     the joined line keeps a single quote prefix. The "-- " above a signature is not a wrapped line.
     A blank line always ends the paragraph, even when the line before it ends with a space. A line
-    of only spaces counts as blank.
+    of only spaces counts as blank, and so does a quoted line with no text, which loses its ">".
     """
     lines: list[list[str]] = []  # -- the pieces of each unwrapped line --
     open_depth: int | None = None  # -- quote depth of the last line when it's wrapped, or None --
@@ -132,7 +171,7 @@ def _unwrap_flowed_text(text: str, delete_space: bool) -> str:
         if line and depth == open_depth and not is_signature_separator:
             lines[-1].append(content)
         else:
-            lines.append([f"{'>' * depth} ", content] if depth else [content])
+            lines.append([f"{'>' * depth} ", content] if depth and line else [content])
 
         open_depth = depth if is_wrapped else None
 
@@ -544,7 +583,8 @@ class _EmailPartitioner:
                 delete_space = str(body_part.get_param("delsp", "")).lower() == "yes"
                 content = _unwrap_flowed_text(content, delete_space)
                 # -- each line break left is a real one, so don't group lines into paragraphs --
-                partitioning_kwargs = {"paragraph_grouper": False, **partitioning_kwargs}
+                if partitioning_kwargs.get("paragraph_grouper") is None:
+                    partitioning_kwargs = {**partitioning_kwargs, "paragraph_grouper": False}
             yield from partition_text(
                 text=content,
                 metadata_filename=self._ctx.metadata_file_path,
@@ -582,7 +622,10 @@ class _AttachmentPartitioner:
         partitioning_kwargs = self._ctx.partitioning_kwargs
         # -- a `message/rfc822` part is an email whatever its first header is; libmagic reports
         # -- e.g. a message starting with "MIME-Version:" as "text/plain" --
-        if self._attachment.get_content_type() == "message/rfc822":
+        if (
+            self._attachment.get_content_type() == "message/rfc822"
+            or self._decoded_message_bytes is not None
+        ):
             partitioning_kwargs = {**partitioning_kwargs, "content_type": "message/rfc822"}
 
         # -- partition the attachment --
@@ -608,6 +651,11 @@ class _AttachmentPartitioner:
             if not is_attachment_element(e):
                 e.metadata.attached_to_filename = self._attached_to_filename
                 mark_as_attachment_element(e)
+            # -- the sender controls an attachment's content, e.g. an element JSON file, so it
+            # -- must not set where the message came from or who may read it. This covers the
+            # -- element's own metadata only, not the elements inside `orig_elements` --
+            e.metadata.url = None
+            e.metadata.data_source = self._ctx.partitioning_kwargs.get("data_source_metadata")
             yield e
 
     @cached_property
@@ -623,6 +671,33 @@ class _AttachmentPartitioner:
         """The original name of the attached file, `None` if not present in the MIME part."""
         return self._attachment.get_filename()
 
+    @staticmethod
+    def _base64_message_child(part: Message) -> Message | None:
+        """Python leaves the Base64 text of an attached email in a headerless child."""
+        if (
+            part.get_content_type() not in ("message/global", "message/rfc822")
+            or part.get("Content-Transfer-Encoding", "").strip().lower() != "base64"
+            or not part.is_multipart()
+        ):
+            return None
+
+        child = part.get_payload(0)
+        return child if isinstance(child, Message) and not child.keys() else None
+
+    @cached_property
+    def _decoded_message_bytes(self) -> bytes | None:
+        """Decoded bytes of a Base64-wrapped email, if valid."""
+        child = self._base64_message_child(self._attachment)
+        if child is None:
+            return None
+        payload = child.get_payload(decode=True)
+        if not isinstance(payload, bytes):
+            return None
+        try:
+            return base64.b64decode(payload.translate(None, b" \t\n\r\v\f"), validate=True)
+        except ValueError:
+            return None
+
     @cached_property
     def _file_bytes(self) -> bytes:
         """The bytes of the attached file."""
@@ -635,6 +710,9 @@ class _AttachmentPartitioner:
         # -- bytes in that case rather than letting `get_content()` raise `KeyError`.
         if self._attachment.get_content_type().startswith("multipart/"):
             return self._serialized_multipart_bytes
+
+        if self._decoded_message_bytes is not None:
+            return self._decoded_message_bytes
 
         content = _part_content(self._attachment)
 
@@ -662,8 +740,12 @@ class _AttachmentPartitioner:
         enclosed email is partitioned on its own.
         """
         enclosed = copy.deepcopy(message)
+        base64_child = None
         for part in enclosed.walk():
             if part.is_multipart():
+                base64_child = _AttachmentPartitioner._base64_message_child(part)
+                continue
+            if part is base64_child:
                 continue
             # -- the same test for Base64 that `get_payload(decode=True)` makes --
             if str(part.get("Content-Transfer-Encoding", "")).lower() == "base64":
