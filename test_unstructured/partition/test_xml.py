@@ -597,3 +597,45 @@ def test_partition_xml_respects_detect_language_per_element():
     )
     langs = [element.metadata.languages for element in elements]
     assert langs == [["eng"], ["spa", "eng"], ["eng"], ["eng"], ["spa"]]
+
+
+@pytest.mark.parametrize("source", ["filename", "file", "spooled"])
+@pytest.mark.parametrize("xml_path", [None, "//leaf"])
+@pytest.mark.parametrize("encoding", [None, "utf-16"])
+def test_partition_xml_from_an_empty_document_produces_no_elements(
+    tmp_path: Path, source: str, xml_path: str | None, encoding: str | None
+):
+    file_path = tmp_path / "empty.xml"
+    file_path.write_bytes(b"")
+
+    with ExitStack() as stack:
+        if source == "filename":
+            kwargs = {"filename": str(file_path)}
+        elif source == "file":
+            kwargs = {"file": BytesIO()}
+        else:
+            kwargs = {"file": stack.enter_context(SpooledTemporaryFile())}
+
+        assert partition_xml(**kwargs, xml_path=xml_path, encoding=encoding) == []
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b" \n",
+        b"not xml",
+        b"<a>",
+        # -- lxml reports these two with the same message as an empty document --
+        b"<r>&x;</r>",
+        b"<r>" + b"<p>kept</p>" * 1200 + b"&x;</r>",
+    ],
+    ids=["whitespace", "text", "unclosed", "undeclared-entity", "late-undeclared-entity"],
+)
+def test_partition_xml_still_raises_on_a_document_that_is_not_empty(tmp_path: Path, content: bytes):
+    file_path = tmp_path / "bad.xml"
+    file_path.write_bytes(content)
+
+    with pytest.raises(etree.XMLSyntaxError):
+        partition_xml(filename=str(file_path))
+    with pytest.raises(etree.XMLSyntaxError):
+        partition_xml(file=BytesIO(content))

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import codecs
 import copy
+import os
 from io import BytesIO
 from typing import IO, Any, Iterator, cast
 
@@ -84,13 +85,35 @@ def partition_xml(
             xml_path=xml_path,
             encoding=encoding,
         )
-        for leaf_element in leaf_elements:
-            if leaf_element:
-                element = element_from_text(leaf_element)
-                element.metadata = copy.deepcopy(metadata)
-                elements.append(element)
+        try:
+            for leaf_element in leaf_elements:
+                if leaf_element:
+                    element = element_from_text(leaf_element)
+                    element.metadata = copy.deepcopy(metadata)
+                    elements.append(element)
+        except etree.XMLSyntaxError as error:
+            # -- an empty document holds no elements, like an empty CSV file. The message alone
+            # -- is not enough, lxml also reports it for an undeclared entity.
+            if error.msg != "no element found" or not _is_empty(filename, file):
+                raise
 
     return elements
+
+
+def _is_empty(filename: str | None, file: IO[bytes] | None) -> bool:
+    """True when the source can be confirmed to hold no bytes. Nothing is read."""
+    if filename:
+        # -- a pipe reports size 0 whatever was written to it --
+        return os.path.isfile(filename) and os.path.getsize(filename) == 0
+    if file is None:
+        return False
+    try:
+        position = file.tell()
+        size = file.seek(0, os.SEEK_END)
+        file.seek(position)
+    except (AttributeError, OSError, ValueError):
+        return False
+    return size == 0
 
 
 def get_leaf_elements(
