@@ -9,7 +9,7 @@ import io
 import sys
 import tempfile
 import zlib
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 from zipfile import ZipFile
@@ -1482,6 +1482,72 @@ def test_partition_xlsx_does_not_link_an_element_to_a_title_on_another_worksheet
     assert sales_table.metadata.parent_id == sales_title.id
     assert staff_table.metadata.page_name == "Staff"
     assert staff_table.metadata.parent_id is None
+
+
+def _write_date_cells(tmp_path: Path, rows: list[list[Any]], number_format: str | None) -> str:
+    """Write `rows` to the only worksheet, with `number_format` on each date when it is given."""
+    workbook = openpyxl.Workbook()
+    worksheet = workbook.active
+    assert worksheet is not None
+    for row in rows:
+        worksheet.append(row)
+    for cell in (c for row in worksheet.iter_rows() for c in row if c.is_date and number_format):
+        cell.number_format = number_format  # pyright: ignore
+    file_path = str(tmp_path / "dates.xlsx")
+    workbook.save(file_path)
+    return file_path
+
+
+@pytest.mark.parametrize("find_subtable", [True, False])
+@pytest.mark.parametrize(
+    "number_format",
+    [
+        None,
+        "mm-dd-yy",
+        "DD/MM/YYYY",
+        "[$-409]d-mmm-yy;@",
+        "[$-F800]dddd, mmmm dd, yyyy",
+        'd "hs" m',
+    ],
+)
+def test_partition_xlsx_writes_a_date_without_a_time(
+    tmp_path: Path, number_format: str | None, find_subtable: bool
+):
+    rows = [["Date", "Paid"], [date(2026, 1, 2), 5], [None, 6], [date(2026, 1, 3), 7]]
+    file_path = _write_date_cells(tmp_path, rows, number_format)
+
+    (table,) = partition_xlsx(file_path, find_subtable=find_subtable)
+
+    assert table.text == "Date Paid 2026-01-02 5 6 2026-01-03 7"
+    assert table.metadata.text_as_html == (
+        "<table><tr><td>Date</td><td>Paid</td></tr><tr><td>2026-01-02</td><td>5</td></tr>"
+        "<tr><td/><td>6</td></tr><tr><td>2026-01-03</td><td>7</td></tr></table>"
+    )
+
+
+def test_partition_xlsx_writes_a_date_outside_a_table_without_a_time(tmp_path: Path):
+    file_path = _write_date_cells(tmp_path, [["Report"], [date(2026, 1, 2)]], None)
+
+    assert [e.text for e in partition_xlsx(file_path)] == ["Report", "2026-01-02"]
+
+
+@pytest.mark.parametrize(
+    ("value", "number_format"),
+    [
+        (datetime(2026, 1, 2), "yyyy-mm-dd hh:mm"),
+        (datetime(2026, 1, 2), 'yyyy-mm-dd "at" h AM/PM'),
+        # -- a time the format hides is still in the file --
+        (datetime(2026, 1, 2, 15, 30), "yyyy-mm-dd"),
+    ],
+)
+def test_partition_xlsx_keeps_the_time_of_a_point_in_time(
+    tmp_path: Path, value: datetime, number_format: str
+):
+    file_path = _write_date_cells(tmp_path, [["When", "Paid"], [value, 5]], number_format)
+
+    (table,) = partition_xlsx(file_path)
+
+    assert table.text == f"When Paid {value:%Y-%m-%d %H:%M:%S} 5"
 
 
 # ------------------------------------------------------------------------------------------------
