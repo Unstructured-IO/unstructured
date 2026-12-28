@@ -937,6 +937,28 @@ def test_hash_ids_rehash_an_element_whose_hash_matches_a_preserved_id():
     assert len(set(ids)) == len(ids)
 
 
+def test_hash_ids_rehash_does_not_reproduce_the_hash_of_an_element_on_another_page():
+    # -- the fallback hash must not match an ordinary one: page 1 with sequence 10 and page 11
+    # -- with sequence 0 give the same hash input when they are joined with no separator --
+    def md(page: int) -> ElementMetadata:
+        return ElementMetadata(page_number=page)
+
+    # -- the table was third on its page in the input --
+    table_id = Text(text="a b", metadata=md(1)).id_to_hash(2)
+    elements: list[Element] = [
+        Text(text="Before", metadata=md(1)),
+        Table(text="a b", element_id=table_id, metadata=md(1)),
+        Text(text="a b", metadata=md(1)),
+        *[Text(text=f"filler {i}", metadata=md(1)) for i in range(6)],
+        Text(text="a b", metadata=md(11)),
+    ]
+
+    ids = [e.id for e in assign_and_map_hash_ids(elements, preserved_ids={table_id})]
+
+    assert ids[1] == table_id
+    assert len(set(ids)) == len(ids)
+
+
 def test_hash_ids_keep_a_shared_preserved_id_only_on_the_first_element():
     elements: list[Element] = [
         Table(text="a b", element_id="shared", metadata=ElementMetadata(page_number=1)),
