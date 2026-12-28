@@ -22,7 +22,12 @@ from test_unstructured.unit_utils import (
 from unstructured.chunking.title import chunk_by_title
 from unstructured.documents.elements import ElementType, Title
 from unstructured.partition.html import partition_html
-from unstructured.partition.md import _bare_line, _CodeLineFinder, partition_md
+from unstructured.partition.md import (
+    _bare_line,
+    _CodeLineFinder,
+    _ListOrTableAfterTextExtension,
+    partition_md,
+)
 from unstructured.partition.utils.constants import UNSTRUCTURED_INCLUDE_DEBUG_METADATA
 
 
@@ -1032,8 +1037,24 @@ def test_partition_md_keeps_a_fence_in_a_details_element_with_a_blank_line_in_it
         # -- the comment ends at the arrow, so the closing fence looks like an opening one --
         ("<!--\n```mermaid\ngraph TD\nA --> B\n```\n-->", []),
         ("<?php\necho 1;\n\n```php\n$x ?> $y\n```\n?>", []),
-        # -- the raw HTML ends at the blank line, so the closing fence looks like an opening one --
-        ("<details>\n```bash\nnpm i\n\nnpm t\n```\n</details>", ["npm i\n\nnpm t"]),
+        # -- the comment ends in the code, and the closing fence is in the `<div>` after it --
+        (
+            '<!--\n```html\n<!-- header -->\n<div class="x">\n</div>\n```\n-->',
+            [],
+        ),
+        # -- a title does not make the block any less complete --
+        ('<!--\n```py title="old.py"\nx = 1\n```\n-->\n\n```\ny = 2\n```', ["y = 2"]),
+        (
+            '```yaml title="a.yml"\nport: 80\n```\n\n'
+            '<details>\n```py title="old.py"\nx = 1\n```\n</details>',
+            ["port: 80"],
+        ),
+        # -- a block before the unclear one, whose closing fence `fenced_code` could pair with it --
+        (
+            '```yaml title="a.yml"\nport: 80\n```\n\nText.\n\n'
+            "<details>\n```bash\nnpm i\n\nnpm t\n```\n</details>",
+            ["port: 80", "npm i\n\nnpm t"],
+        ),
     ],
 )
 def test_partition_md_does_not_read_text_as_code_after_a_block_with_an_unclear_end(
@@ -1066,23 +1087,46 @@ def test_partition_md_does_not_pair_a_stray_fence_with_a_plain_block():
 
 
 @pytest.mark.parametrize(
-    ("block", "expected"),
-    [
-        ("1. Install it:\n\n   ```sh\n   npm i\n   ```", []),
-        ("````md\n```js\nx = 1\n```\n````", ["```js\nx = 1\n```"]),
-        ("<div>\n````md\nx = 1\n\n```\n````\n</div>", ["x = 1\n\n```"]),
-    ],
+    ("info", "expected"), [("", ["npm i\n\nnpm t"]), (' title="install.sh"', [])]
 )
-def test_partition_md_leaves_the_blocks_after_a_details_element_with_code_in_place(
-    block: str, expected: list[str]
+def test_partition_md_leaves_the_list_after_a_details_element_with_code_in_place(
+    info: str, expected: list[str]
 ):
-    text = f"<details>\n```bash\nnpm i\n\nnpm t\n```\n</details>\n\n{block}\n\n## Next\n"
+    text = (
+        f"<details>\n```bash{info}\nnpm i\n\nnpm t\n```\n</details>\n\n"
+        "1. Install it:\n\n   ```sh\n   npm i\n   ```\n\n## Next\n"
+    )
 
     elements = partition_md(text=text)
 
-    codes = [e.text for e in elements if e.category == ElementType.CODE_SNIPPET]
-    assert codes == ["npm i\n\nnpm t", *expected]
+    assert [e.text for e in elements if e.category == ElementType.CODE_SNIPPET] == expected
     assert (elements[-1].category, elements[-1].text) == (ElementType.TITLE, "Next")
+
+
+@pytest.mark.parametrize(
+    "raw_html",
+    [
+        # -- a title, so that `fenced_code` does not read the block at all --
+        '<details>\n```bash title="a.sh"\nnpm i\n\nnpm t\n```\n</details>',
+        # -- a comment that never ends --
+        "<!--\n```\nnpm i",
+    ],
+)
+def test_fence_preprocessor_leaves_the_document_as_it_is_from_a_line_outside_of_a_block(
+    raw_html: str,
+):
+    """Without this, the closing fence of the first block pairs with the one in the raw HTML.
+
+    If only the first block was changed, that one would pair with a later fence instead.
+    """
+    text = (
+        f'```yaml title="a.yml"\nport: 80\n```\n\nText.\n\n{raw_html}\n\n## Next\n\n```\nx\n```\n'
+    )
+
+    md = markdown.Markdown(extensions=["fenced_code", _ListOrTableAfterTextExtension()])
+    unchanged = markdown.Markdown(extensions=["fenced_code"])
+
+    assert md.convert(text) == unchanged.convert(text)
 
 
 @pytest.mark.parametrize("start", ["<?php", "<![CDATA[", "<!DOCTYPE html"])

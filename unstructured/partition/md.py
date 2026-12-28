@@ -198,6 +198,41 @@ class _CodeLineFinder(Preprocessor):
         return None if end_re.match(line, start) else end_re
 
 
+class _ClosingFences:
+    """The lines that can close a code block, as in CommonMark."""
+
+    CLOSING_RE = re.compile(r"[ ]{0,3}(`{3,}|~{3,})[ ]*")
+
+    def __init__(self, lines: list[str]):
+        self.n_lines = len(lines)
+        self.line_nums: dict[str, list[int]] = {"`": [], "~": []}
+        self.lengths: dict[str, list[int]] = {"`": [], "~": []}
+        # -- for each of them, the position in these lists of the next one that is longer --
+        self.next_longer: dict[str, list[int]] = {"`": [], "~": []}
+        shorter: dict[str, list[int]] = {"`": [], "~": []}
+        for idx, line in enumerate(lines):
+            match = self.CLOSING_RE.fullmatch(line)
+            if match is None:
+                continue
+            char, length = match[1][0], len(match[1])
+            pos = len(self.lengths[char])
+            while shorter[char] and self.lengths[char][shorter[char][-1]] < length:
+                self.next_longer[char][shorter[char].pop()] = pos
+            shorter[char].append(pos)
+            self.line_nums[char].append(idx)
+            self.lengths[char].append(length)
+            self.next_longer[char].append(self.n_lines)
+
+    def first_after(self, idx: int, fence: str) -> int:
+        """The first line after `idx` that closes `fence`, or the number of lines without one."""
+        line_nums, lengths = self.line_nums[fence[0]], self.lengths[fence[0]]
+        pos = bisect.bisect_right(line_nums, idx)
+        # -- each step is to a longer fence, so there are fewer steps than characters in `fence` --
+        while pos < len(lengths) and lengths[pos] < len(fence):
+            pos = self.next_longer[fence[0]][pos]
+        return line_nums[pos] if pos < len(lengths) else self.n_lines
+
+
 class _FencePreprocessor(Preprocessor):
     """Stores a code block that `fenced_code` would not recognize, as `fenced_code` stores others.
 
@@ -213,7 +248,9 @@ class _FencePreprocessor(Preprocessor):
     raw HTML. Such a line is indented by a space, so that it can't pair with a fence after it.
 
     `_CodeLineFinder` and `fenced_code` can disagree on where a block ends. Every block after that
-    may then start at the wrong line, so the rest of the document is left as it is.
+    may then start at the wrong line, so the rest of the document is left as it is. The rest starts
+    where neither this class nor `fenced_code` alone is in a block, so `fenced_code` reads it as it
+    would without this class.
     """
 
     OPENING_RE = re.compile(r"(?P<fence>`{3,}|~{3,})(?P<short>[ ]*\.?[\w#.+-]*).*")
@@ -259,35 +296,95 @@ class _FencePreprocessor(Preprocessor):
     def _stray_fences(self, lines: list[str]) -> tuple[list[int], int]:
         """The lines that `fenced_code` would pair with a fence outside of the block they are in.
 
-        Also returns how many lines there are before the first one where `fenced_code` can read a
-        block that `_CodeLineFinder` does not.
+        Also returns how many lines there are before the first one where it is unclear which fences
+        belong together.
         """
-        openings = {start for start, _ in self.code_line_finder.fenced_blocks}
-        openings.add(self.code_line_finder.unclosed_block)
-        closings: dict[str, list[int]] = {}
-        for idx, line in enumerate(lines):
-            if line.startswith(("```", "~~~")):
-                closings.setdefault(line.rstrip(" "), []).append(idx)
-
+        finder = self.code_line_finder
+        other_blocks = finder.other_blocks.copy()
+        if finder.unclosed_block >= 0 and not finder.FENCE_RE.match(lines[finder.unclosed_block]):
+            other_blocks.append((finder.unclosed_block, len(lines) - 1, "nothing"))
+        # -- the blocks with a clear end --
+        clear = [(start, end) for start, end, by in finder.other_blocks if by != "blank"]
+        clear = sorted(finder.fenced_blocks + clear)
+        closing_fences = _ClosingFences(lines)
         strays: list[int] = []
-        for start, end, ended_by in self.code_line_finder.other_blocks:
-            idx = start
+        # -- the blocks in raw HTML that `fenced_code` reads, as it does without this --
+        kept: list[tuple[int, int]] = []
+
+        for start, end, ended_by in other_blocks:
+            idx = start + 1
             while idx <= end:
-                match = self.OPENING_RE.fullmatch(lines[idx])
-                if match and self._is_accepted(lines[idx], match["fence"]):
-                    same = closings.get(match["fence"], [])
-                    pos = bisect.bisect_right(same, idx)
-                    closing = same[pos] if pos < len(same) else len(lines)
-                    if closing <= end:
-                        idx = closing
-                    elif ended_by == "blank" or (ended_by == "html" and closing in openings):
-                        # -- For `fenced_code` the block goes on, e.g. after a blank line in a
-                        # -- `<details>` or after an arrow in a diagram that is commented out.
-                        return strays, idx
-                    else:
-                        strays.append(idx)
-                idx += 1
+                match = finder.FENCE_RE.match(lines[idx])
+                if match is None:
+                    idx += 1
+                    continue
+                fence = match[1]
+                closing = closing_fences.first_after(idx, fence)
+                is_unclear = ended_by == "nothing"
+                if closing > end and ended_by in ("blank", "html"):
+                    # -- The code may go on after the raw HTML, e.g. after a blank line in a
+                    # -- `<details>` or after an arrow in a diagram that is commented out. Then the
+                    # -- finder takes its closing fence for an opening one or for raw HTML.
+                    pos = bisect.bisect_left(clear, (closing, 0)) - 1
+                    is_in_clear_block = pos >= 0 and closing <= clear[pos][1]
+                    is_unclear = ended_by == "blank" or (
+                        closing < len(lines) and not is_in_clear_block
+                    )
+                is_read = (
+                    closing < len(lines)
+                    and lines[closing].rstrip(" ") == fence
+                    and self._is_accepted(lines[idx], fence)
+                )
+                if is_unclear:
+                    blocks = [block for block in finder.fenced_blocks if block[0] < idx] + kept
+                    if is_read and ended_by != "nothing":
+                        blocks.append((idx, closing))
+                    n_reliable = min(idx, self._last_common_line(lines, idx, blocks))
+                    return [i for i in strays if i < n_reliable], n_reliable
+                if is_read and closing <= end:
+                    kept.append((idx, closing))
+                else:
+                    last = min(closing, end)
+                    strays += [i for i in range(idx, last + 1) if self._is_opening(lines[i])]
+                idx = closing + 1
         return strays, len(lines)
+
+    def _last_common_line(self, lines: list[str], idx: int, blocks: list[tuple[int, int]]) -> int:
+        """The last line up to `idx` from where the document can be left as it is.
+
+        `blocks` are the ones before that line, and can include one that starts at `idx`. A line in
+        one of them, or in a block that `fenced_code` would read without this class, does not
+        qualify: `fenced_code` could then take a closing fence for an opening one.
+        """
+        same_lines: dict[str, list[int]] = {}
+        for i, line in enumerate(lines):
+            if line.startswith(("```", "~~~")):
+                same_lines.setdefault(line.rstrip(" "), []).append(i)
+
+        # -- the line after the block at `idx`, if there is one --
+        after = max([idx - 1, *(end for _, end in blocks)]) + 1
+        # -- the blocks that `fenced_code` reads in the document as it is --
+        blocks = blocks.copy()
+        i = 0
+        while i < after:
+            if self._is_opening(lines[i]):
+                same = same_lines.get(self.OPENING_RE.fullmatch(lines[i])["fence"], [])
+                pos = bisect.bisect_right(same, i)
+                if pos < len(same):
+                    blocks.append((i, same[pos]))
+                    i = same[pos]
+            i += 1
+
+        first = last = -1
+        for start, end in sorted(blocks):
+            if start > last:
+                first = start
+            last = max(last, end)
+        return first if after <= last else after
+
+    def _is_opening(self, line: str) -> bool:
+        match = self.OPENING_RE.fullmatch(line)
+        return match is not None and self._is_accepted(line, match["fence"])
 
     @staticmethod
     def _is_accepted(line: str, fence: str) -> bool:
