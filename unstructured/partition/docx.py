@@ -15,6 +15,7 @@ import docx
 from docx.document import Document
 from docx.enum.section import WD_SECTION_START
 from docx.exceptions import InvalidXmlError
+from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.oxml import OxmlElement
 from docx.oxml.ns import nsmap, qn
 from docx.oxml.table import CT_Tbl, CT_Tc
@@ -277,13 +278,15 @@ class DocxPartitionerOptions:
         """The python-docx `Document` object loaded from file or filename.
 
         Content python-docx would skip because a wrapper element encloses it is lifted into place
-        first; see `_unwrap_nested_content()`. An equation is replaced with its text; see
+        first; see `_unwrap_nested_content()`. A link stored as a field becomes a regular hyperlink;
+        see `_link_hyperlink_fields()`. An equation is replaced with its text; see
         `_render_equations()`. A page or column break between words becomes a line break; see
         `_render_breaks_between_words()`.
         """
         document = docx.Document(self._docx_file)
         for part in document.part.package.iter_parts():
             if isinstance(part, (DocumentPart, HeaderPart, FooterPart)):
+                _link_hyperlink_fields(part)
                 _unwrap_nested_content(part.element)
                 _render_legacy_checkboxes(part.element)
                 if self._skip_strikethrough:
@@ -1470,6 +1473,101 @@ _OFF_VALUES = frozenset(("0", "false", "off"))
 _UNWRAPPED_TAGS = frozenset(
     _W + tag for tag in ("ins", "moveTo", "customXml", "smartTag", "fldSimple", "dir", "bdo")
 )
+
+# -- what can hold the runs of a field that python-docx or `_unwrap_nested_content()` gets to --
+_FIELD_PARENT_TAGS = _UNWRAPPED_TAGS | {_W + "p", _W + "sdtContent"}
+
+# -- each match is (quoted, bare); a quoted argument can hold an escaped quote or backslash --
+_FIELD_TOKEN_RE = re.compile(r'"((?:[^"\\]|\\.)*)"?|([^\s"]+)')
+
+_UNLINKABLE_CONTENT_XPATH = etree.XPath(
+    "boolean(.//w:hyperlink | .//w:txbxContent | .//w:lastRenderedPageBreak)", namespaces=nsmap
+)
+
+
+def _link_hyperlink_fields(part: DocumentPart | HeaderPart | FooterPart) -> None:
+    """Turn each link stored as a `HYPERLINK` field into a `w:hyperlink`, in place.
+
+    Word reads a link from either form, but python-docx only knows `w:hyperlink`, so the URL of a
+    field was lost. A field is a `w:fldSimple` element or, as Word writes it, a series of runs: a
+    "begin" mark, the instruction, a "separate" mark, the text of the link and an "end" mark.
+
+    A field stays as it is when it is a jump within the document, when it does not end in the same
+    paragraph, when it is inside or around another link, or when it holds another field, a text box
+    or a rendered page-break.
+    """
+    root = part.element
+    for field in root.xpath(".//w:fldSimple"):
+        _link_field_result(part, field.get(_W + "instr") or "", list(field))
+    for begin in root.xpath('.//w:r[w:fldChar/@w:fldCharType="begin"]'):
+        if begin.getparent().tag in _FIELD_PARENT_TAGS and (field := _read_complex_field(begin)):
+            _link_field_result(part, *field)
+
+
+def _read_complex_field(begin: etree._Element) -> tuple[str, list[etree._Element]] | None:
+    """The instruction and the result of the field that starts in the run `begin`.
+
+    `None` when its marks are not in sibling runs of their own or another field starts inside it.
+    """
+    instruction: list[str] = []
+    result: list[etree._Element] | None = None
+    for e in itertools.chain([begin], begin.itersiblings()):
+        if e.tag in (_W + "del", _W + "moveFrom"):
+            continue
+        marks = [mark.get(_W + "fldCharType") for mark in e.iter(_W + "fldChar")]
+        if marks:
+            if len(marks) > 1 or e.tag != _W + "r" or (marks[0] == "begin" and e is not begin):
+                return None
+            if marks[0] == "separate":
+                result = []
+                continue
+            if marks[0] == "end":
+                return "".join(instruction), result or []
+        if result is None:
+            instruction.extend(text.text or "" for text in e.iter(_W + "instrText"))
+        else:
+            result.append(e)
+    return None
+
+
+def _link_field_result(
+    part: DocumentPart | HeaderPart | FooterPart, instruction: str, result: list[etree._Element]
+) -> None:
+    """Enclose `result` in a `w:hyperlink` when `instruction` is a link to an external address."""
+    target = _parse_hyperlink_instruction(instruction)
+    if target is None or not result:
+        return
+    if any(e.tag == _W + "hyperlink" or _UNLINKABLE_CONTENT_XPATH(e) for e in result):
+        return
+    if next(result[0].iterancestors(_W + "hyperlink"), None) is not None:
+        return
+    address, fragment = target
+    hyperlink = OxmlElement("w:hyperlink")
+    hyperlink.set(qn("r:id"), part.relate_to(address, RT.HYPERLINK, is_external=True))
+    if fragment:
+        hyperlink.set(qn("w:anchor"), fragment)
+    result[0].addprevious(hyperlink)
+    hyperlink.extend(result)
+
+
+def _parse_hyperlink_instruction(instruction: str) -> tuple[str, str] | None:
+    r"""The (address, fragment) in e.g. ` HYPERLINK "https://a.com/b" \l "part-2" \o "A tip" `.
+
+    `None` for any other field and for a link with no address, which is a jump in the document.
+    """
+    tokens = iter(_FIELD_TOKEN_RE.findall(instruction))
+    if next(tokens, ("", ""))[1].upper() != "HYPERLINK":
+        return None
+    address = fragment = ""
+    for quoted, bare in tokens:
+        if bare.startswith("\\"):
+            # -- of the switches, only these are followed by a value --
+            if (switch := bare[1:].lower()) in ("l", "o", "t"):
+                value = "".join(next(tokens, ("", "")))
+                fragment = value if switch == "l" else fragment
+        elif not address:
+            address = re.sub(r'\\([\\"])', r"\1", quoted) or bare
+    return (address, fragment) if address else None
 
 
 def _render_legacy_checkboxes(root: BaseOxmlElement) -> None:
