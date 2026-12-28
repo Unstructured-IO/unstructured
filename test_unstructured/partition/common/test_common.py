@@ -19,6 +19,7 @@ from unstructured.documents.elements import (
     TYPE_TO_TEXT_ELEMENT_MAP,
     CheckBox,
     CoordinatesMetadata,
+    ElementMetadata,
     ElementType,
     FigureCaption,
     Header,
@@ -356,17 +357,19 @@ def test_normalize_layout_element_layout_element_maps_to_appropriate_text_elemen
 
 
 @pytest.mark.parametrize(
-    ("element_type", "expected_checked"),
+    ("element_type", "expected_checked", "control_type"),
     [
-        (ElementType.CHECK_BOX_UNCHECKED, False),
-        (ElementType.CHECK_BOX_CHECKED, True),
-        (ElementType.RADIO_BUTTON_UNCHECKED, False),
-        (ElementType.RADIO_BUTTON_CHECKED, True),
-        (ElementType.CHECKED, True),
-        (ElementType.UNCHECKED, False),
+        (ElementType.CHECK_BOX_UNCHECKED, False, "checkbox"),
+        (ElementType.CHECK_BOX_CHECKED, True, "checkbox"),
+        (ElementType.RADIO_BUTTON_UNCHECKED, False, "radio"),
+        (ElementType.RADIO_BUTTON_CHECKED, True, "radio"),
+        (ElementType.CHECKED, True, "checkbox"),
+        (ElementType.UNCHECKED, False, "checkbox"),
     ],
 )
-def test_normalize_layout_element_checkable(element_type: str, expected_checked: bool):
+def test_normalize_layout_element_checkable(
+    element_type: str, expected_checked: bool, control_type
+):
     layout_element = LayoutElement.from_coords(
         type=element_type,
         x1=1,
@@ -383,6 +386,7 @@ def test_normalize_layout_element_checkable(element_type: str, expected_checked:
     assert isinstance(element, CheckBox)
     assert element == CheckBox(
         checked=expected_checked,
+        control_type=control_type,
         coordinates=((1, 2), (1, 4), (3, 4), (3, 2)),
         coordinate_system=coordinate_system,
     )
@@ -452,6 +456,25 @@ def test_normalize_layout_element_bulleted_list():
             coordinate_system=coordinate_system,
         ),
     ]
+
+
+def test_layout_list_items_do_not_share_metadata():
+    """Each split list item must own its metadata so later updates stay local."""
+    metadata = ElementMetadata(page_number=1, filename="scan.png")
+    items = common.layout_list_to_list_items(
+        "• alpha item\n• beta item",
+        coordinates=None,
+        coordinate_system=None,
+        metadata=metadata,
+        detection_origin=None,
+    )
+
+    assert len(items) == 2
+    assert items[0].metadata is not items[1].metadata
+    items[0].metadata.filename = "changed.png"
+    assert items[1].metadata.filename == "scan.png"
+    assert items[0].metadata.page_number == 1
+    assert items[1].metadata.page_number == 1
 
 
 class MockRunOutput:
@@ -556,6 +579,28 @@ def test_get_page_image_metadata_and_coordinate_system():
     doc = MockDocumentLayout()
     metadata = common.get_page_image_metadata(doc.pages[0])
     assert isinstance(metadata, dict)
+
+
+def test_ocr_data_to_elements_expands_an_inferred_list_element_into_one_element_per_item():
+    """An inferred ``List`` yields one ``ListItem`` per item, each carrying the common metadata."""
+    box = ((0, 0), (30, 0), (30, 12), (0, 12))
+    ocr_data = [
+        {"type": "List", "text": "1. foo\n2. bar", "coordinates": box},
+        {"type": "Title", "text": "a title", "coordinates": box},
+    ]
+
+    elements = common.ocr_data_to_elements(
+        ocr_data=ocr_data,
+        image_size=(100, 100),
+        common_metadata=ElementMetadata(filetype="png"),
+    )
+
+    assert [(element.category, element.text) for element in elements] == [
+        (ElementType.LIST_ITEM, "foo"),
+        (ElementType.LIST_ITEM, "bar"),
+        (ElementType.TITLE, "a title"),
+    ]
+    assert all(element.metadata.filetype == "png" for element in elements)
 
 
 def test_ocr_data_to_elements():

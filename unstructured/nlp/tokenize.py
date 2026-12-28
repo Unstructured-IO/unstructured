@@ -10,11 +10,19 @@ import sysconfig
 import tempfile
 import urllib.error
 import urllib.request
-from functools import lru_cache
-from typing import Final, List, Tuple
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
+from functools import lru_cache, wraps
+from typing import TYPE_CHECKING, Callable, Final, List, Protocol, Tuple, TypeVar, cast
 
 import spacy
 from filelock import FileLock
+
+from unstructured.partition.utils.config import env_config
+
+if TYPE_CHECKING:
+    from functools import _CacheInfo, _CacheParameters
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +30,16 @@ CACHE_MAX_SIZE: Final[int] = 128
 # -- Characters, not bytes: `Doc` size tracks token count, which tracks characters rather
 # -- than UTF-8 width. Element text is a paragraph or a table cell, so 8,192 covers it. --
 MAX_CACHEABLE_CHARS: Final[int] = 8192
+BATCH_SIZE: Final[int] = 256
+# -- Every `Doc` in a batch stays alive until the batch ends, so the batch is bounded by its total
+# -- size as well as its text count. An ordinary page is a few thousand characters and fits whole.
+MAX_BATCH_CHARS: Final[int] = 8 * MAX_CACHEABLE_CHARS
+
+_BATCH_DOCS: ContextVar[Mapping[str, spacy.tokens.Doc] | None] = ContextVar(
+    "unstructured_batch_docs",
+    default=None,
+)
+_CACHE_LOOKUP_ONLY: ContextVar[bool] = ContextVar("unstructured_cache_lookup_only", default=False)
 
 _SPACY_MODEL_NAME: Final[str] = "en_core_web_sm"
 _SPACY_MODEL_VERSION: Final[str] = "3.8.0"
@@ -34,9 +52,19 @@ _SPACY_MODEL_SHA256: Final[str] = "1932429db727d4bff3deed6b34cfc05df17794f4a52ee
 
 
 _DOWNLOAD_TIMEOUT_SECONDS: Final[int] = 120
-_INSTALL_LOCK_PATH: Final[str] = os.path.join(
-    tempfile.gettempdir(), f"{_SPACY_MODEL_NAME}.install.lock"
-)
+
+
+def _install_lock_path() -> str:
+    """Path of the lock that serializes every process installing this model.
+
+    The identity of the lock is the installation destination. A lock derived from
+    `tempfile.gettempdir()` is not shared: when `GLOBAL_WORKING_DIR_ENABLED` is set, the
+    configuration points `tempfile` at a directory that is unique per process group, so two
+    workers installing into the same site-packages would take two different locks and could
+    replace the model directory under each other.
+    """
+    site_packages = sysconfig.get_paths()["purelib"]
+    return os.path.join(site_packages, f"{_SPACY_MODEL_NAME}.install.lock")
 
 
 def _download_with_timeout(url: str, dest: str) -> None:
@@ -48,7 +76,8 @@ def _download_with_timeout(url: str, dest: str) -> None:
     except urllib.error.URLError as exc:
         raise RuntimeError(
             f"Failed to download spaCy model from {url}: {exc}. "
-            "Check your network connection and try again."
+            "Check your network connection and try again, or pre-install the model with: "
+            f"python -m spacy download {_SPACY_MODEL_NAME}"
         ) from exc
 
 
@@ -59,7 +88,14 @@ def _install_spacy_model() -> None:
     from installer.sources import WheelFile
     from installer.utils import get_launcher_kind
 
-    with tempfile.TemporaryDirectory() as tmp:
+    paths = sysconfig.get_paths()
+    site_packages = paths["purelib"]
+    # Keep staging on the destination filesystem. A cross-device move copies files
+    # one by one, exposing an incomplete package to readers outside the install lock.
+    with (
+        tempfile.TemporaryDirectory() as tmp,
+        tempfile.TemporaryDirectory(dir=site_packages) as staging,
+    ):
         whl_path = os.path.join(tmp, f"{_SPACY_MODEL_NAME}-{_SPACY_MODEL_VERSION}-py3-none-any.whl")
         logger.info("Downloading spaCy model %s %s …", _SPACY_MODEL_NAME, _SPACY_MODEL_VERSION)
         _download_with_timeout(_SPACY_MODEL_URL, whl_path)
@@ -72,9 +108,6 @@ def _install_spacy_model() -> None:
                 f"expected {_SPACY_MODEL_SHA256}, got {sha256}"
             )
 
-        # Install into a staging directory to avoid races with other processes
-        staging = os.path.join(tmp, "staging")
-        paths = sysconfig.get_paths()
         staged_paths = paths.copy()
         staged_paths["purelib"] = staging
         staged_paths["platlib"] = staging
@@ -87,13 +120,9 @@ def _install_spacy_model() -> None:
         with WheelFile.open(whl_path) as source:
             install(source=source, destination=destination, additional_metadata={})
 
-        # Move installed packages from staging into real site-packages.
-        # The caller holds _INSTALL_LOCK_PATH so no other process races here.
-        # Any dst that already exists is a remnant of a previous failed install
-        # (spacy.load() just failed), so remove it before moving to avoid
-        # shutil.move placing src *inside* an existing directory.
-        site_packages = paths["purelib"]
-        for item in os.listdir(staging):
+        # spaCy discovers the model via its distribution metadata. Publish that
+        # last, after the complete package can be imported by the unlocked first load.
+        for item in sorted(os.listdir(staging), key=lambda name: name.endswith(".dist-info")):
             src = os.path.join(staging, item)
             dst = os.path.join(site_packages, item)
             try:
@@ -101,7 +130,7 @@ def _install_spacy_model() -> None:
                     shutil.rmtree(dst)
                 elif os.path.exists(dst):
                     os.remove(dst)
-                shutil.move(src, dst)
+                os.rename(src, dst)
             except OSError as exc:
                 raise RuntimeError(
                     f"Failed to install {_SPACY_MODEL_NAME} to {site_packages}: {exc}. "
@@ -124,10 +153,19 @@ def _load_spacy_model() -> spacy.language.Language:
     except OSError:
         pass
 
-    # Serialize model installation across processes with an exclusive file lock.
-    # A well-known path in the system temp dir is visible to all processes
-    # regardless of their working directory.
-    with FileLock(_INSTALL_LOCK_PATH, timeout=-1):
+    if not env_config.UNSTRUCTURED_SPACY_AUTO_INSTALL:
+        # -- Fail before taking the lock: nobody installs in this configuration, and a
+        # -- read-only site-packages would turn the opt-out into a permission error. --
+        raise RuntimeError(
+            f"spaCy model {_SPACY_MODEL_NAME} is not installed and runtime installation is "
+            "disabled by UNSTRUCTURED_SPACY_AUTO_INSTALL. Pre-install it with: "
+            f"python -m spacy download {_SPACY_MODEL_NAME}"
+        )
+
+    # -- Serialize installation across every process that writes this destination. The lock sits
+    # -- beside the destination, so all of them derive the same path whatever temporary
+    # -- directory the running configuration installed into `tempfile`. --
+    with FileLock(_install_lock_path(), timeout=-1):
         # Double-check: another process may have installed while we waited.
         importlib.invalidate_caches()
         try:
@@ -151,6 +189,10 @@ def _get_nlp() -> spacy.language.Language:
     return _load_spacy_model()
 
 
+class _DocNotCached(Exception):
+    """Raised by `_process_cached` in place of running the pipeline during a cache lookup."""
+
+
 @lru_cache(maxsize=CACHE_MAX_SIZE)
 def _process_cached(text: str) -> spacy.tokens.Doc:
     """Memoized `_run_pipeline`, keyed on the text.
@@ -159,25 +201,36 @@ def _process_cached(text: str) -> spacy.tokens.Doc:
     caller that needs two of them for the same string previously paid for two identical pipeline
     runs. Classifying one element in `is_possible_narrative_text` reaches all three.
     """
+    if _CACHE_LOOKUP_ONLY.get():
+        raise _DocNotCached
+    batch_docs = _BATCH_DOCS.get()
+    if batch_docs is not None and text in batch_docs:
+        return batch_docs[text]
     return _run_pipeline(text)
 
 
-def _process(text: str) -> spacy.tokens.Doc:
-    """Run the spaCy pipeline once. All public functions extract what they need from the Doc."""
-    # -- str() handles numpy.str_ from OCR pipelines --
-    text = str(text)
-    # -- Docs are far heavier than the token lists the other caches hold, and this accepts text
-    # -- up to spaCy's 1M-character limit. Cache the element-sized strings this is actually
-    # -- called with; stream anything longer, where a repeat hit is unlikely to pay for the
-    # -- residency.
-    if len(text) > MAX_CACHEABLE_CHARS:
-        return _run_pipeline(text)
-    return _process_cached(text)
+def _cached_doc(text: str) -> spacy.tokens.Doc | None:
+    """Return the memoized `Doc` for `text`, or None, without ever running the pipeline.
+
+    `lru_cache` has no lookup of its own, but it does not memoize a call that raises.
+    """
+    token = _CACHE_LOOKUP_ONLY.set(True)
+    try:
+        return _process_cached(text)
+    except _DocNotCached:
+        return None
+    finally:
+        _CACHE_LOOKUP_ONLY.reset(token)
 
 
 def _run_pipeline(text: str) -> spacy.tokens.Doc:
     """Feed `text` through spaCy, truncating to the model's limit if needed."""
     nlp = _get_nlp()
+    return nlp(_prepare_text(text, nlp))
+
+
+def _prepare_text(text: str, nlp: spacy.language.Language) -> str:
+    """Bound text to the model's limit before sending it through spaCy."""
     if len(text) > nlp.max_length:
         logger.warning(
             "Input text of length %d exceeds spaCy max_length=%d; "
@@ -187,9 +240,95 @@ def _run_pipeline(text: str) -> spacy.tokens.Doc:
         )
         # Prefer to cut at the last whitespace within the budget so we don't split a token.
         cut = text.rfind(" ", max(0, nlp.max_length - 256), nlp.max_length)
-        truncated = text[: cut if cut != -1 else nlp.max_length]
-        return nlp(truncated)
-    return nlp(text)
+        return text[: cut if cut != -1 else nlp.max_length]
+    return text
+
+
+def split_into_batches(texts: Sequence[str]) -> Iterator[range]:
+    """Split `texts` into consecutive index ranges that each fit one `batch_process_texts` call.
+
+    A range holds at most `BATCH_SIZE` texts and `MAX_BATCH_CHARS` characters. A text over
+    `MAX_CACHEABLE_CHARS` doesn't count toward the characters because its `Doc` is never held.
+    """
+    start = 0
+    batch_chars = 0
+    for index, text in enumerate(texts):
+        chars = len(text) if len(text) <= MAX_CACHEABLE_CHARS else 0
+        if index - start >= BATCH_SIZE or batch_chars + chars > MAX_BATCH_CHARS:
+            yield range(start, index)
+            start = index
+            batch_chars = 0
+        batch_chars += chars
+    if start < len(texts):
+        yield range(start, len(texts))
+
+
+@contextmanager
+def batch_process_texts(
+    texts: Iterable[str],
+    *,
+    batch_size: int = BATCH_SIZE,
+) -> Iterator[None]:
+    """Run spaCy over `texts` together, for reuse by the tokenizer helpers within this context.
+
+    Texts whose `Doc` is already cached are not processed again, and new `Doc`s join that cache
+    when the context exits, so text repeated on a later page costs nothing extra.
+
+    The `Doc`s held here never cover more than `MAX_BATCH_CHARS` characters. A text over
+    `MAX_CACHEABLE_CHARS`, or one that doesn't fit in the remaining budget, is left out and goes
+    through the regular one-at-a-time path when a helper asks for it. Use `split_into_batches`
+    to divide a longer sequence so that everything eligible is batched.
+
+    `batch_size` is spaCy's pipeline execution batch.
+    """
+    docs: dict[str, spacy.tokens.Doc | None] = {}
+    batch_chars = 0
+    for text in texts:
+        # -- str() handles numpy.str_ from OCR pipelines --
+        text = str(text)
+        if text in docs:
+            # -- keep `docs` in order of last use, which is the order the cache is updated in --
+            docs[text] = docs.pop(text)
+            continue
+        if len(text) > MAX_CACHEABLE_CHARS or batch_chars + len(text) > MAX_BATCH_CHARS:
+            continue
+        docs[text] = _cached_doc(text)
+        batch_chars += len(text)
+
+    uncached = [text for text, doc in docs.items() if doc is None]
+    if uncached:
+        nlp = _get_nlp()
+        prepared = [_prepare_text(text, nlp) for text in uncached]
+        docs.update(zip(uncached, nlp.pipe(prepared, batch_size=max(1, batch_size)), strict=True))
+
+    token = _BATCH_DOCS.set(docs)
+    try:
+        yield
+    finally:
+        # -- Touch every text in order, so the cache ends up as if they had been processed one at
+        # -- a time: the most recent ones stay, including those that were already cached.
+        for text in docs:
+            _process_cached(text)
+        _BATCH_DOCS.reset(token)
+
+
+def _process(text: str) -> spacy.tokens.Doc:
+    """Run the spaCy pipeline once. All public functions extract what they need from the Doc.
+
+    Inside `batch_process_texts`, the batched document is returned without another pipeline run.
+    """
+    # -- str() handles numpy.str_ from OCR pipelines --
+    text = str(text)
+    batch_docs = _BATCH_DOCS.get()
+    if batch_docs is not None and text in batch_docs:
+        return batch_docs[text]
+    # -- Docs are far heavier than the token lists the other caches hold, and this accepts text
+    # -- up to spaCy's 1M-character limit. Cache the element-sized strings this is actually
+    # -- called with; stream anything longer, where a repeat hit is unlikely to pay for the
+    # -- residency.
+    if len(text) > MAX_CACHEABLE_CHARS:
+        return _run_pipeline(text)
+    return _process_cached(text)
 
 
 def sent_tokenize(text: str) -> List[str]:
@@ -198,17 +337,47 @@ def sent_tokenize(text: str) -> List[str]:
     return list(_tokenize_for_cache(text))
 
 
-@lru_cache(maxsize=CACHE_MAX_SIZE)
+_T = TypeVar("_T")
+
+
+class _CachedList(Protocol[_T]):
+    __name__: str
+    __qualname__: str
+
+    def __call__(self, text: str) -> List[_T]: ...
+    def __wrapped__(self, text: str) -> List[_T]: ...
+    def cache_clear(self) -> None: ...
+    def cache_info(self) -> _CacheInfo: ...
+    def cache_parameters(self) -> _CacheParameters: ...
+
+
+def _cache_list(func: Callable[[str], List[_T]]) -> _CachedList[_T]:
+    """Cache immutable values while keeping the public uncached list function."""
+
+    @lru_cache(maxsize=CACHE_MAX_SIZE)
+    def cached(text: str) -> Tuple[_T, ...]:
+        return tuple(func(text))
+
+    @wraps(func)
+    def wrapped(text: str) -> List[_T]:
+        return list(cached(text))
+
+    result = cast(_CachedList[_T], wrapped)
+    for name in ("cache_clear", "cache_info", "cache_parameters"):
+        setattr(result, name, getattr(cached, name))
+    return result
+
+
+@_cache_list
 def word_tokenize(text: str) -> List[str]:
-    """A wrapper around the spaCy word tokenizer with LRU caching enabled."""
+    """Return caller-owned tokens."""
     return [token.text for token in _process(text)]
 
 
-@lru_cache(maxsize=CACHE_MAX_SIZE)
+@_cache_list
 def pos_tag(text: str) -> List[Tuple[str, str]]:
-    """A wrapper around the spaCy POS tagger with LRU caching enabled."""
-    doc = _process(text)
-    return [(token.text, token.tag_) for token in doc]
+    """Return caller-owned part-of-speech tags."""
+    return [(token.text, token.tag_) for token in _process(text)]
 
 
 @lru_cache(maxsize=CACHE_MAX_SIZE)

@@ -17,11 +17,13 @@ from typing import IO, Any, Optional
 from unstructured.chunking import add_chunking_strategy
 from unstructured.documents.elements import Element, Text, process_metadata
 from unstructured.file_utils.filetype import FileType, add_metadata_with_filetype
+from unstructured.file_utils.ndjson import parse_line, split_lines
 from unstructured.partition.common.common import exactly_one
 from unstructured.partition.common.json_partitioning import (
     is_element_shaped_dict,
     loads_strict_json,
     pretty_json_text,
+    read_json_text,
     rehydrate_elements,
 )
 from unstructured.partition.common.metadata import get_last_modified_date
@@ -37,6 +39,7 @@ def partition_ndjson(
     file: Optional[IO[bytes]] = None,
     text: Optional[str] = None,
     metadata_last_modified: Optional[str] = None,
+    encoding: Optional[str] = None,
     **kwargs: Any,
 ) -> list[Element]:
     """Partitions an NDJSON document into its constituent elements.
@@ -65,34 +68,37 @@ def partition_ndjson(
         A file-like object as bytes --> open(filename, "rb").
     text
         The string representation of the .json document.
+    encoding
+        The encoding method used to decode the input bytes when drawn from `filename` or `file`.
+        Defaults to detecting the encoding when not specified.
     metadata_last_modified
-        The last modified date for the document.
+        Override the modification date for every element. By default, serialized elements
+        retain their individual source timestamps (including missing values). Arbitrary
+        records use the NDJSON file's modification time when a filename is supplied.
     """
     if text is not None and text.strip() == "" and not file and not filename:
         return []
 
     exactly_one(filename=filename, file=file, text=text)
 
-    last_modified = get_last_modified_date(filename) if filename else None
     file_text = ""
     if filename is not None:
-        with open(filename, encoding="utf8") as f:
-            file_text = f.read()
+        file_text = read_json_text(filename=filename, encoding=encoding)
 
     elif file is not None:
-        file_content = file.read()
-        file_text = file_content if isinstance(file_content, str) else file_content.decode()
-        file.seek(0)
+        file_text = read_json_text(file=file, encoding=encoding)
+        if not hasattr(file, "seekable") or file.seekable():
+            file.seek(0)
 
     elif text is not None:
         file_text = str(text)
 
     values: list[Any] = []
     try:
-        for line in file_text.splitlines():
+        for line in split_lines(file_text):
             if not line.strip():
                 continue
-            values.append(loads_strict_json(line))
+            values.extend(parse_line(line, loads_strict_json))
     except (json.JSONDecodeError, RecursionError):
         raise ValueError("Not a valid ndjson")
 
@@ -102,11 +108,16 @@ def partition_ndjson(
     if all(is_element_shaped_dict(value) for value in values):
         # -- Branch A: rehydrate serialized Unstructured elements --
         elements = rehydrate_elements(values)
+        if not metadata_last_modified:
+            return elements
     else:
         # -- Branch B: arbitrary NDJSON, strictly one Text element per line value --
         elements = [Text(text=pretty_json_text(value)) for value in values]
 
+    last_modified = metadata_last_modified or (
+        get_last_modified_date(filename) if filename else None
+    )
     for element in elements:
-        element.metadata.last_modified = metadata_last_modified or last_modified
+        element.metadata.last_modified = last_modified
 
     return elements

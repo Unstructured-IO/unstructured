@@ -66,6 +66,14 @@ def is_possible_narrative_text(
     if "eng" in languages and language_checks and not contains_english_word(text):
         return False
 
+    # -- Cheap character scan first: `exceeds_cap_ratio` runs the spaCy pipeline, and both checks
+    # -- only ever return False, so their order doesn't change the result. --
+    non_alpha_threshold = float(
+        os.environ.get("UNSTRUCTURED_NARRATIVE_TEXT_NON_ALPHA_THRESHOLD", non_alpha_threshold),
+    )
+    if under_non_alpha_ratio(text, threshold=non_alpha_threshold):
+        return False
+
     # NOTE(robinson): it gets read in from the environment as a string so we need to
     # cast it to a float
     cap_threshold = float(
@@ -73,12 +81,6 @@ def is_possible_narrative_text(
     )
     if exceeds_cap_ratio(text, threshold=cap_threshold):
         trace_logger.detail(f"Not narrative. Text exceeds cap ratio {cap_threshold}:\n\n{text}")  # type: ignore # noqa: E501
-        return False
-
-    non_alpha_threshold = float(
-        os.environ.get("UNSTRUCTURED_NARRATIVE_TEXT_NON_ALPHA_THRESHOLD", non_alpha_threshold),
-    )
-    if under_non_alpha_ratio(text, threshold=non_alpha_threshold):
         return False
 
     if "eng" in languages and (sentence_count(text, 3) < 2) and (not contains_verb(text)):
@@ -162,6 +164,42 @@ def is_possible_title(
     return True
 
 
+def is_nlp_candidate(text: str) -> bool:
+    """False when both the narrative-text and title checks reject `text` before reaching spaCy.
+
+    Lets a caller leave such text out of an NLP batch. This only decides what is worth batching,
+    not how text is classified. It mirrors the default arguments of `is_possible_narrative_text`
+    and `is_possible_title`, along with the environment variables that override them.
+    """
+    if not text or text.isnumeric():
+        return False
+    try:
+        narrative_threshold = float(
+            os.environ.get("UNSTRUCTURED_NARRATIVE_TEXT_NON_ALPHA_THRESHOLD", 0.5)
+        )
+        title_threshold = float(os.environ.get("UNSTRUCTURED_TITLE_NON_ALPHA_THRESHOLD", 0.5))
+        title_max_word_length = int(os.environ.get("UNSTRUCTURED_TITLE_MAX_WORD_LENGTH", 12))
+    except ValueError:
+        # -- Leave an invalid setting to the check that uses it, which may not run for this text --
+        return True
+    language_checks = os.environ.get("UNSTRUCTURED_LANGUAGE_CHECKS", "").lower() == "true"
+    if language_checks and not contains_english_word(text):
+        return False
+    if not under_non_alpha_ratio(text, threshold=narrative_threshold):
+        return True
+
+    # -- Only the title check can still reach spaCy, and only when its threshold is lower --
+    if title_threshold >= narrative_threshold or under_non_alpha_ratio(
+        text, threshold=title_threshold
+    ):
+        return False
+    return not (
+        text.endswith(",")
+        or len(text.split(" ")) > title_max_word_length
+        or (text.isupper() and ENDS_IN_PUNCT_RE.search(text) is not None)
+    )
+
+
 def is_bulleted_text(text: str) -> bool:
     """Checks to see if the section of text is part of a bulleted list."""
     return UNICODE_BULLETS_RE.match(text.strip()) is not None
@@ -239,7 +277,7 @@ def sentence_count(text: str, min_length: Optional[int] = None) -> int:
 
 
 def under_non_alpha_ratio(text: str, threshold: float = 0.5):
-    """Checks if the proportion of non-alpha characters in the text snippet exceeds a given
+    """Checks if the proportion of letters in the text snippet is under a given
     threshold. This helps prevent text like "-----------BREAK---------" from being tagged
     as a title or narrative text. The ratio does not count spaces.
 
@@ -248,8 +286,8 @@ def under_non_alpha_ratio(text: str, threshold: float = 0.5):
     text
         The input string to test
     threshold
-        If the proportion of non-alpha characters exceeds this threshold, the function
-        returns False
+        If the proportion of letters is below this threshold, the function
+        returns True. Empty and whitespace-only text returns False.
     """
     if not text:
         return False
@@ -312,12 +350,12 @@ def is_us_city_state_zip(text: str) -> bool:
     Doylestown, Pennsylvania, 18901
     DOYLESTOWN, PENNSYLVANIA 18901
     """
-    return US_CITY_STATE_ZIP_RE.match(text.strip()) is not None
+    return US_CITY_STATE_ZIP_RE.fullmatch(text.strip()) is not None
 
 
 def is_email_address(text: str) -> bool:
     """Check if the given text is the email address"""
-    return EMAIL_ADDRESS_PATTERN_RE.match(text.strip()) is not None
+    return EMAIL_ADDRESS_PATTERN_RE.fullmatch(text.strip()) is not None
 
 
 def is_possible_numbered_list(text: str) -> bool:

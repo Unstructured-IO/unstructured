@@ -13,7 +13,12 @@ from unittest.mock import patch
 
 import pytest
 
-from test_unstructured.unit_utils import assign_hash_ids, example_doc_path
+from test_unstructured.unit_utils import (
+    assert_round_trips_through_JSON,
+    assign_hash_ids,
+    example_doc_path,
+    skip_if_parser_drops_control_characters,
+)
 from unstructured.cleaners.core import clean_bullets, clean_prefix
 from unstructured.documents.coordinates import (
     CoordinateSystem,
@@ -34,7 +39,7 @@ from unstructured.documents.elements import (
     assign_and_map_hash_ids,
 )
 from unstructured.partition.json import partition_json
-from unstructured.staging.base import elements_from_base64_gzipped_json
+from unstructured.staging.base import elements_from_base64_gzipped_json, elements_from_dicts
 
 
 @pytest.mark.parametrize("element", [Element(), Text(text=""), CheckBox()])
@@ -122,6 +127,88 @@ def test_non_text_elements_are_serializable_to_text():
     assert element.text is not None
     assert element.text == ""
     assert str(element) == ""
+
+
+@pytest.mark.parametrize("control_type", ["checkbox", "radio"])
+@pytest.mark.parametrize("checked", [False, True])
+def test_CheckBox_control_type_round_trips_without_changing_legacy_fields(control_type, checked):
+    control = CheckBox(element_id="answer", checked=checked, control_type=control_type)
+    expected = {
+        "type": "CheckBox",
+        "element_id": "answer",
+        "text": "",
+        "metadata": {},
+        "checked": checked,
+    }
+    if control_type == "radio":
+        expected["control_type"] = "radio"
+
+    serialized = control.to_dict()
+    assert serialized == expected
+    restored = elements_from_dicts(json.loads(json.dumps([serialized])))[0]
+    assert restored == control
+    assert restored.control_type == control_type
+    assert restored.to_dict() == expected
+
+
+@pytest.mark.parametrize("checked", [False, True])
+def test_CheckBox_legacy_dict_defaults_to_checkbox(checked):
+    legacy = {
+        "type": "CheckBox",
+        "element_id": "answer",
+        "text": "",
+        "metadata": {},
+        "checked": checked,
+    }
+
+    restored = elements_from_dicts([legacy])[0]
+
+    assert restored.control_type == "checkbox"
+    assert restored == CheckBox(checked=checked)
+    assert restored.to_dict() == legacy
+
+
+@pytest.mark.parametrize("checked", [False, True])
+def test_CheckBox_equality_distinguishes_radio_buttons(checked):
+    checkbox = CheckBox(checked=checked)
+    radio = CheckBox(checked=checked, control_type="radio")
+
+    assert checkbox != radio
+    assert radio != checkbox
+    assert checkbox == CheckBox(checked=checked, control_type="checkbox")
+    assert radio == CheckBox(checked=checked, control_type="radio")
+
+
+def test_CheckBox_nullable_column_restores_legacy_checkbox():
+    row = {"type": "CheckBox", "checked": True, "control_type": None}
+    restored = elements_from_dicts([row])[0]
+    assert restored.control_type == "checkbox"
+    assert "control_type" not in restored.to_dict()
+    assert row["control_type"] is None
+    with pytest.raises(ValueError, match="control_type"):
+        CheckBox(control_type=None)
+
+
+def test_CheckBox_legacy_instance_and_reassignment():
+    control = CheckBox(checked=True)
+    del control._control_type
+    assert control.control_type == "checkbox"
+    control.control_type = "radio"
+    with pytest.raises(ValueError, match="control_type"):
+        control.control_type = "text"
+    assert control.to_dict()["control_type"] == "radio"
+
+
+@pytest.mark.parametrize("control_type", ["", "text", "Radio", True, False])
+@pytest.mark.parametrize("deserialize", [False, True])
+def test_CheckBox_rejects_unsupported_control_types(control_type, deserialize):
+    with pytest.raises(ValueError, match="control_type must be 'checkbox' or 'radio'"):
+        if deserialize:
+            elements_from_dicts(
+                [{"type": "CheckBox", "checked": False, "control_type": control_type}]
+            )
+        else:
+            CheckBox(control_type=control_type)
 
 
 def test_apply_raises_if_func_does_not_produce_string():
@@ -800,6 +887,24 @@ class DescribeElementMetadata:
             )
 
 
+def test_hash_ids_are_unique_when_a_page_is_not_contiguous_in_the_element_list():
+    # GIVEN -- a list whose page numbers are not sorted, as happens when elements of two
+    # partitions of the same document are combined
+    elements: list[Element] = [
+        Text(text="Section", metadata=ElementMetadata(page_number=1)),
+        Text(text="Interlude", metadata=ElementMetadata(page_number=2)),
+        Text(text="Section", metadata=ElementMetadata(page_number=1)),
+    ]
+
+    # WHEN
+    updated_elements = assign_and_map_hash_ids(copy.deepcopy(elements))
+
+    # THEN -- the third element is the second element of page 1 and must not collide with the
+    # first element of page 1, which also says "Section"
+    ids = [element.id for element in updated_elements]
+    assert len(ids) == len(set(ids)), "Recalculated IDs must be unique."
+
+
 def test_hash_ids_are_unique_for_duplicate_elements():
     # GIVEN
     parent = Text(text="Parent", metadata=ElementMetadata(page_number=1))
@@ -895,3 +1000,104 @@ def test_formskeysvalues_reads_saves():
     tmp_file.seek(0)
     as_read_2 = partition_json(file=tmp_file)  # type: ignore[arg-type]
     assert as_read == as_read_2
+
+
+class DescribeElementMetadataFromDictSanitization:
+    """`text_as_html` is an HTML sink, so rehydrating it from a dict sanitizes it."""
+
+    @pytest.mark.parametrize(
+        ("payload", "marker"),
+        [
+            ('<img src="x" onerror="alert(1)">', "onerror"),
+            ('<svg onload="alert(1)"></svg>', "onload"),
+            ('<a href="javascript:alert(1)">x</a>', "javascript:"),
+            ('<span onmouseover="alert(1)">x</span>', "onmouseover"),
+            ("<script>alert(1)</script>", "<script"),
+        ],
+    )
+    def it_sanitizes_text_as_html(self, payload: str, marker: str):
+        meta = ElementMetadata.from_dict(
+            {"text_as_html": f"<table><tr><th>{payload}H</th></tr><tr><td>b</td></tr></table>"}
+        )
+
+        assert meta.text_as_html is not None
+        assert marker not in meta.text_as_html
+        assert "<th>" in meta.text_as_html
+        assert "<td>b</td>" in meta.text_as_html
+
+    def it_keeps_the_structure_of_a_clean_table(self):
+        table = (
+            '<table><thead><tr><th colspan="2">H</th></tr></thead>'
+            '<tbody><tr><td rowspan="2">a</td><td>b</td></tr></tbody></table>'
+        )
+        assert ElementMetadata.from_dict({"text_as_html": table}).text_as_html == table
+
+    @skip_if_parser_drops_control_characters
+    def it_replaces_a_control_character_in_a_cell_and_keeps_the_table(self):
+        table = "<table><tr><td>one\x0btwo</td><td>b</td></tr></table>"
+        assert ElementMetadata.from_dict({"text_as_html": table}).text_as_html == (
+            "<table><tr><td>one two</td><td>b</td></tr></table>"
+        )
+
+    @pytest.mark.parametrize("value", [["<img src=x onerror=alert(1)>"], {"x": "<script>"}, 7])
+    def it_does_not_keep_a_text_as_html_that_is_not_a_string(self, value: object):
+        assert ElementMetadata.from_dict({"text_as_html": value}).text_as_html is None
+
+    def and_the_round_trip_helper_expects_the_same_rewrite_including_in_orig_elements(self):
+        nested = Text("n", metadata=ElementMetadata(text_as_html="<p>it&#x27;s</p>"))
+        outer = Text("o", metadata=ElementMetadata(orig_elements=[nested]))
+        outer.metadata.text_as_html = 7  # pyright: ignore[reportAttributeAccessIssue]
+
+        assert_round_trips_through_JSON([outer])
+
+    def and_the_round_trip_helper_expects_the_same_rewrite_in_key_value_pair_custom_elements(self):
+        def kv_text(html: str) -> Text:
+            return Text(
+                "c", element_id=html[:3] + "id", metadata=ElementMetadata(text_as_html=html)
+            )
+
+        form = Text("f")
+        form.metadata.key_value_pairs = [
+            {
+                "key": {
+                    "text": "k",
+                    "layout_element_id": None,
+                    "custom_element": kv_text("<p>it&#x27;s</p>"),
+                },
+                "value": {
+                    "text": "v",
+                    "layout_element_id": None,
+                    "custom_element": kv_text("<p>a&#x27;b</p>"),
+                },
+                "confidence": 0.5,
+            }
+        ]
+
+        assert_round_trips_through_JSON([form])
+
+    def it_leaves_a_text_as_html_of_None_alone(self):
+        assert ElementMetadata.from_dict({"text_as_html": None}).text_as_html is None
+
+    def it_sanitizes_text_as_html_when_partition_json_rehydrates_a_table(self):
+        payload = json.dumps(
+            [
+                {
+                    "type": "Table",
+                    "element_id": "a1",
+                    "text": "x b",
+                    "metadata": {
+                        "text_as_html": (
+                            "<table><thead><tr><th>"
+                            '<img src="x" onerror="alert(document.cookie)">'
+                            "</th></tr></thead><tr><td>b</td></tr></table>"
+                        )
+                    },
+                }
+            ]
+        )
+
+        (table,) = partition_json(text=payload)
+
+        assert table.metadata.text_as_html is not None
+        assert "onerror" not in table.metadata.text_as_html
+        assert '<img src="x"/>' in table.metadata.text_as_html

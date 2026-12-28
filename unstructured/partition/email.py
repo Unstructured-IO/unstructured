@@ -5,26 +5,32 @@ Suitable for use with `.eml` files, which can be exported from many email client
 
 from __future__ import annotations
 
+import base64
+import codecs
 import copy
 import datetime as dt
 import email
+import email.encoders
 import email.policy
 import email.utils
+import errno
 import io
 import os
 import re
-from email.message import EmailMessage, MIMEPart
+from email.message import EmailMessage, Message, MIMEPart
 from functools import cached_property
 from typing import IO, Any, Final, Iterator, cast
 
 from dateutil import parser
 
 from unstructured.documents.elements import Element, ElementMetadata
+from unstructured.file_utils.encoding import detect_file_encoding
 from unstructured.file_utils.model import FileType
 from unstructured.logger import logger
 from unstructured.partition.common import EXPECTED_ATTACHMENT_ERRORS
 from unstructured.partition.common.metadata import (
     get_last_modified_date,
+    is_attachment_element,
     mark_as_attachment_element,
 )
 from unstructured.partition.html import partition_html
@@ -37,6 +43,139 @@ VALID_CONTENT_SOURCES: Final[tuple[str, ...]] = ("text/html", "text/plain")
 # -- escapes with a backslash --
 _SPECIALS_RE: Final[re.Pattern[str]] = re.compile(r'[][\\()<>@,:;".]')
 _ESCAPES_RE: Final[re.Pattern[str]] = re.compile(r'[\\"]')
+
+# -- Bytes that show that a text is UTF-8 and not Windows-1252: a BOM at the start, or a curly
+# -- quote, dash, ellipsis, "€" or "™", which are mojibake such as "â€™" in Windows-1252.
+_UTF_8_SIGN_RE: Final[re.Pattern[bytes]] = re.compile(
+    rb"\A\xef\xbb\xbf|\xe2[\x80\x82\x84][\x80-\xbf]"
+)
+
+
+def _windows_superset(charset: str) -> str | None:
+    """The Windows code page that text labelled `charset` can really be written in, if any."""
+    try:
+        return {"euc_kr": "cp949", "gb2312": "gbk", "iso8859-1": "cp1252"}.get(
+            codecs.lookup(charset).name
+        )
+    except LookupError:
+        return None
+
+
+def _is_ascii(charset: str) -> bool:
+    """Whether Python reads the charset label `charset` as US-ASCII."""
+    try:
+        return codecs.lookup(charset).name == "ascii"
+    except LookupError:
+        return False
+
+
+def _part_content(part: MIMEPart) -> str | bytes | Message:
+    """Read MIME content, detecting text encoding if its charset name is unknown.
+
+    Korean mail clients label text written in code page 949 as `ks_c_5601-1987` or `euc-kr`.
+    Python reads those labels as strict EUC-KR (KS X 1001), which lacks most Hangul syllables
+    (8,822 of 11,172, such as "똠" or "뷁"), so each of them became U+FFFD. Such text is decoded
+    as EUC-KR when it is valid EUC-KR, as before, and otherwise as cp949, its superset, the way
+    browsers read these labels.
+
+    Chinese text labelled `gb2312` is decoded as GB 2312 when it is valid GB 2312, as before. If
+    not, it is decoded as UTF-8 when it is valid UTF-8, because UTF-8 text can carry this label
+    too, and GBK would read the end of a UTF-8 character and an ASCII letter after it as one
+    character. Otherwise it is decoded as GBK (code page 936), which has characters that GB 2312
+    lacks, such as "镕". The last step is not GB 18030, which can read a damaged character and the
+    digits after it as one character.
+
+    Text labelled `iso-8859-1` is decoded as Windows-1252, as web browsers do. They differ only in
+    the bytes 0x80-0x9F, which are control characters in ISO-8859-1 and characters such as "€" in
+    Windows-1252. It is decoded as UTF-8 when it is valid UTF-8 and has a BOM or punctuation such as
+    "’" or "€", and as ISO-8859-1 when it has a byte that Windows-1252 does not define.
+
+    Known limit: UTF-8 text with neither, such as "ESPAÑA", is decoded as Windows-1252. Being valid
+    UTF-8 is not enough, because Windows-1252 text such as "JOSÉ’S" can be valid UTF-8 by chance.
+
+    A text part that declares no charset is US-ASCII (RFC 2045), so Python replaces each other byte
+    in it with U+FFFD. Mail programs do leave out the charset of UTF-8 text, of a CSV attachment in
+    particular, so such text is read as UTF-8, of which US-ASCII is a subset, when it is valid
+    UTF-8. Other encodings cannot be told apart reliably, so their bytes are still replaced.
+    """
+    charset = part.get_content_charset()
+    is_text = part.get_content_maintype() == "text"
+    superset = _windows_superset(charset) if is_text and charset else None
+    if charset and superset:
+        payload = part.get_payload(decode=True)
+        if isinstance(payload, bytes):
+            if superset == "cp1252":
+                is_utf_8 = _UTF_8_SIGN_RE.search(payload)
+                for encoding in ("utf-8-sig", superset) if is_utf_8 else (superset,):
+                    try:
+                        return payload.decode(encoding)
+                    except UnicodeDecodeError:
+                        pass
+            try:
+                return payload.decode(charset)
+            except UnicodeDecodeError:
+                pass
+            if superset == "gbk":
+                try:
+                    return payload.decode("utf-8-sig")
+                except UnicodeDecodeError:
+                    pass
+            return payload.decode(superset, errors="replace")
+    if is_text and _is_ascii(charset or "us-ascii"):
+        payload = part.get_payload(decode=True)
+        if isinstance(payload, bytes):
+            try:
+                return payload.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                pass
+    try:
+        return part.get_content()
+    except LookupError:
+        # A charset label is only meaningful for text. Keep errors from unsupported
+        # non-text content handlers visible rather than treating binary data as text.
+        if part.get_content_maintype() != "text":
+            raise
+        payload = part.get_payload(decode=True)
+        if not isinstance(payload, bytes):
+            raise
+        _, content = detect_file_encoding(file=payload)
+        return content
+
+
+def _unwrap_flowed_text(text: str, delete_space: bool) -> str:
+    """Join the soft-wrapped lines of `text`, the content of a `format=flowed` part (RFC 3676).
+
+    Mail programs such as Apple Mail and Thunderbird wrap a paragraph by ending each of its lines
+    but the last with a space. That space belongs to the text, unless `delete_space` is True (the
+    part says `delsp=yes`), when it was only added to mark the wrap, e.g. inside a long URL.
+
+    A line is joined only to one with the same quote depth, the number of ">" it starts with, and
+    the joined line keeps a single quote prefix. The "-- " above a signature is not a wrapped line.
+    A blank line always ends the paragraph, even when the line before it ends with a space. A line
+    of only spaces counts as blank, and so does a quoted line with no text, which loses its ">".
+    """
+    lines: list[list[str]] = []  # -- the pieces of each unwrapped line --
+    open_depth: int | None = None  # -- quote depth of the last line when it's wrapped, or None --
+
+    for raw_line in text.replace("\r\n", "\n").split("\n"):
+        line = raw_line.lstrip(">")
+        depth = len(raw_line) - len(line)
+        # -- a line that starts with a space, ">" or "From " is sent with an extra leading space --
+        line = line[1:] if line.startswith(" ") else line
+        line = line if line.strip() else ""
+
+        is_signature_separator = line == "-- "
+        is_wrapped = line.endswith(" ") and not is_signature_separator
+        content = line[:-1] if is_wrapped and delete_space else line
+
+        if line and depth == open_depth and not is_signature_separator:
+            lines[-1].append(content)
+        else:
+            lines.append([f"{'>' * depth} ", content] if depth and line else [content])
+
+        open_depth = depth if is_wrapped else None
+
+    return "\n".join("".join(pieces) for pieces in lines)
 
 
 def _format_address(name: str, address: str) -> str:
@@ -51,6 +190,18 @@ def _format_address(name: str, address: str) -> str:
     quotes = '"' if _SPECIALS_RE.search(name) else ""
     name = _ESCAPES_RE.sub(r"\\\g<0>", name)
     return f"{quotes}{name}{quotes} <{address}>"
+
+
+def _format_addresses(headers: list[str]) -> list[str] | None:
+    """The addresses in `headers`, formatted, or None when there are none.
+
+    An empty group such as "undisclosed-recipients:;" holds no address, and `getaddresses()`
+    reports it as `("", "")`, so entries without an address are dropped.
+    """
+    addrs = [
+        _format_address(name, addr) for name, addr in email.utils.getaddresses(headers) if addr
+    ]
+    return addrs or None
 
 
 @partition_runtime_telemetry("eml")
@@ -69,10 +220,14 @@ def partition_email(
     Args:
         filename: str path of the target file.
         file: A file-like object open for reading bytes (not str) e.g. --> open(filename, "rb").
+            If seeking is unsupported, read from the current position to EOF. A read returning
+            None instead of bytes raises ValueError; BlockingIOError propagates.
         content_source: The preferred message body. Many emails contain both a plain-text and an
             HTML version of the message body. By default, the HTML version will be used when
             available. Specifying "text/plain" will cause the plain-text version to be preferred.
-            When the preferred version is not available, the other version will be used.
+            When the preferred version is not available or produces no elements after partitioning,
+            the other version will be tried. A nonempty preferred version is returned without
+            combining the MIME alternatives.
         metadata_filename: The file-path to use for metadata purposes. Useful when the target file
             is specified as a file-like object or when `filename` is a temporary file and the
             original file-path is known or a more meaningful file-path is desired.
@@ -88,6 +243,10 @@ def partition_email(
     `chunking_strategy` can be used and will be passed along to the decorators that implement
     those functions. Further, any keyword arguments applicable to HTML will be passed along to the
     HTML partitioner when processing an HTML message body.
+
+    HTML-only options, including `skip_headers_and_footers`, do not filter the plain-text rendition.
+    If HTML filtering leaves no elements, a plain-text fallback can return text that was present in
+    the removed HTML header or footer.
     """
     ctx = EmailPartitioningContext.load(
         file_path=filename,
@@ -117,6 +276,7 @@ class EmailPartitioningContext:
     ):
         self._file_path = file_path
         self._file = file
+        self._cannot_rewind = False
         self._content_source = content_source
         self._metadata_file_path = metadata_file_path
         self._metadata_last_modified = metadata_last_modified
@@ -151,8 +311,7 @@ class EmailPartitioningContext:
         bccs = self.msg.get_all("Bcc")
         if not bccs:
             return None
-        addrs = email.utils.getaddresses(bccs)
-        return [_format_address(*addr) for addr in addrs]
+        return _format_addresses(bccs)
 
     @cached_property
     def body_part(self) -> MIMEPart | None:
@@ -169,8 +328,7 @@ class EmailPartitioningContext:
         ccs = self.msg.get_all("Cc")
         if not ccs:
             return None
-        addrs = email.utils.getaddresses(ccs)
-        return [_format_address(*addr) for addr in addrs]
+        return _format_addresses(ccs)
 
     @cached_property
     def content_type_preference(self) -> tuple[str, ...]:
@@ -204,9 +362,8 @@ class EmailPartitioningContext:
         if not froms:
             # -- this should never occur because the From: header is mandatory per RFC 5322 --
             return None
-        addrs = email.utils.getaddresses(froms)
-        formatted_addrs = [_format_address(*addr) for addr in addrs]
-        return formatted_addrs[0]
+        formatted_addrs = _format_addresses(froms)
+        return formatted_addrs[0] if formatted_addrs else None
 
     @cached_property
     def message_id(self) -> str | None:
@@ -258,7 +415,19 @@ class EmailPartitioningContext:
 
         assert self._file is not None
 
-        file_bytes = self._file.read()
+        if self._cannot_rewind:
+            # A non-blocking pipe can return a prefix before the writer has finished.
+            with io.BytesIO() as data:
+                while True:
+                    chunk = cast("bytes | None", self._file.read(1024 * 1024))
+                    if chunk is None:
+                        raise ValueError("file cannot be read to its end: a read would block")
+                    if not chunk:
+                        break
+                    data.write(chunk)
+                file_bytes = data.getvalue()
+        else:
+            file_bytes = self._file.read()
 
         return cast(EmailMessage, email.message_from_bytes(file_bytes, policy=email.policy.default))
 
@@ -294,8 +463,7 @@ class EmailPartitioningContext:
         tos = self.msg.get_all("To")
         if not tos:
             return None
-        addrs = email.utils.getaddresses(tos)
-        return [_format_address(*addr) for addr in addrs]
+        return _format_addresses(tos)
 
     @cached_property
     def _filesystem_last_modified(self) -> str | None:
@@ -305,15 +473,14 @@ class EmailPartitioningContext:
     @cached_property
     def _sent_date(self) -> str | None:
         """ISO-8601 str representation of message sent-date, if available."""
-        date_str = self.msg.get("Date")
-        if not date_str:
-            return None
         try:
+            date_str = self.msg.get("Date")
+            if not date_str:
+                return None
             sent_date = parser.parse(date_str)
-        except (parser.ParserError, TypeError, ValueError):
+            return sent_date.astimezone(dt.timezone.utc).isoformat(timespec="seconds")
+        except (parser.ParserError, TypeError, ValueError, OverflowError):
             return None
-
-        return sent_date.astimezone(dt.timezone.utc).isoformat(timespec="seconds")
 
     def _validate(self) -> EmailPartitioningContext:
         """Raise on first invalid option, return self otherwise."""
@@ -327,7 +494,16 @@ class EmailPartitioningContext:
                 self._file.read(0), bytes
             ):
                 raise ValueError("file object must be opened in binary mode")
-            self._file.seek(0)
+            # -- attempt the rewind even if seekable() reports False: custom adapters can
+            # -- support seek() without overriding IOBase.seekable() --
+            try:
+                self._file.seek(0)
+            except io.UnsupportedOperation:
+                self._cannot_rewind = True
+            except OSError as exc:
+                if exc.errno != errno.ESPIPE:
+                    raise
+                self._cannot_rewind = True
 
         if self._content_source not in VALID_CONTENT_SOURCES:
             raise ValueError(
@@ -373,8 +549,24 @@ class _EmailPartitioner:
         if body_part is None:
             return
 
+        elements = self._iter_body_part_elements(body_part)
+        first_element = next(elements, None)
+        if first_element is not None:
+            yield first_element
+            yield from elements
+            return
+
+        # An empty preferred alternative must not hide a usable rendition of the message.
+        # get_body still excludes attachment parts when selecting the fallback.
+        other_type = "plain" if body_part.get_content_type() == "text/html" else "html"
+        alternative = self._ctx.msg.get_body(preferencelist=(other_type,))
+        if alternative is not None and alternative is not body_part:
+            yield from self._iter_body_part_elements(alternative)
+
+    def _iter_body_part_elements(self, body_part: MIMEPart) -> Iterator[Element]:
+        """Partition one selected text body without duplicating MIME alternatives."""
         content_type = body_part.get_content_type()
-        content = body_part.get_content()
+        content = _part_content(body_part)
         assert isinstance(content, str)
 
         if content_type == "text/html":
@@ -386,12 +578,19 @@ class _EmailPartitioner:
                 **self._ctx.partitioning_kwargs,
             )
         else:
+            partitioning_kwargs = self._ctx.partitioning_kwargs
+            if str(body_part.get_param("format", "")).lower() == "flowed":
+                delete_space = str(body_part.get_param("delsp", "")).lower() == "yes"
+                content = _unwrap_flowed_text(content, delete_space)
+                # -- each line break left is a real one, so don't group lines into paragraphs --
+                if partitioning_kwargs.get("paragraph_grouper") is None:
+                    partitioning_kwargs = {**partitioning_kwargs, "paragraph_grouper": False}
             yield from partition_text(
                 text=content,
                 metadata_filename=self._ctx.metadata_file_path,
                 metadata_file_type=FileType.EML,
                 metadata_last_modified=self._ctx.metadata_last_modified,
-                **self._ctx.partitioning_kwargs,
+                **partitioning_kwargs,
             )
 
 
@@ -420,13 +619,22 @@ class _AttachmentPartitioner:
 
         file = io.BytesIO(self._file_bytes)
 
+        partitioning_kwargs = self._ctx.partitioning_kwargs
+        # -- a `message/rfc822` part is an email whatever its first header is; libmagic reports
+        # -- e.g. a message starting with "MIME-Version:" as "text/plain" --
+        if (
+            self._attachment.get_content_type() == "message/rfc822"
+            or self._decoded_message_bytes is not None
+        ):
+            partitioning_kwargs = {**partitioning_kwargs, "content_type": "message/rfc822"}
+
         # -- partition the attachment --
         try:
             elements = partition(
                 file=file,
                 metadata_filename=self._attachment_file_name,
                 metadata_last_modified=self._ctx.metadata_last_modified,
-                **self._ctx.partitioning_kwargs,
+                **partitioning_kwargs,
             )
         except BaseException as e:
             if not isinstance(e, EXPECTED_ATTACHMENT_ERRORS):
@@ -439,8 +647,15 @@ class _AttachmentPartitioner:
             return
 
         for e in elements:
-            e.metadata.attached_to_filename = self._attached_to_filename
-            mark_as_attachment_element(e)
+            # Preserve nested attachments' immediate parent, including an unknown name.
+            if not is_attachment_element(e):
+                e.metadata.attached_to_filename = self._attached_to_filename
+                mark_as_attachment_element(e)
+            # -- the sender controls an attachment's content, e.g. an element JSON file, so it
+            # -- must not set where the message came from or who may read it. This covers the
+            # -- element's own metadata only, not the elements inside `orig_elements` --
+            e.metadata.url = None
+            e.metadata.data_source = self._ctx.partitioning_kwargs.get("data_source_metadata")
             yield e
 
     @cached_property
@@ -456,6 +671,33 @@ class _AttachmentPartitioner:
         """The original name of the attached file, `None` if not present in the MIME part."""
         return self._attachment.get_filename()
 
+    @staticmethod
+    def _base64_message_child(part: Message) -> Message | None:
+        """Python leaves the Base64 text of an attached email in a headerless child."""
+        if (
+            part.get_content_type() not in ("message/global", "message/rfc822")
+            or part.get("Content-Transfer-Encoding", "").strip().lower() != "base64"
+            or not part.is_multipart()
+        ):
+            return None
+
+        child = part.get_payload(0)
+        return child if isinstance(child, Message) and not child.keys() else None
+
+    @cached_property
+    def _decoded_message_bytes(self) -> bytes | None:
+        """Decoded bytes of a Base64-wrapped email, if valid."""
+        child = self._base64_message_child(self._attachment)
+        if child is None:
+            return None
+        payload = child.get_payload(decode=True)
+        if not isinstance(payload, bytes):
+            return None
+        try:
+            return base64.b64decode(payload.translate(None, b" \t\n\r\v\f"), validate=True)
+        except ValueError:
+            return None
+
     @cached_property
     def _file_bytes(self) -> bytes:
         """The bytes of the attached file."""
@@ -469,13 +711,52 @@ class _AttachmentPartitioner:
         if self._attachment.get_content_type().startswith("multipart/"):
             return self._serialized_multipart_bytes
 
-        content = self._attachment.get_content()
+        if self._decoded_message_bytes is not None:
+            return self._decoded_message_bytes
+
+        content = _part_content(self._attachment)
 
         if isinstance(content, str):
             return content.encode("utf-8")
 
+        # -- a `message/rfc822` part (a message forwarded as an attachment, a returned message in a
+        # -- bounce, each part of a `multipart/digest`) gets the enclosed message, not bytes --
+        if isinstance(content, Message):
+            return self._serialize_message(content)
+
         assert isinstance(content, bytes)
         return content
+
+    @staticmethod
+    def _serialize_message(message: Message) -> bytes:
+        """Serialized bytes of `message`, the email enclosed in a `message/rfc822` attachment.
+
+        `as_bytes()` writes the body of each part as is, except that it rewrites each CR in it,
+        alone or in a CRLF, as LF. Unless the part is in Base64, which ignores line breaks, that
+        corrupts binary data such as a PNG image, whatever the Content-Transfer-Encoding says
+        ("binary", "8bit", or none, i.e. "7bit"). So re-encode each part whose decoded bytes hold a
+        CR in Base64, from those bytes, on a *copy* first; `message` belongs to the parsed email
+        and is left as is. Each part then reaches its partitioner with the same bytes as when the
+        enclosed email is partitioned on its own.
+        """
+        enclosed = copy.deepcopy(message)
+        base64_child = None
+        for part in enclosed.walk():
+            if part.is_multipart():
+                base64_child = _AttachmentPartitioner._base64_message_child(part)
+                continue
+            if part is base64_child:
+                continue
+            # -- the same test for Base64 that `get_payload(decode=True)` makes --
+            if str(part.get("Content-Transfer-Encoding", "")).lower() == "base64":
+                continue
+            data = part.get_payload(decode=True)
+            if not data or b"\r" not in data:
+                continue
+            del part["Content-Transfer-Encoding"]
+            part.set_payload(data)
+            email.encoders.encode_base64(part)
+        return enclosed.as_bytes()
 
     @cached_property
     def _serialized_multipart_bytes(self) -> bytes:

@@ -8,15 +8,21 @@ import os
 import pathlib
 import tempfile
 from collections.abc import Iterable
+from types import SimpleNamespace
 
 import pytest
 from pytest_mock import MockFixture
 
-from test_unstructured.unit_utils import example_doc_path
+from test_unstructured.unit_utils import (
+    default_recursion_limit,
+    example_doc_path,
+    json_parses_deeper_than_it_pretty_prints,
+)
 from unstructured.chunking import register_chunking_strategy
 from unstructured.chunking.dispatch import reconstruct_table_from_chunks
 from unstructured.chunking.title import chunk_by_title
 from unstructured.documents.elements import (
+    CheckBox,
     CompositeElement,
     Element,
     ElementMetadata,
@@ -27,6 +33,7 @@ from unstructured.documents.elements import (
 )
 from unstructured.file_utils.filetype import detect_filetype
 from unstructured.file_utils.model import FileType
+from unstructured.partition.common import json_partitioning
 from unstructured.partition.email import partition_email
 from unstructured.partition.html import partition_html
 from unstructured.partition.json import partition_json
@@ -88,6 +95,19 @@ def test_partition_json_preserves_attachment_filename_during_rehydration():
     assert elements[0].metadata.attached_to_filename == "message.eml"
 
 
+def test_partition_json_preserves_element_embeddings_during_rehydration():
+    serialized = elements_to_json(
+        [
+            Title("Intro", embeddings=[0.1, 0.2, 0.3]),
+            Text("Hello there.", embeddings=[0.4, 0.5, 0.6]),
+        ]
+    )
+
+    elements = partition_json(text=serialized)
+
+    assert [e.embeddings for e in elements] == [[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]]
+
+
 def test_partition_json_passes_complete_call_arguments_to_custom_chunker():
     call_args: dict[str, object] = {}
 
@@ -100,6 +120,7 @@ def test_partition_json_passes_complete_call_arguments_to_custom_chunker():
         text: str | None = None,
         metadata_last_modified: str | None = None,
         metadata_filename: str | None = None,
+        encoding: str | None = None,
     ) -> list[Element]:
         call_args.update(
             filename=filename,
@@ -107,12 +128,14 @@ def test_partition_json_passes_complete_call_arguments_to_custom_chunker():
             text=text,
             metadata_last_modified=metadata_last_modified,
             metadata_filename=metadata_filename,
+            encoding=encoding,
         )
         return list(elements)
 
     register_chunking_strategy("capture-json-call-args", capture_call_args)
-    stream = io.BytesIO(b"  \n")
 
+    # -- empty input: no encoding is supplied, so the chunker receives None --
+    stream = io.BytesIO(b"  \n")
     assert (
         partition_json(
             file=stream,
@@ -128,7 +151,34 @@ def test_partition_json_passes_complete_call_arguments_to_custom_chunker():
         "text": None,
         "metadata_last_modified": "2020-07-05T09:24:28",
         "metadata_filename": "cars.json",
+        "encoding": None,
     }
+
+    # -- rehydration: the explicit encoding reaches the registered chunker --
+    call_args.clear()
+    rehydrated = json.dumps(
+        [{"type": "Title", "element_id": "t1", "text": "hello", "metadata": {}}]
+    )
+    assert partition_json(
+        text=rehydrated,
+        encoding="utf-16",
+        chunking_strategy="capture-json-call-args",
+    )
+    assert call_args["encoding"] == "utf-16"
+    assert call_args["text"] == rehydrated
+    assert call_args["file"] is None
+    assert call_args["filename"] is None
+
+    # -- arbitrary JSON: the explicit encoding reaches the registered chunker too --
+    call_args.clear()
+    arbitrary = '{"hi": "there"}'
+    assert partition_json(
+        text=arbitrary,
+        encoding="utf-8",
+        chunking_strategy="capture-json-call-args",
+    )
+    assert call_args["encoding"] == "utf-8"
+    assert call_args["text"] == arbitrary
 
 
 @pytest.mark.parametrize("filename", test_files)
@@ -677,12 +727,25 @@ def it_rejects_non_standard_json_constants(payload: str):
 
 
 def and_it_raises_ValueError_when_a_valid_payload_is_too_deep_to_pretty_print():
-    # -- json.loads() (C scanner) parses deeper than json.dumps() (pure Python) can serialize,
+    # -- some interpreters parse nesting deeper than json.dumps() can pretty-print,
     # -- so a valid payload can still fail pretty-printing; that surfaces as ValueError too --
     text = "[" * 5000 + "1" + "]" * 5000
 
+    with default_recursion_limit():
+        if not json_parses_deeper_than_it_pretty_prints(text):
+            pytest.skip("this interpreter cannot parse deeper JSON than it can pretty-print")
+        with pytest.raises(ValueError, match="nested too deeply"):
+            partition_json(text=text)
+
+
+def and_it_raises_ValueError_when_pretty_printing_a_valid_payload_exceeds_the_recursion_limit(
+    mocker: MockFixture,
+):
+    json_module = SimpleNamespace(dumps=mocker.Mock(side_effect=RecursionError))
+    mocker.patch.object(json_partitioning, "json", json_module)
+
     with pytest.raises(ValueError, match="nested too deeply"):
-        partition_json(text=text)
+        partition_json(text='{"make": "Fabrikam", "specs": [1, 2]}')
 
 
 # -- file= routing --------------------------------------------------------------------------------
@@ -718,6 +781,155 @@ def it_rehydrates_on_a_detect_then_partition_sequence_over_the_same_file_handle(
     elements = partition_json(file=file)
 
     assert elements[0] == Title(text="These are a few of my favorite things:")
+
+
+# -- encoding -------------------------------------------------------------------------------------
+
+
+def it_honors_an_explicit_encoding_for_a_non_utf8_file():
+    # -- a UTF-16 payload is unreadable as UTF-8, so an ignored `encoding=` argument surfaces as
+    # -- UnicodeDecodeError rather than as a wrong result --
+    payload = json.dumps([{"sku": "A-100"}, {"sku": "B-200"}])
+    with tempfile.TemporaryDirectory() as tmpdir:
+        path = os.path.join(tmpdir, "utf16.json")
+        with open(path, "w", encoding="utf-16") as f:
+            f.write(payload)
+
+        elements = partition_json(filename=path, encoding="utf-16")
+
+    assert len(elements) == 2
+    assert '"sku": "A-100"' in elements[0].text
+
+
+def it_honors_an_explicit_encoding_for_a_non_utf8_file_like_object():
+    payload = json.dumps([{"sku": "A-100"}, {"sku": "B-200"}]).encode("utf-16")
+
+    elements = partition_json(file=io.BytesIO(payload), encoding="utf-16")
+
+    assert len(elements) == 2
+    assert '"sku": "A-100"' in elements[0].text
+
+
+def it_detects_the_encoding_of_a_non_utf8_file_when_none_is_specified():
+    payload = json.dumps([{"sku": "A-100"}]).encode("utf-16")
+
+    elements = partition_json(file=io.BytesIO(payload))
+
+    assert len(elements) == 1
+    assert '"sku": "A-100"' in elements[0].text
+
+
+# -- valid UTF-8 must survive detection ------------------------------------------------------------
+
+# A run of zero-width spaces is valid UTF-8 that `charset_normalizer.detect()` reports as CP932
+# with high confidence. Decoding it that way still yields parseable JSON, so a detection-first
+# reader would silently replace the text instead of failing -- assert the exact string, because an
+# ASCII-only assertion passes straight through the corruption.
+_ZWS_TEXT = "A\u200bB\u200bC\u200bD\u200bE\u200bF\u200bG\u200bH"
+_ZWS_ELEMENT = {
+    "type": "NarrativeText",
+    "element_id": "eb2b8e2b7f8f4f0f9e0e1a2b3c4d5e6f",
+    "text": _ZWS_TEXT,
+    "metadata": {},
+}
+
+
+def it_preserves_valid_utf8_that_detection_would_read_as_another_codec():
+    payload = json.dumps([_ZWS_ELEMENT], ensure_ascii=False).encode("utf-8")
+
+    elements = partition_json(file=io.BytesIO(payload))
+
+    assert elements[0].text == _ZWS_TEXT
+
+
+def and_it_preserves_that_text_when_reading_from_a_filename_too():
+    payload = json.dumps([_ZWS_ELEMENT], ensure_ascii=False).encode("utf-8")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        path = os.path.join(tmpdir, "zws.json")
+        with open(path, "wb") as f:
+            f.write(payload)
+
+        elements = partition_json(filename=path)
+
+    assert elements[0].text == _ZWS_TEXT
+
+
+# -- non-ASCII text in arbitrary JSON --------------------------------------------------------------
+
+_NON_ASCII_RECORD = {"title": "東京の天気", "city": "São Paulo", "mood": "🙂"}
+_NON_ASCII_RECORD_TEXT = '{\n  "city": "São Paulo",\n  "mood": "🙂",\n  "title": "東京の天気"\n}'
+
+
+@pytest.mark.parametrize("ensure_ascii", [False, True])
+def it_keeps_non_ASCII_characters_in_the_text_of_an_arbitrary_payload(ensure_ascii: bool):
+    # -- the same text whether the payload holds the UTF-8 characters or the escapes that
+    # -- `json.dumps()` writes by default --
+    payload = json.dumps([_NON_ASCII_RECORD], ensure_ascii=ensure_ascii)
+
+    elements = partition_json(file=io.BytesIO(payload.encode("utf-8")))
+
+    assert [e.text for e in elements] == [_NON_ASCII_RECORD_TEXT]
+
+
+def and_it_keeps_them_when_reading_an_arbitrary_payload_from_a_filename(tmp_path: pathlib.Path):
+    path = tmp_path / "record.json"
+    path.write_bytes(json.dumps(_NON_ASCII_RECORD, ensure_ascii=False).encode("utf-8"))
+
+    elements = partition_json(filename=str(path))
+
+    assert [e.text for e in elements] == [_NON_ASCII_RECORD_TEXT]
+
+
+def it_partitions_an_arbitrary_payload_holding_a_lone_surrogate_escape():
+    # -- UTF-8 cannot encode a lone surrogate, so it stays escaped and the element id, hashed
+    # -- from the UTF-8 bytes of the text, can still be computed --
+    value = {"city": "São Paulo", "key": chr(0xD800)}
+
+    elements = partition_json(text=json.dumps(value))
+
+    assert len(elements) == 1
+    assert json.loads(elements[0].text) == value
+
+
+# -- the file-like contract ------------------------------------------------------------------------
+
+
+def it_accepts_a_text_stream_and_passes_the_decoded_string_through():
+    elements = partition_json(file=io.StringIO(json.dumps([_ZWS_ELEMENT], ensure_ascii=False)))
+
+    assert elements[0].text == _ZWS_TEXT
+
+
+def it_reads_a_binary_stream_from_its_current_position():
+    payload = json.dumps([_ZWS_ELEMENT], ensure_ascii=False).encode("utf-8")
+    stream = io.BytesIO(b"leading-bytes" + payload)
+    stream.seek(len(b"leading-bytes"))
+
+    elements = partition_json(file=stream)
+
+    assert elements[0].text == _ZWS_TEXT
+
+
+def it_accepts_a_temporary_file_wrapper():
+    payload = json.dumps([_ZWS_ELEMENT], ensure_ascii=False).encode("utf-8")
+    with tempfile.TemporaryFile() as f:
+        f.write(payload)
+        f.seek(0)
+
+        elements = partition_json(file=f)
+
+    assert elements[0].text == _ZWS_TEXT
+
+
+# -- positional-argument compatibility ---------------------------------------------------------
+
+
+def it_keeps_metadata_last_modified_as_the_fourth_positional_argument():
+    # -- inserting a parameter ahead of `metadata_last_modified` would silently rebind existing
+    # -- four-positional-argument calls --
+    elements = partition_json(None, None, json.dumps([_ZWS_ELEMENT]), "2020-01-02T03:04:05")
+
+    assert elements[0].metadata.last_modified == "2020-01-02T03:04:05"
 
 
 @pytest.mark.parametrize("strategy", [None, "basic", "by_title"])
@@ -820,3 +1032,21 @@ def test_empty_json_custom_chunker_receives_final_metadata_and_ids(route, unique
 @pytest.mark.parametrize("text", ["", " \n"])
 def test_blank_json_text_with_empty_filename_is_empty(text):
     assert partition_json(filename="", text=text) == []
+
+
+@pytest.mark.parametrize(
+    "extra", [{}, {"control_type": None}, {"control_type": "checkbox"}, {"control_type": "radio"}]
+)
+def test_partition_json_rehydrates_supported_controls(extra):
+    row = {"type": "CheckBox", "checked": True, **extra}
+    (element,) = partition_json(text=json.dumps([row]))
+    assert isinstance(element, CheckBox)
+    assert element.control_type == (extra.get("control_type") or "checkbox")
+
+
+def test_partition_json_treats_unknown_controls_as_arbitrary_json():
+    row = {"type": "CheckBox", "checked": True, "control_type": "switch"}
+    elements = partition_json(text=json.dumps([row]))
+    assert elements
+    assert all(isinstance(element, Text) for element in elements)
+    assert "switch" in " ".join(element.text for element in elements)

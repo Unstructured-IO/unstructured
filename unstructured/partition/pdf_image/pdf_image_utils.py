@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import os
 import re
+import shutil
 import tempfile
 import unicodedata
 from contextlib import contextmanager
@@ -43,6 +44,7 @@ def write_image(image: Union[Image.Image, np.ndarray], output_image_path: str):
 
     Raises:
     - ValueError: If the provided image type is neither PIL Image nor numpy ndarray.
+    - OSError: If the image cannot be written to the output path.
 
     Returns:
     - None: The function writes the image to the specified path but does not return any value.
@@ -51,7 +53,8 @@ def write_image(image: Union[Image.Image, np.ndarray], output_image_path: str):
     if isinstance(image, Image.Image):
         image.save(output_image_path)
     elif isinstance(image, np.ndarray):
-        cv2.imwrite(output_image_path, image)
+        if not cv2.imwrite(output_image_path, image):
+            raise OSError(f"Failed to write image to {output_image_path}")
     else:
         raise ValueError("Unsupported Image Type")
 
@@ -126,6 +129,7 @@ def save_elements(
     extract_image_block_to_payload: bool = False,
     output_dir_path: str | None = None,
     password: Optional[str] = None,
+    image_paths: Optional[List[str]] = None,
 ):
     """
     Saves specific elements from a PDF as images either to a directory or embeds them in the
@@ -134,6 +138,9 @@ def save_elements(
     This function processes a list of elements partitioned from a PDF file. For each element of
     a specified category, it extracts and saves the image. The images can either be saved to
     a specified directory or embedded into the element's payload as a base64-encoded string.
+
+    `image_paths` are page images already rendered from the PDF at `pdf_image_dpi`. When given,
+    the PDF is not rendered again.
     """
 
     # Determine the output directory path
@@ -147,30 +154,29 @@ def save_elements(
         os.makedirs(output_dir_path, exist_ok=True)
 
     with tempfile.TemporaryDirectory() as temp_dir:
-        if is_image:
-            if file is None:
-                image_paths = [filename]
-            else:
-                if isinstance(file, bytes):
-                    file_data = file
+        if image_paths is None:
+            if is_image:
+                if file is None:
+                    image_paths = [filename]
                 else:
-                    file.seek(0)
-                    file_data = file.read()
-
-                tmp_file_path = os.path.join(temp_dir, "tmp_file")
-                with open(tmp_file_path, "wb") as tmp_file:
-                    tmp_file.write(file_data)
-                image_paths = [tmp_file_path]
-        else:
-            _image_paths = convert_pdf_to_image(
-                filename,
-                file,
-                pdf_image_dpi,
-                output_folder=temp_dir,
-                path_only=True,
-                password=password,
-            )
-            image_paths = cast(List[str], _image_paths)
+                    tmp_file_path = os.path.join(temp_dir, "tmp_file")
+                    with open(tmp_file_path, "wb") as tmp_file:
+                        if isinstance(file, bytes):
+                            tmp_file.write(file)
+                        else:
+                            file.seek(0)
+                            shutil.copyfileobj(file, tmp_file, length=1024 * 1024)
+                    image_paths = [tmp_file_path]
+            else:
+                _image_paths = convert_pdf_to_image(
+                    filename,
+                    file,
+                    pdf_image_dpi,
+                    output_folder=temp_dir,
+                    path_only=True,
+                    password=password,
+                )
+                image_paths = cast(List[str], _image_paths)
 
         figure_number = 0
         for el in elements:
@@ -207,30 +213,38 @@ def save_elements(
             figure_number += 1
             try:
                 image_path = image_paths[page_index]
+                # The crop owns its pixels; release the decoded page before encoding it.
+                # Image.close() frees the pixel data, which the context manager does not.
                 image = Image.open(image_path)
-                cropped_image = image.crop(padded_bbox)
+                try:
+                    cropped_image = image.crop(padded_bbox)
+                finally:
+                    image.close()
+                try:
+                    # Alpha and palette PNG modes need conversion before JPEG encoding.
+                    if cropped_image.mode in ("RGBA", "LA", "P"):
+                        converted_image = cropped_image.convert("RGB")
+                        cropped_image.close()
+                        cropped_image = converted_image
 
-                # PNG images with transparency need to be converted before saving
-                if cropped_image.mode == "RGBA":
-                    cropped_image = cropped_image.convert("RGB")
-
-                if extract_image_block_to_payload:
-                    buffered = BytesIO()
-                    cropped_image.save(buffered, format="JPEG")
-                    img_base64 = base64.b64encode(buffered.getvalue())
-                    img_base64_str = img_base64.decode()
-                    el.metadata.image_base64 = img_base64_str
-                    el.metadata.image_mime_type = "image/jpeg"
-                else:
-                    basename = "table" if el.category == ElementType.TABLE else "figure"
-                    assert output_dir_path
-                    output_f_path = os.path.join(
-                        output_dir_path,
-                        f"{basename}-{metadata_page_number}-{figure_number}.jpg",
-                    )
-                    write_image(cropped_image, output_f_path)
-                    # add image path to element metadata
-                    el.metadata.image_path = output_f_path
+                    if extract_image_block_to_payload:
+                        with BytesIO() as buffered:
+                            cropped_image.save(buffered, format="JPEG")
+                            el.metadata.image_base64 = base64.b64encode(
+                                buffered.getvalue()
+                            ).decode()
+                        el.metadata.image_mime_type = "image/jpeg"
+                    else:
+                        basename = "table" if el.category == ElementType.TABLE else "figure"
+                        assert output_dir_path
+                        output_f_path = os.path.join(
+                            output_dir_path,
+                            f"{basename}-{metadata_page_number}-{figure_number}.jpg",
+                        )
+                        write_image(cropped_image, output_f_path)
+                        el.metadata.image_path = output_f_path
+                finally:
+                    cropped_image.close()
             except (ValueError, IOError):
                 logger.warning("Image Extraction Error: Skipping the failed image", exc_info=True)
 

@@ -37,6 +37,9 @@ logger.debug(f"language detection backend: {detect_langs.__module__}")
 
 _ASCII_RE = re.compile(r"^[\x00-\x7F]+$")
 
+# -- a two- or three-letter language code followed by a script or region, like "en-US" or "pt_BR" --
+_LOCALE_TAG_RE = re.compile(r"([A-Za-z]{2,3})[-_]")
+
 # pytesseract.get_languages(config="") only shows user installed language packs,
 # so manually include the list of all currently supported Tesseract languages
 PYTESSERACT_LANG_CODES = [
@@ -353,6 +356,11 @@ def _convert_language_code_to_pytesseract_lang_code(lang: str) -> str:
     if lang in PYTESSERACT_LANG_CODES:
         return lang
 
+    # a locale tag gives the same result as its language code, so "jpn-JP" is "jpn"
+    lang = _primary_language_subtag(lang)
+    if lang in PYTESSERACT_LANG_CODES:
+        return lang
+
     lang_iso639 = _get_iso639_language_object(lang)
 
     # tesseract uses 3 digit codes (639-3, 639-2b, etc) as prefixes, with suffixes for orthography
@@ -380,6 +388,15 @@ def _convert_language_code_to_pytesseract_lang_code(lang: str) -> str:
             return ""
     logger.warning(f"{lang} is not a language supported by Tesseract.")
     return ""
+
+
+def _primary_language_subtag(lang: str) -> str:
+    """The language code of a locale tag, like "en" for "en-US" or "zh" for "zh_Hans_CN".
+
+    Any other value, such as "eng" or "english", is returned unchanged.
+    """
+    match = _LOCALE_TAG_RE.match(lang)
+    return match.group(1) if match else lang
 
 
 def _get_iso639_language_object(lang: str) -> Optional[iso639.Language]:
@@ -434,6 +451,7 @@ def detect_languages(
     """
     Detects the list of languages present in the text (in the default "auto" mode),
     or formats and passes through the user inputted document languages if provided.
+    An empty language list uses automatic detection, like the default None.
 
     For short ASCII text (fewer than 5 words), language detection is unreliable. By
     default such text is assigned English (["eng"]). Use ``language_fallback`` to
@@ -442,8 +460,12 @@ def detect_languages(
     responsible for returning valid ISO 639-3 codes (e.g. "eng", "fra"); invalid
     entries are filtered out and a warning is logged; if none remain, this function
     returns None.
+
+    The short-text rule applies only when ``languages`` contains "auto". When the
+    caller passes explicit languages, those are returned for short text too, and
+    ``language_fallback`` is not called.
     """
-    if languages is None:
+    if languages is None or languages == []:
         languages = ["auto"]
     if not isinstance(languages, list):
         raise TypeError(
@@ -460,7 +482,8 @@ def detect_languages(
 
     # If text contains special characters (like ñ, å, or Korean/Mandarin/etc.) it will NOT default
     # to English. It will default to English if text is only ascii characters and is short.
-    if _ASCII_RE.match(text) and len(text.split()) < 5:
+    # Only detection is unreliable on short text, so languages the user provided still apply.
+    if "auto" in languages and _ASCII_RE.match(text) and len(text.split()) < 5:
         if language_fallback is not None:
             return _validate_fallback_languages(language_fallback(text))
         logger.debug(f'short text: "{text}". Defaulting to English.')
@@ -477,8 +500,9 @@ def detect_languages(
     if languages and "auto" not in languages:
         for lang in languages:
             str_lang = TESSERACT_LANGUAGES_AND_CODES.get(lang.lower(), lang)
-            language = _get_iso639_language_object(str_lang[:3])
-            if language:
+            language = _get_iso639_language_object(_primary_language_subtag(str_lang)[:3])
+            # different values can be the same language, like "en-US" and "en-GB"
+            if language and language.part3 not in doc_languages:
                 doc_languages.append(language.part3)
 
     # language detection:
@@ -555,16 +579,15 @@ def apply_lang_metadata(
     def detect(text: str) -> Optional[list[str]]:
         return detect_languages(text=text, languages=languages, language_fallback=language_fallback)
 
-    full_text = " ".join(str(e.text) for e in elements if hasattr(e, "text") and e.text)
-    detected_languages = detect(full_text)
-    if (
-        detected_languages is not None
-        and len(detected_languages) == 1
-        and detect_language_per_element is False
-    ):
+    detected_languages = None
+    if detect_language_per_element is False:
+        full_text = " ".join(str(e.text) for e in elements if hasattr(e, "text") and e.text)
+        detected_languages = detect(full_text)
+    if detected_languages is not None and len(detected_languages) == 1:
         # -- apply detected language to each element's metadata --
         for e in elements:
-            e.metadata.languages = detected_languages
+            # A later correction to one element must not change its neighbors.
+            e.metadata.languages = detected_languages.copy()
             yield e
     else:
         for e in elements:

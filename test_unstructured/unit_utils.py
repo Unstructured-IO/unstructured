@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import contextlib
+import copy
 import datetime as dt
 import difflib
+import json
 import pathlib
+import sys
 import types
-from typing import Any, List, Optional
+from typing import Any, Iterator, List, Optional
 from unittest.mock import (
     ANY,
     MagicMock,
@@ -18,9 +22,14 @@ from unittest.mock import (
     patch,
 )
 
+import pytest
+import requests
+from lxml.html import fragment_fromstring
 from pytest import CaptureFixture, FixtureRequest, LogCaptureFixture, MonkeyPatch  # noqa: PT013
 
 from unstructured.documents.elements import Element
+from unstructured.documents.html_sanitization import sanitize_html_markup
+from unstructured.partition.utils.constants import PartitionStrategy
 from unstructured.staging.base import elements_from_json, elements_to_json
 
 __all__ = (
@@ -40,6 +49,24 @@ __all__ = (
     "property_mock",
 )
 
+# -- lxml 5's parser drops control characters, so the sanitizer never sees one to replace --
+skip_if_parser_drops_control_characters = pytest.mark.skipif(
+    fragment_fromstring("<p>a\x0bb</p>").text == "ab",
+    reason="the installed lxml's HTML parser drops control characters",
+)
+
+
+def pdf_language_doc_path(strategy: str) -> str:
+    """Use all French OLAP pages for FAST, or original pages 1 and 12 for OCR/HI_RES.
+
+    The reduced fixture numbers those original pages as 1 and 2, respectively.
+    """
+    return example_doc_path(
+        "language-docs/fr_olap.pdf"
+        if strategy == PartitionStrategy.FAST
+        else "language-docs/fr_olap-first-last.pdf"
+    )
+
 
 def assert_round_trips_through_JSON(elements: List[Element]) -> None:
     """Raises AssertionError if `elements -> JSON -> List[Element] -> JSON` are not equal.
@@ -51,6 +78,8 @@ def assert_round_trips_through_JSON(elements: List[Element]) -> None:
         3. Serialize that `List[Element]` to JSON.
         3. Compare the original and round-tripped JSON, raise if they are different.
 
+    Deserializing sanitizes `metadata.text_as_html`, which can rewrite its markup (an entity such
+    as `&#x27;` comes back as `'`), so the original side is compared in its sanitized form.
     """
     original_json = elements_to_json(elements)
     assert original_json is not None
@@ -60,9 +89,32 @@ def assert_round_trips_through_JSON(elements: List[Element]) -> None:
     round_tripped_json = elements_to_json(round_tripped_elements)
     assert round_tripped_json is not None
 
-    assert round_tripped_json == original_json, _diff(
-        "JSON differs:", round_tripped_json, original_json
+    expected_elements = copy.deepcopy(elements)
+    _normalize_text_as_html(expected_elements)
+    expected_json = elements_to_json(expected_elements)
+    assert expected_json is not None
+
+    assert round_tripped_json == expected_json, _diff(
+        "JSON differs:", round_tripped_json, expected_json
     )
+
+
+def _normalize_text_as_html(elements: List[Element]) -> None:
+    """Rewrite `text_as_html` as rehydration does, including nested elements.
+
+    A value that is not a string is dropped on rehydration, so it is `None` here.
+    """
+    for element in elements:
+        value = element.metadata.text_as_html
+        element.metadata.text_as_html = (
+            sanitize_html_markup(value) if isinstance(value, str) else None
+        )
+        if element.metadata.orig_elements:
+            _normalize_text_as_html(element.metadata.orig_elements)
+        for pair in element.metadata.key_value_pairs or []:
+            for part in (pair["key"], pair["value"]):
+                if part is not None and part["custom_element"] is not None:
+                    _normalize_text_as_html([part["custom_element"]])
 
 
 def assign_hash_ids(elements: list[Element]) -> list[Element]:
@@ -83,6 +135,34 @@ def _diff(heading: str, actual: str, expected: str):
     return heading + "".join(difflib.Differ().compare(actual_lines, expected_lines))
 
 
+@contextlib.contextmanager
+def default_recursion_limit() -> Iterator[None]:
+    """Run the block under CPython's default recursion limit, whatever earlier code set."""
+    original_limit = sys.getrecursionlimit()
+    sys.setrecursionlimit(1000)
+    try:
+        yield
+    finally:
+        sys.setrecursionlimit(original_limit)
+
+
+def json_parses_deeper_than_it_pretty_prints(text: str) -> bool:
+    """True when `json.loads()` accepts `text` but pretty-printing the result exceeds recursion.
+
+    Whether this happens depends on the interpreter's JSON scanner and encoder implementation,
+    which differs across Python versions and patch releases.
+    """
+    try:
+        value = json.loads(text)
+    except RecursionError:
+        return False
+    try:
+        json.dumps(value, indent=2, sort_keys=True)
+    except RecursionError:
+        return True
+    return False
+
+
 def example_doc_path(file_name: str) -> str:
     """Resolve the absolute-path to `file_name` in the example-docs directory."""
     example_docs_dir = pathlib.Path(__file__).parent.parent / "example-docs"
@@ -94,6 +174,21 @@ def example_doc_text(file_name: str) -> str:
     """Contents of example-doc `file_name` as text (decoded as utf-8)."""
     with open(example_doc_path(file_name)) as f:
         return f.read()
+
+
+def http_response(body: bytes, content_type: str) -> requests.Response:
+    """A 200 `requests.Response` of `body`, with `.encoding` set the way `requests` sets it.
+
+    `HTTPAdapter.build_response()` takes `.encoding` from the Content-Type header, which makes it
+    ISO-8859-1 for a `text/*` type without a charset. A bare `requests.Response()` has no encoding,
+    so its `.text` would guess one instead.
+    """
+    response = requests.Response()
+    response.status_code = 200
+    response.headers["Content-Type"] = content_type
+    response._content = body
+    response.encoding = requests.utils.get_encoding_from_headers(response.headers)
+    return response
 
 
 def parse_optional_datetime(datetime_str: Optional[str]) -> Optional[dt.datetime]:

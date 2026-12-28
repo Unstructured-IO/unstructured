@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import functools
 import json
+import re
 import uuid
 from typing import Optional, Type
 
@@ -12,9 +14,16 @@ from pytest_mock import MockerFixture
 from test_unstructured.unit_utils import assert_round_trips_through_JSON, example_doc_path
 from unstructured.chunking.title import chunk_by_title
 from unstructured.cleaners.core import group_broken_paragraphs
-from unstructured.documents.elements import Address, ListItem, NarrativeText, Title
+from unstructured.documents.elements import (
+    Address,
+    EmailAddress,
+    ListItem,
+    NarrativeText,
+    Text,
+    Title,
+)
 from unstructured.file_utils.model import FileType
-from unstructured.partition.text import partition_text
+from unstructured.partition.text import element_from_text, partition_text
 from unstructured.partition.utils.constants import UNSTRUCTURED_INCLUDE_DEBUG_METADATA
 
 EXPECTED_OUTPUT = [
@@ -50,6 +59,21 @@ The example is simple and repetitive and long and somewhat boring, but it serves
 
 End.
 """
+
+
+def test_element_from_numeric_text_skips_nlp(mocker: MockerFixture):
+    narrative = mocker.patch(
+        "unstructured.partition.text.is_possible_narrative_text",
+        side_effect=AssertionError("numeric text should not reach narrative NLP rules"),
+    )
+    title = mocker.patch(
+        "unstructured.partition.text.is_possible_title",
+        side_effect=AssertionError("numeric text should not reach title NLP rules"),
+    )
+
+    assert element_from_text("123456") == Text("123456")
+    narrative.assert_not_called()
+    title.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -109,6 +133,159 @@ def test_partition_text_from_filename_raises_econding_error(
     with pytest.raises(error):
         filename = example_doc_path(filename)
         partition_text(filename=filename, encoding=encoding)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "Shopping list:\n• milk\n• bread\n",
+            [Title("Shopping list:"), ListItem("milk"), ListItem("bread")],
+        ),
+        (
+            "Fruits:\n  \u25cf apple\n  \u25cf pear\nVegetables:\n  \u25cf carrot\n",
+            [
+                Title("Fruits:"),
+                ListItem("apple"),
+                ListItem("pear"),
+                Title("Vegetables:"),
+                ListItem("carrot"),
+            ],
+        ),
+        (
+            "We need a few things for the weekend.\nShopping list:\n• milk\n• bread\n",
+            [
+                NarrativeText("We need a few things for the weekend. Shopping list:"),
+                ListItem("milk"),
+                ListItem("bread"),
+            ],
+        ),
+        (
+            "Allowed temperature offsets for this process:\n• - 5 \u00b0C\n• 0 \u00b0C\n",
+            [
+                NarrativeText("Allowed temperature offsets for this process:"),
+                ListItem("- 5 \u00b0C"),
+                ListItem("0 \u00b0C"),
+            ],
+        ),
+        # -- a paragraph whose structure is ambiguous is grouped as before --
+        (
+            "Allowed temperature offsets for this process:\r\n•- 5 \u00b0C\r\n• 0 \u00b0C\r\n",
+            [
+                NarrativeText(
+                    "Allowed temperature offsets for this process: •- 5 \u00b0C • 0 \u00b0C"
+                )
+            ],
+        ),
+        (
+            "Requirements:\n• Tighten the bolt to 10 N\u00b7m of torque\n",
+            [NarrativeText("Requirements: • Tighten the bolt to 10 N\u00b7m of torque")],
+        ),
+        (
+            "Requirements:\r\n• This installation must always be *really* safe\r\n",
+            [NarrativeText("Requirements: • This installation must always be *really* safe")],
+        ),
+        (
+            "Fruits:\n• apple\nVegetables:\n• carrots, about 2 \u00b7 3 kg of them from the"
+            " farm market\n",
+            [
+                NarrativeText(
+                    "Fruits: • apple Vegetables: • carrots, about 2 \u00b7 3 kg of them from"
+                    " the farm market"
+                )
+            ],
+        ),
+        (
+            "Observations:\n• Ice formed on the lake\nThe temperature dropped overnight.\n",
+            [
+                NarrativeText(
+                    "Observations: • Ice formed on the lake The temperature dropped overnight."
+                )
+            ],
+        ),
+    ],
+)
+def test_partition_text_reads_a_bulleted_list_that_follows_its_lead_in_line(
+    text: str, expected: list
+):
+    assert partition_text(text=text) == expected
+
+
+def test_partition_text_treats_a_lone_carriage_return_as_a_line_break(tmp_path):
+    """A CR-only file splits like LF. LF, CRLF, and a CR inside LF text do not change."""
+    lf_paragraphs = "Hello world.\n\nSecond paragraph.\n"
+    lf_lines = "one\ntwo\nthree\n"
+    crlf_paragraphs = "Hello world.\r\n\r\nSecond paragraph.\r\n"
+    wrapped = (
+        "The big brown fox\nwas walking down the lane.\n\nAt the end of the lane,\n"
+        "the fox met a bear."
+    )
+
+    lone_cr = partition_text(text="Hello world.\r\rSecond paragraph.\r")
+    assert lone_cr == partition_text(text=lf_paragraphs)
+    assert all("\r" not in element.text for element in lone_cr)
+    assert partition_text(text="one\rtwo\rthree\r") == partition_text(text=lf_lines)
+    assert partition_text(text=wrapped.replace("\n", "\r")) == partition_text(text=wrapped)
+    assert partition_text(text=crlf_paragraphs) == partition_text(text=lf_paragraphs)
+    assert [
+        element.text for element in partition_text(text="Hello\rworld.\n\nSecond paragraph.\n")
+    ] == [
+        "Hello\rworld.",
+        "Second paragraph.",
+    ]
+    assert [
+        element.text
+        for element in partition_text(text="Keep\rthis\n\nNext", paragraph_grouper=False)
+    ] == ["Keep\rthis", "Next"]
+
+    path = tmp_path / "classic-mac.txt"
+    path.write_bytes(b"Hello world.\r\rSecond paragraph.\r")
+    from_file = partition_text(filename=str(path))
+    assert [(type(element), element.text) for element in from_file] == [
+        (type(element), element.text) for element in lone_cr
+    ]
+
+
+def test_partition_text_keeps_a_carriage_return_outside_a_custom_line_split():
+    """line_split decides which characters break. A CR outside that set stays in the text."""
+    line_split = re.compile(r"\s*[\n\f]\s*")
+
+    elements = partition_text(
+        text="Items:\n• first\rkept\f• second\n",
+        paragraph_grouper=functools.partial(group_broken_paragraphs, line_split=line_split),
+    )
+
+    assert [(type(element), element.text) for element in elements] == [
+        (Title, "Items:"),
+        (ListItem, "first\rkept"),
+        (ListItem, "second"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "Items:\n• first\f• second\n",
+            [Title("Items:"), ListItem("first"), ListItem("second")],
+        ),
+        (
+            "Items:\n• first\fNotes after the list\n",
+            [Title("Items:"), ListItem("first"), Title("Notes after the list")],
+        ),
+    ],
+)
+def test_partition_text_keeps_the_line_split_of_a_configured_paragraph_grouper(
+    text: str, expected: list
+):
+    line_split = re.compile(r"\s*[\n\f]\s*")
+
+    elements = partition_text(
+        text=text,
+        paragraph_grouper=functools.partial(group_broken_paragraphs, line_split=line_split),
+    )
+
+    assert elements == expected
 
 
 def test_partition_text_from_file():
@@ -217,6 +394,43 @@ def test_partition_text_captures_everything_even_with_linebreaks():
     ]
     for element in elements:
         assert element.metadata.filename is None
+
+
+def test_partition_text_recognizes_addresses_in_the_first_and_last_listed_states():
+    text = "Birmingham, AL 35203\n\nCheyenne, Wyoming 82001"
+
+    elements = partition_text(text=text)
+
+    assert elements == [
+        Address(text="Birmingham, AL 35203"),
+        Address(text="Cheyenne, Wyoming 82001"),
+    ]
+
+
+def test_partition_text_does_not_make_an_address_of_a_sentence_that_starts_with_one():
+    text = "Doylestown, PA 18901 is where the team met last spring."
+
+    elements = partition_text(text=text)
+
+    assert elements
+    assert not any(isinstance(element, Address) for element in elements)
+
+
+def test_partition_text_keeps_a_sentence_that_starts_with_an_email_address_narrative():
+    text = (
+        "billing@example.com\n"
+        "\n"
+        "billing@example.com is the address for every invoice question you have."
+    )
+
+    elements = partition_text(text=text)
+
+    assert elements == [
+        EmailAddress(text="billing@example.com"),
+        NarrativeText(
+            text="billing@example.com is the address for every invoice question you have."
+        ),
+    ]
 
 
 def test_partition_text_groups_broken_paragraphs():
@@ -350,6 +564,79 @@ def test_partition_text_keeps_signs_on_lines_wrapped_under_a_bullet():
         ("ListItem", "readings -5 °C -10 °C"),
         ("Title", "Done"),
     ]
+
+
+@pytest.mark.parametrize("sep", ["\n", "\r\n"])
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("SELECT * FROM users\n", ["SELECT * FROM users"]),
+        ("SELECT * FROM users WHERE id\n", ["SELECT * FROM users WHERE id"]),
+        ("Torque\n\n10 N\u00b7m\n\nEnd", ["Torque", "10 N\u00b7m", "End"]),
+        ("Area\n\n3 \u2219 4\n\nEnd", ["Area", "3 \u2219 4", "End"]),
+        (
+            "紹介\n\nレオナルド\u00b7ダ\u00b7ヴィンチはイタリアの芸術家です。\n\n終",
+            ["紹介", "レオナルド\u00b7ダ\u00b7ヴィンチはイタリアの芸術家です。", "終"],
+        ),
+        ("Price: 5 * 3 = 15\nTax: 2\n", ["Price: 5 * 3 = 15", "Tax: 2"]),
+        ("Total *\nTax: 2\n", ["Total *", "Tax: 2"]),
+        (
+            "Steps to follow:\n* multiply w * h first\n* done\n",
+            ["Steps to follow:", "multiply w * h first", "done"],
+        ),
+        # -- NOTE: declared behavior change. A "·" between the items of one line no longer
+        # -- splits it, because it can't be told from the "·" of "10 N·m"; "•" still does.
+        ("List: \u00b7 milk \u00b7 eggs\n", ["List: \u00b7 milk \u00b7 eggs"]),
+    ],
+)
+def test_partition_text_keeps_a_symbol_inside_a_short_line(
+    text: str, expected: list[str], sep: str
+):
+    """`*`, `·` and `∙` inside a line are content, not bullets."""
+    assert [e.text for e in partition_text(text=text.replace("\n", sep))] == expected
+
+
+@pytest.mark.parametrize("sep", ["\n", "\r\n"])
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "Steps:\n* first\n* second\n",
+            [("Title", "Steps:"), ("Title", "first"), ("Title", "second")],
+        ),
+        (
+            "Steps:\n  \u00b7 first\n  \u00b7 second\n",
+            [("Title", "Steps:"), ("Title", "first"), ("Title", "second")],
+        ),
+        ("• a\n• b\n", [("ListItem", "a"), ("ListItem", "b")]),
+        ("• milk • eggs\n", [("ListItem", "milk"), ("ListItem", "eggs")]),
+        ("List: • milk • eggs\n", [("Title", "List:"), ("Title", "milk"), ("Title", "eggs")]),
+        # -- a line that starts with "e " can be an OCR bullet --
+        ("e first\ne second\n", [("ListItem", "first"), ("ListItem", "second")]),
+        # -- a separator line directly under short text leaves no element --
+        ("Intro\n* * *\nMore text\n", [("Title", "Intro"), ("Title", "More text")]),
+        ("Intro\n***\nMore\n", [("Title", "Intro"), ("Text", "**"), ("Title", "More")]),
+        ("Intro\n** x\nMore\n", [("Title", "Intro"), ("Title", "x"), ("Title", "More")]),
+        # -- a paragraph that starts with a bullet is still split at each symbol --
+        ("*p = 2 * 3;\n", [("ListItem", "p = 2"), ("ListItem", "3;")]),
+    ],
+)
+def test_partition_text_still_reads_a_symbol_at_the_start_of_a_line_as_a_bullet(
+    text: str, expected: list[tuple[str, str]], sep: str
+):
+    elements = partition_text(text=text.replace("\n", sep))
+
+    assert [(type(e).__name__, e.text) for e in elements] == expected
+
+
+@pytest.mark.parametrize("sep", ["\n", "\r\n"])
+def test_partition_text_keeps_a_symbol_inside_a_short_line_of_a_file(tmp_path, sep: str):
+    path = tmp_path / "area.txt"
+    path.write_bytes("Area\n\nw * h\n\n10 N\u00b7m\n".replace("\n", sep).encode("utf-8"))
+
+    elements = partition_text(filename=str(path), encoding="utf-8")
+
+    assert [e.text for e in elements] == ["Area", "w * h", "10 N\u00b7m"]
 
 
 def test_partition_text_keeps_short_unrelated_lines_separate():
@@ -561,6 +848,11 @@ def test_partition_text_respects_languages_arg():
 def test_partition_text_element_metadata_raises_TypeError():
     with pytest.raises(TypeError):
         partition_text(example_doc_path("norwich-city.txt"), languages="eng")
+
+
+def test_partition_text_keeps_languages_arg_on_short_ascii_text():
+    elements = partition_text(text="Bonjour le monde", languages=["fra"])
+    assert [e.metadata.languages for e in elements] == [["fra"]]
 
 
 def test_partition_text_detects_more_than_3_languages():
