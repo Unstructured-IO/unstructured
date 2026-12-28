@@ -1,3 +1,4 @@
+import base64
 import csv
 import json
 import os
@@ -5,12 +6,15 @@ import pathlib
 import platform
 import tempfile
 import zlib
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier, local
 from unittest.mock import mock_open, patch
 
 import pandas as pd
 import pytest
 
 from test_unstructured.unit_utils import assign_hash_ids, input_path
+from unstructured.chunking.title import chunk_by_title
 from unstructured.documents.elements import (
     Address,
     CheckBox,
@@ -35,6 +39,8 @@ from unstructured.documents.elements import (
 )
 from unstructured.errors import DecompressedSizeExceededError
 from unstructured.partition.email import partition_email
+from unstructured.partition.json import partition_json
+from unstructured.partition.ndjson import partition_ndjson
 from unstructured.partition.text import partition_text
 from unstructured.staging import base
 
@@ -126,6 +132,145 @@ def test_elements_from_dicts_form():
     elements = base.elements_from_dicts(element_dicts)
 
     assert elements == [Form(text="Applicant Name: Jane Doe")]
+
+
+@pytest.mark.parametrize("entry", ["json-text", "json-file", "partition-json", "partition-ndjson"])
+def test_repeated_table_original_is_decoded_once(entry, tmp_path, mocker):
+    table = Table(
+        "a long cell " * 20,
+        metadata=ElementMetadata(
+            text_as_html="<table><tr><td>" + "a long cell " * 20 + "</td></tr></table>",
+            languages=["eng"],
+        ),
+    )
+    chunks = chunk_by_title([table], max_characters=100)
+    text = base.elements_to_json(chunks)
+    assert len(chunks) > 1
+    decompress = mocker.spy(zlib, "decompressobj")
+
+    if entry == "json-text":
+        restored = base.elements_from_json(text=text)
+    elif entry == "json-file":
+        path = tmp_path / "chunks.json"
+        path.write_text(text, encoding="utf-8")
+        restored = base.elements_from_json(filename=str(path))
+    elif entry == "partition-json":
+        restored = partition_json(text=text)
+    else:
+        restored = partition_ndjson(text="\n".join(map(json.dumps, json.loads(text))))
+
+    assert decompress.call_count == 1
+    assert [chunk.text for chunk in restored] == [chunk.text for chunk in chunks]
+    first, second = (chunk.metadata.orig_elements for chunk in restored[:2])
+    assert first is not None
+    assert second is not None
+    assert first[0].to_dict() == second[0].to_dict()
+    assert first[0].metadata.languages is not None
+    first[0].metadata.languages.append("fra")
+    first.append(Text("extra"))
+    assert second[0].metadata.languages == ["eng"]
+    assert len(second) == 1
+
+
+def test_form_key_and_value_reuse_the_same_original(mocker):
+    original = base.elements_to_base64_gzipped_json([Text("original")])
+    custom = {"type": "Title", "text": "field", "metadata": {"orig_elements": original}}
+    pair_dict = {"key": {"custom_element": custom}, "value": {"custom_element": custom}}
+    form = {"key_value_pairs": [pair_dict]}
+    decompress = mocker.spy(zlib, "decompressobj")
+
+    metadata = ElementMetadata.from_dict(form)
+
+    assert decompress.call_count == 1
+    assert metadata.key_value_pairs is not None
+    pair = metadata.key_value_pairs[0]
+    assert pair["value"] is not None
+    key = pair["key"]["custom_element"]
+    value = pair["value"]["custom_element"]
+    assert key is not None
+    assert value is not None
+    assert key.metadata.orig_elements is not value.metadata.orig_elements
+
+
+def test_concurrent_reads_each_decode_their_own_original(monkeypatch):
+    text = base.elements_to_json(
+        [Text("chunk", metadata=ElementMetadata(orig_elements=[Text("original")]))] * 2
+    )
+    both_reading = Barrier(2)
+    calls = local()
+    decompress = zlib.decompressobj
+
+    def count_decompressions():
+        calls.count += 1
+        if calls.count == 1:
+            both_reading.wait(timeout=5)
+        return decompress()
+
+    def read():
+        calls.count = 0
+        return base.elements_from_json(text=text), calls.count
+
+    monkeypatch.setattr(zlib, "decompressobj", count_decompressions)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = list(pool.map(lambda _: read(), range(2)))
+
+    assert first[1] == second[1] == 1
+    assert first[0][0].metadata.orig_elements is not second[0][0].metadata.orig_elements
+
+
+def test_repeated_original_does_not_bypass_a_later_read_size_limit(monkeypatch):
+    text = base.elements_to_json(
+        [Text("chunk", metadata=ElementMetadata(orig_elements=[Text("original")]))] * 2
+    )
+    assert len(base.elements_from_json(text=text)) == 2
+
+    with monkeypatch.context() as m:
+        m.setattr(base, "MAX_DECOMPRESSED_SIZE", 32)
+        with pytest.raises(DecompressedSizeExceededError):
+            base.elements_from_json(text=text)
+
+    assert len(base.elements_from_json(text=text)) == 2
+
+
+def test_interrupted_dict_read_retries_with_fresh_originals(mocker):
+    def item(original):
+        return Text("chunk", metadata=ElementMetadata(orig_elements=[Text(original)])).to_dict()
+
+    first, second = item("Sales"), item("sales")
+
+    def interruption():
+        yield first
+        raise RuntimeError("interrupted read")
+
+    decompress = mocker.spy(zlib, "decompressobj")
+    with pytest.raises(RuntimeError, match="interrupted read"):
+        base.elements_from_dicts(interruption())
+    assert decompress.call_count == 1
+
+    for records, expected in (
+        ([first, first, second], ["Sales", "Sales", "sales"]),
+        ([second, first, first], ["sales", "Sales", "Sales"]),
+    ):
+        decompress.reset_mock()
+        restored = base.elements_from_dicts(iter(records))
+        assert decompress.call_count == 2
+        assert [chunk.metadata.orig_elements[0].text for chunk in restored] == expected
+
+
+@pytest.mark.parametrize("field", ["__deepcopy__", "__getstate__"])
+def test_repeated_legacy_originals_keep_ad_hoc_metadata_and_lazy_ids(field):
+    original = {"type": "Table", "text": "t", "metadata": {field: ["legacy"]}}
+    payload = base64.b64encode(zlib.compress(json.dumps([original]).encode())).decode()
+    item = {"type": "TableChunk", "text": "t", "metadata": {"orig_elements": payload}}
+
+    restored = base.elements_from_json(text=json.dumps([item, item]))
+
+    first, second = (chunk.metadata.orig_elements for chunk in restored)
+    assert first is not None
+    assert second is not None
+    assert getattr(first[0].metadata, field) == ["legacy"]
+    assert getattr(second[0].metadata, field) == ["legacy"]
+    assert first[0].id != second[0].id
 
 
 def test_convert_to_csv(tmp_path: str):

@@ -79,9 +79,10 @@ def partition_html(
     encoding
         The source encoding for filename, file, or URL bytes. When None, local files use
         best-effort detection, and URLs use the charset in the response's Content-Type header.
-        A response that declares no charset is read as UTF-8 when it is valid UTF-8, and as
-        ISO-8859-1 otherwise. An explicit encoding is decoded strictly and is never replaced by
-        an automatic guess.
+        A response that declares no charset is read as UTF-8 when it is valid UTF-8, otherwise in
+        the encoding the page names in a <meta> tag or XML declaration when it is valid in that
+        encoding, and otherwise as ISO-8859-1. An explicit encoding is decoded strictly and is
+        never replaced by an automatic guess.
     skip_headers_and_footers
         If True, ignores any content that is within <header> or <footer> tags
 
@@ -208,7 +209,7 @@ class HtmlPartitionerOptions:
                 raise ValueError(f"Expected content type text/html. Got {content_type}.")
 
             self._document_url = getattr(response, "url", None) or self._url
-            return read_response_text(response, encoding=self._encoding)
+            return read_response_text(response, encoding=self._encoding, is_html=True)
 
         raise ValueError("Exactly one of filename, file, text, or url must be specified.")
 
@@ -284,8 +285,10 @@ class _HtmlPartitioner:
             yield e
 
     def _iter_v1_elements(self) -> Iterator[Element]:
-        root = self._main
         try:
+            # -- `_main` walks a `<main>` to see whether it yields anything, so a recursion
+            # -- error during that walk has to get the same nesting-depth note as the parse. --
+            root = self._main
             yield from root.iter_elements()
         except RecursionError as exc:
             exc.add_note(
@@ -364,7 +367,9 @@ class _HtmlPartitioner:
             etree.strip_elements(root, ["header", "footer"], with_tail=False)
 
         # -- jump to the core content if the document indicates where it is --
-        if (main := root.find(".//main")) is not None:
+        if (main := root.find(".//main")) is not None and _flow_has_extractable_content(
+            cast(Flow, main)
+        ):
             return cast(Flow, main)
         if (body := root.find(".//body")) is not None:
             return cast(Flow, body)
@@ -390,3 +395,12 @@ class _HtmlPartitioner:
             ontology, add_img_alt_text=self._opts.add_img_alt_text
         )
         return unstructured_elements
+
+
+def _flow_has_extractable_content(node: Flow) -> bool:
+    """True when parsing `node` would emit at least one document element.
+
+    Raw text is not enough: tags such as `<nav>` and `<form>` are dropped by the HTML parser, so a
+    `<main>` that holds only that text would otherwise hide the rest of the body.
+    """
+    return next(node.iter_elements(), None) is not None
