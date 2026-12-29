@@ -19,6 +19,8 @@ ENCODE_REC_THRESHOLD = 0.8
 # -- encodings that are written with ASCII bytes only, by the start of the Python codec name --
 SEVEN_BIT_CODECS = ("iso2022", "hz", "utf-7")
 UTF_7_BOMS = (b"+/v8", b"+/v9", b"+/v+", b"+/v/")
+# -- control bytes that ordinary ASCII text does not use: all of them but tab, LF and CR --
+CONTROL_BYTES = bytes(sorted(set(range(1, 32)) - {9, 10, 13}))
 
 
 class EncodingDetectionWarning(UserWarning):
@@ -159,14 +161,25 @@ def detect_file_encoding(
     # -- NUL is excluded because BOM-less UTF-16/32 pads ASCII characters with NUL bytes.
     if encoding is None and byte_data and byte_data.isascii() and b"\x00" not in byte_data:
         encoding = "ascii"
-        if (
+        # -- BOM-less UTF-16 text in Cyrillic, Thai or Arabic has no NUL byte, only a control
+        # -- byte as the high half of every code unit. Scripts whose high byte is a tab or line
+        # -- break, such as Devanagari, are still read as ASCII.
+        may_be_utf_16 = len(byte_data) > 1 and any(
+            not half.translate(None, CONTROL_BYTES) for half in (byte_data[0::2], byte_data[1::2])
+        )
+        may_be_7_bit = (
             b"\x1b" in byte_data  # -- ISO-2022 --
             or b"~{" in byte_data  # -- HZ --
             or byte_data.startswith(UTF_7_BOMS)
-        ):
+        )
+        if may_be_utf_16 or may_be_7_bit:
             detected = detect(byte_data)["encoding"]
-            if detected and codecs.lookup(detected).name.startswith(SEVEN_BIT_CODECS):
-                encoding = detected
+            if detected:
+                name = codecs.lookup(detected).name
+                if (may_be_7_bit and name.startswith(SEVEN_BIT_CODECS)) or (
+                    may_be_utf_16 and name.startswith("utf-16")
+                ):
+                    encoding = detected
     # -- NUL is excluded here for the same reason: UTF-8 also accepts it.
     if encoding is None and not byte_data.isascii() and b"\x00" not in byte_data:
         # Valid UTF-8 is structurally unlikely by accident, while permissive single-byte

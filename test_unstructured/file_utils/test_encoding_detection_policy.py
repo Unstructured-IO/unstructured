@@ -261,6 +261,19 @@ def test_7_bit_encodings_are_still_detected(text, codec):
     assert actual.lstrip("\ufeff") == text.lstrip("\ufeff")
 
 
+@pytest.mark.parametrize("codec", ["utf-16-le", "utf-16-be"])
+@pytest.mark.parametrize("text", ["Привет", "สวัสดี", "مرحبا"])
+def test_utf_16_without_a_bom_or_nul_bytes_is_still_detected(text, codec):
+    payload = text.encode(codec)
+    assert payload.isascii()
+    assert b"\x00" not in payload
+
+    with pytest.warns(subject.EncodingDetectionWarning):
+        _, actual = subject.detect_file_encoding(file=payload)
+
+    assert actual == text
+
+
 def test_hz_named_by_the_detector_is_decoded():
     text = "中文内容测试"
     with (
