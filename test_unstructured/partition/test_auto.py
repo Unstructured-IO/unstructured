@@ -1385,8 +1385,8 @@ def test_auto_partition_from_url_detects_the_encoding_when_the_declared_charset_
         (
             "iso-8859-2",
             "cp1250",
-            "Pchnąć w tę łódź jeża lub ośm skrzyń fig. Zażółć gęślą jaźń. Wszyscy ludzie rodzą się"
-            " wolni i równi pod względem swej godności i swych praw.",
+            "Zażółć gęślą jaźń. Pchnąć w tę łódź jeża lub ośm skrzyń fig. Źródło świeżej wody leży"
+            " na północy, a ścieżka prowadzi przez gęsty las.",
         ),
         (
             "iso-8859-15",
