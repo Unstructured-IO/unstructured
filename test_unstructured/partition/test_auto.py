@@ -1613,15 +1613,16 @@ def test_auto_partition_respects_skip_infer_table_types(
 
 
 @pytest.mark.parametrize(
-    ("content_type", "shortname", "expected_value"),
+    ("file_name", "content_type", "shortname", "expected_value"),
     [
-        ("text/csv", "csv", "text/csv"),
-        ("text/html", "html", "text/html"),
-        ("jdsfjdfsjkds", "pdf", None),
+        ("stanley-cups.csv", "text/csv", "csv", "text/csv"),
+        ("example-10k-1p.html", "text/html", "html", "text/html"),
+        ("pdf/layout-parser-paper-fast.pdf", "jdsfjdfsjkds", "pdf", None),
     ],
 )
 def test_auto_partition_adds_filetype_to_metadata(
     request: FixtureRequest,
+    file_name: str,
     content_type: str,
     shortname: str,
     expected_value: str | None,
@@ -1635,13 +1636,40 @@ def test_auto_partition_adds_filetype_to_metadata(
         request, _PartitionerLoader, "get", return_value=partition_fn_
     )
 
-    elements = partition(
-        example_doc_path("pdf/layout-parser-paper-fast.pdf"), content_type=content_type
-    )
+    elements = partition(example_doc_path(file_name), content_type=content_type)
 
     partitioner_loader_get_.assert_called_once()
     assert len(elements) == 2
     assert all(e.metadata.filetype == expected_value for e in elements)
+
+
+@pytest.mark.parametrize("content_type", ["text/html; charset=utf-8", "text/html", "text/plain"])
+@pytest.mark.parametrize(
+    ("file_name", "shortname", "expected_value"),
+    [
+        ("pdf/layout-parser-paper-fast.pdf", "pdf", "application/pdf"),
+        ("img/DA-1p.png", "image", "image/png"),
+    ],
+)
+def test_auto_partition_labels_a_PDF_or_image_that_is_declared_as_text_with_its_own_type(
+    request: FixtureRequest,
+    file_name: str,
+    shortname: str,
+    expected_value: str,
+    content_type: str,
+):
+    partition_fn_ = function_mock(
+        request,
+        f"unstructured.partition.{shortname}.partition_{shortname}",
+        return_value=[Text("text 1"), Text("text 2")],
+    )
+    method_mock(request, _PartitionerLoader, "get", return_value=partition_fn_)
+
+    with open(example_doc_path(file_name), "rb") as f:
+        elements = partition(file=f, content_type=content_type)
+
+    partition_fn_.assert_called_once()
+    assert [e.metadata.filetype for e in elements] == [expected_value, expected_value]
 
 
 @pytest.mark.parametrize(

@@ -61,7 +61,8 @@ _JSON_DISAMBIGUATION_CHUNK_SIZE = 8192
 _JSON_DISAMBIGUATION_MAX_CHARS = 1024 * 1024
 # -- what a client sends for a document it knows no more specific type for --
 _GENERIC_MIME_TYPES = ("application/octet-stream", "text/plain")
-_TEXT_FILE_TYPES = (
+# -- what a PDF or image signature overrules when it is declared --
+TEXT_FILE_TYPES = (
     FileType.CSV,
     FileType.EML,
     FileType.HTML,
@@ -320,7 +321,7 @@ class _FileTypeDetector:
             return FileType.EMPTY
 
         # -- a PDF or an image is never text, so the asserted text type is wrong --
-        if file_type in _TEXT_FILE_TYPES and (binary_file_type := self._pdf_or_image_file_type):
+        if file_type in TEXT_FILE_TYPES and (binary_file_type := self._pdf_or_image_file_type):
             return binary_file_type
 
         # -- except "application/octet-stream", which maps to `FileType.UNK`. Servers commonly send

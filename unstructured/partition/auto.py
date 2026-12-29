@@ -10,7 +10,11 @@ from typing import IO, Any, Callable, Optional
 from typing_extensions import TypeAlias
 
 from unstructured.documents.elements import DataSourceMetadata, Element
-from unstructured.file_utils.filetype import detect_filetype, normalize_content_type
+from unstructured.file_utils.filetype import (
+    TEXT_FILE_TYPES,
+    detect_filetype,
+    normalize_content_type,
+)
 from unstructured.file_utils.model import FileType
 from unstructured.logger import logger
 from unstructured.partition.common import UnsupportedFileFormatError
@@ -213,6 +217,11 @@ def partition(
 
     partitioner_loader = _PartitionerLoader()
 
+    # -- a PDF or image that was declared as text is partitioned, and labeled, as what it is --
+    is_mislabeled_as_text = (
+        file_type is FileType.PDF or file_type.partitioner_shortname == "image"
+    ) and FileType.from_mime_type(content_type) in TEXT_FILE_TYPES
+
     # -- extracting this post-processing to allow multiple exit-points from function --
     def augment_metadata(elements: list[Element]) -> list[Element]:
         """Add some metadata fields to each element."""
@@ -231,7 +240,7 @@ def partition(
             # -- elements rehydrated from JSON keep the file type of their source document --
             if file_type in (FileType.JSON, FileType.NDJSON) and element.metadata.filetype:
                 continue
-            if content_type is not None:
+            if content_type is not None and not is_mislabeled_as_text:
                 out_filetype = FileType.from_mime_type(content_type)
                 element.metadata.filetype = out_filetype.mime_type if out_filetype else None
             else:
