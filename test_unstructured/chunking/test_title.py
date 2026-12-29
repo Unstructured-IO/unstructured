@@ -33,8 +33,9 @@ from unstructured.documents.elements import (
     Text,
     Title,
 )
+from unstructured.partition.common.metadata import mark_as_attachment_element, new_attachment_id
 from unstructured.partition.html import partition_html
-from unstructured.staging.base import elements_from_json
+from unstructured.staging.base import elements_from_json, elements_to_json
 
 # ================================================================================================
 # INTEGRATION-TESTS
@@ -1343,6 +1344,212 @@ class DescribeTokenBasedChunking:
             "Alpha\n\none two three four five",
             "Bravo\n\nsix seven eight nine ten",
         ]
+
+
+# ================================================================================================
+# `include_section_title`
+# ================================================================================================
+
+
+def _section_titles(chunks: list[Element]) -> list[tuple[str, Optional[str]]]:
+    return [(chunk.text, chunk.metadata.section_title) for chunk in chunks]
+
+
+def test_chunk_by_title_records_the_section_title_of_every_chunk_of_a_section():
+    elements: list[Element] = [
+        Text("Before."),
+        Title("Refund  policy"),
+        Text("Refunds take five days."),
+        Text("Send the form by post."),
+        Table("Fee 3"),
+        Title("Shipping"),
+        Text("We ship on Mondays."),
+    ]
+    opts: dict[str, Any] = {"max_characters": 40, "combine_text_under_n_chars": 0}
+
+    chunks = chunk_by_title(elements, include_section_title=True, **opts)
+
+    assert _section_titles(chunks) == [
+        ("Before.", None),
+        ("Refund policy\n\nRefunds take five days.", "Refund policy"),
+        ("Send the form by post.", "Refund policy"),
+        ("Fee 3", "Refund policy"),
+        ("Shipping\n\nWe ship on Mondays.", "Shipping"),
+    ]
+    # -- the option is off by default and does not change the chunks themselves --
+    without_titles = chunk_by_title(elements, **opts)
+    assert [c.text for c in without_titles] == [c.text for c in chunks]
+    assert all("section_title" not in c.metadata.to_dict() for c in without_titles)
+
+
+def test_chunk_by_title_records_the_section_title_on_each_part_of_a_split_element():
+    elements: list[Element] = [Title("Terms"), Text("lorem ipsum dolor " * 10)]
+
+    chunks = chunk_by_title(elements, include_section_title=True, max_characters=50)
+
+    assert len(chunks) > 3
+    assert {chunk.metadata.section_title for chunk in chunks} == {"Terms"}
+
+
+def test_chunk_by_title_records_the_first_section_title_of_a_combined_chunk():
+    elements: list[Element] = [
+        Title("One"),
+        Text("Alpha."),
+        Title("Two"),
+        Text("Beta."),
+        Title("Three"),
+        Text("Gamma."),
+    ]
+
+    chunks = chunk_by_title(elements, include_section_title=True, max_characters=30)
+
+    assert _section_titles(chunks) == [
+        ("One\n\nAlpha.\n\nTwo\n\nBeta.", "One"),
+        ("Three\n\nGamma.", "Three"),
+    ]
+
+
+def test_chunk_by_title_ignores_a_leading_page_break_when_recording_the_section_title():
+    elements: list[Element] = [
+        Title("One"),
+        Table("Fee 3"),
+        PageBreak(""),
+        Title("Two"),
+        Text("B."),
+    ]
+
+    chunks = chunk_by_title(elements, include_section_title=True)
+
+    # -- the page-break is in the last chunk, but "Two" is still its first text --
+    assert [type(e) for e in chunks[-1].metadata.orig_elements or []] == [PageBreak, Title, Text]
+    assert _section_titles(chunks) == [
+        ("One", "One"),
+        ("Fee 3", "One"),
+        ("Two\n\nB.", "Two"),
+    ]
+
+
+@pytest.mark.parametrize("include_orig_elements", [True, False])
+def test_chunk_by_title_does_not_carry_a_section_title_into_another_source_document(
+    include_orig_elements: bool,
+):
+    body = ElementMetadata(filename="message.eml")
+    image = ElementMetadata(filename="logo.png", attached_to_filename="message.eml")
+    report = ElementMetadata(filename="report.txt", attached_to_filename="message.eml")
+    elements: list[Element] = [
+        Title("Agenda", metadata=body),
+        Text("See the attached report.", metadata=body),
+        Image("", metadata=image),
+        Text("Sales grew.", metadata=report),
+        Title("Costs", metadata=report),
+        Text("Costs fell.", metadata=report),
+    ]
+
+    chunks = chunk_by_title(
+        elements,
+        combine_text_under_n_chars=0,
+        include_orig_elements=include_orig_elements,
+        include_section_title=True,
+    )
+
+    assert _section_titles(chunks) == [
+        ("Agenda\n\nSee the attached report.", "Agenda"),
+        ("Sales grew.", None),
+        ("Costs\n\nCosts fell.", "Costs"),
+    ]
+
+
+@pytest.mark.parametrize("include_orig_elements", [True, False])
+def test_chunk_by_title_keeps_the_section_title_after_an_image_in_an_attachment(
+    include_orig_elements: bool,
+):
+    elements: list[Element] = [Title("Costs"), Text("Costs fell."), Image(""), Text("Sales grew.")]
+    attachment_id = new_attachment_id()
+    for element in elements:
+        mark_as_attachment_element(element, attachment_id)
+
+    chunks = chunk_by_title(
+        elements,
+        include_orig_elements=include_orig_elements,
+        include_section_title=True,
+        max_characters=20,
+    )
+
+    assert _section_titles(chunks) == [
+        ("Costs\n\nCosts fell.", "Costs"),
+        ("Sales grew.", "Costs"),
+    ]
+
+
+def test_chunk_by_title_resets_the_section_title_when_a_skipped_element_starts_a_document():
+    first, second = ElementMetadata(filename="a.txt"), ElementMetadata(filename="b.txt")
+    elements: list[Element] = [
+        Title("Agenda", metadata=first),
+        Table("Fee 3", metadata=second),
+        Text("Sales grew.", metadata=second),
+    ]
+
+    chunks = chunk_by_title(elements, include_section_title=True, skip_element_types=["Table"])
+
+    assert _section_titles(chunks) == [("Agenda", "Agenda"), ("Fee 3", None), ("Sales grew.", None)]
+
+
+@pytest.mark.parametrize("skip_element_types", [None, ["Table"]])
+@pytest.mark.parametrize("include_orig_elements", [True, False])
+def test_chunk_by_title_resets_the_section_title_after_an_attachment_without_text(
+    include_orig_elements: bool, skip_element_types: Optional[list[str]]
+):
+    """Two messages read without a filename, the first with an image attached."""
+    image = Image("")
+    mark_as_attachment_element(image, new_attachment_id())
+    elements: list[Element] = [Title("Agenda"), Table("a 1"), image, Table("b 2"), Text("Hi Ann.")]
+
+    chunks = chunk_by_title(
+        elements,
+        include_orig_elements=include_orig_elements,
+        include_section_title=True,
+        skip_element_types=skip_element_types,
+    )
+
+    assert [title for title in _section_titles(chunks) if title[0]] == [
+        ("Agenda", "Agenda"),
+        ("a 1", "Agenda"),
+        ("b 2", None),
+        ("Hi Ann.", None),
+    ]
+
+
+@pytest.mark.parametrize(
+    "opts", [{"skip_element_types": ["Title", "Table"]}, {"skip_table_chunking": True}]
+)
+def test_chunk_by_title_records_the_section_title_around_and_on_passed_through_elements(
+    opts: dict[str, Any],
+):
+    table = Table("Fee 3")
+    elements: list[Element] = [Title("Refunds"), Text("Five days."), table, Text("By post.")]
+
+    chunks = chunk_by_title(
+        elements, include_section_title=True, combine_text_under_n_chars=0, **opts
+    )
+
+    assert "Fee 3" in [chunk.text for chunk in chunks]
+    assert {chunk.metadata.section_title for chunk in chunks} == {"Refunds"}
+    # -- the caller's element is not changed --
+    assert table.metadata.section_title is None
+
+
+def test_section_title_is_available_when_partitioning_and_survives_serialization():
+    elements = partition_html(
+        text=f"<h1>Refunds</h1><p>{'Refunds take five days. ' * 10}</p>",
+        chunking_strategy="by_title",
+        include_section_title=True,
+        max_characters=100,
+    )
+
+    restored = elements_from_json(text=elements_to_json(elements))
+
+    assert len(restored) > 2
+    assert {e.metadata.section_title for e in restored} == {"Refunds"}
 
 
 # ================================================================================================

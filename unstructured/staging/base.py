@@ -956,6 +956,7 @@ def get_default_pandas_dtypes() -> dict[str, Any]:
         "sent_to": object,  # Optional[list[str]]
         "subject": pd.StringDtype(),  # Optional[str]  # type: ignore
         "section": pd.StringDtype(),  # Optional[str]  # type: ignore
+        "section_title": pd.StringDtype(),  # Optional[str]  # type: ignore
         "header_footer_type": pd.StringDtype(),  # Optional[str]  # type: ignore
         "emphasized_text_contents": object,  # Optional[list[str]]
         "emphasized_text_tags": object,  # Optional[list[str]]

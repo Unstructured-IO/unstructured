@@ -617,6 +617,8 @@ class _MetadataOnlyImage(Image):
         self.field_values: dict[str, list[Any]] = {}
         self._unique_values: dict[str, dict[Any, None]] = {}
         self._record_ids: dict[str, dict[str, set[Any]]] = {}
+        # -- all images of a run are from the same document, since a pre-chunk never spans two --
+        self.source_document = _source_document(image)
         self.add(image)
 
     def add(self, image: Image) -> None:
@@ -1048,6 +1050,11 @@ class PreChunk:
             elif e.metadata.page_number is not None:
                 return e.metadata.page_number
         return None
+
+    @property
+    def elements(self) -> tuple[Element, ...]:
+        """The elements staged in this pre-chunk, in document order."""
+        return tuple(self._elements)
 
     @property
     def source_document(self) -> int:
@@ -4137,6 +4144,9 @@ def _source_document(element: Element) -> _DocumentIdentity | None:
     partitioned from different URLs without `metadata_filename` are not told apart and can share a
     chunk; pass `metadata_filename` to keep them apart.
     """
+    if isinstance(element, _MetadataOnlyImage):
+        return element.source_document
+
     metadata = element.metadata
     identity = (
         attachment_identity(element),
