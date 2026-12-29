@@ -605,7 +605,7 @@ def test_partition_email_does_not_guess_the_encoding_of_undeclared_text_that_is_
             "csv",
             "members.csv",
             "이름,부서\n홍길동,개인정보보호팀\n김철수,정보보안팀\n".encode("cp949"),
-            "이름 부서 홍길동 개인정보보호팀 김철수 정보보안팀",
+            "이름 부서\n\n홍길동 개인정보보호팀\n\n김철수 정보보안팀",
             marks=pytest.mark.skipif(
                 not dependency_exists("pandas"), reason="requires the csv extra"
             ),
@@ -739,7 +739,7 @@ def test_partition_email_keeps_the_ASCII_text_of_an_attachment_it_cannot_partiti
             "csv",
             "rooms.csv",
             "Room,Temp\n" + "Server room,21°C\n" * 20,
-            "Room Temp" + " Server room 21\ufffdC" * 20,
+            "Room Temp" + "\n\nServer room 21\ufffdC" * 20,
             id="repeated-symbol",
             marks=pytest.mark.skipif(
                 not dependency_exists("pandas"), reason="requires the csv extra"

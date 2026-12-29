@@ -71,7 +71,7 @@ def test_header_and_data_rows_remain_a_single_table():
 
     assert len(elements) == 1
     assert isinstance(elements[0], Table)
-    assert elements[0].text == "Name Age Alice 30"
+    assert elements[0].text == "Name Age\n\nAlice 30"
 
 
 def test_a_single_content_row_without_header_mode_is_retained():
@@ -144,7 +144,7 @@ def test_unnamed_column_with_data_is_not_a_blank_leading_column():
 
     assert len(elements) == 1
     assert isinstance(elements[0], Table)
-    assert elements[0].text == "Unnamed: 0 Employee 1 Alice 2 Bob"
+    assert elements[0].text == "Unnamed: 0 Employee\n\n1 Alice\n\n2 Bob"
 
 
 @pytest.mark.parametrize("infer_table_structure", [False, True])
@@ -157,7 +157,7 @@ def test_requested_headers_include_columns_with_no_data(infer_table_structure: b
         infer_table_structure=infer_table_structure,
     )
 
-    assert table.text == "Order Total Paid Balance 104 500 105 200"
+    assert table.text == "Order Total Paid Balance\n\n104 500\n\n105 200"
     if infer_table_structure:
         assert table.metadata.text_as_html == (
             "<table><tr><td>Order</td><td>Total</td><td>Paid</td><td>Balance</td></tr>"
@@ -179,7 +179,7 @@ def test_empty_leading_column_keeps_its_heading_only_on_the_first_table() -> Non
 
     first, second = partition_xlsx(file=io.BytesIO(_workbook_bytes(rows)), include_header=True)
 
-    assert first.text == "Notes Item Qty Coffee 2"
+    assert first.text == "Notes Item Qty\n\nCoffee 2"
     assert first.metadata.text_as_html is not None
     assert "<tr><td/><td>Coffee</td><td>2</td></tr>" in first.metadata.text_as_html
     assert "Notes" not in second.text
@@ -203,7 +203,7 @@ def test_no_heading_table_when_a_later_table_has_the_headings() -> None:
 
     assert [element.text for element in elements] == [
         "Prices in EUR",
-        "Product Price Stock Apple 1 10 Pear 2 5",
+        "Product Price Stock\n\nApple 1 10\n\nPear 2 5",
     ]
 
 
@@ -216,7 +216,7 @@ def test_heading_table_when_only_one_of_two_equal_headings_has_data() -> None:
     assert [element.text for element in elements] == [
         "Product Price Price",
         "Prices in EUR",
-        "Product Price Apple 1 Pear 2",
+        "Product Price\n\nApple 1\n\nPear 2",
     ]
 
 
@@ -234,7 +234,7 @@ def test_no_heading_table_when_a_later_table_spans_the_empty_column() -> None:
 
     assert [element.text for element in elements] == [
         "Prices in EUR",
-        "Product Price Discount Stock Apple 1 10 Pear 2 5",
+        "Product Price Discount Stock\n\nApple 1 10\n\nPear 2 5",
     ]
 
 
