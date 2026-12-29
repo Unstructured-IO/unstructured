@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import importlib
 import io
 import json
@@ -23,6 +24,7 @@ from pdfminer.pdfdocument import PDFPasswordIncorrect
 from pdfminer.pdfpage import PDFPage
 from PIL import Image
 from pypdf import PdfReader, PdfWriter
+from pypdf.annotations import Link
 from pypdf.errors import LimitReachedError
 from pypdf.generic import (
     ArrayObject,
@@ -57,6 +59,7 @@ from unstructured.documents.elements import (
     Title,
 )
 from unstructured.errors import PageCountExceededError, UnprocessableEntityError
+from unstructured.nlp import tokenize
 from unstructured.partition import pdf, strategies
 from unstructured.partition.pdf_image import ocr, pdf_image_utils, pdfminer_processing
 from unstructured.partition.pdf_image.pdfminer_processing import get_uris_from_annots
@@ -861,25 +864,44 @@ def test_partition_pdf_falls_back_to_fast_from_ocr_only(monkeypatch, caplog):
     assert "pytesseract is not installed" in caplog.text
 
 
-def test_partition_pdf_falls_back_to_hi_res_from_ocr_only(monkeypatch, caplog):
-    filename = example_doc_path("pdf/layout-parser-paper-fast.pdf")
+@pytest.mark.parametrize("strategy", [PartitionStrategy.OCR_ONLY, PartitionStrategy.AUTO])
+def test_scanned_pdf_rejects_missing_configured_ocr_before_hi_res(monkeypatch, mocker, strategy):
+    monkeypatch.setenv("OCR_AGENT", OCR_AGENT_PADDLE)
+    monkeypatch.setattr(strategies, "dependency_exists", lambda dep: dep != "paddle")
+    mocker.patch.object(pdf, "extractable_elements", return_value=[])
+    local = mocker.patch.object(pdf, "_partition_pdf_or_image_local", side_effect=AssertionError)
+    infer = mocker.patch.object(layout, "process_file_with_model", side_effect=AssertionError)
 
-    def mock_exists(dep):
-        return dep not in ["unstructured_pytesseract"]
+    with pytest.raises(ValueError, match="OCRAgentPaddle"):
+        pdf.partition_pdf(filename=example_doc_path("pdf/loremipsum-flat.pdf"), strategy=strategy)
 
-    monkeypatch.setattr(strategies, "dependency_exists", mock_exists)
-    monkeypatch.setattr(pdf, "extractable_elements", lambda *args, **kwargs: [])
+    local.assert_not_called()
+    infer.assert_not_called()
 
-    mock_return = [Text("Hello there!")]
-    with mock.patch.object(
-        pdf,
-        "_partition_pdf_or_image_local",
-        return_value=mock_return,
-    ) as mock_partition:
-        pdf.partition_pdf(filename=filename, url=None, strategy=PartitionStrategy.OCR_ONLY)
 
-    mock_partition.assert_called_once()
-    assert "pytesseract is not installed" in caplog.text
+@pytest.mark.parametrize("role", ["page", "table"])
+def test_hi_res_rejects_missing_ocr_before_rendering(monkeypatch, mocker, role):
+    monkeypatch.setattr(
+        strategies, "dependency_exists", lambda dep: dep != "unstructured_paddleocr"
+    )
+    mocker.patch.object(pdf, "pdf_has_extractable_text", return_value=False)
+    mocker.patch.object(pdf, "_inference_reuses_page_images", return_value=True)
+    render = mocker.patch.object(
+        pdf_image_utils, "convert_pdf_to_image", side_effect=AssertionError
+    )
+    infer = mocker.patch.object(layout, "process_file_with_model", side_effect=AssertionError)
+
+    with pytest.raises(ValueError, match=rf"{role}.*OCRAgentPaddle"):
+        pdf.partition_pdf(
+            filename=example_doc_path("pdf/loremipsum-flat.pdf"),
+            strategy=PartitionStrategy.HI_RES,
+            ocr_agent=OCR_AGENT_PADDLE if role == "page" else OCR_AGENT_TESSERACT,
+            infer_table_structure=role == "table",
+            table_ocr_agent=OCR_AGENT_PADDLE,
+        )
+
+    render.assert_not_called()
+    infer.assert_not_called()
 
 
 def test_partition_pdf_falls_back_to_ocr_only(monkeypatch, caplog):
@@ -900,6 +922,28 @@ def test_partition_pdf_falls_back_to_ocr_only(monkeypatch, caplog):
 
     mock_partition.assert_called_once()
     assert "unstructured_inference is not installed" in caplog.text
+
+
+@pytest.mark.parametrize("strategy", [PartitionStrategy.OCR_ONLY, PartitionStrategy.HI_RES])
+def test_ocr_only_uses_explicit_agent_even_on_fallback(monkeypatch, mocker, strategy):
+    monkeypatch.setenv("OCR_AGENT", OCR_AGENT_TESSERACT)
+    monkeypatch.setattr(
+        strategies, "dependency_exists", lambda dep: dep in {"paddle", "unstructured_paddleocr"}
+    )
+    get_instance = mocker.patch.object(pdf.OCRAgent, "get_instance")
+    get_instance.return_value.get_layout_elements_from_image.return_value.as_list.return_value = []
+    mocker.patch.object(
+        pdf_image_utils, "convert_pdf_to_images", return_value=iter([Image.new("RGB", (10, 10))])
+    )
+
+    pdf.partition_pdf(
+        filename=example_doc_path("pdf/layout-parser-paper-fast.pdf"),
+        strategy=strategy,
+        ocr_agent=OCR_AGENT_PADDLE,
+        languages=["eng"],
+    )
+
+    get_instance.assert_called_once_with(ocr_agent_module=OCR_AGENT_PADDLE, language="en")
 
 
 def test_partition_pdf_uses_table_extraction():
@@ -1613,6 +1657,149 @@ def test_partition_pdf_with_fast_finds_headers_footers():
     elements = pdf.partition_pdf(filename, strategy="fast")
     assert isinstance(elements[0], Header)
     assert isinstance(elements[-1], Footer)
+    assert [element.text for element in elements] == [
+        "I Am A Header",
+        "Title",
+        "Here is a lovely sentences.",
+        "I Am A Footer",
+    ]
+
+
+def test_partition_pdf_with_fast_reuses_docs_for_text_repeated_on_later_pages(tmp_path):
+    path = tmp_path / "repeated.pdf"
+    writer = PdfWriter()
+    for _ in range(3):
+        writer.append(example_doc_path("pdf/header-test-doc.pdf"))
+    writer.write(path)
+
+    for cached in (
+        tokenize.word_tokenize,
+        tokenize.pos_tag,
+        tokenize._tokenize_for_cache,
+        tokenize._process_cached,
+    ):
+        cached.cache_clear()
+    nlp = tokenize._get_nlp()
+    piped = []
+
+    def recording_pipe(texts, **kwargs):
+        piped.append(list(texts))
+        return type(nlp).pipe(nlp, piped[-1], **kwargs)
+
+    with (
+        mock.patch.object(nlp, "pipe", recording_pipe),
+        mock.patch.object(tokenize, "_run_pipeline", side_effect=AssertionError("not batched")),
+    ):
+        elements = pdf.partition_pdf(str(path), strategy="fast")
+
+    assert piped == [["Title", "Here is a lovely sentences."]]
+    page_types = [Header, Title, NarrativeText, Footer]
+    assert [type(e) for e in elements] == page_types * 3
+
+
+def _pdf_with_content(content: str, *annotations: DictionaryObject) -> io.BytesIO:
+    """One-page PDF with the given content stream, where `/F1` is Helvetica."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=612, height=792)
+    font = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+        }
+    )
+    page[NameObject("/Resources")] = DictionaryObject(
+        {NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})}
+    )
+    stream = DecodedStreamObject()
+    stream.set_data(content.encode())
+    page[NameObject("/Contents")] = writer._add_object(stream)
+    for annotation in annotations:
+        writer.add_annotation(page_number=0, annotation=annotation)
+    file = io.BytesIO()
+    writer.write(file)
+    file.seek(0)
+    return file
+
+
+def _pdf_with_text_blocks(*texts: str) -> io.BytesIO:
+    """One-page PDF with each text in its own block, clear of the header and footer areas."""
+    return _pdf_with_content(
+        "\n".join(
+            f"BT /F1 12 Tf 72 {600 - 80 * i} Td ({text}) Tj ET" for i, text in enumerate(texts)
+        )
+    )
+
+
+def test_partition_pdf_with_fast_keeps_links_separate_for_overlapping_text_boxes():
+    """A link under a large stamp lies inside both text boxes, which share its annotation."""
+    url = "https://example.com/report"
+    file = _pdf_with_content(
+        "BT /F1 12 Tf 200 420 Td (Please read the full report today.) Tj ET\n"
+        "BT /F1 90 Tf 72 400 Td (OLD DRAFT) Tj ET",
+        # -- covers "full report" --
+        Link(rect=(285, 419, 339, 428), url=url),
+    )
+
+    elements = pdf.partition_pdf(file=file, strategy="fast")
+
+    assert {e.text: e.metadata.links for e in elements} == {
+        "Please read the full report today.": [
+            {"text": "full report", "url": url, "start_index": 16}
+        ],
+        "OLD DRAFT": [{"text": "DRAFT", "url": url, "start_index": 4}],
+    }
+
+
+def test_partition_pdf_with_fast_keeps_symbolic_text_out_of_the_nlp_batch():
+    file = _pdf_with_text_blocks("The total is shown below.", "$ 1,234.00 / 5.2%", "$ 99.50")
+
+    batches = []
+
+    def recording_batch_process_texts(texts):
+        batches.append(list(texts))
+        return tokenize.batch_process_texts(batches[-1])
+
+    with mock.patch.object(pdf, "batch_process_texts", recording_batch_process_texts):
+        elements = pdf.partition_pdf(file=file, strategy="fast")
+
+    assert batches == [["The total is shown below."]]
+    assert [(type(e), e.text) for e in elements] == [
+        (NarrativeText, "The total is shown below."),
+        (Text, "$ 1,234.00 / 5.2%"),
+        (Text, "$ 99.50"),
+    ]
+
+
+def test_partition_pdf_with_fast_ignores_an_invalid_title_threshold_when_no_title_check_runs(
+    monkeypatch,
+):
+    monkeypatch.setenv("UNSTRUCTURED_TITLE_NON_ALPHA_THRESHOLD", "not a number")
+    file = _pdf_with_text_blocks("The total is shown below.", "This is the second paragraph.")
+
+    elements = pdf.partition_pdf(file=file, strategy="fast")
+
+    assert [type(e) for e in elements] == [NarrativeText, NarrativeText]
+
+
+def test_partition_pdf_with_fast_batches_only_nlp_candidates(monkeypatch):
+    filename = example_doc_path("pdf/header-test-doc.pdf")
+    real_batch_process_texts = pdf.batch_process_texts
+    text_batches = []
+
+    @contextlib.contextmanager
+    def recording_batch_process_texts(texts):
+        texts = tuple(texts)
+        text_batches.append(texts)
+        with real_batch_process_texts(texts):
+            yield
+
+    monkeypatch.setattr(tokenize, "BATCH_SIZE", 1)
+    monkeypatch.setattr(pdf, "batch_process_texts", recording_batch_process_texts)
+
+    elements = pdf.partition_pdf(filename, strategy="fast")
+
+    assert text_batches == [("Title",), ("Here is a lovely sentences.",)]
     assert [element.text for element in elements] == [
         "I Am A Header",
         "Title",
@@ -2943,6 +3130,7 @@ def test_partition_pdf_with_password(file_mode, strategy):
 
 
 def test_partition_pdf_with_specified_ocr_agents(mock_ocr_get_instance, mocker):
+    mocker.patch.object(strategies, "dependency_exists", return_value=True)
     pdf.partition_pdf(
         filename=example_doc_path("pdf/layout-parser-paper-with-table.pdf"),
         strategy=PartitionStrategy.HI_RES,
@@ -3234,6 +3422,106 @@ def test_partition_pdf_hi_res_matches_a_failed_full_pass_when_a_later_page_fails
         elements = pdf.partition_pdf(filename=filename, strategy=PartitionStrategy.HI_RES)
 
     assert [e.to_dict() for e in elements] == [e.to_dict() for e in expected]
+
+
+@pytest.mark.parametrize(
+    ("configured", "expected_agent", "language"),
+    [(OCR_AGENT_PADDLE, OCR_AGENT_PADDLE, "en"), ("", OCR_AGENT_TESSERACT, "eng")],
+)
+@pytest.mark.parametrize("reuses_page_images", [False, True])
+def test_partition_pdf_hi_res_defaults_to_env_ocr_agent(
+    monkeypatch,
+    mock_ocr_get_instance,
+    mocker,
+    tmp_path,
+    reuses_page_images,
+    configured,
+    expected_agent,
+    language,
+):
+    import numpy as np
+    from PIL import Image
+    from unstructured_inference.inference.layout import DocumentLayout, PageLayout
+    from unstructured_inference.inference.layoutelement import LayoutElements
+    from unstructured_inference.models import tables
+
+    from unstructured.documents.elements import ElementType
+    from unstructured.partition.pdf_image import ocr as pdf_ocr
+    from unstructured.partition.pdf_image import pdf_image_utils
+
+    monkeypatch.setenv("OCR_AGENT", configured)
+    monkeypatch.setattr(pdf, "_inference_reuses_page_images", lambda: reuses_page_images)
+    monkeypatch.setattr(
+        strategies,
+        "dependency_exists",
+        lambda dep: (
+            dep
+            in {
+                "unstructured_inference",
+                "paddle",
+                "unstructured_paddleocr",
+                "unstructured_pytesseract",
+            }
+        ),
+    )
+
+    img_path = tmp_path / "page1.png"
+    Image.new("RGB", (100, 100)).save(img_path)
+
+    page = mock.MagicMock(spec=PageLayout)
+    page.elements_array = LayoutElements(
+        element_coords=np.array([[0.0, 0.0, 50.0, 50.0]]),
+        texts=np.array(["sample"]),
+        element_class_ids=np.array([0]),
+        element_class_id_map={0: ElementType.NARRATIVE_TEXT},
+    )
+    page.image_metadata = {"width": 100, "height": 100, "format": "PNG"}
+    doc_layout = mock.MagicMock(spec=DocumentLayout)
+    doc_layout.pages = [page]
+
+    mocker.patch(
+        "unstructured_inference.inference.layout.process_file_with_model",
+        return_value=doc_layout,
+    )
+    mocker.patch(
+        "unstructured.partition.pdf_image.pdfminer_processing.process_file_with_pdfminer",
+        return_value=([], []),
+    )
+    mocker.patch(
+        "unstructured.partition.pdf_image.pdfminer_processing.merge_inferred_with_extracted_layout",
+        return_value=doc_layout,
+    )
+    mocker.patch.object(pdf_image_utils, "convert_pdf_to_image", return_value=[str(img_path)])
+    mocker.patch.object(pdf_ocr, "convert_pdf_to_image", return_value=[str(img_path)])
+    mocker.patch.object(tables, "load_agent")
+    mocker.patch.object(tables, "tables_agent", mock.MagicMock())
+
+    pdf.partition_pdf(
+        filename=example_doc_path("pdf/layout-parser-paper-fast.pdf"),
+        strategy=PartitionStrategy.HI_RES,
+        infer_table_structure=True,
+    )
+
+    assert mock_ocr_get_instance.call_args_list == [
+        mocker.call(ocr_agent_module=expected_agent, language=language),
+        mocker.call(ocr_agent_module=expected_agent, language=language),
+    ]
+
+
+@pytest.mark.parametrize("table", [False, True])
+def test_hi_res_rejects_invalid_agent_before_layout_inference(monkeypatch, mocker, table):
+    monkeypatch.setenv("OCR_AGENT", "not_a_qualified_name")
+    infer = mocker.patch.object(layout, "process_file_with_model", side_effect=AssertionError)
+
+    with pytest.raises(ValueError, match="whitelisted module"):
+        pdf.partition_pdf_or_image(
+            filename=example_doc_path("img/layout-parser-paper-fast.jpg"),
+            is_image=True,
+            strategy=PartitionStrategy.HI_RES,
+            ocr_agent=OCR_AGENT_TESSERACT if table else None,
+            infer_table_structure=table,
+        )
+    infer.assert_not_called()
 
 
 # -- progress reporting (#2351) ---------------------------------------------------------------

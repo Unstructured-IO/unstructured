@@ -9,7 +9,7 @@ field is present with the right type AND `metadata` (when present) is a dict. Th
 shapes `elements_from_dicts()` (unstructured/staging/base.py) actually accepts -- the
 `TYPE_TO_TEXT_ELEMENT_MAP` types plus the CheckBox and TableChunk special cases: it parses
 `item["metadata"]` before checking `type`, requires `item["text"]` for text types (TableChunk
-included) and `item["checked"]` for CheckBox, and silently skips unrecognized types.
+included) and `item["checked"]` for CheckBox, and skips unrecognized types with a warning.
 
 `elements_from_arbitrary_value()` is the swap-point for JSON-mode structure (a future
 structure-aware walker would replace it). `pretty_json_text()` is the shared formatter used by
@@ -91,7 +91,11 @@ def is_element_shaped_dict(item: Any) -> bool:
     if item_type in TYPE_TO_TEXT_ELEMENT_MAP:
         return isinstance(item.get("text"), str)
     if item_type == "CheckBox":
-        return isinstance(item.get("checked"), bool)
+        return isinstance(item.get("checked"), bool) and item.get("control_type") in (
+            None,
+            "checkbox",
+            "radio",
+        )
     if item_type == "TableChunk":
         return isinstance(item.get("text"), str)
     return False

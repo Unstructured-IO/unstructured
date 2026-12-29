@@ -50,6 +50,7 @@ from unstructured.errors import PageCountExceededError, UnprocessableEntityError
 from unstructured.file_utils.model import FileType
 from unstructured.logger import logger, trace_logger
 from unstructured.nlp.patterns import PARAGRAPH_PATTERN
+from unstructured.nlp.tokenize import batch_process_texts, split_into_batches
 from unstructured.partition.common.common import (
     add_element_metadata,
     exactly_one,
@@ -58,7 +59,11 @@ from unstructured.partition.common.common import (
     ocr_data_to_elements,
     rewind_if_spooled,
 )
-from unstructured.partition.common.lang import check_language_args, prepare_languages_for_tesseract
+from unstructured.partition.common.lang import (
+    check_language_args,
+    prepare_languages_for_tesseract,
+    tesseract_to_paddle_language,
+)
 from unstructured.partition.common.metadata import apply_metadata, get_last_modified_date
 from unstructured.partition.pdf_image.pdfminer_processing import (
     check_annotations_within_element,
@@ -79,18 +84,25 @@ from unstructured.partition.pdf_image.pdfminer_utils import (
 from unstructured.partition.strategies import (
     determine_pdf_or_image_strategy,
     pdf_strategy_can_resolve_to_fast,
+    require_ocr_agent,
     validate_strategy,
 )
-from unstructured.partition.text import element_from_text
+from unstructured.partition.text import (
+    _element_from_text_with_nlp,
+    _element_from_text_without_nlp,
+    element_from_text,
+)
+from unstructured.partition.text_type import is_nlp_candidate
 from unstructured.partition.utils.config import env_config
 from unstructured.partition.utils.constants import (
-    OCR_AGENT_TESSERACT,
+    OCR_AGENT_PADDLE,
     SORT_MODE_BASIC,
     SORT_MODE_DONT,
     SORT_MODE_XY_CUT,
     OCRMode,
     PartitionStrategy,
 )
+from unstructured.partition.utils.ocr_models.ocr_interface import OCRAgent
 from unstructured.partition.utils.progress import (
     STAGE_OCR,
     STAGE_TEXT,
@@ -329,8 +341,8 @@ def partition_pdf_or_image(
     pdfminer_char_margin: Optional[float] = None,
     pdfminer_line_overlap: Optional[float] = None,
     pdfminer_word_margin: Optional[float] = 0.185,
-    ocr_agent: str = OCR_AGENT_TESSERACT,
-    table_ocr_agent: str = OCR_AGENT_TESSERACT,
+    ocr_agent: Optional[str] = None,
+    table_ocr_agent: Optional[str] = None,
     progress_callback: Optional[ProgressCallback] = None,
     show_progress: bool = False,
     **kwargs: Any,
@@ -345,6 +357,8 @@ def partition_pdf_or_image(
     register_heif_opener()
 
     validate_strategy(strategy, is_image)
+    if ocr_agent is None and strategy != PartitionStrategy.FAST:
+        ocr_agent = OCRAgent.get_configured_ocr_agent_module()
 
     last_modified = get_last_modified_date(filename) if filename else None
     pdfminer_config = PDFMinerConfig(
@@ -380,7 +394,7 @@ def partition_pdf_or_image(
                     "Skipping PDFMiner text extraction."
                 )
 
-            elif pdf_strategy_can_resolve_to_fast(strategy):
+            elif pdf_strategy_can_resolve_to_fast(strategy, ocr_agent=ocr_agent):
                 extracted_elements = extractable_elements(
                     filename=filename,
                     file=rewind_if_spooled(file),
@@ -419,6 +433,7 @@ def partition_pdf_or_image(
         infer_table_structure=infer_table_structure,
         extract_images_in_pdf=extract_images_in_pdf,
         extract_image_block_types=extract_image_block_types,
+        ocr_agent=ocr_agent,
     )
     set_partition_strategy_used(strategy)
 
@@ -509,6 +524,7 @@ def partition_pdf_or_image(
                 file=file,
                 include_page_breaks=include_page_breaks,
                 languages=languages,
+                ocr_agent=ocr_agent,
                 ocr_languages=ocr_languages,
                 is_image=is_image,
                 metadata_last_modified=metadata_last_modified or last_modified,
@@ -731,6 +747,13 @@ def _pdfminer_page_elements(
     width, height = page_layout.width, page_layout.height
 
     page_elements: list[Element] = []
+    text_records: list[
+        tuple[
+            str,
+            tuple[tuple[float, float], ...],
+            list[Link],
+        ]
+    ] = []
     annotation_list = []
 
     coordinate_system = PixelSpace(
@@ -774,27 +797,58 @@ def _pdfminer_page_elements(
             _text, moved_indices = clean_extra_whitespace_with_index_run(_text)
             if _text.strip():
                 points = ((x1, y1), (x1, y2), (x2, y2), (x2, y1))
-                element = element_from_text(
+                # Build links now: overlapping text boxes can share an annotation dict, and
+                # `map_bbox_and_index` overwrites it when the next box is processed.
+                links = _get_links_from_urls_metadata(urls_metadata, moved_indices)
+                text_records.append((_text, points, links))
+
+    # Resolve conclusive non-NLP categories before batching so headers, footers, lists,
+    # addresses, emails, and numeric text never enter the spaCy pipeline.
+    classified_elements = [
+        _element_from_text_without_nlp(
+            text,
+            coordinates=points,
+            coordinate_system=coordinate_system,
+        )
+        for text, points, _ in text_records
+    ]
+    nlp_record_indices = [
+        index for index, element in enumerate(classified_elements) if element is None
+    ]
+
+    # Keep contexts page-scoped and bounded so returned spaCy Docs are released on dense pages.
+    for batch in split_into_batches([text_records[index][0] for index in nlp_record_indices]):
+        batch_indices = nlp_record_indices[batch.start : batch.stop]
+        batch_texts = (text_records[index][0] for index in batch_indices)
+        with batch_process_texts(text for text in batch_texts if is_nlp_candidate(text)):
+            for index in batch_indices:
+                _text, points, _ = text_records[index]
+                classified_elements[index] = _element_from_text_with_nlp(
                     _text,
                     coordinates=points,
                     coordinate_system=coordinate_system,
                 )
-                coordinates_metadata = CoordinatesMetadata(
-                    points=points,
-                    system=coordinate_system,
-                )
-                links = _get_links_from_urls_metadata(urls_metadata, moved_indices)
 
-                element.metadata = ElementMetadata(
-                    filename=filename,
-                    page_number=page_number,
-                    coordinates=coordinates_metadata,
-                    last_modified=metadata_last_modified,
-                    links=links,
-                    languages=languages,
-                )
-                element.metadata.detection_origin = "pdfminer"
-                page_elements.append(element)
+    # Attach metadata in original PDFMiner order after every record has been classified.
+    for text_record, element in zip(text_records, classified_elements, strict=True):
+        if element is None:
+            raise AssertionError("PDFMiner text record was not classified")
+        _, points, links = text_record
+        coordinates_metadata = CoordinatesMetadata(
+            points=points,
+            system=coordinate_system,
+        )
+
+        element.metadata = ElementMetadata(
+            filename=filename,
+            page_number=page_number,
+            coordinates=coordinates_metadata,
+            last_modified=metadata_last_modified,
+            links=links,
+            languages=languages,
+        )
+        element.metadata.detection_origin = "pdfminer"
+        page_elements.append(element)
 
     # Filled AcroForm field values live in widget annotations rather than the page
     # content stream, so pdfminer's layout pass misses them; recover them here.
@@ -1414,8 +1468,8 @@ def _partition_pdf_or_image_local(
     pdf_hi_res_max_pages: Optional[int] = None,
     password: Optional[str] = None,
     pdfminer_config: Optional[PDFMinerConfig] = None,
-    ocr_agent: str = OCR_AGENT_TESSERACT,
-    table_ocr_agent: str = OCR_AGENT_TESSERACT,
+    ocr_agent: Optional[str] = None,
+    table_ocr_agent: Optional[str] = None,
     progress_callback: Optional[ProgressCallback] = None,
     show_progress: bool = False,
     **kwargs: Any,
@@ -1449,6 +1503,10 @@ def _partition_pdf_or_image_local(
         process_data_with_pdfminer,
         process_file_with_pdfminer,
     )
+
+    ocr_agent = require_ocr_agent(ocr_agent, "page")
+    if infer_table_structure:
+        table_ocr_agent = require_ocr_agent(table_ocr_agent, "table")
 
     hi_res_model_name = hi_res_model_name or model_name or default_hi_res_model()
     if pdf_image_dpi is None:
@@ -1875,17 +1933,21 @@ def _partition_pdf_or_image_with_ocr_from_image(
     include_page_breaks: bool = False,
     metadata_last_modified: Optional[str] = None,
     sort_mode: str = SORT_MODE_XY_CUT,
+    ocr_agent: Optional[str] = None,
     **kwargs: Any,
 ) -> list[Element]:
     """Extract elements in recognizer order, regardless of the requested sort mode."""
 
-    from unstructured.partition.utils.ocr_models.ocr_interface import OCRAgent
-
     set_partition_document_type(image.format)
-    ocr_agent = OCRAgent.get_agent(language=ocr_languages)
+    if ocr_agent is None:
+        ocr_agent = OCRAgent.get_configured_ocr_agent_module()
+    language = ocr_languages or "eng"
+    if ocr_agent == OCR_AGENT_PADDLE:
+        language = tesseract_to_paddle_language(language)
+    agent = OCRAgent.get_instance(ocr_agent_module=ocr_agent, language=language)
 
     mark_partition_ocr_used()
-    ocr_data = ocr_agent.get_layout_elements_from_image(image=image)
+    ocr_data = agent.get_layout_elements_from_image(image=image)
 
     metadata = ElementMetadata(
         last_modified=metadata_last_modified,

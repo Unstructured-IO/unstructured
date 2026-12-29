@@ -1,9 +1,16 @@
+import sys
+from types import ModuleType
+
 import pytest
 
 from test_unstructured.unit_utils import example_doc_path
 from unstructured.documents.elements import Text
 from unstructured.partition import pdf, strategies
-from unstructured.partition.utils.constants import PartitionStrategy
+from unstructured.partition.utils.constants import (
+    OCR_AGENT_GOOGLEVISION,
+    OCR_AGENT_PADDLE,
+    PartitionStrategy,
+)
 
 
 @pytest.mark.parametrize(
@@ -156,3 +163,119 @@ def test_pdf_strategy_can_resolve_to_fast(monkeypatch, strategy, installed, expe
     assert strategies.pdf_strategy_can_resolve_to_fast(strategy) is expected
     resolved = strategies.determine_pdf_or_image_strategy(strategy, pdf_text_extractable=True)
     assert (resolved == PartitionStrategy.FAST) is expected
+
+
+@pytest.mark.parametrize(
+    ("ocr_agent", "installed", "expected_strategy", "expected_can_fast"),
+    [
+        (
+            OCR_AGENT_PADDLE,
+            {"paddle", "unstructured_paddleocr"},
+            PartitionStrategy.OCR_ONLY,
+            False,
+        ),
+        (
+            OCR_AGENT_PADDLE,
+            {"unstructured_pytesseract"},
+            PartitionStrategy.FAST,
+            True,
+        ),
+        (
+            OCR_AGENT_GOOGLEVISION,
+            {"google.cloud.vision"},
+            PartitionStrategy.OCR_ONLY,
+            False,
+        ),
+        (
+            "",
+            {"unstructured_pytesseract"},
+            PartitionStrategy.OCR_ONLY,
+            False,
+        ),
+    ],
+)
+def test_determine_strategy_checks_configured_ocr_agent_dependencies(
+    monkeypatch, ocr_agent, installed, expected_strategy, expected_can_fast
+):
+    monkeypatch.setenv("OCR_AGENT", ocr_agent)
+    monkeypatch.setattr(strategies, "dependency_exists", lambda dep: dep in installed)
+
+    assert (
+        strategies.pdf_strategy_can_resolve_to_fast(PartitionStrategy.OCR_ONLY) is expected_can_fast
+    )
+    resolved = strategies.determine_pdf_or_image_strategy(
+        PartitionStrategy.OCR_ONLY,
+        pdf_text_extractable=True,
+    )
+    assert resolved == expected_strategy
+
+
+@pytest.mark.parametrize("strategy", [PartitionStrategy.FAST, PartitionStrategy.AUTO])
+def test_fast_does_not_probe_ocr_dependencies(monkeypatch, mocker, strategy):
+    monkeypatch.setenv("OCR_AGENT", "not_allowed.Agent")
+    probe = mocker.patch.object(strategies, "dependency_exists")
+
+    assert strategies.pdf_strategy_can_resolve_to_fast(strategy)
+    assert (
+        strategies.determine_pdf_or_image_strategy(strategy, pdf_text_extractable=True)
+        == PartitionStrategy.FAST
+    )
+    probe.assert_not_called()
+
+
+def test_fast_rejects_unextractable_pdf_without_processing_dependencies(monkeypatch):
+    monkeypatch.setenv("OCR_AGENT", "not_allowed.Agent")
+    monkeypatch.setattr(strategies, "dependency_exists", lambda dep: False)
+
+    with pytest.raises(ValueError, match="text of the PDF is not extractable"):
+        strategies.determine_pdf_or_image_strategy(PartitionStrategy.FAST)
+
+
+@pytest.mark.parametrize("installed", ["unstructured_inference", "unstructured_pytesseract"])
+def test_fast_keeps_blank_pdf_when_a_processing_dependency_is_available(monkeypatch, installed):
+    monkeypatch.setenv("OCR_AGENT", "not_allowed.Agent")
+    monkeypatch.setattr(strategies, "dependency_exists", lambda dep: dep == installed)
+
+    assert (
+        strategies.determine_pdf_or_image_strategy(PartitionStrategy.FAST) == PartitionStrategy.FAST
+    )
+
+
+@pytest.mark.parametrize("explicit", [True, False])
+def test_unlisted_agent_is_rejected_before_import(monkeypatch, mocker, explicit):
+    agent = "not_allowed.Agent"
+    monkeypatch.setenv("OCR_AGENT", agent)
+    probe = mocker.patch.object(strategies, "dependency_exists")
+
+    for select in (
+        strategies.pdf_strategy_can_resolve_to_fast,
+        strategies.determine_pdf_or_image_strategy,
+    ):
+        with pytest.raises(ValueError, match="whitelisted module"):
+            select(PartitionStrategy.OCR_ONLY, ocr_agent=agent if explicit else None)
+    probe.assert_not_called()
+
+
+@pytest.mark.parametrize("missing", ["google", "google.cloud"])
+def test_google_vision_falls_back_when_parent_package_is_missing(monkeypatch, missing):
+    strategies.dependency_exists.cache_clear()
+    try:
+        with monkeypatch.context() as isolated:
+            for name in ("google", "google.cloud", "google.cloud.vision"):
+                isolated.delitem(sys.modules, name, raising=False)
+            if missing == "google.cloud":
+                google = ModuleType("google")
+                google.__path__ = []
+                isolated.setitem(sys.modules, "google", google)
+            isolated.setattr(sys, "path", [])
+            assert strategies.pdf_strategy_can_resolve_to_fast(
+                PartitionStrategy.OCR_ONLY, ocr_agent=OCR_AGENT_GOOGLEVISION
+            )
+            resolved = strategies.determine_pdf_or_image_strategy(
+                PartitionStrategy.OCR_ONLY,
+                pdf_text_extractable=True,
+                ocr_agent=OCR_AGENT_GOOGLEVISION,
+            )
+            assert resolved == PartitionStrategy.FAST
+    finally:
+        strategies.dependency_exists.cache_clear()
