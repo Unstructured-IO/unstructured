@@ -202,9 +202,10 @@ def test_a_prefix_still_rejects_an_invalid_byte_before_its_end():
 def test_invalid_detected_codec_has_a_lightweight_error():
     with patch.object(
         subject, "detect", return_value={"encoding": "not-a-codec", "confidence": 1.0}
-    ):
+    ) as detect:
         with pytest.raises(UnprocessableEntityError, match="decode failed") as caught:
-            subject.detect_file_encoding(file=b"example")
+            subject.detect_file_encoding(file=b"caf\xe9")
+    detect.assert_called_once()
     assert not hasattr(caught.value, "object")
 
 
@@ -236,11 +237,48 @@ def test_malformed_unicode_with_a_bom_is_not_reinterpreted(payload):
 @pytest.mark.parametrize("codec", ["UTF_8", "utf8", "UTF-8-SIG", "US-ASCII"])
 def test_utf8_and_ascii_aliases_do_not_warn(codec):
     with (
-        patch.object(subject, "detect", return_value={"encoding": codec, "confidence": 1.0}),
+        patch.object(
+            subject, "detect", return_value={"encoding": codec, "confidence": 1.0}
+        ) as detect,
         warnings.catch_warnings(),
     ):
         warnings.simplefilter("error")
-        assert subject.detect_file_encoding(file=b"text")[1] == "text"
+        # -- a NUL byte sends the input to the detector --
+        assert subject.detect_file_encoding(file=b"text\x00")[1] == "text\x00"
+    detect.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("text", "codec"),
+    [
+        ("\ufeffété ok", "utf-7"),
+        ("日本語の文章です。これはテストです。\n", "iso2022_jp"),
+    ],
+)
+def test_7_bit_encodings_are_still_detected(text, codec):
+    with pytest.warns(subject.EncodingDetectionWarning):
+        _, actual = subject.detect_file_encoding(file=text.encode(codec))
+    assert actual.lstrip("\ufeff") == text.lstrip("\ufeff")
+
+
+def test_hz_named_by_the_detector_is_decoded():
+    text = "中文内容测试"
+    with (
+        patch.object(subject, "detect", return_value={"encoding": "hz", "confidence": 1.0}),
+        pytest.warns(subject.EncodingDetectionWarning),
+    ):
+        _, actual = subject.detect_file_encoding(file=text.encode("hz"))
+    assert actual == text
+
+
+@pytest.mark.parametrize(
+    "payload", [b"a\x1b[31mred\x1b[0m", b"see ~{HOME~} and ~{x~}", b"+/v8 is not text\x1b"]
+)
+def test_ascii_that_only_looks_like_a_7_bit_encoding_stays_ascii(payload):
+    with patch.object(
+        subject, "detect", return_value={"encoding": "shift_jis_2004", "confidence": 1.0}
+    ):
+        assert subject.detect_file_encoding(file=payload) == ("ascii", payload.decode("ascii"))
 
 
 def test_fallback_uses_the_same_byte_snapshot_for_paths_and_streams(tmp_path):
