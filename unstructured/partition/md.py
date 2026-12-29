@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import xml.etree.ElementTree as etree
+from html import escape
 from typing import IO, Any, Optional
 
 import markdown
@@ -276,6 +277,106 @@ class _ListOrTableAfterTextExtension(Extension):
         )
 
 
+class _RawHtmlAutolinks(Preprocessor):
+    """Render autolinks in raw Markdown blocks that bypass inline parsing."""
+
+    _BLOCK = re.compile(r"<(?:details|div|section|blockquote)(?=[\s>])", re.IGNORECASE)
+    _ATTRIBUTES = r"""(?:"[^"]*"|'[^']*'|[^'"<>])*>"""
+    _FENCE_PREFIX = r"^ {0,3}(?:> {0,3})*"
+    _TOKENS = re.compile(
+        r"<!--.*?(?:--!?>|\Z)|<!\[CDATA\[.*?(?:\]\]>|\Z)|<\?.*?(?:\?>|\Z)"
+        rf"|<plaintext(?=[\s>]){_ATTRIBUTES}.*\Z"
+        r"|<(?P<literal>script|style|textarea|xmp|iframe|noembed|noframes|title)"
+        rf"(?=[\s>]){_ATTRIBUTES}"
+        r".*?(?:</(?P=literal)\s*>|\Z)"
+        rf"|{_FENCE_PREFIX}(?P<fence>`{{3,}}(?!`)|~{{3,}}(?!~))(?=[^\n]*\n)"
+        r"|(?<![\\`])(?P<ticks>`+)|\\\\"
+        r"|(?P<escaped>\\)?<(?:(?P<url>(?:https?|ftps?)://[^\s<>]+)|(?:mailto:)?"
+        r"(?P<email>[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9][a-z0-9.-]*))>"
+        rf"|<(?P<closing>/?)(?P<tag>[a-z][\w:.-]*)(?=[\s/>]){_ATTRIBUTES}|<![a-z]{_ATTRIBUTES}",
+        re.IGNORECASE | re.MULTILINE | re.DOTALL,
+    )
+
+    def run(self, lines: list[str]) -> list[str]:
+        """Update the raw HTML stash after Markdown extracts it."""
+        blocks = self.md.htmlStash.rawHtmlBlocks
+        for index, block in enumerate(blocks):
+            if isinstance(block, str) and self._BLOCK.match(block):
+                blocks[index] = self._recover(block)
+        return lines
+
+    def _recover(self, block: str) -> str:
+        """Skip code spans and protected HTML while preserving the original markup."""
+        protected: list[str] = []
+        previous: dict[int, int] = {}
+        ends: dict[int, int] = {}
+        candidates: list[re.Match[str]] = []
+        line_start = scanned = fence_end = 0
+
+        # Track HTML inside code spans and fences, but skip links and backticks inside fences.
+        for match in self._TOKENS.finditer(block):
+            if name := match["tag"]:
+                tag = name.lower()
+                if tag in {"a", "code", "pre", "kbd", "samp"}:
+                    if not match["closing"]:
+                        protected.append(tag)
+                    elif protected and protected[-1] == tag:
+                        protected.pop()
+            elif match.start() < fence_end:
+                continue
+            elif fence := match["fence"]:
+                closing = re.compile(
+                    rf"{self._FENCE_PREFIX}{fence[0]}{{{len(fence)},}} *$", re.MULTILINE
+                )
+                end = closing.search(block, match.end())
+                fence_end = end.end() if end else len(block)
+            elif (ticks := match["ticks"]) and (not protected or protected == ["a"]):
+                width = len(ticks)
+                if width in previous:
+                    ends[previous[width]] = match.end()
+                previous[width] = match.start()
+                candidates.append(match)
+            elif not protected and not match["escaped"] and (match["email"] or match["url"]):
+                newline = block.rfind("\n", scanned, match.start())
+                scanned = match.end()
+                if newline != -1:
+                    line_start = newline + 1
+                if not block.startswith("    ", line_start):
+                    candidates.append(match)
+
+        parts: list[str] = []
+        start = code_end = 0
+        for match in candidates:
+            if match.start() < code_end:
+                continue
+            if match["ticks"]:
+                code_end = ends.get(match.start(), match.end())
+            else:
+                parts.append(block[start : match.start()])
+                parts.append(self._render_link(match))
+                start = match.end()
+
+        return "".join(parts) + block[start:]
+
+    @staticmethod
+    def _render_link(match: re.Match[str]) -> str:
+        """Keep all tokens except standalone autolinks exactly as written."""
+        if email := match.group("email"):
+            text, href = email, f"mailto:{email}"
+        elif url := match.group("url"):
+            text = href = url
+        else:
+            return match[0]
+        return f'<a href="{escape(href)}">{escape(text, quote=False)}</a>'
+
+
+class _RawHtmlAutolinksExtension(Extension):
+    """Run autolink recovery immediately after Markdown stashes raw HTML."""
+
+    def extendMarkdown(self, md: markdown.Markdown) -> None:
+        md.preprocessors.register(_RawHtmlAutolinks(md), "raw_html_autolinks", 19)
+
+
 def _validate_markdown_extensions(extensions: Any) -> list[Any]:
     """Return ``extensions`` if it is a list of strings and/or ``Extension`` instances.
 
@@ -344,6 +445,9 @@ def partition_md(
     configured ``markdown.extensions.Extension`` instances. The default is
     ``["tables", "fenced_code"]``. Pass e.g. ``extensions=["tables"]`` if you need the legacy
     behavior where ``#`` inside unfenced content is parsed as a heading (see #4006).
+
+    Email and URL autolinks in raw ``details``, ``div``, ``section``, and ``blockquote`` blocks
+    are extracted as visible text and links.
     """
     # -- an empty document yields no elements, like the other text-based partitioners --
     if text == "" and file is None and filename is None and url is None:
@@ -383,7 +487,12 @@ def partition_md(
 
     html = markdown.markdown(
         text,
-        extensions=[_KeepFootnotesExtension(), *extensions, _ListOrTableAfterTextExtension()],
+        extensions=[
+            _KeepFootnotesExtension(),
+            *extensions,
+            _ListOrTableAfterTextExtension(),
+            _RawHtmlAutolinksExtension(),
+        ],
     )
 
     html_kwargs: dict[str, Any] = {

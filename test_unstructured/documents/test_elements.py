@@ -9,7 +9,7 @@ import io
 import json
 import pathlib
 from functools import partial
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -17,8 +17,9 @@ from test_unstructured.unit_utils import (
     assert_round_trips_through_JSON,
     assign_hash_ids,
     example_doc_path,
+    skip_if_parser_drops_control_characters,
 )
-from unstructured.cleaners.core import clean_bullets, clean_prefix
+from unstructured.cleaners.core import clean_bullets, clean_prefix, group_bullet_paragraph
 from unstructured.documents.coordinates import (
     CoordinateSystem,
     Orientation,
@@ -216,8 +217,23 @@ def test_apply_raises_if_func_does_not_produce_string():
 
     text_element = Text(text="[1] A Textbook on Crocodile Habitats")
 
-    with pytest.raises(ValueError, match="Cleaner produced a non-string output."):
+    with pytest.raises(ValueError, match="Cleaner 'bad_cleaner' returned int instead of str"):
         text_element.apply(bad_cleaner)  # pyright: ignore[reportArgumentType]
+
+
+@pytest.mark.parametrize("cleaner", [group_bullet_paragraph, partial(group_bullet_paragraph)])
+def test_apply_stops_at_the_first_non_string_result(cleaner):
+    original = "  • First item\n• Second item"
+    element = Text(text=original)
+    next_cleaner = Mock(return_value="would hide the invalid result")
+
+    with pytest.raises(
+        ValueError, match="Cleaner 'group_bullet_paragraph' returned list instead of str"
+    ):
+        element.apply(str.strip, cleaner, next_cleaner)
+
+    next_cleaner.assert_not_called()
+    assert element.text == original
 
 
 @pytest.mark.parametrize(
@@ -1030,6 +1046,13 @@ class DescribeElementMetadataFromDictSanitization:
             '<tbody><tr><td rowspan="2">a</td><td>b</td></tr></tbody></table>'
         )
         assert ElementMetadata.from_dict({"text_as_html": table}).text_as_html == table
+
+    @skip_if_parser_drops_control_characters
+    def it_replaces_a_control_character_in_a_cell_and_keeps_the_table(self):
+        table = "<table><tr><td>one\x0btwo</td><td>b</td></tr></table>"
+        assert ElementMetadata.from_dict({"text_as_html": table}).text_as_html == (
+            "<table><tr><td>one two</td><td>b</td></tr></table>"
+        )
 
     @pytest.mark.parametrize("value", [["<img src=x onerror=alert(1)>"], {"x": "<script>"}, 7])
     def it_does_not_keep_a_text_as_html_that_is_not_a_string(self, value: object):
