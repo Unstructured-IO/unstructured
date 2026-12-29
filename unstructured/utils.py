@@ -68,7 +68,17 @@ def is_temp_file_path(file_path: str) -> bool:
     # -- Compare path components, not a raw string prefix: `startswith()` also matches a
     # -- path that merely begins with the temp-dir name, e.g. "/tmpdata/report.csv" when
     # -- the temp dir is "/tmp", which would drop `filename`/`last_modified` metadata.
-    return Path(file_path).is_relative_to(tempfile.gettempdir())
+    temp_dir = tempfile.gettempdir()
+    path = Path(file_path)
+    if path.is_relative_to(temp_dir):
+        return True
+
+    # -- The temp dir can be relative or contain "..", e.g. `GLOBAL_WORKING_DIR=cache`, but the
+    # -- files `tempfile` creates in it have a normalized absolute path, so accept both forms.
+    # -- `abspath()` needs the working directory for a relative temp dir, and it can be gone.
+    with contextlib.suppress(OSError):
+        return path.is_relative_to(os.path.abspath(temp_dir))
+    return False
 
 
 def save_as_jsonl(data: list[dict[str, Any]], filename: str) -> None:
@@ -154,6 +164,9 @@ def dependency_exists(dependency: str):
     try:
         importlib.import_module(dependency)
     except ImportError as e:
+        # Importing a dotted name can fail on a missing parent before reaching the leaf.
+        if isinstance(e, ModuleNotFoundError) and e.name and dependency.startswith(e.name + "."):
+            return False
         # Check to make sure this isn't some unrelated import error.
         if dependency in repr(e):
             return False

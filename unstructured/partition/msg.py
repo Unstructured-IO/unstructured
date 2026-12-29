@@ -18,6 +18,7 @@ from unstructured.partition.common.metadata import (
     get_last_modified_date,
     is_attachment_element,
     mark_as_attachment_element,
+    new_attachment_id,
 )
 from unstructured.partition.html import partition_html
 from unstructured.partition.text import partition_text
@@ -50,6 +51,12 @@ def partition_msg(
     process_attachments
         If True, partition_email will process email attachments in addition to
         processing the content of the email itself.
+
+    Notes
+    -----
+    The plain-text body is used when the HTML body is missing or produces no elements. HTML-only
+    options, including `skip_headers_and_footers` and `skip_strikethrough`, do not filter the
+    plain-text body, so it can include text from a removed header, footer or struck-through passage.
     """
     opts = MsgPartitionerOptions(
         file=file,
@@ -266,8 +273,10 @@ class _MsgPartitioner:
     def _iter_message_body_elements(self) -> Iterator[Element]:
         """Partition the message body (but not the attachments)."""
         msg = self._opts.msg
+        elements: list[Element] = []
 
-        if html_body := msg.html_body:
+        html_body = msg.html_body
+        if html_body:
             elements = partition_html(
                 text=html_body,
                 metadata_filename=self._opts.metadata_file_path,
@@ -275,16 +284,26 @@ class _MsgPartitioner:
                 metadata_last_modified=self._opts.metadata_last_modified,
                 **self._opts.partitioning_kwargs,
             )
-        elif msg.body:
-            elements = partition_text(
-                text=msg.body,
-                metadata_filename=self._opts.metadata_file_path,
-                metadata_file_type=FileType.MSG,
-                metadata_last_modified=self._opts.metadata_last_modified,
-                **self._opts.partitioning_kwargs,
-            )
-        else:
-            elements: list[Element] = []
+
+        # -- an HTML body that produces no elements must not hide the plain-text body --
+        if not elements:
+            try:
+                text_body = msg.body
+            except (UnicodeDecodeError, LookupError):
+                # -- an unreadable fallback must not lose the attachments of a message that has an
+                # -- HTML body, but it is an error when it's the only body the message has --
+                if not html_body:
+                    raise
+                logger.warning("Could not decode the plain-text body; skipping it.")
+                text_body = None
+            if text_body:
+                elements = partition_text(
+                    text=text_body,
+                    metadata_filename=self._opts.metadata_file_path,
+                    metadata_file_type=FileType.MSG,
+                    metadata_last_modified=self._opts.metadata_last_modified,
+                    **self._opts.partitioning_kwargs,
+                )
 
         # -- augment the element metadata with email-specific values --
         email_specific_metadata = self._opts.extra_msg_metadata
@@ -330,11 +349,17 @@ class _AttachmentPartitioner:
                 )
                 return
 
+            attachment_id = new_attachment_id()
             for e in elements:
                 # Preserve nested attachments' immediate parent, including an unknown name.
                 if not is_attachment_element(e):
                     e.metadata.attached_to_filename = self._opts.metadata_file_path
-                    mark_as_attachment_element(e)
+                    mark_as_attachment_element(e, attachment_id)
+                # -- the sender controls an attachment's content, e.g. an element JSON file, so it
+                # -- must not set where the message came from or who may read it. This covers the
+                # -- element's own metadata only, not the elements inside `orig_elements` --
+                e.metadata.url = None
+                e.metadata.data_source = self._opts.partitioning_kwargs.get("data_source_metadata")
                 yield e
 
     @cached_property

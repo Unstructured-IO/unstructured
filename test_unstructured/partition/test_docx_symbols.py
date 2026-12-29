@@ -2,6 +2,7 @@ import io
 
 import docx
 import pytest
+from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 
@@ -39,7 +40,7 @@ def _partition(document):
         ("Wingdings", "F095", "❿"),
         ("Wingdings", "F0A8", "☐"),
         ("Wingdings", "F0E0", "→"),
-        ("Wingdings", "F0F3", "⇔"),
+        ("Wingdings", "F0F3", "⬄"),
         ("Wingdings", "F0FC", "✓"),
         ("Wingdings", "F0FE", "☑"),
         ("Wingdings 2", "F052", "☑"),
@@ -61,6 +62,9 @@ def test_inserted_symbol_is_in_the_text(font: str, char: str, expected: str):
     [
         ("Wingdings", "F051"),
         ("Webdings", "0061"),
+        ("ZapfDingbats", "0033"),
+        ("ZapfDingbats", "F033"),
+        ("ITC Zapf Dingbats", "0033"),
         ("Arial", "F0B0"),
         ("Symbol", "F0F0"),
         ("X", ""),
@@ -73,6 +77,37 @@ def test_symbol_without_a_known_character_is_left_out(font: str, char: str):
     document.paragraphs[0].runs[-1]._r.append(_sym(font, char))
 
     assert [e.text for e in _partition(document)] == ["before"]
+
+
+@pytest.mark.parametrize("char", ["0033", "F033"])
+def test_symbol_of_a_font_that_the_font_table_declares_as_a_symbol_font(char: str):
+    document = docx.Document()
+    rels = document.part.rels.values()
+    font_table = next(rel.target_part for rel in rels if rel.reltype == RT.FONT_TABLE)
+    fonts = b'<w:font w:name="My Signs"><w:charset w:val="02"/></w:font></w:fonts>'
+    font_table._blob = font_table.blob.replace(b"</w:fonts>", fonts)
+    run = document.add_paragraph().add_run("before")
+    run._r.append(_sym("My Signs", char))
+    run._r.append(_sym("Times New Roman", "2264"))
+
+    assert [e.text for e in _partition(document)] == ["before≤"]
+
+
+def test_boxes_that_look_different_stay_different():
+    document = docx.Document()
+    run = document.add_table(rows=1, cols=1).cell(0, 0).paragraphs[0].add_run()
+    for font, char in [
+        ("Wingdings 2", "F051"),
+        ("Wingdings 2", "F053"),
+        ("Wingdings 2", "F054"),
+        ("Wingdings", "F078"),
+    ]:
+        run._r.append(_sym(font, char))
+
+    [table] = _partition(document)
+
+    assert table.text == "🗵⮽☒⌧"
+    assert "🗵⮽☒⌧" in table.metadata.text_as_html
 
 
 @pytest.mark.parametrize("location", ["table", "header", "footer"])

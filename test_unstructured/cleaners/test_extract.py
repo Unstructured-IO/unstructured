@@ -59,6 +59,41 @@ def test_extract_email_address():
     assert extract.extract_email_address(text) == ["im.rabn@npf.gov.nr"]
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Sinead O'Connor <Sinead.O'Connor@example.ie>", ["sinead.o'connor@example.ie"]),
+        ("miles.o'brien@example.com", ["miles.o'brien@example.com"]),
+        ("write to 'jane@example.com' today", ["jane@example.com"]),
+        ("'o'brien@example.com'", ["o'brien@example.com"]),
+        ("b'jane@example.com'", ["jane@example.com"]),
+        (r"received b'jane@example.com\r\n' from client", ["jane@example.com"]),
+        ("rb'miles.o'brien@example.com'", ["miles.o'brien@example.com"]),
+        (
+            "email IN (N'jane@example.com', N'joe@example.com')",
+            ["jane@example.com", "joe@example.com"],
+        ),
+        ("n'diaye@example.com's inbox", ["n'diaye@example.com"]),
+        ("'d'arcy@example.com' and d'arcy@example.com", ["d'arcy@example.com"] * 2),
+        ("sendmail -f'bounce@example.com'", ["bounce@example.com"]),
+        ("mutt -c'cc@example.com'", ["cc@example.com"]),
+        ("certbot -m'admin@example.com'", ["admin@example.com"]),
+        ("'mailto:'+'jane@example.com'", ["jane@example.com"]),
+        ("'From: '.'jane@example.com'", ["jane@example.com"]),
+        ("e'jane@example.com'", ["jane@example.com"]),
+        (r"SELECT E'jane@example.com\n'", ["jane@example.com"]),
+        ("t'jane@example.com'", ["jane@example.com"]),
+        # A name can start like a literal, so the closing quote has to follow the address
+        ("n'diaye@example.com is the teams' contact", ["n'diaye@example.com"]),
+        ("t'hooft@example.com is the teams' contact", ["t'hooft@example.com"]),
+        # An elided word looks the same as a name such as "d'arcy" and is kept
+        ("de la part d'alice@example.com", ["d'alice@example.com"]),
+    ],
+)
+def test_extract_email_address_with_apostrophe(text, expected):
+    assert extract.extract_email_address(text) == expected
+
+
 def test_extract_ip_address():
     assert extract.extract_ip_address(EMAIL_META_DATA_INPUT) == [
         "ba23::58b5:2236:45g2:88h2",

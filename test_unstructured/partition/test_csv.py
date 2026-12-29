@@ -39,6 +39,7 @@ from test_unstructured.unit_utils import (
     assert_round_trips_through_JSON,
     example_doc_path,
     function_mock,
+    skip_if_parser_drops_control_characters,
 )
 from unstructured.chunking.title import chunk_by_title
 from unstructured.cleaners.core import clean_extra_whitespace
@@ -46,6 +47,7 @@ from unstructured.documents.elements import Table
 from unstructured.errors import UnprocessableEntityError
 from unstructured.file_utils.encoding import EncodingDetectionWarning
 from unstructured.partition import csv as csv_module
+from unstructured.partition.auto import partition
 from unstructured.partition.csv import (
     _CsvPartitioningContext,
     _first_record_width,
@@ -203,6 +205,23 @@ def test_partition_csv_rejects_an_oversized_compressed_file_without_decompressin
         partition_csv(str(file_path))
 
     assert n_bytes_read <= csv_module._ENCODING_SAMPLE_BYTES + 4 * csv_module._CSV_CHUNK_CHARS
+
+
+@pytest.mark.parametrize(
+    "content_type", ["text/plain; charset=utf-8", "application/octet-stream; charset=utf-8"]
+)
+def test_partition_preserves_csv_detection_with_generic_upload_type(
+    content_type: str, mocker: MockFixture
+):
+    # Keep the MIME guess independent of the installed libmagic version.
+    mocker.patch("unstructured.file_utils.filetype._FileTypeDetectionContext.mime_type", "text/csv")
+    with open(example_doc_path("stanley-cups.csv"), "rb") as f:
+        elements = partition(file=io.BytesIO(f.read()), content_type=content_type)
+
+    (table,) = elements
+    assert isinstance(table, Table)
+    assert table.metadata.text_as_html == EXPECTED_TABLE
+    assert table.metadata.filetype is None
 
 
 @pytest.mark.parametrize(
@@ -600,6 +619,120 @@ def test_partition_csv_finds_the_delimiter_outside_quoted_cells(sep: str, includ
     assert table.metadata.text_as_html == (
         '<table><tr><td>A,;|"B</td><td>count</td></tr><tr><td>C,;|D</td><td>2</td></tr></table>'
     )
+
+
+@pytest.mark.parametrize("sep", [";", "|", "\t"])
+@pytest.mark.parametrize("header", ["", "Name{sep}Price\n", "Name{sep}Price (EUR, net)\n"])
+@pytest.mark.parametrize("number", ["1,5", "-1.234,56", "$1,234", "1,50 €", "1 234,50"])
+def test_partition_csv_keeps_a_number_with_a_comma_in_one_cell(sep: str, header: str, number: str):
+    # -- the comma of the numbers is on every row, as regular as the delimiter --
+    data = header.format(sep=sep) + f"A{sep}{number}\n" * 30 + f"B{sep}2\nC{sep}\n"
+
+    (table,) = partition_csv(file=io.BytesIO(data.encode()))
+
+    assert table.metadata.text_as_html == (
+        "<table>"
+        + "".join(
+            f"<tr><td>{name}</td>{f'<td>{price}</td>' if price else '<td/>'}</tr>"
+            for name, price in (line.split(sep) for line in data.splitlines())
+        )
+        + "</table>"
+    )
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        # -- the header has no ";", so the ones on the rows are part of a cell --
+        "id,pair\n" + "1,2;3\n" * 30,
+        # -- the pieces between the ";" are not a column of numbers --
+        "1,x;y\n2,z;w\n",
+        "1,2,x;y\n3,4,z;w\n",
+        "x;1,2\ny;z,3\n4;5,6\n",
+    ],
+)
+def test_partition_csv_keeps_other_punctuation_in_a_cell_of_a_comma_delimited_file(content: str):
+    (table,) = partition_csv(file=io.BytesIO(content.encode()))
+
+    assert table.metadata.text_as_html == (
+        "<table>"
+        + "".join(
+            "<tr>" + "".join(f"<td>{cell}</td>" for cell in line.split(",")) + "</tr>"
+            for line in content.splitlines()
+        )
+        + "</table>"
+    )
+
+
+@pytest.mark.parametrize(
+    ("content", "rows"),
+    [
+        # -- a delimiter at the end of every line leaves nothing beside the numbers --
+        (
+            "10,20,30;\n40,50,60;\n70,80,90;\n",
+            [["10", "20", "30;"], ["40", "50", "60;"], ["70", "80", "90;"]],
+        ),
+        ("a,b,c;\n1,2,3;\n4,5,6;\n", [["a", "b", "c;"], ["1", "2", "3;"], ["4", "5", "6;"]]),
+        ("1,2,3\t\n4,5,6\t\n", [["1", "2", "3"], ["4", "5", "6"]]),
+        ("1,5;\n2,5;\n", [["1", "5;"], ["2", "5;"]]),
+        # -- a list of numbers is not a number, and neither is a number with a comma at its end --
+        ("1,2,3;x\n4,5,6;y\n", [["1", "2", "3;x"], ["4", "5", "6;y"]]),
+        ("id,\tname\n1,\tfoo\n2,\tbar\n", [["id", "name"], ["1", "foo"], ["2", "bar"]]),
+        # -- the commas on the other side of the ";" or "|" separate fields --
+        ("3,10;20,red\n4,15;30,blue\n", [["3", "10;20", "red"], ["4", "15;30", "blue"]]),
+        (
+            "1001,5|7,Alice,NY\n1002,3|9,Bob,LA\n",
+            [["1001", "5|7", "Alice", "NY"], ["1002", "3|9", "Bob", "LA"]],
+        ),
+        ("3,10;20,7,8\n4,15;30,9,1\n", [["3", "10;20", "7", "8"], ["4", "15;30", "9", "1"]]),
+        ("3,10;20,7,8 \n4,15;30,9,1 \n", [["3", "10;20", "7", "8"], ["4", "15;30", "9", "1"]]),
+        ("3,10;20, \n4,15;30, \n", [["3", "10;20", ""], ["4", "15;30", ""]]),
+        (
+            "3,10;20,2026-01-02\n4,15;30,2.5\n",
+            [["3", "10;20", "2026-01-02"], ["4", "15;30", "2.5"]],
+        ),
+        ('3,10;20,\n4,15;30,"a, b"\n', [["3", "10;20", ""], ["4", "15;30", "a, b"]]),
+        ("red,1;2,50\nblue,3;4,60\n", [["red", "1;2", "50"], ["blue", "3;4", "60"]]),
+        # -- one line does not show which of the two is the delimiter --
+        ("1,5;2\n3,4\n5\n", [["1", "5;2"], ["3", "4"], ["5", ""]]),
+        ("1,5;2\n", [["1", "5;2"]]),
+    ],
+)
+def test_partition_csv_keeps_the_comma_of_a_comma_delimited_file(
+    content: str, rows: list[list[str]]
+):
+    (table,) = partition_csv(file=io.BytesIO(content.encode()))
+
+    assert table.metadata.text_as_html == (
+        "<table>"
+        + "".join(
+            "<tr>" + "".join(f"<td>{cell}</td>" if cell else "<td/>" for cell in row) + "</tr>"
+            for row in rows
+        )
+        + "</table>"
+    )
+
+
+@pytest.mark.parametrize("text", ["Doe, Jane", "Brett 2,5x3,5", "2,5 kg", "sizes 1, 2, 3"])
+@pytest.mark.parametrize("sep", [";", "|", "\t"])
+def test_partition_csv_keeps_text_with_a_comma_beside_a_number_with_a_comma(text: str, sep: str):
+    data = f"A{sep}{text}{sep}1,50\nB{sep}{text}{sep}8,90\n"
+
+    (table,) = partition_csv(file=io.BytesIO(data.encode()))
+
+    assert table.metadata.text_as_html == (
+        f"<table><tr><td>A</td><td>{text}</td><td>1,50</td></tr>"
+        f"<tr><td>B</td><td>{text}</td><td>8,90</td></tr></table>"
+    )
+
+
+def test_delimiter_beside_numbers_does_not_split_a_sample_with_a_very_long_line():
+    # -- a sample is about 64 KB, but its first line is kept whole however long it is --
+    line = ";".join(["1,5"] * 100)
+    long_line = ";".join(["1,5"] * 100_000)
+
+    assert csv_module._delimiter_beside_numbers(f"{line}\n{line}\n") == ";"
+    assert csv_module._delimiter_beside_numbers(f"{long_line}\n{long_line}\n") is None
 
 
 def test_partition_csv_preserves_a_literal_quote_after_punctuation_in_an_unquoted_cell():
@@ -1552,6 +1685,21 @@ def test_wider_logical_records_match_explicit_padding_at_the_cell_limit(
         partitioner(file=io.BytesIO(data), include_header=include_header)
 
 
+@skip_if_parser_drops_control_characters
+@pytest.mark.parametrize(("partitioner", "sep"), [(partition_csv, ","), (partition_tsv, "\t")])
+@pytest.mark.parametrize("control", ["\x0b", "\x0c", "\x16"])
+def test_control_characters_in_cells_preserve_both_words(partitioner, sep: str, control: str):
+    """A control character inside a cell acts like a space with or without HTML."""
+    data = f"id{sep}note\n1{sep}one{control}two\n2{sep}fine\n".encode()
+
+    (table,) = partitioner(file=io.BytesIO(data), infer_table_structure=True)
+    (plain,) = partitioner(file=io.BytesIO(data), infer_table_structure=False)
+
+    assert table.text == plain.text == "id note 1 one two 2 fine"
+    assert "<td>one two</td>" in table.metadata.text_as_html
+    assert plain.metadata.text_as_html is None
+
+
 class _Pipe(io.RawIOBase):
     """A readable stream that cannot seek, like the read end of a pipe."""
 
@@ -1776,3 +1924,88 @@ def test_partition_csv_rewinds_a_reader_without_a_seekable_query(
     assert stream.tell() == 0
     assert not stream.closed
     assert spooled_copies == []
+
+
+@pytest.mark.parametrize(
+    ("contents", "expected_text"),
+    [
+        (b"sep=;\nItem;Price\nTea;1,50\n", "Item Price Tea 1,50"),
+        (b"sep=;\r\nItem;Price\r\nTea;1,50\r\n", "Item Price Tea 1,50"),
+        (b"SEP=;\rItem;Price\rTea;1,50\r", "Item Price Tea 1,50"),
+        (b"sep=,\nItem,Price\nTea,2\n", "Item Price Tea 2"),
+        # -- delimiters that are not found by sniffing --
+        (b"sep=\t\nItem\tPrice\nTea\t2\n", "Item Price Tea 2"),
+        (b"sep=^\nItem^Price\nTea^2\n", "Item Price Tea 2"),
+        # -- the comma of a number does not outweigh the delimiter the file states --
+        (b"sep=|\nTea|1,50\n", "Tea 1,50"),
+        # -- Excel quotes the line when it saves the file again --
+        (b'"sep=;"\nItem;Price\nTea;2\n', "Item Price Tea 2"),
+        (b"\xef\xbb\xbfsep=;\nItem;Price\nTea;2\n", "Item Price Tea 2"),
+        ("sep=;\nItem;Price\nTea;2\n".encode("utf-16"), "Item Price Tea 2"),
+    ],
+)
+@pytest.mark.parametrize("include_header", [False, True])
+def test_partition_csv_reads_the_delimiter_from_the_sep_line_of_excel(
+    contents: bytes, expected_text: str, include_header: bool
+):
+    (table,) = partition_csv(file=io.BytesIO(contents), include_header=include_header)
+
+    assert table.text == expected_text
+
+
+@pytest.mark.parametrize(
+    ("contents", "expected_text"),
+    [
+        (b"sep=1\nsep=2\n", "sep=1 sep=2"),
+        (b"sep=;x;y\n1;2;3\n", "sep= x y 1 2 3"),
+        (b"a;b\nsep=;\n", "a b sep="),
+    ],
+)
+def test_partition_csv_keeps_other_text_that_looks_like_a_sep_line(
+    contents: bytes, expected_text: str
+):
+    (table,) = partition_csv(file=io.BytesIO(contents))
+
+    assert table.text == expected_text
+
+
+def test_partition_csv_keeps_a_row_wider_than_the_first_after_a_sep_line():
+    (table,) = partition_csv(file=io.BytesIO(b"sep=;\nItem;Price\nTea;2;new\n"))
+
+    assert table.text == "Item Price Tea 2 new"
+
+
+def test_partition_csv_finds_a_sep_line_split_across_reads():
+    class _OneByteAtATime(io.BytesIO):
+        def read(self, size: int | None = -1) -> bytes:
+            return super().read(1)
+
+    (table,) = partition_csv(file=_OneByteAtATime(b'\xef\xbb\xbf"sep=;"\r\na;b\r\n1;2\r\n'))
+
+    assert table.text == "a b 1 2"
+
+
+@pytest.mark.parametrize("sep_line", [b"sep=;\n", b'"sep=;"\r\n'])
+@pytest.mark.parametrize("bytes_per_read", [1, None])
+def test_partition_csv_drops_a_byte_order_mark_after_a_sep_line(
+    sep_line: bytes, bytes_per_read: int | None
+):
+    class _ShortReads(io.BytesIO):
+        def read(self, size: int | None = -1) -> bytes:
+            return super().read(bytes_per_read or size)
+
+    contents = sep_line + b'\xef\xbb\xbf"a;b";c\nx;y;z\n'
+
+    (table,) = partition_csv(file=_ShortReads(contents))
+
+    assert table.text == "a;b c x y z"
+
+
+def test_partition_csv_skips_only_the_first_of_two_sep_lines():
+    class _OneByteAtATime(io.BytesIO):
+        def read(self, size: int | None = -1) -> bytes:
+            return super().read(1)
+
+    (table,) = partition_csv(file=_OneByteAtATime(b'"sep=;"\r\nsep=,;x\n1;2\n'))
+
+    assert table.text == "sep=, x 1 2"
