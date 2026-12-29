@@ -50,6 +50,7 @@ from unstructured.errors import PageCountExceededError, UnprocessableEntityError
 from unstructured.file_utils.model import FileType
 from unstructured.logger import logger, trace_logger
 from unstructured.nlp.patterns import PARAGRAPH_PATTERN
+from unstructured.nlp.tokenize import batch_process_texts, split_into_batches
 from unstructured.partition.common.common import (
     add_element_metadata,
     exactly_one,
@@ -58,7 +59,11 @@ from unstructured.partition.common.common import (
     ocr_data_to_elements,
     rewind_if_spooled,
 )
-from unstructured.partition.common.lang import check_language_args, prepare_languages_for_tesseract
+from unstructured.partition.common.lang import (
+    check_language_args,
+    prepare_languages_for_tesseract,
+    tesseract_to_paddle_language,
+)
 from unstructured.partition.common.metadata import apply_metadata, get_last_modified_date
 from unstructured.partition.pdf_image.pdfminer_processing import (
     check_annotations_within_element,
@@ -68,26 +73,36 @@ from unstructured.partition.pdf_image.pdfminer_processing import (
     map_bbox_and_index,
 )
 from unstructured.partition.pdf_image.pdfminer_utils import (
+    PagesToSkip,
     PDFMinerConfig,
+    drop_offpage_text_lines,
     get_text_with_deduplication,
     open_pdfminer_pages_generator,
+    overlaps_page,
     rect_to_bbox,
 )
 from unstructured.partition.strategies import (
     determine_pdf_or_image_strategy,
     pdf_strategy_can_resolve_to_fast,
+    require_ocr_agent,
     validate_strategy,
 )
-from unstructured.partition.text import element_from_text
+from unstructured.partition.text import (
+    _element_from_text_with_nlp,
+    _element_from_text_without_nlp,
+    element_from_text,
+)
+from unstructured.partition.text_type import is_nlp_candidate
 from unstructured.partition.utils.config import env_config
 from unstructured.partition.utils.constants import (
-    OCR_AGENT_TESSERACT,
+    OCR_AGENT_PADDLE,
     SORT_MODE_BASIC,
     SORT_MODE_DONT,
     SORT_MODE_XY_CUT,
     OCRMode,
     PartitionStrategy,
 )
+from unstructured.partition.utils.ocr_models.ocr_interface import OCRAgent
 from unstructured.partition.utils.progress import (
     STAGE_OCR,
     STAGE_TEXT,
@@ -326,8 +341,8 @@ def partition_pdf_or_image(
     pdfminer_char_margin: Optional[float] = None,
     pdfminer_line_overlap: Optional[float] = None,
     pdfminer_word_margin: Optional[float] = 0.185,
-    ocr_agent: str = OCR_AGENT_TESSERACT,
-    table_ocr_agent: str = OCR_AGENT_TESSERACT,
+    ocr_agent: Optional[str] = None,
+    table_ocr_agent: Optional[str] = None,
     progress_callback: Optional[ProgressCallback] = None,
     show_progress: bool = False,
     **kwargs: Any,
@@ -342,6 +357,8 @@ def partition_pdf_or_image(
     register_heif_opener()
 
     validate_strategy(strategy, is_image)
+    if ocr_agent is None and strategy != PartitionStrategy.FAST:
+        ocr_agent = OCRAgent.get_configured_ocr_agent_module()
 
     last_modified = get_last_modified_date(filename) if filename else None
     pdfminer_config = PDFMinerConfig(
@@ -353,6 +370,7 @@ def partition_pdf_or_image(
 
     extracted_elements: list[list[Element]] = []
     pdf_text_extractable = False
+    pages_to_skip: Optional[PagesToSkip] = None
 
     # -- the page count is only read when someone is listening for progress, so the default
     # -- path does not pay for a second parse of the document.
@@ -363,7 +381,7 @@ def partition_pdf_or_image(
     if not is_image:
         # -- fast reads text only through PDFMiner, so a vector-heavy PDF is still extracted
         # -- and a PDF over the decoding limits is rejected rather than returned empty.
-        complexity = pdf_complexity(filename=filename, file=file)
+        complexity, pages_to_skip = _scan_pdf_complexity(filename=filename, file=file)
         if complexity is PdfComplexity.EXCEEDS_LIMITS and strategy == PartitionStrategy.FAST:
             raise UnprocessableEntityError(
                 "PDF content streams exceed the decoding limits for text extraction, and the"
@@ -376,7 +394,7 @@ def partition_pdf_or_image(
                     "Skipping PDFMiner text extraction."
                 )
 
-            elif pdf_strategy_can_resolve_to_fast(strategy):
+            elif pdf_strategy_can_resolve_to_fast(strategy, ocr_agent=ocr_agent):
                 extracted_elements = extractable_elements(
                     filename=filename,
                     file=rewind_if_spooled(file),
@@ -415,8 +433,32 @@ def partition_pdf_or_image(
         infer_table_structure=infer_table_structure,
         extract_images_in_pdf=extract_images_in_pdf,
         extract_image_block_types=extract_image_block_types,
+        ocr_agent=ocr_agent,
     )
     set_partition_strategy_used(strategy)
+
+    if strategy == PartitionStrategy.HI_RES and pages_to_skip is not None:
+        # -- a PDF with a vector-heavy page is given a strategy as if it had no text layer, but
+        # -- hi_res uses that layer page by page, so the other pages can keep theirs.
+        logger.info(
+            f"Only {len(pages_to_skip.indexes)} PDF page(s) are too complex. "
+            "Extracting text with PDFMiner from the others."
+        )
+        try:
+            pdf_text_extractable = pdf_has_extractable_text(
+                filename=filename,
+                file=rewind_if_spooled(file),
+                languages=languages,
+                metadata_last_modified=metadata_last_modified or last_modified,
+                starting_page_number=starting_page_number,
+                password=password,
+                pdfminer_config=pdfminer_config,
+                skip_pages=pages_to_skip,
+                **kwargs,
+            )
+        except Exception as e:
+            logger.debug(e)
+            logger.info("PDF text extraction failed, skip text extraction...")
 
     if is_image:
         # -- hi_res decodes every frame of the image; the other strategies use only the first --
@@ -447,6 +489,7 @@ def partition_pdf_or_image(
                 metadata_last_modified=metadata_last_modified or last_modified,
                 hi_res_model_name=hi_res_model_name,
                 pdf_text_extractable=pdf_text_extractable,
+                pdfminer_skip_pages=pages_to_skip,
                 extract_images_in_pdf=extract_images_in_pdf,
                 extract_image_block_types=extract_image_block_types,
                 extract_image_block_output_dir=extract_image_block_output_dir,
@@ -481,6 +524,7 @@ def partition_pdf_or_image(
                 file=file,
                 include_page_breaks=include_page_breaks,
                 languages=languages,
+                ocr_agent=ocr_agent,
                 ocr_languages=ocr_languages,
                 is_image=is_image,
                 metadata_last_modified=metadata_last_modified or last_modified,
@@ -528,12 +572,14 @@ def pdf_has_extractable_text(
     starting_page_number: int = 1,
     password: Optional[str] = None,
     pdfminer_config: Optional[PDFMinerConfig] = None,
+    skip_pages: Optional[PagesToSkip] = None,
     **kwargs: Any,
 ) -> bool:
     """True when `extractable_elements()` would return a `Text` element with non-whitespace text.
 
     Pages are read only up to the first one with text, so the answer costs a single page for most
-    documents with a text layer, while a document without one is read in full.
+    documents with a text layer, while a document without one is read in full. The pages in
+    `skip_pages` are not read and count as having no text.
     """
     if isinstance(file, bytes):
         file = io.BytesIO(file)
@@ -547,6 +593,7 @@ def pdf_has_extractable_text(
             starting_page_number=starting_page_number,
             password=password,
             pdfminer_config=pdfminer_config,
+            skip_pages=skip_pages,
             **kwargs,
         )
 
@@ -634,6 +681,7 @@ def _process_pdfminer_pages(
                     metadata_last_modified=metadata_last_modified,
                     languages=languages,
                     annotation_threshold=annotation_threshold,
+                    pdfminer_config=pdfminer_config,
                 )
             )
             if reporter:
@@ -651,6 +699,7 @@ def _pdfminer_pages_have_text(
     starting_page_number: int = 1,
     password: Optional[str] = None,
     pdfminer_config: Optional[PDFMinerConfig] = None,
+    skip_pages: Optional[PagesToSkip] = None,
     **kwargs,
 ) -> bool:
     """True when any page has a `Text` element with non-whitespace text.
@@ -660,7 +709,9 @@ def _pdfminer_pages_have_text(
     """
 
     for page_number, (page, page_layout) in enumerate(
-        open_pdfminer_pages_generator(fp, password=password, pdfminer_config=pdfminer_config),
+        open_pdfminer_pages_generator(
+            fp, password=password, pdfminer_config=pdfminer_config, skip_pages=skip_pages
+        ),
         start=starting_page_number,
     ):
         page_elements = _pdfminer_page_elements(
@@ -671,6 +722,7 @@ def _pdfminer_pages_have_text(
             metadata_last_modified=metadata_last_modified,
             languages=languages,
             annotation_threshold=annotation_threshold,
+            pdfminer_config=pdfminer_config,
         )
         if _has_text_element(page_elements):
             return True
@@ -689,11 +741,19 @@ def _pdfminer_page_elements(
     metadata_last_modified: Optional[str],
     languages: Optional[list[str]],
     annotation_threshold: Optional[float],
+    pdfminer_config: Optional[PDFMinerConfig] = None,
 ) -> list[Element]:
     """Builds the elements of one page from its pdfminer page and layout."""
     width, height = page_layout.width, page_layout.height
 
     page_elements: list[Element] = []
+    text_records: list[
+        tuple[
+            str,
+            tuple[tuple[float, float], ...],
+            list[Link],
+        ]
+    ] = []
     annotation_list = []
 
     coordinate_system = PixelSpace(
@@ -704,6 +764,9 @@ def _pdfminer_page_elements(
         annotation_list = get_uris(page.annots, height, coordinate_system, page_number)
 
     for obj in page_layout:
+        if not overlaps_page(obj, page_layout):
+            continue
+        obj = drop_offpage_text_lines(obj, page_layout, pdfminer_config)
         x1, y1, x2, y2 = rect_to_bbox(obj.bbox, height)
         bbox = (x1, y1, x2, y2)
 
@@ -734,27 +797,58 @@ def _pdfminer_page_elements(
             _text, moved_indices = clean_extra_whitespace_with_index_run(_text)
             if _text.strip():
                 points = ((x1, y1), (x1, y2), (x2, y2), (x2, y1))
-                element = element_from_text(
+                # Build links now: overlapping text boxes can share an annotation dict, and
+                # `map_bbox_and_index` overwrites it when the next box is processed.
+                links = _get_links_from_urls_metadata(urls_metadata, moved_indices)
+                text_records.append((_text, points, links))
+
+    # Resolve conclusive non-NLP categories before batching so headers, footers, lists,
+    # addresses, emails, and numeric text never enter the spaCy pipeline.
+    classified_elements = [
+        _element_from_text_without_nlp(
+            text,
+            coordinates=points,
+            coordinate_system=coordinate_system,
+        )
+        for text, points, _ in text_records
+    ]
+    nlp_record_indices = [
+        index for index, element in enumerate(classified_elements) if element is None
+    ]
+
+    # Keep contexts page-scoped and bounded so returned spaCy Docs are released on dense pages.
+    for batch in split_into_batches([text_records[index][0] for index in nlp_record_indices]):
+        batch_indices = nlp_record_indices[batch.start : batch.stop]
+        batch_texts = (text_records[index][0] for index in batch_indices)
+        with batch_process_texts(text for text in batch_texts if is_nlp_candidate(text)):
+            for index in batch_indices:
+                _text, points, _ = text_records[index]
+                classified_elements[index] = _element_from_text_with_nlp(
                     _text,
                     coordinates=points,
                     coordinate_system=coordinate_system,
                 )
-                coordinates_metadata = CoordinatesMetadata(
-                    points=points,
-                    system=coordinate_system,
-                )
-                links = _get_links_from_urls_metadata(urls_metadata, moved_indices)
 
-                element.metadata = ElementMetadata(
-                    filename=filename,
-                    page_number=page_number,
-                    coordinates=coordinates_metadata,
-                    last_modified=metadata_last_modified,
-                    links=links,
-                    languages=languages,
-                )
-                element.metadata.detection_origin = "pdfminer"
-                page_elements.append(element)
+    # Attach metadata in original PDFMiner order after every record has been classified.
+    for text_record, element in zip(text_records, classified_elements, strict=True):
+        if element is None:
+            raise AssertionError("PDFMiner text record was not classified")
+        _, points, links = text_record
+        coordinates_metadata = CoordinatesMetadata(
+            points=points,
+            system=coordinate_system,
+        )
+
+        element.metadata = ElementMetadata(
+            filename=filename,
+            page_number=page_number,
+            coordinates=coordinates_metadata,
+            last_modified=metadata_last_modified,
+            links=links,
+            languages=languages,
+        )
+        element.metadata.detection_origin = "pdfminer"
+        page_elements.append(element)
 
     # Filled AcroForm field values live in widget annotations rather than the page
     # content stream, so pdfminer's layout pass misses them; recover them here.
@@ -1044,11 +1138,46 @@ def pdf_complexity(
         Document-wide cap on array entries traversed (default 1,000,000), charged for
         every slot so non-stream entries count too. Exceeding it logs at warning.
     """
+    complexity, _ = _scan_pdf_complexity(
+        filename=filename,
+        file=file,
+        max_graphics_ops=max_graphics_ops,
+        min_graphics_to_text_ratio=min_graphics_to_text_ratio,
+        min_file_size_bytes=min_file_size_bytes,
+        min_raw_stream_bytes=min_raw_stream_bytes,
+        max_raw_stream_bytes=max_raw_stream_bytes,
+        max_content_stream_array_entries=max_content_stream_array_entries,
+        max_total_stream_bytes=max_total_stream_bytes,
+        max_total_array_entries=max_total_array_entries,
+    )
+    return complexity
+
+
+def _scan_pdf_complexity(
+    filename: str = "",
+    file: Optional[Union[bytes, IO[bytes]]] = None,
+    max_graphics_ops: int = 10_000,
+    min_graphics_to_text_ratio: float = 20.0,
+    min_file_size_bytes: int = DEFAULT_MIN_FILE_SIZE_BYTES,
+    min_raw_stream_bytes: int = DEFAULT_MIN_RAW_STREAM_BYTES,
+    max_raw_stream_bytes: int = DEFAULT_MAX_RAW_STREAM_BYTES,
+    max_content_stream_array_entries: int = DEFAULT_MAX_CONTENT_STREAM_ARRAY_ENTRIES,
+    max_total_stream_bytes: int = DEFAULT_MAX_TOTAL_STREAM_BYTES,
+    max_total_array_entries: int = DEFAULT_MAX_TOTAL_ARRAY_ENTRIES,
+) -> tuple[Optional[PdfComplexity], Optional[PagesToSkip]]:
+    """The result of `pdf_complexity()`, and the pages PDFMiner must skip to read the others.
+
+    There are pages to skip only for a vector-heavy PDF whose every content stream was decoded
+    within the limits, and only if some page is not vector-heavy. In every other case, including
+    a scan cut short by a limit or an error, a complex PDF must not reach PDFMiner at all.
+    """
 
     original_pos: Optional[int] = None
     # -- a vector-heavy page does not end the scan: every later page must still be checked
     # -- against the decoding limits, which take precedence. --
-    vector_heavy = False
+    vector_heavy_pages: set[int] = set()
+    page_object_numbers: list[int] = []
+    every_page_checked = True
 
     try:
         # Preserve file cursor position for file-like inputs
@@ -1066,10 +1195,10 @@ def pdf_complexity(
         elif filename:
             file_size = os.path.getsize(filename)
         else:
-            return None
+            return None, None
 
         if file_size < min_file_size_bytes:
-            return None
+            return None, None
 
         # Build reader
         if file is not None:
@@ -1082,11 +1211,17 @@ def pdf_complexity(
             reader = PdfReader(filename)
 
         if not reader.pages:
-            return None
+            return None, None
 
         total_raw_bytes = 0
         total_array_entries = 0
         for page_index, page in enumerate(reader.pages):
+            page_ref = getattr(page, "indirect_reference", None)
+            if page_ref is None:
+                every_page_checked = False
+            else:
+                page_object_numbers.append(page_ref.idnum)
+
             contents = page.get("/Contents")
             if contents is None:
                 continue
@@ -1097,6 +1232,7 @@ def pdf_complexity(
                 if hasattr(contents, "get_object"):
                     contents = contents.get_object()
             except Exception:
+                every_page_checked = False
                 continue
 
             # Decode raw stream bytes (cheap relative to full ContentStream parsing).
@@ -1111,7 +1247,7 @@ def pdf_complexity(
                         f"{max_content_stream_array_entries}. "
                         "Flagging PDF as too complex for text extraction."
                     )
-                    return PdfComplexity.EXCEEDS_LIMITS
+                    return PdfComplexity.EXCEEDS_LIMITS, None
                 # Charge every slot up front (non-stream entries are traversed too),
                 # so a shared non-stream array can't scale traversal with page count.
                 total_array_entries += len(contents)
@@ -1121,7 +1257,7 @@ def pdf_complexity(
                         f"by page {page_index + 1}. "
                         "Flagging PDF as too complex for text extraction."
                     )
-                    return PdfComplexity.EXCEEDS_LIMITS
+                    return PdfComplexity.EXCEEDS_LIMITS, None
                 # bytearray append is amortized O(1); `bytes +=` was O(n^2).
                 accumulated = bytearray()
                 for item in contents:
@@ -1131,6 +1267,7 @@ def pdf_complexity(
                     try:
                         obj = item.get_object() if isinstance(item, IndirectObject) else item
                         if not hasattr(obj, "get_data"):
+                            every_page_checked = False
                             continue
                         chunk = obj.get_data()
                     except LimitReachedError:
@@ -1138,8 +1275,9 @@ def pdf_complexity(
                             f"Page {page_index + 1} content stream exceeds pypdf's decode "
                             "limit. Flagging PDF as too complex for text extraction."
                         )
-                        return PdfComplexity.EXCEEDS_LIMITS
+                        return PdfComplexity.EXCEEDS_LIMITS, None
                     except Exception:
+                        every_page_checked = False
                         continue
                     total_raw_bytes += len(chunk)
                     if total_raw_bytes > max_total_stream_bytes:
@@ -1148,7 +1286,7 @@ def pdf_complexity(
                             f"bytes by page {page_index + 1}. "
                             "Flagging PDF as too complex for text extraction."
                         )
-                        return PdfComplexity.EXCEEDS_LIMITS
+                        return PdfComplexity.EXCEEDS_LIMITS, None
                     # Check before copying so an oversized stream is never
                     # accumulated into the buffer or regex-scanned.
                     if len(accumulated) + len(chunk) > max_raw_stream_bytes:
@@ -1157,7 +1295,7 @@ def pdf_complexity(
                             f"{max_raw_stream_bytes} bytes. "
                             "Flagging PDF as too complex for text extraction."
                         )
-                        return PdfComplexity.EXCEEDS_LIMITS
+                        return PdfComplexity.EXCEEDS_LIMITS, None
                     accumulated.extend(chunk)
                 raw_data = accumulated
             elif hasattr(contents, "get_data"):
@@ -1168,8 +1306,9 @@ def pdf_complexity(
                         f"Page {page_index + 1} content stream exceeds pypdf's decode "
                         "limit. Flagging PDF as too complex for text extraction."
                     )
-                    return PdfComplexity.EXCEEDS_LIMITS
+                    return PdfComplexity.EXCEEDS_LIMITS, None
                 except Exception:
+                    every_page_checked = False
                     continue
                 total_raw_bytes += len(chunk)
                 if total_raw_bytes > max_total_stream_bytes:
@@ -1178,19 +1317,21 @@ def pdf_complexity(
                         f"bytes by page {page_index + 1}. "
                         "Flagging PDF as too complex for text extraction."
                     )
-                    return PdfComplexity.EXCEEDS_LIMITS
+                    return PdfComplexity.EXCEEDS_LIMITS, None
                 if len(chunk) > max_raw_stream_bytes:
                     logger.info(
                         f"Page {page_index + 1} content stream exceeds "
                         f"{max_raw_stream_bytes} bytes. "
                         "Flagging PDF as too complex for text extraction."
                     )
-                    return PdfComplexity.EXCEEDS_LIMITS
+                    return PdfComplexity.EXCEEDS_LIMITS, None
                 # No copy: the regexes accept bytes and this is not mutated.
                 raw_data = chunk
+            else:
+                every_page_checked = False
 
-            # Skip operator counting for small streams, or once any page is vector-heavy
-            if vector_heavy or len(raw_data) < min_raw_stream_bytes:
+            # Skip operator counting for small streams
+            if len(raw_data) < min_raw_stream_bytes:
                 continue
 
             # Count operators via finditer (not findall) to avoid allocating a match
@@ -1210,13 +1351,13 @@ def pdf_complexity(
                     f"{num_text_ops} text ops (ratio: {ratio:.1f}). "
                     f"Exceeds thresholds (ops: {max_graphics_ops}, "
                     f"ratio: {min_graphics_to_text_ratio}). "
-                    "Flagging PDF as too complex for text extraction."
+                    "Flagging page as too complex for text extraction."
                 )
-                vector_heavy = True
+                vector_heavy_pages.add(page_index)
 
     except Exception as e:
         logger.debug(f"pdf_complexity check failed: {e}")
-        return PdfComplexity.VECTOR_HEAVY if vector_heavy else None
+        every_page_checked = False
 
     finally:
         # Restore original cursor position for file-like inputs
@@ -1228,7 +1369,13 @@ def pdf_complexity(
         ):
             file.seek(original_pos)
 
-    return PdfComplexity.VECTOR_HEAVY if vector_heavy else None
+    if not vector_heavy_pages:
+        return None, None
+    if not every_page_checked or len(vector_heavy_pages) == len(page_object_numbers):
+        return PdfComplexity.VECTOR_HEAVY, None
+    return PdfComplexity.VECTOR_HEAVY, PagesToSkip(
+        indexes=frozenset(vector_heavy_pages), page_object_numbers=tuple(page_object_numbers)
+    )
 
 
 def is_pdf_too_complex(
@@ -1308,6 +1455,7 @@ def _partition_pdf_or_image_local(
     pdf_image_dpi: Optional[int] = None,
     metadata_last_modified: Optional[str] = None,
     pdf_text_extractable: bool = False,
+    pdfminer_skip_pages: Optional[PagesToSkip] = None,
     extract_images_in_pdf: bool = False,
     extract_image_block_types: Optional[list[str]] = None,
     extract_image_block_output_dir: Optional[str] = None,
@@ -1320,8 +1468,8 @@ def _partition_pdf_or_image_local(
     pdf_hi_res_max_pages: Optional[int] = None,
     password: Optional[str] = None,
     pdfminer_config: Optional[PDFMinerConfig] = None,
-    ocr_agent: str = OCR_AGENT_TESSERACT,
-    table_ocr_agent: str = OCR_AGENT_TESSERACT,
+    ocr_agent: Optional[str] = None,
+    table_ocr_agent: Optional[str] = None,
     progress_callback: Optional[ProgressCallback] = None,
     show_progress: bool = False,
     **kwargs: Any,
@@ -1355,6 +1503,10 @@ def _partition_pdf_or_image_local(
         process_data_with_pdfminer,
         process_file_with_pdfminer,
     )
+
+    ocr_agent = require_ocr_agent(ocr_agent, "page")
+    if infer_table_structure:
+        table_ocr_agent = require_ocr_agent(table_ocr_agent, "table")
 
     hi_res_model_name = hi_res_model_name or model_name or default_hi_res_model()
     if pdf_image_dpi is None:
@@ -1401,6 +1553,7 @@ def _partition_pdf_or_image_local(
                 password=password,
                 pdfminer_config=pdfminer_config,
                 rotation_corrections=_rotation_corrections_from_layout(inferred_document_layout),
+                skip_pages=pdfminer_skip_pages,
             )
         except Exception as e:
             logger.debug(e)
@@ -1780,17 +1933,21 @@ def _partition_pdf_or_image_with_ocr_from_image(
     include_page_breaks: bool = False,
     metadata_last_modified: Optional[str] = None,
     sort_mode: str = SORT_MODE_XY_CUT,
+    ocr_agent: Optional[str] = None,
     **kwargs: Any,
 ) -> list[Element]:
     """Extract elements in recognizer order, regardless of the requested sort mode."""
 
-    from unstructured.partition.utils.ocr_models.ocr_interface import OCRAgent
-
     set_partition_document_type(image.format)
-    ocr_agent = OCRAgent.get_agent(language=ocr_languages)
+    if ocr_agent is None:
+        ocr_agent = OCRAgent.get_configured_ocr_agent_module()
+    language = ocr_languages or "eng"
+    if ocr_agent == OCR_AGENT_PADDLE:
+        language = tesseract_to_paddle_language(language)
+    agent = OCRAgent.get_instance(ocr_agent_module=ocr_agent, language=language)
 
     mark_partition_ocr_used()
-    ocr_data = ocr_agent.get_layout_elements_from_image(image=image)
+    ocr_data = agent.get_layout_elements_from_image(image=image)
 
     metadata = ElementMetadata(
         last_modified=metadata_last_modified,

@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import asyncio
+import inspect
 import json
 import os
 import tempfile
+import warnings
 
 import pytest
 
@@ -80,6 +83,52 @@ def test_requires_dependencies_decorator_import_error_multiple():
         test_func()
 
 
+def test_requires_dependencies_decorator_async():
+    @utils.requires_dependencies(dependencies="numpy")
+    async def test_func():
+        import numpy  # noqa: F401
+
+        return "done"
+
+    assert inspect.iscoroutinefunction(test_func)
+    assert asyncio.run(test_func()) == "done"
+
+
+def test_requires_dependencies_decorator_async_import_error():
+    @utils.requires_dependencies(dependencies="not_a_package")
+    async def test_func():
+        import not_a_package  # noqa: F401
+
+    with pytest.raises(ImportError):
+        asyncio.run(test_func())
+
+
+def test_requires_dependencies_decorator_emits_no_deprecation_warning():
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+
+        @utils.requires_dependencies(dependencies="numpy")
+        async def test_func():
+            pass
+
+    assert inspect.iscoroutinefunction(test_func)
+
+
+def test_requires_dependencies_decorator_keeps_legacy_marked_callables_async():
+    async def implementation():
+        return "done"
+
+    def handler():
+        return implementation()
+
+    handler._is_coroutine = asyncio.coroutines._is_coroutine  # pyright: ignore
+
+    decorated = utils.requires_dependencies(dependencies="json")(handler)
+
+    assert inspect.iscoroutinefunction(decorated)
+    assert asyncio.run(decorated()) == "done"
+
+
 def test_requires_dependencies_decorator_in_class():
     @utils.requires_dependencies(dependencies="numpy")
     class TestClass:
@@ -102,7 +151,7 @@ def test_first_raises_if_empty(iterator):
 
 @pytest.mark.parametrize("iterator", [[0], (0,), range(1)])
 def test_only_gives_only(iterator):
-    assert utils.first(iterator) == 0
+    assert utils.only(iterator) == 0
 
 
 @pytest.mark.parametrize("iterator", [[0, 1], (0, 1), range(10)])
@@ -538,3 +587,29 @@ def test_is_temp_file_path_is_not_a_name_prefix_test(monkeypatch, tmp_path):
     file_path = os.path.join(sibling, "page.csv")
 
     assert utils.is_temp_file_path(file_path) is False
+
+
+@pytest.mark.parametrize("temp_dir", ["cache", "{cwd}/work/../cache"])
+def test_is_temp_file_path_detects_a_new_temp_file_when_the_temp_dir_is_not_normalized(
+    monkeypatch, tmp_path, temp_dir
+):
+    """`GLOBAL_WORKING_DIR` can be relative or contain "..", but temp files have absolute paths."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "cache").mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", temp_dir.format(cwd=tmp_path))
+
+    with tempfile.NamedTemporaryFile() as file:
+        assert utils.is_temp_file_path(file.name) is True
+    assert utils.is_temp_file_path(str(tmp_path / "page.csv")) is False
+
+
+def test_is_temp_file_path_does_not_raise_when_the_working_directory_is_gone(monkeypatch):
+    """A relative temp dir has no absolute form then, but a document elsewhere is still readable."""
+
+    def getcwd():
+        raise FileNotFoundError("the working directory was deleted")
+
+    monkeypatch.setattr(tempfile, "tempdir", "cache")
+    monkeypatch.setattr(os, "getcwd", getcwd)
+
+    assert utils.is_temp_file_path("/data/page.csv") is False

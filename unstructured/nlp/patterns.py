@@ -8,6 +8,16 @@ US_PHONE_NUMBERS_PATTERN = (
     r"(?:\+?(\d{1,3}))?[-. (]*(\d{3})?[-. )]*(\d{3})[-. ]*(\d{4})(?: *x(\d+))?\s*$"
 )
 US_PHONE_NUMBERS_RE = re.compile(US_PHONE_NUMBERS_PATTERN)
+# A number with its area code and separators, anywhere in a section of text. The pattern above
+# only matches at the end of the text. The lookarounds skip country codes and parts of longer IDs.
+# Area codes and exchanges start with 2-9.
+US_PHONE_NUMBERS_IN_TEXT_RE = re.compile(
+    r"(?<![\w+.-])(?<!\d[^\S\r\n])(?<!\d[^\S\r\n]{2})"
+    r"(?<!\+\d\d\)[^\S\r\n])(?<!\+\d{3}\)[^\S\r\n])(?<!\(0\)[^\S\r\n])"
+    r"(?<!\(0\))(?<!\+\d\d\))(?<!\+\d{3}\))"
+    r"(?:\+?1[-. ]?)?(?:\([2-9]\d{2}\)[-. ]?|[2-9]\d{2}[-. ])[2-9]\d{2}[-. ]\d{4}(?: *x\d+)?"
+    r"(?![\w-]|\.\d|[^\S\r\n]+\d{3})"
+)
 
 # NOTE(robinson) - Based on this regex from regex101. Regex was updated to run fast
 # and avoid catastrophic backtracking
@@ -137,7 +147,31 @@ ONE_LINE_BREAK_PARAGRAPH_PATTERN_RE = re.compile(ONE_LINE_BREAK_PARAGRAPH_PATTER
 # NOTE(Abhishek-B-R) - The digit lookarounds keep the octet ranges honest: without them
 # "256.1.1.1" matched as "56.1.1.1" and "1234.5.6.7" as "234.5.6.7".
 _IPV4_OCTET = r"(?:25[0-5]|2[0-4]\d|1\d{2}|[1-9]?\d)"
+
+# An IPv6 address has eight groups, or fewer when "::" stands for the zero groups left out.
+_IPV6_GROUP = r"[0-9A-Fa-f]{1,4}"
+_IPV6_FORMS = [
+    rf"(?:{_IPV6_GROUP}:){{7}}(?:{_IPV6_GROUP}|:)",
+    *(
+        rf"(?:{_IPV6_GROUP}:){{{n}}}:(?:{_IPV6_GROUP}(?::{_IPV6_GROUP}){{0,{6 - n}}})?"
+        for n in range(1, 7)
+    ),
+    rf"::{_IPV6_GROUP}(?::{_IPV6_GROUP}){{0,6}}",
+]
+# A label such as "IPv6:" or "source:" can end in characters that also look like part of an address,
+# so it's recognized by the letter outside a-f before them.
+_AFTER_LABEL = "|".join(rf"(?<=[G-Zg-z][0-9A-Fa-f]{{{n}}}:)" for n in range(1, 5))
+
+# The boundaries reject part of a longer value, but allow an address right after a label. An address
+# needs a digit, so that names in code such as "Ada::Cafe" don't match.
+# In ":::80" the last colon separates the port from "::", so "::80" isn't an address there.
+_NOT_A_PORT = r"(?!(?<=\W:)::)(?!(?<=^:)::)"
+_IPV6_ADDRESS = (
+    rf"(?:{_AFTER_LABEL}|(?<![\w.])(?<![0-9A-Fa-f:]:){_NOT_A_PORT})(?=[A-Fa-f:]*\d)"
+    rf"(?:{'|'.join(_IPV6_FORMS)})(?:%\w+(?:-\w+)*(?:\.\d+){{0,2}})?(?!\w|:[\w:]|\.\d)"
+)
 IP_ADDRESS_PATTERN = (
+    _IPV6_ADDRESS,
     rf"(?<!\d){_IPV4_OCTET}(?:\.{_IPV4_OCTET}){{3}}(?!\d)",
     "[a-z0-9]{4}::[a-z0-9]{4}:[a-z0-9]{4}:[a-z0-9]{4}:[a-z0-9]{4}%?[0-9]*",
 )
@@ -154,8 +188,22 @@ EMAIL_DATETIMETZ_PATTERN = (
 )
 EMAIL_DATETIMETZ_PATTERN_RE = re.compile(EMAIL_DATETIMETZ_PATTERN)
 
-EMAIL_ADDRESS_PATTERN = r"[a-z0-9\.\-+_]+@[a-z0-9\.\-+_]+\.[a-z]+"
+# NOTE - an apostrophe is part of the local part only after a letter or digit ("o'brien"), so the
+# quotes around 'someone@example.com' are still left out.
+EMAIL_ADDRESS_PATTERN = (
+    r"[a-z0-9\.\-+_]++(?:(?<=[a-z0-9])'[a-z0-9\.\-+_]++)*+@[a-z0-9\.\-+_]+\.[a-z]+"
+)
 EMAIL_ADDRESS_PATTERN_RE = re.compile(EMAIL_ADDRESS_PATTERN)
+
+# NOTE - in a string literal such as b'jane@example.com', E'jane@example.com' or the option value
+# -f'jane@example.com' the first quote opens the literal, so what precedes it is not part of the
+# address. Group 1 is the address in such a literal (its closing quote has to follow directly, or
+# after escapes such as \r\n), group 2 any other address.
+EMAIL_ADDRESS_EXTRACTION_PATTERN_RE = re.compile(
+    r"(?<![a-z0-9\.\-+_'])(?:-[a-z]|[befnrtu]|br|rb|fr|rf|rt|tr)'"
+    rf"((?>{EMAIL_ADDRESS_PATTERN}))(?=(?:\\[a-z])*'(?!\w))"
+    rf"|({EMAIL_ADDRESS_PATTERN})"
+)
 
 ENDS_IN_PUNCT_PATTERN = r"[^\w\s]\Z"
 ENDS_IN_PUNCT_RE = re.compile(ENDS_IN_PUNCT_PATTERN)
@@ -180,12 +228,19 @@ JSON_PATTERN = r"(?s)\{(?=.*:).*?(?:\}|$)|\[(?s:.*?)\](?:$|,|\])"
 # taken from https://stackoverflow.com/a/3845829/12406158
 VALID_JSON_CHARACTERS = r"[,:{}\[\]0-9.\-+Eaeflnr-u \n\r\t]"
 
+# a query string character, stopping where a comma or semicolon separates the next URL
+_IMAGE_QUERY_CHAR = r"(?:(?![,;]https?://)[a-z0-9\-._~%!$&*+,;=:@/?])"
+
 IMAGE_URL_PATTERN = (
     r"(?i)https?://"
     r"(?:[a-z0-9$_@.&+!*\\(\\),%-])+"
     r"(?::\d+)?"  # optional port
     r"(?:/[a-z0-9$_@.&+!*\\(\\),%~-]*)*"
     r"\.(?:jpg|jpeg|png|gif|bmp|heic)"
+    # optional query string, such as the signature of a signed URL. Brackets are kept only in
+    # pairs, and it does not end in punctuation, which belongs to the surrounding text
+    rf"(?:\?(?:{_IMAGE_QUERY_CHAR}|\({_IMAGE_QUERY_CHAR}*\)|\[{_IMAGE_QUERY_CHAR}*\])*"
+    r"(?<![.,;:!?*]))?"
 )
 
 # NOTE(klaijan) - only supports one level numbered list for now

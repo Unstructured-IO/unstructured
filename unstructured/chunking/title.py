@@ -5,19 +5,27 @@ Main entry point is the `@add_chunking_strategy()` decorator.
 
 from __future__ import annotations
 
+from copy import copy
 from functools import cached_property
+from itertools import chain, groupby
 from typing import Iterable, Iterator, Optional
 
 from unstructured.chunking.base import (
-    CHUNK_MULTI_PAGE_DEFAULT,
     BoundaryPredicate,
     ChunkingOptions,
     PreChunkCombiner,
     PreChunker,
+    _iter_pre_chunk_outputs,
     is_on_next_page,
     is_title,
 )
-from unstructured.documents.elements import Element
+from unstructured.documents.elements import (
+    TYPE_TO_TEXT_ELEMENT_MAP,
+    CheckBox,
+    Element,
+    Table,
+    TableChunk,
+)
 
 
 def chunk_by_title(
@@ -34,6 +42,7 @@ def chunk_by_title(
     overlap_all: Optional[bool] = None,
     tokenizer: Optional[str] = None,
     repeat_table_headers: Optional[bool] = None,
+    skip_element_types: Optional[list[str]] = None,
     skip_table_chunking: Optional[bool] = None,
     isolate_table: Optional[bool] = None,
 ) -> list[Element]:
@@ -42,6 +51,9 @@ def chunk_by_title(
     Splits off into a new CompositeElement when a title is detected or if metadata changes, which
     happens when page numbers or sections change. Cuts off sections once they have exceeded a
     character length of max_characters (or token count of max_tokens).
+
+    Text from different source documents, like an email message and each of its attachments, is
+    never combined into one chunk or carried into another as overlap.
 
     Parameters
     ----------
@@ -69,6 +81,9 @@ def chunk_by_title(
     multipage_sections
         If True, sections can span multiple pages. Defaults to True. If False, a chunk never
         contains elements from two different pages, including when small sections are combined.
+        Each unsplit text chunk then gets a bounding box if all its text elements have
+        coordinates in the same system on the same source page. The box can enclose unrelated
+        text on multi-column pages. Chunks with overlap from an earlier chunk have no box.
     new_after_n_chars
         Cuts off new sections once they reach a length of n characters (soft max). Defaults to
         `max_characters` when not specified, which effectively disables any soft window.
@@ -92,6 +107,17 @@ def chunk_by_title(
     repeat_table_headers
         Default: `True`. When `True`, repeated table-header behavior is enabled for chunked table
         continuations. Specify `False` to opt out and preserve legacy table-chunk behavior.
+    skip_element_types
+        Keep selected elements separate and in order, even when they exceed the chunk size.
+        Use case-sensitive element categories (e.g. `"Table"`, `"UncategorizedText"`), or
+        `"CheckBox"`. Only `"Figure"` and `"Picture"` are aliases, both for `"Image"`.
+        Invalid names raise `ValueError`. By default no types are skipped.
+
+        Text on either side is chunked independently, without overlap across skipped elements.
+        A passed-through element keeps its `parent_id` only if that parent was passed through
+        earlier. With `include_orig_elements=True`, a run containing only textless elements
+        also passes through, since no chunk can hold its originals. With
+        `include_orig_elements=False`, explicitly select `"Image"` to retain textless images.
     skip_table_chunking
         Default: `False`. When `True`, `Table` elements are passed through unchanged without
         being split into `TableChunk` elements, regardless of their size.
@@ -113,6 +139,7 @@ def chunk_by_title(
         overlap_all=overlap_all,
         tokenizer=tokenizer,
         repeat_table_headers=repeat_table_headers,
+        skip_element_types=skip_element_types,
         skip_table_chunking=skip_table_chunking,
         isolate_table=isolate_table,
     )
@@ -133,6 +160,7 @@ def iter_chunks_by_title(
     overlap_all: Optional[bool] = None,
     tokenizer: Optional[str] = None,
     repeat_table_headers: Optional[bool] = None,
+    skip_element_types: Optional[list[str]] = None,
     skip_table_chunking: Optional[bool] = None,
     isolate_table: Optional[bool] = None,
 ) -> Iterator[Element]:
@@ -174,6 +202,7 @@ def iter_chunks_by_title(
         overlap_all=overlap_all,
         tokenizer=tokenizer,
         repeat_table_headers=repeat_table_headers,
+        skip_element_types=skip_element_types,
         skip_table_chunking=skip_table_chunking,
         isolate_table=isolate_table,
     )
@@ -191,15 +220,60 @@ def _iter_chunks_by_title(
     elements: Iterable[Element], opts: _ByTitleChunkingOptions
 ) -> Iterator[Element]:
     """Lazy implementation of actual "by-title" chunking, shared with `_chunk_by_title`."""
+    skip_types = opts.skip_element_types
+    if not skip_types:
+        yield from _iter_section_chunks(elements, opts)
+        return
+
+    def should_skip(element: Element) -> bool:
+        """Match the serialized type, including checkboxes which lack a distinct category."""
+        category = "CheckBox" if isinstance(element, CheckBox) else element.category
+        return category in skip_types or (opts.skip_table_chunking and isinstance(element, Table))
+
+    # -- Keep only IDs, not the passed-through elements or their image payloads.
+    passed_ids: set[str] = set()
+    for skip, group in groupby(elements, key=should_skip):
+        if not skip and opts.include_orig_elements:
+            skip, group = _check_textless_run(group)
+        if not skip:
+            yield from _iter_section_chunks(group, opts)
+            continue
+
+        for element in group:
+            element_id = element.id
+            parent_id = element.metadata.parent_id
+            if parent_id is not None and parent_id not in passed_ids:
+                element = copy(element)
+                element.metadata = copy(element.metadata)
+                element.metadata.parent_id = None
+            passed_ids.add(element_id)
+            yield element
+            del element
+
+
+def _check_textless_run(group: Iterator[Element]) -> tuple[bool, Iterator[Element]]:
+    """Return whether the run needs passing through and replay the prefix read to find out.
+
+    Look ahead only to the first chunkable element. A table can produce a chunk from HTML alone.
+    """
+    prefix: list[Element] = []
+    for element in group:
+        prefix.append(element)
+        if element.text.strip() or isinstance(element, Table):
+            # -- Pass the iterator so chain releases the prefix as soon as it is consumed.
+            return False, chain(iter(prefix), group)
+    return True, iter(prefix)
+
+
+def _iter_section_chunks(
+    elements: Iterable[Element], opts: _ByTitleChunkingOptions
+) -> Iterator[Element]:
+    """Chunk one uninterrupted run so combining and overlap cannot cross a skipped element."""
     pre_chunks = PreChunkCombiner(
         PreChunker.iter_pre_chunks(elements, opts), opts=opts
     ).iter_combined_pre_chunks()
 
-    for pre_chunk in pre_chunks:
-        yield from pre_chunk.iter_chunks()
-        # -- release the emitted pre-chunk before advancing, as basic chunking does, so the
-        # -- elements held at a transition are the combiner's inherent two pre-chunks, not three
-        del pre_chunk
+    yield from _iter_pre_chunk_outputs(pre_chunks)
 
 
 class _ByTitleChunkingOptions(ChunkingOptions):
@@ -217,12 +291,30 @@ class _ByTitleChunkingOptions(ChunkingOptions):
     """
 
     @cached_property
+    def skip_element_types(self) -> frozenset[str]:
+        """Accept serialized categories and explicit image aliases, not raw layout labels."""
+        names = self._kwargs.get("skip_element_types")
+        if names is None:
+            return frozenset()
+        if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+            raise ValueError("'skip_element_types' must be a list of element type names")
+        categories = {cls.category for cls in TYPE_TO_TEXT_ELEMENT_MAP.values()}
+        categories.update(("CheckBox", TableChunk.category))
+        resolved = frozenset("Image" if name in ("Figure", "Picture") else name for name in names)
+        unknown = resolved - categories
+        if unknown:
+            raise ValueError(
+                f"Unknown type(s) in 'skip_element_types': {', '.join(sorted(unknown))}"
+            )
+        return resolved
+
+    @property
     def boundary_predicates(self) -> tuple[BoundaryPredicate, ...]:
         """The semantic-boundary detectors to be applied to break pre-chunks.
 
         For the `by_title` strategy these are sections indicated by a title (section-heading), an
         explicit section metadata item (only present for certain document types), and optionally
-        page boundaries.
+        page boundaries. Each run between skipped elements needs its own page tracker.
         """
 
         def iter_boundary_predicates() -> Iterator[BoundaryPredicate]:
@@ -262,16 +354,13 @@ class _ByTitleChunkingOptions(ChunkingOptions):
         arg_value = self._kwargs.get("combine_text_under_n_chars")
         return self.hard_max if arg_value is None else arg_value
 
-    @cached_property
-    def multipage_sections(self) -> bool:
-        """When False, break pre-chunks on page-boundaries."""
-        arg_value = self._kwargs.get("multipage_sections")
-        return CHUNK_MULTI_PAGE_DEFAULT if arg_value is None else bool(arg_value)
-
     def _validate(self) -> None:
         """Raise ValueError if request option-set is invalid."""
         # -- start with base-class validations --
         super()._validate()
+
+        # -- validate and snapshot the caller's list before lazy iteration starts --
+        _ = self.skip_element_types
 
         # -- `combine_text_under_n_chars == 0` is valid (suppresses chunk combination)
         # -- but a negative value is not
