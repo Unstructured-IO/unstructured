@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import io
 import math
+import re
 import struct
 import warnings
 import zipfile
@@ -108,7 +110,8 @@ def partition_xlsx(
     Empty cells and empty strings remain missing. Unless include_cell_errors is enabled, Excel
     error cells retain the engine's existing behavior. Formula caches are not recalculated.
     Numeric and boolean cells retain their values when a column
-    also contains blanks or text. Excel display formats such as currencies are not applied.
+    also contains blanks or text. Excel display formats such as currencies are not applied. An
+    XLSX date is written as "2026-01-02", without a time, when its format shows only the date.
     """
     opts = _XlsxPartitionerOptions(
         file_path=filename,
@@ -273,6 +276,29 @@ def _cell_for_display(value: Any) -> Any:
         # like empty cells so they cannot promote an otherwise integer column to floats. --
         return "" if math.isnan(value) else str(value)
     return value
+
+
+# -- the parts of a number format that are not date or time codes: quoted text, a locale, color or
+# -- elapsed time in brackets, and a character that is escaped, skipped or repeated --
+_FORMAT_LITERAL_RE = re.compile(r'"[^"]*"|\[[^\]]*\]|[\\_*].')
+# -- a section used only for some values, like "[<1]" --
+_FORMAT_CONDITION_RE = re.compile(r"\[[<>=]")
+
+# -- the most characters Excel allows in a number format. openpyxl reads a longer one from the file,
+# -- and matching many unclosed brackets takes quadratic time --
+_NUMBER_FORMAT_MAX_CHARS = 255
+
+
+def _is_date_only_format(number_format: str) -> bool:
+    """Whether a cell with this Excel number format shows the date of its value and no time.
+
+    A format longer than Excel allows is not parsed, so its cells keep their time. So do those of a
+    format with a condition, like "[<1]", where the value decides which section is shown.
+    """
+    if len(number_format) > _NUMBER_FORMAT_MAX_CHARS or _FORMAT_CONDITION_RE.search(number_format):
+        return False
+    codes = _FORMAT_LITERAL_RE.sub("", number_format).partition(";")[0].lower()
+    return any(c in codes for c in "dy") and not any(c in codes for c in "hs")
 
 
 class ExcelWorkbookReader:
@@ -828,6 +854,8 @@ class _RowCompactingOpenpyxlReader(OpenpyxlReader):
         self._compact_empty_rows = compact_empty_rows
         self._for_display = for_display
         self._preserve_error_cells = preserve_error_cells
+        # -- many cells share a number format, so each one is parsed once per workbook --
+        self._date_only_by_format: dict[str, bool] = {}
 
     def _convert_cell(self, cell: Any) -> Any:
         if self._preserve_error_cells and cell.value is not None and cell.data_type == TYPE_ERROR:
@@ -836,7 +864,25 @@ class _RowCompactingOpenpyxlReader(OpenpyxlReader):
         # before Pandas expands a large whole-valued double into a long integer.
         if self._for_display and isinstance(cell.value, float) and abs(cell.value) > 2**53:
             return str(cell.value).removesuffix(".0")
+        # Excel stores a date as a day at midnight, which openpyxl reads as a `datetime`. Only the
+        # cell's number format tells it apart from a point in time, and Pandas does not keep that.
+        if (
+            self._for_display
+            and isinstance(cell.value, dt.datetime)
+            and cell.value.time() == dt.time()
+            and self._shows_only_a_date(cell)
+        ):
+            return cell.value.date()
         return super()._convert_cell(cell)
+
+    def _shows_only_a_date(self, cell: Any) -> bool:
+        try:
+            number_format = cell.number_format
+        except IndexError:  # -- the cell's style is not in the workbook --
+            return False
+        if number_format not in self._date_only_by_format:
+            self._date_only_by_format[number_format] = _is_date_only_format(number_format)
+        return self._date_only_by_format[number_format]
 
     def get_sheet_data(self, sheet: Any, file_rows_needed: int | None = None) -> list[list[Any]]:
         if not self._compact_empty_rows or file_rows_needed is not None:
