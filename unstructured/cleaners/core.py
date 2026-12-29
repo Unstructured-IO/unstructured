@@ -109,20 +109,14 @@ def clean_ligatures(text) -> str:
     return cleaned_text
 
 
-def group_bullet_paragraph(paragraph: str) -> list:
-    """Groups paragraphs with bullets that have line breaks for visual/formatting purposes.
-    For example:
+def group_bullet_paragraph(paragraph: str) -> list[str]:
+    """Join wrapped lines within each bullet and return a list of bullet items.
 
-    '''○ The big red fox
-    is walking down the lane.
+    For `Text.apply()` or a loader that expects a single string, use
+    `group_broken_paragraphs` instead. It also handles bulleted text.
 
-    ○ At the end of the lane
-    the fox met a friendly bear.'''
-
-    Gets converted to
-
-    '''○ The big red fox is walking down the lane.
-    ○ At the end of the land the fox met a bear.'''
+    >>> group_bullet_paragraph("• Red\\nfox\\n• Friendly\\nbear")
+    ['• Red fox ', '• Friendly bear']
     """
     paragraph_pattern_re = re.compile(PARAGRAPH_PATTERN)
 
