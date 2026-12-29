@@ -99,6 +99,35 @@ def test_chunking_does_not_run_the_sentence_model_unless_asked(monkeypatch: pyte
     assert len(chunk_elements([NarrativeText("Fits.")], split_on_sentences=True)) == 1
 
 
+# -- list numbers and unusual characters --------------------------------------------------------
+
+
+@pytest.mark.parametrize("label", ["{}.", "3.{}.", "Section {}."])
+def test_a_list_number_stays_with_its_item(label: str):
+    items = [
+        f"{label.format(i)} The supplier shall deliver the {noun} to the address in the order."
+        for i, noun in enumerate(["goods", "spare parts", "manuals", "tools"] * 6, start=1)
+    ]
+
+    chunks = _texts(
+        chunk_elements([Text(" ".join(items))], max_characters=200, split_on_sentences=True)
+    )
+
+    assert len(chunks) > 5
+    assert " ".join(chunks) == " ".join(items)
+    # -- every chunk begins with the number of an item and ends with the end of one --
+    assert all(any(c.startswith(item) for item in items) for c in chunks)
+
+
+def test_it_accepts_a_lone_surrogate():
+    text = "One is here. \ud800 two is here. " * 8
+
+    chunks = _texts(chunk_elements([Text(text)], max_characters=60, split_on_sentences=True))
+
+    assert len(chunks) > 1
+    assert " ".join(chunks) == text.strip()
+
+
 # -- limits and fallback -------------------------------------------------------------------------
 
 

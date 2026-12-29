@@ -584,6 +584,27 @@ def test_the_install_lock_serializes_separate_process_groups(tmp_path: Path):
         ),
         ("Unfinished at the end. And then", ["Unfinished at the end."]),
         ("第一句。「第二句！」第三句", ["第一句。", "「第二句！」"]),
+        ("هل أنت بخير؟ نعم.", ["هل أنت بخير؟", "نعم."]),
+        ("یہ پہلا جملہ ہے۔ یہ دوسرا ہے۔", ["یہ پہلا جملہ ہے۔", "یہ دوسرا ہے۔"]),
+        # -- a list number or section label belongs with the text after it --
+        (
+            "The buyer pays on delivery. 2. The supplier shall insure the goods.",
+            ["The buyer pays on delivery.", "2. The supplier shall insure the goods."],
+        ),
+        ("The terms are: 1. The buyer pays.", ["The terms are: 1. The buyer pays."]),
+        (
+            "a. The buyer pays.\nb. The seller ships.",
+            ["a. The buyer pays.", "b. The seller ships."],
+        ),
+        (
+            "Section 5. The lease ends in May. IV. The tenant leaves.",
+            ["Section 5. The lease ends in May.", "IV. The tenant leaves."],
+        ),
+        # -- but a sentence can end with a number --
+        ("The answer is 5. We agree.", ["The answer is 5.", "We agree."]),
+        ("It weighs approx. 5 kg in total. OK.", ["It weighs approx. 5 kg in total.", "OK."]),
+        # -- a lone surrogate, which spaCy rejects, doesn't raise or shift the offsets --
+        ("One \ud800 is here. Two is here.", ["One \ud800 is here.", "Two is here."]),
     ],
 )
 def test_sentence_ends(text: str, expected: list[str]):

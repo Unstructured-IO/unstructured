@@ -343,15 +343,32 @@ def sent_tokenize(text: str) -> List[str]:
     return list(_tokenize_for_cache(text))
 
 
+# -- Full-width, Devanagari, Arabic and Urdu marks only ever end a sentence, so no model is needed
+# -- for these. The English model doesn't recognize them. --
+_UNAMBIGUOUS_CLOSERS: Final[str] = r"\u3002\uff01\uff1f\uff61\u0964\u0965\u061f\u06d4"
+_CLOSING_QUOTES: Final[str] = r"\"'\u201d\u2019\u00bb)\]\u300d\u300f\uff09"
+_UNAMBIGUOUS_SENTENCE_CLOSE: Final[re.Pattern[str]] = re.compile(
+    rf"[{_UNAMBIGUOUS_CLOSERS}]+[{_CLOSING_QUOTES}]*"
+)
 # -- The closing punctuation of a sentence, including any quote or bracket that follows it. --
 _SENTENCE_CLOSE: Final[re.Pattern[str]] = re.compile(
-    r"""[.!?\u2026\u3002\uff01\uff1f\uff61\u0964\u0965]["'\u201d\u2019\u00bb)\]\u300d\u300f\uff09]*\Z"""
+    rf"[.!?\u2026{_UNAMBIGUOUS_CLOSERS}][{_CLOSING_QUOTES}]*\Z"
 )
-# -- Full-width and Devanagari marks only ever end a sentence, so no model is needed for these. The
-# -- English model doesn't recognize them. --
-_UNAMBIGUOUS_SENTENCE_CLOSE: Final[re.Pattern[str]] = re.compile(
-    r"""[\u3002\uff01\uff1f\uff61\u0964\u0965]+["'\u201d\u2019\u00bb)\]\u300d\u300f\uff09]*"""
+# -- The number or label of a list item or section. The model takes its period for the end of a
+# -- sentence, but it belongs with the text after it. It is only a label at the start of a line or
+# -- sentence or after a colon, so "The answer is 5." is still a sentence. --
+_TRAILING_LABEL: Final[re.Pattern[str]] = re.compile(
+    rf"""
+    (?: \A | \n | [.!?:;\u2026{_UNAMBIGUOUS_CLOSERS}][{_CLOSING_QUOTES}]*\s )\s*
+    (?P<label>
+      (?: (?:Section|Sec\.|Article|Art\.|No\.)\s* )?
+      (?: \d+(?:\.\d+)* | [A-Za-z] | [IVXLivxl]+ )
+      [.)]
+    )\Z
+    """,
+    re.VERBOSE,
 )
+_SURROGATE: Final[re.Pattern[str]] = re.compile(r"[\ud800-\udfff]")
 
 
 def sentence_ends(text: str) -> List[int]:
@@ -359,14 +376,25 @@ def sentence_ends(text: str) -> List[int]:
 
     `text[:offset]` includes the closing punctuation of the sentence but not the whitespace after
     it. A sentence is only reported when it has closing punctuation, because where the model breaks
-    unpunctuated text is a guess.
+    unpunctuated text is a guess. A list number or section label is not a sentence by itself.
+
+    Known limit: a German ordinal ("am 3. Mai") can be taken for the end of a sentence.
     """
     ends = {match.end() for match in _UNAMBIGUOUS_SENTENCE_CLOSE.finditer(text)}
     if any(ch in text for ch in ".!?\u2026"):
-        for sent in _process(text).sents:
+        # -- spaCy raises on a lone surrogate, the replacement has the same length --
+        for sent in _process(_SURROGATE.sub("\ufffd", text)).sents:
             end = sent.end_char
-            is_at_space = end == len(text) or text[end].isspace()
-            if is_at_space and _SENTENCE_CLOSE.search(text, max(0, end - 8), end):
+            if end < len(text) and not text[end].isspace():
+                continue
+            window_start = max(0, end - 40)
+            label = _TRAILING_LABEL.search(text[window_start:end])
+            if label:
+                # -- the sentence before the label, if any, is what ends here --
+                end = len(text[: window_start + label.start("label")].rstrip())
+            elif text.endswith("approx.", 0, end):
+                continue
+            if _SENTENCE_CLOSE.search(text, max(0, end - 8), end):
                 ends.add(end)
     return sorted(ends)
 
