@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import os
+import re
 from functools import cached_property
 from typing import IO, Any, Callable, Iterator, List, Literal, Optional, cast
 
@@ -32,6 +33,30 @@ from unstructured.partition.html.transformations import (
 from unstructured.safe_http import safe_get
 from unstructured.telemetry import partition_runtime_telemetry
 from unstructured.utils import is_temp_file_path
+
+# -- numeric references to the C1 control characters: 128-159, or 0x80-0x9F in hex. As in browsers,
+# -- the semicolon is optional. --
+_C1_REFERENCE_RE = re.compile(
+    r"&#(?:0*(?P<dec>12[89]|1[34][0-9]|15[0-9])(?![0-9])"
+    r"|[xX]0*(?P<hex>[89][0-9a-fA-F])(?![0-9a-fA-F]));?"
+)
+
+
+def _replace_c1_references(html_text: str) -> str:
+    """`html_text` with references such as "&#146;" and "&#x92;" changed to the character meant.
+
+    The HTML standard reads these numbers as Windows-1252, so "&#146;" is a curly apostrophe, but
+    lxml reads them as control characters. A number Windows-1252 does not define is left as is.
+    """
+
+    def replace(match: re.Match[str]) -> str:
+        code = int(match["dec"]) if match["dec"] else int(match["hex"], 16)
+        try:
+            return bytes([code]).decode("cp1252")
+        except UnicodeDecodeError:
+            return match[0]
+
+    return _C1_REFERENCE_RE.sub(replace, html_text)
 
 
 @partition_runtime_telemetry("html")
@@ -293,7 +318,7 @@ class _HtmlPartitioner:
         """The root HTML element."""
         # NOTE(scanny) - get `html_text` first so any encoding error raised is not confused with a
         # recoverable parsing error.
-        html_text = self._opts.html_text
+        html_text = _replace_c1_references(self._opts.html_text)
 
         # -- lxml implicitly closes <s> and <strike> at a <p>, leaving struck paragraphs
         # -- outside the tag. Remove the subtrees before lxml can move their contents. --
