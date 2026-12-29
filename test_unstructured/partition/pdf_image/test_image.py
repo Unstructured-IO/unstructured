@@ -1225,12 +1225,6 @@ def test_check_image_max_pixels_exceeded_leaves_a_rejected_file_open_at_its_posi
             "_partition_pdf_or_image_with_ocr",
             False,
         ),
-        (
-            PartitionStrategy.OCR_ONLY,
-            "unstructured_pytesseract",
-            "_partition_pdf_or_image_local",
-            True,
-        ),
     ],
 )
 def test_partition_image_measures_every_frame_only_for_hi_res(
@@ -1251,6 +1245,26 @@ def test_partition_image_measures_every_frame_only_for_hi_res(
     pdf.partition_pdf_or_image(file_path, is_image=True, strategy=strategy)
 
     check_.assert_called_once_with(filename=file_path, file=None, all_frames=expected_all_frames)
+
+
+def test_ocr_only_image_without_ocr_does_not_fall_back_to_hi_res(mocker, monkeypatch):
+    monkeypatch.delenv("OCR_AGENT", raising=False)
+    mocker.patch(
+        "unstructured.partition.strategies.dependency_exists",
+        side_effect=lambda name: name != "unstructured_pytesseract",
+    )
+    check = mocker.patch.object(pdf, "check_image_max_pixels_exceeded", side_effect=AssertionError)
+    infer = mocker.patch.object(layout, "process_file_with_model", side_effect=AssertionError)
+
+    with pytest.raises(ValueError, match="pytesseract"):
+        pdf.partition_pdf_or_image(
+            example_doc_path("img/layout-parser-paper-fast.jpg"),
+            is_image=True,
+            strategy=PartitionStrategy.OCR_ONLY,
+        )
+
+    check.assert_not_called()
+    infer.assert_not_called()
 
 
 def test_partition_pdf_does_not_apply_the_image_pixel_limit(mocker: MockFixture):

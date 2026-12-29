@@ -1,6 +1,7 @@
 import base64
 import csv
 import json
+import logging
 import os
 import pathlib
 import platform
@@ -122,6 +123,111 @@ def test_elements_from_dicts():
         ListItem(text="Blurb3"),
         ListItem(text="Blurb4"),
     ]
+
+
+def test_elements_from_dicts_warns_once_about_skipped_types(caplog: pytest.LogCaptureFixture):
+    element_dicts = [
+        {"text": "Blurb1", "type": "NarrativeText"},
+        {"text": "secret text", "type": "FromTheFuture"},
+        {"text": "secret text", "type": "FromTheFuture"},
+        {"text": "secret text"},
+    ]
+
+    with caplog.at_level(logging.WARNING, logger="unstructured"):
+        elements = base.elements_from_dicts(element_dicts)
+
+    assert elements == [NarrativeText(text="Blurb1")]
+    assert [r.getMessage() for r in caplog.records] == [
+        "Skipped 3 element(s) with a missing or unrecognized type: 'FromTheFuture' (2), missing (1)"
+    ]
+
+
+def test_elements_from_dicts_bounds_the_skipped_type_it_logs(caplog: pytest.LogCaptureFixture):
+    element_dicts = [
+        {"text": "a", "type": "x" * 1_000_000},
+        {"text": "b", "type": "x" * 1_000_000},
+        {"text": "c", "type": "y" * 64},
+        {"text": "d", "type": 10**1000},
+    ]
+
+    with caplog.at_level(logging.WARNING, logger="unstructured"):
+        elements = base.elements_from_dicts(element_dicts)
+
+    assert elements == []
+    assert [r.getMessage() for r in caplog.records] == [
+        "Skipped 4 element(s) with a missing or unrecognized type: "
+        f"'{'x' * 64}'... (2), '{'y' * 64}' (1), int (1)"
+    ]
+
+
+def _dict_with_orig_elements(*types: str) -> dict:
+    """An element-dict whose `orig_elements` holds one element of each of `types`."""
+    orig_elements = json.dumps([{"text": "secret text", "type": type_} for type_ in types])
+    payload = base64.b64encode(zlib.compress(orig_elements.encode())).decode()
+    return {"text": "chunk", "type": "CompositeElement", "metadata": {"orig_elements": payload}}
+
+
+@pytest.mark.parametrize("entry", ["dicts", "partition-json", "partition-ndjson"])
+def test_nested_skipped_types_are_logged_in_one_warning_per_read(
+    entry: str, caplog: pytest.LogCaptureFixture
+):
+    # -- alternating payloads, so that no two reads in a row can reuse the decoded result --
+    element_dicts = [
+        _dict_with_orig_elements("FromTheFuture"),
+        _dict_with_orig_elements("AlsoNew", "Title"),
+    ] * 50
+
+    with caplog.at_level(logging.WARNING, logger="unstructured"):
+        if entry == "dicts":
+            elements = base.elements_from_dicts(element_dicts)
+        elif entry == "partition-json":
+            elements = partition_json(text=json.dumps(element_dicts))
+        else:
+            elements = partition_ndjson(text="\n".join(json.dumps(d) for d in element_dicts))
+
+    assert len(elements) == 100
+    # -- partitioners can log a usage notice of their own --
+    messages = [r.getMessage() for r in caplog.records]
+    assert [m for m in messages if m.startswith("Skipped")] == [
+        "Skipped 100 element(s) with a missing or unrecognized type: "
+        "'FromTheFuture' (50), 'AlsoNew' (50)"
+    ]
+
+
+def test_skipped_types_are_counted_again_when_a_payload_is_reused(caplog: pytest.LogCaptureFixture):
+    element_dicts = [_dict_with_orig_elements("FromTheFuture", "Title")] * 5
+    element_dicts.append({"text": "secret text", "type": "FromTheFuture"})
+
+    with caplog.at_level(logging.WARNING, logger="unstructured"):
+        base.elements_from_dicts(element_dicts)
+
+    assert [r.getMessage() for r in caplog.records] == [
+        "Skipped 6 element(s) with a missing or unrecognized type: 'FromTheFuture' (6)"
+    ]
+
+
+def test_metadata_from_dict_warns_once_about_skipped_types(caplog: pytest.LogCaptureFixture):
+    metadata_dict = _dict_with_orig_elements("FromTheFuture", "AlsoNew", "Title")["metadata"]
+
+    with caplog.at_level(logging.WARNING, logger="unstructured"):
+        metadata = ElementMetadata.from_dict(metadata_dict)
+
+    assert metadata.orig_elements == [Title("secret text")]
+    assert [r.getMessage() for r in caplog.records] == [
+        "Skipped 2 element(s) with a missing or unrecognized type: "
+        "'FromTheFuture' (1), 'AlsoNew' (1)"
+    ]
+
+
+def test_elements_from_dicts_does_not_warn_when_nothing_is_skipped(
+    caplog: pytest.LogCaptureFixture,
+):
+    with caplog.at_level(logging.WARNING, logger="unstructured"):
+        base.elements_from_dicts(
+            [{"text": "Blurb1", "type": "Title"}, {"type": "CheckBox", "checked": True}]
+        )
+
+    assert caplog.records == []
 
 
 def test_elements_from_dicts_form():
@@ -430,6 +536,60 @@ def test_serialized_deserialize_elements_to_json(tmpdir: str):
     assert elements_str is not None
     new_elements_text = base.elements_from_json(text=elements_str)
     assert elements == new_elements_text
+
+
+def test_elements_from_dicts_keeps_element_embeddings():
+    elements = [
+        Title(text="Intro", element_id="1", embeddings=[0.1, 0.2, 0.3]),
+        NarrativeText(text="Hello there.", element_id="2", embeddings=[0.4, 0.5, 0.6]),
+        TableChunk(text="Region Total", element_id="3", embeddings=[0.7, 0.8, 0.9]),
+        CheckBox(checked=True, element_id="4"),
+    ]
+    element_dicts = base.elements_to_dicts(elements)
+
+    rehydrated = base.elements_from_dicts(element_dicts)
+
+    assert [getattr(e, "embeddings", None) for e in rehydrated] == [
+        [0.1, 0.2, 0.3],
+        [0.4, 0.5, 0.6],
+        [0.7, 0.8, 0.9],
+        None,
+    ]
+    assert base.elements_to_dicts(rehydrated) == element_dicts
+    # -- each element gets its own copy of the vector --
+    assert rehydrated[0].embeddings is not element_dicts[0]["embeddings"]
+
+
+def test_convert_to_csv_leaves_out_the_embeddings_of_rehydrated_elements():
+    elements = [Title(text="Intro", element_id="1"), Text(text="Hello.", element_id="2")]
+    expected_csv = base.convert_to_csv(elements)
+    elements[0].embeddings = [0.1, 0.2, 0.3]
+
+    rehydrated = base.elements_from_json(text=base.elements_to_json(elements))
+
+    assert rehydrated[0].embeddings == [0.1, 0.2, 0.3]
+    assert base.convert_to_csv(rehydrated) == expected_csv
+
+
+def test_elements_from_json_keeps_element_embeddings():
+    elements = [
+        Title(text="Intro", embeddings=[0.1, 0.2, 0.3]),
+        NarrativeText(text="Hello there.", embeddings=[0.4, 0.5, 0.6]),
+    ]
+
+    assert base.elements_from_json(text=base.elements_to_json(elements)) == elements
+
+
+def test_orig_elements_keep_their_embeddings_when_chunk_metadata_is_rehydrated():
+    orig_elements = [
+        Title(text="Intro", embeddings=[0.1, 0.2, 0.3]),
+        NarrativeText(text="Hello there.", embeddings=[0.4, 0.5, 0.6]),
+    ]
+    metadata = ElementMetadata(orig_elements=orig_elements)
+
+    rehydrated = ElementMetadata.from_dict(metadata.to_dict())
+
+    assert rehydrated.orig_elements == orig_elements
 
 
 def test_read_and_write_json_with_encoding():

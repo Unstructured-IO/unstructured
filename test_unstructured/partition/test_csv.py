@@ -39,6 +39,7 @@ from test_unstructured.unit_utils import (
     assert_round_trips_through_JSON,
     example_doc_path,
     function_mock,
+    skip_if_parser_drops_control_characters,
 )
 from unstructured.chunking.title import chunk_by_title
 from unstructured.cleaners.core import clean_extra_whitespace
@@ -1684,6 +1685,21 @@ def test_wider_logical_records_match_explicit_padding_at_the_cell_limit(
         partitioner(file=io.BytesIO(data), include_header=include_header)
 
 
+@skip_if_parser_drops_control_characters
+@pytest.mark.parametrize(("partitioner", "sep"), [(partition_csv, ","), (partition_tsv, "\t")])
+@pytest.mark.parametrize("control", ["\x0b", "\x0c", "\x16"])
+def test_control_characters_in_cells_preserve_both_words(partitioner, sep: str, control: str):
+    """A control character inside a cell acts like a space with or without HTML."""
+    data = f"id{sep}note\n1{sep}one{control}two\n2{sep}fine\n".encode()
+
+    (table,) = partitioner(file=io.BytesIO(data), infer_table_structure=True)
+    (plain,) = partitioner(file=io.BytesIO(data), infer_table_structure=False)
+
+    assert table.text == plain.text == "id note 1 one two 2 fine"
+    assert "<td>one two</td>" in table.metadata.text_as_html
+    assert plain.metadata.text_as_html is None
+
+
 class _Pipe(io.RawIOBase):
     """A readable stream that cannot seek, like the read end of a pipe."""
 
@@ -1908,3 +1924,88 @@ def test_partition_csv_rewinds_a_reader_without_a_seekable_query(
     assert stream.tell() == 0
     assert not stream.closed
     assert spooled_copies == []
+
+
+@pytest.mark.parametrize(
+    ("contents", "expected_text"),
+    [
+        (b"sep=;\nItem;Price\nTea;1,50\n", "Item Price Tea 1,50"),
+        (b"sep=;\r\nItem;Price\r\nTea;1,50\r\n", "Item Price Tea 1,50"),
+        (b"SEP=;\rItem;Price\rTea;1,50\r", "Item Price Tea 1,50"),
+        (b"sep=,\nItem,Price\nTea,2\n", "Item Price Tea 2"),
+        # -- delimiters that are not found by sniffing --
+        (b"sep=\t\nItem\tPrice\nTea\t2\n", "Item Price Tea 2"),
+        (b"sep=^\nItem^Price\nTea^2\n", "Item Price Tea 2"),
+        # -- the comma of a number does not outweigh the delimiter the file states --
+        (b"sep=|\nTea|1,50\n", "Tea 1,50"),
+        # -- Excel quotes the line when it saves the file again --
+        (b'"sep=;"\nItem;Price\nTea;2\n', "Item Price Tea 2"),
+        (b"\xef\xbb\xbfsep=;\nItem;Price\nTea;2\n", "Item Price Tea 2"),
+        ("sep=;\nItem;Price\nTea;2\n".encode("utf-16"), "Item Price Tea 2"),
+    ],
+)
+@pytest.mark.parametrize("include_header", [False, True])
+def test_partition_csv_reads_the_delimiter_from_the_sep_line_of_excel(
+    contents: bytes, expected_text: str, include_header: bool
+):
+    (table,) = partition_csv(file=io.BytesIO(contents), include_header=include_header)
+
+    assert table.text == expected_text
+
+
+@pytest.mark.parametrize(
+    ("contents", "expected_text"),
+    [
+        (b"sep=1\nsep=2\n", "sep=1 sep=2"),
+        (b"sep=;x;y\n1;2;3\n", "sep= x y 1 2 3"),
+        (b"a;b\nsep=;\n", "a b sep="),
+    ],
+)
+def test_partition_csv_keeps_other_text_that_looks_like_a_sep_line(
+    contents: bytes, expected_text: str
+):
+    (table,) = partition_csv(file=io.BytesIO(contents))
+
+    assert table.text == expected_text
+
+
+def test_partition_csv_keeps_a_row_wider_than_the_first_after_a_sep_line():
+    (table,) = partition_csv(file=io.BytesIO(b"sep=;\nItem;Price\nTea;2;new\n"))
+
+    assert table.text == "Item Price Tea 2 new"
+
+
+def test_partition_csv_finds_a_sep_line_split_across_reads():
+    class _OneByteAtATime(io.BytesIO):
+        def read(self, size: int | None = -1) -> bytes:
+            return super().read(1)
+
+    (table,) = partition_csv(file=_OneByteAtATime(b'\xef\xbb\xbf"sep=;"\r\na;b\r\n1;2\r\n'))
+
+    assert table.text == "a b 1 2"
+
+
+@pytest.mark.parametrize("sep_line", [b"sep=;\n", b'"sep=;"\r\n'])
+@pytest.mark.parametrize("bytes_per_read", [1, None])
+def test_partition_csv_drops_a_byte_order_mark_after_a_sep_line(
+    sep_line: bytes, bytes_per_read: int | None
+):
+    class _ShortReads(io.BytesIO):
+        def read(self, size: int | None = -1) -> bytes:
+            return super().read(bytes_per_read or size)
+
+    contents = sep_line + b'\xef\xbb\xbf"a;b";c\nx;y;z\n'
+
+    (table,) = partition_csv(file=_ShortReads(contents))
+
+    assert table.text == "a;b c x y z"
+
+
+def test_partition_csv_skips_only_the_first_of_two_sep_lines():
+    class _OneByteAtATime(io.BytesIO):
+        def read(self, size: int | None = -1) -> bytes:
+            return super().read(1)
+
+    (table,) = partition_csv(file=_OneByteAtATime(b'"sep=;"\r\nsep=,;x\n1;2\n'))
+
+    assert table.text == "sep=, x 1 2"
