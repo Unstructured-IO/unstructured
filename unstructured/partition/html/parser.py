@@ -337,9 +337,14 @@ class _ElementAccumulator:
         if ElementCls is None:
             ElementCls = derive_element_type_from_text(normalized_text)
             # -- normalized text that contains only a single character is skipped unless it
-            # -- identifies as a list-item or is ruby base text, which had a reading next to it --
+            # -- identifies as a list-item, is ruby base text, which had a reading next to it, or
+            # -- is in a form group or search block, where it can be a whole label or value --
             if ElementCls is None:
-                if not _has_ruby_base_text(text_segments):
+                if self._element.tag not in (
+                    "fieldset",
+                    "legend",
+                    "search",
+                ) and not _has_ruby_base_text(text_segments):
                     return
                 ElementCls = Text
             # -- derived ListItem means text starts with a bullet character that needs removing --
@@ -449,7 +454,7 @@ class Flow(etree.ElementBase):
         # -- iterative, not recursive, because this can be called from deep inside nested
         # -- unrecognized elements (which are Flow) where the call stack is already deep --
         element: etree._Element | None = self
-        while isinstance(element, Flow):
+        while element is not None:
             page_attr = element.get("data-page-number", element.get("data-page_number"))
             if page_attr is not None:
                 try:
