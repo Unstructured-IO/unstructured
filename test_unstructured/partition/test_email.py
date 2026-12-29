@@ -886,6 +886,17 @@ def test_partition_email_uses_the_declared_encoding_of_an_HTML_attachment(
             '<html><meta charset="euc-kr"><p>Room 7: 똠</p></html>'.encode("cp949"),
             "Room 7: 똠",
         ),
+        # -- "€" is a control character in ISO-8859-9 and ISO-8859-11 --
+        (
+            "html",
+            '<html><meta charset="iso-8859-9"><p>Işık: 5 €</p></html>'.encode("cp1254"),
+            "Işık: 5 €",
+        ),
+        (
+            "html",
+            '<html><meta charset="iso-8859-11"><p>ราคา: 5 €</p></html>'.encode("cp874"),
+            "ราคา: 5 €",
+        ),
         # -- XML is read in exactly the encoding it declares: 0x92 is a control character here --
         (
             "xml",
@@ -1482,6 +1493,23 @@ def test_partition_email_silently_skips_attachments_it_cannot_partition():
         NarrativeText("This is an email with an MP3 attachment."),
         # -- no elements appear for the attachment --
     ]
+
+
+def test_partition_email_leaves_out_the_signature_of_a_signed_email():
+    msg = EmailMessage()
+    msg["Subject"] = "Invoice"
+    msg.set_content("Please pay the attached invoice by Friday.")
+    # -- the start of an S/MIME signature, which is binary, and then more bytes --
+    signature = bytes.fromhex("308205e906092a864886f70d010702a08205da") + bytes(range(256))
+    msg.add_attachment(
+        signature, maintype="application", subtype="pkcs7-signature", filename="smime.p7s"
+    )
+    msg.set_type("multipart/signed")
+    msg.set_param("protocol", "application/pkcs7-signature")
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()), process_attachments=True)
+
+    assert elements == [NarrativeText("Please pay the attached invoice by Friday.")]
 
 
 def test_partition_email_does_not_raise_on_multipart_attachment():

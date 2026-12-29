@@ -203,6 +203,43 @@ def test_textless_image_between_skipped_titles_keeps_its_payload() -> None:
     assert middle.metadata.image_base64 == "payload"
 
 
+@pytest.mark.parametrize("image_first", [True, False])
+def test_textless_image_next_to_table_stays_in_order(image_first: bool) -> None:
+    """The table forms a chunk of its own and cannot hold the image as an original."""
+    heading = Title("A")
+    image = Image("", metadata=ElementMetadata(image_base64="payload", parent_id=heading.id))
+    table = Table("a 1")
+    pair = [image, table] if image_first else [table, image]
+
+    first, left, right, last = chunk_by_title(
+        [heading, *pair, Title("B")], skip_element_types=["Title"]
+    )
+
+    assert (first.text, last.text) == ("A", "B")
+    picture, cells = (left, right) if image_first else (right, left)
+    assert picture is image
+    assert picture.metadata.parent_id == first.id
+    assert picture.metadata.image_base64 == "payload"
+    assert isinstance(cells, Table)
+    assert cells.text == "a 1"
+
+
+def test_empty_pre_chunks_preserve_originals_and_clear_stale_parents() -> None:
+    """Elements without an output chunk use the same parent rules as skipped elements."""
+    empty_table = Table("", metadata=ElementMetadata(parent_id="missing"))
+    page_break = PageBreak("")
+
+    _, table, boundary, _ = iter_chunks_by_title(
+        [Title("A"), empty_table, page_break, Title("B")], skip_element_types=["Title"]
+    )
+
+    assert isinstance(table, Table)
+    assert table.id == empty_table.id
+    assert table.metadata.parent_id is None
+    assert empty_table.metadata.parent_id == "missing"
+    assert boundary is page_break
+
+
 def test_textless_image_with_following_text_stays_in_the_chunk_originals() -> None:
     """Only a run with no chunkable content needs a fallback."""
     image = Image("", metadata=ElementMetadata(image_base64="payload"))
