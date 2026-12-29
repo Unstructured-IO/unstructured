@@ -11,12 +11,15 @@ import copy
 import datetime as dt
 import email
 import email.encoders
+import email.errors
+import email.header
 import email.policy
 import email.utils
 import errno
 import io
 import os
 import re
+from email.headerregistry import BaseHeader, HeaderRegistry
 from email.message import EmailMessage, Message, MIMEPart
 from functools import cached_property
 from typing import IO, Any, Final, Iterator, cast
@@ -51,6 +54,12 @@ VALID_CONTENT_SOURCES: Final[tuple[str, ...]] = ("text/html", "text/plain")
 _SPECIALS_RE: Final[re.Pattern[str]] = re.compile(r'[][\\()<>@,:;".]')
 _ESCAPES_RE: Final[re.Pattern[str]] = re.compile(r'[\\"]')
 
+# -- an RFC 2047 encoded-word such as "=?euc-kr?B?s9fAzw==?=": its charset, and all that follows --
+_ENCODED_WORD_RE: Final[re.Pattern[str]] = re.compile(
+    r"=\?([\w.:-]+)((?:\*[\w-]*)?\?[bq]\?[ ->@-~]+\?=)", re.ASCII | re.IGNORECASE
+)
+_C1_CONTROL_RE: Final[re.Pattern[str]] = re.compile(r"[\x80-\x9f]")
+
 # -- how many different non-ASCII bytes a text attachment needs before its encoding is guessed. With
 # -- fewer, a Windows-1252 "°" or "’" is often detected as a multi-byte encoding such as Big5, which
 # -- reads the symbol and the ASCII letter after it as one character. Different bytes are counted
@@ -84,6 +93,52 @@ def _windows_superset(charset: str) -> str | None:
         )
     except LookupError:
         return None
+
+
+def _relabel_encoded_word(word: re.Match[str]) -> str:
+    """The RFC 2047 encoded-word `word`, labelled with the charset it is really written in.
+
+    Mail programs label a header like a text part, so `_part_content()` tells which charsets these
+    are and when each is used. UTF-8 is tried for Korean labels too, because Python already reads
+    "É" in UTF-8 correctly in such a word. A word keeps its label when it can be read as labelled,
+    without control characters, and when the other charsets cannot read all of it either.
+    """
+    charset, encoded_text = word.groups()
+    superset = _windows_superset(charset)
+    if superset is None:
+        return word[0]
+    try:
+        payload = email.header.decode_header(word[0])[0][0]
+    except email.errors.HeaderParseError:  # -- not valid Base64 --
+        return word[0]
+
+    try:
+        if not _C1_CONTROL_RE.search(payload.decode(charset)):
+            return word[0]
+    except UnicodeDecodeError:
+        pass
+
+    can_be_utf_8 = superset != "cp1252" or _UTF_8_SIGN_RE.search(payload)
+    for candidate in ("utf-8", superset) if can_be_utf_8 else (superset,):
+        try:
+            payload.decode(candidate)
+            return f"=?{candidate}{encoded_text}"
+        except UnicodeDecodeError:
+            pass
+    return word[0]
+
+
+class _HeaderRegistry(HeaderRegistry):
+    """Parses a header as `email.policy.default` does, after correcting its encoded-words."""
+
+    def __call__(self, name: str, value: str) -> BaseHeader:
+        """The parsed header `name`, whose unparsed text is `value`."""
+        return super().__call__(name, _ENCODED_WORD_RE.sub(_relabel_encoded_word, value))
+
+
+# -- The parser gives this policy to each part of the email too. A header is parsed when it is read,
+# -- and a long one also when the attached email it belongs to is serialized. --
+_EMAIL_POLICY: Final = email.policy.default.clone(header_factory=_HeaderRegistry())
 
 
 def _is_ascii(charset: str) -> bool:
@@ -479,9 +534,7 @@ class EmailPartitioningContext:
             with open(self._file_path, "rb") as f:
                 if f.peek(len(codecs.BOM_UTF8)).startswith(codecs.BOM_UTF8):
                     f.read(len(codecs.BOM_UTF8))
-                return cast(
-                    EmailMessage, email.message_from_binary_file(f, policy=email.policy.default)
-                )
+                return cast(EmailMessage, email.message_from_binary_file(f, policy=_EMAIL_POLICY))
 
         assert self._file is not None
 
@@ -500,7 +553,7 @@ class EmailPartitioningContext:
             file_bytes = self._file.read()
 
         file_bytes = file_bytes.removeprefix(codecs.BOM_UTF8)
-        return cast(EmailMessage, email.message_from_bytes(file_bytes, policy=email.policy.default))
+        return cast(EmailMessage, email.message_from_bytes(file_bytes, policy=_EMAIL_POLICY))
 
     @cached_property
     def partitioning_kwargs(self) -> dict[str, Any]:

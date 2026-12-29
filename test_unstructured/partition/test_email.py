@@ -532,6 +532,137 @@ def test_partition_email_reads_windows_1252_text_in_a_text_attachment_labelled_a
     assert attached == ["Coste: 50 €"]
 
 
+def _encoded_word(text: str, charset: str, encoding: str) -> str:
+    """`text` written in `encoding`, as an RFC 2047 encoded-word labelled `charset`."""
+    return f"=?{charset}?B?{base64.b64encode(text.encode(encoding)).decode()}?="
+
+
+# -- text that has characters its label lacks, with the encoding it is really written in --
+_MISLABELLED_HEADER_TEXTS = [
+    ("euc-kr", "cp949", "네일샾 예약"),
+    ("ks_c_5601-1987", "cp949", "네일샾 예약"),
+    ("euc-kr", "utf-8", "네일샾 예약"),
+    ("gb2312", "gbk", "朱镕基先生"),
+    ("gb2312", "utf-8", "版本中abc"),
+    ("iso-8859-1", "cp1252", "Price – “€5”"),
+    ("iso-8859-1", "utf-8", "It’s a café"),
+]
+
+
+@pytest.mark.parametrize(("charset", "encoding", "text"), _MISLABELLED_HEADER_TEXTS)
+@pytest.mark.parametrize("from_file_path", [True, False])
+def test_partition_email_reads_an_encoded_header_in_the_encoding_it_is_really_written_in(
+    tmp_path: pathlib.Path, charset: str, encoding: str, text: str, from_file_path: bool
+):
+    word = _encoded_word(text, charset, encoding)
+    eml = (
+        f"From: {word} <from@example.com>\r\n"
+        f"To: {word} <to@example.com>\r\n"
+        f"Cc: {word} <cc@example.com>\r\n"
+        f"Bcc: {word} <bcc@example.com>\r\n"
+        f"Subject: Re: {word}\r\n"
+        "\r\n"
+        "Hello.\r\n"
+    ).encode("ascii")
+    if from_file_path:
+        file_path = tmp_path / "message.eml"
+        file_path.write_bytes(eml)
+        elements = partition_email(str(file_path))
+    else:
+        elements = partition_email(file=io.BytesIO(eml))
+
+    metadata = elements[0].metadata
+    assert metadata.subject == f"Re: {text}"
+    assert metadata.sent_from == [f"{text} <from@example.com>"]
+    assert metadata.sent_to == [f"{text} <to@example.com>"]
+    assert metadata.cc_recipient == [f"{text} <cc@example.com>"]
+    assert metadata.bcc_recipient == [f"{text} <bcc@example.com>"]
+
+
+@pytest.mark.parametrize(("charset", "encoding", "text"), _MISLABELLED_HEADER_TEXTS)
+def test_partition_email_reads_an_encoded_attachment_name_in_the_encoding_it_is_really_written_in(
+    charset: str, encoding: str, text: str
+):
+    word = _encoded_word(f"{text}.txt", charset, encoding)
+    eml = (
+        "From: from@example.com\r\n"
+        "MIME-Version: 1.0\r\n"
+        "Content-Type: multipart/mixed; boundary=B\r\n"
+        "\r\n"
+        "--B\r\n"
+        "\r\n"
+        "See the attached notes.\r\n"
+        "--B\r\n"
+        "Content-Type: text/plain\r\n"
+        f'Content-Disposition: attachment; filename="{word}"\r\n'
+        "\r\n"
+        "Room 7\r\n"
+        "--B--\r\n"
+    ).encode("ascii")
+
+    elements = partition_email(file=io.BytesIO(eml), process_attachments=True)
+
+    assert [(e.text, e.metadata.filename) for e in elements] == [
+        ("See the attached notes.", None),
+        ("Room 7", f"{text}.txt"),
+    ]
+
+
+def test_partition_email_reads_the_encoded_subject_of_an_attached_email_as_cp949():
+    # -- this header is too long for one line, so it is parsed and written again when the attached
+    # -- email is serialized. Python cannot write one with a character that it could not decode --
+    text = "네일샾 예약 안내 " * 4 + "끝"
+    eml = (
+        "From: from@example.com\r\n"
+        "MIME-Version: 1.0\r\n"
+        "Content-Type: multipart/mixed; boundary=B\r\n"
+        "\r\n"
+        "--B\r\n"
+        "\r\n"
+        "See the attached email.\r\n"
+        "--B\r\n"
+        "Content-Type: message/rfc822\r\n"
+        "Content-Disposition: attachment\r\n"
+        "\r\n"
+        f"Subject: {_encoded_word(text, 'euc-kr', 'cp949')}\r\n"
+        "\r\n"
+        "Room 7\r\n"
+        "--B--\r\n"
+    ).encode("ascii")
+
+    elements = partition_email(file=io.BytesIO(eml), process_attachments=True)
+
+    assert [e.text for e in elements] == ["See the attached email.", "Room 7"]
+    assert elements[1].metadata.subject == text
+
+
+@pytest.mark.parametrize(
+    ("subject", "expected_value"),
+    [
+        # -- a KS X 1001 makeup sequence, which code page 949 reads as separate jamo --
+        (_encoded_word("똠", "euc-kr", "euc_kr"), "똠"),
+        # -- GBK reads "・" and "―" as "·" and "—", and the bytes of "通知" are valid UTF-8 too --
+        (_encoded_word("北京・上海―东京", "gb2312", "gb2312"), "北京・上海―东京"),
+        (_encoded_word("通知", "gb2312", "gb2312"), "通知"),
+        (_encoded_word("Café", "iso-8859-1", "latin-1"), "Café"),
+        (_encoded_word("“Łódź”", "utf-8", "utf-8"), "“Łódź”"),
+        # -- Python reads bytes that EUC-KR lacks as UTF-8; code page 949 reads these as "횋" --
+        (_encoded_word("CAFÉ", "euc-kr", "utf-8"), "CAFÉ"),
+        # -- no charset can read all of these --
+        ("=?euc-kr?Q?=8C?=", "\ufffd"),
+        ("=?iso-8859-1?Q?=81=93?=", "\x81\x93"),
+        # -- not valid encoded-words --
+        ("=?euc-kr?B?j?=", "j"),
+        ("=?euc-kr\0?Q?=8Cc?=", "=?euc-kr\0?Q?=8Cc?="),
+        ("=??Q?a?=", "a"),
+    ],
+)
+def test_partition_email_leaves_other_encoded_headers_unchanged(subject: str, expected_value: str):
+    eml = f"Subject: {subject}\r\n\r\nHello.\r\n".encode("ascii")
+
+    assert partition_email(file=io.BytesIO(eml))[0].metadata.subject == expected_value
+
+
 def test_partition_email_ignores_the_charset_label_of_an_attachment_that_is_not_text():
     # -- the label holds a NUL character, for which `codecs.lookup()` raises ValueError --
     raw = (
