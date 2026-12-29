@@ -1426,6 +1426,43 @@ def test_partition_md_ends_a_list_at_a_short_footnote():
     ]
 
 
+def test_partition_md_ends_a_table_at_a_short_footnote_before_a_longer_one():
+    table = "| Region | Rev |\n|---|---|\n| EU | 5 |\n"
+    notes = "[^1]: Unaudited\n[^2]: Estimate\n[^3]: Excludes the Pune office.\n"
+
+    with_sentence = partition_md(text=f"Table 1\n{table}{notes}Sales grew in Europe.\n")
+    with_table = partition_md(text=f"Table 1\n{table}{notes}Table 2\n{table}")
+
+    assert [e.text for e in with_sentence] == [
+        "Table 1",
+        "Region Rev EU 5 [^1]: Unaudited [^2]: Estimate",
+        "[^3]: Excludes the Pune office. Sales grew in Europe.",
+    ]
+    assert [e.text for e in with_table] == [
+        "Table 1",
+        "Region Rev EU 5 [^1]: Unaudited [^2]: Estimate",
+        "[^3]: Excludes the Pune office. Table 2",
+        "Region Rev EU 5",
+    ]
+
+
+def test_partition_md_ends_a_list_at_a_short_footnote_before_a_longer_one():
+    text = (
+        "Steps:\n1. price\n2. volume\n"
+        "[^1]: Unaudited\n[^2]: Excludes the Pune office.\nNext:\n1. expansion\n"
+    )
+
+    elements = partition_md(text=text)
+
+    assert [e.text for e in elements] == [
+        "Steps:",
+        "price",
+        "volume [^1]: Unaudited",
+        "[^2]: Excludes the Pune office. Next:",
+        "expansion",
+    ]
+
+
 def test_partition_md_footnotes_extension_still_applies_when_requested():
     text = "Revenue grew[^1].\n\n[^1]: Unaudited\n"
 
