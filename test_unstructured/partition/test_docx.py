@@ -3287,6 +3287,22 @@ def test_partition_docx_keeps_the_text_of_a_text_box_in_a_table_cell(
     assert element.metadata.emphasized_text_tags == ["b"]
 
 
+def test_partition_docx_detects_the_language_from_the_text_of_an_element_with_an_inline_shape():
+    """`( draft )` instead of `(draft)` would be enough to take this short text for Danish."""
+    document = docx.Document()
+    paragraph = document.add_paragraph("Annual budget (")
+    _add_shape_run(paragraph, _text_box_xml(_box_paragraph_xml("draft"), "inline"))
+    paragraph.add_run(")")
+    file = io.BytesIO()
+    document.save(file)
+
+    [element] = partition_docx(file=file)
+
+    assert element.text == "Annual budget (draft)"
+    assert element.metadata.languages == ["eng"]
+    assert type(element) is Text
+
+
 def test_partition_docx_makes_a_list_item_of_each_bulleted_paragraph_in_a_text_box(
     tmp_path: pathlib.Path,
 ):

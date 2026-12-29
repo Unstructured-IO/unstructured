@@ -470,7 +470,11 @@ class DocxPartitionerOptions:
     def _document_text(self) -> str:
         """The text of each body, table and text-box paragraph, used for language detection."""
         paragraphs = self.document.element.body.xpath(".//w:p[not(ancestor::w:txbxContent)]")
-        texts = (text for p in paragraphs for text in _iter_paragraph_texts(p))
+        texts = (
+            _paragraph_text(Paragraph(text_p, None))  # pyright: ignore[reportArgumentType]
+            for p in paragraphs
+            for text_p in _iter_with_text_box_paragraphs(p)
+        )
         return " ".join(text for text in texts if text.strip())
 
     @cached_property
