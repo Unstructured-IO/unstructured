@@ -2011,26 +2011,24 @@ def _combine_list_elements(
     elements: list[Element], coordinate_system: PixelSpace | PointSpace
 ) -> list[Element]:
     """Combine elements that should be considered a single ListItem element."""
-    tmp_element = None
+    tmp_element, tmp_index = None, -1
     updated_elements: list[Element] = []
     for element in elements:
         if isinstance(element, ListItem):
             tmp_element = element
-            tmp_text = element.text
             tmp_coords = element.metadata.coordinates
+            tmp_index = len(updated_elements)
         elif tmp_element and check_coords_within_boundary(
             coordinates=element.metadata.coordinates,
             boundary=tmp_coords,
         ):
-            tmp_element.text = f"{tmp_text} {element.text}"
-            # replace "element" with the corrected element
-            element = _combine_coordinates_into_element1(
+            tmp_element.text = f"{tmp_element.text} {element.text}"
+            updated_elements[tmp_index] = _combine_coordinates_into_element1(
                 element1=tmp_element,
                 element2=element,
                 coordinate_system=coordinate_system,
             )
-            # remove previously added ListItem element with incomplete text
-            updated_elements.pop()
+            continue
         updated_elements.append(element)
     return updated_elements
 

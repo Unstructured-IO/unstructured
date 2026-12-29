@@ -723,6 +723,34 @@ def _shipping_label(matrix: str, page_rotation: int = 0) -> bytes:
     )
 
 
+@pytest.mark.parametrize("label_x", [96, 240], ids=["left", "right"])
+@pytest.mark.parametrize(
+    ("matrix", "label_y"),
+    [("0 1 -1 0", 697), ("0 -1 1 0", 713)],
+    ids=["up", "down"],
+)
+def test_fast_keeps_rotated_label_beside_list_item(label_x, matrix, label_y):
+    data = _text_pdf(
+        b"100 700 Td (- Alpha beta gamma delta) Tj "
+        b"1 0 0 1 110 686 Tm (epsilon) Tj " + f"{matrix} {label_x} {label_y} Tm (AB) Tj".encode()
+    )
+    elements = pdf.partition_pdf(file=io.BytesIO(data), strategy="fast")
+    assert sorted(e.text for e in elements) == ["AB", "Alpha beta gamma delta epsilon"]
+
+
+def test_fast_keeps_both_list_continuations_with_a_rotated_label_between_them():
+    data = _text_pdf(
+        b"100 700 Td (- Alpha beta gamma delta) Tj "
+        b"1 0 0 1 220 686 Tm (epsilon) Tj "
+        b"0 -1 1 0 150 685 Tm (AB) Tj "
+        b"1 0 0 1 140 695 Tm /F1 8 Tf (zeta) Tj"
+    )
+    elements = pdf.partition_pdf(file=io.BytesIO(data), strategy="fast")
+    assert [e.text for e in elements] == ["Alpha beta gamma delta epsilon zeta", "AB"]
+    assert isinstance(elements[0], ListItem)
+    assert elements[0].metadata.coordinates.points[2] == pytest.approx((258.016, 108.484))
+
+
 @pytest.mark.parametrize("partitioner", [partition, pdf.partition_pdf])
 @pytest.mark.parametrize("from_file", [False, True], ids=["filename", "file"])
 @pytest.mark.parametrize("matrix", ["1 0 0 1", "0 1 -1 0", "0 -1 1 0", "-1 0 0 -1"])
