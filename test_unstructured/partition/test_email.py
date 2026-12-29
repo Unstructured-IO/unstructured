@@ -41,6 +41,7 @@ from unstructured.documents.elements import (
 )
 from unstructured.file_utils.model import FileType
 from unstructured.partition.auto import _PartitionerLoader, partition
+from unstructured.partition.common import UnsupportedFileFormatError
 from unstructured.partition.email import (
     EmailPartitioningContext,
     _AttachmentPartitioner,  # pyright: ignore[reportPrivateUsage]
@@ -1495,12 +1496,19 @@ def test_partition_email_silently_skips_attachments_it_cannot_partition():
     ]
 
 
-def test_partition_email_leaves_out_the_signature_of_a_signed_email():
+@pytest.mark.parametrize(
+    "signature",
+    [
+        # -- the start of a binary S/MIME signature, followed by more bytes --
+        bytes.fromhex("308205e906092a864886f70d010702a08205da") + bytes(range(256)),
+        b"-----BEGIN PKCS7-----\nMIIF6QYJKoZIhvcNAQcC\n-----END PKCS7-----\n",
+    ],
+    ids=["binary", "PEM"],
+)
+def test_partition_email_leaves_out_the_signature_of_a_signed_email(signature: bytes):
     msg = EmailMessage()
     msg["Subject"] = "Invoice"
     msg.set_content("Please pay the attached invoice by Friday.")
-    # -- the start of an S/MIME signature, which is binary, and then more bytes --
-    signature = bytes.fromhex("308205e906092a864886f70d010702a08205da") + bytes(range(256))
     msg.add_attachment(
         signature, maintype="application", subtype="pkcs7-signature", filename="smime.p7s"
     )
@@ -1510,6 +1518,13 @@ def test_partition_email_leaves_out_the_signature_of_a_signed_email():
     elements = partition_email(file=io.BytesIO(msg.as_bytes()), process_attachments=True)
 
     assert elements == [NarrativeText("Please pay the attached invoice by Friday.")]
+
+
+def test_partition_rejects_a_standalone_p7s_signature():
+    signature = b"-----BEGIN CMS-----\nMIIF6QYJKoZIhvcNAQcC\n-----END CMS-----\n"
+
+    with pytest.raises(UnsupportedFileFormatError):
+        partition(file=io.BytesIO(signature), metadata_filename="smime.p7s")
 
 
 def test_partition_email_does_not_raise_on_multipart_attachment():

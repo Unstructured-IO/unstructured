@@ -478,7 +478,7 @@ def test_it_falls_back_to_extension_strategy_when_prior_strategies_fail(
     ],
 )
 @pytest.mark.parametrize("mime_type", ["application/octet-stream", None])
-def test_a_p7s_file_is_an_email_only_when_it_is_text(
+def test_a_binary_p7s_signature_is_not_an_email(
     mime_type: str | None, length: bytes, ctx_mime_type_: Mock
 ):
     ctx_mime_type_.return_value = mime_type
@@ -489,6 +489,33 @@ def test_a_p7s_file_is_an_email_only_when_it_is_text(
         detect_filetype(file=io.BytesIO(signature), metadata_file_path="smime.p7s") is FileType.UNK
     )
     assert detect_filetype(example_doc_path("eml/signed-doc.p7s")) is FileType.EML
+
+
+@pytest.mark.parametrize("mime_type", ["text/plain", None])
+@pytest.mark.parametrize(
+    "signature",
+    [
+        b"-----BEGIN PKCS7-----\nMIIF6QYJKoZIhvcNAQcC\n-----END PKCS7-----\n",
+        codecs.BOM_UTF8
+        + b"\r\n-----BEGIN CMS-----\r\nMIIF6QYJKoZIhvcNAQcC\r\n-----END CMS-----\r\n",
+    ],
+    ids=["PKCS7", "CMS"],
+)
+def test_a_p7s_signature_in_PEM_format_is_not_an_email(
+    signature: bytes, mime_type: str | None, ctx_mime_type_: Mock
+):
+    ctx_mime_type_.return_value = mime_type
+
+    assert (
+        detect_filetype(file=io.BytesIO(signature), metadata_file_path="smime.p7s") is FileType.UNK
+    )
+    assert (
+        detect_filetype(file=io.BytesIO(signature), metadata_file_path="notes.txt") is FileType.TXT
+    )
+
+    # -- A message saved as .p7s can contain the same block in its body. --
+    message = b"Subject: Invoice\r\n\r\nPlease see the attached invoice.\r\n" + signature
+    assert detect_filetype(file=io.BytesIO(message), metadata_file_path="mail.p7s") is FileType.EML
 
 
 # ================================================================================================

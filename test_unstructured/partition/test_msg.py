@@ -271,6 +271,20 @@ def test_partition_msg_does_not_take_url_or_data_source_from_an_attachment(
     assert attached[0].metadata.data_source == data_source_metadata
 
 
+def test_partition_msg_leaves_out_a_p7s_signature(
+    request: FixtureRequest, caplog: LogCaptureFixture
+):
+    signature = b"-----BEGIN CMS-----\nMIIF6QYJKoZIhvcNAQcC\n-----END CMS-----\n"
+    property_mock(request, Attachment, "file_name", return_value="smime.p7s")
+    property_mock(request, Attachment, "file_bytes", return_value=signature)
+    filename = example_doc_path("fake-email-attachment.msg")
+
+    elements = partition_msg(filename, process_attachments=True)
+
+    assert elements == partition_msg(filename, process_attachments=False)
+    assert "Skipping attachment smime.p7s: UnsupportedFileFormatError" in caplog.text
+
+
 def test_partition_msg_silently_skips_attachments_it_cannot_partition(request: FixtureRequest):
     function_mock(
         request, "unstructured.partition.auto.partition", side_effect=UnsupportedFileFormatError()
