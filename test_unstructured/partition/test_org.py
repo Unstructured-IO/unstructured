@@ -215,3 +215,15 @@ def test_org_wont_include_external_files():
     assert find_text_in_elements("instructions", elements)
     # But we don't find something from the file included within the file we partitioned directly
     assert not find_text_in_elements("wombat", elements)
+
+
+def test_partition_org_leaves_out_the_link_back_from_a_footnote(tmp_path: Path):
+    file_path = tmp_path / "footnote.org"
+    file_path.write_text(
+        "Tea is popular[fn:1].\n\n[fn:1] It is the second most consumed drink.\n", encoding="utf-8"
+    )
+
+    footnote = partition_org(str(file_path))[-1]
+
+    assert footnote.text == "It is the second most consumed drink."
+    assert footnote.metadata.link_urls is None
