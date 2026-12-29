@@ -59,3 +59,24 @@ def test_populated_annotation_supplies_both_text_and_regions(mocker):
     regions = build.call_args.kwargs["ocr_regions"]
     assert list(regions.texts) == ["A"]
     assert regions.element_coords.tolist() == [[1, 2, 7, 9]]
+
+
+@pytest.mark.parametrize(
+    ("language", "hints"),
+    [
+        ("eng", ["eng"]),
+        ("spa+spa_old", None),
+        ("eng+deu", None),
+        ("chi_sim", None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_only_a_single_language_code_is_sent_as_a_language_hint(language, hints):
+    agent = _agent(AnnotateImageResponse(full_text_annotation=TextAnnotation(text="")))
+    agent.language = language
+
+    agent.get_text_from_image(Image.new("RGB", (4, 4)))
+
+    context = agent.client.document_text_detection.call_args.kwargs["image_context"]
+    assert (list(context.language_hints) if context else None) == hints
