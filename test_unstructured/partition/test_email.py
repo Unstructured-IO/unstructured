@@ -404,6 +404,80 @@ def test_partition_email_reads_gbk_text_in_a_text_attachment_labelled_as_gb2312(
     assert attached == ["朱镕基总理访问东京"]
 
 
+@pytest.mark.parametrize("charset", ["shift_jis", "sjis"])
+@pytest.mark.parametrize("subtype", ["plain", "html"])
+@pytest.mark.parametrize("cte", ["base64", "quoted-printable"])
+def test_partition_email_reads_cp932_text_in_a_part_labelled_as_shift_jis(
+    charset: str, subtype: str, cte: str
+):
+    # -- "㈱", "髙", "﨑" and "①" are in code page 932 but not in Shift_JIS --
+    text = "㈱髙島屋 山﨑様 ①番"
+    body = text if subtype == "plain" else f"<html><body><p>{text}</p></body></html>"
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content(body.encode("cp932"), maintype="text", subtype=subtype, cte=cte)
+    msg.set_param("charset", charset)
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()))
+
+    assert elements[0].text == text
+
+
+# -- strict Shift_JIS must come first: code page 932 would read "〜" and "−" as "～" and "－", and
+# -- the bytes of "ﾃｨ" are valid UTF-8 too --
+@pytest.mark.parametrize("text", ["10時〜11時、−5度", "ﾃｨ"])
+def test_partition_email_keeps_reading_valid_shift_jis_as_shift_jis(text: str):
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content(text.encode("shift_jis"), maintype="text", subtype="plain", cte="base64")
+    msg.set_param("charset", "shift_jis")
+
+    assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == text
+
+
+@pytest.mark.parametrize("byte", [b"\x80", b"\xa0", b"\xfd", b"\xfe", b"\xff"])
+def test_partition_email_replaces_only_the_undecodable_byte_of_a_damaged_shift_jis_part(
+    byte: bytes,
+):
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    payload = "①番 ".encode("cp932") + byte + " 髙島屋".encode("cp932")
+    msg.set_content(payload, maintype="text", subtype="plain", cte="base64")
+    msg.set_param("charset", "shift_jis")
+
+    assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == "①番 \ufffd 髙島屋"
+
+
+@pytest.mark.parametrize("bom", [b"", b"\xef\xbb\xbf"])
+def test_partition_email_reads_UTF_8_text_in_a_part_labelled_as_shift_jis(bom: bytes):
+    text = "3月の請求書を送ります"
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content(bom + text.encode("utf-8"), maintype="text", subtype="plain", cte="base64")
+    msg.set_param("charset", "shift_jis")
+
+    assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == text
+
+
+def test_partition_email_reads_cp932_text_in_a_text_attachment_labelled_as_shift_jis():
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content("See the attached notes.")
+    msg.add_attachment(
+        "㈱髙島屋 ①番".encode("cp932"),
+        maintype="text",
+        subtype="plain",
+        filename="notes.txt",
+    )
+    attachment = next(msg.iter_attachments())
+    attachment.set_param("charset", "shift_jis")
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()), process_attachments=True)
+
+    attached = [e.text for e in elements if e.metadata.filename == "notes.txt"]
+    assert attached == ["㈱髙島屋 ①番"]
+
+
 @pytest.mark.parametrize("charset", ["iso-8859-1", "latin1"])
 @pytest.mark.parametrize("subtype", ["plain", "html"])
 @pytest.mark.parametrize("cte", ["8bit", "base64", "quoted-printable"])
