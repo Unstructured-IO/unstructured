@@ -8,9 +8,10 @@ import math
 import re
 import tempfile
 import zlib
+from collections import Counter
 from copy import copy, deepcopy
 from datetime import datetime
-from typing import Any, Callable, Iterable, Iterator, Optional, Sequence, cast
+from typing import Any, Iterable, Iterator, Optional, Sequence, cast
 
 from unstructured.documents.coordinates import PixelSpace
 from unstructured.documents.elements import (
@@ -29,6 +30,7 @@ from unstructured.documents.elements import (
 )
 from unstructured.errors import DecompressedSizeExceededError
 from unstructured.file_utils.ndjson import dumps as ndjson_dumps
+from unstructured.logger import logger
 from unstructured.partition.common.common import exactly_one
 from unstructured.utils import Point, dependency_exists, requires_dependencies
 
@@ -171,30 +173,51 @@ def _emit_formula_markdown(
 
 
 class _OriginalElementsDecoder:
-    """Reuse the last original-elements payload within a single read."""
+    """State shared by one read and the reads nested in it.
+
+    Reuses the last original-elements payload, and counts the element-dicts skipped at any level so
+    that whoever started the read can log them together.
+    """
 
     def __init__(self) -> None:
-        self._previous: tuple[str, list[Element]] | None = None
+        self._previous: tuple[str, list[Element], Counter[str]] | None = None
+        self.skipped: Counter[str] = Counter()
 
     def decode(self, payload: str) -> list[Element]:
         """Decode a payload or return an independent copy of the previous result."""
         if type(payload) is str and self._previous is not None and payload == self._previous[0]:
             try:
-                return deepcopy(self._previous[1])
+                originals = deepcopy(self._previous[1])
             except (RecursionError, TypeError):
                 # Older metadata can contain ad-hoc fields that shadow Python's copy hooks.
                 pass
+            else:
+                self.skipped.update(self._previous[2])
+                return originals
 
-        originals = elements_from_base64_gzipped_json(payload, _decode_orig_elements=self.decode)
+        # -- count this payload apart, so its count can be added again when it is reused --
+        skipped_before, self.skipped = self.skipped, Counter()
+        originals = elements_from_base64_gzipped_json(payload, _decoder=self)
+        skipped_here, self.skipped = self.skipped, skipped_before
+        self.skipped.update(skipped_here)
         if type(payload) is str:
-            self._previous = (payload, originals)
+            self._previous = (payload, originals, skipped_here)
         return originals
+
+    def warn_about_skipped(self) -> None:
+        """Log one warning for all element-dicts skipped during the read, if there are any."""
+        if self.skipped:
+            logger.warning(
+                "Skipped %d element(s) with a missing or unrecognized type: %s",
+                sum(self.skipped.values()),
+                ", ".join(f"{type_} ({n})" for type_, n in self.skipped.most_common(10)),
+            )
 
 
 def elements_from_base64_gzipped_json(
     b64_encoded_elements: str,
     *,
-    _decode_orig_elements: Callable[[str], list[Element]] | None = None,
+    _decoder: _OriginalElementsDecoder | None = None,
 ) -> list[Element]:
     """Restore Base64-encoded gzipped JSON elements to element objects.
 
@@ -224,20 +247,21 @@ def elements_from_base64_gzipped_json(
     element_dicts = json.loads(elements_json_str)
     del elements_json_str
     # -- dicts -> elements --
-    return elements_from_dicts(element_dicts, _decode_orig_elements=_decode_orig_elements)
+    return elements_from_dicts(element_dicts, _decoder=_decoder)
 
 
 def elements_from_dicts(
     element_dicts: Iterable[dict[str, Any]],
     *,
-    _decode_orig_elements: Callable[[str], list[Element]] | None = None,
+    _decoder: _OriginalElementsDecoder | None = None,
 ) -> list[Element]:
     """Convert element dictionaries to elements with independent mutable metadata.
 
     Within a read, consecutive occurrences of the same encoded originals reuse the decoded result.
+    An element-dict whose `type` is missing or not recognized is skipped. One warning per read
+    counts them all, including those nested in `orig_elements`.
     """
-    if _decode_orig_elements is None:
-        _decode_orig_elements = _OriginalElementsDecoder().decode
+    decoder = _OriginalElementsDecoder() if _decoder is None else _decoder
     elements: list[Element] = []
 
     for item in element_dicts:
@@ -245,9 +269,7 @@ def elements_from_dicts(
         metadata = (
             ElementMetadata()
             if item.get("metadata") is None
-            else ElementMetadata.from_dict(
-                item["metadata"], _decode_orig_elements=_decode_orig_elements
-            )
+            else ElementMetadata.from_dict(item["metadata"], _decoder=decoder)
         )
 
         if item.get("type") in TYPE_TO_TEXT_ELEMENT_MAP:
@@ -286,8 +308,26 @@ def elements_from_dicts(
                     control_type=control_type,
                 )
             )
+        else:
+            decoder.skipped[_skipped_type_label(item.get("type"))] += 1
+
+    # -- a nested read leaves the warning to the read that started it --
+    if _decoder is None:
+        decoder.warn_about_skipped()
 
     return elements
+
+
+def _skipped_type_label(type_: Any) -> str:
+    """Short label for the `type` of a skipped element-dict, for use in a log message.
+
+    `type` is input data and can be any size, so only the start of a long one is kept.
+    """
+    if type_ is None:
+        return "missing"
+    if isinstance(type_, str):
+        return repr(type_[:64]) + ("..." if len(type_) > 64 else "")
+    return type(type_).__name__
 
 
 # -- legacy aliases for elements_from_dicts() --

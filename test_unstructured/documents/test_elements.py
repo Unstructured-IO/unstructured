@@ -9,7 +9,7 @@ import io
 import json
 import pathlib
 from functools import partial
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -19,7 +19,7 @@ from test_unstructured.unit_utils import (
     example_doc_path,
     skip_if_parser_drops_control_characters,
 )
-from unstructured.cleaners.core import clean_bullets, clean_prefix
+from unstructured.cleaners.core import clean_bullets, clean_prefix, group_bullet_paragraph
 from unstructured.documents.coordinates import (
     CoordinateSystem,
     Orientation,
@@ -217,8 +217,23 @@ def test_apply_raises_if_func_does_not_produce_string():
 
     text_element = Text(text="[1] A Textbook on Crocodile Habitats")
 
-    with pytest.raises(ValueError, match="Cleaner produced a non-string output."):
+    with pytest.raises(ValueError, match="Cleaner 'bad_cleaner' returned int instead of str"):
         text_element.apply(bad_cleaner)  # pyright: ignore[reportArgumentType]
+
+
+@pytest.mark.parametrize("cleaner", [group_bullet_paragraph, partial(group_bullet_paragraph)])
+def test_apply_stops_at_the_first_non_string_result(cleaner):
+    original = "  • First item\n• Second item"
+    element = Text(text=original)
+    next_cleaner = Mock(return_value="would hide the invalid result")
+
+    with pytest.raises(
+        ValueError, match="Cleaner 'group_bullet_paragraph' returned list instead of str"
+    ):
+        element.apply(str.strip, cleaner, next_cleaner)
+
+    next_cleaner.assert_not_called()
+    assert element.text == original
 
 
 @pytest.mark.parametrize(

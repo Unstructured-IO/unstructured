@@ -1,0 +1,6 @@
+$if(title)$<h1>$title$</h1>$endif$
+$if(subtitle)$<p>$subtitle$</p>$endif$
+$if(author)$<p>$author$</p>$endif$
+$if(date)$<p>$date$</p>$endif$
+$abstract$
+$body$

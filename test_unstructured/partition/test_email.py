@@ -5,9 +5,11 @@
 from __future__ import annotations
 
 import base64
+import codecs
 import email.policy
 import io
 import os
+import pathlib
 import tempfile
 import tracemalloc
 from email.message import EmailMessage
@@ -46,6 +48,7 @@ from unstructured.partition.email import (
     partition_email,
 )
 from unstructured.staging.base import elements_to_json
+from unstructured.utils import dependency_exists
 
 EXPECTED_OUTPUT = [
     NarrativeText(text="This is a test email to use for unit tests."),
@@ -188,6 +191,28 @@ def test_partition_email_still_rewinds_a_stream_without_a_seekable_query():
 
     assert elements == expected
     assert stream.tell() == len(eml_bytes)
+
+
+@pytest.mark.parametrize("from_file", [False, True])
+def test_partition_email_reads_an_email_that_starts_with_a_UTF_8_BOM(
+    tmp_path: pathlib.Path, from_file: bool
+):
+    with open(example_doc_path("eml/fake-email.eml"), "rb") as f:
+        eml_bytes = codecs.BOM_UTF8 + f.read()
+    file_path = tmp_path / "with-bom.eml"
+    file_path.write_bytes(eml_bytes)
+
+    elements = (
+        partition_email(file=io.BytesIO(eml_bytes))
+        if from_file
+        else partition_email(str(file_path))
+    )
+
+    assert elements == EXPECTED_OUTPUT
+    assert all(e.metadata.subject == "Test Email" for e in elements)
+    assert all(
+        e.metadata.sent_to == ["NotMatthew <NotMatthew@notunstructured.com>"] for e in elements
+    )
 
 
 def test_partition_email_can_partition_an_HTML_only_email_with_Base64_ISO_8859_1_charset():
@@ -403,9 +428,6 @@ def test_partition_email_reads_windows_1252_text_in_a_part_labelled_as_iso_8859_
         ("iso-8859-1", b"Un caf\xe9 con le\xf1a", "Un café con leña"),
         # -- 0xB3 is "ł" in ISO-8859-2 and "³" in Windows-1252 --
         ("iso-8859-2", b"Sto z\xb3oty \x80", "Sto złoty \x80"),
-        # -- Windows-1252 does not define 0x81, so the whole part is still read as ISO-8859-1 --
-        ("iso-8859-1", b"Coste: 50 \x80 \x81", "Coste: 50 \x80 \x81"),
-        ("iso-8859-1", b"Coste: 50 \xc2\x81", "Coste: 50 Â\x81"),
     ],
 )
 def test_partition_email_keeps_reading_other_text_in_its_declared_charset(
@@ -428,6 +450,10 @@ def test_partition_email_keeps_reading_other_text_in_its_declared_charset(
         ("ESPAÑA™", "utf-8"),
         # -- and so does a BOM --
         ("Ł", "utf-8-sig"),
+        # -- and so does a byte that Windows-1252 does not define --
+        ("MÁLAGA", "utf-8"),
+        ("čaj", "utf-8"),
+        ("MÁLAGA, ESPAÑA", "utf-8"),
         # -- these Windows-1252 bytes are also valid UTF-8, for other text --
         ("JOSÉ’S", "cp1252"),
         ("CAFÉ…", "cp1252"),
@@ -448,6 +474,31 @@ def test_partition_email_tells_UTF_8_from_windows_1252_in_a_part_labelled_as_iso
     msg.set_param("charset", "iso-8859-1")
 
     assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == text
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected_value"),
+    [
+        # -- the undefined byte stays a control character, and the rest is read as Windows-1252 --
+        *(
+            (b"Coste: 50 \x80 " + bytes([b]), f"Coste: 50 € {chr(b)}")
+            for b in b"\x81\x8d\x8f\x90\x9d"
+        ),
+        # -- a curly quote in UTF-8, pasted into Windows-1252 text --
+        (b"caf\xe9 50 \x80 \xe2\x80\x9d", "café 50 € â€\x9d"),
+        # -- the same without an undefined byte --
+        (b"caf\xe9 50 \x80 \xe2\x80\x99", "café 50 € â€™"),
+    ],
+)
+def test_partition_email_reads_windows_1252_text_that_is_not_valid_UTF_8(
+    payload: bytes, expected_value: str
+):
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content(payload, maintype="text", subtype="plain", cte="base64")
+    msg.set_param("charset", "iso-8859-1")
+
+    assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == expected_value
 
 
 @pytest.mark.parametrize("text", ["ESPAÑA", "Straße", "NESTLɠ JOSɒS"])
@@ -544,6 +595,335 @@ def test_partition_email_does_not_guess_the_encoding_of_undeclared_text_that_is_
     msg.set_content("Café at noon".encode("cp1252"), maintype="text", subtype="plain", cte="base64")
 
     assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == "Caf\ufffd at noon"
+
+
+@pytest.mark.parametrize("charset", [None, "us-ascii"])
+@pytest.mark.parametrize(
+    ("subtype", "filename", "content", "expected_value"),
+    [
+        pytest.param(
+            "csv",
+            "members.csv",
+            "이름,부서\n홍길동,개인정보보호팀\n김철수,정보보안팀\n".encode("cp949"),
+            "이름 부서 홍길동 개인정보보호팀 김철수 정보보안팀",
+            marks=pytest.mark.skipif(
+                not dependency_exists("pandas"), reason="requires the csv extra"
+            ),
+        ),
+        (
+            "plain",
+            "notes.txt",
+            "個人情報の取り扱いについてご案内します。".encode("shift_jis"),
+            "個人情報の取り扱いについてご案内します。",
+        ),
+        (
+            "html",
+            "notice.html",
+            '<html><meta charset="euc-kr"><p>개인정보 처리방침</p></html>'.encode("euc_kr"),
+            "개인정보 처리방침",
+        ),
+    ],
+)
+def test_partition_email_passes_on_the_bytes_of_a_text_attachment_that_does_not_declare_its_charset(
+    subtype: str, filename: str, content: bytes, expected_value: str, charset: str | None
+):
+    msg = EmailMessage()
+    msg["Subject"] = "Report"
+    msg.set_content("See the attached file.")
+    msg.add_attachment(content, maintype="text", subtype=subtype, filename=filename)
+    if charset:
+        next(msg.iter_attachments()).set_param("charset", charset)
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()), process_attachments=True)
+
+    attached = [e.text for e in elements if e.metadata.filename == filename]
+    assert attached == [expected_value]
+
+
+@pytest.mark.parametrize(
+    ("subtype", "filename", "content", "encoding", "expected_value"),
+    [
+        # -- not in the encoding the caller specified --
+        ("plain", "notes.txt", "Room 7: 회의실".encode("cp949"), "utf-8", "Room 7: "),
+        ("plain", "notes.txt", "Room 7: 회의실".encode("cp949"), "ascii", "Room 7: "),
+        # -- not in any encoding that can be detected --
+        ("plain", "notes.txt", b"Room 7: " + bytes(range(128, 256)) * 3, None, "Room 7: "),
+        # -- not valid in the document format: XML that declares no encoding is UTF-8 --
+        (
+            "xml",
+            "notes.xml",
+            '<?xml version="1.0"?><a>Room 7: 회의실</a>'.encode("cp949"),
+            None,
+            "Room 7: ",
+        ),
+        # -- not recognized as text by libmagic, and no filename ("l" is a byte of "人") --
+        ("plain", None, "個人情報の取り扱いについてご案内します。".encode("shift_jis"), None, "l"),
+    ],
+)
+def test_partition_email_keeps_the_ASCII_text_of_an_attachment_it_cannot_partition_from_its_bytes(
+    subtype: str, filename: str | None, content: bytes, encoding: str | None, expected_value: str
+):
+    msg = EmailMessage()
+    msg["Subject"] = "Report"
+    msg.set_content("See the attached files.")
+    msg.add_attachment(content, maintype="text", subtype=subtype, filename=filename)
+    msg.add_attachment("The other attachment.", filename="other.txt")
+
+    elements = partition_email(
+        file=io.BytesIO(msg.as_bytes()), process_attachments=True, encoding=encoding
+    )
+
+    texts = [e.text for e in elements]
+    assert len(texts) == 3
+    assert texts[0] == "See the attached files."
+    assert expected_value in texts[1]
+    assert "\ufffd" in texts[1]
+    assert texts[2] == "The other attachment."
+
+
+@pytest.mark.parametrize("charset", [None, "us-ascii"])
+@pytest.mark.parametrize(
+    ("subtype", "filename", "text", "expected_value"),
+    [
+        # -- detected as Big5, which reads the symbol and the letter after it as one character --
+        (
+            "plain",
+            "notes.txt",
+            "Temperature was 21°C today.",
+            "Temperature was 21\ufffdC today.",
+        ),
+        (
+            "plain",
+            "notes.txt",
+            "Please don’t reply to this message.",
+            "Please don\ufffdt reply to this message.",
+        ),
+        ("plain", "notes.txt", "Set to 20°C or 25°C", "Set to 20\ufffdC or 25\ufffdC"),
+        # -- detected as cp437, in which the byte is another character --
+        ("plain", "notes.txt", "Price: 40€ per seat", "Price: 40\ufffd per seat"),
+        # -- HTML and XML that declare no encoding --
+        (
+            "html",
+            "notes.html",
+            "<p>Temperature was 21°C today.</p>",
+            "Temperature was 21\ufffdC today.",
+        ),
+        (
+            "xml",
+            "notes.xml",
+            "<a>Temperature was 21°C today.</a>",
+            "Temperature was 21\ufffdC today.",
+        ),
+        # -- HTML that declares an encoding it is not in, or one that does not exist --
+        (
+            "html",
+            "notes.html",
+            '<html><meta charset="utf-8"><p>Price: 40€ per seat</p></html>',
+            "Price: 40\ufffd per seat",
+        ),
+        (
+            "html",
+            "notes.html",
+            '<html><meta charset="unknown"><p>Price: 40€ per seat</p></html>',
+            "Price: 40\ufffd per seat",
+        ),
+        # -- HTML with its declaration too far into the document to be used for detection --
+        (
+            "html",
+            "notes.html",
+            f'<html><!--{"-" * 8192}--><meta charset="windows-1252"><p>It was 21°C.</p></html>',
+            "It was 21\ufffdC.",
+        ),
+        # -- a symbol that is repeated is no more evidence of the encoding than a single one --
+        pytest.param(
+            "csv",
+            "rooms.csv",
+            "Room,Temp\n" + "Server room,21°C\n" * 20,
+            "Room Temp" + " Server room 21\ufffdC" * 20,
+            id="repeated-symbol",
+            marks=pytest.mark.skipif(
+                not dependency_exists("pandas"), reason="requires the csv extra"
+            ),
+        ),
+    ],
+)
+def test_partition_email_does_not_guess_the_encoding_of_an_attachment_with_few_non_ASCII_bytes(
+    subtype: str, filename: str, text: str, expected_value: str, charset: str | None
+):
+    msg = EmailMessage()
+    msg["Subject"] = "Report"
+    msg.set_content("See the attached file.")
+    msg.add_attachment(text.encode("cp1252"), maintype="text", subtype=subtype, filename=filename)
+    if charset:
+        next(msg.iter_attachments()).set_param("charset", charset)
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()), process_attachments=True)
+
+    attached = [e.text for e in elements if e.metadata.filename == filename]
+    if subtype == "xml":
+        # -- with libmagic, XML that has no declaration is read as plain text, tags included --
+        assert len(attached) == 1
+        assert "21\ufffdC today" in attached[0]
+    else:
+        assert attached == [expected_value]
+
+
+@pytest.mark.parametrize(
+    ("subtype", "filename", "content", "encoding"),
+    [
+        ("plain", "notes.txt", "It was 21°C today.".encode("cp1252"), "cp1252"),
+        (
+            "plain",
+            "notes.txt",
+            codecs.BOM_UTF16_LE + "It was 21°C today.".encode("utf-16-le"),
+            None,
+        ),
+        (
+            "html",
+            "notes.html",
+            '<html><meta charset="windows-1252"><p>It was 21°C today.</p></html>'.encode("cp1252"),
+            None,
+        ),
+        (
+            "html",
+            "notes.html",
+            (
+                '<html><meta http-equiv="Content-Type" content="text/html; charset=windows-1252">'
+                "<p>It was 21°C today.</p></html>"
+            ).encode("cp1252"),
+            None,
+        ),
+        (
+            "xml",
+            "notes.xml",
+            '<?xml version="1.0" encoding="windows-1252"?><a>It was 21°C today.</a>'.encode(
+                "cp1252"
+            ),
+            None,
+        ),
+    ],
+)
+def test_partition_email_reads_an_attachment_with_few_non_ASCII_bytes_when_its_encoding_is_known(
+    subtype: str, filename: str, content: bytes, encoding: str | None
+):
+    msg = EmailMessage()
+    msg["Subject"] = "Report"
+    msg.set_content("See the attached file.")
+    msg.add_attachment(content, maintype="text", subtype=subtype, filename=filename)
+
+    elements = partition_email(
+        file=io.BytesIO(msg.as_bytes()), process_attachments=True, encoding=encoding
+    )
+
+    attached = [e.text for e in elements if e.metadata.filename == filename]
+    assert attached == ["It was 21°C today."]
+
+
+@pytest.mark.parametrize("charset", [None, "us-ascii"])
+@pytest.mark.parametrize(
+    ("head", "text", "encoding", "expected"),
+    [
+        (
+            '<script charset="utf-8" src="x.js"></script><meta charset="windows-1252">',
+            "Price: 40€ per seat",
+            None,
+            "Price: 40€ per seat",
+        ),
+        (
+            '<script>const charset = "big5";</script><meta charset="windows-1252">',
+            "Temperature was 21°C today.",
+            None,
+            "Temperature was 21°C today.",
+        ),
+        ('<meta charset=\n"windows-1252">', "Set to 20°C or 25°C", None, "Set to 20°C or 25°C"),
+        ('<meta charset="iso-8859-1">', "It was 21°C today.", None, "It was 21°C today."),
+        # -- as in browsers, ISO-8859-1 is read as Windows-1252 --
+        ('<meta charset="iso-8859-1">', "Please don’t reply.", None, "Please don’t reply."),
+        ('<meta charset="latin1">', "Wait…then pay 40€", None, "Wait…then pay 40€"),
+        # -- a declaration inside a comment does not count --
+        ('<!--<meta charset="big5">-->', "It was 21°C today.", None, "It was 21\ufffdC today."),
+        # -- the caller's encoding takes precedence over the document's --
+        ('<meta charset="iso-8859-1">', "Price: 40€ per seat", "cp1252", "Price: 40€ per seat"),
+        # -- these ASCII tags cannot be in UTF-16 or UTF-32, even if decoding succeeds --
+        ('<meta charset="utf-16">', "Set to 20°C or 25°C", None, "Set to 20\ufffdC or 25\ufffdC"),
+        (
+            '<meta charset="UTF_32_LE">',
+            "Set to 20°C or 25°C",
+            None,
+            "Set to 20\ufffdC or 25\ufffdC",
+        ),
+    ],
+)
+def test_partition_email_uses_the_declared_encoding_of_an_HTML_attachment(
+    head: str, text: str, encoding: str | None, expected: str, charset: str | None
+):
+    msg = EmailMessage()
+    msg.set_content("See the attached file.")
+    content = f"<html>{head}<p>{text}</p></html>".encode("cp1252")
+    msg.add_attachment(content, maintype="text", subtype="html", filename="notes.html")
+    if charset:
+        next(msg.iter_attachments()).set_param("charset", charset)
+
+    elements = partition_email(
+        file=io.BytesIO(msg.as_bytes()), process_attachments=True, encoding=encoding
+    )
+
+    assert [e.text for e in elements if e.metadata.filename == "notes.html"] == [expected]
+
+
+@pytest.mark.parametrize(
+    ("subtype", "content", "expected"),
+    [
+        # -- 0x81 is not defined in Windows-1252, so this can only be ISO-8859-1 --
+        (
+            "html",
+            b'<html><meta charset="iso-8859-1"><p>It was 21\xb0C\x81 today.</p></html>',
+            "It was 21°C\x81 today.",
+        ),
+        # -- "똠" is in cp949 but not in EUC-KR --
+        (
+            "html",
+            '<html><meta charset="euc-kr"><p>Room 7: 똠</p></html>'.encode("cp949"),
+            "Room 7: 똠",
+        ),
+        # -- XML is read in exactly the encoding it declares: 0x92 is a control character here --
+        (
+            "xml",
+            b'<?xml version="1.0" encoding="iso-8859-1"?><a>Room\x927 is 21\xb0C</a>',
+            "Room\x927 is 21°C",
+        ),
+    ],
+)
+def test_partition_email_reads_a_declared_encoding_as_its_superset_only_in_HTML_and_when_valid(
+    subtype: str, content: bytes, expected: str
+):
+    msg = EmailMessage()
+    msg.set_content("See the attached file.")
+    msg.add_attachment(content, maintype="text", subtype=subtype, filename=f"notes.{subtype}")
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()), process_attachments=True)
+
+    assert [e.text for e in elements if e.metadata.filename == f"notes.{subtype}"] == [expected]
+
+
+def test_partition_email_does_not_retry_an_attachment_after_a_memory_error(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    msg = EmailMessage()
+    msg.set_content("See the attached file.")
+    content = "個人情報の取り扱いについてご案内します。".encode("shift_jis")
+    msg.add_attachment(content, maintype="text", subtype="plain", filename="notes.txt")
+    calls: list[Any] = []
+
+    def raise_memory_error(**kwargs: Any):
+        calls.append(kwargs)
+        raise MemoryError
+
+    monkeypatch.setattr("unstructured.partition.auto.partition", raise_memory_error)
+
+    with pytest.raises(MemoryError):
+        partition_email(file=io.BytesIO(msg.as_bytes()), process_attachments=True)
+    assert len(calls) == 1
 
 
 def test_partition_email_partitions_an_html_part_with_quoted_printable_encoded_ISO_8859_1_charset():

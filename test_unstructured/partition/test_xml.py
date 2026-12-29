@@ -597,3 +597,11 @@ def test_partition_xml_respects_detect_language_per_element():
     )
     langs = [element.metadata.languages for element in elements]
     assert langs == [["eng"], ["spa", "eng"], ["eng"], ["eng"], ["spa"]]
+
+
+@pytest.mark.parametrize(
+    "xml_path", ["//b/text()", "//b/@name", "string(//b)", "count(//b)", "boolean(//b)"]
+)
+def test_partition_xml_rejects_xpath_that_does_not_select_elements(xml_path: str):
+    with pytest.raises(ValueError, match="xml_path must select elements"):
+        partition_xml(text='<a><b name="alpha">First one.</b></a>', xml_path=xml_path)
