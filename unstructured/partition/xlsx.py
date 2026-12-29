@@ -185,8 +185,17 @@ def _partition_sheet(
         subtable = component.subtable_with_headers(header_columns)
         subtable_parser = _SubtableParser(subtable)
 
-        if subtable.shape[1] > component.subtable.shape[1] and subtable_parser.core_table is None:
-            # -- The data rows will be emitted as text. Render their headings first. --
+        # -- The data rows of a block without a core-table are emitted as text. Render its headings
+        # -- first if one of the columns has no value on the whole sheet, because no other table
+        # -- shows that heading. --
+        if (
+            subtable.shape[1] > component.subtable.shape[1]
+            and subtable_parser.core_table is None
+            and any(
+                sheet.iloc[:, i].isna().all()
+                for i in component.columns_with_headers(header_columns)
+            )
+        ):
             text, html = _render_table(subtable.iloc[:0], opts)
             metadata = _get_metadata(sheet_name, page_number, opts)
             metadata.text_as_html = html
@@ -627,18 +636,22 @@ class _ConnectedComponent:
         min_x, min_y, max_x, max_y = self._extents
         return self._worksheet.iloc[min_x : max_x + 1, min_y : max_y + 1]
 
+    def columns_with_headers(self, header_columns: set[int]) -> range:
+        """Positions of this component's columns and of adjacent ones that only have a heading."""
+        top, left, _, right = self._extents
+        # -- Only the block directly below the worksheet header can touch its cells. --
+        if top == 0:
+            while left in header_columns and left - 1 in header_columns:
+                left -= 1
+            while right in header_columns and right + 1 in header_columns:
+                right += 1
+        return range(left, right + 1)
+
     def subtable_with_headers(self, header_columns: set[int]) -> pd.DataFrame:
         """Include adjacent headings even when their columns have no data cells."""
-        # -- Only the block directly below the worksheet header can touch its cells. --
-        if not header_columns or self.min_x != 0:
-            return self.subtable
-
-        top, left, bottom, right = self._extents
-        while left in header_columns and left - 1 in header_columns:
-            left -= 1
-        while right in header_columns and right + 1 in header_columns:
-            right += 1
-        return self._worksheet.iloc[top : bottom + 1, left : right + 1]
+        top, _, bottom, _ = self._extents
+        columns = self.columns_with_headers(header_columns)
+        return self._worksheet.iloc[top : bottom + 1, columns.start : columns.stop]
 
     @cached_property
     def _extents(self) -> tuple[int, int, int, int]:

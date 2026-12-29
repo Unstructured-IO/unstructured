@@ -193,3 +193,28 @@ def test_requested_headers_precede_a_list_in_a_partially_filled_table() -> None:
 
     assert [element.text for element in elements] == ["ID Seat", "103", "105"]
     assert elements[0].metadata.text_as_html == "<table><tr><td>ID</td><td>Seat</td></tr></table>"
+
+
+def test_no_heading_table_when_a_later_table_has_the_headings() -> None:
+    """A note below the headings must not repeat them, because the table shows all of them."""
+    rows = [["Product", "Price", "Stock"], ["Prices in EUR"], [], ["Apple", 1, 10], ["Pear", 2, 5]]
+
+    elements = partition_xlsx(file=io.BytesIO(_workbook_bytes(rows)), include_header=True)
+
+    assert [element.text for element in elements] == [
+        "Prices in EUR",
+        "Product Price Stock Apple 1 10 Pear 2 5",
+    ]
+
+
+def test_heading_table_when_only_one_of_two_equal_headings_has_data() -> None:
+    """Compare the columns by position, so that the empty second "Price" isn't lost."""
+    rows = [["Product", "Price", "Price"], ["Prices in EUR"], [], ["Apple", 1], ["Pear", 2]]
+
+    elements = partition_xlsx(file=io.BytesIO(_workbook_bytes(rows)), include_header=True)
+
+    assert [element.text for element in elements] == [
+        "Product Price Price",
+        "Prices in EUR",
+        "Product Price Apple 1 Pear 2",
+    ]
