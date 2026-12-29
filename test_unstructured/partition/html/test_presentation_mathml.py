@@ -104,3 +104,11 @@ def test_paired_hidden_mathml_keeps_one_visible_formula(markup, expected):
     assert [e.text for e in partition_html(text=html, languages=["eng"])] == [
         f"Value {expected} remains."
     ]
+
+
+def test_hidden_math_in_table_cell_retains_token_text():
+    html = (
+        '<table><tr><td><span>Speed: </span><span class="sr-only">'
+        "<math><mi>v</mi><mo>=</mo><mi>d</mi></math></span></td></tr></table>"
+    )
+    assert [e.text for e in partition_html(text=html, languages=["eng"])] == ["Speed: v = d"]

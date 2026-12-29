@@ -1079,6 +1079,8 @@ class Math(Flow, Phrasing):
         # An assistive copy paired with a visual sibling should not emit a
         # second formula. Only suppress the presentation fallback.
         for math in root.iter("math"):
+            if math.xpath("ancestor::table"):
+                continue
             if (math.get("alttext") or "").strip() or any(
                 (annotation.get("encoding") or "").strip().lower() in TEX_ENCODINGS
                 and (annotation.text or "").strip()
