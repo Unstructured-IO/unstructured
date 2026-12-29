@@ -40,6 +40,9 @@ def chunk_elements(
 
     Produces a sequence of `CompositeElement`, `Table`, and `TableChunk` elements (chunks).
 
+    Text from different source documents, like an email message and each of its attachments, is
+    never combined into one chunk or carried into another as overlap.
+
     Parameters
     ----------
     elements
