@@ -121,9 +121,11 @@ def extract_us_phone_number(text: str):
     return phone_number.strip()
 
 
-def extract_ordered_bullets(text) -> tuple:
-    """Extracts the start of bulleted text sections bullets
-    accounting numeric and alphanumeric types.
+def extract_ordered_bullets(text: str) -> tuple[str | None, str | None, str | None]:
+    """Extract up to three parts of a leading ordered bullet.
+
+    Each dot-separated part must be alphanumeric. The first part has at most two
+    characters. A trailing dot is optional for multi-part bullets.
 
     Output
     -----
@@ -136,27 +138,19 @@ def extract_ordered_bullets(text) -> tuple:
     1.1 This is a very important point -> ("1", "1", None)
     a.1 This is a very important point -> ("a", "1", None)
     """
-    a, b, c, temp = None, None, None, None
-    text_sp = text.split()
-    if not text_sp or any(["." not in text_sp[0], ".." in text_sp[0]]):
-        return a, b, c
+    words = text.split(maxsplit=1)
+    if not words or "." not in words[0]:
+        return None, None, None
 
-    bullet = re.split(pattern=r"[\.]", string=text_sp[0])
-    if not bullet[-1]:
-        del bullet[-1]
+    parts = words[0].removesuffix(".").split(".")
+    if len(parts[0]) > 2 or not all(part.isalnum() for part in parts):
+        return None, None, None
 
-    if len(bullet[0]) > 2:
-        return a, b, c
-
-    a, *temp = bullet
-    if temp:
-        try:
-            b, c, *_ = temp
-        except ValueError:
-            b = temp
-        b = "".join(b)
-        c = "".join(c) if c else None
-    return a, b, c
+    return (
+        parts[0],
+        parts[1] if len(parts) > 1 else None,
+        parts[2] if len(parts) > 2 else None,
+    )
 
 
 def extract_image_urls_from_html(text: str) -> List[str]:
