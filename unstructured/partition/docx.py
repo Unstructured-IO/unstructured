@@ -755,7 +755,7 @@ class _DocxPartitioner:
                 if isinstance(paragraph := block_item, Paragraph):
                     # -- all docx content is ultimately in a paragraph; a nested table contributes
                     # -- structure only
-                    yield paragraph.text
+                    yield from _iter_paragraph_texts(paragraph._p)
                 elif isinstance(table := block_item, DocxTable):
                     # -- only the text matters, so visit each `tc` once rather than each grid
                     # -- position; a vMerge="continue" `tc` repeats the cell above it --
@@ -877,7 +877,8 @@ class _DocxPartitioner:
     def _header_footer_text(self, hdrftr: _Header | _Footer) -> str:
         """The text enclosed in `hdrftr` as a single string.
 
-        Each paragraph is included along with the text of each table cell. Empty text is omitted.
+        Each paragraph is included along with the text of each table cell and of each text box. The
+        text of a text box follows that of the paragraph it is anchored in. Empty text is omitted.
         Each paragraph text-item is separated by a newline ("\n") although note that a paragraph
         that contains a line-break will also include a newline representing that line-break, so
         newlines do not necessarily distinguish separate paragraphs.
@@ -906,7 +907,7 @@ class _DocxPartitioner:
                 return
             for block_item in block_items:
                 if isinstance(block_item, Paragraph):
-                    yield block_item.text.strip()
+                    yield from (text.strip() for text in _iter_paragraph_texts(block_item._p))
                 # -- can only be a Paragraph or Table so far but more types may come later --
                 elif isinstance(  # pyright: ignore[reportUnnecessaryIsInstance]
                     block_item, DocxTable
@@ -1127,21 +1128,14 @@ class _DocxPartitioner:
                     text_box_paragraph, _text_boxes(text_box_paragraph._p)
                 )
 
-    def _iter_paragraph_emphasis(
-        self, paragraph: Paragraph, include_inline_shapes: bool = True
-    ) -> Iterator[dict[str, str]]:
+    def _iter_paragraph_emphasis(self, paragraph: Paragraph) -> Iterator[dict[str, str]]:
         """Generate e.g. {"text": "MUST", "tag": "b"} for emphasis, including hyperlink runs.
 
         The text of an inline shape goes between the text before and after it in the run that holds
-        it, see `_paragraph_text()`, so such a run is reported in parts. The text of a table cell
-        does not have the text of inline shapes, so there they are left out.
+        it, see `_paragraph_text()`, so such a run is reported in parts.
         """
         p = paragraph._p
-        items = (
-            _PARAGRAPH_TEXT_XPATH(p, depth=_text_box_depth(p))
-            if include_inline_shapes
-            else p.xpath("w:r | w:hyperlink")
-        )
+        items = _PARAGRAPH_TEXT_XPATH(p, depth=_text_box_depth(p))
         contents = _iter_run_contents(p, items, *_RUN_TEXT_TAGS)
         for r, run_contents in itertools.groupby(contents, key=lambda e: e.getparent()):
             text = "".join(str(e) for e in run_contents).strip()
@@ -1321,7 +1315,8 @@ class _DocxPartitioner:
         """Generate e.g. {"text": "word", "tag": "b"} for each emphasis in `table`.
 
         Each cell is visited once, like `._iter_table_texts()`, rather than once per layout-grid
-        position it spans. Nested tables are visited in document order, just like their text.
+        position it spans. Nested tables and text boxes are visited in document order, just like
+        their text.
         A paragraph whose formatting cannot be read (e.g. a `w:b` value that is not a boolean)
         contributes no emphasis, and the rest of the table is unaffected.
         """
@@ -1334,16 +1329,19 @@ class _DocxPartitioner:
                     if isinstance(block_item, DocxTable):
                         yield from self._iter_table_emphasis(block_item)
                         continue
-                    # -- collect the paragraph's emphasis before yielding any, so a failure part
-                    # -- way through drops the whole paragraph and leaves no partial entries --
-                    try:
-                        emphases = list(
-                            self._iter_paragraph_emphasis(block_item, include_inline_shapes=False)
-                        )
-                    except Exception as e:
-                        logging.warning(f"Skipping emphasis of a DOCX table paragraph due to: {e}")
-                        continue
-                    yield from emphases
+                    for p in _iter_with_text_box_paragraphs(block_item._p):
+                        # -- collect the paragraph's emphasis before yielding any, so a failure part
+                        # -- way through drops the whole paragraph and leaves no partial entries --
+                        try:
+                            emphases = list(
+                                self._iter_paragraph_emphasis(Paragraph(p, block_item._parent))
+                            )
+                        except Exception as e:
+                            logging.warning(
+                                f"Skipping emphasis of a DOCX table paragraph due to: {e}"
+                            )
+                            continue
+                        yield from emphases
 
     def _iter_table_texts(self, table: DocxTable) -> Iterator[str]:
         """Generate text of each cell in `table` stripped of leading and trailing whitespace.
@@ -1359,7 +1357,7 @@ class _DocxPartitioner:
             """
             for block_item in cell.iter_inner_content():
                 if isinstance(block_item, Paragraph):
-                    yield block_item.text.strip()
+                    yield from (text.strip() for text in _iter_paragraph_texts(block_item._p))
                 # -- can only be a Paragraph or Table so far but more types may come later --
                 elif isinstance(  # pyright: ignore[reportUnnecessaryIsInstance]
                     block_item, DocxTable
@@ -1852,13 +1850,8 @@ def _render_breaks_between_words(root: BaseOxmlElement) -> None:
     decided: set[BaseOxmlElement] = set()
     for p in dict.fromkeys(p for br in breaks for p in br.xpath("ancestor::w:p")):
         is_in_body = p.getparent().tag == qn("w:body")
-        # -- the items that make up the text of `p`, in order. It has the text of inline shapes in
-        # -- the body and in text boxes, see `_paragraph_text()`, but not in cells and headers. --
-        items = (
-            _PARAGRAPH_TEXT_XPATH(p, depth=_text_box_depth(p))
-            if is_in_body or p.getparent().tag == qn("w:txbxContent")
-            else p.xpath("w:r | w:hyperlink")
-        )
+        # -- the items that make up the text of `p`, in order, see `_paragraph_text()` --
+        items = _PARAGRAPH_TEXT_XPATH(p, depth=_text_box_depth(p))
         # -- the last break since the last character, when that character is part of a word --
         after_word, break_ = False, None
         page_break_in_link = None
@@ -2164,10 +2157,16 @@ def _iter_run_contents(
 
 def _iter_paragraph_texts(p: CT_P) -> Iterator[str]:
     """Generate the text of `p`, then that of each paragraph in the text boxes anchored in it."""
-    yield _paragraph_text(Paragraph(p, None))  # pyright: ignore[reportArgumentType]
+    for paragraph in _iter_with_text_box_paragraphs(p):
+        yield _paragraph_text(Paragraph(paragraph, None))  # pyright: ignore[reportArgumentType]
+
+
+def _iter_with_text_box_paragraphs(p: CT_P) -> Iterator[CT_P]:
+    """Generate `p`, then each paragraph in the text boxes anchored in it, in document order."""
+    yield p
     for text_box in _text_boxes(p):
         for text_box_p in text_box.iterchildren(qn("w:p")):
-            yield from _iter_paragraph_texts(text_box_p)
+            yield from _iter_with_text_box_paragraphs(text_box_p)
 
 
 def _text_boxes(p: CT_P) -> list[etree._Element]:
