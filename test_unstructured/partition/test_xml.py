@@ -522,6 +522,17 @@ _CONTENT_WITH_A_SPACE_ENTITY = [
     ("<p>&copy;&nbsp;&reg;</p><p>Two.</p>", ["&copy;&nbsp;&reg;", "Two."]),
     # -- the other space entities of XHTML --
     ("<p>One.</p>&ensp;<p>Two.</p>&emsp;<p>Three.</p>&thinsp;", ["One.", "Two.", "Three."]),
+    # -- a long run of them, which must not use up the limit on pending pieces --
+    pytest.param(
+        "<p>Total: <span>" + "&nbsp;" * 500 + "<b>5</b></span> items.</p>",
+        ["Total: " + "&nbsp;" * 500 + "5 items."],
+        id="long-run",
+    ),
+    pytest.param(
+        "<p>Total: <span>" + "&nbsp; " * 500 + "<b>5</b></span> items.</p>",
+        ["Total: " + "&nbsp; " * 500 + "5 items."],
+        id="long-run-with-whitespace",
+    ),
 ]
 
 

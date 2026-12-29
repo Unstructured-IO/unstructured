@@ -196,7 +196,8 @@ class _Run:
         self.items = 0
         # -- how many of `items` are entity references of the element itself --
         self.refs = 0
-        # -- the pieces held, counting those of inline children, which `pieces` only references --
+        # -- the pieces held, counting those of inline children, which `pieces` only references,
+        # -- but not those of `add_space()`, which count by their characters only --
         self.weight = 0
         # -- the characters of text held, counting those of inline children --
         self.size = 0
@@ -211,6 +212,11 @@ class _Run:
             self.weight += 1
             self.size += len(text)
             self.has_text = self.has_text or not text.isspace()
+
+    def add_space(self, text: str) -> None:
+        """Keep `text` as whitespace: part of prose, never content."""
+        self.pieces.append(text)
+        self.size += len(text)
 
     def add_inline(self, child: _Run) -> None:
         inner = child.pieces
@@ -312,13 +318,18 @@ class _Frame:
         """
         while node is not None and node.tag is etree.Entity:
             following = node.getnext()
-            reference = _Run()
-            reference.add_text(node.text)
             if node.name in _SPACE_ENTITIES:
-                reference.has_text = False
-            self.run.add_inline(reference)
-            self.run.refs += reference.nonblank
-            self.run.add_text(node.tail)
+                self.run.add_space(node.text)
+                if node.tail and node.tail.isspace():
+                    self.run.add_space(node.tail)
+                else:
+                    self.run.add_text(node.tail)
+            else:
+                reference = _Run()
+                reference.add_text(node.text)
+                self.run.add_inline(reference)
+                self.run.refs += 1
+                self.run.add_text(node.tail)
             if self.clear:
                 self.element.remove(node)
             node = following
