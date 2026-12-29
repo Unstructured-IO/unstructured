@@ -652,6 +652,24 @@ def test_partition_xml_keeps_the_error_after_elements_even_if_the_source_reports
         partition_xml(file=BytesIO(content))
 
 
+def test_partition_xml_keeps_the_error_if_the_file_is_emptied_while_parsing(
+    tmp_path: Path, mocker: MockerFixture
+):
+    file_path = tmp_path / "bad.xml"
+    file_path.write_bytes(b"<r>&x;</r>")
+
+    def emptied_while_parsing(**kwargs):
+        try:
+            yield from get_leaf_elements(**kwargs)
+        finally:
+            file_path.write_bytes(b"")
+
+    mocker.patch("unstructured.partition.xml.get_leaf_elements", emptied_while_parsing)
+
+    with pytest.raises(etree.XMLSyntaxError):
+        partition_xml(filename=str(file_path))
+
+
 def test_partition_of_an_empty_stream_with_an_xml_content_type_produces_no_elements():
     assert partition(file=BytesIO(), content_type="application/xml") == []
 

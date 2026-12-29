@@ -85,6 +85,9 @@ def partition_xml(
             xml_path=xml_path,
             encoding=encoding,
         )
+        # -- a path can be replaced while it is parsed, so take its size first. A stream is only
+        # -- measured after a failure: seeking to the end of a compressed one reads all of it
+        path_was_empty = bool(filename) and _is_empty(filename, None)
         try:
             for leaf_element in leaf_elements:
                 if leaf_element:
@@ -95,7 +98,8 @@ def partition_xml(
             # -- an empty document holds no elements, like an empty CSV file. The message alone
             # -- is not enough, lxml also reports it for an undeclared entity. An empty document
             # -- can't have produced an element, even if the source was emptied mid-parse.
-            if elements or error.msg != "no element found" or not _is_empty(filename, file):
+            source_is_empty = path_was_empty if filename else _is_empty(None, file)
+            if elements or error.msg != "no element found" or not source_is_empty:
                 raise
 
     return elements
