@@ -874,15 +874,15 @@ class TableBlock(Flow):
 
             Inline markup like `<b>` or `<sub>` can split a word or number, so it does not stand
             apart. A block item does, as do a line break and an element whose content is removed
-            from paragraphs, like a button. Cells of a nested table, options, and the parts of a
-            fieldset or figure have no element-class of their own, and `<sup>` stands apart so
+            from paragraphs, like a button. Cells of a nested table, options, and the caption of a
+            figure have no element-class of their own, and `<sup>` stands apart so
             10<sup>6</sup> isn't "106". An inline style can do the same as those tags. Hidden text,
             such as a sort key, is not part of a word beside it either.
             """
             return (
                 not cast("Flow | Phrasing", child).is_phrasing
                 or isinstance(child, (LineBreak, RemovedPhrasing))
-                or child.tag in ("fieldset", "figcaption", "legend", "option", "sup", "td", "th")
+                or child.tag in ("figcaption", "option", "sup", "td", "th")
                 or child.get("hidden") is not None
                 or self.STANDS_APART_STYLE_REGEX.search(child.get("style", "")) is not None
             )
@@ -1662,10 +1662,13 @@ element_class_lookup.get_namespace(None).update(
         "body": Flow,
         "center": Flow,
         "div": Flow,
+        "fieldset": Flow,
         "footer": Flow,
         "header": Flow,
         "hgroup": Flow,
+        "legend": Flow,
         "main": Flow,
+        "search": Flow,
         "section": Flow,
         # -- block items --
         "h1": Heading,
