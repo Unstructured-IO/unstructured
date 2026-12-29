@@ -41,6 +41,9 @@ class _LinkReferenceProcessor(ReferenceProcessor):
     A footnote that is only an http(s) URL, or one followed by a title like `"Report"` or `(2024)`,
     has the URL wrapped in "<>", so that it is read as a link and the "_" or "*" in it are not read
     as emphasis.
+
+    Such a footnote still ends its block, as a link definition does, so what follows it on the next
+    line does not join the table, list or paragraph above. Consecutive footnotes stay together.
     """
 
     RE = re.compile(
@@ -52,9 +55,15 @@ class _LinkReferenceProcessor(ReferenceProcessor):
         r"(?=(?:[ ]+(?:\".*\"|'.*'|\(.*\)))?[ ]*$)",
         re.IGNORECASE | re.MULTILINE,
     )
+    FOOTNOTE_START_RE = re.compile(r"[ ]{0,3}\[\^[^\[\]]*\]:")
 
     def run(self, parent: etree.Element, blocks: list[str]) -> bool:
         blocks[0] = self.URL_FOOTNOTE_RE.sub(r"\1<\2>", blocks[0])
+        for match in ReferenceProcessor.RE.finditer(blocks[0]):
+            rest = blocks[0][match.end() :].lstrip("\n")
+            if match[1].startswith("^") and rest.strip() and not self.FOOTNOTE_START_RE.match(rest):
+                blocks[0:1] = [blocks[0][: match.end()].rstrip("\n"), rest]
+                break
         return super().run(parent, blocks)
 
 
