@@ -152,10 +152,9 @@ def _partition_sheet(
 ) -> Iterator[Element]:
     """Partition one worksheet without retaining its frame while the next sheet is read."""
     # Header-only sheets have no populated data cells for component detection.
-    header_only = (
-        opts.find_subtable and opts.include_header and sheet.empty and len(sheet.columns) > 0
-    )
-    if header_only:
+    check_header = opts.find_subtable and opts.include_header
+    header_only = check_header and sheet.empty and len(sheet.columns) > 0
+    if check_header:
         first = next(
             (
                 i
@@ -164,9 +163,16 @@ def _partition_sheet(
             ),
             len(sheet.columns),
         )
-        if first == len(sheet.columns):
-            return
-        sheet = sheet.iloc[:, first:]
+        if header_only:
+            if first == len(sheet.columns):
+                return
+            sheet = sheet.iloc[:, first:]
+        elif first == len(sheet.columns) - 1 and sheet.iloc[:, :first].isna().all(axis=None):
+            # Single-column components emit text rows with no table to render the heading.
+            yield Text(
+                text=str(sheet.columns[first]),
+                metadata=_get_metadata(sheet_name, page_number, opts),
+            )
     if not opts.find_subtable or header_only:
         text, html = _render_table(sheet, opts)
         if not text or (header_only and not text.strip()):
