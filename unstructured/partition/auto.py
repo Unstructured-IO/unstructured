@@ -217,10 +217,13 @@ def partition(
 
     partitioner_loader = _PartitionerLoader()
 
-    # -- a PDF or image that was declared as text is partitioned, and labeled, as what it is --
+    # -- a PDF, image or Office file that was declared as text is partitioned, and labeled, as what
+    # -- it is --
     is_mislabeled_as_text = (
-        file_type is FileType.PDF or file_type.partitioner_shortname == "image"
-    ) and FileType.from_mime_type(content_type) in TEXT_FILE_TYPES
+        FileType.from_mime_type(content_type) in TEXT_FILE_TYPES
+        and file_type not in TEXT_FILE_TYPES
+        and file_type not in (FileType.UNK, FileType.EMPTY)
+    )
 
     # -- extracting this post-processing to allow multiple exit-points from function --
     def augment_metadata(elements: list[Element]) -> list[Element]:

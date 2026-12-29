@@ -1649,9 +1649,14 @@ def test_auto_partition_adds_filetype_to_metadata(
     [
         ("pdf/layout-parser-paper-fast.pdf", "pdf", "application/pdf"),
         ("img/DA-1p.png", "image", "image/png"),
+        (
+            "simple.docx",
+            "docx",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ),
     ],
 )
-def test_auto_partition_labels_a_PDF_or_image_that_is_declared_as_text_with_its_own_type(
+def test_auto_partition_labels_a_binary_file_that_is_declared_as_text_with_its_own_type(
     request: FixtureRequest,
     file_name: str,
     shortname: str,
