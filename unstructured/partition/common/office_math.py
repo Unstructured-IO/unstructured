@@ -156,6 +156,8 @@ def latex(e: etree._Element) -> str:
             return "\n"
         case "del" | "moveFrom":  # -- tracked deletions, unread here as in the paragraph --
             return ""
+        case "fld" if e.get("type") == "mathplaceholder":  # -- "Type equation here." in PPTX --
+            return ""
         case "f" if prop("type", "bar") == "noBar":
             return f"{{{arg('num')} \\atop {arg('den')}}}"
         case "f":

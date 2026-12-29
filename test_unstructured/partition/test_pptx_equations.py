@@ -148,8 +148,20 @@ def test_partition_pptx_writes_an_italic_letter_as_a_plain_one(
 
 
 def test_partition_pptx_leaves_out_the_prompt_of_an_empty_equation(presentation):
-    paragraph = _add_text_box(presentation).text_frame.paragraphs[0]
-    prompt = '<a:fld id="{0}" type="mathplaceholder"><a:t>Type equation here.</a:t></a:fld>'
-    paragraph._p.append(_display(_run(prompt)))
+    # -- an empty equation as PowerPoint 16 saves it --
+    empty_equation = parse_xml(
+        f"<a:p {_NAMESPACES}><a:pPr/><a14:m><m:oMathPara>"
+        '<m:oMathParaPr><m:jc m:val="centerGroup"/></m:oMathParaPr><m:oMath>'
+        '<a:fld id="{45E4C9AA-8DE8-44AF-98E1-A9C14E0804D9}" type="mathplaceholder">'
+        '<a:rPr lang="en-US" sz="2400" i="1"><a:latin typeface="Cambria Math" '
+        'panose="02040503050406030204" pitchFamily="18" charset="0"/></a:rPr>'
+        "<a:t>Type equation here.</a:t></a:fld>"
+        '</m:oMath></m:oMathPara></a14:m><a:endParaRPr lang="en-US" sz="2400" dirty="0"/></a:p>'
+    )
+    text_box = _add_text_box(presentation, "The speed is measured in metres per second.")
+    text_box.text_frame.paragraphs[0]._p.addprevious(empty_equation)
+    _wrap(text_box)
 
-    assert _partition(presentation) == []
+    assert _partition(presentation) == [
+        NarrativeText("The speed is measured in metres per second.")
+    ]
