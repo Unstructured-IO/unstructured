@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import os
+import re
 from functools import cached_property
 from typing import IO, Any, Callable, Iterator, List, Literal, Optional, cast
 from urllib.parse import urljoin, urlsplit
@@ -128,6 +129,8 @@ def partition_html(
         resolve_relative_urls=resolve_relative_urls,
     )
 
+    if resolve_relative_urls and kwargs.get("_document_url"):
+        opts._document_url = kwargs["_document_url"]
     return list(_HtmlPartitioner.iter_elements(opts))
 
 
@@ -167,6 +170,7 @@ class HtmlPartitionerOptions:
         self._extract_image_block_to_payload = extract_image_block_to_payload
         self._resolve_relative_urls = resolve_relative_urls
         self._document_url = url
+        self._base_cache: dict[str, str | None] = {}
 
     @cached_property
     def detection_origin(self) -> str | None:
@@ -177,12 +181,30 @@ class HtmlPartitionerOptions:
         """Resolve a single attribute without serializing or reparsing the document."""
         if not self._resolve_relative_urls or not value:
             return value
-        try:
-            base = urljoin(self._document_url or "", base_href)
-            parsed = urlsplit(base)
-            if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+        reference = value.strip(" \t\r\n\f")
+        if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", reference):
+            return value
+        # Limit amplification when a document has many short relative links.
+        if len(base_href) > 8192 or len(self._document_url or "") > 8192:
+            return value
+        if base_href not in self._base_cache:
+            self._base_cache.clear()
+            self._base_cache[base_href] = None
+            try:
+                base = urljoin(self._document_url or "", base_href.strip(" \t\r\n\f"))
+                parsed = urlsplit(base)
+                if parsed.scheme in ("http", "https") and parsed.hostname and len(base) <= 8192:
+                    _ = parsed.port  # Validate the port even if the reference has no authority.
+                    self._base_cache[base_href] = base
+            except ValueError:
                 return value
-            return urljoin(base, value.strip(" \t\r\n\f"))
+        base = self._base_cache[base_href]
+        if not base:
+            return value
+        try:
+            resolved = urljoin(base, reference)
+            _ = urlsplit(resolved).port
+            return resolved
         except ValueError:
             return value
 

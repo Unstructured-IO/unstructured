@@ -334,6 +334,8 @@ def partition_md(
             )
 
         text = read_response_text(response, encoding=encoding)
+        if kwargs.get("resolve_relative_urls"):
+            kwargs["_document_url"] = getattr(response, "url", None) or url
 
     # -- optional markdown extensions; default matches historical partition_md behavior --
     extensions = _validate_markdown_extensions(

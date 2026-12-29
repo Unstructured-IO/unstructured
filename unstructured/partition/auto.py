@@ -170,6 +170,8 @@ def partition(
             ssl_verify=ssl_verify,
             request_timeout=request_timeout,
         )
+        if kwargs.get("resolve_relative_urls"):
+            kwargs["_document_url"] = getattr(file, "document_url", url)
     else:
         if headers != {}:
             logger.warning(
@@ -317,6 +319,10 @@ def partition(
     return augment_metadata(elements)
 
 
+class _DownloadedFile(io.BytesIO):
+    document_url: str
+
+
 def file_and_type_from_url(
     url: str,
     content_type: Optional[str] = None,
@@ -328,7 +334,8 @@ def file_and_type_from_url(
     if not response.ok:
         raise ValueError(f"URL returned an error: {response.status_code}")
 
-    file = io.BytesIO(response.content)
+    file = _DownloadedFile(response.content)
+    file.document_url = getattr(response, "url", None) or url
 
     if content_type := content_type or response.headers.get("Content-Type", None):
         content_type = content_type.split(";")[0].strip().lower()

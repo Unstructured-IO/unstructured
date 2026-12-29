@@ -126,3 +126,38 @@ def test_v2_keeps_nested_table_in_the_original_paragraph():
         ]
 
     assert extract(True) == extract(False)
+
+
+@pytest.mark.parametrize(
+    "base, expected",
+    [
+        (" https://example.com/path/ ", "https://example.com/path/page"),
+        ("https://example.com:99999/", "page"),
+        ("https://example.com/" + "a" * 8192, "page"),
+    ],
+)
+def test_base_limits_and_port_validation(base, expected):
+    element = partition_html(
+        text=f'<base href="{base}"><p><a href="page">Link</a></p>',
+        resolve_relative_urls=True,
+        languages=["eng"],
+    )[0]
+    assert element.metadata.link_urls == [expected]
+
+
+def test_data_images_do_not_enter_urljoin(monkeypatch):
+    from unstructured.partition.html import partition as module
+
+    original = module.urljoin
+    data = "data:image/png;base64," + "A" * 16384
+
+    def checked_join(base, value):
+        assert value != data
+        return original(base, value)
+
+    monkeypatch.setattr(module, "urljoin", checked_join)
+    partition_html(
+        text=f'<base href="https://example.com/"><img src="{data}" alt="Image">',
+        resolve_relative_urls=True,
+        languages=["eng"],
+    )
