@@ -191,6 +191,9 @@ _MAX_PENDING_PIECES = 1000
 # -- whitespace below the piece limit are not kept until the document ends either.
 _MAX_PENDING_CHARS = 1 << 20
 
+# -- The entities XHTML defines for spaces. A reference to one is whitespace, as the character is.
+_SPACE_ENTITIES = frozenset(("nbsp", "ensp", "emsp", "thinsp"))
+
 
 class _Inline:
     """The pieces of an inline child element, and whether any of them is more than whitespace.
@@ -215,7 +218,7 @@ class _Run:
     whose pieces are referenced rather than copied, so nested inline elements are joined once.
     """
 
-    __slots__ = ("pieces", "has_text", "items", "weight", "size")
+    __slots__ = ("pieces", "has_text", "items", "refs", "weight", "size")
 
     def __init__(self):
         self.pieces: list[str | _Inline] = []
@@ -223,7 +226,10 @@ class _Run:
         self.has_text = False
         # -- inline children with text that is more than whitespace --
         self.items = 0
-        # -- the pieces held, counting those of inline children, which `pieces` only references --
+        # -- how many of `items` are entity references of the element itself --
+        self.refs = 0
+        # -- the pieces held, counting those of inline children, which `pieces` only references,
+        # -- but not those of `add_space()`, which count by their characters only --
         self.weight = 0
         # -- the characters of text held, counting those of inline children --
         self.size = 0
@@ -238,6 +244,11 @@ class _Run:
             self.weight += 1
             self.size += len(text)
             self.has_text = self.has_text or not text.isspace()
+
+    def add_space(self, text: str) -> None:
+        """Keep `text` as whitespace: part of prose, never content."""
+        self.pieces.append(text)
+        self.size += len(text)
 
     def add_inline(self, child: _Run) -> None:
         inner = child.pieces
@@ -312,8 +323,10 @@ class _Frame:
         if not self.text_read:
             self.run.add_text(self.element.text)
             self.text_read = True
+            self._read_entity_references(next(iter(self.element), None))
         if self.tail_owner is not None:
             self.run.add_text(self.tail_owner.tail)
+            following = self.tail_owner.getnext()
             if self.clear:
                 # -- the run holds the tail now; the node, still attached, need not --
                 self.tail_owner.tail = None
@@ -321,6 +334,37 @@ class _Frame:
                 # -- tail is consumed so a wide document does not retain every parsed sibling --
                 self.element.remove(self.tail_owner)
             self.tail_owner = None
+            self._read_entity_references(following)
+
+    def _read_entity_references(
+        self,
+        node: etree._Element | None,  # pyright: ignore[reportPrivateUsage]
+    ) -> None:
+        """Read `node` and the siblings after it, up to the first that is not an entity reference.
+
+        Entities are not resolved, so a reference like `&product;` is a node of its own that splits
+        the text around it. It is read as it is written, and the text after it is its tail. The
+        parser reports no event for it, so it is read with the text or tail it follows. It counts
+        as an inline child, not as text of the element, so one between two blocks does not join
+        them. A reference to a space, like `&nbsp;`, stays in the text but is not content.
+        """
+        while node is not None and node.tag is etree.Entity:
+            following = node.getnext()
+            if node.name in _SPACE_ENTITIES:
+                self.run.add_space(node.text)
+                if node.tail and node.tail.isspace():
+                    self.run.add_space(node.tail)
+                else:
+                    self.run.add_text(node.tail)
+            else:
+                reference = _Run()
+                reference.add_text(node.text)
+                self.run.add_inline(reference)
+                self.run.refs += 1
+                self.run.add_text(node.tail)
+            if self.clear:
+                self.element.remove(node)
+            node = following
 
 
 def _partition_events(
@@ -353,6 +397,9 @@ def _partition_events(
         clean = len(stack)
 
     for event, node in events:
+        if node.tag is etree.Entity:
+            # -- only `iterwalk()` reports these; the frame of the parent reads them --
+            continue
         if event == "start":
             if stack:
                 stack[-1].catch_up()
@@ -373,7 +420,13 @@ def _partition_events(
             clean = min(clean, max(len(stack) - 1, 0))
             frame.catch_up()
             run = frame.run
-            if not frame.structural and frame.has_children and not run.has_text and run.items > 1:
+            if not frame.has_children and run.items:
+                # -- only entity references, as in `<p>&first;&last;</p>`, which are one text --
+                run.has_text = True
+            # -- a reference next to a single child, as in `<a><em>guide</em>&nbsp;</a>`, does not
+            # -- make a container of separate texts --
+            children = run.items - run.refs
+            if not frame.structural and frame.has_children and not run.has_text and children > 1:
                 yield from flush()
                 frame.structural = True
             if frame.structural or not stack:

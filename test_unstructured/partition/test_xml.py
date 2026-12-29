@@ -416,6 +416,139 @@ def test_partition_xml_keeps_the_text_around_a_comment_or_processing_instruction
     assert [e.text for e in elements] == ["alpha beta", "gamma delta"]
 
 
+_ENTITY_DOCTYPE = '<!DOCTYPE doc [<!ENTITY product "Acme"><!ENTITY version "4.2">]>'
+
+
+@pytest.mark.parametrize("xml_path", [None, ".//p"])
+@pytest.mark.parametrize(
+    ("content", "expected_text"),
+    [
+        ("Install &product; on each host.", "Install &product; on each host."),
+        ("&product; runs on each host.", "&product; runs on each host."),
+        ("Install &product; &version; now", "Install &product; &version; now"),
+        ("&product;&version;", "&product;&version;"),
+        ("Run <b>the &product; tool</b> now.", "Run the &product; tool now."),
+        ("Run <b>it</b> with &product; now.", "Run it with &product; now."),
+        ("Run &product; <b>twice</b>.", "Run &product; twice."),
+        ("Run <!-- c -->&product; now.", "Run &product; now."),
+    ],
+)
+def test_partition_xml_keeps_the_text_around_an_entity_reference(
+    content: str, expected_text: str, xml_path: str | None
+):
+    xml_text = f"{_ENTITY_DOCTYPE}<doc><p>{content}</p><p>Second.</p></doc>"
+
+    elements = partition_xml(text=xml_text, xml_path=xml_path)
+
+    assert [e.text for e in elements] == [expected_text, "Second."]
+
+
+def test_partition_xml_keeps_the_text_after_an_entity_from_an_external_dtd():
+    xml_text = (
+        '<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN"'
+        ' "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd">'
+        "<html><body><p>Open from 9&nbsp;am to 5&nbsp;pm on weekdays.</p></body></html>"
+    )
+
+    elements = partition_xml(text=xml_text)
+
+    assert [e.text for e in elements] == ["Open from 9&nbsp;am to 5&nbsp;pm on weekdays."]
+
+
+@pytest.mark.parametrize("xml_path", [None, "."])
+@pytest.mark.parametrize(
+    ("content", "expected_texts"),
+    [
+        ("<p>One.</p>&product;<p>Two.</p>", ["One.", "&product;", "Two."]),
+        ("<p>One.</p>\n&product;\n<p>Two.</p>", ["One.", "&product;", "Two."]),
+        ("&product;<p>One.</p><p>Two.</p>&version;", ["&product;", "One.", "Two.", "&version;"]),
+        (
+            "<r><n>x</n><v>1</v></r>&product;<r><n>y</n><v>2</v></r>",
+            ["x", "1", "&product;", "y", "2"],
+        ),
+        # -- text between blocks joins them, whether or not it holds a reference --
+        ("<p>One.</p>&product; note<p>Two.</p>", ["One.&product; noteTwo."]),
+        # -- a reference does not make a container of an element with a single child --
+        ("<s><p>One.</p>&product;</s><s><p>Two.</p></s>", ["One.&product;", "Two."]),
+    ],
+)
+def test_partition_xml_keeps_blocks_apart_around_an_entity_reference(
+    content: str, expected_texts: list[str], xml_path: str | None
+):
+    xml_text = f"{_ENTITY_DOCTYPE}<doc>{content}</doc>"
+
+    elements = partition_xml(text=xml_text, xml_path=xml_path)
+
+    assert [e.text for e in elements] == expected_texts
+
+
+_SENTENCES_WITH_A_REFERENCE_NEXT_TO_AN_INLINE_ELEMENT = [
+    ("Total: <span><b>5</b>&product;</span> items.", "Total: 5&product; items."),
+    ("Total: <span>&product;<b>5</b></span> items.", "Total: &product;5 items."),
+    ("See <a><em>the guide</em>&product;</a> for <i>more</i>.", "See the guide&product; for more."),
+    ("<b>Run</b> &product;", "Run &product;"),
+    ("&product; <b>Run</b>", "&product; Run"),
+]
+
+
+@pytest.mark.parametrize("xml_path", [None, "."])
+@pytest.mark.parametrize(
+    ("content", "expected_text"), _SENTENCES_WITH_A_REFERENCE_NEXT_TO_AN_INLINE_ELEMENT
+)
+def test_partition_xml_keeps_a_sentence_whole_when_a_reference_is_next_to_an_inline_element(
+    content: str, expected_text: str, xml_path: str | None
+):
+    xml_text = f"{_ENTITY_DOCTYPE}<doc><p>{content}</p><p>Second.</p></doc>"
+
+    elements = partition_xml(text=xml_text, xml_path=xml_path)
+
+    assert [e.text for e in elements] == [expected_text, "Second."]
+
+
+_XHTML_DOCTYPE = (
+    '<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN"'
+    ' "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd">'
+)
+
+_CONTENT_WITH_A_SPACE_ENTITY = [
+    # -- alone in an element next to another inline element, inside a sentence --
+    ("<p>Total: <span><b>5</b><i>&nbsp;</i></span> items.</p>", ["Total: 5&nbsp; items."]),
+    ("<p>Total: <span><i>&nbsp;</i><b>5</b></span> items.</p>", ["Total: &nbsp;5 items."]),
+    ("<p>Total: <span><b>5</b>&nbsp;</span> items.</p>", ["Total: 5&nbsp; items."]),
+    # -- alone between blocks, or in a block of its own --
+    ("<p>One.</p>&nbsp;<p>Two.</p>", ["One.", "Two."]),
+    ("<p>One.</p><p>&nbsp;</p><p>Two.</p>", ["One.", "Two."]),
+    ("<table><tr><td>A</td><td>&nbsp;</td><td>B</td></tr></table>", ["A", "B"]),
+    # -- next to a reference that is content --
+    ("<p>&copy;&nbsp;&reg;</p><p>Two.</p>", ["&copy;&nbsp;&reg;", "Two."]),
+    # -- the other space entities of XHTML --
+    ("<p>One.</p>&ensp;<p>Two.</p>&emsp;<p>Three.</p>&thinsp;", ["One.", "Two.", "Three."]),
+    # -- a long run of them, which must not use up the limit on pending pieces --
+    pytest.param(
+        "<p>Total: <span>" + "&nbsp;" * 500 + "<b>5</b></span> items.</p>",
+        ["Total: " + "&nbsp;" * 500 + "5 items."],
+        id="long-run",
+    ),
+    pytest.param(
+        "<p>Total: <span>" + "&nbsp; " * 500 + "<b>5</b></span> items.</p>",
+        ["Total: " + "&nbsp; " * 500 + "5 items."],
+        id="long-run-with-whitespace",
+    ),
+]
+
+
+@pytest.mark.parametrize("xml_path", [None, "."])
+@pytest.mark.parametrize(("content", "expected_texts"), _CONTENT_WITH_A_SPACE_ENTITY)
+def test_partition_xml_does_not_count_a_space_entity_as_content(
+    content: str, expected_texts: list[str], xml_path: str | None
+):
+    xml_text = f"{_XHTML_DOCTYPE}<html><body>{content}</body></html>"
+
+    elements = partition_xml(text=xml_text, xml_path=xml_path)
+
+    assert [e.text for e in elements] == expected_texts
+
+
 class _TrickleFile(io.RawIOBase):
     """A file whose reads return at most `size` bytes, so text is split across parser reads."""
 
@@ -444,6 +577,78 @@ def test_partition_xml_does_not_depend_on_where_the_parser_reads_end(read_size: 
     texts = list(get_leaf_elements(None, _TrickleFile(xml, read_size), None, None))
 
     assert texts == ["Intro bold and café & more.", "Alice", "12", "tail text end."]
+
+
+@pytest.mark.parametrize("read_size", [1, 2, 3, 7])
+def test_partition_xml_reads_entity_references_wherever_the_parser_reads_end(read_size: int):
+    xml = (
+        f"{_ENTITY_DOCTYPE}<doc>&product; intro<record><name>Alice &version; B</name>"
+        "<price>12</price></record>&product; between &version;<record><name>Bob</name>"
+        "<price>&version;</price></record> end &product;</doc>"
+    ).encode()
+
+    texts = list(get_leaf_elements(None, _TrickleFile(xml, read_size), None, None))
+
+    assert texts == [
+        "&product; intro",
+        "Alice &version; B",
+        "12",
+        "&product; between &version;",
+        "Bob",
+        "&version;",
+        " end &product;",
+    ]
+
+
+@pytest.mark.parametrize("read_size", [1, 2, 3, 7])
+def test_partition_xml_keeps_blocks_apart_wherever_the_parser_reads_end(read_size: int):
+    xml = (
+        f"{_ENTITY_DOCTYPE}<doc><p>One.</p>&product;<p>Two.</p>"
+        "<r><n>x</n><v>1</v></r>&version;<r><n>y</n><v>2</v></r></doc>"
+    ).encode()
+
+    texts = list(get_leaf_elements(None, _TrickleFile(xml, read_size), None, None))
+
+    assert texts == ["One.", "&product;", "Two.", "x", "1", "&version;", "y", "2"]
+
+
+@pytest.mark.parametrize("read_size", [1, 2, 3, 7])
+@pytest.mark.parametrize(
+    ("content", "expected_text"), _SENTENCES_WITH_A_REFERENCE_NEXT_TO_AN_INLINE_ELEMENT
+)
+def test_partition_xml_keeps_a_sentence_whole_wherever_the_parser_reads_end(
+    content: str, expected_text: str, read_size: int
+):
+    xml = f"{_ENTITY_DOCTYPE}<doc><p>{content}</p><p>Second.</p></doc>".encode()
+
+    texts = list(get_leaf_elements(None, _TrickleFile(xml, read_size), None, None))
+
+    assert texts == [expected_text, "Second."]
+
+
+@pytest.mark.parametrize("read_size", [1, 2, 3, 7])
+@pytest.mark.parametrize(("content", "expected_texts"), _CONTENT_WITH_A_SPACE_ENTITY)
+def test_partition_xml_does_not_count_a_space_entity_wherever_the_parser_reads_end(
+    content: str, expected_texts: list[str], read_size: int
+):
+    xml = f"{_XHTML_DOCTYPE}<html><body>{content}</body></html>".encode()
+
+    texts = list(get_leaf_elements(None, _TrickleFile(xml, read_size), None, None))
+
+    assert texts == expected_texts
+
+
+def test_partition_xml_does_not_join_many_blocks_because_of_an_entity_reference():
+    paragraphs = "<p>Some text.</p>" * 1500
+    xml_text = f"{_ENTITY_DOCTYPE}<doc>{paragraphs}&product;{paragraphs}</doc>"
+
+    elements = partition_xml(text=xml_text)
+
+    assert [e.text for e in elements] == [
+        *["Some text."] * 1500,
+        "&product;",
+        *["Some text."] * 1500,
+    ]
 
 
 def _whitespace_records(count: int) -> bytes:
