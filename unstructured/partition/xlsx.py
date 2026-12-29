@@ -154,15 +154,14 @@ def _partition_sheet(
     # Header-only sheets have no populated data cells for component detection.
     check_header = opts.find_subtable and opts.include_header
     header_only = check_header and sheet.empty and len(sheet.columns) > 0
+    header_columns: set[int] = set()
     if check_header:
-        first = next(
-            (
-                i
-                for i, name in enumerate(sheet.columns)
-                if pd.notna(name) and str(name).strip() and name != f"Unnamed: {i}"
-            ),
-            len(sheet.columns),
-        )
+        header_columns = {
+            i
+            for i, name in enumerate(sheet.columns)
+            if pd.notna(name) and str(name).strip() and name != f"Unnamed: {i}"
+        }
+        first = min(header_columns, default=len(sheet.columns))
         if header_only:
             if first == len(sheet.columns):
                 return
@@ -183,7 +182,15 @@ def _partition_sheet(
         return
 
     for component in _ConnectedComponents.from_worksheet_df(sheet):
-        subtable_parser = _SubtableParser(component.subtable)
+        subtable = component.subtable_with_headers(header_columns)
+        subtable_parser = _SubtableParser(subtable)
+
+        if subtable.shape[1] > component.subtable.shape[1] and subtable_parser.core_table is None:
+            # -- The data rows will be emitted as text. Render their headings first. --
+            text, html = _render_table(subtable.iloc[:0], opts)
+            metadata = _get_metadata(sheet_name, page_number, opts)
+            metadata.text_as_html = html
+            yield Table(text=text, metadata=metadata)
 
         # -- emit each leading single-cell row as its own `Text`-subtype element --
         for content in subtable_parser.iter_leading_single_cell_rows_texts():
@@ -619,6 +626,19 @@ class _ConnectedComponent:
         """
         min_x, min_y, max_x, max_y = self._extents
         return self._worksheet.iloc[min_x : max_x + 1, min_y : max_y + 1]
+
+    def subtable_with_headers(self, header_columns: set[int]) -> pd.DataFrame:
+        """Include adjacent headings even when their columns have no data cells."""
+        # -- Only the block directly below the worksheet header can touch its cells. --
+        if not header_columns or self.min_x != 0:
+            return self.subtable
+
+        top, left, bottom, right = self._extents
+        while left in header_columns and left - 1 in header_columns:
+            left -= 1
+        while right in header_columns and right + 1 in header_columns:
+            right += 1
+        return self._worksheet.iloc[top : bottom + 1, left : right + 1]
 
     @cached_property
     def _extents(self) -> tuple[int, int, int, int]:

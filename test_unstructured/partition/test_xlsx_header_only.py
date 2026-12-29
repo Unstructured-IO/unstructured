@@ -145,3 +145,51 @@ def test_unnamed_column_with_data_is_not_a_blank_leading_column():
     assert len(elements) == 1
     assert isinstance(elements[0], Table)
     assert elements[0].text == "Unnamed: 0 Employee 1 Alice 2 Bob"
+
+
+@pytest.mark.parametrize("infer_table_structure", [False, True])
+def test_requested_headers_include_columns_with_no_data(infer_table_structure: bool) -> None:
+    """A named column belongs to the table even if nobody has filled it in yet."""
+    rows = [["Order", "Total", "Paid", "Balance"], [104, 500], [105, 200]]
+    (table,) = partition_xlsx(
+        file=io.BytesIO(_workbook_bytes(rows)),
+        include_header=True,
+        infer_table_structure=infer_table_structure,
+    )
+
+    assert table.text == "Order Total Paid Balance 104 500 105 200"
+    if infer_table_structure:
+        assert table.metadata.text_as_html == (
+            "<table><tr><td>Order</td><td>Total</td><td>Paid</td><td>Balance</td></tr>"
+            "<tr><td>104</td><td>500</td><td/><td/></tr>"
+            "<tr><td>105</td><td>200</td><td/><td/></tr></table>"
+        )
+    else:
+        assert table.metadata.text_as_html is None
+
+
+def test_empty_leading_column_keeps_its_heading_only_on_the_first_table() -> None:
+    """Do not extend a later table or cross a blank column to pick up another label."""
+    rows = [
+        [None, "Notes", "Item", "Qty", None, "Other"],
+        [None, None, "Coffee", 2],
+        [],
+        [None, None, "Tea", 3],
+    ]
+
+    first, second = partition_xlsx(file=io.BytesIO(_workbook_bytes(rows)), include_header=True)
+
+    assert first.text == "Notes Item Qty Coffee 2"
+    assert first.metadata.text_as_html is not None
+    assert "<tr><td/><td>Coffee</td><td>2</td></tr>" in first.metadata.text_as_html
+    assert "Notes" not in second.text
+
+
+def test_requested_headers_precede_a_list_in_a_partially_filled_table() -> None:
+    """Keep the headings even when the data rows are all emitted as individual elements."""
+    rows = [["ID", "Seat"], [103], [105]]
+
+    elements = partition_xlsx(file=io.BytesIO(_workbook_bytes(rows)), include_header=True)
+
+    assert [element.text for element in elements] == ["ID Seat", "103", "105"]
+    assert elements[0].metadata.text_as_html == "<table><tr><td>ID</td><td>Seat</td></tr></table>"
