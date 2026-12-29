@@ -9,6 +9,7 @@ import codecs
 import email.policy
 import io
 import os
+import pathlib
 import tempfile
 import tracemalloc
 from email.message import EmailMessage
@@ -190,6 +191,28 @@ def test_partition_email_still_rewinds_a_stream_without_a_seekable_query():
 
     assert elements == expected
     assert stream.tell() == len(eml_bytes)
+
+
+@pytest.mark.parametrize("from_file", [False, True])
+def test_partition_email_reads_an_email_that_starts_with_a_UTF_8_BOM(
+    tmp_path: pathlib.Path, from_file: bool
+):
+    with open(example_doc_path("eml/fake-email.eml"), "rb") as f:
+        eml_bytes = codecs.BOM_UTF8 + f.read()
+    file_path = tmp_path / "with-bom.eml"
+    file_path.write_bytes(eml_bytes)
+
+    elements = (
+        partition_email(file=io.BytesIO(eml_bytes))
+        if from_file
+        else partition_email(str(file_path))
+    )
+
+    assert elements == EXPECTED_OUTPUT
+    assert all(e.metadata.subject == "Test Email" for e in elements)
+    assert all(
+        e.metadata.sent_to == ["NotMatthew <NotMatthew@notunstructured.com>"] for e in elements
+    )
 
 
 def test_partition_email_can_partition_an_HTML_only_email_with_Base64_ISO_8859_1_charset():
@@ -405,9 +428,6 @@ def test_partition_email_reads_windows_1252_text_in_a_part_labelled_as_iso_8859_
         ("iso-8859-1", b"Un caf\xe9 con le\xf1a", "Un café con leña"),
         # -- 0xB3 is "ł" in ISO-8859-2 and "³" in Windows-1252 --
         ("iso-8859-2", b"Sto z\xb3oty \x80", "Sto złoty \x80"),
-        # -- Windows-1252 does not define 0x81, so the whole part is still read as ISO-8859-1 --
-        ("iso-8859-1", b"Coste: 50 \x80 \x81", "Coste: 50 \x80 \x81"),
-        ("iso-8859-1", b"Coste: 50 \xc2\x81", "Coste: 50 Â\x81"),
     ],
 )
 def test_partition_email_keeps_reading_other_text_in_its_declared_charset(
@@ -430,6 +450,10 @@ def test_partition_email_keeps_reading_other_text_in_its_declared_charset(
         ("ESPAÑA™", "utf-8"),
         # -- and so does a BOM --
         ("Ł", "utf-8-sig"),
+        # -- and so does a byte that Windows-1252 does not define --
+        ("MÁLAGA", "utf-8"),
+        ("čaj", "utf-8"),
+        ("MÁLAGA, ESPAÑA", "utf-8"),
         # -- these Windows-1252 bytes are also valid UTF-8, for other text --
         ("JOSÉ’S", "cp1252"),
         ("CAFÉ…", "cp1252"),
@@ -450,6 +474,31 @@ def test_partition_email_tells_UTF_8_from_windows_1252_in_a_part_labelled_as_iso
     msg.set_param("charset", "iso-8859-1")
 
     assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == text
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected_value"),
+    [
+        # -- the undefined byte stays a control character, and the rest is read as Windows-1252 --
+        *(
+            (b"Coste: 50 \x80 " + bytes([b]), f"Coste: 50 € {chr(b)}")
+            for b in b"\x81\x8d\x8f\x90\x9d"
+        ),
+        # -- a curly quote in UTF-8, pasted into Windows-1252 text --
+        (b"caf\xe9 50 \x80 \xe2\x80\x9d", "café 50 € â€\x9d"),
+        # -- the same without an undefined byte --
+        (b"caf\xe9 50 \x80 \xe2\x80\x99", "café 50 € â€™"),
+    ],
+)
+def test_partition_email_reads_windows_1252_text_that_is_not_valid_UTF_8(
+    payload: bytes, expected_value: str
+):
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content(payload, maintype="text", subtype="plain", cte="base64")
+    msg.set_param("charset", "iso-8859-1")
+
+    assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == expected_value
 
 
 @pytest.mark.parametrize("text", ["ESPAÑA", "Straße", "NESTLɠ JOSɒS"])

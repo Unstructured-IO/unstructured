@@ -2374,6 +2374,30 @@ def test_partition_docx_renders_ordinal_and_circled_number_formats(
     ]
 
 
+@pytest.mark.parametrize(
+    ("num_fmt", "start", "expected_labels"),
+    [
+        ("arabicAlpha", 1, ["أ.", "ب.", "ت.", "ث."]),
+        ("arabicAlpha", 27, ["و.", "ي.", "أأ.", "بب."]),
+        ("arabicAbjad", 1, ["أ.", "ب.", "ج.", "د."]),
+        ("arabicAbjad", 27, ["ظ.", "غ.", "أأ.", "بب."]),
+    ],
+)
+def test_partition_docx_renders_arabic_letter_number_formats(
+    tmp_path, num_fmt: str, start: int, expected_labels: list[str]
+):
+    numbering_xml = _single_definition_numbering(_lvl_xml(0, num_fmt, "%1.", start=start))
+    path = _numbered_docx(
+        tmp_path, [(f"بند {n}", 1, 0) for n in range(4)], numbering_xml=numbering_xml
+    )
+
+    elements = partition_docx(path)
+
+    assert [e.text for e in elements] == [
+        f"{label} بند {n}" for n, label in enumerate(expected_labels)
+    ]
+
+
 def test_partition_docx_falls_back_to_plain_text_for_a_number_format_it_cannot_render(tmp_path):
     numbering_xml = _single_definition_numbering(_lvl_xml(0, "japaneseCounting", "%1"))
     path = _numbered_docx(tmp_path, [("one", 1, 0), ("two", 1, 0)], numbering_xml=numbering_xml)

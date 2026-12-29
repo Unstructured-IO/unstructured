@@ -771,3 +771,10 @@ def test_partition_tsv_reads_a_header_of_one_cell_of_only_spaces():
 
     assert element.text == "A,B"
     assert element.metadata.text_as_html == "<table><tr><td/></tr><tr><td>A,B</td></tr></table>"
+
+
+def test_partition_tsv_keeps_a_sep_line():
+    # -- the delimiter of a TSV file is always a tab, so only `partition_csv()` reads this line --
+    element = partition_tsv(file=io.BytesIO(b"sep=;\nA\tB\n1\t2\n"))[0]
+
+    assert element.text == "sep=;\n\nA B\n\n1 2"

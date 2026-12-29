@@ -62,11 +62,18 @@ _BOMS: Final[tuple[bytes, ...]] = (
     codecs.BOM_UTF32_LE,
     codecs.BOM_UTF32_BE,
 )
-# -- Bytes that show that a text is UTF-8 and not Windows-1252: a BOM at the start, or a curly
-# -- quote, dash, ellipsis, "€" or "™", which are mojibake such as "â€™" in Windows-1252.
+# -- Bytes that show that a text is UTF-8 and not Windows-1252: a BOM at the start, a curly quote,
+# -- dash, ellipsis, "€" or "™", which are mojibake such as "â€™" in Windows-1252, or a byte that
+# -- Windows-1252 does not define, as in "Á" or "č".
 _UTF_8_SIGN_RE: Final[re.Pattern[bytes]] = re.compile(
-    rb"\A\xef\xbb\xbf|\xe2[\x80\x82\x84][\x80-\xbf]"
+    rb"\A\xef\xbb\xbf|\xe2[\x80\x82\x84][\x80-\xbf]|[\x81\x8d\x8f\x90\x9d]"
 )
+
+# -- "surrogateescape" decodes the bytes that Windows-1252 does not define as these surrogates. They
+# -- become the control characters with the same number, as in ISO-8859-1 and in web browsers.
+_UNDEFINED_IN_WINDOWS_1252: Final[dict[int, int]] = {
+    0xDC00 + byte: byte for byte in b"\x81\x8d\x8f\x90\x9d"
+}
 
 
 def _windows_superset(charset: str) -> str | None:
@@ -141,11 +148,13 @@ def _part_content(part: MIMEPart) -> str | bytes | Message:
 
     Text labelled `iso-8859-1` is decoded as Windows-1252, as web browsers do. They differ only in
     the bytes 0x80-0x9F, which are control characters in ISO-8859-1 and characters such as "€" in
-    Windows-1252. It is decoded as UTF-8 when it is valid UTF-8 and has a BOM or punctuation such as
-    "’" or "€", and as ISO-8859-1 when it has a byte that Windows-1252 does not define.
+    Windows-1252. The five bytes that Windows-1252 does not define stay control characters. It is
+    decoded as UTF-8 when it is valid UTF-8 and has a BOM, punctuation such as "’" or "€", or one of
+    those five bytes, as in "MÁLAGA".
 
-    Known limit: UTF-8 text with neither, such as "ESPAÑA", is decoded as Windows-1252. Being valid
-    UTF-8 is not enough, because Windows-1252 text such as "JOSÉ’S" can be valid UTF-8 by chance.
+    Known limit: UTF-8 text with none of these, such as "ESPAÑA", is decoded as Windows-1252. Being
+    valid UTF-8 is not enough, because Windows-1252 text such as "JOSÉ’S" can be valid UTF-8 by
+    chance.
 
     A text part that declares no charset is US-ASCII (RFC 2045), so Python replaces each other byte
     in it with U+FFFD. Mail programs do leave out the charset of UTF-8 text, of a CSV attachment in
@@ -159,12 +168,13 @@ def _part_content(part: MIMEPart) -> str | bytes | Message:
         payload = part.get_payload(decode=True)
         if isinstance(payload, bytes):
             if superset == "cp1252":
-                is_utf_8 = _UTF_8_SIGN_RE.search(payload)
-                for encoding in ("utf-8-sig", superset) if is_utf_8 else (superset,):
+                if _UTF_8_SIGN_RE.search(payload):
                     try:
-                        return payload.decode(encoding)
+                        return payload.decode("utf-8-sig")
                     except UnicodeDecodeError:
                         pass
+                text = payload.decode(superset, errors="surrogateescape")
+                return text.translate(_UNDEFINED_IN_WINDOWS_1252)
             try:
                 return payload.decode(charset)
             except UnicodeDecodeError:
@@ -298,9 +308,9 @@ def partition_email(
     those functions. Further, any keyword arguments applicable to HTML will be passed along to the
     HTML partitioner when processing an HTML message body.
 
-    HTML-only options, including `skip_headers_and_footers`, do not filter the plain-text rendition.
-    If HTML filtering leaves no elements, a plain-text fallback can return text that was present in
-    the removed HTML header or footer.
+    HTML-only options, including `skip_headers_and_footers` and `skip_strikethrough`, do not filter
+    the plain-text rendition. If HTML filtering leaves no elements, the plain-text fallback can
+    include text from a removed header, footer or struck-through passage.
     """
     ctx = EmailPartitioningContext.load(
         file_path=filename,
@@ -460,9 +470,15 @@ class EmailPartitioningContext:
 
     @cached_property
     def msg(self) -> EmailMessage:
-        """The Python stdlib `email.message.EmailMessage` object parsed from the EML file."""
+        """The Python stdlib `email.message.EmailMessage` object parsed from the EML file.
+
+        A UTF-8 BOM, which some Windows programs write at the start of a text file, is skipped. The
+        parser takes it for the start of the body, so all headers would become body text.
+        """
         if self._file_path is not None:
             with open(self._file_path, "rb") as f:
+                if f.peek(len(codecs.BOM_UTF8)).startswith(codecs.BOM_UTF8):
+                    f.read(len(codecs.BOM_UTF8))
                 return cast(
                     EmailMessage, email.message_from_binary_file(f, policy=email.policy.default)
                 )
@@ -483,6 +499,7 @@ class EmailPartitioningContext:
         else:
             file_bytes = self._file.read()
 
+        file_bytes = file_bytes.removeprefix(codecs.BOM_UTF8)
         return cast(EmailMessage, email.message_from_bytes(file_bytes, policy=email.policy.default))
 
     @cached_property

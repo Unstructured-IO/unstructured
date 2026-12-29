@@ -107,3 +107,41 @@ def test_missing_header_values_do_not_create_a_table(headings):
         )
         == []
     )
+
+
+@pytest.mark.parametrize("header", ["Employee", 0, "员工"])
+@pytest.mark.parametrize("infer_table_structure", [True, False])
+@pytest.mark.parametrize("offset", [0, 1, 2])
+def test_single_column_header_precedes_all_data_rows(header, infer_table_structure, offset):
+    """Keep the requested heading once, even across separate groups of cells."""
+    rows = [[None] * offset + [value] for value in (header, "Alice", None, "Bob")]
+    elements = partition_xlsx(
+        file=io.BytesIO(_workbook_bytes(rows)),
+        include_header=True,
+        infer_table_structure=infer_table_structure,
+        starting_page_number=7,
+    )
+
+    assert [e.text for e in elements] == [str(header), "Alice", "Bob"]
+    assert elements[0].metadata.page_name == "Template"
+    assert elements[0].metadata.page_number == 7
+
+
+@pytest.mark.parametrize("header", [None, " ", "#REF!"])
+@pytest.mark.parametrize("offset", [0, 1])
+def test_single_column_missing_header_does_not_add_text(header, offset):
+    """Do not expose generated column names or missing values as headings."""
+    rows = [[None] * offset + [value] for value in (header, "Alice")]
+    elements = partition_xlsx(file=io.BytesIO(_workbook_bytes(rows)), include_header=True)
+
+    assert [e.text for e in elements] == ["Alice"]
+
+
+def test_unnamed_column_with_data_is_not_a_blank_leading_column():
+    """Do not repeat a heading already rendered in a multi-column table."""
+    rows = [[None, "Employee"], [1, "Alice"], [2, "Bob"]]
+    elements = partition_xlsx(file=io.BytesIO(_workbook_bytes(rows)), include_header=True)
+
+    assert len(elements) == 1
+    assert isinstance(elements[0], Table)
+    assert elements[0].text == "Unnamed: 0 Employee\n\n1 Alice\n\n2 Bob"
