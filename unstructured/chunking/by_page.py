@@ -49,6 +49,10 @@ def chunk_by_page(
     boundary on their own. Documents with missing or incomplete initial page metadata cannot
     establish physical page boundaries before the first numbered element.
 
+    Text from different source documents, like an email message and each of its attachments, is
+    never combined into one chunk or carried into another as overlap. Page numbers restart in each
+    source document, so an unnumbered element never takes its page number from another document.
+
     Small pages are deliberately *not* combined: merging two pages into one chunk would
     break page isolation. There is therefore no `combine_text_under_n_chars` argument here,
     unlike `chunk_by_title`.
@@ -207,8 +211,13 @@ def _iter_chunk_by_page(
 ) -> Iterator[Element]:
     """Lazy implementation of actual "by-page" chunking, shared with `_chunk_by_page`."""
     active_page_number: Optional[int] = None
+    source_document: Optional[int] = None
 
     for pre_chunk in PreChunker.iter_pre_chunks(elements, opts):
+        # -- an unnumbered element never takes its page number from another source document --
+        if pre_chunk.source_document != source_document:
+            active_page_number = None
+            source_document = pre_chunk.source_document
         chunk_page = pre_chunk.last_page_number
         if chunk_page is not None:
             active_page_number = chunk_page

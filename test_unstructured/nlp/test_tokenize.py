@@ -590,3 +590,24 @@ def test_sentence_ends(text: str, expected: list[str]):
     ends = tokenize.sentence_ends(text)
     starts = [0, *ends]
     assert [text[start:end].strip() for start, end in zip(starts, ends)] == expected
+
+
+def test_sent_tokenize_splits_on_danda_and_double_danda():
+    assert tokenize.sent_tokenize("हिंदी सबसे अधिक बोली जाने वाली भाषा है। गंगा पवित्र नदी है।") == [
+        "हिंदी सबसे अधिक बोली जाने वाली भाषा है।",
+        "गंगा पवित्र नदी है।",
+    ]
+    assert tokenize.sent_tokenize("राम वन को गए॥ सीता साथ गईं॥") == [
+        "राम वन को गए॥",
+        "सीता साथ गईं॥",
+    ]
+
+
+def test_sent_tokenize_splits_on_danda_followed_by_newline():
+    # -- the newline is consumed, and a verse number becomes its own short segment --
+    assert tokenize.sent_tokenize("राम वन को गए।\nसीता साथ गईं॥ १ ॥\nलक्ष्मण भी गए।") == [
+        "राम वन को गए।",
+        "सीता साथ गईं॥",
+        "१ ॥",
+        "लक्ष्मण भी गए।",
+    ]

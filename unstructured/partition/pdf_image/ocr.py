@@ -23,7 +23,7 @@ from unstructured.partition.pdf_image.pdfminer_processing import (
     bboxes1_is_almost_subregion_of_bboxes2,
 )
 from unstructured.partition.utils.config import env_config
-from unstructured.partition.utils.constants import OCR_AGENT_PADDLE, OCR_AGENT_TESSERACT, OCRMode
+from unstructured.partition.utils.constants import OCR_AGENT_PADDLE, OCRMode
 from unstructured.partition.utils.ocr_models.ocr_interface import OCRAgent
 from unstructured.partition.utils.progress import (
     STAGE_OCR,
@@ -46,13 +46,13 @@ def process_data_with_ocr(
     extracted_layout: List[List["TextRegion"]],
     is_image: bool = False,
     infer_table_structure: bool = False,
-    ocr_agent: str = OCR_AGENT_TESSERACT,
+    ocr_agent: Optional[str] = None,
     ocr_languages: str = "eng",
     ocr_mode: str = OCRMode.FULL_PAGE.value,
     pdf_image_dpi: int = env_config.PDF_RENDER_DPI,
     ocr_layout_dumper: Optional[OCRLayoutDumper] = None,
     password: Optional[str] = None,
-    table_ocr_agent: str = OCR_AGENT_TESSERACT,
+    table_ocr_agent: Optional[str] = None,
     image_paths: Optional[List[str]] = None,
     progress_callback: Optional[ProgressCallback] = None,
     show_progress: bool = False,
@@ -129,13 +129,13 @@ def process_file_with_ocr(
     extracted_layout: List[TextRegions],
     is_image: bool = False,
     infer_table_structure: bool = False,
-    ocr_agent: str = OCR_AGENT_TESSERACT,
+    ocr_agent: Optional[str] = None,
     ocr_languages: str = "eng",
     ocr_mode: str = OCRMode.FULL_PAGE.value,
     pdf_image_dpi: int = env_config.PDF_RENDER_DPI,
     ocr_layout_dumper: Optional[OCRLayoutDumper] = None,
     password: Optional[str] = None,
-    table_ocr_agent: str = OCR_AGENT_TESSERACT,
+    table_ocr_agent: Optional[str] = None,
     image_paths: Optional[List[str]] = None,
     progress_callback: Optional[ProgressCallback] = None,
     show_progress: bool = False,
@@ -259,12 +259,12 @@ def supplement_page_layout_with_ocr(
     page_layout: "PageLayout",
     image: PILImage.Image,
     infer_table_structure: bool = False,
-    ocr_agent: str = OCR_AGENT_TESSERACT,
+    ocr_agent: Optional[str] = None,
     ocr_languages: str = "eng",
     ocr_mode: str = OCRMode.FULL_PAGE.value,
     extracted_regions: Optional[TextRegions] = None,
     ocr_layout_dumper: Optional[OCRLayoutDumper] = None,
-    table_ocr_agent: str = OCR_AGENT_TESSERACT,
+    table_ocr_agent: Optional[str] = None,
 ) -> "PageLayout":
     """
     Supplement an PageLayout with OCR results depending on OCR mode.
@@ -274,6 +274,8 @@ def supplement_page_layout_with_ocr(
     with no text and add text from OCR to each element.
     """
 
+    if ocr_agent is None:
+        ocr_agent = OCRAgent.get_configured_ocr_agent_module()
     language = ocr_languages
     if ocr_agent == OCR_AGENT_PADDLE:
         language = tesseract_to_paddle_language(ocr_languages)
@@ -282,6 +284,8 @@ def supplement_page_layout_with_ocr(
     # Reject an incompatible table agent before sending OCR requests or changing the page.
     _table_ocr_agent = None
     if infer_table_structure:
+        if table_ocr_agent is None:
+            table_ocr_agent = OCRAgent.get_configured_ocr_agent_module()
         table_language = ocr_languages
         if table_ocr_agent == OCR_AGENT_PADDLE:
             table_language = tesseract_to_paddle_language(ocr_languages)
