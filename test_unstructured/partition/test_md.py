@@ -1375,6 +1375,26 @@ def test_partition_md_does_not_use_a_footnote_as_a_link_definition():
     assert elements[1].metadata.link_urls == ["https://example.com/report"]
 
 
+@pytest.mark.parametrize("note", ["Unaudited", "https://example.com/__q3__", "Unaudited figures"])
+def test_partition_md_keeps_a_table_that_a_footnote_follows_directly(note: str):
+    text = f"Table 1: revenue\n| Region | Rev |\n|---|---|\n| EU | 5 |\n[^1]: {note}\n"
+
+    elements = partition_md(text=text)
+
+    assert elements[0].text == "Table 1: revenue"
+    assert elements[1].category == ElementType.TABLE
+    assert elements[1].text == f"Region Rev EU 5 [^1]: {note}"
+    assert "<td>EU</td>" in elements[1].metadata.text_as_html
+
+
+@pytest.mark.parametrize("note", ["Unaudited", "https://example.com/__q3__", "Unaudited figures"])
+def test_partition_md_keeps_a_list_that_a_footnote_follows_directly(note: str):
+    elements = partition_md(text=f"Drivers:\n- price\n- volume\n[^1]: {note}\n")
+
+    assert [e.text for e in elements] == ["Drivers:", "price", f"volume [^1]: {note}"]
+    assert [e.category for e in elements[1:]] == [ElementType.LIST_ITEM] * 2
+
+
 def test_partition_md_footnotes_extension_still_applies_when_requested():
     text = "Revenue grew[^1].\n\n[^1]: Unaudited\n"
 
