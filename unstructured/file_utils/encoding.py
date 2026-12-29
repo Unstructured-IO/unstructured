@@ -65,12 +65,15 @@ HTML_DECLARED_CODECS = {
 
 # The larger codec that browsers use for these names. It is tried first, because the two read some
 # of the same bytes differently. The declared one is the fallback, for a page that the larger one
-# can't read: "big5hkscs" lacks six characters that "big5" has.
+# can't read: "big5hkscs" lacks six characters that "big5" has, and "cp1254" and "cp874" leave some
+# bytes undefined. Those two have curly quotes, "€" and "…" where ISO-8859 has control characters.
 HTML_CODEC_SUPERSETS = {
     "shift_jis": "cp932",
     "euc_kr": "cp949",
     "gb2312": "gbk",
     "big5": "big5hkscs",
+    "iso8859-9": "cp1254",
+    "iso8859-11": "cp874",
 }
 
 

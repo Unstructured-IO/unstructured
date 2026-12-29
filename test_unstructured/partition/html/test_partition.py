@@ -480,6 +480,8 @@ def test_partition_html_from_url_reads_a_page_in_the_encoding_it_declares(
         ("gb2312", b"\xd6\xd0\xa1\xaa\xb9\xfa", "中—国"),
         ("Shift_JIS", b"10\x81\x6020", "10～20"),
         ("big5", b"\xa4\xa4\xc6\xa1", "中①"),
+        ("iso-8859-9", "“Işık” 5 €…".encode("cp1254"), "“Işık” 5 €…"),
+        ("iso-8859-11", "“สวัสดี” 5 €…".encode("cp874"), "“สวัสดี” 5 €…"),
     ],
 )
 def test_partition_html_from_url_prefers_the_codec_that_browsers_use_for_a_name(
@@ -504,6 +506,25 @@ def test_partition_html_from_url_falls_back_to_the_declared_codec(safe_get_: Moc
 
     assert elements[0].text.startswith("這是中文")
     assert elements[0].text.endswith("網頁")
+
+
+@pytest.mark.parametrize(
+    ("declared", "codec", "text"),
+    [
+        # -- 0x81 is not defined in Windows-1254 or Windows-874 --
+        ("iso-8859-9", "iso8859-9", "Işık\x81"),
+        ("iso-8859-11", "iso8859-11", "สวัสดี\x81"),
+    ],
+)
+def test_partition_html_from_url_falls_back_to_the_declared_ISO_8859_codec(
+    safe_get_: Mock, declared: str, codec: str, text: str
+):
+    page = f'<meta charset="{declared}"><p>{text}</p>'.encode(codec)
+    safe_get_.return_value = http_response(page, "text/html")
+
+    elements = partition_html(url="https://example.com")
+
+    assert [e.text for e in elements] == [text]
 
 
 @pytest.mark.parametrize(
