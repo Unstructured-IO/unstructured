@@ -1294,7 +1294,9 @@ def get_words_from_obj(
                     x2 = character.x1
                     y1 = height - character.y1
                 else:
-                    x2 = character.x1
+                    # -- a right-to-left word grows to the left --
+                    x1 = min(x1, character.x0)
+                    x2 = max(x2, character.x1)
                     y2 = height - character.y0
 
                 word += char
@@ -1337,6 +1339,12 @@ def map_bbox_and_index(words: list[dict[str, Any]], annot: dict[str, Any]):
     )
     closest_start = try_argmin(distance_from_bbox_start)
     closest_end = try_argmin(distance_from_bbox_end)
+
+    # -- a right-to-left link starts at the right edge of its box, so its first word is there --
+    if closest_end < closest_start:
+        first, last = words[closest_end]["bbox"], words[closest_start]["bbox"]
+        if first[0] > last[0] and first[1] < last[3] and last[1] < first[3]:
+            closest_start, closest_end = closest_end, closest_start
 
     # NOTE(klaijan) - get the word from closest start only if the end index comes after start index
     text = ""
