@@ -84,7 +84,11 @@ def partition_csv(
             with ctx.open() as file:
                 encoding = detect_delimited_text_encoding(file) or "utf-8"
         dataframe = read_delimited_table(
-            ctx.open, delimiter=ctx.sniff_delimiter, header=ctx.header, encoding=encoding
+            ctx.open,
+            delimiter=ctx.sniff_delimiter,
+            header=ctx.header,
+            encoding=encoding,
+            skip_sep_line=True,
         )
     finally:
         # -- close the copy made of a `file` that cannot seek, when there is one --
@@ -162,19 +166,28 @@ def read_delimited_table(
     delimiter: str | Callable[[str | None], str | None],
     header: int | None,
     encoding: str | None,
+    skip_sep_line: bool = False,
 ) -> pd.DataFrame:
     """Check and read a table, with one full-source detection retry for an inferred encoding.
 
-    Each call to `open_source` starts at the same position in the decompressed input.
+    Each call to `open_source` starts at the same position in the decompressed input. A first line
+    like "sep=;" is left out of the table when `skip_sep_line` is True.
     """
 
     def read(codec: str | None) -> pd.DataFrame:
         sep = delimiter(codec) if callable(delimiter) else delimiter
         with open_source() as file:
-            n_columns = check_cell_count(file, sep, codec, header=header == 0)
+            n_columns = check_cell_count(
+                file, sep, codec, header=header == 0, skip_sep_line=skip_sep_line
+            )
         with open_source() as file:
             return read_delimited_text(
-                file, sep=sep, header=header, encoding=codec, n_columns=n_columns
+                file,
+                sep=sep,
+                header=header,
+                encoding=codec,
+                n_columns=n_columns,
+                skip_sep_line=skip_sep_line,
             )
 
     codec = encoding
@@ -201,6 +214,7 @@ def read_delimited_text(
     header: int | None,
     encoding: str | None,
     n_columns: int | None = None,
+    skip_sep_line: bool = False,
 ) -> pd.DataFrame:
     """Read delimited text from `file` into a data-frame, with each lone "\r" made a "\n".
 
@@ -221,7 +235,7 @@ def read_delimited_text(
     first row, labeled the way Pandas labels a header row, and a repeated label is restored as
     written the same way `_restore_repeated_header_labels()` restores it.
     """
-    reader = _LoneCarriageReturnReader(file, encoding)
+    reader = _LoneCarriageReturnReader(file, encoding, skip_sep_line=skip_sep_line)
     # -- each cell is read as the text the file holds: by default Pandas empties a cell that says
     # -- "N/A", "NULL" or "None", turns a column of whole numbers with one empty cell into floats
     # -- (12 reads "12.0") and drops the leading zeros of a code such as "007" --
@@ -470,7 +484,12 @@ def _header_labels(cells: list[str], sep: str) -> list[str]:
 
 
 def check_cell_count(
-    file: IO[bytes], delimiter: str | None, encoding: str | None, *, header: bool = False
+    file: IO[bytes],
+    delimiter: str | None,
+    encoding: str | None,
+    *,
+    header: bool = False,
+    skip_sep_line: bool = False,
 ) -> int | None:
     """Return the required width override when a later record is wider than the first.
 
@@ -505,7 +524,9 @@ def check_cell_count(
     # -- with no delimiter given, `read_delimited_text()` sniffs one and uses Pandas' Python
     # -- engine, which skips more kinds of blank line --
     python_engine = delimiter is None
-    reader = _LoneCarriageReturnReader(file, encoding, errors="replace")
+    reader = _LoneCarriageReturnReader(
+        file, encoding, errors="replace", skip_sep_line=skip_sep_line
+    )
     if delimiter is None:
         delimiter = reader.sniff_delimiter()
     chunks = (_normalize_line_endings(chunk) for chunk in reader.iter_chunks())
@@ -590,15 +611,25 @@ class _LoneCarriageReturnReader(io.TextIOBase):
 
     Each character is copied a bounded number of times however the text is read, so reading is
     linear in the size of the file; `._chars_copied` counts the copies.
+
+    With `skip_sep_line`, a first line like "sep=;" is dropped from the text.
     """
 
-    def __init__(self, file: IO[bytes], encoding: str | None, *, errors: str = "strict"):
+    def __init__(
+        self,
+        file: IO[bytes],
+        encoding: str | None,
+        *,
+        errors: str = "strict",
+        skip_sep_line: bool = False,
+    ):
         self._file = file
         self._decoder = codecs.getincrementaldecoder(_python_encoding(encoding))(errors=errors)
         self._chunks: collections.deque[str] = collections.deque()
         self._offset = 0  # -- read position in the first queued chunk --
         self._held_cr = False
         self._at_start = True
+        self._skip_sep_line = skip_sep_line
         self._eof = False
         self._chars_copied = 0
 
@@ -764,6 +795,16 @@ class _LoneCarriageReturnReader(io.TextIOBase):
         text = self._decoder.decode(chunk, final=not chunk)
         if self._at_start:
             text, self._at_start = _strip_leading_bom(text)
+            if self._skip_sep_line:
+                # -- a short first read can end partway through a "sep=;" line --
+                while chunk and len(text) < _SEP_LINE_MAX_CHARS:
+                    chunk = self._file.read(_CSV_CHUNK_CHARS)
+                    text += self._decoder.decode(chunk, final=not chunk)
+                    text, self._at_start = _strip_leading_bom(text)
+                self._skip_sep_line = False
+                if sep_line := _SEP_LINE.match(text):
+                    # -- the line can be put ahead of a file that starts with a byte-order mark --
+                    text, self._at_start = _strip_leading_bom(text[sep_line.end() :])
         if self._held_cr:
             text = "\r" + text
             self._held_cr = False
@@ -789,6 +830,12 @@ class _LoneCarriageReturnReader(io.TextIOBase):
 
 
 _LONE_CARRIAGE_RETURN = re.compile("\r(?!\n)")
+
+# The line Excel reads the delimiter from, like "sep=;", when it is the first one in the file. It is
+# not data, and Excel does not show it. Excel quotes the line when it saves such a file with another
+# delimiter. A letter, a digit or a space is not taken for a delimiter, so "sep=1" stays data.
+_SEP_LINE = re.compile(r'(?P<quote>"?)sep=(?P<delimiter>[^\w\s"]|\t)(?P=quote)(?:\r\n?|\n)', re.I)
+_SEP_LINE_MAX_CHARS = len('"sep=;"\r\n')
 
 
 def _is_blank_whitespace(line: str) -> bool:
@@ -1176,6 +1223,8 @@ class _CsvPartitioningContext:
             # -- a "\n" code unit between two binary lines --
             decoder = codecs.getincrementaldecoder(encoding or "utf-8")()
             text = decoder.decode(b"".join(_read_whole_lines(file, num_bytes)))
+            if sep_line := _SEP_LINE.match(_strip_leading_bom(text)[0]):
+                return sep_line["delimiter"]
             lines = text.split("\n")
             data = "\n".join([ln + "\n" for ln in lines[:-1]] + ([lines[-1]] if lines[-1] else []))
 
