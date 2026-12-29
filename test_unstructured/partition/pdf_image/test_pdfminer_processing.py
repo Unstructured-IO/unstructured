@@ -899,6 +899,50 @@ def test_process_file_with_pdfminer_drops_offpage_text_from_a_form_with_visible_
     )
 
 
+def test_fast_rotated_form_line_separates_horizontal_runs_at_page_edge():
+    content = (
+        _show_text("Total", 574, 700)
+        + "BT /F1 12 Tf 0 1 -1 0 80 250 Tm (SIDE) Tj ET\n"
+        + _show_text("SECRET", 614, 700)
+    )
+    page = {
+        "content": "q /Fm Do Q\n",
+        "forms": {"Fm": {"bbox": (0, 0, 700, 792), "content": content}},
+    }
+    assert [text for _, text, _ in _fast_elements([page])] == ["TotalSIDE"]
+
+
+@pytest.mark.parametrize("graphic", ["0 0 10 10 re S", "q 10 0 0 10 0 0 cm /Im1 Do Q", "/Inner Do"])
+def test_fast_graphics_before_rotated_form_text_keep_both_pages(graphic):
+    """A run without characters must not abort extraction or expose off-page text."""
+    form = {
+        "bbox": (0, 0, 700, 792),
+        "content": (
+            f"{graphic}\n"
+            "BT /F1 12 Tf 0 1 -1 0 80 250 Tm (SIDE) Tj ET\n" + _show_text("SECRET", 614, 700)
+        ),
+        "forms": {"Inner": {"bbox": (0, 0, 10, 10), "content": "0 0 10 10 re S"}},
+    }
+    pages = [
+        {"content": "q /Fm Do Q", "forms": {"Fm": form}},
+        {"content": _show_text("Second page", 72, 700)},
+    ]
+    assert [(page, text) for page, text, _ in _fast_elements(pages)] == [
+        (1, "SIDE"),
+        (2, "Second page"),
+    ]
+
+
+@pytest.mark.parametrize("matrix", ["0 1 -1 0", "0 -1 1 0"])
+def test_fast_consecutive_rotated_form_lines_have_a_space(matrix):
+    content = f"BT /F1 12 Tf {matrix} 250 400 Tm 14 TL (Ship to:) Tj T* (Jane Roe) Tj ET"
+    page = {
+        "content": "q /Fm Do Q\n",
+        "forms": {"Fm": {"bbox": (0, 0, 612, 792), "content": content}},
+    }
+    assert [text for _, text, _ in _fast_elements([page])] == ["Ship to: Jane Roe"]
+
+
 def test_form_text_is_grouped_into_lines_with_the_callers_pdfminer_settings():
     from unstructured.partition.pdf import partition_pdf
 
@@ -969,19 +1013,23 @@ def test_process_file_with_pdfminer_drops_offpage_lines_from_a_text_box_with_vis
 def test_offpage_text_is_dropped_from_mixed_forms_and_text_boxes_on_rotated_pages(rotate):
     pages = [{**MIXED_FORM_PAGE, "rotate": rotate}, {**MIXED_TEXT_BOX_PAGE, "rotate": rotate}]
     form_text = ["Ordinary page heading", *MIXED_FORM_VISIBLE_TEXT]
+    hi_res_form_text = form_text.copy()
     if rotate != 180:
         # -- pdfminer makes each character of sideways text a line of its own, so only the
         # -- characters of the straddling text that reach the page are kept
-        form_text[form_text.index("Straddling the right edge")] = "Straddling"
+        hi_res_form_text[form_text.index("Straddling the right edge")] = "Straddling"
     text_box_text = ["Straddling line", "Linked words in a visible line"]
 
     fast = _fast_elements(pages)
     # -- the form keeps its drawing order --
     assert " ".join(form_text[1:]) in [text for _, text, _ in fast]
     for page_number, regions in enumerate(_hi_res_text_layer(pages), start=1):
-        expected = _letters([form_text, text_box_text][page_number - 1])
-        assert _letters(text for number, text, _ in fast if number == page_number) == expected
-        assert _letters(text for text, _ in regions) == expected
+        fast_text = [form_text, text_box_text][page_number - 1]
+        hi_res_text = [hi_res_form_text, text_box_text][page_number - 1]
+        assert _letters(text for number, text, _ in fast if number == page_number) == _letters(
+            fast_text
+        )
+        assert _letters(text for text, _ in regions) == _letters(hi_res_text)
 
 
 @pytest.mark.parametrize(
