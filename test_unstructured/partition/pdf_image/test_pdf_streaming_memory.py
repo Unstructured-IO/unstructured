@@ -50,9 +50,7 @@ def test_uploaded_pdf_is_copied_in_bounded_reads_with_original_cursor_semantics(
 
 
 def test_render_generator_does_not_materialize_a_decoded_page_batch(monkeypatch):
-    monkeypatch.setattr(
-        pdf_image_utils.pdf2image, "pdfinfo_from_path", lambda *a, **k: {"Pages": 10}
-    )
+    monkeypatch.setattr(pdf_image_utils, "_pdf_page_count_from_path", lambda *a, **k: 10)
     calls = []
 
     def render(**kwargs):
@@ -77,9 +75,9 @@ def test_generator_close_removes_owned_upload_without_closing_borrowed_stream(mo
 
     def info(path, **kwargs):
         paths.append(path)
-        return {"Pages": 2}
+        return 2
 
-    monkeypatch.setattr(pdf_image_utils.pdf2image, "pdfinfo_from_path", info)
+    monkeypatch.setattr(pdf_image_utils, "_pdf_page_count_from_path", info)
     monkeypatch.setattr(
         pdf_image_utils, "render_pdf_to_image", lambda **k: [Image.new("RGB", (1, 1))]
     )
