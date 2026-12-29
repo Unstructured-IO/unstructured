@@ -146,7 +146,7 @@ def test_uncached_categories_do_not_borrow_labels_from_other_references(differen
     assert table_cells(table)[1:] == [["", "0", "-1"], ["", "2.5", ""], ["", "", "4"]]
 
 
-@pytest.mark.parametrize("failure", ["duplicate", "size", "cells", "chars"])
+@pytest.mark.parametrize("failure", ["duplicate", "size", "empty", "stray", "cells", "chars"])
 def test_unusable_borrowed_categories_preserve_the_value_table(monkeypatch, failure):
     """A failed recovery must spend neither a second point scan nor extra output budget."""
     import unstructured.partition.pptx as pptx_partitioner
@@ -157,13 +157,22 @@ def test_unusable_borrowed_categories_preserve_the_value_table(monkeypatch, fail
     first.getparent().remove(first)
     if failure == "duplicate":
         second.findall(qn("c:lvl"))[0].findall(qn("c:pt"))[1].set("idx", "0")
+        # The rejected candidate would consume all 16 cells without a separate budget.
+        monkeypatch.setattr(pptx_partitioner, "_MAX_CHART_CELLS", 16)
     elif failure == "size":
         second.find(qn("c:ptCount")).set("val", "100001")
+    elif failure == "empty":
+        for level in second.findall(qn("c:lvl")):
+            level.clear()
+    elif failure == "stray":
+        second.findall(qn("c:lvl"))[1].find(qn("c:pt")).set("idx", "3")
     elif failure == "cells":
         monkeypatch.setattr(pptx_partitioner, "_MAX_CHART_CELLS", 12)
     else:
         second.find(f".//{qn('c:v')}").text = "x" * 200
-        monkeypatch.setattr(pptx_partitioner, "_MAX_CHART_CHARS", 6 * 100)
+        # Leave exactly enough for the title and the unlabelled table.
+        fields = ["Quarterly results", "Category", "Sales <USD>", "Profit", "0", "2.5", "-1", "4"]
+        monkeypatch.setattr(pptx_partitioner, "_MAX_CHART_CHARS", 6 * sum(map(len, fields)))
 
     point_count = len(space.xpath(".//c:plotArea//c:pt"))
     monkeypatch.setattr(pptx_partitioner, "_MAX_CHART_POINTS", point_count)
@@ -177,7 +186,7 @@ def test_unusable_borrowed_categories_preserve_the_value_table(monkeypatch, fail
     ]
 
 
-@pytest.mark.parametrize("skip", ["range", "duplicate"])
+@pytest.mark.parametrize("skip", ["range", "duplicate", "empty", "stray", "no-count"])
 def test_numeric_labels_can_be_recovered_from_a_third_series(skip):
     """Skip unrelated or malformed copies before using a matching numeric reference."""
     presentation = Presentation()
@@ -194,12 +203,46 @@ def test_numeric_labels_can_be_recovered_from_a_third_series(skip):
     if skip == "range":
         second.find(qn("c:f")).text = "Sheet1!$E$2:$E$3"
         second.find(f".//{qn('c:v')}").text = "99"
+    elif skip == "empty":
+        cache = second.find(qn("c:numCache"))
+        for point in cache.findall(qn("c:pt")):
+            cache.remove(point)
+    elif skip == "stray":
+        second.findall(f".//{qn('c:pt')}")[1].set("idx", "2")
+    elif skip == "no-count":
+        cache = second.find(qn("c:numCache"))
+        cache.remove(cache.find(qn("c:ptCount")))
+        cache.find(f".//{qn('c:v')}").text = "99"
     else:
         second.findall(f".//{qn('c:pt')}")[1].set("idx", "0")
 
     (table,) = partition_pptx(file=BytesIO(save(presentation)), languages=["eng"])
 
     assert table_cells(table)[1:] == [["10", "1", "1", "1"], ["20", "2", "2", "2"]]
+
+
+@pytest.mark.parametrize("case", ["invalid", "too-wide", "empty"])
+def test_rejected_charts_do_not_materialize_empty_series(monkeypatch, case):
+    import unstructured.partition.pptx as pptx_partitioner
+
+    presentation, shape = chart_deck(hierarchical=True)
+    space = shape.chart._chartSpace
+    for val in space.xpath(".//c:ser/c:val"):
+        val.getparent().remove(val)
+    if case == "invalid":
+        space.xpath(".//c:cat//c:ptCount")[0].set("val", "-1")
+    elif case == "too-wide":
+        monkeypatch.setattr(pptx_partitioner, "_MAX_CHART_CELLS", 15)
+    else:
+        for level in space.xpath(".//c:cat//c:lvl"):
+            level.clear()
+
+    def unexpected_read(cache):
+        pytest.fail("The plot should have been rejected before reading individual points")
+
+    monkeypatch.setattr(pptx_partitioner, "_chart_cache_points", unexpected_read)
+    elements = partition_pptx(file=BytesIO(save(presentation)), languages=["eng"])
+    assert [type(element) for element in elements] == [Title]
 
 
 def test_multiple_plots_keep_independent_category_series_tables():
