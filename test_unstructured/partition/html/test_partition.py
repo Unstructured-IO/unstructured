@@ -482,6 +482,8 @@ def test_partition_html_from_url_reads_a_page_in_the_encoding_it_declares(
         ("big5", b"\xa4\xa4\xc6\xa1", "中①"),
         ("iso-8859-9", "“Işık” 5 €…".encode("cp1254"), "“Işık” 5 €…"),
         ("iso-8859-11", "“สวัสดี” 5 €…".encode("cp874"), "“สวัสดี” 5 €…"),
+        ("TIS-620", "“สวัสดี” 5 €…".encode("cp874"), "“สวัสดี” 5 €…"),
+        ("Windows-874", "“สวัสดี” 5 €…".encode("cp874"), "“สวัสดี” 5 €…"),
     ],
 )
 def test_partition_html_from_url_prefers_the_codec_that_browsers_use_for_a_name(
@@ -514,9 +516,10 @@ def test_partition_html_from_url_falls_back_to_the_declared_codec(safe_get_: Moc
         # -- 0x81 is not defined in Windows-1254 or Windows-874 --
         ("iso-8859-9", "iso8859-9", "Işık\x81"),
         ("iso-8859-11", "iso8859-11", "สวัสดี\x81"),
+        ("tis-620", "tis-620", "สวัสดี\x81"),
     ],
 )
-def test_partition_html_from_url_falls_back_to_the_declared_ISO_8859_codec(
+def test_partition_html_from_url_falls_back_when_the_windows_codec_cannot_decode_a_byte(
     safe_get_: Mock, declared: str, codec: str, text: str
 ):
     page = f'<meta charset="{declared}"><p>{text}</p>'.encode(codec)

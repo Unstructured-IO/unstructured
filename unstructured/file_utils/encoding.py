@@ -52,16 +52,19 @@ COMMON_ENCODINGS = [
     "shift_jisx0213",
 ]
 
-# The encodings an HTML page can declare for itself, by the name of the Python codec. The list is
+# The encodings a document can declare for itself, by the name of the Python codec. The list is
 # fixed because Python reads almost any bytes as UTF-16 without an error, and because it has text
 # codecs that no page is written in, such as "raw_unicode_escape".
-HTML_DECLARED_CODECS = {
+XML_DECLARED_CODECS = {
     *(f"cp{n}" for n in range(1250, 1259)),
     *(f"iso8859-{n}" for n in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 16)),
     *("koi8-r", "koi8-u", "cp866", "mac-roman"),
     *("shift_jis", "cp932", "euc_jp", "euc_kr", "cp949"),
     *("gb2312", "gbk", "gb18030", "big5", "big5hkscs"),
 }
+
+# -- Keep the additional Thai labels for web content out of XML attachment decoding. --
+HTML_DECLARED_CODECS = XML_DECLARED_CODECS | {"tis-620", "cp874"}
 
 # The larger codec that browsers use for these names. It is tried first, because the two read some
 # of the same bytes differently. The declared one is the fallback, for a page that the larger one
@@ -74,6 +77,7 @@ HTML_CODEC_SUPERSETS = {
     "big5": "big5hkscs",
     "iso8859-9": "cp1254",
     "iso8859-11": "cp874",
+    "tis-620": "cp874",
 }
 
 
@@ -301,6 +305,14 @@ def find_xml_declared_encoding(content: bytes) -> Optional[str]:
     return xml_declaration[1].decode("iso-8859-1") if xml_declaration else None
 
 
+def lookup_html_codec(encoding: str) -> str:
+    """Return the Python codec name for a charset declared by a page or its server."""
+    # -- Python has a cp874 codec but does not register "windows-874" as an alias. --
+    if encoding.strip().lower() == "windows-874":
+        return "cp874"
+    return codecs.lookup(encoding).name
+
+
 def _decode_as_html_declares(content: bytes) -> Optional[str]:
     """Decode an HTML page with the encoding it declares for itself.
 
@@ -311,7 +323,7 @@ def _decode_as_html_declares(content: bytes) -> Optional[str]:
     if not declared_encoding:
         return None
     try:
-        codec = codecs.lookup(format_encoding_str(declared_encoding)).name
+        codec = lookup_html_codec(format_encoding_str(declared_encoding))
     except (LookupError, ValueError):  # -- ValueError is for a name with a NUL character --
         return None
     if codec not in HTML_DECLARED_CODECS:
@@ -396,15 +408,13 @@ def find_declared_encoding(response: "requests.Response") -> Optional[str]:
         pass
 
     try:
-        codec = codecs.lookup(format_encoding_str(response.encoding)).name
+        codec = lookup_html_codec(format_encoding_str(response.encoding))
     except (LookupError, ValueError):  # -- ValueError is for a name with a NUL character --
         return None
     if codec not in HTML_DECLARED_CODECS or codec == "cp1252":
         return None
 
-    # -- browsers read ISO-8859-9 as Windows-1254, which has curly quotes where it has controls --
-    supersets = {**HTML_CODEC_SUPERSETS, "iso8859-9": "cp1254"}
-    for candidate in (supersets.get(codec), codec):
+    for candidate in (HTML_CODEC_SUPERSETS.get(codec), codec):
         if candidate:
             with contextlib.suppress(UnicodeDecodeError):
                 if not re.search(r"[\x80-\x9f]", content.decode(candidate)):

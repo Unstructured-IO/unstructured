@@ -27,9 +27,11 @@ from unstructured.documents.elements import Element, ElementMetadata
 from unstructured.file_utils.encoding import (
     HTML_CODEC_SUPERSETS,
     HTML_DECLARED_CODECS,
+    XML_DECLARED_CODECS,
     detect_file_encoding,
     find_html_declared_encoding,
     find_xml_declared_encoding,
+    lookup_html_codec,
 )
 from unstructured.file_utils.model import FileType
 from unstructured.logger import logger
@@ -104,9 +106,11 @@ def _declared_encoding(document: bytes, subtype: str) -> str | None:
     supersets: dict[str, str] = {}
     if subtype == "html":
         encoding = find_html_declared_encoding(document)
+        allowed_codecs = HTML_DECLARED_CODECS
         supersets = {**HTML_CODEC_SUPERSETS, "iso8859-1": "cp1252"}
     elif subtype == "xml":
         encoding = find_xml_declared_encoding(document)
+        allowed_codecs = XML_DECLARED_CODECS
     else:
         return None
     if not encoding:
@@ -114,10 +118,10 @@ def _declared_encoding(document: bytes, subtype: str) -> str | None:
     try:
         # -- An ASCII declaration cannot be UTF-16 or UTF-32, even if decoding succeeds.
         # -- Include Latin-1 explicitly since attachments lack the HTTP Latin-1 default. --
-        codec = codecs.lookup(encoding).name
+        codec = lookup_html_codec(encoding) if subtype == "html" else codecs.lookup(encoding).name
     except (LookupError, ValueError):
         return None
-    if codec not in HTML_DECLARED_CODECS and codec != "iso8859-1":
+    if codec not in allowed_codecs and codec != "iso8859-1":
         return None
 
     for candidate in (supersets.get(codec), codec):

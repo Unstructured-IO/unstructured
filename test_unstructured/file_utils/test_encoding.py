@@ -185,8 +185,11 @@ def test_read_response_text_decodes_an_explicit_encoding_strictly():
         # -- the larger codec is used when the body is valid in it, as in a browser --
         ("text/html; charset=shift_jis", "髙﨑様".encode("cp932"), "cp932"),
         ("text/html; charset=iso-8859-2", "Příliš žluťoučký".encode("iso8859-2"), "iso8859-2"),
-        # -- browsers read ISO-8859-9 as Windows-1254, which has curly quotes --
+        # -- browsers use the Windows codecs for Turkish and Thai punctuation --
         ("text/html; charset=iso-8859-9", "“Işık”".encode("cp1254"), "cp1254"),
+        ("text/html; charset=iso-8859-11", "“สวัสดี”".encode("cp874"), "cp874"),
+        ("text/html; charset=tis-620", "“สวัสดี”".encode("cp874"), "cp874"),
+        ("text/html; charset=windows-874", "“สวัสดี”".encode("cp874"), "cp874"),
         # -- text of a Windows code page has C1 controls when it is read as ISO-8859 --
         ("text/plain; charset=iso-8859-2", "gęślą jaźń".encode("cp1250"), None),
         ("text/plain; charset=iso-8859-2", "Příliš žluťoučký".encode("cp1250"), None),
@@ -206,6 +209,7 @@ def test_read_response_text_decodes_an_explicit_encoding_strictly():
         # -- not valid in the declared charset, or no such text encoding --
         ("text/html; charset=utf-8", "Café fermé".encode("latin-1"), None),
         ("text/html; charset=windows-1251", b"\x98 " + "Привет, мир".encode("cp1251"), None),
+        ("text/html; charset=windows-874", b"\x81 " + "สวัสดี".encode("cp874"), None),
         ("text/html; charset=x-unknown", "Café fermé".encode("latin-1"), None),
         ("text/html; charset=hex", "Café fermé".encode("latin-1"), None),
     ],

@@ -897,11 +897,26 @@ def test_partition_email_uses_the_declared_encoding_of_an_HTML_attachment(
             '<html><meta charset="iso-8859-11"><p>ราคา: 5 €</p></html>'.encode("cp874"),
             "ราคา: 5 €",
         ),
+        (
+            "html",
+            '<html><meta charset="tis-620"><p>ราคา: 5 €</p></html>'.encode("cp874"),
+            "ราคา: 5 €",
+        ),
+        (
+            "html",
+            '<html><meta charset="windows-874"><p>ราคา: 5 €</p></html>'.encode("cp874"),
+            "ราคา: 5 €",
+        ),
         # -- XML is read in exactly the encoding it declares: 0x92 is a control character here --
         (
             "xml",
             b'<?xml version="1.0" encoding="iso-8859-1"?><a>Room\x927 is 21\xb0C</a>',
             "Room\x927 is 21°C",
+        ),
+        (
+            "xml",
+            '<?xml version="1.0" encoding="iso-8859-11"?><a>ราคา: 5\x92</a>'.encode("iso8859-11"),
+            "ราคา: 5\x92",
         ),
     ],
 )
