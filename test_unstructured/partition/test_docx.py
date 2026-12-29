@@ -876,7 +876,7 @@ def test_partition_docx_reports_emphasis_on_each_side_of_an_inline_shape_in_a_ta
 
     table = partition_docx(path)[0]
 
-    assert table.text == "wagboxwiggle"
+    assert table.text == "wag box wiggle"
     assert table.metadata.emphasized_text_contents == ["wag", "wiggle"]
 
 
@@ -908,17 +908,26 @@ def test_partition_docx_keeps_words_apart_at_a_rendered_page_break_in_a_table_ce
     assert table.text == expected
 
 
+@pytest.mark.parametrize(
+    ("box_text", "expected_text"),
+    [
+        ("box", "wag box\nwiggle"),
+        # -- the words are apart already --
+        ("box ", "wag box wiggle"),
+        ("", "wag\nwiggle"),
+    ],
+)
 def test_partition_docx_includes_the_text_of_an_inline_shape_before_a_break_in_a_table_cell(
-    tmp_path,
+    box_text: str, expected_text: str, tmp_path: pathlib.Path
 ):
-    shape_xml = _drawingml_text_box_xml(f"<w:p>{_r('box ')}</w:p>", placement="inline")
+    shape_xml = _drawingml_text_box_xml(f"<w:p>{_r(box_text)}</w:p>", placement="inline")
     runs = f"{_r('wag')}<w:r>{shape_xml}</w:r>{_BREAK % 'page'}{_r('wiggle')}"
     path = _docx_with_body_xml(
         tmp_path,
         f"<w:tbl {_SHAPE_NS}><w:tblGrid/><w:tr><w:tc><w:p>{runs}</w:p></w:tc></w:tr></w:tbl>",
     )
 
-    assert partition_docx(path)[0].text == "wagbox wiggle"
+    assert partition_docx(path)[0].text == expected_text
 
 
 @pytest.mark.parametrize("break_type", ["page", "column"])
@@ -3219,7 +3228,7 @@ def test_partition_docx_reads_a_document_whose_only_text_is_in_a_floating_text_b
     [
         pytest.param("anchor", "Annual report\nConfidential\nPage 1", id="floating"),
         # -- the text of an inline shape is part of the paragraph it is in --
-        pytest.param("inline", "Annual reportConfidentialPage 1", id="inline"),
+        pytest.param("inline", "Annual report Confidential Page 1", id="inline"),
     ],
 )
 def test_partition_docx_keeps_the_text_of_a_text_box_in_a_header_and_a_footer(
@@ -3253,7 +3262,7 @@ def test_partition_docx_keeps_the_text_of_a_text_box_in_a_header_and_a_footer(
     ("placement", "expected_text"),
     [
         pytest.param("anchor", "Signed by Ada Smith", id="floating"),
-        pytest.param("inline", "Signed byAda Smith", id="inline"),
+        pytest.param("inline", "Signed by Ada Smith", id="inline"),
     ],
 )
 def test_partition_docx_keeps_the_text_of_a_text_box_in_a_table_cell(

@@ -2156,9 +2156,21 @@ def _iter_run_contents(
 
 
 def _iter_paragraph_texts(p: CT_P) -> Iterator[str]:
-    """Generate the text of `p`, then that of each paragraph in the text boxes anchored in it."""
+    """Generate the text of `p`, then that of each paragraph in the text boxes anchored in it.
+
+    It is the text of `_paragraph_text()`, with a space added where the text of an inline shape
+    would otherwise join the word before or after it.
+    """
     for paragraph in _iter_with_text_box_paragraphs(p):
-        yield _paragraph_text(Paragraph(paragraph, None))  # pyright: ignore[reportArgumentType]
+        items = _PARAGRAPH_TEXT_XPATH(paragraph, depth=_text_box_depth(paragraph))
+        contents = (e for e in _iter_run_contents(paragraph, items, *_RUN_TEXT_TAGS) if str(e))
+        text = ""
+        # -- the paragraphs of an inline shape are its own --
+        for _, part in itertools.groupby(contents, key=lambda e: next(e.iterancestors(qn("w:p")))):
+            part_text = "".join(str(e) for e in part)
+            joins_words = text and not (text[-1].isspace() or part_text[0].isspace())
+            text += f" {part_text}" if joins_words else part_text
+        yield text
 
 
 def _iter_with_text_box_paragraphs(p: CT_P) -> Iterator[CT_P]:
