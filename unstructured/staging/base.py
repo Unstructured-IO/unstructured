@@ -909,7 +909,11 @@ def _get_table_fieldnames(rows: list[dict[str, Any]]):
 
 
 def convert_to_csv(elements: Iterable[Element]) -> str:
-    """Convert `elements` to CSV format."""
+    """Convert `elements` to CSV format.
+
+    The last column is `section_title` when at least one element has a value for it. Otherwise that
+    column is left out, so two exports can have a different number of columns.
+    """
     rows: list[dict[str, Any]] = elements_to_dicts(elements)
     table_fieldnames = _get_table_fieldnames(rows)
     # NOTE(robinson) - flatten metadata and add it to the table

@@ -335,7 +335,7 @@ class _SectionTitleTracker:
             if not element.text.strip():
                 continue
             if is_title(element):
-                self._title = " ".join(element.text.split())[:SECTION_TITLE_MAX_CHARS]
+                self._title = " ".join(element.text.split())[:SECTION_TITLE_MAX_CHARS].rstrip()
             if not has_started:
                 title_at_start = self._title
                 has_started = True

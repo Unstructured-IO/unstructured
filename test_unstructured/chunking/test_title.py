@@ -1441,6 +1441,43 @@ def test_chunk_by_title_records_only_the_start_of_a_very_long_section_title():
     assert title + "y" in "".join(chunk.text for chunk in chunks)
 
 
+def test_chunk_by_title_does_not_end_a_cut_section_title_with_a_space():
+    word = "x" * (SECTION_TITLE_MAX_CHARS - 1)
+
+    chunks = chunk_by_title([Title(f"{word} y")], include_section_title=True)
+
+    assert [chunk.metadata.section_title for chunk in chunks] == [word]
+
+
+def test_chunk_by_title_records_the_section_title_of_textless_elements_it_returns():
+    """An image without text next to a table produces no chunk, so it is returned as it is."""
+    image = Image("")
+    elements: list[Element] = [
+        Title("Costs"),
+        Text("Costs fell."),
+        Table("Fee 3"),
+        image,
+        Table("Fee 4"),
+        Title("Sales"),
+        Text("Sales grew."),
+    ]
+
+    chunks = chunk_by_title(elements, include_section_title=True, skip_element_types=["Image"])
+    default = chunk_by_title(elements, include_section_title=True, skip_element_types=["Header"])
+
+    expected = [
+        ("Costs\n\nCosts fell.", "Costs"),
+        ("Fee 3", "Costs"),
+        ("", "Costs"),
+        ("Fee 4", "Costs"),
+        ("Sales\n\nSales grew.", "Sales"),
+    ]
+    assert _section_titles(chunks) == expected
+    assert _section_titles(default) == expected
+    # -- the caller's element is not changed --
+    assert image.metadata.section_title is None
+
+
 def test_chunk_by_title_records_the_first_section_title_of_a_combined_chunk():
     elements: list[Element] = [
         Title("One"),
