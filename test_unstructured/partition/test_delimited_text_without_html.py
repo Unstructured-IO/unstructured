@@ -92,3 +92,13 @@ def test_incompatible_xml_characters_retain_the_existing_error(
                 infer_table_structure=infer_table_structure,
                 languages=["eng"],
             )
+
+
+def test_single_column_nul_uses_installed_renderer():
+    payload = b"name\nab\x00cd\nx\n"
+    rendered, plain = [
+        partition_csv(file=BytesIO(payload), infer_table_structure=flag, languages=["eng"])[0]
+        for flag in (True, False)
+    ]
+    assert plain.text == rendered.text
+    assert plain.id == rendered.id

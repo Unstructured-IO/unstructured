@@ -203,7 +203,7 @@ def dataframe_to_text(dataframe: pd.DataFrame, *, header: bool) -> str:
 
     Render just the header when requested to retain Pandas' header-label formatting. Frames with
     missing values retain the existing renderer's formatting. Otherwise body whitespace is
-    collapsed, and NUL follows the HTML parser's replacement behavior.
+    collapsed, and cells containing NUL use the installed HTML renderer.
     """
     if dataframe.isna().any(axis=None):
         return HtmlTable.from_html_text(dataframe_to_html(dataframe, header=header)).text
@@ -215,14 +215,14 @@ def dataframe_to_text(dataframe: pd.DataFrame, *, header: bool) -> str:
         for row in dataframe.itertuples(index=False, name=None):
             for value in row:
                 raw = str(value)
-                if re.search(r"[\x01-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]", raw):
+                if re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]", raw):
                     # Keep control characters intact until the HTML renderer handles them.
                     yield raw
-                elif text := " ".join(raw.replace("\x00", "\ufffd").split()):
+                elif text := " ".join(raw.split()):
                     yield text
 
     text = " ".join(text for text in iter_text() if text)
-    if re.search(r"[\x01-\x1f\ud800-\udfff\ufffe\uffff]", text):
+    if re.search(r"[\x00-\x1f\ud800-\udfff\ufffe\uffff]", text):
         return HtmlTable.from_html_text(dataframe_to_html(dataframe, header=header)).text
     return text
 
