@@ -3314,6 +3314,67 @@ def test_partition_html_skips_empty_math_annotation_and_uses_later_supported_ann
     assert [element.text for element in elements] == [r"Value: x^{2}"]
 
 
+@pytest.mark.parametrize(
+    ("lower_priority", "higher_priority"),
+    [
+        ("application/x-latex", "application/x-tex"),
+        ("tex", "  Application/X-TeX  "),
+        ("tex", "application/x-latex"),
+        ("latex", "application/x-latex"),
+        ("latex", "tex"),
+    ],
+)
+def test_partition_html_prefers_higher_priority_tex_math_annotation_encoding(
+    lower_priority: str,
+    higher_priority: str,
+):
+    html = f"""
+    <html>
+      <body>
+        <p>
+          Value:
+          <math>
+            <semantics>
+              <mi>x</mi>
+              <annotation encoding="{lower_priority}">x_{{lower}}</annotation>
+              <annotation encoding="{higher_priority}">x_{{higher}}</annotation>
+            </semantics>
+          </math>
+        </p>
+      </body>
+    </html>
+    """
+
+    elements = partition_html(text=html)
+
+    assert [element.text for element in elements] == [r"Value: x_{higher}"]
+
+
+def test_partition_html_keeps_first_non_empty_annotation_for_same_tex_encoding():
+    html = r"""
+    <html>
+      <body>
+        <p>
+          Value:
+          <math>
+            <semantics>
+              <mi>x</mi>
+              <annotation encoding="application/x-tex">   </annotation>
+              <annotation encoding="tex">x_{fallback}</annotation>
+              <annotation encoding="application/x-tex">x_{first}</annotation>
+              <annotation encoding="application/x-tex">x_{second}</annotation>
+            </semantics>
+          </math>
+        </p>
+      </body>
+    </html>
+    """
+
+    elements = partition_html(text=html)
+
+    assert [element.text for element in elements] == [r"Value: x_{first}"]
+
+
 @pytest.mark.parametrize("display", ["block", "BLOCK", "Block"])
 def test_partition_html_emits_display_math_as_element_boundary(display: str):
     html = f"""

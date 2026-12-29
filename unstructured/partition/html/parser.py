@@ -111,14 +111,15 @@ from unstructured.partition.text_type import (
 
 TEX_ENCODINGS = (
     "application/x-tex",
+    "application/x-latex",
     "tex",
     "latex",
-    "application/x-latex",
 )
 """TeX/LaTeX annotation encodings recognized in MathML `<annotation>` elements.
 
-The order is significant. More specific MIME-style encodings are preferred over
-legacy shorthand values when multiple supported annotations are present.
+The order is significant: more specific MIME-style encodings (`application/x-tex`,
+`application/x-latex`) take priority over legacy shorthand values (`tex`, `latex`)
+when multiple supported annotations are present.
 """
 
 
@@ -1181,6 +1182,7 @@ class Math(Flow, Phrasing):
         if len(self) == 1 and not (self.text or "").strip() and not (self[0].tail or "").strip():
             semantics = self.find("./semantics")
             if semantics is not None:
+                annotations_by_encoding: dict[str, str] = {}
                 for child in semantics:
                     if child.tag != "annotation":
                         continue
@@ -1191,13 +1193,17 @@ class Math(Flow, Phrasing):
                         continue
 
                     encoding = encoding.strip().lower()
-                    if encoding not in TEX_ENCODINGS:
+                    if encoding not in TEX_ENCODINGS or encoding in annotations_by_encoding:
                         continue
 
                     annotations_latex = child.text
 
                     if annotations_latex is not None and annotations_latex.strip():
-                        return annotations_latex.strip()
+                        annotations_by_encoding[encoding] = annotations_latex.strip()
+
+                for encoding in TEX_ENCODINGS:
+                    if encoding in annotations_by_encoding:
+                        return annotations_by_encoding[encoding]
 
         alt_text = self.get("alttext")
         if alt_text is not None and alt_text.strip():
