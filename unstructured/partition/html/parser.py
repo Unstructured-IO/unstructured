@@ -111,14 +111,15 @@ from unstructured.partition.text_type import (
 
 TEX_ENCODINGS = (
     "application/x-tex",
+    "application/x-latex",
     "tex",
     "latex",
-    "application/x-latex",
 )
 """TeX/LaTeX annotation encodings recognized in MathML `<annotation>` elements.
 
-The order is significant. More specific MIME-style encodings are preferred over
-legacy shorthand values when multiple supported annotations are present.
+The order is significant: more specific MIME-style encodings (`application/x-tex`,
+`application/x-latex`) take priority over legacy shorthand values (`tex`, `latex`)
+when multiple supported annotations are present.
 """
 
 

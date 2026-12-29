@@ -3296,10 +3296,11 @@ def test_partition_html_skips_empty_math_annotation_and_uses_later_supported_ann
 @pytest.mark.parametrize(
     ("lower_priority", "higher_priority"),
     [
-        ("latex", "application/x-tex"),
+        ("application/x-latex", "application/x-tex"),
         ("tex", "  Application/X-TeX  "),
-        ("application/x-latex", "tex"),
-        ("application/x-latex", "latex"),
+        ("tex", "application/x-latex"),
+        ("latex", "application/x-latex"),
+        ("latex", "tex"),
     ],
 )
 def test_partition_html_prefers_higher_priority_tex_math_annotation_encoding(
