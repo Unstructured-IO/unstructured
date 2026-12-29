@@ -31,6 +31,7 @@ from unstructured.file_utils.encoding import (
     find_html_declared_encoding,
     find_xml_declared_encoding,
 )
+from unstructured.file_utils.filetype import detect_filetype
 from unstructured.file_utils.model import FileType
 from unstructured.logger import logger
 from unstructured.partition.common import EXPECTED_ATTACHMENT_ERRORS
@@ -709,8 +710,9 @@ class _AttachmentPartitioner:
         try:
             raw_text = self._undeclared_text
             if raw_text is None:
-                if self._attachment.get_content_maintype() == "text":
-                    # -- _file_bytes has already decoded the MIME text and written it as UTF-8. --
+                # -- An email has no encoding of its own. The one given here would be applied to its
+                # -- attachments, and each of those declares its own. --
+                if self._is_utf_8_text and not self._is_email:
                     elements = partition_bytes(self._file_bytes, encoding="utf-8")
                 else:
                     elements = partition_bytes(self._file_bytes)
@@ -821,12 +823,16 @@ class _AttachmentPartitioner:
         if self._decoded_message_bytes is not None:
             return self._decoded_message_bytes
 
-        content = _part_content(self._attachment)
+        content = self._content
 
         if isinstance(content, str):
-            if not self._ctx.partitioning_kwargs.get("xml_keep_tags") and (
-                self._attachment.get_content_subtype() == "xml"
-                or (self._attachment_file_name or "").lower().endswith(".xml")
+            if (
+                self._is_utf_8_text
+                and not self._ctx.partitioning_kwargs.get("xml_keep_tags")
+                and (
+                    self._attachment.get_content_subtype() == "xml"
+                    or (self._attachment_file_name or "").lower().endswith(".xml")
+                )
             ):
                 # -- Some libxml2 versions resume using the declaration after the first 32 KiB,
                 # -- even when the parser was given an explicit encoding. --
@@ -845,6 +851,37 @@ class _AttachmentPartitioner:
 
         assert isinstance(content, bytes)
         return content
+
+    @cached_property
+    def _content(self) -> str | bytes | Message:
+        """The MIME content of the attachment, decoded if it is text."""
+        return _part_content(self._attachment)
+
+    @cached_property
+    def _is_email(self) -> bool:
+        """Whether this text attachment is an email, e.g. an `.eml` file sent as `text/plain`."""
+        file_type = detect_filetype(
+            file=io.BytesIO(self._file_bytes),
+            encoding="utf-8",
+            metadata_file_path=self._attachment_file_name,
+        )
+        return file_type == FileType.EML
+
+    @cached_property
+    def _is_utf_8_text(self) -> bool:
+        """Whether this attachment is text and `_file_bytes` is certain to be UTF-8.
+
+        It is if the MIME text had bytes that are not ASCII or if decoding it changed the bytes.
+        Otherwise they are the original ASCII bytes, which can also be ISO-2022-JP or UTF-16. A NUL
+        is a sign of UTF-16 too.
+        """
+        if self._attachment.get_content_maintype() != "text":
+            return False
+        content = self._content
+        payload = self._attachment.get_payload(decode=True)
+        if not isinstance(content, str) or not isinstance(payload, bytes) or "\0" in content:
+            return False
+        return not payload.isascii() or content.encode("utf-8") != payload
 
     @cached_property
     def _undeclared_text(self) -> tuple[bytes, str | None] | None:
