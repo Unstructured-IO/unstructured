@@ -87,8 +87,9 @@ def partition(
     url
         The url for a remote document. It is fetched once, with the checks of
         `unstructured.safe_http.safe_get()`, and the response is partitioned like `file`, except
-        that text that is not UTF-8 is read in the charset its Content-Type header declares, unless
-        that charset is ISO-8859-1 or Windows-1252, which servers send for text in any encoding.
+        that text that is not UTF-8 is read in the charset its Content-Type header declares, when
+        that is a specific one such as Windows-1251 or Shift_JIS. Other charsets are ignored, such
+        as UTF-16, or ISO-8859-1 and Windows-1252, which servers send for text in any encoding.
         Pass in content_type if you want partition to treat the document as a specific content_type.
         Exactly one of `filename`, `file`, and `url` must be provided.
     headers

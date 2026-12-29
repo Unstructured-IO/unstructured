@@ -370,6 +370,9 @@ def find_declared_encoding(response: "requests.Response") -> Optional[str]:
     for Windows-1252. Almost any bytes are valid in those, and servers send the last two for text in
     any encoding, so the header tells less than the text does.
 
+    None also when the text would contain C1 control characters. Real text has none, but the curly
+    quotes and some letters of a Windows code page become those when a server labels it ISO-8859.
+
     The larger codec that browsers use for a name is preferred, such as cp932 for Shift_JIS.
     """
     content = response.content
@@ -394,9 +397,11 @@ def find_declared_encoding(response: "requests.Response") -> Optional[str]:
     if codec not in HTML_DECLARED_CODECS or codec == "cp1252":
         return None
 
-    for candidate in (HTML_CODEC_SUPERSETS.get(codec), codec):
+    # -- browsers read ISO-8859-9 as Windows-1254, which has curly quotes where it has controls --
+    supersets = {**HTML_CODEC_SUPERSETS, "iso8859-9": "cp1254"}
+    for candidate in (supersets.get(codec), codec):
         if candidate:
             with contextlib.suppress(UnicodeDecodeError):
-                content.decode(candidate)
-                return candidate
+                if not re.search(r"[\x80-\x9f]", content.decode(candidate)):
+                    return candidate
     return None

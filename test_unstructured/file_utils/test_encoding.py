@@ -184,6 +184,13 @@ def test_read_response_text_decodes_an_explicit_encoding_strictly():
         ('text/html;Charset="koi8-r"', "Привет, мир".encode("koi8-r"), "koi8-r"),
         # -- the larger codec is used when the body is valid in it, as in a browser --
         ("text/html; charset=shift_jis", "髙﨑様".encode("cp932"), "cp932"),
+        ("text/html; charset=iso-8859-2", "Příliš žluťoučký".encode("iso8859-2"), "iso8859-2"),
+        # -- browsers read ISO-8859-9 as Windows-1254, which has curly quotes --
+        ("text/html; charset=iso-8859-9", "“Işık”".encode("cp1254"), "cp1254"),
+        # -- text of a Windows code page has C1 controls when it is read as ISO-8859 --
+        ("text/plain; charset=iso-8859-2", "gęślą jaźń".encode("cp1250"), None),
+        ("text/plain; charset=iso-8859-2", "Příliš žluťoučký".encode("cp1250"), None),
+        ("text/plain; charset=iso-8859-15", "It’s 5 €".encode("cp1252"), None),
         # -- almost any text is valid in these, so a wrong header can't be told from a right one --
         ("text/plain; charset=iso-8859-1", "It’s 5 €".encode("cp1252"), None),
         ("text/plain; charset=iso-8859-1", b"caf\xe9 \x81", None),
@@ -198,6 +205,7 @@ def test_read_response_text_decodes_an_explicit_encoding_strictly():
         ("text/html; charset=windows-1251", codecs.BOM_UTF8 + b"Caf\xe9", None),
         # -- not valid in the declared charset, or no such text encoding --
         ("text/html; charset=utf-8", "Café fermé".encode("latin-1"), None),
+        ("text/html; charset=windows-1251", b"\x98 " + "Привет, мир".encode("cp1251"), None),
         ("text/html; charset=x-unknown", "Café fermé".encode("latin-1"), None),
         ("text/html; charset=hex", "Café fermé".encode("latin-1"), None),
     ],

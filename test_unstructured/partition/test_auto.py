@@ -1379,6 +1379,36 @@ def test_auto_partition_from_url_detects_the_encoding_when_the_declared_charset_
     assert element.text == text
 
 
+@pytest.mark.parametrize(
+    ("charset", "encoding", "text"),
+    [
+        (
+            "iso-8859-2",
+            "cp1250",
+            "Pchnąć w tę łódź jeża lub ośm skrzyń fig. Zażółć gęślą jaźń. Wszyscy ludzie rodzą się"
+            " wolni i równi pod względem swej godności i swych praw.",
+        ),
+        (
+            "iso-8859-15",
+            "cp1252",
+            "It’s 5 € for a cup of coffee and a slice of cake, and the café doesn’t open before 9.",
+        ),
+    ],
+)
+def test_auto_partition_from_url_detects_the_encoding_of_windows_text_that_is_labeled_ISO_8859(
+    request: FixtureRequest, charset: str, encoding: str, text: str
+):
+    function_mock(
+        request,
+        "unstructured.partition.auto.safe_get",
+        return_value=http_response(text.encode(encoding), f"text/plain; charset={charset}"),
+    )
+
+    elements = partition(url="https://example.com/greeting")
+
+    assert " ".join(e.text for e in elements) == text
+
+
 def test_auto_partition_from_url_prefers_an_explicit_encoding_to_the_declared_charset(
     request: FixtureRequest,
 ):
