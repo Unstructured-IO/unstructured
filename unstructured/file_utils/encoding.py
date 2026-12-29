@@ -16,6 +16,10 @@ if TYPE_CHECKING:
 
 ENCODE_REC_THRESHOLD = 0.8
 
+# -- encodings that are written with ASCII bytes only, by the start of the Python codec name --
+SEVEN_BIT_CODECS = ("iso2022", "hz", "utf-7")
+UTF_7_BOMS = (b"+/v8", b"+/v9", b"+/v+", b"+/v/")
+
 
 class EncodingDetectionWarning(UserWarning):
     """A legacy or BOM-less UTF-16/32 encoding was inferred rather than specified.
@@ -150,17 +154,19 @@ def detect_file_encoding(
     )
     encoding = bom_encoding
     # -- Pure ASCII is read as ASCII. The detector can take a short ASCII file for Shift JIS 2004
-    # -- or UTF-16, which turns "~" into an overline or the whole text into other characters. The
-    # -- 7-bit encodings are still left to it: ISO-2022 switches with ESC and HZ with "~{" "~}".
+    # -- or UTF-16, which turns "~" into an overline or the whole text into other characters. It
+    # -- is still asked about input that may be in a 7-bit encoding, but only that answer counts.
     # -- NUL is excluded because BOM-less UTF-16/32 pads ASCII characters with NUL bytes.
-    if (
-        encoding is None
-        and byte_data.isascii()
-        and b"\x00" not in byte_data
-        and b"\x1b" not in byte_data
-        and not (b"~{" in byte_data and b"~}" in byte_data)
-    ):
+    if encoding is None and byte_data and byte_data.isascii() and b"\x00" not in byte_data:
         encoding = "ascii"
+        if (
+            b"\x1b" in byte_data  # -- ISO-2022 --
+            or b"~{" in byte_data  # -- HZ --
+            or byte_data.startswith(UTF_7_BOMS)
+        ):
+            detected = detect(byte_data)["encoding"]
+            if detected and codecs.lookup(detected).name.startswith(SEVEN_BIT_CODECS):
+                encoding = detected
     # -- NUL is excluded here for the same reason: UTF-8 also accepts it.
     if encoding is None and not byte_data.isascii() and b"\x00" not in byte_data:
         # Valid UTF-8 is structurally unlikely by accident, while permissive single-byte
