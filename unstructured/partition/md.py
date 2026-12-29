@@ -57,15 +57,23 @@ class _LinkReferenceProcessor(ReferenceProcessor):
     )
 
     def run(self, parent: etree.Element, blocks: list[str]) -> bool:
-        blocks[0] = self.URL_FOOTNOTE_RE.sub(r"\1<\2>", blocks[0])
-        for match in ReferenceProcessor.RE.finditer(blocks[0]):
-            rest = blocks[0][match.end() :].lstrip("\n")
-            after = ReferenceProcessor.RE.match(rest)
+        # -- without a footnote, cost the same as a stock ReferenceProcessor --
+        if "[^" not in blocks[0]:
+            return super().run(parent, blocks)
+        blocks[0] = block = self.URL_FOOTNOTE_RE.sub(r"\1<\2>", blocks[0])
+        for match in ReferenceProcessor.RE.finditer(block):
+            if not match[1].startswith("^"):
+                continue
+            start = match.end()
+            while block.startswith("\n", start):
+                start += 1
             # -- only another one-word or URL footnote stays in this block --
-            stays = after is not None and after[1].startswith("^")
-            if match[1].startswith("^") and rest.strip() and not stays:
-                blocks[0:1] = [blocks[0][: match.end()].rstrip("\n"), rest]
-                break
+            after = ReferenceProcessor.RE.match(block, start)
+            if after is not None and after[1].startswith("^"):
+                continue
+            if block[start:].strip():
+                blocks[0:1] = [block[: match.end()].rstrip("\n"), block[start:]]
+            break
         return super().run(parent, blocks)
 
 
