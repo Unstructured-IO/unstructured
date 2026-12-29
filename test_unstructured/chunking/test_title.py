@@ -12,6 +12,7 @@ from test_unstructured.unit_utils import FixtureRequest, Mock, function_mock, in
 from unstructured.chunking.base import CHUNK_MULTI_PAGE_DEFAULT
 from unstructured.chunking.basic import chunk_elements
 from unstructured.chunking.title import (
+    SECTION_TITLE_MAX_CHARS,
     _ByTitleChunkingOptions,
     chunk_by_title,
     iter_chunks_by_title,
@@ -1389,6 +1390,18 @@ def test_chunk_by_title_records_the_section_title_on_each_part_of_a_split_elemen
 
     assert len(chunks) > 3
     assert {chunk.metadata.section_title for chunk in chunks} == {"Terms"}
+
+
+def test_chunk_by_title_records_only_the_start_of_a_very_long_section_title():
+    title = "x" * SECTION_TITLE_MAX_CHARS
+    elements: list[Element] = [Title(title + "y"), Text("lorem ipsum dolor " * 10)]
+
+    chunks = chunk_by_title(elements, include_section_title=True, max_characters=100)
+
+    assert len(chunks) > 3
+    assert {chunk.metadata.section_title for chunk in chunks} == {title}
+    # -- the text of the chunks still has the whole title --
+    assert title + "y" in "".join(chunk.text for chunk in chunks)
 
 
 def test_chunk_by_title_records_the_first_section_title_of_a_combined_chunk():

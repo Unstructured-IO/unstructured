@@ -808,6 +808,8 @@ def _fix_metadata_field_precision(elements: Iterable[Element]) -> list[Element]:
 def _get_metadata_table_fieldnames() -> list[str]:
     metadata_fields = list(ElementMetadata.__annotations__.keys())
     metadata_fields.remove("coordinates")
+    # -- optional column, see `_get_table_fieldnames()` --
+    metadata_fields.remove("section_title")
     metadata_fields.extend(
         [
             "sender",
@@ -899,7 +901,11 @@ def flatten_dict(
 
 
 def _get_table_fieldnames(rows: list[dict[str, Any]]):
-    return list(TABLE_FIELDNAMES)
+    fieldnames = list(TABLE_FIELDNAMES)
+    # -- only present when chunking recorded it, and last so the other columns do not move --
+    if any(row["metadata"].get("section_title") for row in rows):
+        fieldnames.append("section_title")
+    return fieldnames
 
 
 def convert_to_csv(elements: Iterable[Element]) -> str:

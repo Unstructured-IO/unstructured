@@ -29,6 +29,9 @@ from unstructured.documents.elements import (
     TableChunk,
 )
 
+SECTION_TITLE_MAX_CHARS: int = 200
+"""Longest `.metadata.section_title`; a longer title is cut because every chunk repeats it."""
+
 
 def chunk_by_title(
     elements: Iterable[Element],
@@ -80,7 +83,8 @@ def chunk_by_title(
         the `Title` element it falls under, including the second and later chunks of a section,
         which do not contain that title. A chunk that combines several sections gets the title of
         the first one; the others are in its text. The field is not set on a chunk that starts
-        before the first title of its source document. Chunk text and size do not change.
+        before the first title of its source document. Only the first 200 characters of a longer
+        title are recorded. Chunk text and size do not change.
     max_characters
         Chunks elements text and text_as_html (if present) into chunks of length
         n characters (hard max). Mutually exclusive with `max_tokens`.
@@ -333,10 +337,11 @@ class _SectionTitleTracker:
             # -- a title says nothing about the next source document --
             if self._is_in_next_document(element):
                 self._title = None
-            text = " ".join(element.text.split())
-            if text and is_title(element):
-                self._title = text
-            if text and not has_started:
+            if not element.text.strip():
+                continue
+            if is_title(element):
+                self._title = " ".join(element.text.split())[:SECTION_TITLE_MAX_CHARS]
+            if not has_started:
                 title_at_start = self._title
                 has_started = True
         return title_at_start if has_started else self._title
