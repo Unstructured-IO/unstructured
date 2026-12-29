@@ -218,3 +218,30 @@ def test_heading_table_when_only_one_of_two_equal_headings_has_data() -> None:
         "Prices in EUR",
         "Product Price Apple 1 Pear 2",
     ]
+
+
+def test_no_heading_table_when_a_later_table_spans_the_empty_column() -> None:
+    """The later table already shows a heading whose column is empty but lies inside it."""
+    rows = [
+        ["Product", "Price", "Discount", "Stock"],
+        ["Prices in EUR"],
+        [],
+        ["Apple", 1, None, 10],
+        ["Pear", 2, None, 5],
+    ]
+
+    elements = partition_xlsx(file=io.BytesIO(_workbook_bytes(rows)), include_header=True)
+
+    assert [element.text for element in elements] == [
+        "Prices in EUR",
+        "Product Price Discount Stock Apple 1 10 Pear 2 5",
+    ]
+
+
+def test_heading_table_when_the_values_of_a_column_are_only_emitted_as_text() -> None:
+    """A single cell further down is emitted as text, so it doesn't show its heading."""
+    rows = [["ID", "Seat"], [103], [], [None, "12A"]]
+
+    elements = partition_xlsx(file=io.BytesIO(_workbook_bytes(rows)), include_header=True)
+
+    assert [element.text for element in elements] == ["ID Seat", "103", "12A"]

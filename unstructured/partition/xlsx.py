@@ -181,20 +181,18 @@ def _partition_sheet(
         yield Table(text=text, metadata=metadata)
         return
 
-    for component in _ConnectedComponents.from_worksheet_df(sheet):
+    components = _ConnectedComponents.from_worksheet_df(sheet)
+    for component in components:
         subtable = component.subtable_with_headers(header_columns)
         subtable_parser = _SubtableParser(subtable)
 
         # -- The data rows of a block without a core-table are emitted as text. Render its headings
-        # -- first if one of the columns has no value on the whole sheet, because no other table
-        # -- shows that heading. --
+        # -- first if it adds a heading that no table on the sheet shows. --
+        added_columns = component.added_heading_columns(header_columns)
         if (
-            subtable.shape[1] > component.subtable.shape[1]
+            added_columns
             and subtable_parser.core_table is None
-            and any(
-                sheet.iloc[:, i].isna().all()
-                for i in component.columns_with_headers(header_columns)
-            )
+            and not added_columns.issubset(components.table_columns(header_columns))
         ):
             text, html = _render_table(subtable.iloc[:0], opts)
             metadata = _get_metadata(sheet_name, page_number, opts)
@@ -647,6 +645,11 @@ class _ConnectedComponent:
                 right += 1
         return range(left, right + 1)
 
+    def added_heading_columns(self, header_columns: set[int]) -> set[int]:
+        """Positions of the adjacent columns that only have a heading."""
+        _, left, _, right = self._extents
+        return set(self.columns_with_headers(header_columns)) - set(range(left, right + 1))
+
     def subtable_with_headers(self, header_columns: set[int]) -> pd.DataFrame:
         """Include adjacent headings even when their columns have no data cells."""
         top, _, bottom, _ = self._extents
@@ -686,6 +689,15 @@ class _ConnectedComponents:
     def from_worksheet_df(cls, worksheet_df: pd.DataFrame) -> Self:
         """Construct from a worksheet dataframe produced by reading Excel with pandas."""
         return cls(worksheet_df)
+
+    def table_columns(self, header_columns: set[int]) -> set[int]:
+        """Positions of all columns that appear in a table, whether or not they have values."""
+        return {
+            column
+            for component in self
+            if _SubtableParser(component.subtable).core_table is not None
+            for column in component.columns_with_headers(header_columns)
+        }
 
     @cached_property
     def _connected_components(self) -> list[_ConnectedComponent]:
