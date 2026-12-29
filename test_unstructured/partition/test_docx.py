@@ -437,6 +437,47 @@ def test_partition_docx_keeps_cached_checkbox_text_and_ignores_other_fields(tmp_
     assert element.text == "Status ☒."
 
 
+@pytest.mark.parametrize(
+    ("selection", "expected"),
+    [
+        ('<w:result w:val="2"/>', "Ship to Peru."),
+        ('<w:result w:val="0"/><w:default w:val="1"/>', "Ship to Canada."),
+        ('<w:default w:val="1"/>', "Ship to India."),
+        # -- without a selection the first item is shown --
+        ("", "Ship to Canada."),
+        # -- a selection that is not in the list is ignored --
+        ('<w:result w:val="3"/><w:default w:val="1"/>', "Ship to India."),
+        pytest.param(
+            f'<w:result w:val="{"9" * 5000}"/><w:default w:val="1"/>',
+            "Ship to India.",
+            id="thousands-of-digits",
+        ),
+        ('<w:result w:val="-1"/>', "Ship to Canada."),
+    ],
+)
+def test_partition_docx_keeps_the_selected_item_of_a_legacy_drop_down_list(
+    tmp_path, selection: str, expected: str
+):
+    items = "".join(f'<w:listEntry w:val="{item}"/>' for item in ("Canada", "India", "Peru"))
+    field = (
+        f'<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:ddList>{selection}{items}</w:ddList>'
+        "</w:ffData></w:fldChar></w:r>"
+        '<w:r><w:instrText xml:space="preserve"> FORMDROPDOWN </w:instrText></w:r>'
+        '<w:r><w:fldChar w:fldCharType="separate"/></w:r>{result}'
+        '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+    )
+    path = _docx_with_body_xml(
+        tmp_path,
+        _p(_r("Ship to ") + field.format(result="") + _r(".")),
+        # -- the text of a field that has a result is not repeated --
+        _p(_r("Bill to ") + field.format(result=_r("Chile")) + _r(".")),
+    )
+
+    elements = partition_docx(path)
+
+    assert [e.text for e in elements] == [expected, "Bill to Chile."]
+
+
 _SEQ_COMPLEX = (
     '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
     '<w:r><w:instrText xml:space="preserve"> SEQ Table \\* ARABIC </w:instrText></w:r>'

@@ -360,7 +360,7 @@ class DocxPartitionerOptions:
                 _link_hyperlink_fields(part)
                 _unwrap_nested_content(part.element)
                 _remove_deleted_rows(part.element)
-                _render_legacy_checkboxes(part.element)
+                _render_legacy_form_fields(part.element)
                 if self._skip_strikethrough:
                     _remove_struck_text(part.element)
                 _unwrap_ruby_base(part.element)
@@ -1680,24 +1680,47 @@ def _parse_hyperlink_instruction(instruction: str) -> tuple[str, str] | None:
     return (address, fragment) if address else None
 
 
-def _render_legacy_checkboxes(root: BaseOxmlElement) -> None:
-    """Expose an uncached FORMCHECKBOX at its position in the surrounding text."""
-    for checkbox in root.xpath('.//w:r/w:fldChar[@w:fldCharType="begin"]/w:ffData/w:checkBox'):
-        begin = checkbox.getparent().getparent()
-        if not _is_uncached_checkbox(begin):
+def _render_legacy_form_fields(root: BaseOxmlElement) -> None:
+    """Expose an uncached check box or drop-down list at its position in the surrounding text."""
+    for settings in root.xpath(
+        './/w:r/w:fldChar[@w:fldCharType="begin"]/w:ffData/*[self::w:checkBox or self::w:ddList]'
+    ):
+        begin = settings.getparent().getparent()
+        is_checkbox = settings.tag == _W + "checkBox"
+        if not _is_uncached_form_field(begin, "FORMCHECKBOX" if is_checkbox else "FORMDROPDOWN"):
             continue
-
-        # Word uses the default only when the user has not set a current state.
-        state = checkbox.find(_W + "checked")
-        if state is None:
-            state = checkbox.find(_W + "default")
-        checked = state is not None and state.get(_W + "val") not in _OFF_VALUES
         marker = etree.Element(_W + "t")
-        marker.text = "☒" if checked else "☐"
+        marker.text = _checkbox_mark(settings) if is_checkbox else _selected_item(settings)
         begin.addnext(marker)
 
 
-def _is_uncached_checkbox(begin: etree._Element) -> bool:
+def _checkbox_mark(checkbox: etree._Element) -> str:
+    """The state of a legacy check box as a character."""
+    # Word uses the default only when the user has not set a current state.
+    state = checkbox.find(_W + "checked")
+    if state is None:
+        state = checkbox.find(_W + "default")
+    checked = state is not None and state.get(_W + "val") not in _OFF_VALUES
+    return "☒" if checked else "☐"
+
+
+def _selected_item(dropdown: etree._Element) -> str:
+    """The item a legacy drop-down list shows.
+
+    That is the one the user selected, else the default one and without either the first one. As in
+    ISO/IEC 29500-1, an index that is not in the list is ignored.
+    """
+    items = [item.get(_W + "val") or "" for item in dropdown.findall(_W + "listEntry")]
+    for tag in ("result", "default"):
+        selection = dropdown.find(_W + tag)
+        index = "" if selection is None else selection.get(_W + "val") or ""
+        # -- `int()` raises on thousands of digits --
+        if index.isdecimal() and len(index) < 10 and int(index) < len(items):
+            return items[int(index)]
+    return items[0] if items else ""
+
+
+def _is_uncached_form_field(begin: etree._Element, field_type: str) -> bool:
     """Check the instruction and existing result up to the end of this complex field."""
 
     def following_tokens() -> Iterator[etree._Element]:
@@ -1722,7 +1745,7 @@ def _is_uncached_checkbox(begin: etree._Element) -> bool:
                 return False
             if kind == "end":
                 instruction = "".join(instructions).split()
-                return bool(instruction) and instruction[0].upper() == "FORMCHECKBOX"
+                return bool(instruction) and instruction[0].upper() == field_type
     return False
 
 
