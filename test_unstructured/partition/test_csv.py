@@ -1309,14 +1309,24 @@ def test_partition_csv_reads_a_repeated_header_label_with_crlf_endings_as_writte
     assert element.text == "name name\n\nAlice Bob"
 
 
-def test_partition_csv_leaves_the_labels_alone_when_a_quoted_header_cell_spans_lines():
-    # -- the first line alone is not the whole header record, so its fields cannot be compared
-    # -- with the columns and the labels are left as read --
+def test_partition_csv_keeps_a_multiline_header_distinct_from_its_first_line():
     data = b'"a\nb",a\nv1,v2\n'
 
     element = partition_csv(file=io.BytesIO(data), include_header=True)[0]
 
     assert element.text == "a b a\n\nv1 v2"
+
+
+@pytest.mark.parametrize("suffix", [b"", b"\r\n1,2,West\r\n"])
+def test_partition_csv_restores_repeated_multiline_labels(suffix: bytes):
+    data = b'"Sales\r\nQ1","Sales\r\nQ1",Region' + suffix
+
+    (table,) = partition_csv(file=io.BytesIO(data), include_header=True)
+
+    assert table.text == "Sales Q1 Sales Q1 Region" + ("\n\n1 2 West" if suffix else "")
+    assert table.metadata.text_as_html.startswith(
+        "<table><tr><td>Sales Q1</td><td>Sales Q1</td><td>Region</td></tr>"
+    )
 
 
 def test_partition_csv_keeps_an_empty_header_record_off_the_data_rows(tmp_path: Path):
@@ -1397,6 +1407,20 @@ def test_a_bounded_header_peek_applies_the_same_text_boundary_to_prefilled_input
         assert reader.peek_first_non_blank_line() == text
 
     assert csv_module._peek_header_line(reader, "\t") == (text if length <= 64 else "")
+    assert reader.read() == text
+
+
+@pytest.mark.parametrize("length", [64, 65])
+def test_multiline_header_peek_respects_the_same_budget_across_lines(
+    monkeypatch: pytest.MonkeyPatch, length: int
+):
+    monkeypatch.setattr(csv_module, "_CSV_CHUNK_CHARS", 32)
+    monkeypatch.setattr(csv_module, "_HEADER_PEEK_MAX_CHUNKS", 2)
+    header = 'name,name,"' + "\n" * (length - 13) + '"\n'
+    text = header + "A,B,C\n"
+    reader = csv_module._LoneCarriageReturnReader(io.BytesIO(text.encode()), None)
+
+    assert csv_module._peek_header_line(reader, ",") == (header if length <= 64 else "")
     assert reader.read() == text
 
 
@@ -1572,15 +1596,13 @@ def test_partition_csv_keeps_every_field_of_a_record_wider_than_the_first(
 @pytest.mark.parametrize(
     ("data", "expected_text"),
     [
-        (b'"a\nb",a,a\n1,2,3\n', "a b a a.1\n\n1 2 3"),
-        (b'"a\nb",a,a\n1,2,3,4\n', "a b a a.1 Unnamed: 3\n\n1 2 3 4"),
+        (b'"a\nb",a,a\n1,2,3\n', "a b a a\n\n1 2 3"),
+        (b'"a\nb",a,a\n1,2,3,4\n', "a b a a Unnamed: 3\n\n1 2 3 4"),
     ],
 )
 def test_partition_csv_labels_a_header_over_two_lines_alike_whatever_the_row_widths(
     data: bytes, expected_text: str
 ):
-    # -- the first line alone is not the whole header record, so the repeated label keeps the
-    # -- ".1" Pandas gives it, with or without a data row wider than the header --
     element = partition_csv(file=io.BytesIO(data), include_header=True)[0]
 
     assert element.text == expected_text

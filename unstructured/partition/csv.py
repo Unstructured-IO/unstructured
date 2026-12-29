@@ -345,7 +345,7 @@ _HEADER_PEEK_MAX_CHUNKS = 16
 
 
 def _peek_header_line(reader: _LoneCarriageReturnReader, delimiter: str) -> str:
-    """The first line the delimited read itself would not skip, or "" if it is too far in to peek.
+    """The first nonblank record, including quoted line breaks, or "" if too far in to peek.
 
     The blank lines a read skips are only those that hold no delimiter, no quote and nothing
     but spaces and tabs, so a line of only tabs ahead of a tab-delimited header is that header
@@ -360,6 +360,7 @@ def _peek_header_line(reader: _LoneCarriageReturnReader, delimiter: str) -> str:
     return reader.peek_first_non_blank_line(
         line_is_blank=partial(_is_skippable_blank_line, delimiter=delimiter),
         max_peek_chunks=_HEADER_PEEK_MAX_CHUNKS,
+        record_delimiter=delimiter,
     )
 
 
@@ -407,8 +408,7 @@ def _record_is_complete(line: str, sep: str) -> bool:
 def _split_header_record(line: str, sep: str) -> list[str]:
     """The fields of `line`, split the way the csv module would split them, without its limit.
 
-    The record is whole within the line, as `_record_is_complete()` has checked, so no field
-    spans lines and the only line ending is the one the line ends with, which is not field text.
+    Strip only the record terminator. Line breaks within quoted fields belong to their text.
     A field is opened by a quote only at its start, a pair of quotes inside a quoted field is one
     literal quote, and a character after the quote closing a field is literal text of it.
 
@@ -643,9 +643,11 @@ class _LoneCarriageReturnReader(io.TextIOBase):
         line_is_blank: Callable[[str], bool] | None = None,
         max_peek_chunks: int | None = None,
         for_sniffing: bool = False,
+        record_delimiter: str | None = None,
     ) -> str:
         """The first line that is not blank, or "" if there is none, without consuming it.
 
+        With `record_delimiter`, continue to the first newline outside a quoted field.
         A line counts as blank according to `line_is_blank`, by default when it is empty or
         holds only whitespace. The peek gives up once reading on would take it past
         `max_peek_chunks` new fills or that many chunks' worth of inspected characters,
@@ -690,16 +692,27 @@ class _LoneCarriageReturnReader(io.TextIOBase):
                 end = chunk.find("\n", start) + 1 or len(chunk)
                 append_segment(line_parts, chunk, start, end)
                 if not is_blank(line_parts[-1]):
-                    # -- not blank; complete the line, then return it --
-                    while not line_parts[-1].endswith("\n"):
-                        idx, start = idx + 1, 0
+                    # Track quote state across physical lines without rescanning the prefix.
+                    record = _RecordWidths(record_delimiter) if record_delimiter else None
+                    if record is not None:
+                        for part in line_parts:
+                            record.feed(part)
+                    while not line_parts[-1].endswith("\n") or (
+                        record is not None and record.in_quoted_field
+                    ):
+                        if end == len(chunk):
+                            idx, start = idx + 1, 0
+                        else:
+                            start = end
                         # -- a fill can queue nothing, e.g. a chunk of only a held-back "\r" --
                         while idx == len(self._chunks):
                             if not fill():
                                 return self._join(line_parts)
                         chunk = self._chunks[idx]
-                        end = chunk.find("\n") + 1 or len(chunk)
-                        append_segment(line_parts, chunk, 0, end)
+                        end = chunk.find("\n", start) + 1 or len(chunk)
+                        append_segment(line_parts, chunk, start, end)
+                        if record is not None:
+                            record.feed(line_parts[-1])
                     line = self._join(line_parts)
                     if (
                         for_sniffing
@@ -1096,6 +1109,11 @@ class _RecordWidths:
         self._at_field_start = True
         self._in_quotes = False
         self._quote_pending = False  # -- a `"` in a quoted field, which may begin a `""` --
+
+    @property
+    def in_quoted_field(self) -> bool:
+        """Whether a line break at the end of the last chunk belongs to a quoted field."""
+        return self._in_quotes
 
     def feed(self, chunk: str) -> int:
         """Scan `chunk`; the widest record so far, the one not yet ended included."""
