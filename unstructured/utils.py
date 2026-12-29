@@ -164,6 +164,9 @@ def dependency_exists(dependency: str):
     try:
         importlib.import_module(dependency)
     except ImportError as e:
+        # Importing a dotted name can fail on a missing parent before reaching the leaf.
+        if isinstance(e, ModuleNotFoundError) and e.name and dependency.startswith(e.name + "."):
+            return False
         # Check to make sure this isn't some unrelated import error.
         if dependency in repr(e):
             return False

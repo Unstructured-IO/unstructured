@@ -356,6 +356,50 @@ def test_partition_ndjson_from_text_prefers_metadata_last_modified():
 # ------------------------------------------------------------------------------------------------
 
 
+def test_partition_ndjson_links_a_text_to_a_title_with_another_page_name():
+    elements = [
+        Title(
+            "Introduction",
+            element_id="0",
+            metadata=ElementMetadata(page_name="Chapter 1", filetype="text/plain"),
+        ),
+        Text(
+            "More on this",
+            element_id="1",
+            metadata=ElementMetadata(page_name="Chapter 2", filetype="text/plain"),
+        ),
+        Text("No page name", element_id="2"),
+    ]
+
+    title, *texts = partition_ndjson(text=elements_to_ndjson(elements))
+
+    assert title.metadata.parent_id is None
+    assert [e.metadata.parent_id for e in texts] == [title.id, title.id]
+
+
+@pytest.mark.parametrize("file_type", [FileType.XLS, FileType.XLSX])
+def test_partition_ndjson_does_not_link_an_element_to_a_title_on_another_worksheet(
+    file_type: FileType,
+):
+    elements = [
+        Title(
+            "Notes on sales",
+            element_id="0",
+            metadata=ElementMetadata(page_name="Sales", filetype=file_type.mime_type),
+        ),
+        Text(
+            "Employees",
+            element_id="1",
+            metadata=ElementMetadata(page_name="Staff", filetype=file_type.mime_type),
+        ),
+    ]
+
+    title, text = partition_ndjson(text=elements_to_ndjson(elements))
+
+    assert title.metadata.parent_id is None
+    assert text.metadata.parent_id is None
+
+
 def test_partition_ndjson_raises_with_invalid_json():
     text = '[{"hi": "there"}]]'
     with pytest.raises(ValueError):
@@ -432,6 +476,19 @@ def and_it_rehydrates_element_shaped_lines_including_a_TableChunk_line():
     assert [type(e) for e in elements] == [Title, TableChunk]
     assert elements[1].text == "Region Total"
     assert elements[1].metadata.table_id == "t-1"
+
+
+def and_it_keeps_the_embeddings_of_rehydrated_elements():
+    serialized = elements_to_ndjson(
+        [
+            Title("Intro", embeddings=[0.1, 0.2, 0.3]),
+            Text("Hello there.", embeddings=[0.4, 0.5, 0.6]),
+        ]
+    )
+
+    elements = partition_ndjson(text=serialized)
+
+    assert [e.embeddings for e in elements] == [[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]]
 
 
 def it_chunks_arbitrary_ndjson_when_a_chunking_strategy_is_specified():

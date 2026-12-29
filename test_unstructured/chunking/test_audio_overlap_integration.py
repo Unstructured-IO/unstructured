@@ -140,7 +140,7 @@ def test_pending_range_tracks_actual_emission_of_whitespace_code(chunk, original
         metadata=ElementMetadata(
             segment_start_seconds=60.0,
             segment_end_seconds=70.0,
-            filename="whitespace.source",
+            url="whitespace.source",
             languages=["de"],
         ),
     )
@@ -149,7 +149,7 @@ def test_pending_range_tracks_actual_emission_of_whitespace_code(chunk, original
         metadata=ElementMetadata(
             segment_start_seconds=120.0,
             segment_end_seconds=130.0,
-            filename="tail.source",
+            url="tail.source",
             languages=["fr"],
         ),
     )
@@ -170,7 +170,7 @@ def test_pending_range_tracks_actual_emission_of_whitespace_code(chunk, original
         assert [item.text for item in chunks] == ["abcdefghij", "after whitespace"]
         assert [bounds(item) for item in chunks] == [(0.0, 10.0), (60.0, 130.0)]
     assert not chunks[-1].metadata.is_continuation
-    assert chunks[-1].metadata.filename == "tail.source"
+    assert chunks[-1].metadata.url == "tail.source"
     assert chunks[-1].metadata.languages == ["fr"]
     assert chunks[-1].metadata.orig_elements == ([tail] if originals else None)
     assert bounds(whitespace) == (60.0, 70.0)
