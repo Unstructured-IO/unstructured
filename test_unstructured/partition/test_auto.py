@@ -29,6 +29,7 @@ from test_unstructured.unit_utils import (
     LogCaptureFixture,
     example_doc_path,
     function_mock,
+    http_response,
     method_mock,
     pdf_language_doc_path,
 )
@@ -1340,6 +1341,88 @@ def test_auto_partition_fetches_a_CSV_or_TSV_document_from_url_with_one_safe_fet
     assert table.metadata.filename is None
 
 
+@pytest.mark.parametrize(
+    ("content_type", "content", "expected_text"),
+    [
+        ("text/html; charset=windows-1251", "<p>Привет, мир</p>", "Привет, мир"),
+        ("text/plain; charset=windows-1251", "Привет, мир", "Привет, мир"),
+        ("text/csv; charset=windows-1251", "Привет;мир\nодин;два\n", "Привет мир один два"),
+    ],
+)
+def test_auto_partition_from_url_reads_text_in_the_charset_the_server_declares(
+    request: FixtureRequest, content_type: str, content: str, expected_text: str
+):
+    function_mock(
+        request,
+        "unstructured.partition.auto.safe_get",
+        return_value=http_response(content.encode("cp1251"), content_type),
+    )
+
+    (element,) = partition(url="https://example.com/greeting")
+
+    assert element.text == expected_text
+
+
+@pytest.mark.parametrize("charset", ["iso-8859-1", "windows-1252", "utf-16"])
+def test_auto_partition_from_url_detects_the_encoding_when_the_declared_charset_fits_any_text(
+    request: FixtureRequest, charset: str
+):
+    text = "Съешь же ещё этих мягких французских булок, да выпей чаю"
+    function_mock(
+        request,
+        "unstructured.partition.auto.safe_get",
+        return_value=http_response(text.encode("cp1251"), f"text/plain; charset={charset}"),
+    )
+
+    (element,) = partition(url="https://example.com/pangram")
+
+    assert element.text == text
+
+
+@pytest.mark.parametrize(
+    ("charset", "encoding", "text"),
+    [
+        (
+            "iso-8859-2",
+            "cp1250",
+            "Zażółć gęślą jaźń. Pchnąć w tę łódź jeża lub ośm skrzyń fig. Źródło świeżej wody leży"
+            " na północy, a ścieżka prowadzi przez gęsty las.",
+        ),
+        (
+            "iso-8859-15",
+            "cp1252",
+            "It’s 5 € for a cup of coffee and a slice of cake, and the café doesn’t open before 9.",
+        ),
+    ],
+)
+def test_auto_partition_from_url_detects_the_encoding_of_windows_text_that_is_labeled_ISO_8859(
+    request: FixtureRequest, charset: str, encoding: str, text: str
+):
+    function_mock(
+        request,
+        "unstructured.partition.auto.safe_get",
+        return_value=http_response(text.encode(encoding), f"text/plain; charset={charset}"),
+    )
+
+    elements = partition(url="https://example.com/greeting")
+
+    assert " ".join(e.text for e in elements) == text
+
+
+def test_auto_partition_from_url_prefers_an_explicit_encoding_to_the_declared_charset(
+    request: FixtureRequest,
+):
+    function_mock(
+        request,
+        "unstructured.partition.auto.safe_get",
+        return_value=http_response("Привет, мир".encode("cp1251"), "text/plain; charset=koi8-r"),
+    )
+
+    (element,) = partition(url="https://example.com/greeting", encoding="cp1251")
+
+    assert element.text == "Привет, мир"
+
+
 def test_auto_partition_warns_if_header_set_and_not_url(caplog: LogCaptureFixture):
     partition(
         example_doc_path("eml/fake-email.eml"),
@@ -1354,7 +1437,7 @@ def test_auto_partition_warns_if_header_set_and_not_url(caplog: LogCaptureFixtur
 def test_auto_partition_from_url_routes_timeout_to_HTTP_request(request: FixtureRequest):
     file_and_type_from_url_ = function_mock(
         request,
-        "unstructured.partition.auto.file_and_type_from_url",
+        "unstructured.partition.auto._file_type_and_encoding_from_url",
         side_effect=ConnectionError("Trouble on the wire ..."),
     )
 

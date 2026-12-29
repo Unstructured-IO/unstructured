@@ -102,6 +102,164 @@ def test_skip_table_chunking_does_not_combine_table_with_adjacent_text():
     assert chunks[1].text == table_text.strip()
 
 
+@pytest.mark.parametrize("image_type", ["Figure", "Picture", "Image"])
+def test_skip_element_types_keeps_empty_images_between_sections(image_type: str) -> None:
+    """A skipped image retains its payload and separates even short, combinable sections."""
+    image = Image("", metadata=ElementMetadata(image_base64="payload"))
+    elements = [Title("A"), Text("Before"), image, Title("B"), Text("After")]
+
+    before, middle, after = chunk_by_title(
+        elements,
+        skip_element_types=[image_type],
+        include_orig_elements=False,
+        overlap=3,
+        overlap_all=True,
+    )
+
+    assert isinstance(before, CompositeElement)
+    assert before.text == "A\n\nBefore"
+    assert middle is image
+    assert middle.metadata.image_base64 == "payload"
+    assert isinstance(after, CompositeElement)
+    assert after.text == "B\n\nAfter"
+
+
+def test_skip_element_types_passes_consecutive_elements_through_in_order() -> None:
+    """Selected types bypass splitting and combining, even with table isolation disabled."""
+    table = Table("cell " * 20)
+    checkbox = CheckBox(checked=True)
+
+    first, second, last = chunk_by_title(
+        iter([table, checkbox, Text("After")]),
+        skip_element_types=["Table", "CheckBox"],
+        isolate_table=False,
+        max_characters=20,
+    )
+
+    assert first is table
+    assert second is checkbox
+    assert isinstance(last, CompositeElement)
+    assert last.text == "After"
+
+
+def test_skipped_table_drops_chunked_parent_without_changing_source() -> None:
+    """A heading folded into a composite no longer exists as a parent in the output."""
+    heading, table = partition_html(
+        text="<h1>Results</h1><table><tr><td>a</td><td>1</td></tr></table>"
+    )
+    assert table.metadata.parent_id == heading.id
+
+    section, result = chunk_by_title(
+        [heading, table], skip_element_types=["Table"], include_orig_elements=False
+    )
+
+    assert isinstance(section, CompositeElement)
+    assert isinstance(result, Table)
+    assert result.id == table.id
+    assert result.metadata.parent_id is None
+    assert table.metadata.parent_id == heading.id
+
+
+@pytest.mark.parametrize("skip_table_chunking", [False, True])
+def test_skipped_table_keeps_a_skipped_parent_across_chunked_text(
+    skip_table_chunking: bool,
+) -> None:
+    """A parent can occur in an earlier run of passed-through elements."""
+    heading = Title("Results")
+    table = Table("a 1", metadata=ElementMetadata(parent_id=heading.id))
+
+    parent, _, child = iter_chunks_by_title(
+        iter([heading, Text("Details"), table]),
+        skip_element_types=["Title"] if skip_table_chunking else ["Title", "Table"],
+        skip_table_chunking=skip_table_chunking,
+    )
+
+    assert parent is heading
+    assert child is table
+    assert child.metadata.parent_id == parent.id
+
+
+def test_leading_textless_image_before_a_skipped_title_keeps_its_payload() -> None:
+    """The first run can also be left without a neighboring text chunk."""
+    image = Image("", metadata=ElementMetadata(image_base64="payload"))
+
+    first, _ = chunk_by_title([image, Title("A")], skip_element_types=["Title"])
+
+    assert first is image
+
+
+def test_textless_image_between_skipped_titles_keeps_its_payload() -> None:
+    """An isolated image has no neighboring chunk to carry it as an original element."""
+    image = Image("", metadata=ElementMetadata(image_base64="payload"))
+
+    first, middle, last = chunk_by_title(
+        [Title("A"), image, Title("B")], skip_element_types=["Title"]
+    )
+
+    assert (first.text, last.text) == ("A", "B")
+    assert middle is image
+    assert middle.metadata.image_base64 == "payload"
+
+
+def test_textless_image_with_following_text_stays_in_the_chunk_originals() -> None:
+    """Only a run with no chunkable content needs a fallback."""
+    image = Image("", metadata=ElementMetadata(image_base64="payload"))
+    text = Text("Details")
+
+    _, section = chunk_by_title([Title("A"), image, text], skip_element_types=["Title"])
+
+    assert isinstance(section, CompositeElement)
+    assert section.metadata.orig_elements == [image, text]
+
+
+def test_skip_element_types_matches_serialized_categories() -> None:
+    """Plain text is serialized as UncategorizedText, distinct from CheckBox and NarrativeText."""
+    text = Text("Body")
+
+    first, second = chunk_by_title(
+        [text, CheckBox(checked=True), Title("Next")], skip_element_types=["UncategorizedText"]
+    )
+
+    assert first is text
+    assert isinstance(second, CompositeElement)
+    assert second.text == "Next"
+
+
+def test_skip_element_types_starts_a_fresh_page_tracker_after_a_skipped_element() -> None:
+    """A run starting without a page number uses page one just as a new document would."""
+    elements = [
+        Text("Before", metadata=ElementMetadata(page_number=2)),
+        Image("Figure"),
+        Text("After"),
+        Text("Next page", metadata=ElementMetadata(page_number=2)),
+    ]
+
+    chunks = chunk_by_title(elements, skip_element_types=["Image"], multipage_sections=False)
+
+    assert [chunk.text for chunk in chunks] == ["Before", "Figure", "After", "Next page"]
+
+
+def test_iter_chunks_by_title_captures_skip_types_before_iteration() -> None:
+    """Changing the input list later does not change how a document is chunked."""
+    image = Image("Figure")
+    elements = iter([image])
+    skip_types = ["Image"]
+
+    chunks = iter_chunks_by_title(elements, skip_element_types=skip_types)
+    skip_types.clear()
+
+    assert next(chunks) is image
+
+
+@pytest.mark.parametrize(
+    "invalid", ["Image", [None], ["table"], ["Title", "Link"], ["Text"], ["Footnote"]]
+)
+def test_skip_element_types_rejects_invalid_types_eagerly(invalid: Any) -> None:
+    """Invalid type lists fail before consuming any elements from a lazy source."""
+    with pytest.raises(ValueError, match="skip_element_types"):
+        iter_chunks_by_title([], skip_element_types=invalid)
+
+
 def test_it_repeats_table_headers_by_default_but_can_opt_out():
     table_html = (
         "<table>"
@@ -454,6 +612,18 @@ def test_add_chunking_strategy_respects_max_characters():
     assert chunk_elements == chunks
 
 
+def test_add_chunking_strategy_forwards_skip_element_types() -> None:
+    """A partitioner can keep headings separate from the body via the by-title strategy."""
+    chunks = partition_html(
+        text="<h1>Introduction</h1><p>First paragraph.</p>",
+        chunking_strategy="by_title",
+        skip_element_types=["Title"],
+    )
+
+    assert [chunk.category for chunk in chunks] == ["Title", "CompositeElement"]
+    assert [chunk.text for chunk in chunks] == ["Introduction", "First paragraph."]
+
+
 def test_add_chunking_strategy_forwards_repeat_table_headers():
     filename = "example-docs/example-10k-1p.html"
     chunk_elements = partition_html(
@@ -664,9 +834,6 @@ def test_chunk_coordinates_stay_on_their_own_page(page_elements: list[Text]) -> 
     ("field", "value"),
     [
         ("page_number", None),
-        ("filename", "other.pdf"),
-        ("file_directory", "other"),
-        ("attached_to_filename", "other.eml"),
         ("url", "https://example.org/other.pdf"),
         ("data_source", DataSourceMetadata(record_locator={"path": "other/source.pdf"})),
         ("coordinates", None),
@@ -710,6 +877,30 @@ def test_chunk_coordinates_require_a_common_page_and_coordinate_system(
 
     assert chunk.text == "First region\n\nSecond region"
     assert chunk.metadata.coordinates is None
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("filename", "other.pdf"),
+        ("file_directory", "other"),
+        ("attached_to_filename", "other.eml"),
+    ],
+)
+def test_short_sections_of_different_source_documents_are_not_recombined(
+    page_elements: list[Text], field: str, value: Any
+) -> None:
+    """Elements of another document start a new chunk, so each keeps its own coordinates."""
+    setattr(page_elements[1].metadata, field, value)
+
+    first, second = chunk_by_title(
+        page_elements, multipage_sections=False, combine_text_under_n_chars=500
+    )
+
+    assert first.text == "First region"
+    assert first.metadata.coordinates == page_elements[0].metadata.coordinates
+    assert second.text == "Second region"
+    assert second.metadata.coordinates == page_elements[1].metadata.coordinates
 
 
 def test_chunk_coordinates_are_omitted_by_default(page_elements: list[Text]) -> None:
