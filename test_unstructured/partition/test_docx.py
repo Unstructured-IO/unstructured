@@ -10,6 +10,7 @@ import logging
 import pathlib
 import re
 import tempfile
+import threading
 from typing import Any, Callable, Iterator
 
 import docx
@@ -50,10 +51,12 @@ from unstructured.documents.elements import (
     Text,
     Title,
 )
+from unstructured.partition.auto import partition
 from unstructured.partition.docx import (
     DocxPartitionerOptions,
     _DocxPartitioner,
     _ListLabels,
+    _load_docx_document,
     _row_grid_width,
     partition_docx,
     register_picture_partitioner,
@@ -354,6 +357,87 @@ def test_partition_docx_detects_lists():
 _W_NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
 
 
+def _add_legacy_checkbox(paragraph, properties, instruction="FORMCHECKBOX", result=""):
+    """Append the field runs Word uses for a legacy checkbox."""
+    xml = (
+        f'<w:p {_W_NS}><w:r><w:fldChar w:fldCharType="begin"><w:ffData>'
+        f"<w:checkBox>{properties}</w:checkBox></w:ffData></w:fldChar></w:r>"
+        f"<w:r><w:instrText> {instruction} </w:instrText></w:r>"
+        '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+        f'{result}<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>'
+    )
+    for run in parse_xml(xml):
+        paragraph._p.append(run)
+
+
+def test_partition_docx_keeps_legacy_checkbox_states_inline(tmp_path):
+    document = docx.Document()
+    paragraph = document.add_paragraph("Approved ")
+    _add_legacy_checkbox(paragraph, '<w:default w:val="0"/><w:checked/>')
+    paragraph.add_run("; return required ")
+    _add_legacy_checkbox(paragraph, '<w:default w:val="1"/><w:checked w:val="0"/>')
+    paragraph.add_run(".")
+    path = tmp_path / "form.docx"
+    document.save(path)
+
+    (element,) = partition_docx(path)
+
+    assert element.text == "Approved ☒; return required ☐."
+
+
+def test_partition_docx_uses_legacy_checkbox_defaults_in_table_text_and_html(tmp_path):
+    document = docx.Document()
+    table = document.add_table(rows=1, cols=2)
+    for cell, default in zip(table.rows[0].cells, ("<w:default/>", "")):
+        _add_legacy_checkbox(cell.paragraphs[0], default)
+    path = tmp_path / "form.docx"
+    document.save(path)
+
+    (element,) = partition_docx(path)
+
+    assert element.text == "☒ ☐"
+    assert element.metadata.text_as_html == "<table><tr><td>☒</td><td>☐</td></tr></table>"
+
+
+@pytest.mark.parametrize(("removed", "added"), [("del", "ins"), ("moveFrom", "moveTo")])
+def test_partition_docx_reads_only_the_accepted_checkbox_result(tmp_path, removed, added):
+    document = docx.Document()
+    paragraph = document.add_paragraph()
+    cell = document.add_table(rows=1, cols=1).cell(0, 0)
+    for p in (paragraph, cell.paragraphs[0]):
+        p.add_run("Status ")
+        _add_legacy_checkbox(
+            p,
+            '<w:checked w:val="0"/>',
+            result=(
+                f'<w:{removed} w:id="1" w:author="Editor">'
+                f'<w:r><w:fldChar w:fldCharType="end"/></w:r></w:{removed}>'
+                f'<w:{added} w:id="2" w:author="Editor"><w:r><w:t>☐</w:t></w:r></w:{added}>'
+            ),
+        )
+    path = tmp_path / "reviewed-form.docx"
+    document.save(path)
+
+    body, table = partition_docx(path)
+
+    assert body.text == table.text == "Status ☐"
+    assert table.metadata.text_as_html == "<table><tr><td>Status ☐</td></tr></table>"
+
+
+def test_partition_docx_keeps_cached_checkbox_text_and_ignores_other_fields(tmp_path):
+    document = docx.Document()
+    paragraph = document.add_paragraph("Status ")
+    _add_legacy_checkbox(paragraph, "<w:checked/>", result="<w:r><w:t>☒</w:t></w:r>")
+    _add_legacy_checkbox(paragraph, "<w:checked/>", instruction="FORMTEXT")
+    paragraph.add_run(".")
+    path = tmp_path / "form.docx"
+    document.save(path)
+
+    (element,) = partition_docx(path)
+
+    assert element.text == "Status ☒."
+
+
 _SEQ_COMPLEX = (
     '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
     '<w:r><w:instrText xml:space="preserve"> SEQ Table \\* ARABIC </w:instrText></w:r>'
@@ -427,6 +511,134 @@ def _r(text: str) -> str:
     return f"<w:r><w:t>{text}</w:t></w:r>"
 
 
+def _paged_p(text: str) -> str:
+    """`w:p` with one run containing `text`, where each "|" is a rendered page-break."""
+    content = "<w:lastRenderedPageBreak/>".join(
+        f"<w:t>{t}</w:t>" * bool(t) for t in text.split("|")
+    )
+    return _p(f"<w:r>{content}</w:r>")
+
+
+def _paged_table(*rows: list[str]) -> str:
+    """`w:tbl` with a cell for each item in `rows`, either cell text or the XML of its content."""
+    trs = (
+        "".join(f"<w:tc>{c if c.startswith('<') else _paged_p(c)}</w:tc>" for c in row)
+        for row in rows
+    )
+    return f"<w:tbl {_W_NS}>{''.join(f'<w:tr>{tr}</w:tr>' for tr in trs)}</w:tbl>"
+
+
+_FIELD_START = (
+    '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+    "<w:r><w:instrText> REF t1 </w:instrText></w:r>"
+    '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+)
+
+
+# -- the page-breaks follow the pattern Word writes, see `_table_page_breaks()` --
+@pytest.mark.parametrize(
+    ("body_xml", "expected"),
+    [
+        pytest.param(
+            [_paged_table(["a", "b"], ["|c", "d"], ["e", "f"], ["|g", "h"]), _paged_p("After.")],
+            [("a b c d e f g h", 1), ("", None), ("", None), ("After.", 3)],
+            id="rows-that-start-a-page",
+        ),
+        pytest.param(
+            [_paged_table(["|a", "b"]), _paged_p("After.")],
+            [("", None), ("a b", 2), ("After.", 2)],
+            id="table-that-starts-a-page",
+        ),
+        pytest.param(
+            [_paged_table(["a|a", "|b|b", "|c"], ["|d", "e", "f"]), _paged_p("After.")],
+            [("aa bb c d e f", 1), ("", None), ("After.", 2)],
+            id="row-split-across-pages",
+        ),
+        pytest.param(
+            [_paged_table(["a", "b|b|b"]), _paged_p("|After."), _paged_p("|Next.")],
+            [("a bbb", 1), ("", None), ("", None), ("After.", 3), ("", None), ("Next.", 4)],
+            id="last-row-split-across-pages",
+        ),
+        pytest.param(
+            [_paged_table(["a", "b|b"]), _p(""), _paged_p("|After.")],
+            [("a bb", 1), ("", None), ("", None), ("After.", 3)],
+            id="empty-paragraph-after-a-split-row",
+        ),
+        pytest.param(
+            [
+                _paged_table(["a", "b|b"]),
+                _p("<w:r/><w:r><w:lastRenderedPageBreak/><w:t>After.</w:t></w:r>"),
+                _paged_p("Next."),
+            ],
+            [("a bb", 1), ("", None), ("After.", 2), ("Next.", 2)],
+            id="empty-run-before-the-break-after-a-split-row",
+        ),
+        pytest.param(
+            [
+                _paged_table(["a", "b|b"]),
+                _p(
+                    '<w:hyperlink w:anchor="x"><w:r><w:lastRenderedPageBreak/><w:t>After.</w:t>'
+                    "</w:r></w:hyperlink>"
+                ),
+                _paged_p("Next."),
+            ],
+            [("a bb", 1), ("", None), ("After.", 2), ("Next.", 2)],
+            id="hyperlink-starting-with-the-break-after-a-split-row",
+        ),
+        pytest.param(
+            [
+                _paged_table(["a", "b|b"]),
+                _p(f"{_FIELD_START}<w:r><w:lastRenderedPageBreak/><w:t>Table 1</w:t></w:r>"),
+                _paged_p("Next."),
+            ],
+            [("a bb", 1), ("", None), ("Table 1", 2), ("Next.", 2)],
+            id="field-starting-with-the-break-after-a-split-row",
+        ),
+        pytest.param(
+            [
+                _paged_table(
+                    ["a", "b|b"],
+                    [_p(f"{_FIELD_START}<w:r><w:lastRenderedPageBreak/><w:t>c</w:t></w:r>"), "d"],
+                ),
+                _paged_p("After."),
+            ],
+            [("a bb c d", 1), ("", None), ("After.", 2)],
+            id="cell-field-starting-with-the-break-after-a-split-row",
+        ),
+        pytest.param(
+            [_paged_table(["a", "b|b"]), _paged_p("|Af|ter."), _paged_p("Next.")],
+            [("a bb", 1), ("", None), ("Af", 2), ("", None), ("ter.", 3), ("Next.", 3)],
+            id="second-break-in-the-paragraph-after-a-split-row",
+        ),
+        pytest.param(
+            [
+                _paged_table(
+                    ["a", _paged_p("b") + _paged_table(["c"], ["|d"]) + _p("")],
+                    ["|e", _paged_table(["f"], ["|g|g"]) + _paged_p("|h")],
+                ),
+                _paged_p("|After."),
+            ],
+            [("a b c d e f gg h", 1), *[("", None)] * 3, ("After.", 4)],
+            id="nested-tables",
+        ),
+    ],
+)
+def test_partition_docx_counts_the_pages_a_table_goes_on_for(
+    tmp_path: pathlib.Path, body_xml: list[str], expected: list[tuple[str, int | None]]
+):
+    elements = partition_docx(_docx_with_body_xml(tmp_path, *body_xml))
+
+    assert [(e.text, e.metadata.page_number) for e in elements] == expected
+
+
+_BREAK = '<w:r><w:br w:type="%s"/></w:r>'
+_RENDERED_BREAK = "<w:r><w:lastRenderedPageBreak/></w:r>"
+
+
+def _link(runs: str) -> str:
+    return f"<w:hyperlink>{runs}</w:hyperlink>"
+
+
 @pytest.mark.parametrize(
     ("body_xml", "expected"),
     [
@@ -484,6 +696,256 @@ def test_partition_docx_leaves_out_deleted_text_including_a_deleted_tab_or_line_
     (element,) = partition_docx(path)
 
     assert element.text == "wagwiggle"
+
+
+@pytest.mark.parametrize(
+    ("runs", "expected"),
+    [
+        (_r("wag") + _BREAK % "page" + _r("wiggle"), ["wag\nwiggle"]),
+        (_r("wag") + _BREAK % "column" + _r("wiggle"), ["wag\nwiggle"]),
+        (_r("wag") + _BREAK % "page" * 2 + _r("wiggle"), ["wag\nwiggle"]),
+        # -- a link is not split at the rendered page-break in it, the page starts after the link --
+        (_link(_r("wag") + _BREAK % "page" + _RENDERED_BREAK + _r("wiggle")), ["wag\nwiggle", ""]),
+        # -- the words are apart already --
+        (_BREAK % "page" + _r("wag"), ["wag"]),
+        (_r("wag") + _BREAK % "page", ["wag"]),
+        (_r("wag") + _BREAK % "page" + _r(" wiggle"), ["wag wiggle"]),
+        (_r("wag") + "<w:r><w:tab/></w:r>" + _BREAK % "page" + _r("wiggle"), ["wag\twiggle"]),
+        (_r("wag") + "<w:r><w:br/></w:r>" + _BREAK % "page" + _r("wiggle"), ["wag\nwiggle"]),
+        (_r("wag") + _BREAK % "page" + _RENDERED_BREAK + _r("wiggle"), ["wag", "", "wiggle"]),
+        (
+            _link(_r("wag") + _RENDERED_BREAK + _r("woof")) + _BREAK % "page" + _r("wiggle"),
+            ["wagwoof", "", "wiggle"],
+        ),
+    ],
+)
+def test_partition_docx_reads_a_page_or_column_break_that_joins_two_words_as_a_newline(
+    tmp_path, runs: str, expected: list[str]
+):
+    elements = partition_docx(_docx_with_body_xml(tmp_path, _p(runs)))
+
+    assert [e.text for e in elements] == expected
+
+
+@pytest.mark.parametrize(
+    ("before", "shape_runs", "after", "expected"),
+    [
+        (_r("wag"), _r("box"), _BREAK % "page" + _r("wiggle"), "wagbox\nwiggle"),
+        (_r("wag") + _BREAK % "page", _r("box"), _r("wiggle"), "wag\nboxwiggle"),
+        (_r("wag "), _r("box"), _BREAK % "page" + _r("wiggle"), "wag box\nwiggle"),
+        (_r("wag") + _BREAK % "page", _r("box"), _r(" wiggle"), "wag\nbox wiggle"),
+        (_r("wag"), _BREAK % "column" + _r("box"), "", "wag\nbox"),
+        # -- the words are apart already --
+        (_r("wag"), _r("box "), _BREAK % "page" + _r("wiggle"), "wagbox wiggle"),
+        (_r("wag") + _BREAK % "page", _r(" box"), _r("wiggle"), "wag boxwiggle"),
+        # -- the paragraph is not split at a rendered page-break in the shape --
+        (_r("wag"), _RENDERED_BREAK, _BREAK % "page" + _r("wiggle"), "wag\nwiggle"),
+    ],
+)
+def test_partition_docx_includes_the_text_of_an_inline_shape_when_a_break_joins_two_words(
+    tmp_path, before: str, shape_runs: str, after: str, expected: str
+):
+    shape_xml = _drawingml_text_box_xml(f"<w:p>{shape_runs}</w:p>", placement="inline")
+    paragraph_xml = f"<w:p {_SHAPE_NS}>{before}<w:r>{shape_xml}</w:r>{after}</w:p>"
+
+    [element] = partition_docx(_docx_with_body_xml(tmp_path, paragraph_xml))
+
+    assert element.text == expected
+
+
+@pytest.mark.parametrize("break_type", ["page", "column"])
+@pytest.mark.parametrize(
+    ("before", "holder_run", "after", "expected"),
+    [
+        # -- the break is after the shape --
+        ("wag", "{box }{break}", "wiggle", "wagbox wiggle"),
+        ("wag ", "{box}{break}", "wiggle", "wag box\nwiggle"),
+        ("wag", "{box}{break}", "wiggle", "wagbox\nwiggle"),
+        ("wag", "{box}{break}", " wiggle", "wagbox wiggle"),
+        ("", "{box}{break}<w:t>wiggle</w:t>", "", "box\nwiggle"),
+        ("", "<w:t>wag</w:t>{box }{break}", "wiggle", "wagbox wiggle"),
+        # -- the break is before the shape --
+        ("wag", "{break}{box}", "wiggle", "wag\nboxwiggle"),
+        ("wag", "{break}{ box}", "wiggle", "wag boxwiggle"),
+        ("wag ", "{break}{box}", "wiggle", "wag boxwiggle"),
+        # -- the page of a rendered page-break starts after the shape --
+        ("wag", "{box}{break}<w:lastRenderedPageBreak/>", "wiggle", ["wagbox", "", "wiggle"]),
+    ],
+)
+def test_partition_docx_reads_a_break_in_the_run_of_an_inline_shape_in_its_place(
+    tmp_path, break_type: str, before: str, holder_run: str, after: str, expected: str | list[str]
+):
+    run = holder_run.replace("{break}", f'<w:br w:type="{break_type}"/>')
+    for text in ("box ", " box", "box"):
+        shape_xml = _drawingml_text_box_xml(f"<w:p>{_r(text)}</w:p>", placement="inline")
+        run = run.replace("{%s}" % text, shape_xml)
+    paragraph_xml = f"<w:p {_SHAPE_NS}>{_r(before)}<w:r>{run}</w:r>{_r(after)}</w:p>"
+
+    elements = partition_docx(_docx_with_body_xml(tmp_path, paragraph_xml))
+
+    assert [e.text for e in elements] == ([expected] if isinstance(expected, str) else expected)
+
+
+@pytest.mark.parametrize("break_type", ["page", "column"])
+@pytest.mark.parametrize("in_table", [True, False])
+@pytest.mark.parametrize(
+    ("before", "inner_text", "after", "expected"),
+    [
+        # -- apart in the text of the body paragraph, but not without the inner shape --
+        ("wag", "box ", "wiggle", "wagbox wiggle"),
+        # -- apart without the inner shape, but not in the text of the body paragraph --
+        ("wag ", "box", "wiggle", "wag box\nwiggle"),
+    ],
+)
+def test_partition_docx_reads_a_break_in_nested_inline_shapes_as_part_of_the_body_paragraph(
+    tmp_path,
+    break_type: str,
+    in_table: bool,
+    before: str,
+    inner_text: str,
+    after: str,
+    expected: str,
+):
+    inner_shape = _drawingml_text_box_xml(f"<w:p>{_r(inner_text)}</w:p>", placement="inline")
+    paragraph = (
+        f"<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>{before}</w:t></w:r><w:r>{inner_shape}</w:r>"
+        f"{_BREAK % break_type}{_r(after)}</w:p>"
+    )
+    outer_shape = _drawingml_text_box_xml(
+        _table_xml(paragraph) if in_table else paragraph, placement="inline"
+    )
+    path = _docx_with_body_xml(
+        tmp_path,
+        f"<w:p {_SHAPE_NS}><w:r>{outer_shape}</w:r>{_RENDERED_BREAK}{_r('good dog')}</w:p>",
+    )
+
+    elements = partition_docx(path)
+
+    assert [e.text for e in elements] == [expected, "", "good dog"]
+    assert [e.metadata.page_number for e in elements if e.text] == [1, 2]
+    assert elements[0].metadata.emphasized_text_contents == ["wag"]
+
+
+def test_partition_docx_reads_the_text_of_an_inline_shape_between_the_text_around_it(tmp_path):
+    shape_xml = _drawingml_text_box_xml(f"<w:p>{_r('woof ')}</w:p>", placement="inline")
+    run = f'<w:r><w:t xml:space="preserve">wag </w:t>{shape_xml}<w:t>wiggle</w:t></w:r>'
+
+    [element] = partition_docx(_docx_with_body_xml(tmp_path, f"<w:p {_SHAPE_NS}>{run}</w:p>"))
+
+    assert element.text == "wag woof wiggle"
+
+
+@pytest.mark.parametrize("tag", ["b", "i"])
+@pytest.mark.parametrize(
+    ("holder_is_formatted", "shape_run_properties", "expected"),
+    [
+        (True, "", [("wag", "{tag}"), ("wiggle", "{tag}")]),
+        (True, "<w:b/>", [("wag", "{tag}"), ("box", "b"), ("wiggle", "{tag}")]),
+        (True, "<w:i/>", [("wag", "{tag}"), ("box", "i"), ("wiggle", "{tag}")]),
+        (False, "<w:b/><w:i/>", [("box", "b"), ("box", "i")]),
+        # -- formatting of a shape that cannot be read is left out --
+        (True, '<w:b w:val="bad"/>', [("wag", "{tag}"), ("wiggle", "{tag}")]),
+    ],
+)
+def test_partition_docx_reports_emphasis_on_each_side_of_an_inline_shape(
+    tmp_path,
+    tag: str,
+    holder_is_formatted: bool,
+    shape_run_properties: str,
+    expected: list[tuple[str, str]],
+):
+    shape_xml = _drawingml_text_box_xml(
+        f"<w:p><w:r><w:rPr>{shape_run_properties}</w:rPr><w:t>box</w:t></w:r></w:p>", "inline"
+    )
+    properties = f"<w:rPr><w:{tag}/></w:rPr>" if holder_is_formatted else ""
+    run = f"<w:r>{properties}<w:t>wag</w:t>{shape_xml}<w:t>wiggle</w:t></w:r>"
+
+    [element] = partition_docx(_docx_with_body_xml(tmp_path, f"<w:p {_SHAPE_NS}>{run}</w:p>"))
+
+    assert element.text == "wagboxwiggle"
+    assert element.metadata.emphasized_text_contents == [text for text, _ in expected]
+    assert element.metadata.emphasized_text_tags == [t.format(tag=tag) for _, t in expected]
+
+
+def test_partition_docx_reports_emphasis_around_an_inline_shape_in_a_table_cell_as_one(tmp_path):
+    shape_xml = _drawingml_text_box_xml(f"<w:p>{_r('box')}</w:p>", placement="inline")
+    run = f"<w:r><w:rPr><w:b/></w:rPr><w:t>wag</w:t>{shape_xml}<w:t>wiggle</w:t></w:r>"
+    path = _docx_with_body_xml(
+        tmp_path,
+        f"<w:tbl {_SHAPE_NS}><w:tblGrid/><w:tr><w:tc><w:p>{run}</w:p></w:tc></w:tr></w:tbl>",
+    )
+
+    table = partition_docx(path)[0]
+
+    # -- the text of a cell does not have the text of an inline shape --
+    assert table.text == "wagwiggle"
+    assert table.metadata.emphasized_text_contents == ["wagwiggle"]
+
+
+def test_partition_docx_reads_a_document_with_a_page_break_outside_a_paragraph(tmp_path):
+    body_xml = f'<w:ins {_W_NS} w:id="1" w:author="x">{_BREAK % "page"}</w:ins>'
+
+    assert partition_docx(_docx_with_body_xml(tmp_path, body_xml)) == []
+
+
+@pytest.mark.parametrize(
+    ("runs", "expected"),
+    [
+        (_r("wag") + _BREAK % "page" + _RENDERED_BREAK + _r("wiggle"), "wag\nwiggle"),
+        (
+            _link(_r("wag") + _RENDERED_BREAK + _r("woof")) + _BREAK % "page" + _r("wiggle"),
+            "wagwoof\nwiggle",
+        ),
+    ],
+)
+def test_partition_docx_keeps_words_apart_at_a_rendered_page_break_in_a_table_cell(
+    tmp_path, runs: str, expected: str
+):
+    path = _docx_with_body_xml(
+        tmp_path, f"<w:tbl {_W_NS}><w:tblGrid/><w:tr><w:tc>{_p(runs)}</w:tc></w:tr></w:tbl>"
+    )
+
+    table = partition_docx(path)[0]
+
+    assert table.text == expected
+
+
+def test_partition_docx_leaves_out_an_inline_shape_when_a_break_joins_two_words_in_a_table_cell(
+    tmp_path,
+):
+    shape_xml = _drawingml_text_box_xml(f"<w:p>{_r('box ')}</w:p>", placement="inline")
+    runs = f"{_r('wag')}<w:r>{shape_xml}</w:r>{_BREAK % 'page'}{_r('wiggle')}"
+    path = _docx_with_body_xml(
+        tmp_path,
+        f"<w:tbl {_SHAPE_NS}><w:tblGrid/><w:tr><w:tc><w:p>{runs}</w:p></w:tc></w:tr></w:tbl>",
+    )
+
+    # -- the text of a cell does not have the text of an inline shape --
+    assert partition_docx(path)[0].text == "wag\nwiggle"
+
+
+@pytest.mark.parametrize("break_type", ["page", "column"])
+def test_partition_docx_keeps_words_apart_at_a_break_in_a_header_a_footer_and_a_floating_text_box(
+    tmp_path, break_type: str
+):
+    break_ = _BREAK % break_type
+    document = docx.Document()
+    section = document.sections[0]
+    for part, runs in (
+        (section.header, _r("wag") + break_ + _r("wiggle")),
+        (section.footer, _r("sit") + break_ + _r("stay")),
+    ):
+        part.paragraphs[0]._p.getparent().append(parse_xml(f"<w:p {_W_NS}>{runs}</w:p>"))
+    _add_shape_run(
+        document.add_paragraph("Good dog"),
+        _text_box_xml(f"<w:p>{_r('woof')}{break_}{_r('zoomies')}</w:p>"),
+    )
+    path = str(tmp_path / "breaks.docx")
+    document.save(path)
+
+    texts = [e.text for e in partition_docx(path) if e.text]
+
+    assert texts == ["wag\nwiggle", "Good dog", "woof\nzoomies", "sit\nstay"]
 
 
 def test_partition_docx_leaves_out_a_content_control_that_only_shows_its_placeholder(tmp_path):
@@ -891,6 +1353,94 @@ def test_partition_docx_continues_counting_across_num_ids_sharing_a_definition(t
     assert [e.text for e in elements] == ["1. a", "2. b", "3. c", "4. d"]
 
 
+def test_partition_docx_labels_a_list_whose_levels_are_in_a_list_style(tmp_path):
+    # -- numId 2 uses the list style "Clauses" by reference, numId 1 is the list of that style --
+    numbering_xml = (
+        f"<w:numbering {_W_NS}>"
+        '<w:abstractNum w:abstractNumId="0"><w:numStyleLink w:val="Clauses"/></w:abstractNum>'
+        '<w:abstractNum w:abstractNumId="1"><w:styleLink w:val="Clauses"/>'
+        + _lvl_xml(0, "decimal", "%1.")
+        + _lvl_xml(1, "decimal", "%1.%2.")
+        + "</w:abstractNum>"
+        '<w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>'
+        '<w:num w:numId="2"><w:abstractNumId w:val="0"/></w:num>'
+        "</w:numbering>"
+    )
+    path = _numbered_docx(
+        tmp_path,
+        [("Scope", 2, 0), ("Purpose", 2, 1), ("Parties", 2, 1), ("Payment", 1, 0), ("Fees", 2, 1)],
+        numbering_xml=numbering_xml,
+    )
+
+    elements = partition_docx(path)
+
+    assert [e.text for e in elements] == [
+        "1. Scope",
+        "1.1. Purpose",
+        "1.2. Parties",
+        "2. Payment",
+        "2.1. Fees",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("style_link", "bound_num_id", "expected"),
+    [
+        # -- two definitions name the style, and the style points to the second --
+        ('<w:styleLink w:val="Clauses"/>', "2", "b) Scope"),
+        # -- the style points to a definition that does not name it --
+        ("", "2", "b) Scope"),
+        # -- the style points to the list that uses it, so only the names are left --
+        ('<w:styleLink w:val="Clauses"/>', "3", "2. Scope"),
+        # -- the style points to a list that does not exist --
+        ('<w:styleLink w:val="Clauses"/>', "9", "2. Scope"),
+    ],
+)
+def test_partition_docx_finds_the_levels_of_a_list_style_through_the_style(
+    tmp_path, style_link: str, bound_num_id: str, expected: str
+):
+    numbering_xml = (
+        f"<w:numbering {_W_NS}>"
+        f'<w:abstractNum w:abstractNumId="0">{style_link}'
+        + _lvl_xml(0, "decimal", "%1.", start=2)
+        + f'</w:abstractNum><w:abstractNum w:abstractNumId="1">{style_link}'
+        + _lvl_xml(0, "lowerLetter", "%1)", start=2)
+        + "</w:abstractNum>"
+        '<w:abstractNum w:abstractNumId="2"><w:numStyleLink w:val="Clauses"/></w:abstractNum>'
+        '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>'
+        '<w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>'
+        '<w:num w:numId="3"><w:abstractNumId w:val="2"/></w:num>'
+        "</w:numbering>"
+    )
+    path = _numbered_docx(tmp_path, [("Scope", 3, 0)], numbering_xml=numbering_xml)
+    document = docx.Document(path)
+    document.styles.element.append(
+        parse_xml(
+            f'<w:style {_W_NS} w:type="numbering" w:styleId="Clauses"><w:name w:val="Clauses"/>'
+            f'<w:pPr><w:numPr><w:numId w:val="{bound_num_id}"/></w:numPr></w:pPr></w:style>'
+        )
+    )
+    document.save(path)
+
+    (element,) = partition_docx(path)
+
+    assert element.text == expected
+
+
+def test_partition_docx_does_not_label_a_list_that_references_a_missing_list_style(tmp_path):
+    numbering_xml = (
+        f"<w:numbering {_W_NS}>"
+        '<w:abstractNum w:abstractNumId="0"><w:numStyleLink w:val="Gone"/></w:abstractNum>'
+        '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>'
+        "</w:numbering>"
+    )
+    path = _numbered_docx(tmp_path, [("Scope", 1, 0)], numbering_xml=numbering_xml)
+
+    elements = partition_docx(path)
+
+    assert [(type(e), e.text) for e in elements] == [(ListItem, "Scope")]
+
+
 def test_partition_docx_continues_the_shared_count_after_a_start_override(tmp_path):
     path = _numbered_docx(
         tmp_path, [("a", 1, 0), ("b", 1, 0), ("c", 3, 0), ("d", 3, 0), ("e", 1, 0)]
@@ -899,6 +1449,72 @@ def test_partition_docx_continues_the_shared_count_after_a_start_override(tmp_pa
     elements = partition_docx(path)
 
     assert [e.text for e in elements] == ["1. a", "2. b", "5. c", "6. d", "7. e"]
+
+
+@pytest.mark.parametrize(
+    ("is_legal", "expected_labels"),
+    [
+        ("<w:isLgl/>", ["1.01", "1.02", "2.01"]),
+        ('<w:isLgl w:val="0"/>', ["I.01", "I.02", "II.01"]),
+        ("", ["I.01", "I.02", "II.01"]),
+    ],
+)
+def test_partition_docx_shows_every_number_of_a_legal_level_as_decimal(
+    tmp_path, is_legal: str, expected_labels: list[str]
+):
+    # -- Word's built-in "Article I. / Section 1.01 / (a)" list --
+    numbering_xml = _single_definition_numbering(
+        _lvl_xml(0, "upperRoman", "Article %1."),
+        _lvl_xml(1, "decimalZero", "Section %1.%2").replace("<w:lvlText", f"{is_legal}<w:lvlText"),
+        _lvl_xml(2, "lowerLetter", "(%3)"),
+    )
+    path = _numbered_docx(
+        tmp_path,
+        [("Definitions", 1, 0), ("Affiliate", 1, 1), ("Agreement", 1, 1), ("scope", 1, 2)]
+        + [("Term", 1, 0), ("Renewal", 1, 1)],
+        numbering_xml=numbering_xml,
+    )
+
+    elements = partition_docx(path)
+
+    first, second, third = expected_labels
+    assert [e.text for e in elements] == [
+        "Article I. Definitions",
+        f"Section {first} Affiliate",
+        f"Section {second} Agreement",
+        "(a) scope",
+        "Article II. Term",
+        f"Section {third} Renewal",
+    ]
+
+
+def test_partition_docx_labels_a_legal_level_below_one_in_a_format_it_cannot_render(tmp_path):
+    numbering_xml = _single_definition_numbering(
+        _lvl_xml(0, "chineseCountingThousand", "第%1章"),
+        _lvl_xml(1, "decimal", "%1.%2").replace("<w:lvlText", "<w:isLgl/><w:lvlText"),
+    )
+    path = _numbered_docx(
+        tmp_path, [("总则", 1, 0), ("目的", 1, 1), ("范围", 1, 1)], numbering_xml=numbering_xml
+    )
+
+    elements = partition_docx(path)
+
+    assert [e.text for e in elements] == ["总则", "1.1 目的", "1.2 范围"]
+
+
+@pytest.mark.parametrize("num_fmt", ["bullet", "none"])
+def test_partition_docx_does_not_make_up_a_number_for_an_unnumbered_parent_of_a_legal_level(
+    tmp_path, num_fmt: str
+):
+    numbering_xml = _single_definition_numbering(
+        _lvl_xml(0, num_fmt, ""),
+        _lvl_xml(1, "decimal", "%1.%2").replace("<w:lvlText", "<w:isLgl/><w:lvlText"),
+    )
+    path = _numbered_docx(tmp_path, [("Scope", 1, 0), ("Fees", 1, 1)], numbering_xml=numbering_xml)
+
+    elements = partition_docx(path)
+
+    assert [e.text for e in elements] == ["Scope", "Fees"]
 
 
 def test_partition_docx_restarts_numbered_children_after_a_bullet_parent(tmp_path):
@@ -1490,7 +2106,7 @@ def test_partition_docx_counts_a_section_break_paragraph_that_holds_only_an_equa
 
     elements = partition_docx(path)
 
-    assert [e.text for e in elements] == ["1. a", "3. c"]
+    assert [e.text for e in elements] == ["1. a", "2. x", "3. c"]
 
 
 def test_partition_docx_exposes_the_paragraph_style_name(tmp_path):
@@ -1539,10 +2155,20 @@ def test_partition_docx_uses_the_effective_outline_for_custom_section_hierarchy(
     assert body_text.metadata.parent_id == overridden.id
 
 
-def test_partition_docx_keeps_paragraphs_and_nearer_outlines_with_a_broken_base_style(tmp_path):
+@pytest.mark.parametrize("defect", ["missing-value", "missing-type", "quoted-id"])
+def test_partition_docx_keeps_paragraphs_and_nearer_outlines_with_a_broken_base_style(
+    tmp_path, defect: str
+):
     document = docx.Document()
     base = document.styles.add_style("Broken base", WD_STYLE_TYPE.PARAGRAPH)
-    base.element.append(parse_xml(f"<w:basedOn {_W_NS}/>"))
+    if defect == "missing-type":
+        parent = document.styles.add_style("Parent", WD_STYLE_TYPE.PARAGRAPH)
+        base.base_style = parent
+        del parent.element.attrib[qn("w:type")]
+    elif defect == "quoted-id":
+        base.element.append(parse_xml(f'<w:basedOn {_W_NS} w:val="bad&quot;id"/>'))
+    else:
+        base.element.append(parse_xml(f"<w:basedOn {_W_NS}/>"))
     child = document.styles.add_style("Section", WD_STYLE_TYPE.PARAGRAPH)
     child.base_style = base
     child.element.get_or_add_pPr().append(parse_xml(f'<w:outlineLvl {_W_NS} w:val="2"/>'))
@@ -1732,6 +2358,83 @@ def test_partition_docx_shifts_link_offsets_past_the_generated_label(tmp_path):
     assert element.text[link["start_index"] :][: len(link["text"])] == "example"
 
 
+@pytest.mark.parametrize(
+    ("before", "link_texts", "expected_text", "expected_links"),
+    [
+        ("\u2022 Read the ", ["guide"], "Read the guide", [("guide", 9, 0)]),
+        # -- the link itself contains the removed bullet --
+        ("", ["\u2022 guide"], "guide", [("guide", 0, 0)]),
+        ("\u2022", [" guide", " two"], "guide two", [("guide", 0, 0), (" two", 5, 1)]),
+        # -- nothing is left of a link on only the bullet --
+        ("", ["\u2022 ", "guide"], "guide", [("guide", 0, 1)]),
+        # -- the text that is left repeats the removed bullet --
+        ("", ["\u2022", " \u2022"], "\u2022", [("\u2022", 0, 1)]),
+        # -- trailing whitespace is removed from the text too --
+        ("\u2022 Read the ", ["guide  "], "Read the guide", [("guide", 9, 0)]),
+    ],
+)
+def test_partition_docx_fits_links_to_the_text_left_after_removing_a_bullet(
+    tmp_path, before, link_texts, expected_text, expected_links
+):
+    path = str(tmp_path / "bullet-link.docx")
+    document = docx.Document()
+    paragraph = document.add_paragraph(before, style="List Bullet")
+    for i, link_text in enumerate(link_texts):
+        url_id = document.part.relate_to(
+            f"https://example.com/{i}",
+            "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink",
+            is_external=True,
+        )
+        paragraph._p.append(
+            parse_xml(
+                f'<w:hyperlink {_W_NS} xmlns:r="http://schemas.openxmlformats.org/officeDocument/'
+                f'2006/relationships" r:id="{url_id}"><w:r><w:t xml:space="preserve">{link_text}'
+                "</w:t></w:r></w:hyperlink>"
+            )
+        )
+    document.save(path)
+
+    (element,) = partition_docx(path)
+
+    metadata = element.metadata
+    assert isinstance(element, ListItem)
+    assert element.text == expected_text
+    assert metadata.links == [
+        {"text": text, "url": f"https://example.com/{i}", "start_index": start_index}
+        for text, start_index, i in expected_links
+    ]
+    assert metadata.link_texts == [link["text"] for link in metadata.links]
+    assert metadata.link_urls == [link["url"] for link in metadata.links]
+    for text, start_index, _ in expected_links:
+        assert element.text[start_index:].startswith(text)
+
+
+def test_partition_docx_drops_the_link_metadata_of_a_link_on_only_the_removed_bullet(tmp_path):
+    path = str(tmp_path / "bullet-only-link.docx")
+    document = docx.Document()
+    paragraph = document.add_paragraph(style="List Bullet")
+    url_id = document.part.relate_to(
+        "https://example.com/",
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink",
+        is_external=True,
+    )
+    paragraph._p.append(
+        parse_xml(
+            f'<w:hyperlink {_W_NS} xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/'
+            f'relationships" r:id="{url_id}"><w:r><w:t>\u2022</w:t></w:r></w:hyperlink>'
+        )
+    )
+    paragraph.add_run(" guide")
+    document.save(path)
+
+    (element,) = partition_docx(path)
+
+    assert element.text == "guide"
+    assert element.metadata.links is None
+    assert element.metadata.link_texts is None
+    assert element.metadata.link_urls is None
+
+
 def test_partition_docx_ignores_a_list_level_outside_the_range_word_defines(tmp_path):
     numbering_xml = _single_definition_numbering(
         _lvl_xml(0, "decimal", "%1."), _lvl_xml(10_000_000, "decimal", "%1.")
@@ -1775,6 +2478,30 @@ def test_partition_docx_renders_ordinal_and_circled_number_formats(
 
     assert [e.text for e in elements] == [
         f"{label} item {n}" for n, label in enumerate(expected_labels)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("num_fmt", "start", "expected_labels"),
+    [
+        ("arabicAlpha", 1, ["أ.", "ب.", "ت.", "ث."]),
+        ("arabicAlpha", 27, ["و.", "ي.", "أأ.", "بب."]),
+        ("arabicAbjad", 1, ["أ.", "ب.", "ج.", "د."]),
+        ("arabicAbjad", 27, ["ظ.", "غ.", "أأ.", "بب."]),
+    ],
+)
+def test_partition_docx_renders_arabic_letter_number_formats(
+    tmp_path, num_fmt: str, start: int, expected_labels: list[str]
+):
+    numbering_xml = _single_definition_numbering(_lvl_xml(0, num_fmt, "%1.", start=start))
+    path = _numbered_docx(
+        tmp_path, [(f"بند {n}", 1, 0) for n in range(4)], numbering_xml=numbering_xml
+    )
+
+    elements = partition_docx(path)
+
+    assert [e.text for e in elements] == [
+        f"{label} بند {n}" for n, label in enumerate(expected_labels)
     ]
 
 
@@ -2208,6 +2935,121 @@ def test_partition_docx_raises_TypeError_for_invalid_languages():
     with pytest.raises(TypeError):
         filename = example_doc_path("handbook-1p.docx")
         partition_docx(filename=filename, languages="eng")
+
+
+def test_partition_docx_classifies_non_english_paragraph_as_narrative_text(tmp_path):
+    """Non-English narrative text is NarrativeText when `languages` is specified."""
+    document = docx.Document()
+    document.add_paragraph("Dette er et eksempel på en kort sætning.")
+    file_path = tmp_path / "danish.docx"
+    document.save(str(file_path))
+
+    elements = partition_docx(filename=str(file_path), languages=["dan"])
+
+    assert isinstance(elements[0], NarrativeText)
+
+
+@pytest.mark.parametrize("partitioner", [partition, partition_docx])
+def test_disabled_language_detection_does_not_change_the_element_types(
+    partitioner: Callable[..., list[Element]],
+):
+    texts = [
+        "Der Bericht wurde gestern von unserem Team sorgfältig geprüft.",
+        "Наши сотрудники работают в этом офисе уже много лет подряд.",
+    ]
+    document = docx.Document()
+    for text in texts:
+        document.add_paragraph(text)
+    file = io.BytesIO()
+    document.save(file)
+
+    elements = partitioner(file=file, languages=[""])
+
+    assert [(type(e), e.text) for e in elements] == [(NarrativeText, text) for text in texts]
+    assert all(e.metadata.languages is None for e in elements)
+
+
+def test_partition_docx_detects_languages_for_element_classification(tmp_path):
+    """Element classification uses detected document languages when `languages` is omitted."""
+    document = docx.Document()
+    document.add_paragraph("Dette er et eksempel på en kort sætning.")
+    file_path = tmp_path / "danish.docx"
+    document.save(str(file_path))
+
+    elements = partition_docx(filename=str(file_path))
+
+    assert isinstance(elements[0], NarrativeText)
+
+
+@pytest.mark.parametrize(
+    "runs",
+    [["regional sales data overview"], ["regional sales data over", "view"]],
+)
+def test_partition_docx_classification_does_not_depend_on_run_layout(runs: list[str]):
+    """A word split across formatting runs is one word for language detection."""
+    document = docx.Document()
+    paragraph = document.add_paragraph()
+    for text in runs:
+        paragraph.add_run(text)
+    file = io.BytesIO()
+    document.save(file)
+
+    (element,) = partition_docx(file=file)
+
+    assert element.text == "regional sales data overview"
+    assert element.metadata.languages == ["eng"]
+    assert type(element) is Text
+
+
+@pytest.mark.parametrize(
+    ("languages", "fallback_languages", "expected_languages", "expected_type"),
+    [
+        (None, ["fra"], ["fra"], NarrativeText),
+        (None, None, None, Text),
+        (["eng"], ["fra"], ["eng"], Text),
+        (["fra"], ["eng"], ["fra"], NarrativeText),
+    ],
+)
+def test_partition_docx_applies_language_fallback_to_element_classification(
+    languages: list[str] | None,
+    fallback_languages: list[str] | None,
+    expected_languages: list[str] | None,
+    expected_type: type[Text],
+):
+    """Classification and `metadata.languages` pass the same text to `language_fallback`."""
+    document = docx.Document()
+    document.add_paragraph("annual report for shareholders")
+    document.add_paragraph(" ")
+    fallback = {"annual report for shareholders": fallback_languages}.get
+    file = io.BytesIO()
+    document.save(file)
+
+    (element,) = partition_docx(file=file, languages=languages, language_fallback=fallback)
+
+    assert element.metadata.languages == expected_languages
+    assert type(element) is expected_type
+
+
+def test_document_text_reads_table_and_text_box_paragraphs_once(opts_args: dict[str, Any]):
+    """The detection text has each table and text-box paragraph once, with words kept whole."""
+    document = docx.Document()
+    document.add_paragraph("body")
+    document.add_table(rows=1, cols=1).cell(0, 0).text = "cell"
+    runs = "<w:r><w:t>bo</w:t></w:r><w:r><w:t>x</w:t></w:r>"
+    box = f"<w:txbxContent><w:p>{runs}</w:p></w:txbxContent>"
+    document.add_paragraph("anchor").add_run()._r.append(
+        parse_xml(
+            f"<mc:AlternateContent {nsdecls('w', 'wp')}"
+            ' xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">'
+            f'<mc:Choice Requires="wps"><w:drawing><wp:anchor>{box}</wp:anchor></w:drawing>'
+            f"</mc:Choice><mc:Fallback><w:pict>{box}</w:pict></mc:Fallback></mc:AlternateContent>"
+        )
+    )
+    file = io.BytesIO()
+    document.save(file)
+    opts_args["file"] = file
+
+    assert DocxPartitionerOptions(**opts_args)._document_text == "body cell anchor box"
 
 
 # ------------------------------------------------------------------------------------------------
@@ -2722,6 +3564,45 @@ def test_partition_docx_partitions_each_paragraph_of_nested_text_boxes_once(
 
 
 _INLINE_TEXT_BOX_XML = _drawingml_text_box_xml(_box_paragraph_xml("Inner."), placement="inline")
+
+
+@pytest.mark.parametrize(
+    ("style", "shape_text", "expected_text", "start_index"),
+    [
+        ("List Bullet", "\u2022 ", "guide", 0),
+        ("List Bullet", "\u2022 Read the ", "Read the guide", 9),
+        ("Normal", "Read the ", "Read the guide", 9),
+    ],
+)
+def test_partition_docx_counts_the_text_of_an_inline_shape_in_the_offset_of_a_link(
+    tmp_path: pathlib.Path, style: str, shape_text: str, expected_text: str, start_index: int
+):
+    path = str(tmp_path / "link-after-inline-shape.docx")
+    document = docx.Document()
+    paragraph = document.add_paragraph(style=style)
+    _add_shape_run(
+        paragraph, _drawingml_text_box_xml(_box_paragraph_xml(shape_text), placement="inline")
+    )
+    url_id = document.part.relate_to(
+        "https://example.com/",
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink",
+        is_external=True,
+    )
+    paragraph._p.append(
+        parse_xml(
+            f'<w:hyperlink {_W_NS} xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/'
+            f'relationships" r:id="{url_id}"><w:r><w:t>guide</w:t></w:r></w:hyperlink>'
+        )
+    )
+    document.save(path)
+
+    (element,) = partition_docx(path)
+
+    assert element.text == expected_text
+    assert element.metadata.links == [
+        {"text": "guide", "url": "https://example.com/", "start_index": start_index}
+    ]
+    assert element.text[start_index:] == "guide"
 
 
 @pytest.mark.parametrize("nested", [False, True], ids=["body", "nested-box"])
@@ -4017,3 +4898,336 @@ def test_row_grid_width_normalizes_nonpositive_grid_span():
     grid_span.set(qn("w:val"), "-2")
     assert grid_span.get(qn("w:val")) == "-2"
     assert _row_grid_width(table.rows[0]) == 1
+
+
+def _build_oversized_text_docx(size_bytes: int = 11 * 1024 * 1024) -> io.BytesIO:
+    """Build an in-memory DOCX whose body contains a single XML text node larger than 10 MB."""
+    import zipfile
+
+    base_buf = io.BytesIO()
+    doc = docx.Document()
+    doc.add_paragraph("PLACEHOLDER")
+    doc.save(base_buf)
+    base_buf.seek(0)
+
+    out_buf = io.BytesIO()
+    payload = b"A" * size_bytes
+    with (
+        zipfile.ZipFile(base_buf, "r") as zin,
+        zipfile.ZipFile(out_buf, "w", zipfile.ZIP_DEFLATED) as zout,
+    ):
+        for item in zin.infolist():
+            data = zin.read(item.filename)
+            if item.filename == "word/document.xml":
+                data = data.replace(b"PLACEHOLDER", payload)
+            zout.writestr(item, data)
+    out_buf.seek(0)
+    return out_buf
+
+
+def test_partition_docx_oversized_xml_node_requires_huge_tree_opt_in(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from lxml import etree
+
+    monkeypatch.delenv("UNSTRUCTURED_DOCX_HUGE_TREE", raising=False)
+    oversized = _build_oversized_text_docx()
+    with pytest.raises(etree.XMLSyntaxError) as exc_info:
+        partition_docx(file=oversized)
+    assert any(
+        "UNSTRUCTURED_DOCX_HUGE_TREE=1" in note for note in getattr(exc_info.value, "__notes__", [])
+    )
+
+
+def test_partition_docx_oversized_xml_node_succeeds_with_huge_tree_and_restores_parser(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from lxml import etree
+
+    size_bytes = 11 * 1024 * 1024
+    oversized = _build_oversized_text_docx(size_bytes)
+    monkeypatch.setenv("UNSTRUCTURED_DOCX_HUGE_TREE", "1")
+    elements = partition_docx(file=oversized)
+    assert len(elements) == 1
+    assert len(elements[0].text) == size_bytes
+
+    monkeypatch.delenv("UNSTRUCTURED_DOCX_HUGE_TREE", raising=False)
+    oversized.seek(0)
+    with pytest.raises(etree.XMLSyntaxError):
+        partition_docx(file=oversized)
+
+
+def _build_docx_with_text(text: str) -> io.BytesIO:
+    """Build an in-memory DOCX with a single paragraph containing `text`."""
+    buf = io.BytesIO()
+    doc = docx.Document()
+    doc.add_paragraph(text)
+    doc.save(buf)
+    buf.seek(0)
+    return buf
+
+
+def _build_malformed_docx() -> io.BytesIO:
+    """Build an in-memory DOCX whose `word/document.xml` is malformed XML."""
+    import zipfile
+
+    base_buf = _build_docx_with_text("PLACEHOLDER")
+    out_buf = io.BytesIO()
+    with (
+        zipfile.ZipFile(base_buf, "r") as zin,
+        zipfile.ZipFile(out_buf, "w", zipfile.ZIP_DEFLATED) as zout,
+    ):
+        for item in zin.infolist():
+            data = zin.read(item.filename)
+            if item.filename == "word/document.xml":
+                data = b"<w:document><w:body><w:p>"
+            zout.writestr(item, data)
+    out_buf.seek(0)
+    return out_buf
+
+
+def test_partition_docx_malformed_xml_raises_without_huge_tree_note(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from lxml import etree
+
+    monkeypatch.delenv("UNSTRUCTURED_DOCX_HUGE_TREE", raising=False)
+    with pytest.raises(etree.XMLSyntaxError) as exc_info:
+        partition_docx(file=_build_malformed_docx())
+    assert not any(
+        "UNSTRUCTURED_DOCX_HUGE_TREE" in note for note in getattr(exc_info.value, "__notes__", [])
+    )
+
+
+def test_partition_docx_older_lxml_missing_err_resource_limit(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from lxml import etree
+
+    monkeypatch.delenv("UNSTRUCTURED_DOCX_HUGE_TREE", raising=False)
+    monkeypatch.delattr(etree.ErrorTypes, "ERR_RESOURCE_LIMIT", raising=False)
+
+    # Part A: malformed DOCX raises XMLSyntaxError (not AttributeError) without the note.
+    with pytest.raises(etree.XMLSyntaxError) as exc_info:
+        partition_docx(file=_build_malformed_docx())
+    assert not any(
+        "UNSTRUCTURED_DOCX_HUGE_TREE" in note for note in getattr(exc_info.value, "__notes__", [])
+    )
+
+    # Part B: older libxml2 resource-limit messages (with code=None) still get the note.
+    valid_docx = _build_docx_with_text("ok")
+    for message in ("huge text node", "AttValue length too long"):
+
+        def raise_limit(_docx_file: Any, msg: str = message) -> Any:
+            raise etree.XMLSyntaxError(msg, None, 1, 1)
+
+        monkeypatch.setattr(docx, "Document", raise_limit)
+        valid_docx.seek(0)
+        with pytest.raises(etree.XMLSyntaxError) as exc_info:
+            partition_docx(file=valid_docx)
+        assert any(
+            "UNSTRUCTURED_DOCX_HUGE_TREE=1" in note
+            for note in getattr(exc_info.value, "__notes__", [])
+        )
+
+    # Part C: non-limit error with code=None does not false-positive on None == None.
+    def raise_syntax(_docx_file: Any) -> Any:
+        raise etree.XMLSyntaxError("Opening and ending tag mismatch", None, 1, 1)
+
+    monkeypatch.setattr(docx, "Document", raise_syntax)
+    valid_docx.seek(0)
+    with pytest.raises(etree.XMLSyntaxError) as exc_info:
+        partition_docx(file=valid_docx)
+    assert not any(
+        "UNSTRUCTURED_DOCX_HUGE_TREE" in note for note in getattr(exc_info.value, "__notes__", [])
+    )
+
+
+def test_partition_docx_default_path_does_not_serialize_concurrent_loads(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # Test `_load_docx_document()` directly to isolate `_DOCX_PARSER_LOCK` from Python 3.11's
+    # `functools.cached_property` class-level descriptor lock on `DocxPartitionerOptions.document`
+    # and `_DocxPartitioner._document`.
+    monkeypatch.delenv("UNSTRUCTURED_DOCX_HUGE_TREE", raising=False)
+    doc1 = _build_docx_with_text("first")
+    doc2 = _build_docx_with_text("second")
+
+    real_document = docx.Document
+    entered = threading.Event()
+    release = threading.Event()
+    call_lock = threading.Lock()
+    held_first = False
+
+    def blocked_first_document(docx_file: Any) -> Any:
+        nonlocal held_first
+        with call_lock:
+            if not held_first:
+                held_first = True
+                should_block = True
+            else:
+                should_block = False
+        if should_block:
+            entered.set()
+            release.wait(timeout=10)
+        return real_document(docx_file)
+
+    monkeypatch.setattr(docx, "Document", blocked_first_document)
+
+    results_1: list[Document] = []
+    errors_1: list[BaseException] = []
+    results_2: list[Document] = []
+    errors_2: list[BaseException] = []
+
+    def run_first() -> None:
+        try:
+            results_1.append(_load_docx_document(doc1))
+        except BaseException as exc:  # pragma: no cover - asserted below
+            errors_1.append(exc)
+
+    def run_second() -> None:
+        try:
+            results_2.append(_load_docx_document(doc2))
+        except BaseException as exc:  # pragma: no cover - asserted below
+            errors_2.append(exc)
+
+    t1 = threading.Thread(target=run_first)
+    t1.start()
+    t2: threading.Thread | None = None
+    try:
+        assert entered.wait(timeout=5)
+        t2 = threading.Thread(target=run_second)
+        t2.start()
+        t2.join(timeout=5)
+        assert not t2.is_alive()
+        assert errors_2 == []
+        assert [p.text for p in results_2[0].paragraphs] == ["second"]
+    finally:
+        release.set()
+        t1.join(timeout=10)
+        if t2 is not None and t2.is_alive():
+            t2.join(timeout=5)
+
+    assert not t1.is_alive()
+    assert errors_1 == []
+    assert [p.text for p in results_1[0].paragraphs] == ["first"]
+
+
+def test_partition_docx_huge_tree_restores_parser_on_error(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from docx.oxml import parser as docx_oxml_parser
+    from lxml import etree
+
+    original_parser = docx_oxml_parser.oxml_parser
+    monkeypatch.setenv("UNSTRUCTURED_DOCX_HUGE_TREE", "1")
+    with pytest.raises(etree.XMLSyntaxError):
+        partition_docx(file=_build_malformed_docx())
+    assert docx_oxml_parser.oxml_parser is original_parser
+
+
+def test_partition_docx_huge_tree_serializes_overlapping_opted_in_loads(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from docx.oxml import parser as docx_oxml_parser
+
+    from unstructured.partition import docx as docx_module
+
+    original_parser = docx_oxml_parser.oxml_parser
+    monkeypatch.setenv("UNSTRUCTURED_DOCX_HUGE_TREE", "1")
+    doc1 = _build_docx_with_text("first")
+    doc2 = _build_docx_with_text("second")
+
+    real_lock = docx_module._DOCX_PARSER_LOCK
+    second_waiting_on_lock = threading.Event()
+
+    class _SignalingLock:
+        def __init__(self, inner: threading.Lock) -> None:
+            self._inner = inner
+            self._meta_lock = threading.Lock()
+            self._acquires = 0
+
+        def __enter__(self) -> bool:
+            with self._meta_lock:
+                self._acquires += 1
+                is_second = self._acquires == 2
+            if is_second:
+                second_waiting_on_lock.set()
+            return self._inner.acquire()
+
+        def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+            self._inner.release()
+
+    monkeypatch.setattr(docx_module, "_DOCX_PARSER_LOCK", _SignalingLock(real_lock))
+
+    real_document = docx.Document
+    first_entered = threading.Event()
+    second_entered = threading.Event()
+    release_first = threading.Event()
+    state_lock = threading.Lock()
+    call_count = 0
+    active = 0
+    max_concurrent = 0
+    saw_relaxed_parser: list[bool] = []
+
+    def tracked_document(docx_file: Any) -> Any:
+        nonlocal call_count, active, max_concurrent
+        with state_lock:
+            call_count += 1
+            call_index = call_count
+            active += 1
+            max_concurrent = max(max_concurrent, active)
+            saw_relaxed_parser.append(docx_oxml_parser.oxml_parser is not original_parser)
+        try:
+            if call_index == 1:
+                first_entered.set()
+                release_first.wait(timeout=10)
+            else:
+                second_entered.set()
+            return real_document(docx_file)
+        finally:
+            with state_lock:
+                active -= 1
+
+    monkeypatch.setattr(docx, "Document", tracked_document)
+
+    results_1: list[Document] = []
+    errors_1: list[BaseException] = []
+    results_2: list[Document] = []
+    errors_2: list[BaseException] = []
+
+    def run_first() -> None:
+        try:
+            results_1.append(_load_docx_document(doc1))
+        except BaseException as exc:  # pragma: no cover - asserted below
+            errors_1.append(exc)
+
+    def run_second() -> None:
+        try:
+            results_2.append(_load_docx_document(doc2))
+        except BaseException as exc:  # pragma: no cover - asserted below
+            errors_2.append(exc)
+
+    t1 = threading.Thread(target=run_first)
+    t2 = threading.Thread(target=run_second)
+    t1.start()
+    try:
+        assert first_entered.wait(timeout=5)
+        t2.start()
+        assert second_waiting_on_lock.wait(timeout=5)
+        assert not second_entered.is_set()
+    finally:
+        release_first.set()
+        t1.join(timeout=10)
+        if t2.ident is not None:
+            t2.join(timeout=10)
+
+    assert not t1.is_alive()
+    assert not t2.is_alive()
+    assert errors_1 == []
+    assert errors_2 == []
+    assert [p.text for p in results_1[0].paragraphs] == ["first"]
+    assert [p.text for p in results_2[0].paragraphs] == ["second"]
+    assert max_concurrent == 1
+    assert saw_relaxed_parser == [True, True]
+    assert docx_oxml_parser.oxml_parser is original_parser

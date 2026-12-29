@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import os
 import re
-from typing import Final, List, Optional
+import unicodedata
+from typing import Final, Iterator, List, Optional
 
 from unstructured.cleaners.core import remove_punctuation
 from unstructured.logger import trace_logger
@@ -22,6 +23,47 @@ from unstructured.nlp.tokenize import pos_tag, sent_tokenize, word_tokenize
 POS_VERB_TAGS: Final[List[str]] = ["VB", "VBG", "VBD", "VBN", "VBP", "VBZ"]
 ENGLISH_WORD_SPLIT_RE = re.compile(r"[\s\-,.!?_\/]+")
 NON_LOWERCASE_ALPHA_RE = re.compile(r"[^a-z]")
+
+
+# NOTE(shlokbam): Vowel signs, viramas and anusvaras in Indic scripts such as Devanagari and
+# Bengali are combining marks, not letters, so `"हिंदी".isalpha()` is False. Treat them as
+# part of the word they belong to. A mark counts only when it is attached to a letter, so the
+# variation selector (U+FE0F) and keycap (U+20E3) marks in emoji like "⭐️" and "1️⃣" do not.
+def _iter_letter_flags(text: str) -> Iterator[bool]:
+    """Yield, for each non-space character of `text`, whether it counts as a letter.
+
+    A letter counts. A combining mark (Unicode category M*) counts only when the previous
+    non-space character counted. Anything else does not count. Only that one flag is kept, so
+    memory use does not grow with the length of `text`.
+    """
+    category = unicodedata.category
+    counts = False
+    for char in text:
+        if char.isspace():
+            continue
+        if char.isalpha():
+            counts = True
+        elif category(char)[0] != "M":
+            counts = False
+        yield counts
+
+
+def _is_word(token: str) -> bool:
+    """True if `token` is letters and the combining marks attached to them, starting with a
+    letter."""
+    flags = _iter_letter_flags(token)
+    return next(flags, False) and all(flags)
+
+
+def _is_capitalized(word: str) -> bool:
+    """True if `word` is title-case or all caps, ignoring its combining marks.
+
+    `str.istitle()` treats a combining mark as uncased, so a decomposed (NFD) "École" would not
+    count as title-case while the composed (NFC) one does.
+    """
+    if not word.isalpha():
+        word = "".join(char for char in word if unicodedata.category(char)[0] != "M")
+    return word.istitle() or word.isupper()
 
 
 def is_possible_narrative_text(
@@ -66,6 +108,14 @@ def is_possible_narrative_text(
     if "eng" in languages and language_checks and not contains_english_word(text):
         return False
 
+    # -- Cheap character scan first: `exceeds_cap_ratio` runs the spaCy pipeline, and both checks
+    # -- only ever return False, so their order doesn't change the result. --
+    non_alpha_threshold = float(
+        os.environ.get("UNSTRUCTURED_NARRATIVE_TEXT_NON_ALPHA_THRESHOLD", non_alpha_threshold),
+    )
+    if under_non_alpha_ratio(text, threshold=non_alpha_threshold):
+        return False
+
     # NOTE(robinson): it gets read in from the environment as a string so we need to
     # cast it to a float
     cap_threshold = float(
@@ -73,12 +123,6 @@ def is_possible_narrative_text(
     )
     if exceeds_cap_ratio(text, threshold=cap_threshold):
         trace_logger.detail(f"Not narrative. Text exceeds cap ratio {cap_threshold}:\n\n{text}")  # type: ignore # noqa: E501
-        return False
-
-    non_alpha_threshold = float(
-        os.environ.get("UNSTRUCTURED_NARRATIVE_TEXT_NON_ALPHA_THRESHOLD", non_alpha_threshold),
-    )
-    if under_non_alpha_ratio(text, threshold=non_alpha_threshold):
         return False
 
     if "eng" in languages and (sentence_count(text, 3) < 2) and (not contains_verb(text)):
@@ -162,6 +206,42 @@ def is_possible_title(
     return True
 
 
+def is_nlp_candidate(text: str) -> bool:
+    """False when both the narrative-text and title checks reject `text` before reaching spaCy.
+
+    Lets a caller leave such text out of an NLP batch. This only decides what is worth batching,
+    not how text is classified. It mirrors the default arguments of `is_possible_narrative_text`
+    and `is_possible_title`, along with the environment variables that override them.
+    """
+    if not text or text.isnumeric():
+        return False
+    try:
+        narrative_threshold = float(
+            os.environ.get("UNSTRUCTURED_NARRATIVE_TEXT_NON_ALPHA_THRESHOLD", 0.5)
+        )
+        title_threshold = float(os.environ.get("UNSTRUCTURED_TITLE_NON_ALPHA_THRESHOLD", 0.5))
+        title_max_word_length = int(os.environ.get("UNSTRUCTURED_TITLE_MAX_WORD_LENGTH", 12))
+    except ValueError:
+        # -- Leave an invalid setting to the check that uses it, which may not run for this text --
+        return True
+    language_checks = os.environ.get("UNSTRUCTURED_LANGUAGE_CHECKS", "").lower() == "true"
+    if language_checks and not contains_english_word(text):
+        return False
+    if not under_non_alpha_ratio(text, threshold=narrative_threshold):
+        return True
+
+    # -- Only the title check can still reach spaCy, and only when its threshold is lower --
+    if title_threshold >= narrative_threshold or under_non_alpha_ratio(
+        text, threshold=title_threshold
+    ):
+        return False
+    return not (
+        text.endswith(",")
+        or len(text.split(" ")) > title_max_word_length
+        or (text.isupper() and ENDS_IN_PUNCT_RE.search(text) is not None)
+    )
+
+
 def is_bulleted_text(text: str) -> bool:
     """Checks to see if the section of text is part of a bulleted list."""
     return UNICODE_BULLETS_RE.match(text.strip()) is not None
@@ -239,7 +319,7 @@ def sentence_count(text: str, min_length: Optional[int] = None) -> int:
 
 
 def under_non_alpha_ratio(text: str, threshold: float = 0.5):
-    """Checks if the proportion of non-alpha characters in the text snippet exceeds a given
+    """Checks if the proportion of letters in the text snippet is under a given
     threshold. This helps prevent text like "-----------BREAK---------" from being tagged
     as a title or narrative text. The ratio does not count spaces.
 
@@ -248,19 +328,17 @@ def under_non_alpha_ratio(text: str, threshold: float = 0.5):
     text
         The input string to test
     threshold
-        If the proportion of non-alpha characters exceeds this threshold, the function
-        returns False
+        If the proportion of letters is below this threshold, the function
+        returns True. Empty and whitespace-only text returns False.
     """
     if not text:
         return False
 
     alpha_count = 0
     total_count = 0
-    for char in text:
-        if not char.isspace():
-            total_count += 1
-            if char.isalpha():
-                alpha_count += 1
+    for counts in _iter_letter_flags(text):
+        total_count += 1
+        alpha_count += counts
 
     return ((alpha_count / total_count) < threshold) if total_count > 0 else False
 
@@ -291,14 +369,14 @@ def exceeds_cap_ratio(text: str, threshold: float = 0.5) -> bool:
     # ex. world_tokenize("ITEM 1. Financial Statements (Unaudited)")
     #     = ['ITEM', '1', '.', 'Financial', 'Statements', '(', 'Unaudited', ')'],
     # however, "ITEM 1. Financial Statements (Unaudited)" is Title, not NarrativeText
-    tokens = [tk for tk in word_tokenize(text) if tk.isalpha()]
+    tokens = [tk for tk in word_tokenize(text) if _is_word(tk)]
 
     # NOTE(jay-ylee) - If word_tokenize(text) is empty, return must be True to
     # avoid being misclassified as Narrative Text.
     if len(tokens) == 0:
         return True
 
-    capitalized = sum([word.istitle() or word.isupper() for word in tokens])
+    capitalized = sum([_is_capitalized(word) for word in tokens])
     ratio = capitalized / len(tokens)
     return ratio > threshold
 

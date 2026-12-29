@@ -6,10 +6,11 @@ from __future__ import annotations
 
 import base64
 import io
+import re
 import sys
 import tempfile
 import zlib
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 from zipfile import ZipFile
@@ -23,6 +24,7 @@ import pytest
 from pandas.io.excel._openpyxl import OpenpyxlReader
 from pytest_mock import MockerFixture
 
+import unstructured.partition.xlsx as xlsx_module
 from test_unstructured.partition.test_constants import (
     EXPECTED_TABLE_XLSX,
     EXPECTED_TEXT_XLSX,
@@ -160,10 +162,6 @@ def test_partition_xlsx_reads_each_cell_as_written(
         assert not trailing
         rows.append(("-1e+23", "", "", "", "", "", "", "", ""))
 
-    # A date column inferred by Pandas renders missing dates as NaT, as on main.
-    if include_header:
-        rows = [(*row[:7], "NaT", row[8]) if i > 1 else row for i, row in enumerate(rows)]
-
     assert table.text == " ".join(cell for row in rows for cell in row if cell)
     if infer_table_structure:
         html_rows = [
@@ -173,6 +171,91 @@ def test_partition_xlsx_reads_each_cell_as_written(
         assert table.metadata.text_as_html == "<table>" + "".join(html_rows) + "</table>"
     else:
         assert table.metadata.text_as_html is None
+
+
+_REPEATED_LABEL_ROWS = (
+    ("Code", "Amount", None, "Amount", "Amount.1", 1.5, 2, 1.5),
+    ("A-1", "12.30", "x", "14.10", "00001", "a", "b", "c"),
+)
+
+
+@pytest.fixture(params=["xlsx", "xls"])
+def repeated_label_workbook(request: FixtureRequest) -> bytes:
+    if request.param == "xls":
+        # -- generated from `_REPEATED_LABEL_ROWS` the way `mixed_cell_workbook` describes --
+        return zlib.decompress(
+            base64.b64decode(
+                "eNrtWE1oE0EU/mbzs0lM0qSmYiuUULBqrSGxHry02yjak6XVg0UFzd9BUhMJEdSL1ZqjIHhSvBR68VL1"
+                "4g8q6M2DUNGDIAiJHj0JFjy0Wd+87C6J9tCAFi37LfPmvTfz5r3dmTezu28Xw9W5hz01/IIROFDXvXA3"
+                "6QQVrymEQO26Llmz9lDRbfxX8HpoIt0uPAu8UeUcyvmuQcED5yuiwGcqp3Ae48VCLrqOOMAxpISMYZio"
+                "wF3SBNHNUXUyzTDdzPQ+93zOdJQ1N5gOU9+qOIFFbXxgv7GKp5Q+bgtCjvuYbT6yJoEuvJar+MpN0ejr"
+                "QrJ0NjX9bzb0Ov2YB83bWK6QK6Wmq4jQBM5jSY8C381MfRm19eurFyD9j1a9uor+luIEZqCf4QVeQQBL"
+                "DtniwrFyMZNfxiT8JG6iQh0PFrM5Ss/kueKFQtljMrEEmST3JFy0evfGhuK0Qi5Kfl8sEac6TkiQLkUl"
+                "TSXjk5s4J32oJekDnAx+oll0MB/mlAjRtr5879u7I+kJ7TRrZnijbxwH2+UdQMdVaUHGQW5RYB4HA8zv"
+                "ZnqNR93GfA/TCN0p1f0TXQZzeJb7XOfWfhphiPFe29HE7yS+8nXySW/li7aL+IWx2uXIwgdtDn10PGXJ"
+                "Xl6zGBSD4s5tiaeaWQtj6/jEtPu3bcSjhIzYdePM68AKfMyGmTYk+XSEJTlaJKfx5F5gK89lGCcVae3j"
+                "MSSvsh+xih/BfRzGWIL9OC1JIcllSdKr25KkV9WSpFePJblJ8lqSasQyonTiEU/VaNMh74MNGzZs2LBh"
+                "w4aNDQxhvK47Gt8Y/HopXypV47/OCpW6/Ztkw+IoinSV6cP0EApUl3CprfWzBS5hjiXWaGP+L5Q4Tt5L"
+                "yCPNceTbXr/0OSea72fNhqE/l0Lt+q+3E+df9v8THrTTWw=="
+            )
+        )
+
+    workbook = openpyxl.Workbook()
+    for row in _REPEATED_LABEL_ROWS:
+        workbook.active.append(row)
+    stream = io.BytesIO()
+    workbook.save(stream)
+    return stream.getvalue()
+
+
+@pytest.mark.parametrize("find_subtable", [True, False])
+def test_partition_xlsx_keeps_a_repeated_header_label_as_written(
+    repeated_label_workbook: bytes, find_subtable: bool
+):
+    (table,) = partition_xlsx(
+        file=io.BytesIO(repeated_label_workbook), find_subtable=find_subtable, include_header=True
+    )
+
+    assert table.text == (
+        "Code Amount Unnamed: 2 Amount Amount.1 1.5 2 1.5 A-1 12.30 x 14.10 00001 a b c"
+    )
+    assert table.metadata.text_as_html == (
+        "<table><tr><td>Code</td><td>Amount</td><td>Unnamed: 2</td><td>Amount</td>"
+        "<td>Amount.1</td><td>1.5</td><td>2</td><td>1.5</td></tr>"
+        "<tr><td>A-1</td><td>12.30</td><td>x</td><td>14.10</td>"
+        "<td>00001</td><td>a</td><td>b</td><td>c</td></tr></table>"
+    )
+
+
+def test_partition_xlsx_keeps_a_repeated_header_label_when_a_later_row_is_wider_than_the_header():
+    book = openpyxl.Workbook()
+    for row in [["Amount", "Amount"], [1, 2], [3, 4, 5]]:
+        book.active.append(row)
+    stream = io.BytesIO()
+    book.save(stream)
+
+    (table,) = partition_xlsx(file=stream, include_header=True)
+
+    assert table.text == "Amount Amount Unnamed: 2 1 2 3 4 5"
+
+
+@pytest.mark.parametrize("find_subtable", [True, False])
+def test_partition_xlsx_leaves_a_missing_date_empty_under_a_header(find_subtable: bool):
+    book = openpyxl.Workbook()
+    book.active.append(["Invoice", "Paid on", "Amount"])
+    book.active.append(["INV-1", datetime(2024, 1, 5), 1200])
+    book.active.append(["INV-2", None, 980])
+    stream = io.BytesIO()
+    book.save(stream)
+
+    (table,) = partition_xlsx(file=stream, find_subtable=find_subtable, include_header=True)
+
+    assert table.text == "Invoice Paid on Amount INV-1 2024-01-05 1200 INV-2 980"
+    assert table.metadata.text_as_html == (
+        "<table><tr><td>Invoice</td><td>Paid on</td><td>Amount</td></tr>"
+        "<tr><td>INV-1</td><td>2024-01-05</td><td>1200</td></tr>"
+        "<tr><td>INV-2</td><td/><td>980</td></tr></table>"
+    )
 
 
 @pytest.mark.parametrize("find_subtable", [False, True])
@@ -362,6 +445,109 @@ def test_partition_xlsx_from_file_with_header():
 def test_partition_xlsx_password_protected_raises_exception():
     with pytest.raises(UnprocessableEntityError):
         partition_xlsx(filename="example-docs/password_protected.xlsx")
+
+
+@pytest.mark.parametrize(
+    ("element", "replacement"),
+    [
+        # -- openpyxl raises TypeError for the first two, then IndexError and ValueError --
+        ("fills", "<fills><fill/><fill/></fills>"),
+        ("cellStyles", '<cellStyles><cellStyle xfId="0"/></cellStyles>'),
+        ("fonts", "<fonts/>"),
+        ("borders", '<borders><border><left style="unknown"/></border></borders>'),
+    ],
+)
+@pytest.mark.parametrize("find_subtable", [True, False])
+def test_partition_xlsx_reads_a_workbook_with_cell_styles_openpyxl_rejects(
+    tmp_path: Path, find_subtable: bool, element: str, replacement: str
+):
+    file_path = _write_xlsx(
+        tmp_path,
+        {
+            "Orders": {
+                (1, 1): "Order",
+                (1, 2): "Date",
+                (1, 3): "Units",
+                (2, 1): "A1",
+                (2, 2): datetime(2026, 3, 1),
+                (2, 3): 46082,
+            }
+        },
+    )
+    expected = partition_xlsx(file_path, find_subtable=find_subtable)
+    # -- a date and a number are told apart only by the number format --
+    assert expected[0].text == "Order Date Units A1 2026-03-01 00:00:00 46082"
+    file = _replace_in_styles(file_path, element, replacement)
+    with pytest.raises((IndexError, TypeError, ValueError)):
+        openpyxl.load_workbook(file)
+
+    elements = partition_xlsx(file=file, find_subtable=find_subtable)
+
+    assert [e.text for e in elements] == [e.text for e in expected]
+    assert [e.metadata.text_as_html for e in elements] == [
+        e.metadata.text_as_html for e in expected
+    ]
+
+
+def test_partition_xlsx_keeps_a_custom_date_format_when_openpyxl_rejects_the_cell_styles(
+    tmp_path: Path,
+):
+    workbook = openpyxl.Workbook()
+    worksheet = workbook.active
+    assert worksheet is not None
+    for row in (["Order", "Date", "Price"], ["A1", 46082, 46082]):
+        worksheet.append(row)
+    worksheet["B2"].number_format = 'dd "de" mmmm'
+    worksheet["C2"].number_format = '#,##0.00 "EUR"'
+    file_path = str(tmp_path / "workbook.xlsx")
+    workbook.save(file_path)
+
+    elements = partition_xlsx(file=_replace_in_styles(file_path, "fills", "<fills><fill/></fills>"))
+
+    text = elements[0].text
+    assert text.startswith("Order Date Price A1 2026-03-01")
+    assert text.endswith(" 46082")
+
+
+def test_partition_xlsx_reads_dates_when_a_cell_style_has_alternate_versions(tmp_path: Path):
+    """Hancom Office wraps some cell styles in `mc:AlternateContent`."""
+    file_path = _write_xlsx(
+        tmp_path,
+        {
+            "Orders": {
+                (1, 1): "Order",
+                (1, 2): "Date",
+                (1, 3): "Units",
+                (2, 1): "A1",
+                (2, 2): datetime(2026, 3, 1),
+                (2, 3): 46082,
+            }
+        },
+    )
+    file = _replace_in_styles(
+        file_path,
+        "cellXfs",
+        "<cellXfs>"
+        '<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">'
+        '<mc:Choice Requires="hs"><xf numFmtId="0"/></mc:Choice>'
+        '<mc:Fallback><xf numFmtId="0"/></mc:Fallback>'
+        "</mc:AlternateContent>"
+        '<xf numFmtId="22"/>'
+        "</cellXfs>"
+        "<fills><fill/></fills>",
+    )
+
+    elements = partition_xlsx(file=file)
+
+    assert elements[0].text == "Order Date Units A1 2026-03-01 00:00:00 46082"
+
+
+def test_partition_xlsx_still_raises_when_the_cell_styles_are_not_the_problem(tmp_path: Path):
+    file_path = _write_xlsx(tmp_path, {"Sheet": {(1, 1): "a", (1, 2): "b"}})
+    file = _replace_in_part(file_path, "xl/worksheets/sheet1.xml", 'r="B1"', 'r="B"')
+
+    with pytest.raises(ValueError, match="invalid literal"):
+        partition_xlsx(file=file)
 
 
 def test_partition_xlsx_reads_xls_whose_workbook_stream_ends_in_padding():
@@ -711,6 +897,41 @@ def test_partition_xlsx_with_find_subtables_False_emits_one_Table_element_per_wo
     ]
 
 
+@pytest.mark.parametrize("infer_table_structure", [True, False])
+@pytest.mark.parametrize("find_subtable", [True, False])
+def test_partition_xlsx_emits_no_element_for_a_blank_worksheet(
+    find_subtable: bool, infer_table_structure: bool
+):
+    workbook = openpyxl.Workbook()
+    workbook.active.title = "Empty"
+    data_sheet = workbook.create_sheet("Data")
+    data_sheet.append(["Team", "Cups"])
+    data_sheet.append(["Blues", 1])
+    file = io.BytesIO()
+    workbook.save(file)
+    file.seek(0)
+
+    elements = partition_xlsx(
+        file=file, find_subtable=find_subtable, infer_table_structure=infer_table_structure
+    )
+
+    assert elements == [Table("Team Cups Blues 1")]
+    assert elements[0].metadata.page_name == "Data"
+    assert elements[0].metadata.page_number == 2
+
+
+def test_partition_xlsx_with_find_subtable_False_keeps_a_header_only_worksheet():
+    workbook = openpyxl.Workbook()
+    workbook.active.append(["Team", "Cups"])
+    file = io.BytesIO()
+    workbook.save(file)
+    file.seek(0)
+
+    elements = partition_xlsx(file=file, find_subtable=False, include_header=True)
+
+    assert elements == [Table("Team Cups")]
+
+
 def test_partition_xlsx_with_find_subtables_False_and_infer_table_structure_False_works():
     elements = partition_xlsx(
         "example-docs/stanley-cups.xlsx", find_subtable=False, infer_table_structure=False
@@ -725,6 +946,72 @@ def test_partition_xlsx_with_find_subtables_False_and_infer_table_structure_Fals
         ),
     ]
     assert all(e.metadata.text_as_html is None for e in elements)
+
+
+@pytest.mark.parametrize("find_subtable", [True, False])
+@pytest.mark.parametrize("include_header", [True, False])
+def test_partition_xlsx_reads_a_line_break_or_tab_in_a_cell_as_whitespace(
+    tmp_path: Path, find_subtable: bool, include_header: bool
+):
+    file_path = _write_xlsx(
+        tmp_path,
+        {
+            "Sheet": {
+                (1, 1): "Item",
+                (1, 2): "Notes",
+                (2, 1): "Widget",
+                (2, 2): "first line\nsecond line",
+                (3, 1): "Gadget\tA",
+                (3, 2): "a\r\nb",
+            }
+        },
+    )
+
+    (table,) = partition_xlsx(file_path, find_subtable=find_subtable, include_header=include_header)
+
+    assert table.text == "Item Notes Widget first line second line Gadget A a b"
+    assert table.metadata.text_as_html is not None
+    assert "\\n" not in table.metadata.text_as_html
+    assert "\\t" not in table.metadata.text_as_html
+    assert "\\r" not in table.metadata.text_as_html
+    assert "<td>first line second line</td>" in table.metadata.text_as_html
+    assert "<td>Gadget A</td>" in table.metadata.text_as_html
+
+
+@pytest.mark.parametrize(
+    ("cells", "expected_text", "expected_html"),
+    [
+        # -- literal backslash sequences stay literal beside real line breaks and tabs --
+        (
+            {(1, 1): "A", (1, 2): "B", (2, 1): "a\nb\tc", (2, 2): r"path\nfile\tname"},
+            r"A B a b c path\nfile\tname",
+            r"<tr><td>a b c</td><td>path\nfile\tname</td></tr>",
+        ),
+        # -- a cell holding only a line break renders as an empty cell --
+        (
+            {(1, 1): "A", (1, 2): "B", (2, 1): "x", (2, 2): "\n"},
+            "A B x",
+            "<tr><td>x</td><td/></tr>",
+        ),
+        # -- a wrapped header cell is joined with a space like a body cell --
+        (
+            {(1, 1): "Unit\nprice", (1, 2): "Qty", (2, 1): "3", (2, 2): "4"},
+            "Unit price Qty 3 4",
+            "<tr><td>Unit price</td><td>Qty</td></tr>",
+        ),
+    ],
+    ids=["literal-backslash", "control-only-cell", "wrapped-header"],
+)
+def test_partition_xlsx_cell_whitespace_edge_cases(
+    tmp_path: Path, cells: dict[tuple[int, int], Any], expected_text: str, expected_html: str
+):
+    file_path = _write_xlsx(tmp_path, {"Sheet": cells})
+
+    (table,) = partition_xlsx(file_path, include_header=True)
+
+    assert table.text == expected_text
+    assert table.metadata.text_as_html is not None
+    assert expected_html in table.metadata.text_as_html
 
 
 # ------------------------------------------------------------------------------------------------
@@ -1276,6 +1563,152 @@ def test_sparse_xlsx_existing_workbook_output_matches_legacy(filename, monkeypat
     assert actual == expected
 
 
+def test_partition_xlsx_does_not_link_an_element_to_a_title_on_another_worksheet(tmp_path: Path):
+    file_path = _write_xlsx(
+        tmp_path,
+        {
+            "Sales": {
+                (1, 1): "Sales 2025",
+                (3, 1): "Region",
+                (3, 2): "Euro",
+                (4, 1): "North",
+                (4, 2): 10,
+                (6, 1): "Notes on sales",
+            },
+            "Staff": {(1, 1): "Name", (1, 2): "Role", (2, 1): "Ann", (2, 2): "Engineer"},
+        },
+    )
+
+    sales_title, sales_table, notes_title, staff_table = partition_xlsx(file_path)
+
+    assert isinstance(sales_title, Title)
+    assert isinstance(notes_title, Title)
+    assert isinstance(staff_table, Table)
+    assert sales_table.metadata.parent_id == sales_title.id
+    assert staff_table.metadata.page_name == "Staff"
+    assert staff_table.metadata.parent_id is None
+
+
+def _write_date_cells(tmp_path: Path, rows: list[list[Any]], number_format: str | None) -> str:
+    """Write `rows` to the only worksheet, with `number_format` on each date when it is given."""
+    workbook = openpyxl.Workbook()
+    worksheet = workbook.active
+    assert worksheet is not None
+    for row in rows:
+        worksheet.append(row)
+    for cell in (c for row in worksheet.iter_rows() for c in row if c.is_date and number_format):
+        cell.number_format = number_format  # pyright: ignore
+    file_path = str(tmp_path / "dates.xlsx")
+    workbook.save(file_path)
+    return file_path
+
+
+@pytest.mark.parametrize("find_subtable", [True, False])
+@pytest.mark.parametrize(
+    "number_format",
+    [
+        None,
+        "mm-dd-yy",
+        "DD/MM/YYYY",
+        "[$-409]d-mmm-yy;@",
+        "[$-F800]dddd, mmmm dd, yyyy",
+        'd "hs" m',
+    ],
+)
+def test_partition_xlsx_writes_a_date_without_a_time(
+    tmp_path: Path, number_format: str | None, find_subtable: bool
+):
+    rows = [["Date", "Paid"], [date(2026, 1, 2), 5], [None, 6], [date(2026, 1, 3), 7]]
+    file_path = _write_date_cells(tmp_path, rows, number_format)
+
+    (table,) = partition_xlsx(file_path, find_subtable=find_subtable)
+
+    assert table.text == "Date Paid 2026-01-02 5 6 2026-01-03 7"
+    assert table.metadata.text_as_html == (
+        "<table><tr><td>Date</td><td>Paid</td></tr><tr><td>2026-01-02</td><td>5</td></tr>"
+        "<tr><td/><td>6</td></tr><tr><td>2026-01-03</td><td>7</td></tr></table>"
+    )
+
+
+def test_partition_xlsx_writes_a_date_outside_a_table_without_a_time(tmp_path: Path):
+    file_path = _write_date_cells(tmp_path, [["Report"], [date(2026, 1, 2)]], None)
+
+    assert [e.text for e in partition_xlsx(file_path)] == ["Report", "2026-01-02"]
+
+
+@pytest.mark.parametrize(
+    ("value", "number_format"),
+    [
+        (datetime(2026, 1, 2), "yyyy-mm-dd hh:mm"),
+        (datetime(2026, 1, 2), 'yyyy-mm-dd "at" h AM/PM'),
+        # -- the value picks the section, and the one for this date shows a time --
+        (datetime(2026, 1, 2), "[<1]yyyy-mm-dd;yyyy-mm-dd hh:mm"),
+        # -- a time the format hides is still in the file --
+        (datetime(2026, 1, 2, 15, 30), "yyyy-mm-dd"),
+    ],
+)
+def test_partition_xlsx_keeps_the_time_of_a_point_in_time(
+    tmp_path: Path, value: datetime, number_format: str
+):
+    file_path = _write_date_cells(tmp_path, [["When", "Paid"], [value, 5]], number_format)
+
+    (table,) = partition_xlsx(file_path)
+
+    assert table.text == f"When Paid {value:%Y-%m-%d %H:%M:%S} 5"
+
+
+def test_partition_xlsx_does_not_parse_a_number_format_longer_than_excel_allows(tmp_path: Path):
+    # -- matching the unclosed brackets of such a format takes quadratic time --
+    rows = [["Date", "Paid"], *([date(2026, 1, day), day] for day in range(1, 4))]
+    file_path = _write_date_cells(tmp_path, rows, "d" + "[" * 10_000)
+
+    (table,) = partition_xlsx(file_path)
+
+    assert table.text == (
+        "Date Paid 2026-01-01 00:00:00 1 2026-01-02 00:00:00 2 2026-01-03 00:00:00 3"
+    )
+
+
+def test_partition_xlsx_reads_a_date_whose_style_is_not_in_the_workbook(tmp_path: Path):
+    file_path = _write_date_cells(tmp_path, [["Date", "Paid"], [date(2026, 1, 2), 5]], None)
+    broken_file_path = str(tmp_path / "broken.xlsx")
+    with ZipFile(file_path) as source, ZipFile(broken_file_path, "w") as target:
+        for name in source.namelist():
+            content = source.read(name)
+            if name == "xl/worksheets/sheet1.xml":
+                content, count = re.subn(
+                    rb'<c r="A2"[^>]*>.*?</c>',
+                    b'<c r="A2" s="99" t="d"><v>2026-01-02T00:00:00</v></c>',
+                    content,
+                )
+                assert count == 1
+            target.writestr(name, content)
+
+    (table,) = partition_xlsx(broken_file_path)
+
+    assert table.text == "Date Paid 2026-01-02 00:00:00 5"
+
+
+def test_partition_xlsx_parses_each_number_format_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    parsed: list[str] = []
+    is_date_only_format = xlsx_module._is_date_only_format
+
+    def spy(number_format: str) -> bool:
+        parsed.append(number_format)
+        return is_date_only_format(number_format)
+
+    monkeypatch.setattr(xlsx_module, "_is_date_only_format", spy)
+    rows = [["Date", "Paid"], *([date(2026, 1, day), day] for day in range(1, 4))]
+    file_path = _write_date_cells(tmp_path, rows, "dd/mm/yyyy")
+
+    (table,) = partition_xlsx(file_path)
+
+    assert table.text == "Date Paid 2026-01-01 1 2026-01-02 2 2026-01-03 3"
+    assert parsed == ["dd/mm/yyyy"]
+
+
 # ------------------------------------------------------------------------------------------------
 # MODULE-LEVEL FIXTURES
 # ------------------------------------------------------------------------------------------------
@@ -1292,3 +1725,25 @@ def _write_xlsx(tmp_path: Path, sheets: dict[str, dict[tuple[int, int], Any]]) -
     file_path = str(tmp_path / "workbook.xlsx")
     workbook.save(file_path)
     return file_path
+
+
+def _replace_in_styles(file_path: str, element: str, replacement: str) -> io.BytesIO:
+    """The workbook at `file_path` with `replacement` instead of `element` in its stylesheet."""
+    return _replace_in_part(
+        file_path, "xl/styles.xml", rf"<{element}\b.*?</{element}>", replacement
+    )
+
+
+def _replace_in_part(file_path: str, part: str, pattern: str, replacement: str) -> io.BytesIO:
+    """The workbook at `file_path` with the match of `pattern` in `part` replaced."""
+    file = io.BytesIO()
+    with ZipFile(file_path) as source, ZipFile(file, "w") as target:
+        for name in source.namelist():
+            content = source.read(name)
+            if name == part:
+                xml, count = re.subn(pattern, replacement, content.decode(), flags=re.DOTALL)
+                assert count == 1
+                content = xml.encode()
+            target.writestr(name, content)
+    file.seek(0)
+    return file
