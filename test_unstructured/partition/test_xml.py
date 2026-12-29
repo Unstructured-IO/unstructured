@@ -504,6 +504,39 @@ def test_partition_xml_keeps_a_sentence_whole_when_a_reference_is_next_to_an_inl
     assert [e.text for e in elements] == [expected_text, "Second."]
 
 
+_XHTML_DOCTYPE = (
+    '<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN"'
+    ' "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd">'
+)
+
+_CONTENT_WITH_A_SPACE_ENTITY = [
+    # -- alone in an element next to another inline element, inside a sentence --
+    ("<p>Total: <span><b>5</b><i>&nbsp;</i></span> items.</p>", ["Total: 5&nbsp; items."]),
+    ("<p>Total: <span><i>&nbsp;</i><b>5</b></span> items.</p>", ["Total: &nbsp;5 items."]),
+    ("<p>Total: <span><b>5</b>&nbsp;</span> items.</p>", ["Total: 5&nbsp; items."]),
+    # -- alone between blocks, or in a block of its own --
+    ("<p>One.</p>&nbsp;<p>Two.</p>", ["One.", "Two."]),
+    ("<p>One.</p><p>&nbsp;</p><p>Two.</p>", ["One.", "Two."]),
+    ("<table><tr><td>A</td><td>&nbsp;</td><td>B</td></tr></table>", ["A", "B"]),
+    # -- next to a reference that is content --
+    ("<p>&copy;&nbsp;&reg;</p><p>Two.</p>", ["&copy;&nbsp;&reg;", "Two."]),
+    # -- the other space entities of XHTML --
+    ("<p>One.</p>&ensp;<p>Two.</p>&emsp;<p>Three.</p>&thinsp;", ["One.", "Two.", "Three."]),
+]
+
+
+@pytest.mark.parametrize("xml_path", [None, "."])
+@pytest.mark.parametrize(("content", "expected_texts"), _CONTENT_WITH_A_SPACE_ENTITY)
+def test_partition_xml_does_not_count_a_space_entity_as_content(
+    content: str, expected_texts: list[str], xml_path: str | None
+):
+    xml_text = f"{_XHTML_DOCTYPE}<html><body>{content}</body></html>"
+
+    elements = partition_xml(text=xml_text, xml_path=xml_path)
+
+    assert [e.text for e in elements] == expected_texts
+
+
 class _TrickleFile(io.RawIOBase):
     """A file whose reads return at most `size` bytes, so text is split across parser reads."""
 
@@ -579,6 +612,18 @@ def test_partition_xml_keeps_a_sentence_whole_wherever_the_parser_reads_end(
     texts = list(get_leaf_elements(None, _TrickleFile(xml, read_size), None, None))
 
     assert texts == [expected_text, "Second."]
+
+
+@pytest.mark.parametrize("read_size", [1, 2, 3, 7])
+@pytest.mark.parametrize(("content", "expected_texts"), _CONTENT_WITH_A_SPACE_ENTITY)
+def test_partition_xml_does_not_count_a_space_entity_wherever_the_parser_reads_end(
+    content: str, expected_texts: list[str], read_size: int
+):
+    xml = f"{_XHTML_DOCTYPE}<html><body>{content}</body></html>".encode()
+
+    texts = list(get_leaf_elements(None, _TrickleFile(xml, read_size), None, None))
+
+    assert texts == expected_texts
 
 
 def test_partition_xml_does_not_join_many_blocks_because_of_an_entity_reference():

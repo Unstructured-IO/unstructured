@@ -159,6 +159,9 @@ _MAX_PENDING_PIECES = 1000
 # -- whitespace below the piece limit are not kept until the document ends either.
 _MAX_PENDING_CHARS = 1 << 20
 
+# -- The entities XHTML defines for spaces. A reference to one is whitespace, as the character is.
+_SPACE_ENTITIES = frozenset(("nbsp", "ensp", "emsp", "thinsp"))
+
 
 class _Inline:
     """The pieces of an inline child element, and whether any of them is more than whitespace.
@@ -305,14 +308,16 @@ class _Frame:
         the text around it. It is read as it is written, and the text after it is its tail. The
         parser reports no event for it, so it is read with the text or tail it follows. It counts
         as an inline child, not as text of the element, so one between two blocks does not join
-        them.
+        them. A reference to a space, like `&nbsp;`, stays in the text but is not content.
         """
         while node is not None and node.tag is etree.Entity:
             following = node.getnext()
             reference = _Run()
             reference.add_text(node.text)
+            if node.name in _SPACE_ENTITIES:
+                reference.has_text = False
             self.run.add_inline(reference)
-            self.run.refs += 1
+            self.run.refs += reference.nonblank
             self.run.add_text(node.tail)
             if self.clear:
                 self.element.remove(node)
