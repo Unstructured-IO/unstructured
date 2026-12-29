@@ -23,7 +23,12 @@ from unstructured.partition.pdf_image.pdfminer_processing import (
     bboxes1_is_almost_subregion_of_bboxes2,
 )
 from unstructured.partition.utils.config import env_config
-from unstructured.partition.utils.constants import OCR_AGENT_PADDLE, OCRMode
+from unstructured.partition.utils.constants import (
+    OCR_AGENT_PADDLE,
+    TABLE_STRUCTURE_MODEL_LYNXTSR,
+    TABLE_STRUCTURE_MODEL_TATR,
+    OCRMode,
+)
 from unstructured.partition.utils.ocr_models.ocr_interface import OCRAgent
 from unstructured.partition.utils.progress import (
     STAGE_OCR,
@@ -38,6 +43,8 @@ if TYPE_CHECKING:
     from unstructured_inference.inference.layout import DocumentLayout, PageLayout
     from unstructured_inference.inference.layoutelement import LayoutElement, LayoutElements
     from unstructured_inference.models.tables import UnstructuredTableTransformerModel
+
+    from unstructured.partition.pdf_image.lynxtsr_table_agent import LynxTSRTableAgent
 
 
 def process_data_with_ocr(
@@ -283,6 +290,7 @@ def supplement_page_layout_with_ocr(
 
     # Reject an incompatible table agent before sending OCR requests or changing the page.
     _table_ocr_agent = None
+    tables_agent = None
     if infer_table_structure:
         if table_ocr_agent is None:
             table_ocr_agent = OCRAgent.get_configured_ocr_agent_module()
@@ -299,6 +307,7 @@ def supplement_page_layout_with_ocr(
                 "locations needed to assign text to cells. Use a spatial OCR agent such "
                 "as tesseract or paddle for `table_ocr_agent`."
             )
+        tables_agent = load_tables_agent()
 
     if ocr_mode == OCRMode.FULL_PAGE.value and not _ocr_agent.page_layout_supported:
         logger.warning(
@@ -343,17 +352,11 @@ def supplement_page_layout_with_ocr(
             "must be set to `entire_page` or `individual_blocks`.",
         )
 
-    if _table_ocr_agent is not None:
-        from unstructured_inference.models import tables
-
-        tables.load_agent()
-        if tables.tables_agent is None:
-            raise RuntimeError("Unable to load table extraction agent.")
-
+    if _table_ocr_agent is not None and tables_agent is not None:
         page_layout.elements_array = supplement_element_with_table_extraction(
             elements=page_layout.elements_array,
             image=image,
-            tables_agent=tables.tables_agent,
+            tables_agent=tables_agent,
             ocr_agent=_table_ocr_agent,
             extracted_regions=extracted_regions,
         )
@@ -362,10 +365,32 @@ def supplement_page_layout_with_ocr(
 
 
 @requires_dependencies("unstructured_inference")
+def load_tables_agent() -> "UnstructuredTableTransformerModel | LynxTSRTableAgent":
+    """Load the table structure model named by the `TABLE_STRUCTURE_MODEL` setting."""
+    model_name = env_config.TABLE_STRUCTURE_MODEL
+    if model_name == TABLE_STRUCTURE_MODEL_LYNXTSR:
+        from unstructured.partition.pdf_image.lynxtsr_table_agent import get_lynxtsr_table_agent
+
+        return get_lynxtsr_table_agent()
+    if model_name != TABLE_STRUCTURE_MODEL_TATR:
+        raise ValueError(
+            f"TABLE_STRUCTURE_MODEL {model_name!r} is not supported. Use "
+            f"{TABLE_STRUCTURE_MODEL_TATR!r} or {TABLE_STRUCTURE_MODEL_LYNXTSR!r}."
+        )
+
+    from unstructured_inference.models import tables
+
+    tables.load_agent()
+    if tables.tables_agent is None:
+        raise RuntimeError("Unable to load table extraction agent.")
+    return tables.tables_agent
+
+
+@requires_dependencies("unstructured_inference")
 def supplement_element_with_table_extraction(
     elements: LayoutElements,
     image: PILImage.Image,
-    tables_agent: "UnstructuredTableTransformerModel",
+    tables_agent: "UnstructuredTableTransformerModel | LynxTSRTableAgent",
     ocr_agent,
     extracted_regions: Optional[TextRegions] = None,
 ) -> List["LayoutElement"]:
