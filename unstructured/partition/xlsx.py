@@ -154,15 +154,14 @@ def _partition_sheet(
     # Header-only sheets have no populated data cells for component detection.
     check_header = opts.find_subtable and opts.include_header
     header_only = check_header and sheet.empty and len(sheet.columns) > 0
+    header_columns: set[int] = set()
     if check_header:
-        first = next(
-            (
-                i
-                for i, name in enumerate(sheet.columns)
-                if pd.notna(name) and str(name).strip() and name != f"Unnamed: {i}"
-            ),
-            len(sheet.columns),
-        )
+        header_columns = {
+            i
+            for i, name in enumerate(sheet.columns)
+            if pd.notna(name) and str(name).strip() and name != f"Unnamed: {i}"
+        }
+        first = min(header_columns, default=len(sheet.columns))
         if header_only:
             if first == len(sheet.columns):
                 return
@@ -182,8 +181,23 @@ def _partition_sheet(
         yield Table(text=text, metadata=metadata)
         return
 
-    for component in _ConnectedComponents.from_worksheet_df(sheet):
-        subtable_parser = _SubtableParser(component.subtable)
+    components = _ConnectedComponents.from_worksheet_df(sheet)
+    for component in components:
+        subtable = component.subtable_with_headers(header_columns)
+        subtable_parser = _SubtableParser(subtable)
+
+        # -- The data rows of a block without a core-table are emitted as text. Render its headings
+        # -- first if it adds a heading that no table on the sheet shows. --
+        added_columns = component.added_heading_columns(header_columns)
+        if (
+            added_columns
+            and subtable_parser.core_table is None
+            and not added_columns.issubset(components.table_columns(header_columns))
+        ):
+            text, html = _render_table(subtable.iloc[:0], opts)
+            metadata = _get_metadata(sheet_name, page_number, opts)
+            metadata.text_as_html = html
+            yield Table(text=text, metadata=metadata)
 
         # -- emit each leading single-cell row as its own `Text`-subtype element --
         for content in subtable_parser.iter_leading_single_cell_rows_texts():
@@ -620,6 +634,28 @@ class _ConnectedComponent:
         min_x, min_y, max_x, max_y = self._extents
         return self._worksheet.iloc[min_x : max_x + 1, min_y : max_y + 1]
 
+    def columns_with_headers(self, header_columns: set[int]) -> range:
+        """Positions of this component's columns and of adjacent ones that only have a heading."""
+        top, left, _, right = self._extents
+        # -- Only the block directly below the worksheet header can touch its cells. --
+        if top == 0:
+            while left in header_columns and left - 1 in header_columns:
+                left -= 1
+            while right in header_columns and right + 1 in header_columns:
+                right += 1
+        return range(left, right + 1)
+
+    def added_heading_columns(self, header_columns: set[int]) -> set[int]:
+        """Positions of the adjacent columns that only have a heading."""
+        _, left, _, right = self._extents
+        return set(self.columns_with_headers(header_columns)) - set(range(left, right + 1))
+
+    def subtable_with_headers(self, header_columns: set[int]) -> pd.DataFrame:
+        """Include adjacent headings even when their columns have no data cells."""
+        top, _, bottom, _ = self._extents
+        columns = self.columns_with_headers(header_columns)
+        return self._worksheet.iloc[top : bottom + 1, columns.start : columns.stop]
+
     @cached_property
     def _extents(self) -> tuple[int, int, int, int]:
         """Compute bounding box of this connected component."""
@@ -653,6 +689,15 @@ class _ConnectedComponents:
     def from_worksheet_df(cls, worksheet_df: pd.DataFrame) -> Self:
         """Construct from a worksheet dataframe produced by reading Excel with pandas."""
         return cls(worksheet_df)
+
+    def table_columns(self, header_columns: set[int]) -> set[int]:
+        """Positions of all columns that appear in a table, whether or not they have values."""
+        return {
+            column
+            for component in self
+            if _SubtableParser(component.subtable).core_table is not None
+            for column in component.columns_with_headers(header_columns)
+        }
 
     @cached_property
     def _connected_components(self) -> list[_ConnectedComponent]:
