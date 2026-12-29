@@ -7,8 +7,8 @@ from __future__ import annotations
 
 from copy import copy
 from functools import cached_property
-from itertools import chain, groupby
-from typing import Iterable, Iterator, Optional
+from itertools import groupby
+from typing import Callable, Iterable, Iterator, Optional
 
 from unstructured.chunking.base import (
     BoundaryPredicate,
@@ -115,9 +115,10 @@ def chunk_by_title(
 
         Text on either side is chunked independently, without overlap across skipped elements.
         A passed-through element keeps its `parent_id` only if that parent was passed through
-        earlier. With `include_orig_elements=True`, a run containing only textless elements
-        also passes through, since no chunk can hold its originals. With
-        `include_orig_elements=False`, explicitly select `"Image"` to retain textless images.
+        earlier. With `include_orig_elements=True`, elements that produce no chunk also pass
+        through in order. These can include images next to tables, empty tables and page breaks
+        with no text. With `include_orig_elements=False`, select `"Image"` explicitly to keep
+        textless images.
     skip_table_chunking
         Default: `False`. When `True`, `Table` elements are passed through unchanged without
         being split into `TableChunk` elements, regardless of their size.
@@ -232,48 +233,38 @@ def _iter_chunks_by_title(
 
     # -- Keep only IDs, not the passed-through elements or their image payloads.
     passed_ids: set[str] = set()
+
+    def pass_through(element: Element) -> Element:
+        """Keep an original element, clearing any stale parent link on a copy."""
+        element_id = element.id
+        parent_id = element.metadata.parent_id
+        if parent_id is not None and parent_id not in passed_ids:
+            element = copy(element)
+            element.metadata = copy(element.metadata)
+            element.metadata.parent_id = None
+        passed_ids.add(element_id)
+        return element
+
+    on_empty = pass_through if opts.include_orig_elements else None
     for skip, group in groupby(elements, key=should_skip):
-        if not skip and opts.include_orig_elements:
-            skip, group = _check_textless_run(group)
-        if not skip:
-            yield from _iter_section_chunks(group, opts)
-            continue
-
-        for element in group:
-            element_id = element.id
-            parent_id = element.metadata.parent_id
-            if parent_id is not None and parent_id not in passed_ids:
-                element = copy(element)
-                element.metadata = copy(element.metadata)
-                element.metadata.parent_id = None
-            passed_ids.add(element_id)
-            yield element
-            del element
-
-
-def _check_textless_run(group: Iterator[Element]) -> tuple[bool, Iterator[Element]]:
-    """Return whether the run needs passing through and replay the prefix read to find out.
-
-    Look ahead only to the first chunkable element. A table can produce a chunk from HTML alone.
-    """
-    prefix: list[Element] = []
-    for element in group:
-        prefix.append(element)
-        if element.text.strip() or isinstance(element, Table):
-            # -- Pass the iterator so chain releases the prefix as soon as it is consumed.
-            return False, chain(iter(prefix), group)
-    return True, iter(prefix)
+        if skip:
+            yield from map(pass_through, group)
+        else:
+            yield from _iter_section_chunks(group, opts, on_empty=on_empty)
 
 
 def _iter_section_chunks(
-    elements: Iterable[Element], opts: _ByTitleChunkingOptions
+    elements: Iterable[Element],
+    opts: _ByTitleChunkingOptions,
+    *,
+    on_empty: Callable[[Element], Element] | None = None,
 ) -> Iterator[Element]:
     """Chunk one uninterrupted run so combining and overlap cannot cross a skipped element."""
     pre_chunks = PreChunkCombiner(
         PreChunker.iter_pre_chunks(elements, opts), opts=opts
     ).iter_combined_pre_chunks()
 
-    yield from _iter_pre_chunk_outputs(pre_chunks)
+    yield from _iter_pre_chunk_outputs(pre_chunks, on_empty=on_empty)
 
 
 class _ByTitleChunkingOptions(ChunkingOptions):
