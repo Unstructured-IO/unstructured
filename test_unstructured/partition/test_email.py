@@ -886,6 +886,17 @@ def test_partition_email_uses_the_declared_encoding_of_an_HTML_attachment(
             '<html><meta charset="euc-kr"><p>Room 7: 똠</p></html>'.encode("cp949"),
             "Room 7: 똠",
         ),
+        # -- "€" is a control character in ISO-8859-9 and ISO-8859-11 --
+        (
+            "html",
+            '<html><meta charset="iso-8859-9"><p>Işık: 5 €</p></html>'.encode("cp1254"),
+            "Işık: 5 €",
+        ),
+        (
+            "html",
+            '<html><meta charset="iso-8859-11"><p>ราคา: 5 €</p></html>'.encode("cp874"),
+            "ราคา: 5 €",
+        ),
         # -- XML is read in exactly the encoding it declares: 0x92 is a control character here --
         (
             "xml",
