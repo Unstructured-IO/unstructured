@@ -645,17 +645,20 @@ class _PptxPartitioner:
             or slide_height is None
         ):
             return None
+        scale_x = scale_y = 1.0
         node = shape._element
         while (parent := node.getparent()) is not None and parent.tag == qn("p:grpSp"):
-            transform = _group_transform(parent)
-            if transform is None:
+            t = _group_transform(parent)
+            if t is None or t.rotation or t.flip_h or t.flip_v:
                 return None
-            off_x, off_y, ext_x, ext_y, child_x, child_y, child_w, child_h = transform
-            left = off_x + (left - child_x) * ext_x / child_w
-            top = off_y + (top - child_y) * ext_y / child_h
-            width = width * ext_x / child_w
-            height = height * ext_y / child_h
+            sx, sy = t.ext_cx / t.ch_ext_cx, t.ext_cy / t.ch_ext_cy
+            left = t.off_x + (left - t.ch_off_x) * sx
+            top = t.off_y + (top - t.ch_off_y) * sy
+            width, height = width * sx, height * sy
+            scale_x, scale_y = scale_x * sx, scale_y * sy
             node = parent
+        if shape.rotation % 180 and not _is_uniform_scale(scale_x, scale_y):
+            return None
         # Apply the child's rotation in slide space, after scaling its local bounds.
         angle = math.radians(shape.rotation)
         cos, sin = math.cos(angle), math.sin(angle)

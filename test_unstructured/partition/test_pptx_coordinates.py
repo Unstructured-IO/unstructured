@@ -68,21 +68,43 @@ def test_coordinate_extraction_is_opt_in():
     assert partition_pptx(file=file, languages=["eng"])[0].metadata.coordinates is None
 
 
-@pytest.mark.parametrize("height", [1, 2])
-def test_group_scales_the_child_before_rotation(height):
+@pytest.mark.parametrize("height, rotation", [(1, 45), (1, 90), (1, 270), (2, 45)])
+def test_group_scales_the_child_before_rotation(height, rotation):
     presentation = pptx.Presentation()
     slide = presentation.slides.add_slide(presentation.slide_layouts[6])
     group = slide.shapes.add_group_shape()
     child = group.shapes.add_textbox(Inches(1), Inches(1), Inches(2), Inches(1))
     child.text = "Rotated child"
-    child.rotation = 45
+    child.rotation = rotation
     group.width, group.height = Inches(4), Inches(height)
     stream = io.BytesIO()
     presentation.save(stream)
 
     element = partition_pptx(file=stream, include_coordinates=True, languages=["eng"])[0]
 
+    if height == 1:
+        assert element.metadata.coordinates is None
+        return
     points = element.metadata.coordinates.points
     side = 72 * (4 + height) / 2**0.5
     for values in zip(*points):
         assert max(values) - min(values) == pytest.approx(side)
+
+
+@pytest.mark.parametrize("attribute, value", [("rot", "5400000"), ("flipH", "1"), ("flipV", "1")])
+@pytest.mark.parametrize("nested", [True, False])
+def test_unsupported_group_transforms_omit_coordinates(attribute, value, nested):
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    outer = slide.shapes.add_group_shape()
+    group = outer.shapes.add_group_shape() if nested else outer
+    child = group.shapes.add_textbox(Inches(1), Inches(1), Inches(2), Inches(1))
+    child.text = "Grouped text"
+    outer._element.grpSpPr.xfrm.set(attribute, value)
+    stream = io.BytesIO()
+    presentation.save(stream)
+
+    element = partition_pptx(file=stream, include_coordinates=True, languages=["eng"])[0]
+
+    assert element.text == "Grouped text"
+    assert element.metadata.coordinates is None
