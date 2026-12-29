@@ -447,6 +447,11 @@ def test_partition_docx_keeps_cached_checkbox_text_and_ignores_other_fields(tmp_
         ("", "Ship to Canada."),
         # -- a selection that is not in the list is ignored --
         ('<w:result w:val="3"/><w:default w:val="1"/>', "Ship to India."),
+        pytest.param(
+            f'<w:result w:val="{"9" * 5000}"/><w:default w:val="1"/>',
+            "Ship to India.",
+            id="thousands-of-digits",
+        ),
         ('<w:result w:val="-1"/>', "Ship to Canada."),
     ],
 )

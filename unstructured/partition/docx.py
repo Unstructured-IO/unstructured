@@ -1714,7 +1714,8 @@ def _selected_item(dropdown: etree._Element) -> str:
     for tag in ("result", "default"):
         selection = dropdown.find(_W + tag)
         index = "" if selection is None else selection.get(_W + "val") or ""
-        if index.isdecimal() and int(index) < len(items):
+        # -- `int()` raises on thousands of digits --
+        if index.isdecimal() and len(index) < 10 and int(index) < len(items):
             return items[int(index)]
     return items[0] if items else ""
 
