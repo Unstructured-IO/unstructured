@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import datetime as dt
 import functools
+import itertools
 import os
 from typing import Any, Callable, Iterator, Sequence
 
@@ -23,21 +24,50 @@ _P = ParamSpec("_P")
 # -- which is exactly when `.metadata.attached_to_filename` is `None` and so cannot serve as the
 # -- marker (e.g. `partition(file=f)` with no `metadata_filename`).
 _ATTACHMENT_ELEMENT_ATTR = "_produced_by_attachment_partitioning"
+_attachment_ids = itertools.count(1)
+# -- used when `mark_as_attachment_element()` is called without an id; `new_attachment_id()` starts
+# -- at 1, so this never equals an allocated id --
+_UNSPECIFIED_ATTACHMENT_ID = 0
 
 
-def mark_as_attachment_element(element: Element) -> None:
-    """Record that `element` was produced by partitioning an attachment.
+def new_attachment_id() -> int:
+    """A process-unique identifier for one attachment, for `mark_as_attachment_element()`.
+
+    Two attachments of a message can have the same file-name (or none at all), so their elements
+    cannot be told apart by metadata. Each attachment partitioned gets its own value from here.
+    """
+    return next(_attachment_ids)
+
+
+def mark_as_attachment_element(element: Element, attachment_id: int | None = None) -> None:
+    """Record that `element` was produced by partitioning the attachment `attachment_id`.
+
+    When `attachment_id` is omitted a single fixed fallback id is used, so elements of one
+    attachment marked one at a time still belong together; such elements cannot be told apart from
+    those of another attachment marked the same way. To keep attachments apart, mark all elements
+    of each one with the same `new_attachment_id()` value.
 
     Attachment elements are partitioned by a nested `partition()` call, which assigns them their
     own (correct) source-document metadata. Marking them lets the containing document's partitioner
-    avoid overwriting that metadata with its own.
+    avoid overwriting that metadata with its own, and lets chunking keep the text of separate
+    attachments apart. An element already marked by a nested message (an attachment of an attached
+    email) keeps its inner, more specific, attachment-id.
     """
-    setattr(element, _ATTACHMENT_ELEMENT_ATTR, True)
+    if attachment_identity(element) is None:
+        if attachment_id is None:
+            attachment_id = _UNSPECIFIED_ATTACHMENT_ID
+        setattr(element, _ATTACHMENT_ELEMENT_ATTR, attachment_id)
+
+
+def attachment_identity(element: Element) -> int | None:
+    """The id of the attachment `element` was partitioned from, `None` when not from one."""
+    attachment_id = getattr(element, _ATTACHMENT_ELEMENT_ATTR, None)
+    return attachment_id if isinstance(attachment_id, int) else None
 
 
 def is_attachment_element(element: Element) -> bool:
     """True when `element` was produced by partitioning an attachment."""
-    return getattr(element, _ATTACHMENT_ELEMENT_ATTR, False) is True
+    return attachment_identity(element) is not None
 
 
 def get_last_modified_date(filename: str) -> str | None:
@@ -143,6 +173,11 @@ def category_depth_from_html_tag(
     return None
 
 
+# -- `.metadata.filetype` of elements from a workbook, where `page_name` is the name of a
+# -- worksheet --
+_SPREADSHEET_MIME_TYPES = (FileType.XLS.mime_type, FileType.XLSX.mime_type)
+
+
 def set_element_hierarchy(
     elements: Sequence[Element], ruleset: dict[str, list[str]] = HIERARCHY_RULE_SET
 ) -> list[Element]:
@@ -157,10 +192,23 @@ def set_element_hierarchy(
     are linked as they would be without the explicit link. For example, an HTML list item's
     continuation paragraph, linked to that item, still ends the item's place in the hierarchy as an
     unlinked paragraph would, so the item isn't taken as the parent of an item of a later list.
+
+    Each worksheet of a workbook has its own hierarchy, so no parent is inferred from another
+    worksheet. Only elements with a spreadsheet `filetype` are treated this way, because `page_name`
+    can mean something else on elements loaded from JSON.
     """
     stack: list[Element] = []
     hierarchy_ids: set[str] = set()
+    worksheet_name: str | None = None
     for element in elements:
+        element_worksheet_name = (
+            element.metadata.page_name
+            if element.metadata.filetype in _SPREADSHEET_MIME_TYPES
+            else None
+        )
+        if element_worksheet_name != worksheet_name:
+            worksheet_name = element_worksheet_name
+            stack.clear()
         explicit_parent_id = element.metadata.parent_id
         if explicit_parent_id is not None and explicit_parent_id not in hierarchy_ids:
             continue
