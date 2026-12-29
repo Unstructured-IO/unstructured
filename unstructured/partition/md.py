@@ -43,7 +43,7 @@ class _LinkReferenceProcessor(ReferenceProcessor):
     as emphasis.
 
     Such a footnote still ends its block, as a link definition does, so what follows it on the next
-    line does not join the table, list or paragraph above. Consecutive footnotes stay together.
+    line does not join the table, list or paragraph above. Several of them in a row stay together.
     """
 
     RE = re.compile(
@@ -55,13 +55,15 @@ class _LinkReferenceProcessor(ReferenceProcessor):
         r"(?=(?:[ ]+(?:\".*\"|'.*'|\(.*\)))?[ ]*$)",
         re.IGNORECASE | re.MULTILINE,
     )
-    FOOTNOTE_START_RE = re.compile(r"[ ]{0,3}\[\^[^\[\]]*\]:")
 
     def run(self, parent: etree.Element, blocks: list[str]) -> bool:
         blocks[0] = self.URL_FOOTNOTE_RE.sub(r"\1<\2>", blocks[0])
         for match in ReferenceProcessor.RE.finditer(blocks[0]):
             rest = blocks[0][match.end() :].lstrip("\n")
-            if match[1].startswith("^") and rest.strip() and not self.FOOTNOTE_START_RE.match(rest):
+            after = ReferenceProcessor.RE.match(rest)
+            # -- only another one-word or URL footnote stays in this block --
+            stays = after is not None and after[1].startswith("^")
+            if match[1].startswith("^") and rest.strip() and not stays:
                 blocks[0:1] = [blocks[0][: match.end()].rstrip("\n"), rest]
                 break
         return super().run(parent, blocks)
