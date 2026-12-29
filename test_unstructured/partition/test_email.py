@@ -1047,6 +1047,29 @@ def test_partition_email_reads_the_attachments_of_an_email_attached_as_text(
     assert [e.text for e in elements] == ["See the forwarded email.", body, expected]
 
 
+@pytest.mark.parametrize("charset", ["utf-8", "utf-16-le"])
+@pytest.mark.parametrize(
+    ("filename", "content"),
+    [
+        ("data.json", '[{"type": "Title", "text": "Agenda"}]'),
+        ("data.ndjson", '{"type": "Title", "text": "Agenda"}'),
+    ],
+)
+def test_partition_email_reads_a_json_attachment_that_starts_with_a_byte_order_mark(
+    filename: str, content: str, charset: str
+):
+    msg = EmailMessage()
+    msg.set_content("See the attached file.")
+    msg.add_attachment(
+        f"\ufeff{content}".encode(charset), maintype="text", subtype="plain", filename=filename
+    )
+    next(msg.iter_attachments()).set_param("charset", charset)
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()))
+
+    assert [e.text for e in elements] == ["See the attached file.", "Agenda"]
+
+
 def test_partition_email_keeps_the_message_if_a_utf_16_xml_attachment_is_not_valid_utf_8():
     """Its few accented letters are damaged, but the XML must not be parsed as UTF-8 and fail."""
     msg = EmailMessage()

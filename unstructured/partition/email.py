@@ -826,22 +826,22 @@ class _AttachmentPartitioner:
         content = self._content
 
         if isinstance(content, str):
-            if (
-                self._is_utf_8_text
-                and not self._ctx.partitioning_kwargs.get("xml_keep_tags")
-                and (
+            if self._is_utf_8_text:
+                # -- With an explicit encoding some partitioners, e.g. the one for JSON, fail on a
+                # -- byte-order mark. --
+                content = content.removeprefix("\ufeff")
+                if not self._ctx.partitioning_kwargs.get("xml_keep_tags") and (
                     self._attachment.get_content_subtype() == "xml"
                     or (self._attachment_file_name or "").lower().endswith(".xml")
-                )
-            ):
-                # -- Some libxml2 versions resume using the declaration after the first 32 KiB,
-                # -- even when the parser was given an explicit encoding. --
-                content = re.sub(
-                    r"""\A(\ufeff?<\?xml\s[^?]*?\bencoding\s*=\s*["'])[A-Za-z][\w.-]*(?=["'])""",
-                    r"\1UTF-8",
-                    content,
-                    count=1,
-                )
+                ):
+                    # -- Some libxml2 versions resume using the declaration after the first 32 KiB,
+                    # -- even when the parser was given an explicit encoding. --
+                    content = re.sub(
+                        r"""\A(<\?xml\s[^?]*?\bencoding\s*=\s*["'])[A-Za-z][\w.-]*(?=["'])""",
+                        r"\1UTF-8",
+                        content,
+                        count=1,
+                    )
             return content.encode("utf-8")
 
         # -- a `message/rfc822` part (a message forwarded as an attachment, a returned message in a
