@@ -2125,12 +2125,30 @@ def _iter_run_contents(
     return (e for e in p.iter(*tags) if e.getparent() in runs)
 
 
+def _iter_table_paragraph_texts(tbl: CT_Tbl) -> Iterator[str]:
+    """Generate the text of each cell paragraph in `tbl`, excluding shapes in cells."""
+    for tr in tbl.iterchildren(qn("w:tr")):
+        for tc in tr.iterchildren(qn("w:tc")):
+            for block in tc.iterchildren(qn("w:p"), qn("w:tbl")):
+                if isinstance(block, CT_Tbl):
+                    yield from _iter_table_paragraph_texts(block)
+                else:
+                    yield Paragraph(block, None).text  # pyright: ignore[reportArgumentType]
+
+
 def _iter_paragraph_texts(p: CT_P) -> Iterator[str]:
-    """Generate the text of `p`, then that of each paragraph in the text boxes anchored in it."""
+    """Generate the text of `p`, then that of each paragraph and table cell in its text boxes."""
     yield _paragraph_text(Paragraph(p, None))  # pyright: ignore[reportArgumentType]
     for text_box in _text_boxes(p):
-        for text_box_p in text_box.iterchildren(qn("w:p")):
-            yield from _iter_paragraph_texts(text_box_p)
+        for block in text_box.iterchildren(qn("w:p"), qn("w:tbl")):
+            if isinstance(block, CT_Tbl):
+                if not any(
+                    ancestor.tag in (_W + "del", _W + "moveFrom")
+                    for ancestor in block.iterancestors()
+                ):
+                    yield from _iter_table_paragraph_texts(block)
+                continue
+            yield from _iter_paragraph_texts(block)
 
 
 def _text_boxes(p: CT_P) -> list[etree._Element]:

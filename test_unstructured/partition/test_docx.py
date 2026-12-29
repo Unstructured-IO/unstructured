@@ -2952,6 +2952,36 @@ def test_document_text_reads_table_and_text_box_paragraphs_once(opts_args: dict[
     assert DocxPartitionerOptions(**opts_args)._document_text == "body cell anchor box"
 
 
+@pytest.mark.parametrize("placement", ["inline", "anchor"])
+def test_document_text_reads_box_table_cells_and_cell_shapes_once(
+    opts_args: dict[str, Any], placement: str
+):
+    """Language-detection text includes text-box table cells and cell shapes once each."""
+    document = docx.Document()
+    inline_shape = _drawingml_text_box_xml(_box_paragraph_xml(" InlineShape"), "inline")
+    floating_shape = _text_box_xml(_box_paragraph_xml(" FloatShape"), "anchor")
+    vml_shape = _vml_text_box_xml(_box_paragraph_xml(" VmlShape"))
+    nested_tbl = _table_xml(_box_paragraph_xml("NestedCell"))
+    table_xml = (
+        "<w:tbl><w:tr>"
+        f"<w:tc>{_box_paragraph_xml('BoxCellOne', shape_xml=inline_shape)}</w:tc>"
+        f"<w:tc>{_box_paragraph_xml('BoxCellTwo', shape_xml=floating_shape + vml_shape)}"
+        f"{nested_tbl}</w:tc>"
+        "</w:tr></w:tbl>"
+    )
+    box_content = _box_paragraph_xml("BoxPara") + table_xml
+    _add_shape_run(document.add_paragraph("Anchor"), _text_box_xml(box_content, placement))
+    file = io.BytesIO()
+    document.save(file)
+    opts_args["file"] = file
+
+    document_text = DocxPartitionerOptions(**opts_args)._document_text
+
+    assert document_text == (
+        "Anchor InlineShape FloatShape VmlShape BoxPara BoxCellOne BoxCellTwo NestedCell"
+    )
+
+
 # ------------------------------------------------------------------------------------------------
 
 
@@ -3380,6 +3410,81 @@ def test_partition_docx_skips_a_box_inside_an_unread_nested_fallback(tmp_path):
     assert [(type(e), e.text, e.metadata.text_as_html) for e in elements] == [
         (Table, "Visible.", None)
     ]
+
+
+@pytest.mark.parametrize("placement", ["inline", "anchor"])
+def test_partition_docx_enforces_table_max_cells_for_box_tables(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, placement: str
+):
+    document = docx.Document()
+    body_table = document.add_table(rows=1, cols=2)
+    body_table.cell(0, 0).text = "B1"
+    body_table.cell(0, 1).text = "B2"
+    box_table_xml = (
+        "<w:tbl><w:tr>"
+        f"<w:tc>{_box_paragraph_xml('T1')}</w:tc>"
+        f"<w:tc>{_box_paragraph_xml('T2')}</w:tc>"
+        "</w:tr></w:tbl>"
+    )
+    _add_shape_run(document.add_paragraph("Anchor."), _text_box_xml(box_table_xml, placement))
+    path = str(tmp_path / "box-table-max-cells.docx")
+    document.save(path)
+    # -- body table consumes 2 of 3 allowed cells; the 2-cell box table exceeds the remaining cap --
+    monkeypatch.setenv("DOCX_TABLE_MAX_CELLS", "3")
+
+    elements = partition_docx(path)
+
+    tables = [e for e in elements if isinstance(e, Table)]
+    assert len(tables) == 2
+    assert tables[0].text == "B1 B2"
+    assert tables[0].metadata.text_as_html == "<table><tr><td>B1</td><td>B2</td></tr></table>"
+    assert tables[1].text == "T1 T2"
+    assert tables[1].metadata.text_as_html is None
+
+
+@pytest.mark.parametrize("placement", ["inline", "anchor"])
+@pytest.mark.parametrize("infer_table_structure", [True, False])
+def test_partition_docx_emits_empty_and_shape_only_box_tables(
+    tmp_path: pathlib.Path, placement: str, infer_table_structure: bool
+):
+    document = docx.Document()
+    cell_shape = _drawingml_text_box_xml(_box_paragraph_xml(" ShapeOnly."), "inline")
+    mixed_shape = _vml_text_box_xml(_box_paragraph_xml(" MixedShape."))
+    empty_and_shape_table = (
+        "<w:tbl><w:tr>"
+        "<w:tc><w:p/></w:tc>"
+        f"<w:tc><w:p><w:r>{cell_shape}</w:r></w:p></w:tc>"
+        "</w:tr></w:tbl>"
+    )
+    mixed_table = (
+        "<w:tbl><w:tr>"
+        "<w:tc><w:p/></w:tc>"
+        f"<w:tc><w:p><w:r>{mixed_shape}</w:r></w:p></w:tc>"
+        f"<w:tc>{_box_paragraph_xml('Value')}</w:tc>"
+        "</w:tr></w:tbl>"
+    )
+    _add_shape_run(
+        document.add_paragraph("Anchor."),
+        _text_box_xml(empty_and_shape_table + mixed_table, placement),
+    )
+    path = str(tmp_path / "empty-shape-box-tables.docx")
+    document.save(path)
+
+    elements = partition_docx(path, infer_table_structure=infer_table_structure)
+
+    assert [e.text for e in elements] == [
+        "Anchor. ShapeOnly. MixedShape.",
+        "",
+        "Value",
+    ]
+    tables = [e for e in elements if isinstance(e, Table)]
+    assert len(tables) == 2
+    assert tables[0].metadata.text_as_html == (
+        "<table><tr><td/><td/></tr></table>" if infer_table_structure else None
+    )
+    assert tables[1].metadata.text_as_html == (
+        "<table><tr><td/><td/><td>Value</td></tr></table>" if infer_table_structure else None
+    )
 
 
 def _content_control_xml(content_xml: str) -> str:
