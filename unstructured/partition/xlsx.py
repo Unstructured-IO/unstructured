@@ -911,6 +911,8 @@ class _RowCompactingOpenpyxlReader(OpenpyxlReader):
     def _convert_cell(self, cell: Any) -> Any:
         if self._preserve_error_cells and cell.value is not None and cell.data_type == TYPE_ERROR:
             return cell.value
+        if isinstance(cell.value, str) and "_x00" in cell.value:
+            return _decode_control_characters(cell.value)
         # openpyxl distinguishes integer XML tokens from doubles. Preserve that distinction
         # before Pandas expands a large whole-valued double into a long integer.
         if self._for_display and isinstance(cell.value, float) and abs(cell.value) > 2**53:
@@ -965,6 +967,16 @@ class _RowCompactingOpenpyxlReader(OpenpyxlReader):
             return data
         max_width = max(len(row) for row in data)
         return [row + [""] * (max_width - len(row)) for row in data]
+
+
+def _decode_control_characters(text: str) -> str:
+    """`text` with a line break for an escaped "\\r" and a space for any other control character.
+
+    XLSX stores a control character as its code, like `_x000D_`, and openpyxl leaves it that way.
+    A "\\r" before a line feed is part of a Windows line break.
+    """
+    text = re.sub(r"_x000[Dd]_\n?", "\n", text)
+    return re.sub(r"_x00[01][0-9A-Fa-f]_", " ", text)
 
 
 def _check_worksheet_cell_count(

@@ -948,6 +948,14 @@ def test_partition_xlsx_with_find_subtables_False_and_infer_table_structure_Fals
     assert all(e.metadata.text_as_html is None for e in elements)
 
 
+def test_partition_xlsx_reads_an_escaped_line_break_in_a_cell_outside_a_table(tmp_path: Path):
+    file_path = _write_xlsx(tmp_path, {"Sheet": {(1, 1): "12 High Street_x000D_\nLeeds"}})
+
+    (element,) = partition_xlsx(file_path)
+
+    assert element.text == "12 High Street\nLeeds"
+
+
 @pytest.mark.parametrize("find_subtable", [True, False])
 @pytest.mark.parametrize("include_header", [True, False])
 def test_partition_xlsx_reads_a_line_break_or_tab_in_a_cell_as_whitespace(
@@ -999,8 +1007,19 @@ def test_partition_xlsx_reads_a_line_break_or_tab_in_a_cell_as_whitespace(
             "Unit price Qty 3 4",
             "<tr><td>Unit price</td><td>Qty</td></tr>",
         ),
+        # -- Excel stores a "\r" as its code, like any other control character --
+        (
+            {
+                (1, 1): "A_x000D_\nB",
+                (1, 2): "C",
+                (2, 1): "a_x000D_\nb_x000D_c",
+                (2, 2): "d_x000B_e",
+            },
+            "A B C a b c d e",
+            "<tr><td>A B</td><td>C</td></tr><tr><td>a b c</td><td>d e</td></tr>",
+        ),
     ],
-    ids=["literal-backslash", "control-only-cell", "wrapped-header"],
+    ids=["literal-backslash", "control-only-cell", "wrapped-header", "escaped-control-characters"],
 )
 def test_partition_xlsx_cell_whitespace_edge_cases(
     tmp_path: Path, cells: dict[tuple[int, int], Any], expected_text: str, expected_html: str
