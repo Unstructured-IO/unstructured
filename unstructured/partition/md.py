@@ -50,6 +50,16 @@ def _bare_line(line: str) -> str:
     return line.strip("> ")
 
 
+def _is_accepted(line: str, fence: str) -> bool:
+    """True when the `fenced_code` extension reads `line` as the opening fence of a block."""
+    match = FencedBlockPreprocessor.FENCED_BLOCK_RE.match(f"{line}\n{fence}")
+    if match is None:
+        return False
+    # -- it skips a block with text after the braces, e.g. "```{.js} {1,3}" --
+    attrs = match["attrs"]
+    return not attrs or not get_attrs_and_remainder(attrs)[1]
+
+
 class _CodeLineFinder(Preprocessor):
     """Collects the lines of code and raw HTML in the document.
 
@@ -70,8 +80,7 @@ class _CodeLineFinder(Preprocessor):
     # -- the start of a footnote or a definition, whose other lines are indented by four columns --
     NOTE_RE = re.compile(r"[ ]{0,3}(?:\[\^[^\]]*\]:|:(?=[ ]))[ ]*")
 
-    # -- `fenced_code` also accepts backticks in the attributes, like "```{.py title="`a`"}" --
-    FENCE_RE = re.compile(r"[ ]{0,3}(`{3,}(?=[^`]*$|[ ]*\{.*\}[ ]*$)|~{3,})")
+    FENCE_RE = re.compile(r"[ ]{0,3}(`{3,}|~{3,})")
     HTML_RE = re.compile(
         r"[ ]{0,3}<(!--|!\[CDATA\[|\?|![a-zA-Z]|/?[a-zA-Z][a-zA-Z0-9]*(?![^\s/>]))"
     )
@@ -128,7 +137,7 @@ class _CodeLineFinder(Preprocessor):
                 if end_re is not None:
                     self.code_lines.add(_bare_line(line))
                     block_idx = idx
-                    is_fence = self.FENCE_RE.match(line, start) is not None
+                    is_fence = self.opening_fence(line, start) is not None
                 continue
             self.code_lines.add(_bare_line(line))
             if end_re.match(line, start):
@@ -174,10 +183,21 @@ class _CodeLineFinder(Preprocessor):
                 return start
             start = match.end()
 
+    def opening_fence(self, line: str, start: int = 0) -> str | None:
+        """The fence of the code block that starts on this line, if one does."""
+        match = self.FENCE_RE.match(line, start)
+        if match is None:
+            return None
+        fence = match[1]
+        # -- A line with more backticks can be text that starts with inline code. `fenced_code` only
+        # -- accepts them in the attributes, like "```{.py title="`a`"}".
+        if "`" in fence and "`" in line[match.end() :]:
+            return fence if _is_accepted(line[match.start(1) :], fence) else None
+        return fence
+
     def _find_end(self, line: str, start: int, idx: int) -> re.Pattern[str] | None:
         """What ends the code or raw HTML that starts on this line and goes on after it."""
-        if match := self.FENCE_RE.match(line, start):
-            fence = match.group(1)
+        if fence := self.opening_fence(line, start):
             return re.compile(rf"[ ]{{0,3}}{fence}{fence[0]}*[ ]*$")
 
         match = self.HTML_RE.match(line, start)
@@ -280,7 +300,7 @@ class _FencePreprocessor(Preprocessor):
             match = self.OPENING_RE.fullmatch(lines[start])
             assert match is not None
             fence = match["fence"]
-            is_accepted = self._is_accepted(lines[start], fence)
+            is_accepted = _is_accepted(lines[start], fence)
             if is_accepted and lines[end].rstrip(" ") == fence:
                 continue
             info = lines[start][len(fence) :] if is_accepted else match["short"]
@@ -302,12 +322,16 @@ class _FencePreprocessor(Preprocessor):
         """
         finder = self.code_line_finder
         other_blocks = finder.other_blocks.copy()
-        if finder.unclosed_block >= 0 and not finder.FENCE_RE.match(lines[finder.unclosed_block]):
+        if finder.unclosed_block >= 0 and not finder.opening_fence(lines[finder.unclosed_block]):
             other_blocks.append((finder.unclosed_block, len(lines) - 1, "nothing"))
         # -- the blocks with a clear end --
         clear = [(start, end) for start, end, by in finder.other_blocks if by != "blank"]
         clear = sorted(finder.fenced_blocks + clear)
         closing_fences = _ClosingFences(lines)
+        same_lines: dict[str, list[int]] = {}
+        for idx, line in enumerate(lines):
+            if line.startswith(("```", "~~~")):
+                same_lines.setdefault(line.rstrip(" "), []).append(idx)
         strays: list[int] = []
         # -- the blocks in raw HTML that `fenced_code` reads, as it does without this --
         kept: list[tuple[int, int]] = []
@@ -315,11 +339,10 @@ class _FencePreprocessor(Preprocessor):
         for start, end, ended_by in other_blocks:
             idx = start + 1
             while idx <= end:
-                match = finder.FENCE_RE.match(lines[idx])
-                if match is None:
+                fence = finder.opening_fence(lines[idx])
+                if fence is None:
                     idx += 1
                     continue
-                fence = match[1]
                 closing = closing_fences.first_after(idx, fence)
                 is_unclear = ended_by == "nothing"
                 if closing > end and ended_by in ("blank", "html"):
@@ -334,46 +357,45 @@ class _FencePreprocessor(Preprocessor):
                 is_read = (
                     closing < len(lines)
                     and lines[closing].rstrip(" ") == fence
-                    and self._is_accepted(lines[idx], fence)
+                    and _is_accepted(lines[idx], fence)
                 )
                 if is_unclear:
                     blocks = [block for block in finder.fenced_blocks if block[0] < idx] + kept
                     if is_read and ended_by != "nothing":
                         blocks.append((idx, closing))
-                    n_reliable = min(idx, self._last_common_line(lines, idx, blocks))
+                    n_reliable = min(idx, self._last_common_line(lines, same_lines, idx, blocks))
                     return [i for i in strays if i < n_reliable], n_reliable
                 if is_read and closing <= end:
                     kept.append((idx, closing))
                 else:
-                    last = min(closing, end)
-                    strays += [i for i in range(idx, last + 1) if self._is_opening(lines[i])]
+                    inside = range(idx, min(closing, end) + 1)
+                    strays += [i for i in inside if self._read_end(lines, same_lines, i) >= 0]
                 idx = closing + 1
         return strays, len(lines)
 
-    def _last_common_line(self, lines: list[str], idx: int, blocks: list[tuple[int, int]]) -> int:
+    def _last_common_line(
+        self,
+        lines: list[str],
+        same_lines: dict[str, list[int]],
+        idx: int,
+        blocks: list[tuple[int, int]],
+    ) -> int:
         """The last line up to `idx` from where the document can be left as it is.
 
         `blocks` are the ones before that line, and can include one that starts at `idx`. A line in
         one of them, or in a block that `fenced_code` would read without this class, does not
         qualify: `fenced_code` could then take a closing fence for an opening one.
         """
-        same_lines: dict[str, list[int]] = {}
-        for i, line in enumerate(lines):
-            if line.startswith(("```", "~~~")):
-                same_lines.setdefault(line.rstrip(" "), []).append(i)
-
         # -- the line after the block at `idx`, if there is one --
         after = max([idx - 1, *(end for _, end in blocks)]) + 1
         # -- the blocks that `fenced_code` reads in the document as it is --
         blocks = blocks.copy()
         i = 0
         while i < after:
-            if self._is_opening(lines[i]):
-                same = same_lines.get(self.OPENING_RE.fullmatch(lines[i])["fence"], [])
-                pos = bisect.bisect_right(same, i)
-                if pos < len(same):
-                    blocks.append((i, same[pos]))
-                    i = same[pos]
+            end = self._read_end(lines, same_lines, i)
+            if end >= 0:
+                blocks.append((i, end))
+                i = end
             i += 1
 
         first = last = -1
@@ -383,19 +405,17 @@ class _FencePreprocessor(Preprocessor):
             last = max(last, end)
         return first if after <= last else after
 
-    def _is_opening(self, line: str) -> bool:
-        match = self.OPENING_RE.fullmatch(line)
-        return match is not None and self._is_accepted(line, match["fence"])
+    def _read_end(self, lines: list[str], same_lines: dict[str, list[int]], idx: int) -> int:
+        """Where the block ends that `fenced_code` can read from line `idx`, or -1 without one.
 
-    @staticmethod
-    def _is_accepted(line: str, fence: str) -> bool:
-        """True when `fenced_code` reads `line` as the opening fence of a block."""
-        match = FencedBlockPreprocessor.FENCED_BLOCK_RE.match(f"{line}\n{fence}")
-        if match is None:
-            return False
-        # -- it skips a block with text after the braces, e.g. "```{.js} {1,3}" --
-        attrs = match["attrs"]
-        return not attrs or not get_attrs_and_remainder(attrs)[1]
+        `same_lines` has the line numbers of each text that starts with a fence.
+        """
+        match = self.OPENING_RE.fullmatch(lines[idx])
+        if match is None or not _is_accepted(lines[idx], match["fence"]):
+            return -1
+        same = same_lines.get(match["fence"], [])
+        pos = bisect.bisect_right(same, idx)
+        return same[pos] if pos < len(same) else -1
 
 
 class _ListOrTableAfterTextProcessor(BlockProcessor):

@@ -1615,6 +1615,31 @@ def test_partition_md_reads_a_code_fence_with_text_after_its_braces():
     ]
 
 
+@pytest.mark.parametrize(
+    "line", ["```{{ name }}``` renders {{ name }}", "```{ name }``` renders { name }"]
+)
+def test_partition_md_keeps_a_line_that_starts_with_inline_code_and_ends_in_a_brace(line: str):
+    text = f"{line}\n\n## Install\n\nSome prose.\n\n```bash\nnpm i\n```\n"
+
+    elements = partition_md(text=text)
+
+    assert [e.text for e in elements] == [
+        line.replace("```", ""),
+        "Install",
+        "Some prose.",
+        "npm i",
+    ]
+    assert elements[-1].category == ElementType.CODE_SNIPPET
+
+
+def test_partition_md_leaves_a_fence_in_raw_html_as_written_when_it_can_not_pair_with_another():
+    text = '<pre>\n```js title="a.js"\nx = 1\n```\n</pre>\n\nSome prose.\n'
+
+    html = markdown.markdown(text, extensions=["fenced_code", _ListOrTableAfterTextExtension()])
+
+    assert html.startswith('<pre>\n```js title="a.js"\nx = 1\n```\n</pre>')
+
+
 def test_partition_md_keeps_a_fence_inside_a_block_with_backticks_in_its_attributes():
     text = '````{.md title="`a`"}\n```py title="b.py"\nx = 1\n```\n````\n'
 
