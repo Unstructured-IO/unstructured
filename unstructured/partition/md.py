@@ -78,8 +78,9 @@ class _KeepFootnotesExtension(Extension):
 _LIST_START_RE = re.compile(r"[ ]{0,3}(?:[*+-]|1\.)[ ][*+ -]*[^*+ \n-]")
 # -- what a list of plain text consists of --
 _LIST_TAGS = {"ul", "ol", "li"}
-# -- an item like "- [docs]: https://example.com", which defines a link and leaves no text --
-_DEFINITION_RE = re.compile(r"^[ >*+\-\d.]*\[[^\[\]]*\]:", re.MULTILINE)
+# -- an item like "- [docs]: https://example.com", which defines a link and leaves no text. A
+# -- footnote like "[^1]: Unaudited" stays in the text, so it is not one --
+_DEFINITION_RE = re.compile(r"^[ >*+\-\d.]*\[(?!\^)[^\[\]]*\]:", re.MULTILINE)
 
 
 def _bare_line(line: str) -> str:
