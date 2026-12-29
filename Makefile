@@ -103,7 +103,9 @@ test-extra-pypandoc:
 
 .PHONY: test-extra-xlsx
 test-extra-xlsx:
-	CI=$(CI) uv run --no-sync pytest -n auto test_unstructured/partition/test_xlsx.py
+	CI=$(CI) uv run --no-sync pytest -n auto \
+		test_unstructured/partition/test_xlsx.py \
+		test_unstructured/partition/test_xlsx_drawings.py
 
 ## check:                   runs all linters and checks
 .PHONY: check

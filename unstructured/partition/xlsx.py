@@ -3,17 +3,21 @@
 from __future__ import annotations
 
 import datetime as dt
+import heapq
 import io
 import math
 import re
 import struct
+import sys
 import warnings
 import zipfile
+from array import array
 from collections import defaultdict
 from contextlib import contextmanager
 from functools import cached_property
-from itertools import zip_longest
-from typing import IO, Any, Iterator, Optional
+from itertools import chain, zip_longest
+from operator import itemgetter
+from typing import IO, Any, Iterator, Optional, Sequence
 
 import numpy as np
 import openpyxl
@@ -23,6 +27,8 @@ from lxml import etree
 from msoffcrypto import OfficeFile
 from msoffcrypto.exceptions import FileFormatError
 from openpyxl.cell.cell import TYPE_ERROR
+from openpyxl.drawing.spreadsheet_drawing import SpreadsheetDrawing
+from openpyxl.packaging.relationship import get_dependents, get_rels_path
 from pandas.io.excel._openpyxl import OpenpyxlReader
 from pandas.io.excel._xlrd import XlrdReader
 from pandas.io.formats.format import DataFrameFormatter
@@ -44,6 +50,7 @@ from unstructured.documents.elements import (
 )
 from unstructured.errors import UnprocessableEntityError
 from unstructured.file_utils.model import FileType
+from unstructured.logger import logger
 from unstructured.partition.common.metadata import apply_metadata, get_last_modified_date
 from unstructured.partition.text_type import (
     is_bulleted_text,
@@ -75,6 +82,7 @@ def partition_xlsx(
     infer_table_structure: bool = True,
     starting_page_number: int = 1,
     include_cell_errors: bool = False,
+    include_drawing_text: bool = True,
     **kwargs: Any,
 ) -> list[Element]:
     """Partitions Microsoft Excel Documents in .xlsx format into its document elements.
@@ -103,6 +111,13 @@ def partition_xlsx(
     include_cell_errors
         If True, preserve XLSX error values such as #DIV/0! and #N/A as visible text. By default
         retain the reader's missing-cell treatment. This option does not calculate formulas.
+    include_drawing_text
+        If True, include the text of the text boxes and shapes on each XLSX worksheet, and the title
+        and axis titles of its charts. The text comes after the block of cells that its drawing
+        starts beside or below, as `Text`, or `ListItem` when it has a bullet or number. The names
+        and values in a chart, which normally repeat cells, and the text of cell comments and
+        SmartArt are not included. A drawing or chart that is broken, larger than 10 MB, or beyond
+        the first 50 MB of drawings in the workbook is skipped with a warning.
 
     Notes
     -----
@@ -130,27 +145,46 @@ def partition_xlsx(
         for_display=True,
         preserve_error_cells=opts._include_cell_errors,
     ) as reader:
+        drawing_reader = _DrawingReader(reader) if include_drawing_text else None
         for page_number, sheet_name in enumerate(reader.sheet_names, start=starting_page_number):
             if not include_hidden_sheets and reader.is_sheet_hidden(sheet_name):
                 continue
             # The exhausted generator releases the frame and subtable views before the next
             # parse. Keeping them in this loop would retain the previous sheet during that read.
-            elements.extend(
-                _partition_sheet(
-                    reader.parse(sheet_name, header=opts.header_row_idx),
-                    sheet_name,
-                    page_number,
-                    opts,
+            cells = _partition_sheet(
+                reader.parse(sheet_name, header=opts.header_row_idx),
+                sheet_name,
+                page_number,
+                opts,
+                reader.worksheet_rows,
+            )
+            drawings = (
+                (
+                    row,
+                    element_type(text=text, metadata=_get_metadata(sheet_name, page_number, opts)),
+                )
+                for row, element_type, text in (
+                    drawing_reader.read(sheet_name) if drawing_reader else []
                 )
             )
+            # -- in reading order, where a note beside a table comes after that table --
+            merged = heapq.merge(cells, drawings, key=itemgetter(0))
+            elements.extend(element for _, element in merged)
 
     return elements
 
 
 def _partition_sheet(
-    sheet: pd.DataFrame, sheet_name: str, page_number: int, opts: _XlsxPartitionerOptions
-) -> Iterator[Element]:
-    """Partition one worksheet without retaining its frame while the next sheet is read."""
+    sheet: pd.DataFrame,
+    sheet_name: str,
+    page_number: int,
+    opts: _XlsxPartitionerOptions,
+    worksheet_rows: Sequence[int],
+) -> Iterator[tuple[int, Element]]:
+    """Partition one worksheet without retaining its frame while the next sheet is read.
+
+    Each element comes with the worksheet row it starts in, counted from 0.
+    """
     # Header-only sheets have no populated data cells for component detection.
     check_header = opts.find_subtable and opts.include_header
     header_only = check_header and sheet.empty and len(sheet.columns) > 0
@@ -168,23 +202,27 @@ def _partition_sheet(
             sheet = sheet.iloc[:, first:]
         elif first == len(sheet.columns) - 1 and sheet.iloc[:, :first].isna().all(axis=None):
             # Single-column components emit text rows with no table to render the heading.
-            yield Text(
+            heading = Text(
                 text=str(sheet.columns[first]),
                 metadata=_get_metadata(sheet_name, page_number, opts),
             )
+            yield 0, heading
     if not opts.find_subtable or header_only:
         text, html = _render_table(sheet, opts)
         if not text or (header_only and not text.strip()):
             return
         metadata = _get_metadata(sheet_name, page_number, opts)
         metadata.text_as_html = html
-        yield Table(text=text, metadata=metadata)
+        yield 0, Table(text=text, metadata=metadata)
         return
 
     components = _ConnectedComponents.from_worksheet_df(sheet)
     for component in components:
         subtable = component.subtable_with_headers(header_columns)
         subtable_parser = _SubtableParser(subtable)
+        # -- the data-frame lacks the header row and most empty rows. A subtable has no empty rows,
+        # -- so its rows are adjacent in the worksheet too.
+        row = worksheet_rows[component.min_x + (1 if opts.include_header else 0)]
 
         # -- The data rows of a block without a core-table are emitted as text. Render its headings
         # -- first if it adds a heading that no table on the sheet shows. --
@@ -197,13 +235,14 @@ def _partition_sheet(
             text, html = _render_table(subtable.iloc[:0], opts)
             metadata = _get_metadata(sheet_name, page_number, opts)
             metadata.text_as_html = html
-            yield Table(text=text, metadata=metadata)
+            yield 0, Table(text=text, metadata=metadata)
 
         # -- emit each leading single-cell row as its own `Text`-subtype element --
         for content in subtable_parser.iter_leading_single_cell_rows_texts():
             element = _create_element(str(content))
             element.metadata = _get_metadata(sheet_name, page_number, opts)
-            yield element
+            yield row, element
+            row += 1
 
         core_table = subtable_parser.core_table
         if core_table is not None:
@@ -211,13 +250,16 @@ def _partition_sheet(
             element = Table(text=text)
             element.metadata = _get_metadata(sheet_name, page_number, opts)
             element.metadata.text_as_html = html
-            yield element
+            # -- the header row is part of a table right below it --
+            yield 0 if header_columns and row == 1 else row, element
+            row += len(core_table)
 
         # -- no core-table is emitted if it's empty (all rows are single-cell rows) --
         for content in subtable_parser.iter_trailing_single_cell_rows_texts():
             element = _create_element(str(content))
             element.metadata = _get_metadata(sheet_name, page_number, opts)
-            yield element
+            yield row, element
+            row += 1
 
 
 class _TableRowRenderer(HTMLFormatter):
@@ -332,6 +374,11 @@ class ExcelWorkbookReader:
     def sheet_names(self) -> list[str]:
         """Worksheet titles in workbook order."""
         return self._reader.sheet_names
+
+    @property
+    def worksheet_rows(self) -> Sequence[int]:
+        """The worksheet row, from 0, of each row of the last worksheet read, header included."""
+        return getattr(self._reader, "kept_rows", range(sys.maxsize))
 
     def parse(self, sheet_name: str, *, header: int | None = None) -> pd.DataFrame:
         """Read one worksheet, optionally preserving individual cell values for table output."""
@@ -907,6 +954,8 @@ class _RowCompactingOpenpyxlReader(OpenpyxlReader):
         self._preserve_error_cells = preserve_error_cells
         # -- many cells share a number format, so each one is parsed once per workbook --
         self._date_only_by_format: dict[str, bool] = {}
+        # -- the worksheet row of each row kept from the last worksheet --
+        self.kept_rows: Sequence[int] = range(sys.maxsize)
 
     def _convert_cell(self, cell: Any) -> Any:
         if self._preserve_error_cells and cell.value is not None and cell.data_type == TYPE_ERROR:
@@ -943,9 +992,10 @@ class _RowCompactingOpenpyxlReader(OpenpyxlReader):
             sheet.reset_dimensions()
 
         data: list[list[Any]] = []
+        kept_rows = self.kept_rows = array("L")
         last_row_with_data = -1
         empty_rows_in_run, empty_rows_to_keep = 0, _LEADING_EMPTY_ROWS_KEPT
-        for row in sheet.rows:
+        for row_idx, row in enumerate(sheet.rows):
             converted_row = [self._convert_cell(cell) for cell in row]
             # -- trim trailing empty cells, as Pandas does --
             while converted_row and converted_row[-1] == "":
@@ -958,6 +1008,7 @@ class _RowCompactingOpenpyxlReader(OpenpyxlReader):
             else:
                 empty_rows_in_run += 1
             data.append(converted_row)
+            kept_rows.append(row_idx)
 
         # -- trim trailing empty rows and pad the rest to the widest row, as Pandas does --
         data = data[: last_row_with_data + 1]
@@ -1044,6 +1095,136 @@ def _iter_worksheet_shapes(
             yield sheet_idx, worksheet.title, n_rows, n_cols
     finally:
         workbook.close()
+
+
+# -- limits on the XML of the drawings, which can take 30 times as much memory once it is parsed --
+_MAX_DRAWING_PART_BYTES = 10_000_000
+_MAX_DRAWING_BYTES_PER_WORKBOOK = 50_000_000
+
+_SHAPE_TAGS = (
+    "{*}twoCellAnchor",
+    "{*}oneCellAnchor",
+    "{*}absoluteAnchor",
+    "{*}AlternateContent",
+    "{*}grpSp",
+    "{*}sp",
+    "{*}graphicFrame",
+)
+
+
+class _DrawingReader:
+    """Reads the text of the text boxes, shapes and charts on the worksheets of an XLSX workbook."""
+
+    def __init__(self, reader: ExcelWorkbookReader):
+        self._book = reader._reader.book
+        self._bytes_left = _MAX_DRAWING_BYTES_PER_WORKBOOK
+
+    def read(self, sheet_name: str) -> list[tuple[int, type[Text], str]]:
+        """The worksheet row, from 0, the element type and the text of each paragraph, in order."""
+        if isinstance(self._book, xlrd.book.Book):
+            return []
+        rels_path = get_rels_path(self._book[sheet_name]._worksheet_path)
+        if rels_path not in self._book._archive.NameToInfo:
+            return []
+        paragraphs: list[tuple[tuple[int, int], type[Text], str]] = []
+        # -- openpyxl finds the charts and images of a worksheet in the same way --
+        rels = get_dependents(self._book._archive, rels_path)
+        for rel in rels.find(SpreadsheetDrawing._rel_type):
+            with _skip_unreadable(rel.target):
+                paragraphs.extend(self._iter_paragraphs(rel.target))
+        paragraphs.sort(key=itemgetter(0))
+        return [(row, element_type, text) for (row, _), element_type, text in paragraphs]
+
+    def _iter_paragraphs(self, path: str) -> Iterator[tuple[tuple[int, int], type[Text], str]]:
+        """Generate the row and column, element type and text of each paragraph and chart title."""
+        rels = None
+        for anchor, shape in _iter_anchored_shapes(self._read_xml(path)):
+            position = _anchor_position(anchor)
+            for paragraph in shape.iterfind("{*}txBody/{*}p"):
+                if text := _paragraph_text(paragraph):
+                    yield position, ListItem if _is_list_item(paragraph) else Text, text
+            chart = shape.find("{*}graphic/{*}graphicData/{*}chart")
+            if chart is None:
+                continue
+            with _skip_unreadable(f"{path}, chart"):
+                if rels is None:
+                    self._count_bytes(get_rels_path(path))
+                    rels = get_dependents(self._book._archive, get_rels_path(path))
+                for text in _iter_chart_titles(self._read_xml(rels.get(chart.get(_REL_ID)).target)):
+                    yield position, Text, text
+
+    def _read_xml(self, path: str) -> Any:
+        self._count_bytes(path)
+        parser = etree.XMLParser(resolve_entities=False)
+        return etree.fromstring(self._book._archive.read(path), parser)
+
+    def _count_bytes(self, path: str) -> None:
+        """Raise when the part at `path` exceeds a limit."""
+        size = self._book._archive.getinfo(path).file_size
+        if size > min(self._bytes_left, _MAX_DRAWING_PART_BYTES):
+            raise ValueError("it exceeds the size limit for drawings")
+        self._bytes_left -= size
+
+
+_REL_ID = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+
+
+@contextmanager
+def _skip_unreadable(part: str) -> Iterator[None]:
+    try:
+        yield
+    except Exception as e:
+        logger.warning("Skipping unreadable XLSX drawing %s: %r", part, e)
+
+
+def _iter_anchored_shapes(parent: Any, anchor: Any = None) -> Iterator[tuple[Any, Any]]:
+    """Generate `(anchor, shape)` for each shape and graphic frame, including those in groups."""
+    for child in parent.iterchildren(*_SHAPE_TAGS):
+        name = etree.QName(child).localname
+        if name.endswith("Anchor"):
+            yield from _iter_anchored_shapes(child, child)
+        elif name == "grpSp":
+            yield from _iter_anchored_shapes(child, anchor)
+        elif name == "AlternateContent":
+            # -- the fallback for a slicer or newer chart is a box saying Excel cannot show it --
+            if (choice := child.find("{*}Choice")) is not None:
+                yield from _iter_anchored_shapes(choice, anchor)
+        else:
+            yield anchor, child
+
+
+def _anchor_position(anchor: Any) -> tuple[int, int]:
+    """The 0-based row and column of `anchor`, or a place below all cells when it has none."""
+    try:
+        return int(anchor.findtext("{*}from/{*}row")), int(anchor.findtext("{*}from/{*}col"))
+    except (AttributeError, TypeError, ValueError):
+        return sys.maxsize, 0
+
+
+def _iter_chart_titles(chart_space: Any) -> Iterator[str]:
+    """Generate the title of a chart and those of its axes."""
+    for title in chain(
+        chart_space.iterfind("{*}chart/{*}title"),
+        chart_space.iterfind("{*}chart/{*}plotArea/*/{*}title"),
+    ):
+        # -- a title linked to a cell has the last value of that cell instead of paragraphs --
+        lines = [_paragraph_text(p) for p in title.iterfind("{*}tx/{*}rich/{*}p")] or [
+            value.text or "" for value in title.iterfind("{*}tx//{*}v")
+        ]
+        if text := "\n".join(lines).strip():
+            yield text
+
+
+def _paragraph_text(paragraph: Any) -> str:
+    """The text of a DrawingML paragraph, with each line break as a newline."""
+    return "".join(
+        "\n" if etree.QName(child).localname == "br" else child.findtext("{*}t", "")
+        for child in paragraph.iterchildren("{*}r", "{*}fld", "{*}br")
+    ).strip()
+
+
+def _is_list_item(paragraph: Any) -> bool:
+    return any(paragraph.find(f"{{*}}pPr/{{*}}{n}") is not None for n in ("buChar", "buAutoNum"))
 
 
 def _create_element(text: str) -> Element:
