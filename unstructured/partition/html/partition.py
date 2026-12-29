@@ -26,8 +26,10 @@ from unstructured.partition.html.parser import (
     iter_elements_with_list_item_depths,
 )
 from unstructured.partition.html.transformations import (
+    STRIKETHROUGH_TAGS,
     ontology_to_unstructured_elements,
     parse_html_to_ontology,
+    remove_tags_from_html_content,
 )
 from unstructured.safe_http import safe_get
 from unstructured.telemetry import partition_runtime_telemetry
@@ -47,6 +49,7 @@ def partition_html(
     headers: dict[str, str] = {},
     ssl_verify: bool = True,
     skip_headers_and_footers: bool = False,
+    skip_strikethrough: bool = False,
     detection_origin: Optional[str] = None,
     html_parser_version: Literal["v1", "v2"] = "v1",
     image_alt_mode: Optional[Literal["to_text"]] = "to_text",
@@ -86,6 +89,10 @@ def partition_html(
         never replaced by an automatic guess.
     skip_headers_and_footers
         If True, ignores any content that is within <header> or <footer> tags
+    skip_strikethrough
+        If True, omit the contents of <s>, <strike> and <del> tags before extracting text
+        and metadata. CSS styles are not evaluated. Defaults to False. The v1 parser always
+        omits <del> content.
 
     html_parser_version (Literal['v1', 'v2']):
         The version of the HTML parser to use. The default is 'v1'. For 'v2' the parser will
@@ -121,6 +128,7 @@ def partition_html(
         headers=headers,
         ssl_verify=ssl_verify,
         skip_headers_and_footers=skip_headers_and_footers,
+        skip_strikethrough=skip_strikethrough,
         detection_origin=detection_origin,
         html_parser_version=html_parser_version,
         image_alt_mode=image_alt_mode,
@@ -149,6 +157,7 @@ class HtmlPartitionerOptions:
         ssl_verify: bool,
         skip_headers_and_footers: bool,
         detection_origin: str | None,
+        skip_strikethrough: bool = False,
         html_parser_version: Literal["v1", "v2"] = "v1",
         image_alt_mode: Optional[Literal["to_text"]] = "to_text",
         extract_image_block_types: Optional[list[str]] = None,
@@ -163,6 +172,7 @@ class HtmlPartitionerOptions:
         self._headers = headers
         self._ssl_verify = ssl_verify
         self._skip_headers_and_footers = skip_headers_and_footers
+        self._skip_strikethrough = skip_strikethrough
         self._detection_origin = detection_origin
         self._html_parser_version = html_parser_version
         self._image_alt_mode = image_alt_mode
@@ -250,6 +260,11 @@ class HtmlPartitionerOptions:
         return self._skip_headers_and_footers
 
     @cached_property
+    def skip_strikethrough(self) -> bool:
+        """Whether to omit content explicitly marked as struck through."""
+        return self._skip_strikethrough
+
+    @cached_property
     def html_parser_version(self) -> Literal["v1", "v2"]:
         """When html_parser_version=='v2', HTML elements follow ontology schema."""
         return self._html_parser_version
@@ -324,6 +339,11 @@ class _HtmlPartitioner:
         # NOTE(scanny) - get `html_text` first so any encoding error raised is not confused with a
         # recoverable parsing error.
         html_text = self._opts.html_text
+
+        # -- lxml implicitly closes <s> and <strike> at a <p>, leaving struck paragraphs
+        # -- outside the tag. Remove the subtrees before lxml can move their contents. --
+        if self._opts.skip_strikethrough:
+            html_text = remove_tags_from_html_content(html_text, STRIKETHROUGH_TAGS)
 
         huge_tree = os.environ.get("UNSTRUCTURED_HTML_HUGE_TREE", "").lower() in (
             "1",
@@ -409,6 +429,7 @@ class _HtmlPartitioner:
         ontology = parse_html_to_ontology(
             html_text,
             skip_headers_and_footers=self._opts.skip_headers_and_footers,
+            skip_strikethrough=self._opts.skip_strikethrough,
             resolve_reference=self._opts.resolve_reference
             if self._opts._resolve_relative_urls
             else None,

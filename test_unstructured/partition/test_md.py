@@ -2,14 +2,17 @@ from __future__ import annotations
 
 import io
 import pathlib
+import time
+from email.message import EmailMessage
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import PropertyMock, patch
 
 import markdown
 import pytest
 from markdown.blockprocessors import UListProcessor
 from markdown.extensions import Extension
 from markdown.extensions.fenced_code import FencedCodeExtension
+from oxmsg.attachment import Attachment
 from pytest_mock import MockFixture
 
 from test_unstructured.unit_utils import (
@@ -19,9 +22,342 @@ from test_unstructured.unit_utils import (
 )
 from unstructured.chunking.title import chunk_by_title
 from unstructured.documents.elements import ElementType, Title
+from unstructured.partition.auto import partition
+from unstructured.partition.email import partition_email
 from unstructured.partition.html import partition_html
-from unstructured.partition.md import partition_md
+from unstructured.partition.md import _RawHtmlAutolinks, partition_md
+from unstructured.partition.msg import partition_msg
 from unstructured.partition.utils.constants import UNSTRUCTURED_INCLUDE_DEBUG_METADATA
+
+
+@pytest.mark.parametrize("tag", ["details", "div", "section", "blockquote"])
+@pytest.mark.parametrize(
+    ("source", "visible", "target"),
+    [
+        ("<team@example.com>", "team@example.com", "mailto:team@example.com"),
+        ("<<team@example.com>>", "<team@example.com>", "mailto:team@example.com"),
+        (
+            "<https://example.com/?a=1&b=2>",
+            "https://example.com/?a=1&b=2",
+            "https://example.com/?a=1&b=2",
+        ),
+    ],
+)
+def test_partition_md_recovers_autolinks_in_raw_html(tag, source, visible, target):
+    text = f"<{tag}>\n\nSupport {source} today\n\n</{tag}>"
+
+    elements = partition_md(text=text, languages=[""])
+
+    assert [e.text for e in elements] == [f"Support {visible} today"]
+    assert elements[0].metadata.link_urls == [target]
+    assert elements[0].metadata.link_texts == [visible.strip("<>")]
+
+
+@pytest.mark.parametrize("entry", ["filename", "file", "url"])
+@pytest.mark.parametrize("auto", [False, True], ids=["md", "auto"])
+def test_partition_md_recovers_autolinks_from_each_input(entry, auto, tmp_path, mocker):
+    source = (
+        b"<details>\n<summary>Contacts</summary>\n\nSupport <team@example.com> today\n</details>"
+    )
+    if entry == "filename":
+        path = tmp_path / "contact.md"
+        path.write_bytes(source)
+        kwargs = {"filename": str(path)}
+    elif entry == "file":
+        kwargs = {"file": io.BytesIO(source), "metadata_filename": "contact.md"}
+    else:
+        module = "auto" if auto else "md"
+        mocker.patch(
+            f"unstructured.partition.{module}.safe_get",
+            return_value=http_response(source, "text/markdown"),
+        )
+        kwargs = {"url": "https://example.com/contact.md"}
+
+    load = partition if auto else partition_md
+    title, contact = load(**kwargs, languages=[""])
+
+    assert title.text == "Contacts"
+    assert contact.text == "Support team@example.com today"
+    assert contact.metadata.link_urls == ["mailto:team@example.com"]
+
+
+def test_partition_md_preserves_code_and_explicit_html_around_autolinks():
+    literal = """    <!-- Hidden
+<comment@example.com> -->
+    <p title="literal
+<multiline-attribute@example.com>">Attribute example</p>
+<p title="literal > <attribute@example.com>"><b>Bold</b>
+<a href="https://example.org">existing <anchor@example.com> link</a></p>
+<pre><code>&lt;html-code@example.com&gt;</code></pre>
+
+```text
+<fenced@example.com>
+```
+
+    <indented@example.com>
+
+Literal `<inline@example.com>` here.
+"""
+    prefix = "Outside <outside@example.com>.\n\n"
+    suffix = "\n\nAfter <https://example.com/after>."
+    text = f"{prefix}<details>\n<summary>Contacts</summary>\n\n{literal}\n</details>{suffix}"
+    expected = partition_md(text=text, languages=[""])
+    with_contact = text.replace("</details>", "<p>Support <team@example.com> today</p>\n</details>")
+
+    actual = partition_md(text=with_contact, languages=[""])
+
+    assert actual[-2].metadata.link_urls == ["mailto:team@example.com"]
+    assert [url for e in expected for url in e.metadata.link_urls or []] == [
+        "mailto:outside@example.com",
+        "https://example.org",
+        "https://example.com/after",
+    ]
+    assert {"<html-code@example.com>", "<fenced@example.com>"} <= {e.text for e in expected}
+    assert [(type(e), e.text, e.metadata.to_dict()) for e in [*actual[:-2], actual[-1]]] == [
+        (type(e), e.text, e.metadata.to_dict()) for e in expected
+    ]
+
+
+@pytest.mark.parametrize(
+    "protected",
+    [
+        '<a href="https://example.org"><!-- </a> --><team@example.com></a>',
+        "<kbd><kbd>inner</kbd><team@example.com></kbd>",
+        "<pre><code>inner</code><https://example.org></pre>",
+    ],
+)
+def test_raw_html_autolinks_respect_protected_context(protected):
+    """Only recover the link after the outermost protected element."""
+    block = f"<div>{protected} <out@example.com></div>"
+    md = markdown.Markdown()
+    md.htmlStash.store(block)
+    _RawHtmlAutolinks(md).run([])
+    assert md.htmlStash.rawHtmlBlocks == [
+        f'<div>{protected} <a href="mailto:out@example.com">out@example.com</a></div>'
+    ]
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        '`<a href="https://example.org">label` <team@example.com></a>',
+        '<a href="https://example.org">`label</a> <team@example.com>`',
+        '`<span title="`">label</span> <team@example.com>`',
+        "`<!-- ` --> <team@example.com>`",
+    ],
+    ids=["opening-tag", "closing-tag", "attribute", "comment"],
+)
+def test_partition_md_tracks_html_inside_code_spans(content):
+    elements = partition_md(text=f"<div>{content} <out@example.com></div>", languages=[""])
+
+    expected = ["https://example.org"] if "<a " in content else []
+    assert [url for e in elements for url in e.metadata.link_urls or []] == [
+        *expected,
+        "mailto:out@example.com",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ("<xmp><team@example.com></xmp>", "before <team@example.com> after"),
+        (
+            "<plaintext>raw</plaintext> <team@example.com>",
+            "before raw</plaintext> <team@example.com> after</div>",
+        ),
+    ],
+)
+def test_partition_md_preserves_literal_autolink_text(content, expected):
+    (element,) = partition_md(text=f"<div>before {content} after</div>", languages=[""])
+
+    assert element.text == expected
+    assert element.metadata.link_urls is None
+
+
+@pytest.mark.parametrize("tag", ["iframe", "noembed", "noframes", "title"])
+def test_partition_md_ignores_literal_anchor_end_tags(tag):
+    text = (
+        f'<div><a href="https://example.org">label <{tag}></a></{tag}> '
+        "<team@example.com> more</a></div>"
+    )
+
+    (element,) = partition_md(text=text, languages=[""])
+
+    assert element.text == "label more"
+    assert element.metadata.link_urls == ["https://example.org"]
+    assert element.metadata.link_texts == ["label more"]
+
+
+def test_partition_md_tracks_anchor_after_backslash():
+    text = r'<div>\<a href="https://example.org">label <team@example.com> more</a></div>'
+
+    (element,) = partition_md(text=text, languages=[""])
+
+    assert element.text == r"\label more"
+    assert element.metadata.link_urls == ["https://example.org"]
+    assert element.metadata.link_texts == ["label more"]
+
+
+@pytest.mark.parametrize(
+    ("source", "urls"),
+    [(r"\<x@example.com>", None), (r"\\<x@example.com>", ["mailto:x@example.com"])],
+)
+def test_partition_md_respects_backslash_parity_before_autolinks(source, urls):
+    (element,) = partition_md(text=f"<div>before {source} after</div>", languages=[""])
+
+    assert element.metadata.link_urls == urls
+
+
+def test_partition_md_ignores_backticks_in_literal_html_code():
+    elements = partition_md(text="<div><code>`</code> <out@example.com> `</div>", languages=[""])
+
+    assert [url for e in elements for url in e.metadata.link_urls or []] == [
+        "mailto:out@example.com"
+    ]
+
+
+def test_raw_html_autolinks_bound_line_searches_on_one_line():
+    class Block(str):
+        searched = 0
+
+        def rfind(self, sub, start=0, end=None):
+            self.searched += (len(self) if end is None else end) - start
+            return super().rfind(sub, start, end)
+
+    block = Block("<div>" + "<a@b.co> " * 4096 + "</div>")
+    result = _RawHtmlAutolinks(markdown.Markdown())._recover(block)
+
+    assert result.count("mailto:a@b.co") == 4096
+    assert block.searched <= len(block)
+
+
+def test_raw_html_autolinks_scale_with_unmatched_backticks(monkeypatch):
+    """Visit each distinct run once in a single forward token scan."""
+    processor = _RawHtmlAutolinks(markdown.Markdown())
+    tokens = processor._TOKENS
+
+    class CountingTokens:
+        scans = 0
+
+        def finditer(self, block):
+            self.scans += 1
+            for match in tokens.finditer(block):
+                if match["ticks"]:
+                    widths.append(len(match["ticks"]))
+                yield match
+
+    for count in (48, 192):
+        widths = []
+        counter = CountingTokens()
+        monkeypatch.setattr(processor, "_TOKENS", counter)
+        runs = " ".join("`" * n for n in range(1, count + 1))
+        block = f"<div>text {runs} <team@example.com></div>"
+
+        result = processor._recover(block)
+
+        assert counter.scans == 1
+        assert widths == list(range(1, count + 1))
+        assert result == block.replace(
+            "<team@example.com>", '<a href="mailto:team@example.com">team@example.com</a>'
+        )
+
+
+@pytest.mark.parametrize("ch", ["`", "~"])
+def test_raw_html_autolinks_scan_a_long_fence_run_once(ch: str):
+    """A run with no newline after it is not retried at every shorter length."""
+    block = "<div>\n" + ch * 200_000 + "</div>"
+    processor = _RawHtmlAutolinks(markdown.Markdown())
+
+    start = time.perf_counter()
+    result = processor._recover(block)
+
+    assert result == block
+    assert time.perf_counter() - start < 2
+
+
+def test_raw_html_autolinks_skip_matching_backtick_runs():
+    """A shorter run inside a code span does not end it."""
+    code = "``x ` <hidden@example.org>``"
+    md = markdown.Markdown()
+    md.htmlStash.store(f"<div>```` unmatched {code} <out@example.com></div>")
+    _RawHtmlAutolinks(md).run([])
+    assert md.htmlStash.rawHtmlBlocks == [
+        f'<div>```` unmatched {code} <a href="mailto:out@example.com">out@example.com</a></div>'
+    ]
+
+
+@pytest.mark.parametrize("prefix", ["", "> "])
+@pytest.mark.parametrize("marker", ["~~~", "````"])
+def test_partition_md_does_not_recover_autolinks_from_fences_left_in_raw_html(prefix, marker):
+    text = (
+        "<details>\n\n"
+        f"{prefix}{marker}js title=example\n{prefix}<code@example.com>\n{prefix}{marker}\n\n"
+        "<p>Support <team@example.com> today</p>\n</details>"
+    )
+
+    elements = partition_md(text=text, languages=[""], extensions=[])
+
+    assert [url for e in elements for url in e.metadata.link_urls or []] == [
+        "mailto:team@example.com"
+    ]
+
+
+def test_partition_md_tracks_anchor_opened_inside_raw_html_fence():
+    """The existing link still includes the text after the fence."""
+    text = (
+        "<div>\n"
+        " ```html\n"
+        '<a href="https://example.org">label\n'
+        " ```\n"
+        "<team@example.com> more</a>\n"
+        "</div>"
+    )
+
+    (element,) = partition_md(text=text, languages=[""])
+
+    assert element.metadata.link_urls == ["https://example.org"]
+    assert element.metadata.link_texts == ["label ``` more"]
+
+
+def test_partition_md_recovers_autolink_after_balanced_anchor_in_raw_html_fence():
+    """Only the address after the fence becomes a link."""
+    text = (
+        "<div>\n"
+        " ```html\n"
+        '<a href="https://example.org">label</a> <hidden@example.com> `\n'
+        " ```\n"
+        "<team@example.com> `\n"
+        "</div>"
+    )
+
+    (element,) = partition_md(text=text, languages=[""])
+
+    assert element.metadata.link_urls == ["https://example.org", "mailto:team@example.com"]
+    assert element.metadata.link_texts == ["label", "team@example.com"]
+
+
+@pytest.mark.parametrize("kind", ["eml", "msg"])
+def test_partition_md_recovers_autolinks_in_mail_attachments(kind, mocker):
+    source = b"<details>\n\nSupport <team@example.com> today\n\n</details>"
+    if kind == "eml":
+        message = EmailMessage()
+        message.set_content("Contact information attached.")
+        message.add_attachment(source, maintype="text", subtype="markdown", filename="contact.md")
+        elements = partition_email(file=io.BytesIO(message.as_bytes()), process_attachments=True)
+    else:
+        mocker.patch.object(
+            Attachment, "file_name", new_callable=PropertyMock, return_value="contact.md"
+        )
+        mocker.patch.object(
+            Attachment, "file_bytes", new_callable=PropertyMock, return_value=source
+        )
+        elements = partition_msg(
+            example_doc_path("fake-email-attachment.msg"), process_attachments=True
+        )
+
+    (contact,) = [e for e in elements if e.metadata.filename == "contact.md"]
+    assert contact.text == "Support team@example.com today"
+    assert contact.metadata.link_urls == ["mailto:team@example.com"]
 
 
 @pytest.mark.parametrize("marker", ["1.", "-"])
