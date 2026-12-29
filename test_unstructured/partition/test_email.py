@@ -906,6 +906,42 @@ def test_partition_email_reads_a_declared_encoding_as_its_superset_only_in_HTML_
     assert [e.text for e in elements if e.metadata.filename == f"notes.{subtype}"] == [expected]
 
 
+@pytest.mark.parametrize(
+    ("subtype", "charset"), [("xml", "iso-8859-1"), ("xml", "utf-16"), ("plain", "windows-1252")]
+)
+def test_partition_email_respects_the_charset_of_an_xml_attachment(subtype: str, charset: str):
+    """A MIME charset and a matching XML declaration must not decode the attachment twice."""
+    msg = EmailMessage()
+    msg.set_content("* Invoice attached")
+    # -- place the item beyond the XML parser's first 32 KiB read --
+    xml = (
+        f'<?xml version="1.0" encoding="{charset}"?>'
+        f"<invoice>{' ' * 40_000}<item>* Café</item></invoice>"
+    )
+    msg.add_attachment(
+        xml.encode(charset), maintype="text", subtype=subtype, filename="invoice.xml"
+    )
+    next(msg.iter_attachments()).set_param("charset", charset)
+    msg.add_attachment("* Receipt", filename="note.txt")
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()))
+
+    assert [e.text for e in elements] == ["Invoice attached", "Café", "Receipt"]
+
+    with_tags = partition_email(file=io.BytesIO(msg.as_bytes()), xml_keep_tags=True)
+    assert with_tags[1].text == xml
+
+
+def test_partition_email_does_not_apply_the_source_encoding_to_transcoded_text():
+    """The source encoding describes the attachment before MIME decoding."""
+    msg = EmailMessage()
+    msg.add_attachment("* Café", charset="windows-1252", filename="items.txt")
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()), encoding="windows-1252")
+
+    assert [e.text for e in elements] == ["Café"]
+
+
 def test_partition_email_does_not_retry_an_attachment_after_a_memory_error(
     monkeypatch: pytest.MonkeyPatch,
 ):

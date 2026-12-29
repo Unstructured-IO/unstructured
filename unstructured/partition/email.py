@@ -709,7 +709,11 @@ class _AttachmentPartitioner:
         try:
             raw_text = self._undeclared_text
             if raw_text is None:
-                elements = partition_bytes(self._file_bytes)
+                if self._attachment.get_content_maintype() == "text":
+                    # -- _file_bytes has already decoded the MIME text and written it as UTF-8. --
+                    elements = partition_bytes(self._file_bytes, encoding="utf-8")
+                else:
+                    elements = partition_bytes(self._file_bytes)
             else:
                 payload, encoding = raw_text
                 # -- These bytes may be in an encoding that is not the one the caller specified,
@@ -820,6 +824,18 @@ class _AttachmentPartitioner:
         content = _part_content(self._attachment)
 
         if isinstance(content, str):
+            if not self._ctx.partitioning_kwargs.get("xml_keep_tags") and (
+                self._attachment.get_content_subtype() == "xml"
+                or (self._attachment_file_name or "").lower().endswith(".xml")
+            ):
+                # -- Some libxml2 versions resume using the declaration after the first 32 KiB,
+                # -- even when the parser was given an explicit encoding. --
+                content = re.sub(
+                    r"""\A(\ufeff?<\?xml\s[^?]*?\bencoding\s*=\s*["'])[A-Za-z][\w.-]*(?=["'])""",
+                    r"\1UTF-8",
+                    content,
+                    count=1,
+                )
             return content.encode("utf-8")
 
         # -- a `message/rfc822` part (a message forwarded as an attachment, a returned message in a
