@@ -1484,6 +1484,23 @@ def test_partition_email_silently_skips_attachments_it_cannot_partition():
     ]
 
 
+def test_partition_email_leaves_out_the_signature_of_a_signed_email():
+    msg = EmailMessage()
+    msg["Subject"] = "Invoice"
+    msg.set_content("Please pay the attached invoice by Friday.")
+    # -- the start of an S/MIME signature, which is binary, and then more bytes --
+    signature = bytes.fromhex("308205e906092a864886f70d010702a08205da") + bytes(range(256))
+    msg.add_attachment(
+        signature, maintype="application", subtype="pkcs7-signature", filename="smime.p7s"
+    )
+    msg.set_type("multipart/signed")
+    msg.set_param("protocol", "application/pkcs7-signature")
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()), process_attachments=True)
+
+    assert elements == [NarrativeText("Please pay the attached invoice by Friday.")]
+
+
 def test_partition_email_does_not_raise_on_multipart_attachment():
     """A multipart/* "attachment" (e.g. a PGP/MIME-signed forwarded message) must not crash.
 
