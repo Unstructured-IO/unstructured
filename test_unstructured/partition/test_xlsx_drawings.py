@@ -120,7 +120,13 @@ def _workbook(
             archive.writestr(f"xl/drawings/drawing{number}.xml", drawing)
         for name, content in (parts or {}).items():
             archive.writestr(name, content)
-    return file.getvalue()
+    content = file.getvalue()
+    for number, (_, drawing) in enumerate(sheets, start=1):
+        if drawing is not None:
+            element = f'<drawing xmlns:r="{_REL_TYPE}" r:id="rId1"/></worksheet>'
+            part = f"xl/worksheets/sheet{number}.xml"
+            content = _replace_in_part(content, part, "</worksheet>", element)
+    return content
 
 
 def _partition(content: bytes, **kwargs: Any) -> list[Element]:
@@ -538,7 +544,42 @@ def test_broken_chart_does_not_affect_the_shapes_around_it(
     elements = _partition(_workbook((_TABLE, drawing), parts=parts))
 
     assert _texts(elements) == [_TABLE_TEXT, "Before", "After"]
-    assert caplog.text.count("Skipping unreadable XLSX drawing") == 1
+    assert caplog.text.count("Skipping 1 unreadable chart(s) in XLSX drawing") == 1
+
+
+@pytest.mark.parametrize(
+    ("rels", "expected_texts", "n_skipped"),
+    [
+        (_rels(rId1="../charts/chart1.xml"), ["Before", "Orders", "After"], 500),
+        ("<Relationships", ["Before", "After"], 501),
+    ],
+    ids=["unknown ids", "broken relationships"],
+)
+def test_many_unreadable_charts_are_skipped_with_one_warning(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    rels: str,
+    expected_texts: list[str],
+    n_skipped: int,
+):
+    unknown = [_at(2, _chart_frame(f"rId{n}")) for n in range(2, 502)]
+    drawing = _drawing(
+        _at(1, _shape("Before")), *unknown, _at(3, _chart_frame()), _at(4, _shape("After"))
+    )
+    rels_path = "xl/drawings/_rels/drawing1.xml.rels"
+    parts = {rels_path: rels, "xl/charts/chart1.xml": _chart("Orders")}
+    rels_read: list[str] = []
+    get_dependents = xlsx.get_dependents
+    monkeypatch.setattr(
+        xlsx, "get_dependents", lambda a, path: rels_read.append(path) or get_dependents(a, path)
+    )
+
+    elements = _partition(_workbook((_TABLE, drawing), parts=parts))
+
+    assert _texts(elements) == [_TABLE_TEXT, *expected_texts]
+    assert caplog.text.count("Skipping") == 1
+    assert f"Skipping {n_skipped} unreadable chart(s)" in caplog.text
+    assert rels_read.count(rels_path) == 1
 
 
 def test_entities_in_a_drawing_are_not_expanded():

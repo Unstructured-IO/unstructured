@@ -116,8 +116,9 @@ def partition_xlsx(
         and axis titles of its charts. The text comes after the block of cells that its drawing
         starts beside or below, as `Text`, or `ListItem` when it has a bullet or number. The names
         and values in a chart, which normally repeat cells, and the text of cell comments and
-        SmartArt are not included. A drawing or chart that is broken, larger than 10 MB, or beyond
-        the first 50 MB of drawings in the workbook is skipped with a warning.
+        SmartArt are not included. Hidden shapes are read, like hidden cells. Chart sheets and XLS
+        workbooks give no drawing text. A drawing or chart that is broken, larger than 10 MB, or
+        beyond the first 50 MB of drawings in the workbook is skipped with a warning.
 
     Notes
     -----
@@ -1126,18 +1127,23 @@ class _DrawingReader:
         rels_path = get_rels_path(self._book[sheet_name]._worksheet_path)
         if rels_path not in self._book._archive.NameToInfo:
             return []
-        paragraphs: list[tuple[tuple[int, int], type[Text], str]] = []
-        # -- openpyxl finds the charts and images of a worksheet in the same way --
-        rels = get_dependents(self._book._archive, rels_path)
-        for rel in rels.find(SpreadsheetDrawing._rel_type):
-            with _skip_unreadable(rel.target):
-                paragraphs.extend(self._iter_paragraphs(rel.target))
-        paragraphs.sort(key=itemgetter(0))
+        path = rels_path
+        try:
+            # -- a worksheet has at most one drawing, which holds all of its shapes and charts --
+            rel = next(self._read_rels(rels_path).find(SpreadsheetDrawing._rel_type), None)
+            if rel is None:
+                return []
+            path = rel.target
+            paragraphs = sorted(self._iter_paragraphs(path), key=itemgetter(0))
+        except Exception as e:
+            logger.warning("Skipping unreadable XLSX drawing %s: %r", path, e)
+            return []
         return [(row, element_type, text) for (row, _), element_type, text in paragraphs]
 
     def _iter_paragraphs(self, path: str) -> Iterator[tuple[tuple[int, int], type[Text], str]]:
         """Generate the row and column, element type and text of each paragraph and chart title."""
-        rels = None
+        chart_paths: dict[str, str] | None = None
+        n_skipped, first_error = 0, None
         for anchor, shape in _iter_anchored_shapes(self._read_xml(path)):
             position = _anchor_position(anchor)
             for paragraph in shape.iterfind("{*}txBody/{*}p"):
@@ -1146,12 +1152,28 @@ class _DrawingReader:
             chart = shape.find("{*}graphic/{*}graphicData/{*}chart")
             if chart is None:
                 continue
-            with _skip_unreadable(f"{path}, chart"):
-                if rels is None:
-                    self._count_bytes(get_rels_path(path))
-                    rels = get_dependents(self._book._archive, get_rels_path(path))
-                for text in _iter_chart_titles(self._read_xml(rels.get(chart.get(_REL_ID)).target)):
-                    yield position, Text, text
+            try:
+                if chart_paths is None:
+                    chart_paths = {}  # -- a broken relationships part is only tried once --
+                    rels = self._read_rels(get_rels_path(path))
+                    chart_paths = {rel.Id: rel.target for rel in rels}
+                titles = list(_iter_chart_titles(self._read_xml(chart_paths[chart.get(_REL_ID)])))
+            except Exception as e:
+                n_skipped, first_error = n_skipped + 1, first_error or e
+                continue
+            for title in titles:
+                yield position, Text, title
+        if n_skipped:
+            logger.warning(
+                "Skipping %d unreadable chart(s) in XLSX drawing %s: %r",
+                n_skipped,
+                path,
+                first_error,
+            )
+
+    def _read_rels(self, path: str) -> Any:
+        self._count_bytes(path)
+        return get_dependents(self._book._archive, path)
 
     def _read_xml(self, path: str) -> Any:
         self._count_bytes(path)
@@ -1167,14 +1189,6 @@ class _DrawingReader:
 
 
 _REL_ID = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
-
-
-@contextmanager
-def _skip_unreadable(part: str) -> Iterator[None]:
-    try:
-        yield
-    except Exception as e:
-        logger.warning("Skipping unreadable XLSX drawing %s: %r", part, e)
 
 
 def _iter_anchored_shapes(parent: Any, anchor: Any = None) -> Iterator[tuple[Any, Any]]:
