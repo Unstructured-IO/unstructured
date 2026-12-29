@@ -49,6 +49,65 @@ def test_unknown_charset_in_a_text_attachment_preserves_decoded_bytes(cte):
     assert parsed.get_content_charset() == "unknown-vendor-encoding"
 
 
+@pytest.mark.parametrize("charset", ["windows-31j", "Windows-31J", "x-sjis"])
+@pytest.mark.parametrize("subtype", ["plain", "html"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        # -- detected as Korean or Chinese --
+        "№12 ㍻30年 Ⅲ期",
+        # -- detection fails --
+        "㈱髙島屋様への納品は③番倉庫からです。№12の案件はⅢ期に延期されました。",
+        # -- code page 932 has "～" where Shift_JIS has "〜" --
+        "会議は10時～11時です。",
+    ],
+)
+def test_japanese_charset_name_unknown_to_python_is_read_as_cp932(charset, subtype, text):
+    body = text if subtype == "plain" else f"<p>{text}</p>"
+    message = EmailMessage()
+    message.set_content(body.encode("cp932"), maintype="text", subtype=subtype, cte="base64")
+    message.set_param("charset", charset)
+
+    elements = partition_email(file=io.BytesIO(message.as_bytes()))
+
+    assert [element.text for element in elements] == [text]
+
+
+def test_japanese_charset_name_unknown_to_python_is_read_as_cp932_in_a_text_attachment():
+    attachment = EmailMessage()
+    attachment.set_content("№12 ㍻30年 Ⅲ期".encode("cp932"), maintype="text", subtype="plain")
+    attachment.set_param("charset", "windows-31j")
+    parsed = email.message_from_bytes(attachment.as_bytes(), policy=email.policy.default)
+
+    partitioner = _AttachmentPartitioner(parsed, EmailPartitioningContext())
+
+    assert partitioner._file_bytes.decode("utf-8") == "№12 ㍻30年 Ⅲ期"
+
+
+@pytest.mark.parametrize("bom", [b"", b"\xef\xbb\xbf"])
+def test_utf8_text_with_a_japanese_charset_name_unknown_to_python_stays_utf8(bom):
+    # -- code page 932 can read these bytes too, as "譚ｱ莠ｬ驛ｽ" --
+    message = EmailMessage()
+    message.set_content(bom + "東京都".encode(), maintype="text", subtype="plain", cte="base64")
+    message.set_param("charset", "x-sjis")
+
+    elements = partition_email(file=io.BytesIO(message.as_bytes()))
+
+    assert [element.text for element in elements] == ["東京都"]
+
+
+def test_undecodable_byte_with_a_japanese_charset_name_unknown_to_python_is_replaced():
+    message = EmailMessage()
+    # -- the second byte of "番" is missing --
+    payload = "①番".encode("cp932")[:-1] + "\n髙島屋".encode("cp932")
+    message.set_content(payload, maintype="text", subtype="plain", cte="base64")
+    message.set_param("charset", "windows-31j")
+
+    elements = partition_email(file=io.BytesIO(message.as_bytes()))
+
+    assert " ".join(element.text for element in elements) == "①\ufffd 髙島屋"
+
+
 @pytest.mark.parametrize("charset", ["utf-8", "iso-8859-1"])
 def test_valid_declared_charset_keeps_its_existing_decoding(charset):
     message = EmailMessage()

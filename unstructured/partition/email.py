@@ -62,6 +62,10 @@ _BOMS: Final[tuple[bytes, ...]] = (
     codecs.BOM_UTF32_LE,
     codecs.BOM_UTF32_BE,
 )
+
+# -- the names of Japanese code page 932 that web browsers know and Python does not --
+_CP932_NAMES: Final[tuple[str, ...]] = ("windows-31j", "x-sjis")
+
 # -- Bytes that show that a text is UTF-8 and not Windows-1252: a BOM at the start, a curly quote,
 # -- dash, ellipsis, "€" or "™", which are mojibake such as "â€™" in Windows-1252, or a byte that
 # -- Windows-1252 does not define, as in "Á" or "č".
@@ -160,6 +164,9 @@ def _part_content(part: MIMEPart) -> str | bytes | Message:
     in it with U+FFFD. Mail programs do leave out the charset of UTF-8 text, of a CSV attachment in
     particular, so such text is read as UTF-8, of which US-ASCII is a subset, when it is valid
     UTF-8. Other encodings cannot be told apart reliably, so their bytes are still replaced.
+
+    Text labelled `windows-31j` or `x-sjis` is decoded as cp932, unless it is valid UTF-8, which
+    detection prefers too. Detection often takes Japanese text for Korean or Chinese, or fails.
     """
     charset = part.get_content_charset()
     is_text = part.get_content_maintype() == "text"
@@ -202,6 +209,11 @@ def _part_content(part: MIMEPart) -> str | bytes | Message:
         payload = part.get_payload(decode=True)
         if not isinstance(payload, bytes):
             raise
+        if charset in _CP932_NAMES:
+            try:
+                return payload.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                return payload.decode("cp932", errors="replace")
         _, content = detect_file_encoding(file=payload)
         return content
 
