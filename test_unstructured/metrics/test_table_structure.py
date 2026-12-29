@@ -4,6 +4,7 @@ from unittest import mock
 
 import numpy as np
 import pytest
+from PIL import Image
 
 from test_unstructured.unit_utils import example_doc_path
 from unstructured.metrics.table.table_alignment import TableAlignment
@@ -24,6 +25,31 @@ from unstructured.metrics.table_structure import (
 def test_image_or_pdf_to_dataframe(filename):
     df = image_or_pdf_to_dataframe(filename)
     assert ["Blind", "5", "1", "4", "34.5%, n=1", "1199 sec, n=1"] in df.values
+
+
+def test_table_evaluation_renders_only_the_first_pdf_page():
+    from unstructured.metrics import table_structure
+    from unstructured.partition.pdf_image import pdf_image_utils
+
+    with (
+        mock.patch.object(
+            pdf_image_utils.pdf2image, "pdfinfo_from_path", return_value={"Pages": 3}
+        ),
+        mock.patch.object(
+            pdf_image_utils, "render_pdf_to_image", return_value=[Image.new("L", (2, 2), 42)]
+        ) as render,
+        mock.patch("unstructured_inference.models.tables.load_agent"),
+        mock.patch("unstructured_inference.models.tables.tables_agent") as tables_agent,
+        mock.patch.object(table_structure.OCRAgent, "get_agent"),
+        mock.patch.object(table_structure, "get_table_tokens", return_value=[]),
+    ):
+        image_or_pdf_to_dataframe("table.pdf")
+
+    render.assert_called_once()
+    assert render.call_args.kwargs["first_page"] == render.call_args.kwargs["last_page"] == 1
+    image = tables_agent.run_prediction.call_args.args[0]
+    assert image.mode == "RGB"
+    assert image.getpixel((0, 0)) == (42, 42, 42)
 
 
 def test_eval_table_transformer_for_file():

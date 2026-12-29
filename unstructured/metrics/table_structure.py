@@ -18,7 +18,12 @@ def image_or_pdf_to_dataframe(filename: str) -> pd.DataFrame:
     load_agent()
 
     if filename.endswith(".pdf"):
-        image = list(convert_pdf_to_images(filename))[0].convert("RGB")
+        # The table metric consumes only the first page. Leave later pages unrendered.
+        page = next(convert_pdf_to_images(filename), None)
+        if page is None:
+            raise IndexError("PDF contains no pages")
+        with page:
+            image = page.convert("RGB")
     else:
         image = Image.open(filename).convert("RGB")
 
