@@ -196,3 +196,42 @@ def test_v2_retains_form_control_types_and_checked_state():
     assert tree.xpath("//input[@type and not(@checked)]/@type") == ["checkbox", "radio"]
     hidden = '<input type="password" value="secret">'
     assert "secret" not in forms.materialize_form_values(hidden, preserve_controls=True)
+
+
+@pytest.mark.parametrize(
+    "markup, expected",
+    [
+        ('<label for="n">Name</label><input id="n" value="Ada">', "Name Ada"),
+        (
+            '<label>First <input value="Ada"></label><label>Last <input value="Lovelace"></label>',
+            "First Ada Last Lovelace",
+        ),
+        ('<input type="radio">Male<input type="radio">Female', "Male Female"),
+        ('Before<input type="hidden">After', "Before After"),
+        ('$<input value="5">.00', "$5.00"),
+    ],
+)
+def test_control_boundaries(markup, expected):
+    elements = partition_html(text=f"<p>{markup}</p>", include_form_values=True, languages=["eng"])
+    assert [e.text for e in elements] == [expected]
+
+
+def test_link_urls_are_unchanged_by_form_extraction():
+    url = "https://example.com/my report é.pdf"
+    for enabled in (False, True):
+        elements = partition_html(
+            text=f'<p><a href="{url}">Report</a></p><input value="Ada">',
+            include_form_values=enabled,
+            languages=["eng"],
+        )
+        assert elements[0].metadata.link_urls == [url]
+
+
+def test_authored_radio_and_select_attributes_survive():
+    html = (
+        '<input type="radio" value="large" checked>'
+        '<select id="s" class="size"><option>Large</option></select>'
+    )
+    tree = etree.HTML(forms.materialize_form_values(html, preserve_controls=True))
+    assert tree.xpath("//input/@value") == ["large"]
+    assert tree.xpath("//span[@id='s']/@class") == ["size"]

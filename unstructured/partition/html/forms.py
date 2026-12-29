@@ -1,6 +1,9 @@
 """Opt-in materialization of authored form values for document extraction."""
 
 import os
+import re
+from html import escape
+from uuid import uuid4
 
 from lxml import etree
 
@@ -76,7 +79,15 @@ def materialize_form_values(html: str, *, preserve_controls: bool = False) -> st
                 node.tag = "div" if node.tag == "form" else "span"
             continue
         elif node.tag == "input" and preserve_controls:
-            if node.get("type", "text").lower() not in _TEXT_INPUT_TYPES:
+            if node.get("type", "text").lower() in {
+                "password",
+                "hidden",
+                "file",
+                "button",
+                "submit",
+                "reset",
+                "image",
+            }:
                 node.attrib.pop("value", None)
             continue
         elif node.tag == "input":
@@ -90,19 +101,33 @@ def materialize_form_values(html: str, *, preserve_controls: bool = False) -> st
         else:
             text = "".join(node.itertext())
         node.tag = "span"
-        node.attrib.clear()
+        for key in list(node.attrib):
+            if key not in {"id", "class"}:
+                del node.attrib[key]
         node[:] = []
-        previous = node.getprevious()
-        parent = node.getparent()
-        before = (
-            previous.tail if previous is not None else parent.text if parent is not None else ""
-        )
-        after = node.tail or ""
-        if text and before and not before[-1].isspace():
-            text = " " + text
-        if text and (
-            (after and not after[0].isspace()) or (not after and node.getnext() is not None)
-        ):
-            text += " "
-        node.text = text
-    return etree.tostring(root, encoding="unicode", method="html")
+        if next(node.iterancestors("pre"), None) is not None:
+            node.text = text
+        elif not text:
+            node.text = " "
+        else:
+            previous = node.getprevious()
+            parent = node.getparent()
+            before = (
+                previous.tail if previous is not None else parent.text if parent is not None else ""
+            )
+            prefix = "" if before and before[-1] in "$£€¥" else " "
+            suffix = "" if (node.tail or "").startswith((".", ",", "!", "?", ":")) else " "
+            node.text = prefix + text + suffix
+
+    # HTML serialization percent-encodes URI attributes. Restore their escaped values
+    # without decoding any percent escapes originally present in the document.
+    marker = uuid4().hex
+    urls: list[str] = []
+    for element in root.iter():
+        for name in ("href", "src", "action", "cite", "longdesc", "usemap"):
+            value = element.get(name)
+            if value:
+                element.set(name, f"{marker}{len(urls)}_")
+                urls.append(escape(value, quote=True))
+    serialized = etree.tostring(root, encoding="unicode", method="html")
+    return re.sub(marker + r"(\d+)_", lambda m: urls[int(m[1])], serialized)
