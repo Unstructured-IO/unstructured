@@ -74,7 +74,7 @@ def add_chunking_strategy(func: Callable[_P, list[Element]]) -> Callable[_P, lis
             + "\n\t\t\tDefault: True. Repeat detected table headers on continuation"
             + "\n\t\t\ttable chunks. Set to False to opt out."
             + "\n\t\tskip_element_types"
-            + "\n\t\t\tPass listed types (e.g. ['Table', 'Figure']) through unchanged."
+            + "\n\t\t\tKeep listed types (e.g. ['Table', 'Figure']) separate and in order."
             + "\n\t\t\tOnly applies to the 'by_title' strategy."
             + "\n\t\tskip_table_chunking"
             + "\n\t\t\tDefault: False. When True, Table elements are passed through"

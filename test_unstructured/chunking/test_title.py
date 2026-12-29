@@ -102,7 +102,7 @@ def test_skip_table_chunking_does_not_combine_table_with_adjacent_text():
     assert chunks[1].text == table_text.strip()
 
 
-@pytest.mark.parametrize("image_type", ["Figure", "Image"])
+@pytest.mark.parametrize("image_type", ["Figure", "Picture", "Image"])
 def test_skip_element_types_keeps_empty_images_between_sections(image_type: str) -> None:
     """A skipped image retains its payload and separates even short, combinable sections."""
     image = Image("", metadata=ElementMetadata(image_base64="payload"))
@@ -142,6 +142,89 @@ def test_skip_element_types_passes_consecutive_elements_through_in_order() -> No
     assert last.text == "After"
 
 
+def test_skipped_table_drops_chunked_parent_without_changing_source() -> None:
+    """A heading folded into a composite no longer exists as a parent in the output."""
+    heading, table = partition_html(
+        text="<h1>Results</h1><table><tr><td>a</td><td>1</td></tr></table>"
+    )
+    assert table.metadata.parent_id == heading.id
+
+    section, result = chunk_by_title(
+        [heading, table], skip_element_types=["Table"], include_orig_elements=False
+    )
+
+    assert isinstance(section, CompositeElement)
+    assert isinstance(result, Table)
+    assert result.id == table.id
+    assert result.metadata.parent_id is None
+    assert table.metadata.parent_id == heading.id
+
+
+@pytest.mark.parametrize("skip_table_chunking", [False, True])
+def test_skipped_table_keeps_a_skipped_parent_across_chunked_text(
+    skip_table_chunking: bool,
+) -> None:
+    """A parent can occur in an earlier run of passed-through elements."""
+    heading = Title("Results")
+    table = Table("a 1", metadata=ElementMetadata(parent_id=heading.id))
+
+    parent, _, child = iter_chunks_by_title(
+        iter([heading, Text("Details"), table]),
+        skip_element_types=["Title"] if skip_table_chunking else ["Title", "Table"],
+        skip_table_chunking=skip_table_chunking,
+    )
+
+    assert parent is heading
+    assert child is table
+    assert child.metadata.parent_id == parent.id
+
+
+def test_leading_textless_image_before_a_skipped_title_keeps_its_payload() -> None:
+    """The first run can also be left without a neighboring text chunk."""
+    image = Image("", metadata=ElementMetadata(image_base64="payload"))
+
+    first, _ = chunk_by_title([image, Title("A")], skip_element_types=["Title"])
+
+    assert first is image
+
+
+def test_textless_image_between_skipped_titles_keeps_its_payload() -> None:
+    """An isolated image has no neighboring chunk to carry it as an original element."""
+    image = Image("", metadata=ElementMetadata(image_base64="payload"))
+
+    first, middle, last = chunk_by_title(
+        [Title("A"), image, Title("B")], skip_element_types=["Title"]
+    )
+
+    assert (first.text, last.text) == ("A", "B")
+    assert middle is image
+    assert middle.metadata.image_base64 == "payload"
+
+
+def test_textless_image_with_following_text_stays_in_the_chunk_originals() -> None:
+    """Only a run with no chunkable content needs a fallback."""
+    image = Image("", metadata=ElementMetadata(image_base64="payload"))
+    text = Text("Details")
+
+    _, section = chunk_by_title([Title("A"), image, text], skip_element_types=["Title"])
+
+    assert isinstance(section, CompositeElement)
+    assert section.metadata.orig_elements == [image, text]
+
+
+def test_skip_element_types_matches_serialized_categories() -> None:
+    """Plain text is serialized as UncategorizedText, distinct from CheckBox and NarrativeText."""
+    text = Text("Body")
+
+    first, second = chunk_by_title(
+        [text, CheckBox(checked=True), Title("Next")], skip_element_types=["UncategorizedText"]
+    )
+
+    assert first is text
+    assert isinstance(second, CompositeElement)
+    assert second.text == "Next"
+
+
 def test_skip_element_types_starts_a_fresh_page_tracker_after_a_skipped_element() -> None:
     """A run starting without a page number uses page one just as a new document would."""
     elements = [
@@ -168,7 +251,9 @@ def test_iter_chunks_by_title_captures_skip_types_before_iteration() -> None:
     assert next(chunks) is image
 
 
-@pytest.mark.parametrize("invalid", ["Image", [None]])
+@pytest.mark.parametrize(
+    "invalid", ["Image", [None], ["table"], ["Title", "Link"], ["Text"], ["Footnote"]]
+)
 def test_skip_element_types_rejects_invalid_types_eagerly(invalid: Any) -> None:
     """Invalid type lists fail before consuming any elements from a lazy source."""
     with pytest.raises(ValueError, match="skip_element_types"):

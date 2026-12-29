@@ -20,6 +20,7 @@ from unstructured.chunking.title import chunk_by_title, iter_chunks_by_title
 from unstructured.documents.elements import (
     Element,
     ElementMetadata,
+    Image,
     NarrativeText,
     Table,
     Title,
@@ -287,6 +288,25 @@ def test_lazy_chunking_does_not_drain_its_source_to_yield_the_first_chunk(
     assert consumed - first <= 8, (
         f"second chunk cost {consumed - first} elements against the first chunk's {first}"
     )
+
+
+def test_skip_element_types_releases_the_image_and_subsequent_chunks() -> None:
+    """Keeping parent IDs and checking for textless runs must not retain earlier payloads."""
+    refs: list[weakref.ReferenceType[Element]] = []
+
+    def source() -> Iterator[Element]:
+        for i in range(100):
+            element = Image("") if i == 0 else NarrativeText("A paragraph.")
+            refs.append(weakref.ref(element))
+            yield element
+
+    chunks = iter_chunks_by_title(source(), skip_element_types=["Image"], max_characters=20)
+    for _ in range(8):
+        next(chunks)
+
+    gc.collect(0)
+    assert len(refs) < 20
+    assert all(ref() is None for ref in refs[:5])
 
 
 @pytest.mark.parametrize(
