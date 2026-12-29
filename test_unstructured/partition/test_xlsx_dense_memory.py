@@ -15,10 +15,11 @@ from unstructured.common.html_table import HtmlTable
 from unstructured.partition import xlsx
 
 
-def _legacy_render(frame, opts):
+def _legacy_render(frame, opts, *, header=None):
     # -- preserve real line breaks and tabs for the HTML parser to normalize --
+    header = opts.include_header if header is None else header
     formatters = [pprint_thing if pd.api.types.is_object_dtype(t) else None for t in frame.dtypes]
-    html = frame.to_html(index=False, header=opts.include_header, na_rep="", formatters=formatters)
+    html = frame.to_html(index=False, header=header, na_rep="", formatters=formatters)
     # -- Pandas ignores `na_rep` for a missing date; the renderer leaves that cell empty too --
     table = HtmlTable.from_html_text(html.replace("<td>NaT</td>", "<td></td>"))
     return table.text, table.html if opts.infer_table_structure else None
