@@ -187,6 +187,20 @@ def test_extract_datetimetz():
     )
 
 
+def test_extract_datetimetz_keeps_first_timestamp_with_space_padded_day():
+    """A padded day in a Received header should not cause a later date to win."""
+    text = "Received: relay; Fri,  5 Mar 2021 11:04:09 +1200\nDate: Thu, 4 Mar 2021 10:00:00 +0000"
+
+    assert extract.extract_datetimetz(text) == datetime.datetime(
+        2021, 3, 5, 11, 4, 9, tzinfo=datetime.timezone(datetime.timedelta(hours=12))
+    )
+
+
+def test_extract_datetimetz_does_not_join_paragraphs():
+    """A blank line separates a weekday from unrelated text."""
+    assert extract.extract_datetimetz("Fri,\n\n5 Mar 2021 11:04:09 +1200") is None
+
+
 def test_extract_datetimetz_works_with_no_date():
     assert extract.extract_datetimetz("NO DATE HERE") is None
 
