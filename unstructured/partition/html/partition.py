@@ -24,8 +24,10 @@ from unstructured.partition.html.parser import (
     iter_elements_with_list_item_depths,
 )
 from unstructured.partition.html.transformations import (
+    STRIKETHROUGH_TAGS,
     ontology_to_unstructured_elements,
     parse_html_to_ontology,
+    remove_tags_from_html_content,
 )
 from unstructured.safe_http import safe_get
 from unstructured.telemetry import partition_runtime_telemetry
@@ -293,6 +295,11 @@ class _HtmlPartitioner:
         # recoverable parsing error.
         html_text = self._opts.html_text
 
+        # -- lxml implicitly closes <s> and <strike> at a <p>, leaving struck paragraphs
+        # -- outside the tag. Remove the subtrees before lxml can move their contents. --
+        if self._opts.skip_strikethrough:
+            html_text = remove_tags_from_html_content(html_text, STRIKETHROUGH_TAGS)
+
         huge_tree = os.environ.get("UNSTRUCTURED_HTML_HUGE_TREE", "").lower() in (
             "1",
             "true",
@@ -338,9 +345,6 @@ class _HtmlPartitioner:
         # -- remove <header> and <footer> tags if the caller doesn't want their contents --
         if self._opts.skip_headers_and_footers:
             etree.strip_elements(root, ["header", "footer"], with_tail=False)
-
-        if self._opts.skip_strikethrough:
-            etree.strip_elements(root, ["s", "strike"], with_tail=False)
 
         # -- jump to the core content if the document indicates where it is --
         if (main := root.find(".//main")) is not None and _flow_has_extractable_content(

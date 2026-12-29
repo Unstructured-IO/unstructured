@@ -18,6 +18,7 @@ from unstructured.partition.common.metadata import (
 )
 
 RECURSION_LIMIT = 50
+STRIKETHROUGH_TAGS = ("s", "strike", "del")
 
 
 def ontology_to_unstructured_elements(
@@ -432,9 +433,9 @@ def parse_html_to_ontology(
     if skip_headers_and_footers:
         skipped_tags.extend(["header", "footer"])
     if skip_strikethrough:
-        skipped_tags.extend(["s", "strike", "del"])
+        skipped_tags.extend(STRIKETHROUGH_TAGS)
     if skipped_tags:
-        html_code = _remove_tags_from_html_content(html_code, skipped_tags)
+        html_code = remove_tags_from_html_content(html_code, skipped_tags)
     html_code = remove_empty_divs_from_html_content(html_code)
     html_code = remove_empty_tags_from_html_content(html_code)
     soup = BeautifulSoup(html_code, "html.parser")
@@ -466,16 +467,26 @@ def remove_headers_and_footers_from_html_content(html_content: str) -> str:
     `<header class="Letterhead">` or `<p class="Header">`, and a wrapper can be collapsed into a
     single text element that no longer shows which tags it held.
     """
-    return _remove_tags_from_html_content(html_content, ["header", "footer"])
+    return remove_tags_from_html_content(html_content, ["header", "footer"])
 
 
-def _remove_tags_from_html_content(html_content: str, tags: list[str]) -> str:
+def remove_tags_from_html_content(html_content: str, tags: Sequence[str]) -> str:
     """Remove selected subtrees before their text and HTML are folded into other elements."""
     soup = BeautifulSoup(html_content, "html.parser")
-    for tag in soup.find_all(tags):
+    matches = soup.find_all(tags)
+    if not matches:
+        return html_content
+
+    for tag in matches:
         # -- a nested one is already gone with the tag that contained it --
-        if not tag.decomposed:
-            tag.decompose()
+        if tag.decomposed:
+            continue
+        parent = tag.parent if tag.name in STRIKETHROUGH_TAGS else None
+        tag.decompose()
+        # -- A struck link can also be written as <a><s>...</s></a>. Keep links that
+        # -- still have text or a child such as an image. --
+        if parent and parent.name == "a" and not parent.find() and not parent.get_text(strip=True):
+            parent.decompose()
     return str(soup)
 
 

@@ -54,8 +54,8 @@ def partition_msg(
     Notes
     -----
     The plain-text body is used when the HTML body is missing or produces no elements. HTML-only
-    options, including `skip_headers_and_footers`, do not filter the plain-text body, so it can
-    contain text that was removed from an HTML header or footer.
+    options, including `skip_headers_and_footers` and `skip_strikethrough`, do not filter the
+    plain-text body, so it can include text from a removed header, footer or struck-through passage.
     """
     opts = MsgPartitionerOptions(
         file=file,
