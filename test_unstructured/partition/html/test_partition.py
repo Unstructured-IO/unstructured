@@ -4041,3 +4041,63 @@ def test_partition_html_places_a_wrapped_summary_label_like_a_plain_one():
     assert question.metadata.category_depth == 6
     assert question.metadata.parent_id == billing.id
     assert answer.metadata.parent_id == question.id
+
+
+@pytest.mark.parametrize(
+    ("html_text", "expected_texts"),
+    [
+        (
+            "<fieldset><legend>Shipping address</legend>Street and number</fieldset>",
+            ["Shipping address", "Street and number"],
+        ),
+        (
+            "<div>Contact details<fieldset>Name and phone</fieldset>We reply soon</div>",
+            ["Contact details", "Name and phone", "We reply soon"],
+        ),
+        (
+            "<fieldset>First group</fieldset><fieldset>Second group</fieldset>",
+            ["First group", "Second group"],
+        ),
+        (
+            "<div>All products<search>Find a product</search>New this week</div>",
+            ["All products", "Find a product", "New this week"],
+        ),
+    ],
+)
+def test_partition_html_separates_fieldset_legend_and_search_from_the_text_beside_them(
+    html_text: str, expected_texts: list[str]
+):
+    """These are block elements, so a browser puts their text on its own line."""
+    assert [e.text for e in partition_html(text=html_text)] == expected_texts
+
+
+@pytest.mark.parametrize(
+    ("html_text", "expected_texts"),
+    [
+        ("<fieldset><legend>Size</legend>S</fieldset>", ["Size", "S"]),
+        (
+            "<fieldset><legend>1</legend>Applicant details</fieldset>",
+            ["1", "Applicant details"],
+        ),
+        ("<fieldset><legend>性別</legend>男</fieldset>", ["性別", "男"]),
+        ("<fieldset><legend>A</legend>B</fieldset>", ["A", "B"]),
+        ("<div>Find a page<search>Q</search></div>", ["Find a page", "Q"]),
+    ],
+)
+def test_partition_html_keeps_a_single_character_in_a_fieldset_legend_or_search(
+    html_text: str, expected_texts: list[str]
+):
+    assert [e.text for e in partition_html(text=html_text)] == expected_texts
+
+
+@pytest.mark.parametrize("inline_tag", ["a", "b", "span"])
+def test_partition_html_reads_the_page_number_from_above_inline_markup(inline_tag: str):
+    html_text = (
+        f'<div data-page-number="7"><{inline_tag}><search>Find a product</search></{inline_tag}>'
+        "</div>"
+    )
+
+    (element,) = partition_html(text=html_text)
+
+    assert element.text == "Find a product"
+    assert element.metadata.page_number == 7
