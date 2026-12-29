@@ -437,6 +437,47 @@ def test_partition_docx_keeps_cached_checkbox_text_and_ignores_other_fields(tmp_
     assert element.text == "Status ☒."
 
 
+@pytest.mark.parametrize(
+    ("selection", "expected"),
+    [
+        ('<w:result w:val="2"/>', "Ship to Peru."),
+        ('<w:result w:val="0"/><w:default w:val="1"/>', "Ship to Canada."),
+        ('<w:default w:val="1"/>', "Ship to India."),
+        # -- without a selection the first item is shown --
+        ("", "Ship to Canada."),
+        # -- a selection that is not in the list is ignored --
+        ('<w:result w:val="3"/><w:default w:val="1"/>', "Ship to India."),
+        pytest.param(
+            f'<w:result w:val="{"9" * 5000}"/><w:default w:val="1"/>',
+            "Ship to India.",
+            id="thousands-of-digits",
+        ),
+        ('<w:result w:val="-1"/>', "Ship to Canada."),
+    ],
+)
+def test_partition_docx_keeps_the_selected_item_of_a_legacy_drop_down_list(
+    tmp_path, selection: str, expected: str
+):
+    items = "".join(f'<w:listEntry w:val="{item}"/>' for item in ("Canada", "India", "Peru"))
+    field = (
+        f'<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:ddList>{selection}{items}</w:ddList>'
+        "</w:ffData></w:fldChar></w:r>"
+        '<w:r><w:instrText xml:space="preserve"> FORMDROPDOWN </w:instrText></w:r>'
+        '<w:r><w:fldChar w:fldCharType="separate"/></w:r>{result}'
+        '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+    )
+    path = _docx_with_body_xml(
+        tmp_path,
+        _p(_r("Ship to ") + field.format(result="") + _r(".")),
+        # -- the text of a field that has a result is not repeated --
+        _p(_r("Bill to ") + field.format(result=_r("Chile")) + _r(".")),
+    )
+
+    elements = partition_docx(path)
+
+    assert [e.text for e in elements] == [expected, "Bill to Chile."]
+
+
 _SEQ_COMPLEX = (
     '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
     '<w:r><w:instrText xml:space="preserve"> SEQ Table \\* ARABIC </w:instrText></w:r>'
@@ -866,7 +907,7 @@ def test_partition_docx_reports_emphasis_on_each_side_of_an_inline_shape(
     assert element.metadata.emphasized_text_tags == [t.format(tag=tag) for _, t in expected]
 
 
-def test_partition_docx_reports_emphasis_around_an_inline_shape_in_a_table_cell_as_one(tmp_path):
+def test_partition_docx_reports_emphasis_on_each_side_of_an_inline_shape_in_a_table_cell(tmp_path):
     shape_xml = _drawingml_text_box_xml(f"<w:p>{_r('box')}</w:p>", placement="inline")
     run = f"<w:r><w:rPr><w:b/></w:rPr><w:t>wag</w:t>{shape_xml}<w:t>wiggle</w:t></w:r>"
     path = _docx_with_body_xml(
@@ -876,9 +917,8 @@ def test_partition_docx_reports_emphasis_around_an_inline_shape_in_a_table_cell_
 
     table = partition_docx(path)[0]
 
-    # -- the text of a cell does not have the text of an inline shape --
-    assert table.text == "wagwiggle"
-    assert table.metadata.emphasized_text_contents == ["wagwiggle"]
+    assert table.text == "wag box wiggle"
+    assert table.metadata.emphasized_text_contents == ["wag", "wiggle"]
 
 
 def test_partition_docx_reads_a_document_with_a_page_break_outside_a_paragraph(tmp_path):
@@ -909,18 +949,26 @@ def test_partition_docx_keeps_words_apart_at_a_rendered_page_break_in_a_table_ce
     assert table.text == expected
 
 
-def test_partition_docx_leaves_out_an_inline_shape_when_a_break_joins_two_words_in_a_table_cell(
-    tmp_path,
+@pytest.mark.parametrize(
+    ("box_text", "expected_text"),
+    [
+        ("box", "wag box\nwiggle"),
+        # -- the words are apart already --
+        ("box ", "wag box wiggle"),
+        ("", "wag\nwiggle"),
+    ],
+)
+def test_partition_docx_includes_the_text_of_an_inline_shape_before_a_break_in_a_table_cell(
+    box_text: str, expected_text: str, tmp_path: pathlib.Path
 ):
-    shape_xml = _drawingml_text_box_xml(f"<w:p>{_r('box ')}</w:p>", placement="inline")
+    shape_xml = _drawingml_text_box_xml(f"<w:p>{_r(box_text)}</w:p>", placement="inline")
     runs = f"{_r('wag')}<w:r>{shape_xml}</w:r>{_BREAK % 'page'}{_r('wiggle')}"
     path = _docx_with_body_xml(
         tmp_path,
         f"<w:tbl {_SHAPE_NS}><w:tblGrid/><w:tr><w:tc><w:p>{runs}</w:p></w:tc></w:tr></w:tbl>",
     )
 
-    # -- the text of a cell does not have the text of an inline shape --
-    assert partition_docx(path)[0].text == "wag\nwiggle"
+    assert partition_docx(path)[0].text == expected_text
 
 
 @pytest.mark.parametrize("break_type", ["page", "column"])
@@ -3216,6 +3264,86 @@ def test_partition_docx_reads_a_document_whose_only_text_is_in_a_floating_text_b
     ]
 
 
+@pytest.mark.parametrize(
+    ("placement", "expected_text"),
+    [
+        pytest.param("anchor", "Annual report\nConfidential\nPage 1", id="floating"),
+        # -- the text of an inline shape is part of the paragraph it is in --
+        pytest.param("inline", "Annual report Confidential Page 1", id="inline"),
+    ],
+)
+def test_partition_docx_keeps_the_text_of_a_text_box_in_a_header_and_a_footer(
+    placement: str, expected_text: str, tmp_path: pathlib.Path
+):
+    document = docx.Document()
+    document.add_paragraph("Revenue grew by ten percent.")
+    section = document.sections[0]
+    for part in (section.header, section.footer):
+        part.paragraphs[0].text = "Annual report"
+        _add_shape_run(
+            part.paragraphs[0],
+            _text_box_xml(
+                _box_paragraph_xml("Confidential") + _box_paragraph_xml("Page 1"), placement
+            ),
+        )
+    path = str(tmp_path / "text-box-in-header.docx")
+    document.save(path)
+
+    elements = partition_docx(path)
+
+    # -- the text of each box once, so not again from the VML copy of the box --
+    assert [(type(e), e.text) for e in elements] == [
+        (Header, expected_text),
+        (NarrativeText, "Revenue grew by ten percent."),
+        (Footer, expected_text),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("placement", "expected_text"),
+    [
+        pytest.param("anchor", "Signed by Ada Smith", id="floating"),
+        pytest.param("inline", "Signed by Ada Smith", id="inline"),
+    ],
+)
+def test_partition_docx_keeps_the_text_of_a_text_box_in_a_table_cell(
+    placement: str, expected_text: str, tmp_path: pathlib.Path
+):
+    document = docx.Document()
+    table = document.add_table(rows=1, cols=2)
+    table.cell(0, 0).text = "Signed by"
+    table.cell(0, 1).text = "3 May"
+    name = "<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Ada Smith</w:t></w:r></w:p>"
+    _add_shape_run(table.cell(0, 0).paragraphs[0], _text_box_xml(name, placement))
+    path = str(tmp_path / "text-box-in-cell.docx")
+    document.save(path)
+
+    [element] = partition_docx(path)
+
+    assert element.text == f"{expected_text} 3 May"
+    assert element.metadata.text_as_html == (
+        f"<table><tr><td>{expected_text}</td><td>3 May</td></tr></table>"
+    )
+    assert element.metadata.emphasized_text_contents == ["Ada Smith"]
+    assert element.metadata.emphasized_text_tags == ["b"]
+
+
+def test_partition_docx_detects_the_language_from_the_text_of_an_element_with_an_inline_shape():
+    """`( draft )` instead of `(draft)` would be enough to take this short text for Danish."""
+    document = docx.Document()
+    paragraph = document.add_paragraph("Annual budget (")
+    _add_shape_run(paragraph, _text_box_xml(_box_paragraph_xml("draft"), "inline"))
+    paragraph.add_run(")")
+    file = io.BytesIO()
+    document.save(file)
+
+    [element] = partition_docx(file=file)
+
+    assert element.text == "Annual budget (draft)"
+    assert element.metadata.languages == ["eng"]
+    assert type(element) is Text
+
+
 def test_partition_docx_makes_a_list_item_of_each_bulleted_paragraph_in_a_text_box(
     tmp_path: pathlib.Path,
 ):
@@ -4015,6 +4143,10 @@ class DescribeDocxPartitionerOptions:
         opts_args["file_path"] = "a/b/document.docx"
         get_last_modified_date_.return_value = "2024-04-02T20:32:35"
         opts = DocxPartitionerOptions(**opts_args)
+        opts.document = docx.Document()
+        opts.document.core_properties._element.remove(
+            opts.document.core_properties._element.find(qn("dcterms:modified"))
+        )
 
         last_modified = opts.last_modified
 
@@ -4024,9 +4156,11 @@ class DescribeDocxPartitionerOptions:
     def but_it_falls_back_to_None_for_the_last_modified_date_when_no_file_path_is_provided(
         self, opts_args: dict[str, Any]
     ):
-        file = io.BytesIO(b"abcdefg")
-        opts_args["file"] = file
         opts = DocxPartitionerOptions(**opts_args)
+        opts.document = docx.Document()
+        opts.document.core_properties._element.remove(
+            opts.document.core_properties._element.find(qn("dcterms:modified"))
+        )
 
         assert opts.last_modified is None
 

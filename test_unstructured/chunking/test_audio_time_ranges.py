@@ -315,6 +315,23 @@ def test_metadata_only_bounds_do_not_mutate_a_following_table(
     assert interval(image) == (0.0, 10.0)
 
 
+def test_only_an_omitted_image_lends_its_time_bounds_to_the_table(originals):
+    """A textless image that passes through carries its own timestamps."""
+    image = Image("", metadata=ElementMetadata(segment_start_seconds=0.0, segment_end_seconds=10.0))
+    table = Table(
+        "table cells",
+        metadata=ElementMetadata(segment_start_seconds=60.0, segment_end_seconds=70.0),
+    )
+
+    chunks = chunk_by_title(
+        [image, table], skip_element_types=["Title"], include_orig_elements=originals
+    )
+
+    assert [interval(item) for item in chunks] == (
+        [(0.0, 10.0), (60.0, 70.0)] if originals else [(0.0, 70.0)]
+    )
+
+
 @pytest.mark.parametrize("skip_table_chunking", [False, True])
 def test_empty_table_bounds_are_carried_only_when_it_emits_no_chunk(
     chunk, originals, skip_table_chunking

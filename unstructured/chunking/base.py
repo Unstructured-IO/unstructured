@@ -1125,8 +1125,10 @@ class PreChunk:
 
 def _iter_pre_chunk_outputs(
     pre_chunks: Iterable[PreChunk],
-) -> Iterator[CompositeElement | Table | TableChunk]:
-    """Carry source time bounds across pre-chunks that actually emit no output."""
+    *,
+    on_empty: Callable[[Element], Element] | None = None,
+) -> Iterator[Element]:
+    """Carry time bounds forward unless the pre-chunk emits a chunk or returns its originals."""
     pending = _SegmentTimeRange()
     source_document = None
     for pre_chunk in pre_chunks:
@@ -1139,6 +1141,10 @@ def _iter_pre_chunk_outputs(
             emitted = True
             yield chunk
             del chunk
+        if not emitted and on_empty is not None:
+            # -- Returned originals carry their own timestamps. --
+            yield from map(on_empty, pre_chunk._elements)
+            emitted = True
         pending = _SegmentTimeRange() if emitted else pending.merge(pre_chunk.segment_time_range)
         # -- keep only scalar bounds, releasing source elements before filling the next pre-chunk --
         del pre_chunk
@@ -1528,7 +1534,7 @@ class _TableChunker:
         if (
             self._table.metadata.filetype in (FileType.PPT.mime_type, FileType.PPTX.mime_type)
             and self._html_table is not None
-            and self._html_table.text != self._table_text
+            and " ".join(self._html_table.text.split()) != self._table_text
         ):
             yield from self._iter_text_only_table_chunks()
             return
