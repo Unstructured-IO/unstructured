@@ -1395,6 +1395,37 @@ def test_partition_md_keeps_a_list_that_a_footnote_follows_directly(note: str):
     assert [e.category for e in elements[1:]] == [ElementType.LIST_ITEM] * 2
 
 
+@pytest.mark.parametrize("note", ["Unaudited", "https://example.com/__q3__"])
+def test_partition_md_ends_a_table_at_a_short_footnote(note: str):
+    table = "| Region | Rev |\n|---|---|\n| EU | 5 |\n"
+    text = f"Table 1\n{table}[^1]: {note}\nTable 2\n{table}[^2]: {note}\nSales grew in Europe.\n"
+
+    elements = partition_md(text=text)
+
+    assert [e.text for e in elements] == [
+        "Table 1",
+        f"Region Rev EU 5 [^1]: {note}",
+        "Table 2",
+        f"Region Rev EU 5 [^2]: {note}",
+        "Sales grew in Europe.",
+    ]
+    assert [e.category == ElementType.TABLE for e in elements] == [False, True, False, True, False]
+
+
+def test_partition_md_ends_a_list_at_a_short_footnote():
+    text = "Steps:\n1. price\n2. volume\n[^1]: Unaudited\nNext:\n1. expansion\n"
+
+    elements = partition_md(text=text)
+
+    assert [e.text for e in elements] == [
+        "Steps:",
+        "price",
+        "volume [^1]: Unaudited",
+        "Next:",
+        "expansion",
+    ]
+
+
 def test_partition_md_footnotes_extension_still_applies_when_requested():
     text = "Revenue grew[^1].\n\n[^1]: Unaudited\n"
 
