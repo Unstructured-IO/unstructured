@@ -211,6 +211,25 @@ def test_partition_text_reads_a_bulleted_list_that_follows_its_lead_in_line(
     assert partition_text(text=text) == expected
 
 
+def test_partition_text_reads_the_items_of_a_numbered_list():
+    text = (
+        "Please do these things today:\n\n"
+        "1. Send the signed contract back to the client,\n"
+        "   and keep a copy of it\n"
+        "2. Red • blue\n"
+        "3. Book the meeting room for next Tuesday morning\n\n"
+        "Thank you for your help with this.\n"
+    )
+
+    assert partition_text(text=text) == [
+        NarrativeText("Please do these things today:"),
+        ListItem("1. Send the signed contract back to the client, and keep a copy of it"),
+        ListItem("2. Red • blue"),
+        ListItem("3. Book the meeting room for next Tuesday morning"),
+        NarrativeText("Thank you for your help with this."),
+    ]
+
+
 def test_partition_text_treats_a_lone_carriage_return_as_a_line_break(tmp_path):
     """A CR-only file splits like LF. LF, CRLF, and a CR inside LF text do not change."""
     lf_paragraphs = "Hello world.\n\nSecond paragraph.\n"
