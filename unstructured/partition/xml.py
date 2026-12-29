@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import codecs
 import copy
+import os
 from io import BytesIO
 from typing import IO, Any, Iterator, cast
 
@@ -84,13 +85,40 @@ def partition_xml(
             xml_path=xml_path,
             encoding=encoding,
         )
-        for leaf_element in leaf_elements:
-            if leaf_element:
-                element = element_from_text(leaf_element)
-                element.metadata = copy.deepcopy(metadata)
-                elements.append(element)
+        # -- a path can be replaced while it is parsed, so take its size first. A stream is only
+        # -- measured after a failure: seeking to the end of a compressed one reads all of it
+        path_was_empty = bool(filename) and _is_empty(filename, None)
+        try:
+            for leaf_element in leaf_elements:
+                if leaf_element:
+                    element = element_from_text(leaf_element)
+                    element.metadata = copy.deepcopy(metadata)
+                    elements.append(element)
+        except etree.XMLSyntaxError as error:
+            # -- an empty document holds no elements, like an empty CSV file. The message alone
+            # -- is not enough, lxml also reports it for an undeclared entity. An empty document
+            # -- can't have produced an element, even if the source was emptied mid-parse.
+            source_is_empty = path_was_empty if filename else _is_empty(None, file)
+            if elements or error.msg != "no element found" or not source_is_empty:
+                raise
 
     return elements
+
+
+def _is_empty(filename: str | None, file: IO[bytes] | None) -> bool:
+    """True when the source can be confirmed to hold no bytes. Nothing is read."""
+    if filename:
+        # -- a pipe reports size 0 whatever was written to it --
+        return os.path.isfile(filename) and os.path.getsize(filename) == 0
+    if file is None:
+        return False
+    try:
+        position = file.tell()
+        size = file.seek(0, os.SEEK_END)
+        file.seek(position)
+    except (AttributeError, OSError, ValueError):
+        return False
+    return size == 0
 
 
 def get_leaf_elements(
