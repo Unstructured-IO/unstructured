@@ -119,6 +119,9 @@ def test_clean_ligatures(text, expected):
         ("“A lovely quote!”".encode().decode("latin-1"), "“A lovely quote!”"),
         ("„A lovely quote!‟".encode().decode("latin-1"), "„A lovely quote!‟"),
         ("‚A lovely quote!‛".encode().decode("latin-1"), "‚A lovely quote!‛"),
+        ("• Next item".encode().decode("latin-1"), "• Next item"),
+        ("Costs† and fees‡".encode().decode("latin-1"), "Costs† and fees‡"),
+        ("‹quoted›".encode().decode("latin-1"), "‹quoted›"),
         # The right single quotation mark is also the apostrophe and becomes a straight one
         ("‘Our dog’s bowl.".encode().decode("latin-1"), "‘Our dog's bowl."),
     ],
