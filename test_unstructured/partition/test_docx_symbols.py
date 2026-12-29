@@ -3,8 +3,8 @@ import io
 import docx
 import pytest
 from docx.opc.constants import RELATIONSHIP_TYPE as RT
-from docx.oxml import OxmlElement
-from docx.oxml.ns import qn
+from docx.oxml import OxmlElement, parse_xml
+from docx.oxml.ns import nsdecls, qn
 
 from unstructured.partition.docx import partition_docx
 
@@ -27,6 +27,8 @@ def _partition(document):
     [
         ("Symbol", "F06D", "μ"),
         ("Symbol", "006D", "μ"),
+        ("Symbol MT", "006D", "μ"),
+        ("SymbolMT", "F06D", "μ"),
         ("Symbol", "F057", "Ω"),
         ("Symbol", "F07E", "∼"),
         ("Symbol", "F0A3", "≤"),
@@ -65,6 +67,7 @@ def test_inserted_symbol_is_in_the_text(font: str, char: str, expected: str):
         ("ZapfDingbats", "0033"),
         ("ZapfDingbats", "F033"),
         ("ITC Zapf Dingbats", "0033"),
+        ("Dingbats", "0033"),
         ("Arial", "F0B0"),
         ("Symbol", "F0F0"),
         ("X", ""),
@@ -134,3 +137,24 @@ def test_inserted_symbol_in_an_equation():
     document.add_paragraph("angle ")._p.append(math)
 
     assert [e.text for e in _partition(document)] == ["angle α"]
+
+
+@pytest.mark.parametrize("change", ["del", "moveFrom"])
+def test_symbol_deleted_with_track_changes_stays_out_of_an_inline_text_box(change: str):
+    document = docx.Document()
+    run = document.add_paragraph("before ").add_run()
+    run._r.append(
+        parse_xml(
+            f"<w:drawing {nsdecls('w', 'wp', 'a')}"
+            ' xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">'
+            "<wp:inline><a:graphic><a:graphicData><wps:wsp><wps:txbx><w:txbxContent><w:p>"
+            f'<w:{change} w:id="1" w:author="a">'
+            '<w:r><w:sym w:font="Wingdings" w:char="F0A8"/></w:r>'
+            f"</w:{change}>"
+            '<w:r><w:sym w:font="Wingdings" w:char="F0FE"/><w:t xml:space="preserve"> yes</w:t></w:r>'
+            "</w:p></w:txbxContent></wps:txbx></wps:wsp></a:graphicData></a:graphic></wp:inline>"
+            "</w:drawing>"
+        )
+    )
+
+    assert [e.text for e in _partition(document)] == ["before ☑ yes"]

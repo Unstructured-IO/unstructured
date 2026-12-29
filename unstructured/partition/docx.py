@@ -1865,7 +1865,8 @@ _SYMBOL_FONT_CHARS: dict[str, dict[int, str]] = {
 
 # -- other fonts whose codes are not Unicode, for a document that does not declare them as such --
 _SYMBOL_FONT_NAME_RE = re.compile(
-    r"wingdings|webdings|(?:itc ?)?zapf ?dingbats|monotype sorts|marlett|mt extra|bookshelf symbol"
+    r"wingdings|webdings|(?:(?:itc ?)?zapf ?)?dingbats|monotype sorts|marlett|mt extra"
+    r"|bookshelf symbol"
 )
 
 
@@ -1895,13 +1896,20 @@ def _render_symbols(root: BaseOxmlElement, symbol_fonts: set[str]) -> None:
     0xF000. A symbol font character that has no entry in `_SYMBOL_FONT_CHARS` stays left out:
     its code would read as an unrelated letter or digit. `symbol_fonts` are the ones the document
     declares.
+
+    A symbol deleted or moved away with track changes on is still a `w:sym`, so it is left alone.
+    Otherwise it would show up in an inline text box, where all text is read.
     """
     for sym in list(root.iter(_W + "sym")):
+        if next(sym.iterancestors(_W + "del", _W + "moveFrom"), None) is not None:
+            continue
         value = sym.get(_W + "char", "")
         if not re.fullmatch(r"[0-9A-Fa-f]{4}", value):
             continue
         code = int(value, 16)
         font = sym.get(_W + "font", "").lower()
+        if font in ("symbol mt", "symbolmt"):
+            font = "symbol"
         if font in _SYMBOL_FONT_CHARS:
             char = _SYMBOL_FONT_CHARS[font].get(code - 0xF000 if code >= 0xF000 else code)
         elif (
