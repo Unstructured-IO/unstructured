@@ -1632,6 +1632,26 @@ def test_partition_md_keeps_a_line_that_starts_with_inline_code_and_ends_in_a_br
     assert elements[-1].category == ElementType.CODE_SNIPPET
 
 
+@pytest.mark.parametrize(
+    ("example", "code"),
+    [
+        ("````bash\nnpm i\n````", "npm i"),
+        # -- the code of a list item is read as text --
+        ("- Install it:\n\n  ```bash\n  npm i\n  ```", "bash npm i"),
+    ],
+)
+def test_partition_md_keeps_a_line_that_starts_with_inline_code_and_has_its_only_brace_at_the_end(
+    example: str, code: str
+):
+    line = "```{``` starts a block, and it ends at the matching }"
+    text = f"{line}\n\n## Install\n\nSome prose.\n\n{example}\n"
+
+    elements = partition_md(text=text)
+
+    assert [e.text for e in elements][:3] == [line.replace("```", ""), "Install", "Some prose."]
+    assert elements[-1].text == code
+
+
 def test_partition_md_leaves_a_fence_in_raw_html_as_written_when_it_can_not_pair_with_another():
     text = '<pre>\n```js title="a.js"\nx = 1\n```\n</pre>\n\nSome prose.\n'
 

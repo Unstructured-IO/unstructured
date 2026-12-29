@@ -81,6 +81,8 @@ class _CodeLineFinder(Preprocessor):
     NOTE_RE = re.compile(r"[ ]{0,3}(?:\[\^[^\]]*\]:|:(?=[ ]))[ ]*")
 
     FENCE_RE = re.compile(r"[ ]{0,3}(`{3,}|~{3,})")
+    # -- a quoted attribute value, like `title="a"` --
+    QUOTED_RE = re.compile(r"""=(?:"[^"]*"|'[^']*')""")
     HTML_RE = re.compile(
         r"[ ]{0,3}<(!--|!\[CDATA\[|\?|![a-zA-Z]|/?[a-zA-Z][a-zA-Z0-9]*(?![^\s/>]))"
     )
@@ -189,10 +191,12 @@ class _CodeLineFinder(Preprocessor):
         if match is None:
             return None
         fence = match[1]
-        # -- A line with more backticks can be text that starts with inline code. `fenced_code` only
-        # -- accepts them in the attributes, like "```{.py title="`a`"}".
-        if "`" in fence and "`" in line[match.end() :]:
-            return fence if _is_accepted(line[match.start(1) :], fence) else None
+        # -- A line with more backticks can be text that starts with inline code, so they only count
+        # -- as attributes in a quoted value, like "```{.py title="`a`"}".
+        rest = line[match.end() :]
+        if "`" in fence and "`" in rest:
+            is_text = "`" in self.QUOTED_RE.sub("", rest)
+            return None if is_text or not _is_accepted(line[match.start(1) :], fence) else fence
         return fence
 
     def _find_end(self, line: str, start: int, idx: int) -> re.Pattern[str] | None:
