@@ -664,9 +664,6 @@ def test_chunk_coordinates_stay_on_their_own_page(page_elements: list[Text]) -> 
     ("field", "value"),
     [
         ("page_number", None),
-        ("filename", "other.pdf"),
-        ("file_directory", "other"),
-        ("attached_to_filename", "other.eml"),
         ("url", "https://example.org/other.pdf"),
         ("data_source", DataSourceMetadata(record_locator={"path": "other/source.pdf"})),
         ("coordinates", None),
@@ -710,6 +707,30 @@ def test_chunk_coordinates_require_a_common_page_and_coordinate_system(
 
     assert chunk.text == "First region\n\nSecond region"
     assert chunk.metadata.coordinates is None
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("filename", "other.pdf"),
+        ("file_directory", "other"),
+        ("attached_to_filename", "other.eml"),
+    ],
+)
+def test_short_sections_of_different_source_documents_are_not_recombined(
+    page_elements: list[Text], field: str, value: Any
+) -> None:
+    """Elements of another document start a new chunk, so each keeps its own coordinates."""
+    setattr(page_elements[1].metadata, field, value)
+
+    first, second = chunk_by_title(
+        page_elements, multipage_sections=False, combine_text_under_n_chars=500
+    )
+
+    assert first.text == "First region"
+    assert first.metadata.coordinates == page_elements[0].metadata.coordinates
+    assert second.text == "Second region"
+    assert second.metadata.coordinates == page_elements[1].metadata.coordinates
 
 
 def test_chunk_coordinates_are_omitted_by_default(page_elements: list[Text]) -> None:

@@ -269,11 +269,16 @@ def test_block_ocr_reexamines_invalid_extracted_text(agent):
     assert post.call_count == 2
 
 
-def test_invalid_table_agent_is_rejected_before_primary_ocr(agent):
+@pytest.mark.parametrize("table_options", [{"table_ocr_agent": OCR_AGENT_MINICPM}, {}])
+def test_invalid_table_agent_is_rejected_before_primary_ocr(monkeypatch, request, table_options):
     pytest.importorskip("unstructured_inference")
     from unstructured.partition.pdf_image.ocr import supplement_page_layout_with_ocr
     from unstructured.partition.utils.ocr_models.ocr_interface import OCRAgent
 
+    monkeypatch.setenv("OCR_AGENT", OCR_AGENT_MINICPM)
+    monkeypatch.setenv("MINICPM_OCR_BASE_URL", "http://localhost:8000/v1")
+    OCRAgent.get_instance.cache_clear()
+    request.addfinalizer(OCRAgent.get_instance.cache_clear)
     page_layout = MagicMock()
     page_layout.elements_array.texts = [""]
     page_layout.elements_array.x1 = [0]
@@ -281,10 +286,7 @@ def test_invalid_table_agent_is_rejected_before_primary_ocr(agent):
     page_layout.elements_array.x2 = [20]
     page_layout.elements_array.y2 = [10]
 
-    with (
-        patch.object(OCRAgent, "get_instance", return_value=agent),
-        patch(POST, return_value=_response("page text")) as post,
-    ):
+    with patch(POST, side_effect=AssertionError("page OCR started too early")) as post:
         with pytest.raises(ValueError, match="cannot be used for table OCR"):
             supplement_page_layout_with_ocr(
                 page_layout=page_layout,
@@ -292,7 +294,7 @@ def test_invalid_table_agent_is_rejected_before_primary_ocr(agent):
                 ocr_agent=OCR_AGENT_MINICPM,
                 ocr_mode="individual_blocks",
                 infer_table_structure=True,
-                table_ocr_agent=OCR_AGENT_MINICPM,
+                **table_options,
             )
 
     post.assert_not_called()
