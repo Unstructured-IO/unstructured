@@ -88,8 +88,9 @@ def partition_html(
         If True, ignores any content that is within <header> or <footer> tags
     skip_strikethrough
         If True, omit the contents of <s>, <strike> and <del> tags before extracting text
-        and metadata. CSS styles are not evaluated. Defaults to False. The v1 parser always
-        omits <del> content.
+        and metadata. An unclosed tag can remove text up to the end of its enclosing
+        element or the end of the document. CSS styles are not evaluated. Defaults to False.
+        The v1 parser always omits <del> content.
 
     html_parser_version (Literal['v1', 'v2']):
         The version of the HTML parser to use. The default is 'v1'. For 'v2' the parser will

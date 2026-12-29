@@ -19,6 +19,19 @@ from unstructured.partition.common.metadata import (
 
 RECURSION_LIMIT = 50
 STRIKETHROUGH_TAGS = ("s", "strike", "del")
+_LINK_FORMATTING_TAGS = {
+    "b",
+    "em",
+    "font",
+    "i",
+    "mark",
+    "small",
+    "span",
+    "strong",
+    "sub",
+    "sup",
+    "u",
+}
 
 
 def ontology_to_unstructured_elements(
@@ -477,16 +490,32 @@ def remove_tags_from_html_content(html_content: str, tags: Sequence[str]) -> str
     if not matches:
         return html_content
 
+    # -- Check each affected link once, after all its struck passages have been removed.
+    # -- Two distinct BeautifulSoup tags can compare equal, so key them by identity. --
+    affected_links: dict[int, Tag] = {}
     for tag in matches:
         # -- a nested one is already gone with the tag that contained it --
         if tag.decomposed:
             continue
-        parent = tag.parent if tag.name in STRIKETHROUGH_TAGS else None
+        if tag.name in STRIKETHROUGH_TAGS and (link := tag.find_parent("a")) is not None:
+            affected_links[id(link)] = link
         tag.decompose()
-        # -- A struck link can also be written as <a><s>...</s></a>. Keep links that
-        # -- still have text or a child such as an image. --
-        if parent and parent.name == "a" and not parent.find() and not parent.get_text(strip=True):
-            parent.decompose()
+
+    for link in affected_links.values():
+        text = link.get_text()
+        # -- Empty formatting wrappers can outlive the strike. Keep other content like images. --
+        if text.strip() or link.find(lambda child: child.name not in _LINK_FORMATTING_TAGS):
+            continue
+        # -- The only space between the surrounding words may have been inside the link. --
+        before, after = link.previous_sibling, link.next_sibling
+        separated = (isinstance(before, str) and before[-1:].isspace()) or (
+            isinstance(after, str) and after[:1].isspace()
+        )
+        if text and not separated:
+            link.replace_with(" ")
+        else:
+            link.decompose()
+
     return str(soup)
 
 

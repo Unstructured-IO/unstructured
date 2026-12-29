@@ -98,6 +98,9 @@ def test_skip_strikethrough_removes_old_values_from_table_html(
     [
         '<s><a href="https://example.org/old">90 days</a></s>',
         '<a href="https://example.org/old"><s>90 days</s></a>',
+        '<a href="https://example.org/old"><b><s>90 days</s></b></a>',
+        '<a href="https://example.org/old"><span class="old"><strike>90 days</strike></span></a>',
+        '<a href="https://example.org/old"><font><i><del>90 days</del></i></font></a>',
     ],
 )
 def test_skip_strikethrough_precedes_chunking(version: Literal["v1", "v2"], withdrawn: str) -> None:
@@ -122,7 +125,36 @@ def test_skip_strikethrough_precedes_chunking(version: Literal["v1", "v2"], with
         assert "example.org/old" not in (original.metadata.text_as_html or "")
 
 
-@pytest.mark.parametrize("replacement", ["30 days", "<b>30 days</b>", '<img alt="30 days"/>'])
+@pytest.mark.parametrize("version", ["v1", "v2"])
+@pytest.mark.parametrize(
+    "withdrawn",
+    [" <s>old</s> ", "<span> <del>old</del> </span>", "<b><s>old</s></b> <strike>fee</strike>"],
+)
+def test_empty_link_keeps_the_word_boundary(version: Literal["v1", "v2"], withdrawn: str) -> None:
+    """The only space separating two words can be inside the obsolete link."""
+    html = f'<div class="Page"><p>Submit<a href="old">{withdrawn}</a>today.</p></div>'
+
+    elements = partition_html(text=html, html_parser_version=version, skip_strikethrough=True)
+
+    assert [e.text for e in elements if e.text] == ["Submit today."]
+    assert all('href="old"' not in (e.metadata.text_as_html or "") for e in elements)
+
+
+def test_identical_struck_links_do_not_add_extra_spaces() -> None:
+    """Whitespace next to a link already separates the words on that side."""
+    link = '<a href="old"> <b><s>old</s></b> </a>'
+    html = f'<div class="Page"><p>Submit {link}by{link} Friday.</p></div>'
+
+    elements = partition_html(text=html, html_parser_version="v2", skip_strikethrough=True)
+
+    assert [e.text for e in elements if e.text] == ["Submit by Friday."]
+    assert all('href="old"' not in (e.metadata.text_as_html or "") for e in elements)
+
+
+@pytest.mark.parametrize(
+    "replacement",
+    ["30 days", "<b>30 days</b>", '<img alt="30 days"/>', '<b><img alt="30 days"/></b>'],
+)
 def test_skip_strikethrough_keeps_links_that_still_have_content(replacement: str) -> None:
     """A link containing text or another tag after filtering still belongs in the HTML."""
     html = (
@@ -136,8 +168,9 @@ def test_skip_strikethrough_keeps_links_that_still_have_content(replacement: str
     assert any("example.org/new" in (e.metadata.text_as_html or "") for e in elements)
 
 
-def test_skip_strikethrough_removes_the_only_page_in_v2() -> None:
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_skip_strikethrough_removes_the_only_page(version: Literal["v1", "v2"]) -> None:
     """A page entirely inside a deleted passage leaves no elements to extract."""
     html = '<del><div class="Page"><p>Withdrawn</p></div></del>'
 
-    assert partition_html(text=html, html_parser_version="v2", skip_strikethrough=True) == []
+    assert partition_html(text=html, html_parser_version=version, skip_strikethrough=True) == []
