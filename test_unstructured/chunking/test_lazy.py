@@ -187,6 +187,7 @@ _BY_TITLE_OPTION_SETS = [
     ("soft_max", {"new_after_n_chars": 100, "combine_text_under_n_chars": 0}),
     # -- these options are by-title's alone --
     ("skip_titles", {"skip_element_types": ["Title"]}),
+    ("section_title", {"include_section_title": True, "combine_text_under_n_chars": 0}),
     ("no_combining", {"combine_text_under_n_chars": 0}),
     ("break_on_page_boundary", {"multipage_sections": False}),
 ]
