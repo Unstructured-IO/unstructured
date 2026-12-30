@@ -128,20 +128,43 @@ def _relabel_encoded_word(word: re.Match[str]) -> str:
     return word[0]
 
 
+def _without_line_breaks(word: re.Match[str]) -> str:
+    """The RFC 2047 encoded-word `word`, with a space for each CR and LF in its text."""
+    try:
+        payload, charset = email.header.decode_header(word[0])[0]
+    except email.errors.HeaderParseError:  # -- not valid Base64 --
+        return word[0]
+    text = base64.b64encode(payload.translate(bytes.maketrans(b"\r\n", b"  "))).decode()
+    return f"=?{charset}?B?{text}?="
+
+
 class _HeaderRegistry(HeaderRegistry):
     """Parses a header as `email.policy.default` does, after correcting its encoded-words."""
 
     def __call__(self, name: str, value: str) -> BaseHeader:
         """The parsed header `name`, whose unparsed text is `value`."""
-        return super().__call__(name, _ENCODED_WORD_RE.sub(_relabel_encoded_word, value))
+        value = _ENCODED_WORD_RE.sub(_relabel_encoded_word, value)
+        try:
+            return super().__call__(name, value)
+        except ValueError:  # -- Python rejects an address with an encoded line break in its name --
+            return super().__call__(name, _ENCODED_WORD_RE.sub(_without_line_breaks, value))
 
 
-# -- The parser gives this policy to each part of the email too. By default, serializing an attached
-# -- email parses its long headers and folds them again, which fails when a header has a character
-# -- that no charset can read. "none" writes each header as it was. --
-_EMAIL_POLICY: Final = email.policy.default.clone(
-    header_factory=_HeaderRegistry(), refold_source="none"
-)
+class _EmailPolicy(email.policy.EmailPolicy):
+    """`email.policy.default`, but serializing a message writes each header as it was received.
+
+    Python folds a long header again, and one that is not ASCII whatever `refold_source` says. That
+    raises when the header has a character that no charset can read, and an attached email that
+    cannot be serialized stops the email it is attached to from being partitioned.
+    """
+
+    def fold_binary(self, name: str, value: str) -> bytes:
+        """The header `name` as bytes, where `value` is its unparsed text."""
+        return f"{name}: {value}{self.linesep}".encode("ascii", "surrogateescape")
+
+
+# -- The parser gives this policy to each part of the email too. --
+_EMAIL_POLICY: Final = _EmailPolicy(header_factory=_HeaderRegistry())
 
 
 def _is_ascii(charset: str) -> bool:

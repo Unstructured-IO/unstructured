@@ -646,6 +646,58 @@ def test_partition_email_reads_the_long_encoded_subject_of_an_attached_email(
 
 
 @pytest.mark.parametrize(
+    ("header", "field_name", "expected_value"),
+    [
+        # -- encoded-words next to a byte that is not ASCII and not encoded --
+        (b"Subject: =?gb2312?Q?=A8=43?= \xff", "subject", "– \ufffd"),
+        (
+            b"To: =?gb2312?Q?=A8=43?= \xff <to@example.com>",
+            "sent_to",
+            ["– \ufffd <to@example.com>"],
+        ),
+        # -- a name with an encoded line break, which Python does not allow in an address --
+        (
+            b"From: "
+            + _encoded_word("김\r\n철수", "utf-8", "utf-8").encode()
+            + b" <kim@example.com>",
+            "sent_from",
+            ["김 철수 <kim@example.com>"],
+        ),
+        (
+            b"From: " + _encoded_word("샾\n", "euc-kr", "cp949").encode() + b" <shop@example.com>",
+            "sent_from",
+            ["샾 <shop@example.com>"],
+        ),
+    ],
+)
+@pytest.mark.parametrize("content_type", ["message/rfc822", "multipart/signed"])
+def test_partition_email_reads_an_attached_email_with_a_malformed_header(
+    header: bytes, field_name: str, expected_value: str | list[str], content_type: str
+):
+    if content_type == "message/rfc822":
+        attachment = b"\r\n" + header + b"\r\n\r\nRoom 7\r\n"
+    else:
+        attachment = header + b"\r\n\r\n--C\r\n\r\nRoom 7\r\n--C--\r\n"
+    eml = (
+        b"From: from@example.com\r\n"
+        b"MIME-Version: 1.0\r\n"
+        b"Content-Type: multipart/mixed; boundary=B\r\n"
+        b"\r\n"
+        b"--B\r\n"
+        b"\r\n"
+        b"See the attached email.\r\n"
+        b"--B\r\n"
+        b"Content-Type: " + content_type.encode() + b"; boundary=C\r\n"
+        b"Content-Disposition: attachment; filename=forward.eml\r\n" + attachment + b"--B--\r\n"
+    )
+
+    elements = partition_email(file=io.BytesIO(eml), process_attachments=True)
+
+    assert [e.text for e in elements] == ["See the attached email.", "Room 7"]
+    assert getattr(elements[1].metadata, field_name) == expected_value
+
+
+@pytest.mark.parametrize(
     ("subject", "expected_value"),
     [
         # -- a KS X 1001 makeup sequence, which code page 949 reads as separate jamo --
