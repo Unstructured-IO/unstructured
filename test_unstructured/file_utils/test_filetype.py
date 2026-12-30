@@ -213,6 +213,12 @@ def test_it_prefers_a_PDF_or_image_signature_to_an_asserted_text_type(
         ("text/plain", b"%PDF-1.7 is how a PDF starts.", FileType.TXT),
         ("text/markdown", b"%PDF-1.7\nThe PDF header is a line of text.", FileType.MD),
         ("text/plain", b"%PDF-1.7\n%%EOF\n", FileType.TXT),
+        ("text/html; charset=utf-8", b"%PDF-1.7\n%%EOF\n" + b" " * 2048, FileType.HTML),
+        (
+            "text/plain",
+            b"%PDF-1.7\nstartxref\n42\n%%EOF\nA text example." + b" " * 2048,
+            FileType.TXT,
+        ),
     ],
 )
 def test_it_trusts_an_asserted_text_type_when_the_text_only_resembles_a_signature(
@@ -221,7 +227,11 @@ def test_it_trusts_an_asserted_text_type_when_the_text_only_resembles_a_signatur
     assert detect_filetype(file=io.BytesIO(file_bytes), content_type=content_type) is expected_value
 
 
-@pytest.mark.parametrize("suffix", [b"", b" \t\r\n"])
+@pytest.mark.parametrize(
+    "suffix",
+    [b"", b" \t\r\n", b"\x00", b" " * 1022, b" " * 2048, b"\x00\t\r\n\f " * 2048],
+    ids=["none", "whitespace", "nul", "split-eof", "long-whitespace", "long-mixed-padding"],
+)
 def test_it_recognizes_a_pdf_with_a_text_type_and_a_bounded_tail(suffix: bytes):
     with open(example_doc_path("pdf/DA-619p.pdf"), "rb") as f:
         payload = f.read() + suffix
@@ -237,8 +247,14 @@ def test_it_recognizes_a_pdf_with_a_text_type_and_a_bounded_tail(suffix: bytes):
             return super().read(size)
 
     file = TrackingBytesIO(payload)
-    assert detect_filetype(file=file, content_type="text/plain") is FileType.PDF
-    assert file.reads[-1] == (len(payload) - 1024, 1024)
+    assert detect_filetype(file=file, content_type="text/html; charset=utf-8") is FileType.PDF
+    logical_end = len(payload.rstrip(b"\x00\t\n\f\r "))
+    # -- only inspect trailing padding and one bounded logical trailer, not the whole PDF --
+    trailer_reads = file.reads[file.reads.index((0, 1024 * 1024)) + 1 :]
+    padding_size = len(payload) - logical_end
+    assert len(trailer_reads) == padding_size // 1024 + 2
+    assert all(size <= 1024 for _, size in trailer_reads)
+    assert trailer_reads[-1] == (logical_end - 1024, 1024)
     assert file.tell() == 0
 
 

@@ -348,8 +348,23 @@ class _FileTypeDetector:
             with self._ctx.open() as file:
                 try:
                     file.seek(0, os.SEEK_END)
-                    file.seek(max(0, file.tell() - _PDF_TRAILER_SAMPLE_BYTES))
-                    file_tail = file.read(_PDF_TRAILER_SAMPLE_BYTES)
+                    end = file.tell()
+                    # -- Ignore PDF whitespace (including NUL) after the final EOF marker. Scan
+                    # -- padding backwards in bounded chunks, stopping at the first non-padding
+                    # -- byte, then inspect only the last 1024 bytes of the logical document.
+                    while end:
+                        start = max(0, end - _PDF_TRAILER_SAMPLE_BYTES)
+                        file.seek(start)
+                        chunk = file.read(end - start).rstrip(b"\x00\t\n\f\r ")
+                        if chunk:
+                            logical_end = start + len(chunk)
+                            trailer_start = max(0, logical_end - _PDF_TRAILER_SAMPLE_BYTES)
+                            file.seek(trailer_start)
+                            file_tail = file.read(logical_end - trailer_start)
+                            break
+                        end = start
+                    else:
+                        return None
                 finally:
                     file.seek(0)
             return (

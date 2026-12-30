@@ -4,7 +4,10 @@ import io
 
 import pytest
 
-from unstructured.partition.auto import partition
+from test_unstructured.unit_utils import example_doc_path
+from unstructured.documents.elements import Text
+from unstructured.file_utils.model import FileType
+from unstructured.partition.auto import _PartitionerLoader, partition
 
 
 @pytest.mark.parametrize("text", ["%PDF-1.7", "%PDF-1.7 is how a PDF starts."])
@@ -13,3 +16,21 @@ def test_auto_partition_preserves_plain_text_with_pdf_marker(text: str):
 
     assert [element.text for element in elements] == [text]
     assert all(element.metadata.filetype == "text/plain" for element in elements)
+
+
+@pytest.mark.parametrize(
+    "padding",
+    [b"\x00", b" " * 2048, b"\x00\t\r\n\f " * 2048],
+    ids=["nul", "long-whitespace", "long-mixed-padding"],
+)
+def test_auto_partition_routes_a_padded_pdf_with_a_text_header_to_pdf(padding: bytes, mocker):
+    with open(example_doc_path("pdf/DA-1p.pdf"), "rb") as f:
+        file = io.BytesIO(f.read() + padding)
+    partition_pdf = mocker.Mock(return_value=[Text("example PDF text")])
+    get_partitioner = mocker.patch.object(_PartitionerLoader, "get", return_value=partition_pdf)
+
+    elements = partition(file=file, content_type="text/html; charset=utf-8")
+
+    get_partitioner.assert_called_once_with(FileType.PDF)
+    partition_pdf.assert_called_once()
+    assert [element.metadata.filetype for element in elements] == ["application/pdf"]
