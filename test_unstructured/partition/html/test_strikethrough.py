@@ -1,0 +1,143 @@
+"""Opt-in removal of struck-through content during HTML partitioning."""
+
+from typing import Literal
+
+import pytest
+
+from unstructured.partition.html import partition_html
+
+
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_skip_strikethrough_keeps_the_replacement_text(version: Literal["v1", "v2"]) -> None:
+    """Nested tags are removed with their contents, but text following them survives."""
+    html = (
+        '<div class="Page"><p>File within <S><b>90</b> <strike>business</strike></S>30 days.'
+        " <strike>Mail it.</strike><del>Fax it.</del>Apply online.</p></div>"
+    )
+
+    elements = partition_html(text=html, html_parser_version=version, skip_strikethrough=True)
+
+    assert [e.text for e in elements if e.text] == ["File within 30 days. Apply online."]
+
+
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_strikethrough_is_opt_in(version: Literal["v1", "v2"]) -> None:
+    """Keep both parsers' existing behavior, including v1's removal of deleted text."""
+    html = '<div class="Page"><p><s>Old</s> <strike>fee</strike> <del>deleted</del> due</p></div>'
+    expected = "Old fee due" if version == "v1" else "Old fee deleted due"
+
+    for elements in (
+        partition_html(text=html, html_parser_version=version),
+        partition_html(text=html, html_parser_version=version, skip_strikethrough=False),
+    ):
+        assert [e.text for e in elements if e.text] == [expected]
+
+
+@pytest.mark.parametrize("version", ["v1", "v2"])
+@pytest.mark.parametrize(
+    "withdrawn",
+    [
+        "<s><p>File within 90 days.</p></s>",
+        "<strike><p>File within 90 days.</p></strike>",
+        "<s><b><p>File within 90 days.</p></b></s>",
+    ],
+)
+def test_skip_strikethrough_removes_wrapped_paragraphs(
+    version: Literal["v1", "v2"], withdrawn: str
+) -> None:
+    """A paragraph can implicitly close the strikethrough tag when parsed by lxml."""
+    html = f'<div class="Page">{withdrawn}<p>File within 30 days.</p></div>'
+
+    elements = partition_html(text=html, html_parser_version=version, skip_strikethrough=True)
+
+    assert [e.text for e in elements if e.text] == ["File within 30 days."]
+
+
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_skip_strikethrough_preserves_tag_names_in_attributes(version: Literal["v1", "v2"]) -> None:
+    """Only actual tags should be removed, even with a struck paragraph in the same input."""
+    html = (
+        '<div class="Page"><s><p>Withdrawn</p></s>'
+        '<img alt="See <strike> markup." src="example.png"/></div>'
+    )
+
+    elements = partition_html(text=html, html_parser_version=version, skip_strikethrough=True)
+
+    assert [e.text for e in elements if e.text] == ["See <strike> markup."]
+
+
+@pytest.mark.parametrize("version", ["v1", "v2"])
+@pytest.mark.parametrize("fee", ["<strike>$100</strike>$20", "<s><p>$100</p></s><p>$20</p>"])
+def test_skip_strikethrough_removes_old_values_from_table_html(
+    version: Literal["v1", "v2"],
+    fee: str,
+) -> None:
+    """Table metadata must agree with the extracted text even when both filters are on."""
+    html = (
+        '<div class="Page"><header>Header</header>'
+        f"<table><tr><td>Fee</td><td>{fee}</td></tr></table></div>"
+    )
+
+    elements = partition_html(
+        text=html,
+        html_parser_version=version,
+        skip_headers_and_footers=True,
+        skip_strikethrough=True,
+    )
+
+    assert [e.text for e in elements if e.text] == ["Fee $20"]
+    table = next(e for e in elements if e.category == "Table")
+    table_html = table.metadata.text_as_html or ""
+    assert "$20" in table_html
+    assert "$100" not in table_html
+
+
+@pytest.mark.parametrize("version", ["v1", "v2"])
+@pytest.mark.parametrize(
+    "withdrawn",
+    [
+        '<s><a href="https://example.org/old">90 days</a></s>',
+        '<a href="https://example.org/old"><s>90 days</s></a>',
+    ],
+)
+def test_skip_strikethrough_precedes_chunking(version: Literal["v1", "v2"], withdrawn: str) -> None:
+    """The superseded link must also stay out of a chunk's original elements."""
+    html = f'<div class="Page"><h1>Deadline</h1><p>Submit within {withdrawn}30 days.</p></div>'
+
+    (chunk,) = partition_html(
+        text=html,
+        html_parser_version=version,
+        skip_strikethrough=True,
+        chunking_strategy="by_title",
+    )
+
+    assert chunk.text == "Deadline\n\nSubmit within 30 days."
+    assert chunk.metadata.orig_elements
+    assert [e.text for e in chunk.metadata.orig_elements if e.text] == [
+        "Deadline",
+        "Submit within 30 days.",
+    ]
+    for original in chunk.metadata.orig_elements:
+        assert not original.metadata.link_urls
+        assert "example.org/old" not in (original.metadata.text_as_html or "")
+
+
+@pytest.mark.parametrize("replacement", ["30 days", "<b>30 days</b>", '<img alt="30 days"/>'])
+def test_skip_strikethrough_keeps_links_that_still_have_content(replacement: str) -> None:
+    """A link containing text or another tag after filtering still belongs in the HTML."""
+    html = (
+        '<div class="Page"><p>Submit within '
+        f'<a href="https://example.org/new"><s>90 days</s>{replacement}</a></p></div>'
+    )
+
+    elements = partition_html(text=html, html_parser_version="v2", skip_strikethrough=True)
+
+    assert [e.text for e in elements if e.text] == ["Submit within 30 days"]
+    assert any("example.org/new" in (e.metadata.text_as_html or "") for e in elements)
+
+
+def test_skip_strikethrough_removes_the_only_page_in_v2() -> None:
+    """A page entirely inside a deleted passage leaves no elements to extract."""
+    html = '<del><div class="Page"><p>Withdrawn</p></div></del>'
+
+    assert partition_html(text=html, html_parser_version="v2", skip_strikethrough=True) == []

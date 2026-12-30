@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import pytest
 from lxml.html import fragment_fromstring
+from pytest_mock import MockerFixture
 
 from unstructured.common.html_table import (
     HtmlCell,
@@ -176,6 +177,31 @@ class DescribeHtmlTable:
         assert html_table._table.tag == "table"
 
     @pytest.mark.parametrize(
+        ("html_text", "expected_html", "expected_text"),
+        [
+            (
+                '<table><caption class="c">\n  Lab   Panel </caption><tr><td>Na</td></tr></table>',
+                "<caption>Lab Panel</caption>",
+                "Lab Panel",
+            ),
+            (
+                "<table><caption>Revenue<br/>USD <b>millions</b></caption>"
+                "<tr><td>1</td></tr></table>",
+                "<caption>Revenue<br/>USD <b>millions</b></caption>",
+                "Revenue USD millions",
+            ),
+            ("<table><tr><td>Na</td></tr></table>", "", ""),
+        ],
+    )
+    def it_provides_access_to_the_table_caption(
+        self, html_text: str, expected_html: str, expected_text: str
+    ):
+        html_table = HtmlTable.from_html_text(html_text)
+
+        assert html_table.caption_html == expected_html
+        assert html_table.caption_text == expected_text
+
+    @pytest.mark.parametrize(
         "html_text",
         [
             "<table><tr><td>foobar</td></tr></table>",
@@ -192,6 +218,34 @@ class DescribeHtmlTable:
     def but_it_raises_when_no_table_element_is_present_in_the_html(self):
         with pytest.raises(ValueError, match="`html_text` contains no `<table>` element"):
             HtmlTable.from_html_text("<html><body><tr><td>foobar</td></tr></body></html>")
+
+    def it_sanitizes_the_source_row_html_it_captures_for_header_rows(self):
+        html_table = HtmlTable.from_html_text(
+            '<table><thead><tr><th scope="col"><img src="x" onerror="alert(1)">H'
+            '<a href="javascript:alert(1)">l</a><script>alert(1)</script></th></tr></thead>'
+            "<tr><td>b</td></tr></table>"
+        )
+
+        header_row = next(html_table.iter_rows())
+        assert header_row.is_header
+        assert header_row.source_html == '<tr><th scope="col"><img src="x"/>H<a>l</a></th></tr>'
+
+    def it_keeps_the_text_of_definition_lists_and_unwrapped_tags_apart(self):
+        html_table = HtmlTable.from_html_text(
+            "<table><tr><td><dl><dt>Term</dt><dd>Definition</dd></dl></td>"
+            "<td><select><option>Yes</option><option>No</option></select></td></tr></table>"
+        )
+        assert html_table.text == "Term Definition Yes No"
+
+    def it_drops_an_attribute_value_lxml_cannot_store(self):
+        html_table = HtmlTable.from_html_text('<table><tr><td title="a\x01b">x</td></tr></table>')
+        assert html_table.html == "<table><tr><td>x</td></tr></table>"
+
+    def it_removes_script_elements_from_the_compact_html(self):
+        html_table = HtmlTable.from_html_text(
+            "<table><tr><td>a<script>alert(1)</script></td></tr></table>"
+        )
+        assert html_table.html == "<table><tr><td>a</td></tr></table>"
 
     def it_removes_any_attributes_present_on_the_table_element(self):
         html_table = HtmlTable.from_html_text(
@@ -352,7 +406,65 @@ class DescribeHtmlTable:
             "  <tr><td/><td> m n op\n</td><td/></tr>"
             "</table>"
         )
-        assert html_table.text == "a b c def gh i jk l m n op"
+        assert html_table.text == "a b c def\n\ngh i jk l\n\nm n op"
+
+    @pytest.mark.parametrize("wrap_directly", [False, True])
+    def it_separates_rows_across_thead_tbody_and_tfoot(self, wrap_directly: bool):
+        html = (
+            "<table>"
+            "<thead><tr><th>Header 1</th><th>Header 2</th></tr></thead>"
+            "<tbody><tr><td>Row 1</td><td>Val 1</td></tr>"
+            "<tr><td/><td> </td></tr>"
+            "<tr><td>Row 2</td><td>Val 2</td></tr></tbody>"
+            "<tfoot><tr><td>Total</td><td>3</td></tr></tfoot>"
+            "</table>"
+        )
+        html_table = (
+            HtmlTable(fragment_fromstring(html))
+            if wrap_directly
+            else HtmlTable.from_html_text(html)
+        )
+        assert html_table.text == "Header 1 Header 2\n\nRow 1 Val 1\n\nRow 2 Val 2\n\nTotal 3"
+
+    def it_keeps_inline_and_line_break_text_separated_within_rows(self):
+        html_table = HtmlTable.from_html_text(
+            "<table>"
+            "<tr><td>Total <b>Revenue</b></td><td>first line<br/>second line</td></tr>"
+            "<tr><td><p>Foo</p> <p>Bar</p></td><td><!-- note -->baz</td></tr>"
+            "</table>"
+        )
+        assert html_table.text == "Total Revenue first line second line\n\nFoo Bar baz"
+
+    @pytest.mark.parametrize(
+        ("html", "expected"),
+        [
+            ("<table><caption>Summary</caption><tr><td>a</td></tr></table>", "Summary\n\na"),
+            ("<table>foo bar</table>", "foo bar"),
+            ("<table>intro<tr><td>a</td></tr>after</table>", "intro\n\na\n\nafter"),
+            ("<table><!-- note -->after<tr><td>a</td></tr></table>", "after\n\na"),
+            ("<table><!-- note --><tr><td>a</td></tr></table>", "a"),
+        ],
+    )
+    def it_preserves_caption_and_bare_text_and_ignores_comments(self, html: str, expected: str):
+        assert HtmlTable(fragment_fromstring(html)).text == expected
+
+    @pytest.mark.parametrize(
+        "html",
+        [
+            "<table><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table>",
+            "<table><thead><tr><th>H</th></tr></thead><tbody><tr><td>a<br/>b</td></tr>"
+            "<tr><td>Total <b>Revenue</b></td></tr></tbody>"
+            "<tfoot><tr><td>Sum</td></tr></tfoot></table>",
+            "<table><caption>Cap</caption><tr><td><!-- note -->x</td></tr></table>",
+            "<table>intro<tr><td>a</td></tr>after</table>",
+            "<table><tr><td colspan='2'>merged</td><td>r</td></tr></table>",
+        ],
+    )
+    def it_normalizes_to_the_same_words_as_table_itertext(self, html: str):
+        table = fragment_fromstring(html)
+        expected = " ".join(" ".join(table.itertext()).split())
+        assert " ".join(HtmlTable(table).text.split()) == expected
+        assert " ".join(HtmlTable.from_html_text(html).text.split()) == expected
 
 
 class DescribeHtmlRow:
@@ -405,6 +517,20 @@ class DescribeHtmlRow:
         )
 
         assert list(row.iter_cell_texts()) == ["ID", "Category Link", "Extra spacing"]
+
+    def and_it_normalizes_each_cell_only_once_across_repeated_iterations(
+        self, mocker: MockerFixture
+    ):
+        normalize_ = mocker.patch(
+            "unstructured.common.html_table.normalize_html_cell_text",
+            wraps=normalize_html_cell_text,
+        )
+        row = HtmlRow(fragment_fromstring("<tr><td>a</td><td> </td><td>b<br/>c</td></tr>"))
+
+        for _ in range(3):
+            assert list(row.iter_cell_texts()) == ["a", "b c"]
+
+        assert normalize_.call_count == 3
 
     def it_knows_when_it_represents_a_header_row(self):
         assert HtmlRow(fragment_fromstring("<tr><td>a</td></tr>")).is_header is False
