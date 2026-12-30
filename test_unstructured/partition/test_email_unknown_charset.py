@@ -62,7 +62,7 @@ def test_unknown_charset_in_a_text_attachment_preserves_decoded_bytes(cte):
         "会議は10時～11時です。",
     ],
 )
-def test_japanese_charset_name_unknown_to_python_is_read_as_cp932(charset, subtype, text):
+def test_windows_name_of_japanese_text_is_read_as_cp932(charset, subtype, text):
     body = text if subtype == "plain" else f"<p>{text}</p>"
     message = EmailMessage()
     message.set_content(body.encode("cp932"), maintype="text", subtype=subtype, cte="base64")
@@ -73,7 +73,7 @@ def test_japanese_charset_name_unknown_to_python_is_read_as_cp932(charset, subty
     assert [element.text for element in elements] == [text]
 
 
-def test_japanese_charset_name_unknown_to_python_is_read_as_cp932_in_a_text_attachment():
+def test_windows_name_of_japanese_text_is_read_as_cp932_in_a_text_attachment():
     attachment = EmailMessage()
     attachment.set_content("№12 ㍻30年 Ⅲ期".encode("cp932"), maintype="text", subtype="plain")
     attachment.set_param("charset", "windows-31j")
@@ -86,7 +86,8 @@ def test_japanese_charset_name_unknown_to_python_is_read_as_cp932_in_a_text_atta
 
 @pytest.mark.parametrize("bom", [b"", b"\xef\xbb\xbf"])
 def test_utf8_text_with_a_japanese_charset_name_unknown_to_python_stays_utf8(bom):
-    # -- code page 932 can read these bytes too, as "譚ｱ莠ｬ驛ｽ" --
+    # -- code page 932 can read these bytes too, as "譚ｱ莠ｬ驛ｽ". That is how Python 3.13 and later,
+    # -- which know the name, read them when they are labelled "windows-31j" --
     message = EmailMessage()
     message.set_content(bom + "東京都".encode(), maintype="text", subtype="plain", cte="base64")
     message.set_param("charset", "x-sjis")
@@ -96,7 +97,7 @@ def test_utf8_text_with_a_japanese_charset_name_unknown_to_python_stays_utf8(bom
     assert [element.text for element in elements] == ["東京都"]
 
 
-def test_undecodable_byte_with_a_japanese_charset_name_unknown_to_python_is_replaced():
+def test_undecodable_byte_in_japanese_text_with_a_windows_name_is_replaced():
     message = EmailMessage()
     # -- the second byte of "番" is missing --
     payload = "①番".encode("cp932")[:-1] + "\n髙島屋".encode("cp932")

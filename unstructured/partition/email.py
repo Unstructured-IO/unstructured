@@ -63,7 +63,8 @@ _BOMS: Final[tuple[bytes, ...]] = (
     codecs.BOM_UTF32_BE,
 )
 
-# -- the names of Japanese code page 932 that web browsers know and Python does not --
+# -- names of Japanese code page 932 that web browsers know. Python does not know "x-sjis", and it
+# -- knows "windows-31j" only since version 3.13 --
 _CP932_NAMES: Final[tuple[str, ...]] = ("windows-31j", "x-sjis")
 
 # -- Bytes that show that a text is UTF-8 and not Windows-1252: a BOM at the start, a curly quote,
@@ -165,8 +166,9 @@ def _part_content(part: MIMEPart) -> str | bytes | Message:
     particular, so such text is read as UTF-8, of which US-ASCII is a subset, when it is valid
     UTF-8. Other encodings cannot be told apart reliably, so their bytes are still replaced.
 
-    Text labelled `windows-31j` or `x-sjis` is decoded as cp932, unless it is valid UTF-8, which
-    detection prefers too. Detection often takes Japanese text for Korean or Chinese, or fails.
+    When Python does not know the name `windows-31j` or `x-sjis`, text with this label is decoded as
+    cp932, unless it is valid UTF-8, which detection prefers too. Detection often takes Japanese
+    text for Korean or Chinese, or fails.
     """
     charset = part.get_content_charset()
     is_text = part.get_content_maintype() == "text"
