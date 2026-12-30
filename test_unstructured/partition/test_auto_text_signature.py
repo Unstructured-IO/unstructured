@@ -4,7 +4,7 @@ import io
 
 import pytest
 
-from test_unstructured.unit_utils import example_doc_path, long_xref_stream_pdf
+from test_unstructured.unit_utils import ascii_pdf, example_doc_path, long_xref_stream_pdf
 from unstructured.documents.elements import Text
 from unstructured.file_utils.model import FileType
 from unstructured.partition.auto import _PartitionerLoader, partition
@@ -38,6 +38,19 @@ def test_auto_partition_routes_a_pdf_with_a_text_header_to_pdf(suffix: bytes, mo
 
 def test_auto_partition_routes_a_pdf_with_a_long_xref_stream_dictionary(mocker):
     file = io.BytesIO(long_xref_stream_pdf())
+    partition_pdf = mocker.Mock(return_value=[Text("example PDF text")])
+    get_partitioner = mocker.patch.object(_PartitionerLoader, "get", return_value=partition_pdf)
+
+    elements = partition(file=file, content_type="text/html; charset=utf-8")
+
+    get_partitioner.assert_called_once_with(FileType.PDF)
+    partition_pdf.assert_called_once()
+    assert [element.metadata.filetype for element in elements] == ["application/pdf"]
+
+
+@pytest.mark.parametrize("make_pdf", [ascii_pdf, long_xref_stream_pdf])
+def test_auto_partition_routes_a_small_pdf_with_a_long_suffix(make_pdf, mocker):
+    file = io.BytesIO(make_pdf() + b"x" * (1024 * 1024 + 32))
     partition_pdf = mocker.Mock(return_value=[Text("example PDF text")])
     get_partitioner = mocker.patch.object(_PartitionerLoader, "get", return_value=partition_pdf)
 

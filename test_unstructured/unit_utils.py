@@ -89,6 +89,32 @@ def long_xref_stream_pdf() -> bytes:
     return bytes(pdf)
 
 
+def ascii_pdf() -> bytes:
+    """Generate a minimal one-page PDF containing only ASCII, with a classic XRef table."""
+    pdf = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for obj_num, obj in enumerate(
+        (
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 32 32] >>",
+        ),
+        start=1,
+    ):
+        offsets.append(len(pdf))
+        pdf.extend(str(obj_num).encode() + b" 0 obj\n" + obj + b"\nendobj\n")
+    xref_offset = len(pdf)
+    pdf.extend(b"xref\n0 4\n0000000000 65535 f \n")
+    for offset in offsets:
+        pdf.extend(f"{offset:010d} 00000 n \n".encode())
+    pdf.extend(
+        b"trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n"
+        + str(xref_offset).encode()
+        + b"\n%%EOF\n"
+    )
+    return bytes(pdf)
+
+
 def pdf_language_doc_path(strategy: str) -> str:
     """Use all French OLAP pages for FAST, or original pages 1 and 12 for OCR/HI_RES.
 

@@ -32,6 +32,7 @@ import codecs
 import contextlib
 import functools
 import importlib.util
+import itertools
 import json
 import os
 import re
@@ -249,6 +250,31 @@ def is_ndjson_processable(
         return False
 
 
+def _pdf_trailer_candidates(
+    read_chunk: Callable[[int, int], bytes],
+    scan_start: int,
+    end: int,
+    overlap: bytes = b"",
+) -> Iterator[tuple[int, int]]:
+    """Find plausible numeric XRef offsets in a bounded range, newest trailer first."""
+    while end > scan_start:
+        start = max(scan_start, end - _PDF_TRAILER_SAMPLE_BYTES)
+        chunk = read_chunk(start, end)
+        # -- overlap is contiguous only when the read fills the requested chunk --
+        window = chunk + overlap if len(chunk) == end - start else chunk
+        trailers = re.finditer(rb"[\r\n]startxref\s+([0-9]{1,20})\s+%%EOF", window)
+        for trailer in reversed(list(trailers)):
+            # -- only inspect candidates starting in this chunk, once each --
+            if trailer.start() >= len(chunk):
+                continue
+            offset = int(trailer[1])
+            trailer_start = start + trailer.start()
+            if 0 < offset < trailer_start:
+                yield offset, trailer_start
+        overlap = chunk
+        end = start
+
+
 class _FileTypeDetector:
     """Determines file type from a variety of possible inputs."""
 
@@ -345,66 +371,61 @@ class _FileTypeDetector:
         if file_type is FileType.PDF:
             # -- a PDF header alone can be ordinary text. Require a header line and a
             # -- cross-reference trailer and plausible target before overriding a text type.
-            # -- This is a bounded confidence check, not full PDF validation. Very long suffixes
-            # -- or XRef dictionaries beyond the inspection budget do not override a text type.
+            # -- This is a bounded confidence check, not full PDF validation. A trailer outside
+            # -- both the cached head and bounded tail, or an exhausted budget, cannot override.
             if not re.match(rb"%PDF-[0-9]\.[0-9][ \t]*(?:\r\n?|\n)", file_head):
                 return None
             with self._ctx.open() as file:
                 try:
                     file.seek(0, os.SEEK_END)
                     end = file.tell()
-                    # -- Find a complete trailer even if a producer appended non-PDF bytes.
-                    # -- Retain one chunk of overlap for a trailer split across two reads.
-                    overlap = b""
+                    # -- Inspect the physical tail, then any non-overlapping part of the already
+                    # -- cached head. A small PDF may end there before a very long appended suffix.
+                    # -- Both ranges share the same target-check budget; the head adds no scan I/O.
                     scan_start = max(0, end - _PDF_TRAILER_SCAN_BYTES)
-                    candidates_left = _PDF_XREF_MAX_CANDIDATES
-                    while end > scan_start:
-                        start = max(scan_start, end - _PDF_TRAILER_SAMPLE_BYTES)
+                    head_end = min(scan_start, len(file_head))
+
+                    def read_tail(start: int, end: int) -> bytes:
                         file.seek(start)
-                        chunk = file.read(end - start)
-                        window = chunk + overlap
-                        trailers = list(
-                            re.finditer(rb"[\r\n]startxref\s+([0-9]{1,20})\s+%%EOF", window)
-                        )
-                        for trailer in reversed(trailers):
-                            # -- Only inspect candidates starting in this chunk, once each. --
-                            if trailer.start() >= len(chunk):
-                                continue
-                            offset = int(trailer[1])
-                            if not 0 < offset < start + trailer.start():
-                                continue
-                            candidates_left -= 1
-                            file.seek(offset)
-                            xref_size = min(
-                                _PDF_XREF_SAMPLE_BYTES, start + trailer.start() - offset
-                            )
-                            first_sample_size = min(_PDF_TRAILER_SAMPLE_BYTES, xref_size)
-                            xref = file.read(first_sample_size)
-                            # -- A numeric offset in ordinary prose is not enough. Require
-                            # -- a cross-reference table entry or an XRef stream object. --
-                            if re.match(rb"xref\s+\d+\s+\d+\s+\d{10}\s+\d{5}\s+[nf]\b", xref):
-                                return file_type
-                            if re.match(rb"\d+\s+\d+\s+obj\s*<<", xref):
-                                # -- The Type entry need not be first in the dictionary. Keep
-                                # -- the small fast path, then inspect a larger bounded sample
-                                # -- for a stream dictionary that extends beyond it. --
+                        return file.read(end - start)
+
+                    candidates = itertools.chain(
+                        _pdf_trailer_candidates(read_tail, scan_start, end),
+                        _pdf_trailer_candidates(
+                            lambda start, end: file_head[start:end],
+                            0,
+                            head_end,
+                            file_head[head_end : head_end + _PDF_TRAILER_SAMPLE_BYTES],
+                        ),
+                    )
+                    candidates_left = _PDF_XREF_MAX_CANDIDATES
+                    for offset, trailer_start in candidates:
+                        candidates_left -= 1
+                        file.seek(offset)
+                        xref_size = min(_PDF_XREF_SAMPLE_BYTES, trailer_start - offset)
+                        first_sample_size = min(_PDF_TRAILER_SAMPLE_BYTES, xref_size)
+                        xref = file.read(first_sample_size)
+                        # -- A numeric offset in ordinary prose is not enough. Require
+                        # -- a cross-reference table entry or an XRef stream object. --
+                        if re.match(rb"xref\s+\d+\s+\d+\s+\d{10}\s+\d{5}\s+[nf]\b", xref):
+                            return file_type
+                        if re.match(rb"\d+\s+\d+\s+obj\s*<<", xref):
+                            # -- The Type entry need not be first in the dictionary. Keep
+                            # -- the small fast path, then inspect a larger bounded sample
+                            # -- for a stream dictionary that extends beyond it. --
+                            dictionary = re.split(rb">>\s*stream(?:\r\n?|\n)", xref, maxsplit=1)
+                            if (
+                                len(dictionary) == 1
+                                and not re.search(rb"/Type\s*/XRef\b", dictionary[0])
+                                and len(xref) == first_sample_size
+                                and first_sample_size < xref_size
+                            ):
+                                xref += file.read(xref_size - first_sample_size)
                                 dictionary = re.split(rb">>\s*stream(?:\r\n?|\n)", xref, maxsplit=1)
-                                if (
-                                    len(dictionary) == 1
-                                    and not re.search(rb"/Type\s*/XRef\b", dictionary[0])
-                                    and len(xref) == first_sample_size
-                                    and first_sample_size < xref_size
-                                ):
-                                    xref += file.read(xref_size - first_sample_size)
-                                    dictionary = re.split(
-                                        rb">>\s*stream(?:\r\n?|\n)", xref, maxsplit=1
-                                    )
-                                if re.search(rb"/Type\s*/XRef\b", dictionary[0]):
-                                    return file_type
-                            if not candidates_left:
-                                return None
-                        overlap = chunk
-                        end = start
+                            if re.search(rb"/Type\s*/XRef\b", dictionary[0]):
+                                return file_type
+                        if not candidates_left:
+                            return None
                 finally:
                     file.seek(0)
             return None

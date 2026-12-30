@@ -20,6 +20,7 @@ from test_unstructured.unit_utils import (
     FixtureRequest,
     LogCaptureFixture,
     Mock,
+    ascii_pdf,
     example_doc_path,
     input_path,
     long_xref_stream_pdf,
@@ -347,8 +348,59 @@ def test_it_does_not_exceed_xref_request_budget_after_a_short_read():
     assert file.tell() == 0
 
 
-def test_it_preserves_an_explicit_pdf_type_even_if_the_trailer_exceeds_the_scan_budget():
-    payload = long_xref_stream_pdf() + b"x" * (1024 * 1024)
+@pytest.mark.parametrize("make_pdf", [ascii_pdf, long_xref_stream_pdf])
+@pytest.mark.parametrize("split_at_seam", [False, True])
+def test_it_recognizes_a_small_pdf_with_a_long_suffix_in_the_cached_head(make_pdf, split_at_seam):
+    raw = make_pdf()
+    # -- align the head/tail seam in the middle of the trailer keyword when requested --
+    suffix_size = 1024 * 1024 + (raw.index(b"startxref") + 5 - len(raw) if split_at_seam else 32)
+    payload = raw + b"x" * suffix_size
+
+    class TrackingBytesIO(io.BytesIO):
+        def __init__(self, data: bytes):
+            super().__init__(data)
+            self.reads: list[tuple[int, int]] = []
+
+        def read(self, size: int = -1) -> bytes:
+            self.reads.append((self.tell(), size))
+            return super().read(size)
+
+    file = TrackingBytesIO(payload)
+    assert detect_filetype(file=file, content_type="text/html; charset=utf-8") is FileType.PDF
+    assert file.reads.count((0, 1024 * 1024)) == 1
+    trailer_reads = file.reads[file.reads.index((0, 1024 * 1024)) + 1 :]
+    assert len(trailer_reads) <= 1024 + 2 * 16
+    assert sum(size for _, size in trailer_reads) <= 2 * 1024 * 1024
+    assert all(0 < size <= 64 * 1024 for _, size in trailer_reads)
+    assert file.tell() == 0
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "windows-1252", "utf-16"])
+def test_it_keeps_encoded_header_text_with_a_fake_trailer_in_the_cached_head(encoding: str):
+    text = "%PDF-1.7\nCafé is plain text, xref is a keyword.\nstartxref\n9\n%%EOF\n"
+    payload = (text + "x" * (1024 * 1024 + 32)).encode(encoding)
+    assert detect_filetype(file=io.BytesIO(payload), content_type="text/plain") is FileType.TXT
+    assert (
+        detect_filetype(file=io.BytesIO(payload), content_type=f"text/html; charset={encoding}")
+        is FileType.HTML
+    )
+
+
+def test_it_shares_the_candidate_budget_between_the_tail_and_cached_head():
+    # -- one otherwise plausible PDF in the cached head, with 16 decoy targets in the tail --
+    payload = ascii_pdf() + b"x" * (1024 * 1024) + b"\nstartxref\n9\n%%EOF\n" * 16
+    assert detect_filetype(file=io.BytesIO(payload), content_type="text/html") is FileType.HTML
+    # -- one fewer candidate leaves room for the actual trailer from the cached head --
+    payload = payload[: -len(b"\nstartxref\n9\n%%EOF\n")]
+    assert detect_filetype(file=io.BytesIO(payload), content_type="text/html") is FileType.PDF
+
+
+def test_it_preserves_an_explicit_pdf_type_with_the_trailer_outside_both_windows():
+    with open(example_doc_path("pdf/layout-parser-paper.pdf"), "rb") as f:
+        raw = f.read()
+    assert len(raw) > 2 * 1024 * 1024
+    assert b"startxref" not in raw[: 1024 * 1024]
+    payload = raw + b"x" * (1024 * 1024 + 32)
     assert detect_filetype(file=io.BytesIO(payload), content_type="application/pdf") is FileType.PDF
     assert detect_filetype(file=io.BytesIO(payload), content_type="text/html") is FileType.HTML
 
