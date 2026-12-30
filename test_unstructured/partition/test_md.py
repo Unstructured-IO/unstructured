@@ -1532,29 +1532,69 @@ def test_partition_md_does_not_read_a_code_fence_in_other_raw_html(start: str, e
     assert any('```py title="raw.py"\nraw = 1\n  ```' in block for block in raw_html_seen)
 
 
-def test_partition_md_does_not_make_many_short_blocks_longer_because_of_other_fences():
+def test_partition_md_does_not_make_many_short_blocks_longer_because_of_other_fences(
+    monkeypatch: pytest.MonkeyPatch,
+):
     """Every fence length up to 300 is in the first block, which none of the others depend on."""
     fences = "\n".join("`" * n for n in range(3, 301))
     block = '```py title="a.py"\nx = 1\n```\n\n'
     text = f"~~~\n{fences}\n~~~\n\n{block * 500}"
     lengths: list[int] = []
+    run = FencedBlockPreprocessor.run
 
-    class LengthPreprocessor(Preprocessor):
-        def run(self, lines: list[str]) -> list[str]:
-            lengths.append(len("\n".join(lines)))
-            return lines
+    def run_and_record_length(self: FencedBlockPreprocessor, lines: list[str]) -> list[str]:
+        lengths.append(len("\n".join(lines)))
+        return run(self, lines)
 
-    class LengthExtension(Extension):
-        def extendMarkdown(self, md: markdown.Markdown) -> None:
-            # -- before and after the blocks are stored, and before `fenced_code` (25) --
-            md.preprocessors.register(LengthPreprocessor(md), "length_before", 27)
-            md.preprocessors.register(LengthPreprocessor(md), "length_after", 25.5)
+    monkeypatch.setattr(FencedBlockPreprocessor, "run", run_and_record_length)
 
-    elements = partition_md(text=text, extensions=["fenced_code", LengthExtension()])
+    elements = partition_md(text=text)
 
     assert [e.text for e in elements] == [fences] + ["x = 1"] * 500
-    before, after = lengths
-    assert after <= before
+    # -- the last call is for the whole document, after the blocks are stored --
+    assert len(lengths) == 501
+    assert lengths[-1] <= len(text)
+
+
+@pytest.mark.parametrize("priority", [25, 25.5, 27])
+@pytest.mark.parametrize(
+    ("opening", "closing"),
+    [
+        ("```py", "```"),
+        ('```py title="a.py"', "```"),
+        ("```py", "````"),
+        ("```py", "  ```"),
+    ],
+)
+def test_partition_md_runs_another_preprocessor_on_every_code_block_before_storing_it(
+    opening: str, closing: str, priority: float
+):
+    """The other preprocessor also adds a line before the block, which moves all lines after it."""
+    n_runs = 0
+
+    class SecretPreprocessor(Preprocessor):
+        def run(self, lines: list[str]) -> list[str]:
+            nonlocal n_runs
+            n_runs += 1
+            return ["Intro.", "", *(line.replace("SECRET", "xxx") for line in lines)]
+
+    class SecretExtension(Extension):
+        def extendMarkdown(self, md: markdown.Markdown) -> None:
+            md.preprocessors.register(SecretPreprocessor(md), "secret", priority)
+
+    elements = partition_md(
+        text=f"Use SECRET.\n\n{opening}\nkey = SECRET\n{closing}\n\nThen start the server.\n",
+        # -- with the same priority, the one that is registered first runs first --
+        extensions=[SecretExtension(), "fenced_code"],
+    )
+
+    assert n_runs == 1
+    assert [(e.category, e.text) for e in elements] == [
+        (ElementType.UNCATEGORIZED_TEXT, "Intro."),
+        (ElementType.UNCATEGORIZED_TEXT, "Use xxx."),
+        (ElementType.CODE_SNIPPET, "key = xxx"),
+        (ElementType.NARRATIVE_TEXT, "Then start the server."),
+    ]
 
 
 def test_partition_md_runs_a_preprocessor_named_fence_from_another_extension():

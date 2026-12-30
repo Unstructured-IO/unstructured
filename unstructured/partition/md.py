@@ -277,6 +277,9 @@ class _FencePreprocessor(Preprocessor):
     may then start at the wrong line, so the rest of the document is left as it is. The rest starts
     where neither this class nor `fenced_code` alone is in a block, so `fenced_code` reads it as it
     would without this class.
+
+    This runs as the first step of `fenced_code`, so a preprocessor from a caller's `extensions`
+    that runs before `fenced_code` reads these blocks as it reads any other.
     """
 
     OPENING_RE = re.compile(r"(?P<fence>`{3,}|~{3,})(?P<short>[ ]*\.?[\w#.+-]*).*")
@@ -289,9 +292,12 @@ class _FencePreprocessor(Preprocessor):
     ):
         super().__init__(md)
         self.code_line_finder = code_line_finder
-        self.fenced_code = fenced_code
+        self.run_fenced_code = fenced_code.run
 
     def run(self, lines: list[str]) -> list[str]:
+        return self.run_fenced_code(self._store_blocks(self.code_line_finder.run(lines)))
+
+    def _store_blocks(self, lines: list[str]) -> list[str]:
         lines = lines.copy()
         strays, n_reliable = self._stray_fences(lines)
         for idx in strays:
@@ -315,7 +321,7 @@ class _FencePreprocessor(Preprocessor):
             used = {len(f) for line in code for f in re.findall("`{3,}|~{3,}", line)}
             fence = fence[0] * next(n for n in itertools.count(3) if n not in used)
             out += lines[next_idx:start]
-            out += self.fenced_code.run([fence + info, *code, fence])
+            out += self.run_fenced_code([fence + info, *code, fence])
             next_idx = end + 1
         return out + lines[next_idx:]
 
@@ -495,17 +501,20 @@ class _ListOrTableAfterTextExtension(Extension):
 
     def extendMarkdown(self, md: markdown.Markdown) -> None:
         code_lines: set[str] = set()
-        # -- after line endings and tabs are normalized (30), before `fenced_code` (25) --
         code_line_finder = _CodeLineFinder(md, code_lines)
-        md.preprocessors.register(code_line_finder, "code_line_finder", 26)
         # -- another extension can register its own preprocessor, which may use the whole info
         # -- string --
+        fenced_code = None
         if "fenced_code_block" in md.preprocessors:
             fenced_code = md.preprocessors["fenced_code_block"]
-            if type(fenced_code) is FencedBlockPreprocessor:
-                fence_preprocessor = _FencePreprocessor(md, code_line_finder, fenced_code)
-                # -- runs right after the one above, because it has the same priority --
-                md.preprocessors.register(fence_preprocessor, "unstructured_fence", 26)
+        if type(fenced_code) is FencedBlockPreprocessor:
+            # -- Not registered on its own: whatever its priority, another preprocessor could run
+            # -- between the two and miss the blocks that are already stored.
+            fence_preprocessor = _FencePreprocessor(md, code_line_finder, fenced_code)
+            setattr(fenced_code, "run", fence_preprocessor.run)
+        else:
+            # -- after line endings and tabs are normalized (30), before `fenced_code` (25) --
+            md.preprocessors.register(code_line_finder, "code_line_finder", 26)
         # -- just before the paragraph processor (10) --
         md.parser.blockprocessors.register(
             _ListOrTableAfterTextProcessor(md.parser, code_lines), "list_or_table_after_text", 12
