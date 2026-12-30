@@ -483,6 +483,25 @@ def remove_headers_and_footers_from_html_content(html_content: str) -> str:
     return remove_tags_from_html_content(html_content, ["header", "footer"])
 
 
+def _nearest_link(tag: Tag, cache: dict[int, Tag | None]) -> Tag | None:
+    """Remember the nearest link, including its absence, for each shared ancestor."""
+    path: list[int] = []
+    link = None
+    for parent in tag.parents:
+        if parent.name == "a":
+            link = parent
+            break
+        key = id(parent)
+        if key in cache:
+            link = cache[key]
+            break
+        path.append(key)
+
+    for key in path:
+        cache[key] = link
+    return link
+
+
 def remove_tags_from_html_content(html_content: str, tags: Sequence[str]) -> str:
     """Remove selected subtrees before their text and HTML are folded into other elements."""
     soup = BeautifulSoup(html_content, "html.parser")
@@ -492,13 +511,16 @@ def remove_tags_from_html_content(html_content: str, tags: Sequence[str]) -> str
 
     # -- Check each affected link once, after all its struck passages have been removed.
     # -- Two distinct BeautifulSoup tags can compare equal, so key them by identity. --
+    link_cache: dict[int, Tag | None] = {}
     affected_links: dict[int, Tag] = {}
     for tag in matches:
         # -- a nested one is already gone with the tag that contained it --
         if tag.decomposed:
             continue
-        if tag.name in STRIKETHROUGH_TAGS and (link := tag.find_parent("a")) is not None:
-            affected_links[id(link)] = link
+        if tag.name in STRIKETHROUGH_TAGS:
+            link = _nearest_link(tag, link_cache)
+            if link is not None:
+                affected_links[id(link)] = link
         tag.decompose()
 
     for link in affected_links.values():

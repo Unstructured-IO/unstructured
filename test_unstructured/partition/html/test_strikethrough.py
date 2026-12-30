@@ -1,10 +1,13 @@
 """Opt-in removal of struck-through content during HTML partitioning."""
 
+from collections.abc import Iterator
 from typing import Literal
 
 import pytest
+from bs4 import Tag
 
 from unstructured.partition.html import partition_html
+from unstructured.partition.html.transformations import remove_tags_from_html_content
 
 
 @pytest.mark.parametrize("version", ["v1", "v2"])
@@ -174,3 +177,30 @@ def test_skip_strikethrough_removes_the_only_page(version: Literal["v1", "v2"]) 
     html = '<del><div class="Page"><p>Withdrawn</p></div></del>'
 
     assert partition_html(text=html, html_parser_version=version, skip_strikethrough=True) == []
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_struck_passages_visit_shared_ancestors_once(
+    linked: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Finding a link (or its absence) should take work linear in depth plus passage count."""
+    depth, count = 80, 100
+    html = "<span>" * depth + "<b><s>old</s></b>" * count + "</span>" * depth
+    if linked:
+        html = f'<a href="old">{html}</a>'
+
+    visits = 0
+    parents = Tag.parents
+
+    def counted_parents(tag: Tag) -> Iterator[Tag]:
+        """Count ancestor visits independently of execution speed."""
+        nonlocal visits
+        for parent in parents.__get__(tag):
+            visits += 1
+            yield parent
+
+    monkeypatch.setattr(Tag, "parents", property(counted_parents))
+    result = remove_tags_from_html_content(html, ["s"])
+
+    assert result == ("" if linked else html.replace("<s>old</s>", ""))
+    assert visits <= 3 * (depth + count)
