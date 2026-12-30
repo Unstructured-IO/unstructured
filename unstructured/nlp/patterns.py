@@ -45,6 +45,7 @@ UNICODE_BULLETS: Final[List[str]] = [
     "\u204c",
     "\u204d",
     "\u2219",
+    "\u25aa",
     "\u25cb",
     "\u25cf",
     "\u25d8",

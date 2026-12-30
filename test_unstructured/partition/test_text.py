@@ -518,6 +518,11 @@ def test_partition_text_does_not_split_hyphenated_values(text: str, expected: li
             "Agenda\n\n– first item here\n– second item here\n\nDone",
             ["Agenda", "first item here", "second item here", "Done"],
         ),
+        # -- the small square that LibreOffice and Word use for nested list items --
+        (
+            "Agenda\n\n▪ first item here\n▪ second item here\n\nDone",
+            ["Agenda", "first item here", "second item here", "Done"],
+        ),
         # -- NOTE: declared behavior change. Inline dash bullets on a single line no
         # -- longer split. Keeping hyphenated identifiers intact is worth the trade.
         ("Agenda\n\n- one - two - three\n\nDone", ["Agenda", "one - two - three", "Done"]),
