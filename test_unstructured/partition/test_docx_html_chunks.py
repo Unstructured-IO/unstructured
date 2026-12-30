@@ -581,3 +581,41 @@ def test_import_budget_charges_each_anchor(monkeypatch, caplog, setting, limit):
     elements = partition_docx(file=BytesIO(payload), languages=["eng"])
     assert [e.text for e in elements].count("Repeated import text") == 1
     assert caplog.text.count("Skipping DOCX altChunk exceeding") == 1
+
+
+def test_oversized_imports_do_not_consume_the_budget_for_a_later_small_part(monkeypatch):
+    monkeypatch.setenv("DOCX_ALT_CHUNK_MAX_ELEMENTS", "1")
+    document = Document()
+    for index, html in enumerate([b"<p>First</p><p>Second</p>"] * 3 + [b"<p>Small</p>"]):
+        part = Part(
+            PackURI(f"/word/chunks/import{index}.html"), "text/html", html, document.part.package
+        )
+        anchor = OxmlElement("w:altChunk")
+        anchor.set(qn("r:id"), document.part.relate_to(part, RT.A_F_CHUNK))
+        document.element.body.insert(-1, anchor)
+    stream = BytesIO()
+    document.save(stream)
+    stream.seek(0)
+    assert [e.text for e in partition_docx(file=stream, languages=["eng"])] == ["Small"]
+
+
+def test_import_applies_strikethrough_option():
+    payload = document_with_chunk(html=b"<p>Price <s>10</s> 12</p>")
+    elements = partition_docx(file=BytesIO(payload), skip_strikethrough=True, languages=["eng"])
+    assert "Price 12" in [" ".join(e.text.split()) for e in elements]
+
+
+def test_import_byte_cap_precedes_parser(monkeypatch, mocker):
+    monkeypatch.setenv("DOCX_ALT_CHUNK_MAX_BYTES", "8")
+    parse = mocker.patch("unstructured.partition.html.partition._HtmlPartitioner.iter_elements")
+    partition_docx(file=BytesIO(document_with_chunk()), languages=["eng"])
+    parse.assert_not_called()
+
+
+def test_recursive_import_keeps_surrounding_paragraphs(mocker):
+    mocker.patch(
+        "unstructured.partition.html.partition._HtmlPartitioner.iter_elements",
+        side_effect=RecursionError,
+    )
+    elements = partition_docx(file=BytesIO(document_with_chunk()), languages=["eng"])
+    assert [e.text for e in elements] == ["Before imported content", "After imported content"]

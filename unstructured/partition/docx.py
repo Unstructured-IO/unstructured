@@ -21,6 +21,7 @@ from docx.enum.section import WD_SECTION_START
 from docx.exceptions import InvalidXmlError
 from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.opc.part import Part
+from docx.opc.parts.coreprops import CorePropertiesPart
 from docx.oxml import OxmlElement
 from docx.oxml import parser as docx_oxml_parser
 from docx.oxml.ns import nsmap, qn
@@ -199,7 +200,8 @@ def partition_docx(
         Image elements without OCR. Registered picture partitioners keep control of their output.
     include_alt_chunks
         If True, include internally embedded HTML/XHTML imports anchored in the document body.
-        External relationships and other import formats are skipped; no external content is fetched.
+        Imports respect skip_strikethrough and include_image_alt_text. External relationships
+        and other import formats are skipped. No external content is fetched.
     infer_table_structure
         If True, any Table elements that are extracted will also have a metadata field
         named "text_as_html" where the table's text content is rendered into an html string.
@@ -210,7 +212,8 @@ def partition_docx(
         The filename to use for the metadata. Relevant because partition_doc converts the document
         to .docx before partition. We want the original source filename in the metadata.
     metadata_last_modified
-        The last modified date for the document.
+        Override the last modified date for the document. Otherwise, use its embedded core-property
+        modification date, falling back to the source file's modification date when available.
     starting_page_number
         Assign this number to the first page of this document and increment the page number from
         there.
@@ -239,6 +242,7 @@ def partition_docx(
     opts = DocxPartitionerOptions.load(
         file=file,
         file_path=filename,
+        converted=kwargs.get("metadata_file_type") in (FileType.DOC, FileType.ODT),
         skip_strikethrough=skip_strikethrough,
         include_page_breaks=include_page_breaks,
         include_image_alt_text=include_image_alt_text,
@@ -325,6 +329,7 @@ class DocxPartitionerOptions:
         include_page_breaks: bool,
         include_alt_chunks: bool = True,
         infer_table_structure: bool,
+        converted: bool = False,
         starting_page_number: int = 1,
         strategy: str | None = None,
         languages: list[str] | None = None,
@@ -332,6 +337,7 @@ class DocxPartitionerOptions:
         include_image_alt_text: bool = False,
         skip_strikethrough: bool = False,
     ):
+        self._converted = converted
         self._file = file
         self._file_path = file_path
         self._skip_strikethrough = skip_strikethrough
@@ -372,7 +378,7 @@ class DocxPartitionerOptions:
                 _link_hyperlink_fields(part)
                 _unwrap_nested_content(part.element)
                 _remove_deleted_rows(part.element)
-                _render_legacy_checkboxes(part.element)
+                _render_legacy_form_fields(part.element)
                 if self._skip_strikethrough:
                     _remove_struck_text(part.element)
                 _unwrap_ruby_base(part.element)
@@ -427,6 +433,28 @@ class DocxPartitionerOptions:
     @cached_property
     def last_modified(self) -> str | None:
         """The best last-modified date available, None if no sources are available."""
+        # -- Access the existing part directly: Document.core_properties creates one with the
+        # -- current time when it is absent, which is not the source document's modification date.
+        if not self._converted:
+            package = self.document.part.package
+            for relationship in (
+                RT.CORE_PROPERTIES,
+                "http://schemas.openxmlformats.org/officedocument/2006/relationships/"
+                "metadata/core-properties",
+            ):
+                try:
+                    part = package.part_related_by(relationship)
+                    if not isinstance(part, CorePropertiesPart):
+                        continue
+                    modified = part.core_properties.modified
+                except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+                    continue
+                if modified is not None:
+                    # Ignore the python-docx template date and sandboxed pandoc's epoch.
+                    timestamp = modified.isoformat(timespec="seconds")
+                    if timestamp not in ("2013-12-23T23:15:00+00:00", "1970-01-01T00:00:00+00:00"):
+                        return timestamp
+
         if not self._file_path:
             return None
 
@@ -487,7 +515,11 @@ class DocxPartitionerOptions:
     def _document_text(self) -> str:
         """The text of each body, table and text-box paragraph, used for language detection."""
         paragraphs = self.document.element.body.xpath(".//w:p[not(ancestor::w:txbxContent)]")
-        texts = (text for p in paragraphs for text in _iter_paragraph_texts(p))
+        texts = (
+            _paragraph_text(Paragraph(text_p, None))  # pyright: ignore[reportArgumentType]
+            for p in paragraphs
+            for text_p in _iter_with_text_box_paragraphs(p)
+        )
         return " ".join(text for text in texts if text.strip())
 
     @cached_property
@@ -556,7 +588,7 @@ class _DocxPartitioner:
         self._alt_chunk_chars = env_config.DOCX_ALT_CHUNK_MAX_CHARS
         self._alt_chunk_sizes: dict[Part, int] = {}
         self._alt_chunk_warned = False
-        self._alt_chunk_elements: dict[Part, tuple[Element, ...]] = {}
+        self._alt_chunk_elements: dict[Part, tuple[Element, ...] | None] = {}
         # -- True right after a table whose last row is split across pages, see
         # -- `_table_page_breaks()` --
         self._follows_split_row = False
@@ -660,23 +692,23 @@ class _DocxPartitioner:
             )
             return
 
-        if part not in self._alt_chunk_elements and self._alt_chunk_budget > 0:
-            parsed = self._parse_alt_chunk(part)
-            self._alt_chunk_elements[part] = parsed
-            self._alt_chunk_sizes[part] = sum(
-                len(element.text or "") + len(element.metadata.text_as_html or "")
-                for element in parsed
-            )
-        source = self._alt_chunk_elements.get(part, ())
+        if self._alt_chunk_budget > 0 and self._alt_chunk_chars > 0:
+            if part not in self._alt_chunk_elements:
+                parsed = self._parse_alt_chunk(part)
+                self._alt_chunk_elements[part] = parsed
+                if parsed is not None:
+                    self._alt_chunk_sizes[part] = sum(
+                        len(element.text or "") + len(element.metadata.text_as_html or "")
+                        for element in parsed
+                    )
+            source = self._alt_chunk_elements[part]
+        else:
+            source = None
         size = self._alt_chunk_sizes.get(part, 0)
-        if (
-            self._alt_chunk_budget <= 0
-            or len(source) > self._alt_chunk_budget
-            or size > self._alt_chunk_chars
-        ):
+        if source is None or len(source) > self._alt_chunk_budget or size > self._alt_chunk_chars:
             if not self._alt_chunk_warned:
                 logging.warning(
-                    "Skipping DOCX altChunk exceeding document element or character budget"
+                    "Skipping DOCX altChunk exceeding document element, character or part byte budget"
                 )
                 self._alt_chunk_warned = True
             return
@@ -699,13 +731,16 @@ class _DocxPartitioner:
                 element.metadata.text_as_html = None
             yield element
 
-    def _parse_alt_chunk(self, part: Part) -> tuple[Element, ...]:
+    def _parse_alt_chunk(self, part: Part) -> tuple[Element, ...] | None:
         """Parse a part once, before the outer DOCX pass assigns final IDs and hierarchy."""
         from unstructured.partition.html.partition import HtmlPartitionerOptions, _HtmlPartitioner
 
+        blob = part.blob
+        if len(blob) > env_config.DOCX_ALT_CHUNK_MAX_BYTES:
+            return None
         options = HtmlPartitionerOptions(
             file_path=None,
-            file=BytesIO(part.blob),
+            file=BytesIO(blob),
             text=None,
             encoding=None,
             url=None,
@@ -714,10 +749,26 @@ class _DocxPartitioner:
             skip_headers_and_footers=False,
             detection_origin=DETECTION_ORIGIN,
             prefer_main=False,
+            skip_strikethrough=self._opts._skip_strikethrough,
+            image_alt_mode="to_text" if self._opts.include_image_alt_text else None,
         )
         try:
-            return tuple(_HtmlPartitioner.iter_elements(options))
-        except (ValueError, UnicodeError, etree.ParserError, UnprocessableEntityError) as error:
+            elements: list[Element] = []
+            remaining = self._alt_chunk_chars
+            for element in _HtmlPartitioner.iter_elements(options):
+                remaining -= len(element.text or "") + len(element.metadata.text_as_html or "")
+                if remaining < 0 or len(elements) >= self._alt_chunk_budget:
+                    # Budgets only decrease. Cache a rejection, never a partial import.
+                    return None
+                elements.append(element)
+            return tuple(elements)
+        except (
+            ValueError,
+            UnicodeError,
+            etree.ParserError,
+            UnprocessableEntityError,
+            RecursionError,
+        ) as error:
             logging.warning("Skipping unreadable DOCX HTML import: %s", error)
             return ()
 
@@ -871,7 +922,7 @@ class _DocxPartitioner:
                 if isinstance(paragraph := block_item, Paragraph):
                     # -- all docx content is ultimately in a paragraph; a nested table contributes
                     # -- structure only
-                    yield paragraph.text
+                    yield from _iter_paragraph_texts(paragraph._p)
                 elif isinstance(table := block_item, DocxTable):
                     # -- only the text matters, so visit each `tc` once rather than each grid
                     # -- position; a vMerge="continue" `tc` repeats the cell above it --
@@ -993,7 +1044,8 @@ class _DocxPartitioner:
     def _header_footer_text(self, hdrftr: _Header | _Footer) -> str:
         """The text enclosed in `hdrftr` as a single string.
 
-        Each paragraph is included along with the text of each table cell. Empty text is omitted.
+        Each paragraph is included along with the text of each table cell and of each text box. The
+        text of a text box follows that of the paragraph it is anchored in. Empty text is omitted.
         Each paragraph text-item is separated by a newline ("\n") although note that a paragraph
         that contains a line-break will also include a newline representing that line-break, so
         newlines do not necessarily distinguish separate paragraphs.
@@ -1022,7 +1074,7 @@ class _DocxPartitioner:
                 return
             for block_item in block_items:
                 if isinstance(block_item, Paragraph):
-                    yield block_item.text.strip()
+                    yield from (text.strip() for text in _iter_paragraph_texts(block_item._p))
                 # -- can only be a Paragraph or Table so far but more types may come later --
                 elif isinstance(  # pyright: ignore[reportUnnecessaryIsInstance]
                     block_item, DocxTable
@@ -1243,21 +1295,14 @@ class _DocxPartitioner:
                     text_box_paragraph, _text_boxes(text_box_paragraph._p)
                 )
 
-    def _iter_paragraph_emphasis(
-        self, paragraph: Paragraph, include_inline_shapes: bool = True
-    ) -> Iterator[dict[str, str]]:
+    def _iter_paragraph_emphasis(self, paragraph: Paragraph) -> Iterator[dict[str, str]]:
         """Generate e.g. {"text": "MUST", "tag": "b"} for emphasis, including hyperlink runs.
 
         The text of an inline shape goes between the text before and after it in the run that holds
-        it, see `_paragraph_text()`, so such a run is reported in parts. The text of a table cell
-        does not have the text of inline shapes, so there they are left out.
+        it, see `_paragraph_text()`, so such a run is reported in parts.
         """
         p = paragraph._p
-        items = (
-            _PARAGRAPH_TEXT_XPATH(p, depth=_text_box_depth(p))
-            if include_inline_shapes
-            else p.xpath("w:r | w:hyperlink")
-        )
+        items = _PARAGRAPH_TEXT_XPATH(p, depth=_text_box_depth(p))
         contents = _iter_run_contents(p, items, *_RUN_TEXT_TAGS)
         for r, run_contents in itertools.groupby(contents, key=lambda e: e.getparent()):
             text = "".join(str(e) for e in run_contents).strip()
@@ -1437,7 +1482,8 @@ class _DocxPartitioner:
         """Generate e.g. {"text": "word", "tag": "b"} for each emphasis in `table`.
 
         Each cell is visited once, like `._iter_table_texts()`, rather than once per layout-grid
-        position it spans. Nested tables are visited in document order, just like their text.
+        position it spans. Nested tables and text boxes are visited in document order, just like
+        their text.
         A paragraph whose formatting cannot be read (e.g. a `w:b` value that is not a boolean)
         contributes no emphasis, and the rest of the table is unaffected.
         """
@@ -1450,16 +1496,19 @@ class _DocxPartitioner:
                     if isinstance(block_item, DocxTable):
                         yield from self._iter_table_emphasis(block_item)
                         continue
-                    # -- collect the paragraph's emphasis before yielding any, so a failure part
-                    # -- way through drops the whole paragraph and leaves no partial entries --
-                    try:
-                        emphases = list(
-                            self._iter_paragraph_emphasis(block_item, include_inline_shapes=False)
-                        )
-                    except Exception as e:
-                        logging.warning(f"Skipping emphasis of a DOCX table paragraph due to: {e}")
-                        continue
-                    yield from emphases
+                    for p in _iter_with_text_box_paragraphs(block_item._p):
+                        # -- collect the paragraph's emphasis before yielding any, so a failure part
+                        # -- way through drops the whole paragraph and leaves no partial entries --
+                        try:
+                            emphases = list(
+                                self._iter_paragraph_emphasis(Paragraph(p, block_item._parent))
+                            )
+                        except Exception as e:
+                            logging.warning(
+                                f"Skipping emphasis of a DOCX table paragraph due to: {e}"
+                            )
+                            continue
+                        yield from emphases
 
     def _iter_table_texts(self, table: DocxTable) -> Iterator[str]:
         """Generate text of each cell in `table` stripped of leading and trailing whitespace.
@@ -1475,7 +1524,7 @@ class _DocxPartitioner:
             """
             for block_item in cell.iter_inner_content():
                 if isinstance(block_item, Paragraph):
-                    yield block_item.text.strip()
+                    yield from (text.strip() for text in _iter_paragraph_texts(block_item._p))
                 # -- can only be a Paragraph or Table so far but more types may come later --
                 elif isinstance(  # pyright: ignore[reportUnnecessaryIsInstance]
                     block_item, DocxTable
@@ -1796,24 +1845,47 @@ def _parse_hyperlink_instruction(instruction: str) -> tuple[str, str] | None:
     return (address, fragment) if address else None
 
 
-def _render_legacy_checkboxes(root: BaseOxmlElement) -> None:
-    """Expose an uncached FORMCHECKBOX at its position in the surrounding text."""
-    for checkbox in root.xpath('.//w:r/w:fldChar[@w:fldCharType="begin"]/w:ffData/w:checkBox'):
-        begin = checkbox.getparent().getparent()
-        if not _is_uncached_checkbox(begin):
+def _render_legacy_form_fields(root: BaseOxmlElement) -> None:
+    """Expose an uncached check box or drop-down list at its position in the surrounding text."""
+    for settings in root.xpath(
+        './/w:r/w:fldChar[@w:fldCharType="begin"]/w:ffData/*[self::w:checkBox or self::w:ddList]'
+    ):
+        begin = settings.getparent().getparent()
+        is_checkbox = settings.tag == _W + "checkBox"
+        if not _is_uncached_form_field(begin, "FORMCHECKBOX" if is_checkbox else "FORMDROPDOWN"):
             continue
-
-        # Word uses the default only when the user has not set a current state.
-        state = checkbox.find(_W + "checked")
-        if state is None:
-            state = checkbox.find(_W + "default")
-        checked = state is not None and state.get(_W + "val") not in _OFF_VALUES
         marker = etree.Element(_W + "t")
-        marker.text = "☒" if checked else "☐"
+        marker.text = _checkbox_mark(settings) if is_checkbox else _selected_item(settings)
         begin.addnext(marker)
 
 
-def _is_uncached_checkbox(begin: etree._Element) -> bool:
+def _checkbox_mark(checkbox: etree._Element) -> str:
+    """The state of a legacy check box as a character."""
+    # Word uses the default only when the user has not set a current state.
+    state = checkbox.find(_W + "checked")
+    if state is None:
+        state = checkbox.find(_W + "default")
+    checked = state is not None and state.get(_W + "val") not in _OFF_VALUES
+    return "☒" if checked else "☐"
+
+
+def _selected_item(dropdown: etree._Element) -> str:
+    """The item a legacy drop-down list shows.
+
+    That is the one the user selected, else the default one and without either the first one. As in
+    ISO/IEC 29500-1, an index that is not in the list is ignored.
+    """
+    items = [item.get(_W + "val") or "" for item in dropdown.findall(_W + "listEntry")]
+    for tag in ("result", "default"):
+        selection = dropdown.find(_W + tag)
+        index = "" if selection is None else selection.get(_W + "val") or ""
+        # -- `int()` raises on thousands of digits --
+        if index.isdecimal() and len(index) < 10 and int(index) < len(items):
+            return items[int(index)]
+    return items[0] if items else ""
+
+
+def _is_uncached_form_field(begin: etree._Element, field_type: str) -> bool:
     """Check the instruction and existing result up to the end of this complex field."""
 
     def following_tokens() -> Iterator[etree._Element]:
@@ -1838,7 +1910,7 @@ def _is_uncached_checkbox(begin: etree._Element) -> bool:
                 return False
             if kind == "end":
                 instruction = "".join(instructions).split()
-                return bool(instruction) and instruction[0].upper() == "FORMCHECKBOX"
+                return bool(instruction) and instruction[0].upper() == field_type
     return False
 
 
@@ -1968,13 +2040,8 @@ def _render_breaks_between_words(root: BaseOxmlElement) -> None:
     decided: set[BaseOxmlElement] = set()
     for p in dict.fromkeys(p for br in breaks for p in br.xpath("ancestor::w:p")):
         is_in_body = p.getparent().tag == qn("w:body")
-        # -- the items that make up the text of `p`, in order. It has the text of inline shapes in
-        # -- the body and in text boxes, see `_paragraph_text()`, but not in cells and headers. --
-        items = (
-            _PARAGRAPH_TEXT_XPATH(p, depth=_text_box_depth(p))
-            if is_in_body or p.getparent().tag == qn("w:txbxContent")
-            else p.xpath("w:r | w:hyperlink")
-        )
+        # -- the items that make up the text of `p`, in order, see `_paragraph_text()` --
+        items = _PARAGRAPH_TEXT_XPATH(p, depth=_text_box_depth(p))
         # -- the last break since the last character, when that character is part of a word --
         after_word, break_ = False, None
         page_break_in_link = None
@@ -2279,11 +2346,29 @@ def _iter_run_contents(
 
 
 def _iter_paragraph_texts(p: CT_P) -> Iterator[str]:
-    """Generate the text of `p`, then that of each paragraph in the text boxes anchored in it."""
-    yield _paragraph_text(Paragraph(p, None))  # pyright: ignore[reportArgumentType]
+    """Generate the text of `p`, then that of each paragraph in the text boxes anchored in it.
+
+    It is the text of `_paragraph_text()`, with a space added where the text of an inline shape
+    would otherwise join the word before or after it.
+    """
+    for paragraph in _iter_with_text_box_paragraphs(p):
+        items = _PARAGRAPH_TEXT_XPATH(paragraph, depth=_text_box_depth(paragraph))
+        contents = (e for e in _iter_run_contents(paragraph, items, *_RUN_TEXT_TAGS) if str(e))
+        text = ""
+        # -- the paragraphs of an inline shape are its own --
+        for _, part in itertools.groupby(contents, key=lambda e: next(e.iterancestors(qn("w:p")))):
+            part_text = "".join(str(e) for e in part)
+            joins_words = text and not (text[-1].isspace() or part_text[0].isspace())
+            text += f" {part_text}" if joins_words else part_text
+        yield text
+
+
+def _iter_with_text_box_paragraphs(p: CT_P) -> Iterator[CT_P]:
+    """Generate `p`, then each paragraph in the text boxes anchored in it, in document order."""
+    yield p
     for text_box in _text_boxes(p):
         for text_box_p in text_box.iterchildren(qn("w:p")):
-            yield from _iter_paragraph_texts(text_box_p)
+            yield from _iter_with_text_box_paragraphs(text_box_p)
 
 
 def _text_boxes(p: CT_P) -> list[etree._Element]:

@@ -364,6 +364,11 @@ class ENVConfig:
         return self._get_int("DOCX_ALT_CHUNK_MAX_ELEMENTS", 100_000)
 
     @property
+    def DOCX_ALT_CHUNK_MAX_BYTES(self) -> int:
+        """Maximum uncompressed bytes to parse for one embedded HTML part."""
+        return self._get_int("DOCX_ALT_CHUNK_MAX_BYTES", 10_000_000)
+
+    @property
     def DOCX_ALT_CHUNK_MAX_CHARS(self) -> int:
         """Maximum combined plain text and HTML characters across imported anchors."""
         return self._get_int("DOCX_ALT_CHUNK_MAX_CHARS", 10_000_000)

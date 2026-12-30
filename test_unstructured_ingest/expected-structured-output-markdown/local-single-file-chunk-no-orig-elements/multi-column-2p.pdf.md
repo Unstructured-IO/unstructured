@@ -1,10 +1,4 @@
-0 2 0 2
-
-p e S 0 3
-
-] L C . s c [
-
-3 v 6 0 9 4 0 . 4 0 0 2 : v i X r a
+arXiv:2004.04906v3 [cs.CL] 30 Sep 2020
 
 Dense Passage Retrieval for Open-Domain Question Answering
 
