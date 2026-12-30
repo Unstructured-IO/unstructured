@@ -773,6 +773,34 @@ def test_group_broken_paragraphs_still_splits_at_a_symbol_that_starts_a_line(
     ]
 
 
+@pytest.mark.parametrize("glyph", ["*", "\u00b7", "\u2219"])
+@pytest.mark.parametrize("sep", ["\n", "\r\n"])
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Intro\n\n**Bold heading**\n\nEnd", ["Intro", "**Bold heading**", "End"]),
+        ("**Note** x\n", ["**Note** x"]),
+        ("Intro\n**Note** x\n", ["Intro\n**Note** x"]),
+        ("***Warning***\n", ["***Warning***"]),
+        ("**item one\n**item two\n", ["**item one\n**item two"]),
+        # -- the run can be indented, and it can start the item of another bullet --
+        ("Intro\n  **Note** x\n", ["Intro", "**Note** x"]),
+        ("Intro\n- **Note** x\n", ["Intro", "- **Note** x"]),
+        ("List: • **milk** • eggs\n", ["List:", "•", "**milk**", "•", "eggs"]),
+        # -- a symbol later in the same line is inside the line --
+        ("**Area** w * h\n", ["**Area** w * h"]),
+    ],
+)
+def test_group_broken_paragraphs_keeps_a_run_of_symbols_that_text_follows_directly(
+    text: str, expected: list[str], sep: str, glyph: str
+):
+    text = text.replace("*", glyph).replace("\n", sep)
+
+    assert [line.replace(sep, "\n") for line in _text_of_lines(text)] == [
+        line.replace("*", glyph) for line in expected
+    ]
+
+
 def test_group_broken_paragraphs_keeps_the_symbols_a_custom_line_split_cuts_at():
     line_split = re.compile(r"(\*|\s*\n\s*)")
 
