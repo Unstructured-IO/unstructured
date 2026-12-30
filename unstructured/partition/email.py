@@ -168,7 +168,8 @@ def _part_content(part: MIMEPart) -> str | bytes | Message:
 
     When Python does not know the name `windows-31j` or `x-sjis`, text with this label is decoded as
     cp932, unless it is valid UTF-8, which detection prefers too. Detection often takes Japanese
-    text for Korean or Chinese, or fails.
+    text for Korean or Chinese, or fails. It is still used for text that starts with a BOM, has a
+    NUL, as UTF-16 does, or is all ASCII, as ISO-2022-JP is.
     """
     charset = part.get_content_charset()
     is_text = part.get_content_maintype() == "text"
@@ -211,7 +212,12 @@ def _part_content(part: MIMEPart) -> str | bytes | Message:
         payload = part.get_payload(decode=True)
         if not isinstance(payload, bytes):
             raise
-        if charset in _CP932_NAMES:
+        if (
+            charset in _CP932_NAMES
+            and not payload.startswith(_BOMS)
+            and b"\x00" not in payload
+            and not payload.isascii()
+        ):
             try:
                 return payload.decode("utf-8-sig")
             except UnicodeDecodeError:

@@ -1,5 +1,6 @@
 """Recover readable MIME text when its optional charset name is unknown."""
 
+import codecs
 import email
 import email.policy
 import io
@@ -128,3 +129,54 @@ def test_binary_attachment_is_not_decoded_as_text():
     parsed = email.message_from_bytes(attachment.as_bytes(), policy=email.policy.default)
 
     assert _AttachmentPartitioner(parsed, EmailPartitioningContext())._file_bytes == payload
+
+
+def _python_knows(charset):
+    try:
+        codecs.lookup(charset)
+    except LookupError:
+        return False
+    return True
+
+
+@pytest.mark.parametrize(
+    "charset",
+    [
+        pytest.param(
+            "windows-31j",
+            marks=pytest.mark.skipif(
+                _python_knows("windows-31j"), reason="Python 3.13+ decodes this name itself"
+            ),
+        ),
+        "x-sjis",
+    ],
+)
+@pytest.mark.parametrize("subtype", ["plain", "html"])
+@pytest.mark.parametrize(
+    ("bom", "encoding", "text"),
+    [
+        (codecs.BOM_UTF16_LE, "utf-16-le", "3月の請求書 №12"),
+        (codecs.BOM_UTF16_BE, "utf-16-be", "3月の請求書 №12"),
+        (codecs.BOM_UTF32_LE, "utf-32-le", "3月の請求書 №12"),
+        (codecs.BOM_UTF32_BE, "utf-32-be", "3月の請求書 №12"),
+        # -- no NUL in these bytes, so only the BOM shows the encoding --
+        (codecs.BOM_UTF16_LE, "utf-16-le", "東京都"),
+        # -- no BOM, but there is a NUL in the digits and the space --
+        (b"", "utf-16-le", "3月の請求書 №12"),
+        (b"", "utf-16-be", "3月の請求書 №12"),
+        # -- all bytes are ASCII --
+        (b"", "iso2022_jp", "3月の請求書を送ります。"),
+    ],
+)
+def test_text_in_another_encoding_with_a_windows_name_of_japanese_text_is_still_detected(
+    charset, subtype, bom, encoding, text
+):
+    body = text if subtype == "plain" else f"<p>{text}</p>"
+    message = EmailMessage()
+    payload = bom + body.encode(encoding)
+    message.set_content(payload, maintype="text", subtype=subtype, cte="base64")
+    message.set_param("charset", charset)
+
+    elements = partition_email(file=io.BytesIO(message.as_bytes()))
+
+    assert [element.text for element in elements] == [text]
