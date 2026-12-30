@@ -1140,8 +1140,10 @@ class _DrawingReader:
             except Exception as e:
                 self._skip(path, e)
         if self._first_skipped:
+            # -- the names and the error can hold text of any length from the file --
             logger.warning(
-                "Skipping %d unreadable drawing(s) or chart(s) on worksheet %r. First in %r: %s",
+                "Skipping %d unreadable drawing(s) or chart(s) on worksheet %.100r. "
+                "First in %.200r: %.200s",
                 self._n_skipped,
                 sheet_name,
                 *self._first_skipped,

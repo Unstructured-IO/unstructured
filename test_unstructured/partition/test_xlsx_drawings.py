@@ -619,6 +619,21 @@ def test_each_drawing_a_worksheet_refers_to_is_read_once(caplog: pytest.LogCaptu
     assert "missing\\nCRITICAL.xml" in caplog.text
 
 
+def test_long_names_in_a_broken_file_are_cut_in_the_warning(caplog: pytest.LogCaptureFixture):
+    long = "x" * 1_000_000
+    drawing = _drawing(
+        _at(1, _shape("Before")), _at(2, _chart_frame(long)), _at(3, _shape("After"))
+    )
+    parts = {"xl/drawings/_rels/drawing1.xml.rels": _rels(rId1="../charts/chart1.xml")}
+
+    elements = _partition(_workbook((_TABLE, drawing), parts=parts))
+
+    assert _texts(elements) == [_TABLE_TEXT, "Before", "After"]
+    (record,) = [r for r in caplog.records if "Skipping" in r.getMessage()]
+    assert "First in 'xl/drawings/drawing1.xml': KeyError('xxx" in record.getMessage()
+    assert len(record.getMessage()) < 600
+
+
 def test_relationships_of_a_worksheet_do_not_count_for_the_limits(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ):
