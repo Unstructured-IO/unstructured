@@ -95,6 +95,8 @@ def partition_html(
     include_form_values
         If True, include authored textual input values, textarea text, selected option labels and
         form labels. Passwords, hidden controls, placeholders and script-updated state are omitted.
+        A form with extractable values can make an otherwise empty <main> the selected content,
+        excluding paragraphs outside it.
 
     html_parser_version (Literal['v1', 'v2']):
         The version of the HTML parser to use. The default is 'v1'. For 'v2' the parser will

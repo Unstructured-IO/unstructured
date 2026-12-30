@@ -10,6 +10,7 @@ from lxml import etree
 from unstructured.logger import logger
 from unstructured.partition.html.parser import create_html_parser
 
+_XML_INCOMPATIBLE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 _TEXT_INPUT_TYPES = frozenset(
     (
         "text",
@@ -46,6 +47,14 @@ def _selected_labels(select: etree._Element) -> str:
                     "disabled" in group.attrib for group in option.iterancestors("optgroup")
                 )
             ][:1]
+        if (
+            size <= 1
+            and selected
+            and selected[0] is options[0]
+            and options[0].getparent() is select
+            and options[0].get("value") == ""
+        ):
+            return ""
     return "; ".join(
         " ".join((option.get("label") or "".join(option.itertext())).split()) for option in selected
     )
@@ -89,6 +98,8 @@ def materialize_form_values(html: str, *, preserve_controls: bool = False) -> st
                 "image",
             }:
                 node.attrib.pop("value", None)
+            elif "value" in node.attrib:
+                node.set("value", _XML_INCOMPATIBLE.sub(" ", node.attrib["value"]))
             continue
         elif node.tag == "input":
             text = (
@@ -100,9 +111,10 @@ def materialize_form_values(html: str, *, preserve_controls: bool = False) -> st
             text = _selected_labels(node)
         else:
             text = "".join(node.itertext())
+        text = _XML_INCOMPATIBLE.sub(" ", text)
         node.tag = "span"
         for key in list(node.attrib):
-            if key not in {"id", "class"}:
+            if key not in {"id", "class"} and not (preserve_controls and key == "name"):
                 del node.attrib[key]
         node[:] = []
         if next(node.iterancestors("pre"), None) is not None:

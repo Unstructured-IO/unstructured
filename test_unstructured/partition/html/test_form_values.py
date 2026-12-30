@@ -199,7 +199,7 @@ def test_v2_retains_form_control_types_and_checked_state():
 
 
 @pytest.mark.parametrize(
-    "markup, expected",
+    ("markup", "expected"),
     [
         ('<label for="n">Name</label><input id="n" value="Ada">', "Name Ada"),
         (
@@ -235,3 +235,45 @@ def test_authored_radio_and_select_attributes_survive():
     tree = etree.HTML(forms.materialize_form_values(html, preserve_controls=True))
     assert tree.xpath("//input/@value") == ["large"]
     assert tree.xpath("//span[@id='s']/@class") == ["size"]
+
+
+@pytest.mark.parametrize("version", ["v1", "v2"])
+@pytest.mark.parametrize(
+    "control",
+    [
+        '<input value="AB&#12;12">',
+        "<textarea>AB\x0b12</textarea>",
+        '<select><option label="AB&#22;12">Other</option></select>',
+    ],
+)
+def test_form_values_replace_xml_incompatible_characters_with_spaces(version, control):
+    html = (
+        '<body class="Document"><div class="Page">'
+        f'<p class="NarrativeText">Value: {control}</p></div></body>'
+    )
+    elements = partition_html(
+        text=html, include_form_values=True, html_parser_version=version, languages=["eng"]
+    )
+    assert " ".join(" ".join(e.text for e in elements).split()) == "Value: AB 12"
+
+
+@pytest.mark.parametrize("attrs", ["selected disabled", ""])
+def test_placeholder_is_not_a_selected_value(attrs):
+    html = (
+        f'<p>Country<select><option value="" {attrs}>Select a country</option>'
+        "<option>Japan</option></select></p>"
+    )
+    elements = partition_html(text=html, include_form_values=True, languages=["eng"])
+    assert [e.text for e in elements] == ["Country"]
+
+
+def test_v2_keeps_names_on_materialized_controls():
+    html = '<select name="s"><option>A</option></select><textarea name="t">B</textarea>'
+    tree = etree.HTML(forms.materialize_form_values(html, preserve_controls=True))
+    assert tree.xpath("//span/@name") == ["s", "t"]
+
+
+def test_form_values_can_make_main_extractable():
+    html = '<p>Outside</p><main><form><input value="Inside"></form></main>'
+    elements = partition_html(text=html, include_form_values=True, languages=["eng"])
+    assert [e.text for e in elements] == ["Inside"]
