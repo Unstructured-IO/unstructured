@@ -308,9 +308,10 @@ def partition_email(
     those functions. Further, any keyword arguments applicable to HTML will be passed along to the
     HTML partitioner when processing an HTML message body.
 
-    HTML-only options, including `skip_headers_and_footers` and `skip_strikethrough`, do not filter
-    the plain-text rendition. If HTML filtering leaves no elements, the plain-text fallback can
-    include text from a removed header, footer or struck-through passage.
+    HTML-only options, including `skip_headers_and_footers`, `skip_strikethrough` and
+    `skip_hidden_content`, do not filter the plain-text rendition. If HTML filtering leaves no
+    elements, the plain-text fallback can include text from a removed header, footer,
+    struck-through passage or hidden element.
     """
     ctx = EmailPartitioningContext.load(
         file_path=filename,

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from typing import Sequence, Type
+import re
+from typing import Any, Mapping, Sequence, Type
 
 from bs4 import BeautifulSoup, Comment, Tag
 
@@ -18,6 +19,12 @@ from unstructured.partition.common.metadata import (
 )
 
 RECURSION_LIMIT = 50
+# -- the values that a browser accepts for the CSS `display` property --
+CSS_DISPLAY_RE = re.compile(
+    r"none|contents|block|inline(-block|-flex|-grid|-table)?|flow(-root)?|list-item|flex|grid|math"
+    r"|ruby(-text)?|table(-caption|-cell|-(column|row)(-group)?|-(footer|header)-group)?"
+    r"|-webkit-(inline-)?(box|flex)|inherit|initial|unset"
+)
 STRIKETHROUGH_TAGS = ("s", "strike", "del")
 
 
@@ -408,7 +415,11 @@ def unstructured_elements_to_ontology(
 
 
 def parse_html_to_ontology(
-    html_code: str, *, skip_headers_and_footers: bool = False, skip_strikethrough: bool = False
+    html_code: str,
+    *,
+    skip_headers_and_footers: bool = False,
+    skip_strikethrough: bool = False,
+    skip_hidden_content: bool = False,
 ) -> ontology.OntologyElement:
     """
     Parses the given HTML code and converts it into an Element object.
@@ -421,6 +432,8 @@ def parse_html_to_ontology(
             their contents, before parsing. Defaults to False.
         skip_strikethrough (bool): Whether to remove `<s>`, `<strike>` and `<del>` tags and their
             contents before parsing. Defaults to False.
+        skip_hidden_content (bool): Whether to remove tags that are not displayed, with their
+            contents, before parsing. See `is_hidden()`. Defaults to False.
     Returns:
         OntologyElement: The parsed Element object, or an empty Document when a skipped tag
             contained the only page root.
@@ -436,6 +449,8 @@ def parse_html_to_ontology(
         skipped_tags.extend(STRIKETHROUGH_TAGS)
     if skipped_tags:
         html_code = remove_tags_from_html_content(html_code, skipped_tags)
+    if skip_hidden_content:
+        html_code = remove_hidden_tags_from_html_content(html_code)
     html_code = remove_empty_divs_from_html_content(html_code)
     html_code = remove_empty_tags_from_html_content(html_code)
     soup = BeautifulSoup(html_code, "html.parser")
@@ -443,7 +458,9 @@ def parse_html_to_ontology(
 
     if not document:
         # -- the page was inside a skipped tag, so nothing is left to parse --
-        if skipped_tags and _find_page_root(BeautifulSoup(original_html_code, "html.parser")):
+        if (skipped_tags or skip_hidden_content) and _find_page_root(
+            BeautifulSoup(original_html_code, "html.parser")
+        ):
             return ontology.Document(
                 additional_attributes={"id": ontology.OntologyElement.generate_unique_id()}
             )
@@ -488,6 +505,52 @@ def remove_tags_from_html_content(html_content: str, tags: Sequence[str]) -> str
         if parent and parent.name == "a" and not parent.find() and not parent.get_text(strip=True):
             parent.decompose()
     return str(soup)
+
+
+def remove_hidden_tags_from_html_content(html_content: str) -> str:
+    """Remove the tags that are not displayed, with their contents."""
+    soup = BeautifulSoup(html_content, "html.parser")
+    hidden_tags = soup.find_all(lambda tag: is_hidden(tag.name, tag.attrs))
+    if not hidden_tags:
+        return html_content
+
+    for tag in hidden_tags:
+        # -- a nested one is already gone with the tag that contained it --
+        if not tag.decomposed:
+            tag.decompose()
+    return str(soup)
+
+
+def is_hidden(tag_name: str, attributes: Mapping[str, Any]) -> bool:
+    """True when a tag's own attributes keep it, and everything in it, from being displayed.
+
+    That is an inline `display: none`, or the `hidden` attribute without an inline `display` that
+    overrides it. `<html>` and `<body>` never count, because a page that hides one of them shows it
+    again with a script.
+    """
+    if tag_name in ("html", "body"):
+        return False
+    display = _inline_display(attributes.get("style") or "")
+    return display == "none" if display else "hidden" in attributes
+
+
+def _inline_display(style: str) -> str:
+    """The value of `display` in a `style` attribute, or an empty string when it has none."""
+    display, is_important = "", False
+    # -- a comment that is not closed runs to the end --
+    style = re.sub(r"/\*.*?(\*/|\Z)", "", style, flags=re.DOTALL).lower()
+    for declaration in style.split(";"):
+        name, _, value = declaration.partition(":")
+        value, mark, priority = (part.strip() for part in value.partition("!"))
+        if name.strip() != "display":
+            continue
+        # -- a browser ignores a declaration that is not valid --
+        if not CSS_DISPLAY_RE.fullmatch(value) or (mark and priority != "important"):
+            continue
+        # -- the last one wins, unless only an earlier one is `!important` --
+        if mark or not is_important:
+            display, is_important = value, bool(mark)
+    return display
 
 
 def remove_empty_divs_from_html_content(html_content: str) -> str:
