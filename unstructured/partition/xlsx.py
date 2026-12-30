@@ -1122,8 +1122,8 @@ _MAX_DRAWING_DEPTH = 256
 _DRAWING_OPEN_BYTES = 1_000
 _DRAWING_CHUNK_BYTES = 16_384
 
-# -- what a broken drawing can raise. Anything else, like the time limit of a job, is not about the
-# -- drawing and has to reach the caller. --
+# -- what a broken drawing can raise. Anything else reaches the caller, like the time limit of a job
+# -- when its error is a TimeoutError or derives directly from Exception. --
 _UNREADABLE_DRAWING_ERRORS = (
     expat.ExpatError,
     zipfile.BadZipFile,
