@@ -12,6 +12,7 @@ import struct
 import sys
 import warnings
 import zipfile
+import zlib
 from array import array
 from collections import defaultdict
 from contextlib import contextmanager
@@ -226,15 +227,18 @@ def _partition_sheet(
 
     components = _ConnectedComponents.from_worksheet_df(sheet)
     for component_idx, component in enumerate(components):
-        # -- the first block shows the header row when one of its own columns has a heading --
-        is_below_header = component_idx == 0 and not header_columns.isdisjoint(
-            component.columns_with_headers(header_columns)
-        )
         subtable = component.subtable_with_headers(header_columns)
         subtable_parser = _SubtableParser(subtable)
         # -- the data-frame lacks the header row and most empty rows. A subtable has no empty rows,
         # -- so its rows are adjacent in the worksheet too.
         row = worksheet_rows[component.min_x + (1 if opts.include_header else 0)]
+        # -- the first table shows the header row when one of its own columns has a heading, so the
+        # -- block starts there, even with empty rows or text rows above the table --
+        shows_header = (
+            component_idx == 0
+            and subtable_parser.core_table is not None
+            and not header_columns.isdisjoint(component.columns_with_headers(header_columns))
+        )
 
         # -- The data rows of a block without a core-table are emitted as text. Render its headings
         # -- first if it adds a heading that no table on the sheet shows. --
@@ -254,9 +258,8 @@ def _partition_sheet(
         for content in subtable_parser.iter_leading_single_cell_rows_texts():
             element = _create_element(str(content))
             element.metadata = _get_metadata(sheet_name, page_number, opts)
-            yield row, element
+            yield header_row if shows_header else row, element
             row += 1
-            is_below_header = False
 
         core_table = subtable_parser.core_table
         if core_table is not None:
@@ -264,8 +267,7 @@ def _partition_sheet(
             element = Table(text=text)
             element.metadata = _get_metadata(sheet_name, page_number, opts)
             element.metadata.text_as_html = html
-            # -- there can be empty rows between the header row and this table --
-            yield header_row if is_below_header else row, element
+            yield header_row if shows_header else row, element
             row += len(core_table)
 
         # -- no core-table is emitted if it's empty (all rows are single-cell rows) --
@@ -1120,6 +1122,20 @@ _MAX_DRAWING_DEPTH = 256
 _DRAWING_OPEN_BYTES = 1_000
 _DRAWING_CHUNK_BYTES = 16_384
 
+# -- what a broken drawing can raise. Anything else, like the time limit of a job, is not about the
+# -- drawing and has to reach the caller. --
+_UNREADABLE_DRAWING_ERRORS = (
+    expat.ExpatError,
+    zipfile.BadZipFile,
+    zlib.error,
+    struct.error,
+    EOFError,
+    LookupError,
+    OSError,
+    RuntimeError,
+    ValueError,
+)
+
 _BELOW_ALL_CELLS = (sys.maxsize, 0)
 
 
@@ -1146,7 +1162,9 @@ class _DrawingReader:
         for path in [] if self._is_cut_off else self._drawing_paths(sheet_name):
             try:
                 paragraphs += self._read_paragraphs(path)
-            except Exception as e:
+            except TimeoutError:
+                raise
+            except _UNREADABLE_DRAWING_ERRORS as e:
                 self._n_unreadable += 1
                 self._first_unreadable = self._first_unreadable or (path, sheet_name, repr(e))
             if self._is_cut_off:
@@ -1204,18 +1222,23 @@ class _DrawingReader:
         # -- the only two that the Office format allows, and `zipfile` reads them in small pieces --
         if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
             raise ValueError("unsupported compression")
-        # -- what is read from the file and the XML that comes out of it both count --
-        self._bytes_left -= info.compress_size
         drawing = _DrawingText(self._paragraphs_left)
         parser = drawing.new_parser()
+        bytes_left = self._bytes_left
+        n_xml_bytes = 0
         with archive.open(info) as file:
             is_at_end = False
             while not (is_at_end or self._is_cut_off):
                 # -- one byte over the limit tells whether there is more to read --
                 size = min(_DRAWING_CHUNK_BYTES, max(self._bytes_left, 0) + 1)
-                self._bytes_left -= size
-                chunk = file.read(size)
-                self._bytes_left += size - len(chunk)
+                n_xml_bytes += size
+                try:
+                    chunk = file.read(size)
+                    n_xml_bytes += len(chunk) - size
+                finally:
+                    # -- compressed data can be larger than the XML that comes out of it --
+                    n_compressed_bytes = info.compress_size - file._compress_left
+                    self._bytes_left = bytes_left - max(n_xml_bytes, n_compressed_bytes)
                 is_at_end = not chunk
                 parser.Parse(chunk, is_at_end)
                 self._is_cut_off = self._bytes_left < 0 or drawing.is_full
@@ -1271,11 +1294,17 @@ class _DrawingText:
         """
         parser = expat.ParserCreate()
         parser.buffer_text = True
+        parser.XmlDeclHandler = self._on_xml_declaration
         parser.StartDoctypeDeclHandler = self._on_doctype
         parser.StartElementHandler = self._on_start
         parser.EndElementHandler = self._on_end
         parser.CharacterDataHandler = self._on_text
         return parser
+
+    def _on_xml_declaration(self, _: str, encoding: str | None, __: int) -> None:
+        # -- the only two that the Office format allows. Python keeps each name it doesn't know. --
+        if encoding and encoding.upper() not in ("UTF-8", "UTF-16"):
+            raise ValueError("unsupported encoding")
 
     def _on_doctype(self, *_: Any) -> None:
         raise ValueError("a drawing cannot have a document type")

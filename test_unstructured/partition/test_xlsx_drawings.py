@@ -3,6 +3,7 @@ from __future__ import annotations
 import gc
 import io
 import weakref
+import zlib
 from pathlib import Path
 from typing import Any
 from zipfile import ZIP_BZIP2, ZIP_DEFLATED, ZIP_STORED, ZipFile
@@ -69,7 +70,7 @@ def _rels(**targets: str) -> str:
 
 
 def _workbook(
-    *sheets: tuple[list[list[Any]], str | None],
+    *sheets: tuple[list[list[Any]], str | bytes | None],
     parts: dict[str, str] | None = None,
     hidden: tuple[int, ...] = (),
 ) -> bytes:
@@ -331,6 +332,16 @@ def test_heading_table_above_text_rows_comes_before_a_note_beside_it(row: int, e
     assert texts == ["Task Owner", "Check the stock", "Call the printer"]
 
 
+@pytest.mark.parametrize("row", [1, 2, 3])
+def test_text_row_below_the_headings_belongs_to_the_first_table(row: int):
+    rows = [["Region", "Sales"], ["2025"], ["North", 5], ["South", 6]]
+    content = _workbook((rows, _drawing(_at(row, _shape("Note")))))
+
+    assert _texts(_partition(content, include_header=True)) == [
+        *["2025", "Region Sales North 5 South 6", "Note"]
+    ]
+
+
 def test_note_above_a_table_that_does_not_show_the_header_row_comes_first():
     rows = [["Report"], [], [], [], [], [None, "Branch", "Orders"], [None, "Dover", 14]]
     content = _workbook((rows, _drawing(_at(2, _shape("Note")))))
@@ -583,7 +594,7 @@ def test_relationships_of_a_worksheet_do_not_count_for_the_limits(
         "</Relationships>",
         links + "</Relationships>",
     )
-    monkeypatch.setattr(xlsx, "_MAX_DRAWING_BYTES", 1_000 + 2 * len(drawing))
+    monkeypatch.setattr(xlsx, "_MAX_DRAWING_BYTES", 1_000 + len(drawing))
 
     assert _texts(_partition(content)) == [_TABLE_TEXT, "Note"]
     assert "drawing" not in caplog.text
@@ -622,7 +633,7 @@ def test_limits_are_for_all_drawings_of_the_workbook_together(
     content = _workbook(*sheets, *[(_TABLE, sheets[0][1])] * 20 * bool(cut_off_at))
     with ZipFile(io.BytesIO(content)) as archive:
         sizes = [archive.getinfo(f"xl/drawings/drawing{n}.xml") for n in (1, 2, 3)]
-    costs = [1_000 + size.compress_size + size.file_size for size in sizes]
+    costs = [1_000 + size.file_size for size in sizes]
     limit = sum(costs[:n_drawings]) if name == "_MAX_DRAWING_BYTES" else n_drawings
     monkeypatch.setattr(xlsx, name, limit)
 
@@ -706,13 +717,74 @@ def test_no_part_of_a_paragraph_is_returned_when_the_text_is_cut_off(
     paragraphs = ["Share this only with approval.", "Second", "Third"]
     n_paragraphs = set()
 
-    for size in range(0, 2 * len(drawing), 10):
+    for size in range(0, len(drawing) + 10, 10):
         monkeypatch.setattr(xlsx, "_MAX_DRAWING_BYTES", 1_000 + size)
         texts = _texts(_partition(content))
         assert texts == paragraphs[: len(texts)]
         n_paragraphs.add(len(texts))
 
     assert n_paragraphs == {0, 1, 2, 3}
+
+
+@pytest.mark.parametrize("compression", [ZIP_STORED, ZIP_DEFLATED])
+def test_limit_does_not_depend_on_the_compression(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, compression: int
+):
+    drawing = _drawing(_at(1, _shape(*[f"Note {n}" for n in range(500)])))
+    content = _workbook(([], drawing), ([], drawing))
+    parts = {f"xl/drawings/drawing{n}.xml": compression for n in (1, 2)}
+    content = _replace_in_part(content, "", "", "", parts)
+    monkeypatch.setattr(xlsx, "_MAX_DRAWING_BYTES", 2 * (1_000 + len(drawing)))
+
+    assert len(_partition(content)) == 1_000
+    assert "drawing" not in caplog.text
+
+
+def test_compressed_data_that_gives_no_xml_counts_for_the_limit(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    class CompressorWithEmptyBlocks:
+        def __init__(self, *_: Any):
+            self._compressor = zlib.compressobj(wbits=-15)
+
+        def compress(self, data: bytes) -> bytes:
+            return b"\0\0\0\xff\xff" * 5_000 + self._compressor.compress(data)
+
+        def flush(self) -> bytes:
+            return self._compressor.flush()
+
+    content = _workbook(*[(_TABLE, _drawing(_at(1, _shape("Note"))))] * 3)
+    with monkeypatch.context() as patch:
+        patch.setattr("zipfile._get_compressor", CompressorWithEmptyBlocks)
+        content = _replace_in_part(content, "", "", "")
+    monkeypatch.setattr(xlsx, "_MAX_DRAWING_BYTES", 40_000)
+
+    assert _texts(_partition(content)) == [_TABLE_TEXT, "Note"] * 2 + [_TABLE_TEXT]
+    assert "Their text is cut off from worksheet 'Sheet 2' on." in caplog.text
+
+
+@pytest.mark.parametrize("encoding", ["UTF-8", "utf-8", "UTF-16", "windows-1252", "x" * 1_000])
+def test_only_the_encodings_of_office_are_read(encoding: str):
+    is_read = encoding.upper() in ("UTF-8", "UTF-16")
+    drawing = f'<?xml version="1.0" encoding="{encoding}"?>' + _drawing(_at(1, _shape("Größe")))
+    data = drawing.encode(encoding if is_read else "ascii", "replace")
+
+    assert _texts(_partition(_workbook(([], data)))) == ["Größe"] * is_read
+
+
+@pytest.mark.parametrize(
+    "error", [TimeoutError, MemoryError, type("JobTimeLimit", (Exception,), {})]
+)
+def test_an_error_that_is_not_about_the_drawing_reaches_the_caller(
+    monkeypatch: pytest.MonkeyPatch, error: type[Exception]
+):
+    def stop(self: Any, tag: str, _: Any) -> None:
+        raise error()
+
+    monkeypatch.setattr(xlsx._DrawingText, "_on_start", stop)
+
+    with pytest.raises(error):
+        _partition(_workbook((_TABLE, _drawing(_at(1, _shape("Note"))))))
 
 
 def test_broken_drawing_does_not_use_up_the_paragraphs_of_the_others(
