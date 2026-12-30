@@ -261,11 +261,109 @@ def test_detect_languages_rejects_invalid_names_with_code_prefixes(
 def test_detect_languages_fallback_does_not_truncate_language_names():
     assert detect_languages("Hi there.", language_fallback=lambda _: ["unknown"]) is None
     assert detect_languages("Hi there.", language_fallback=lambda _: ["Turkmen"]) == ["tuk"]
+    assert detect_languages("Hi there.", language_fallback=lambda _: ["Swahili"]) == ["swa"]
     assert detect_languages("Hi there.", language_fallback=lambda _: ["en-US"]) == ["eng"]
+    assert detect_languages("Hi there.", language_fallback=lambda _: ["pt_BR"]) == ["por"]
+
+
+def test_apply_lang_metadata_fallback_maps_tesseract_language_names_and_locales():
+    elements = [NarrativeText("Hi.")]
+    swahili = list(
+        apply_lang_metadata(
+            elements=elements,
+            languages=["auto"],
+            language_fallback=lambda _: ["Swahili"],
+        )
+    )
+    assert [e.metadata.languages for e in swahili] == [["swa"]]
+
+    locale = list(
+        apply_lang_metadata(
+            elements=[NarrativeText("Hi.")],
+            languages=["auto"],
+            language_fallback=lambda _: ["en-US"],
+        )
+    )
+    assert [e.metadata.languages for e in locale] == [["eng"]]
+
+
+@pytest.mark.parametrize(
+    ("languages", "expected"),
+    [
+        (["eng "], ["eng"]),
+        ([" eng "], ["eng"]),
+        ([" en-US "], ["eng"]),
+        ([" Spanish "], ["spa"]),
+        (["Swahili "], ["swa"]),
+        (["chi_sim "], ["zho"]),
+    ],
+)
+def test_detect_languages_strips_whitespace_on_explicit_values(
+    languages: list[str], expected: list[str]
+):
+    text = "This text is long enough to skip the rule for short text."
+    assert detect_languages(text, languages) == expected
+
+
+def test_apply_lang_metadata_strips_whitespace_on_explicit_code():
+    elements = [NarrativeText("First sentence."), NarrativeText("Second sentence.")]
+    result = list(apply_lang_metadata(elements=elements, languages=["eng "]))
+    assert [e.metadata.languages for e in result] == [["eng"], ["eng"]]
+
+
+def test_apply_lang_metadata_resolves_explicit_multiple_languages_once(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from unstructured.partition.common import lang
+
+    calls = 0
+    original_detect = lang.detect_languages
+
+    def counting_detect(text: str, **kwargs):
+        nonlocal calls
+        calls += 1
+        return original_detect(text, **kwargs)
+
+    monkeypatch.setattr(lang, "detect_languages", counting_detect)
+    elements = [NarrativeText("First sentence."), NarrativeText("Second sentence."), PageBreak("")]
+
+    result = list(apply_lang_metadata(elements=elements, languages=["eng ", "fra "]))
+
+    assert [e.metadata.languages for e in result] == [["eng", "fra"], ["eng", "fra"], None]
+    assert result[0].metadata.languages is not result[1].metadata.languages
+    assert calls == 1
+
+
+def test_apply_lang_metadata_resolves_invalid_explicit_languages_once(
+    caplog: LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+):
+    from unstructured.partition.common import lang
+
+    calls = 0
+    original_detect = lang.detect_languages
+
+    def counting_detect(text: str, **kwargs):
+        nonlocal calls
+        calls += 1
+        return original_detect(text, **kwargs)
+
+    monkeypatch.setattr(lang, "detect_languages", counting_detect)
+    elements = [NarrativeText("First sentence."), NarrativeText("Second sentence."), PageBreak("")]
+
+    result = list(apply_lang_metadata(elements=elements, languages=["unknown"]))
+
+    assert [e.metadata.languages for e in result] == [[], [], None]
+    assert result[0].metadata.languages is not result[1].metadata.languages
+    assert calls == 1
+    warnings = [
+        r for r in caplog.records if "unknown is not a valid standard language code" in r.message
+    ]
+    assert len(warnings) == 1
 
 
 def test_prepare_languages_for_tesseract_handles_iso639_language_names():
     assert prepare_languages_for_tesseract(["Catalan"]) == "cat"
+    assert prepare_languages_for_tesseract(["eng "]) == "eng"
 
 
 @pytest.mark.parametrize(

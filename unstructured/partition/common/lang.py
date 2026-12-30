@@ -320,7 +320,8 @@ def check_language_args(
     if languages:
         if "auto" not in languages:
             for i, lang in enumerate(languages):
-                languages[i] = TESSERACT_LANGUAGES_AND_CODES.get(lang.lower(), lang)
+                stripped = lang.strip()
+                languages[i] = TESSERACT_LANGUAGES_AND_CODES.get(stripped.lower(), stripped)
 
             str_languages = _clean_ocr_languages_arg(languages)
             if not str_languages:
@@ -353,6 +354,7 @@ def _convert_language_code_to_pytesseract_lang_code(lang: str) -> str:
     # if language is already tesseract langcode, return it immediately
     # this will catch the tesseract special cases equ and osd
     # NOTE(shreya): this may catch some cases of choosing between tesseract code variants for a lang
+    lang = lang.strip()
     if lang in PYTESSERACT_LANG_CODES:
         return lang
 
@@ -437,7 +439,8 @@ def _validate_fallback_languages(
         if lang == "zho":
             validated.append("zho")
         else:
-            language = _get_iso639_language_object(_primary_language_subtag(lang))
+            str_lang = TESSERACT_LANGUAGES_AND_CODES.get(lang.lower(), lang)
+            language = _get_iso639_language_object(_primary_language_subtag(str_lang))
             if language is not None:
                 validated.append(language.part3)
     return validated if validated else None
@@ -499,7 +502,8 @@ def detect_languages(
     # and the rest of the inputted languages will be ignored
     if languages and "auto" not in languages:
         for lang in languages:
-            str_lang = TESSERACT_LANGUAGES_AND_CODES.get(lang.lower(), lang)
+            stripped = lang.strip()
+            str_lang = TESSERACT_LANGUAGES_AND_CODES.get(stripped.lower(), stripped)
             language = _get_iso639_language_object(_primary_language_subtag(str_lang))
             # different values can be the same language, like "en-US" and "en-GB"
             if language and language.part3 not in doc_languages:
@@ -579,6 +583,9 @@ def apply_lang_metadata(
     def detect(text: str) -> Optional[list[str]]:
         return detect_languages(text=text, languages=languages, language_fallback=language_fallback)
 
+    is_explicit_languages = (
+        isinstance(languages, list) and len(languages) > 0 and "auto" not in languages
+    )
     detected_languages = None
     if detect_language_per_element is False:
         full_text = " ".join(str(e.text) for e in elements if hasattr(e, "text") and e.text)
@@ -589,6 +596,20 @@ def apply_lang_metadata(
             # A later correction to one element must not change its neighbors.
             e.metadata.languages = detected_languages.copy()
             yield e
+    elif (
+        detect_language_per_element is False
+        and is_explicit_languages
+        and detected_languages is not None
+    ):
+        # Explicit languages were already resolved once for the document (empty if all invalid, or
+        # multiple explicit codes); reuse them instead of re-resolving and re-warning per element.
+        for e in elements:
+            if hasattr(e, "text"):
+                text_value = str(e.text) if e.text is not None else ""
+                e.metadata.languages = detected_languages.copy() if text_value.strip() else None
+                yield e
+            else:
+                yield e
     else:
         for e in elements:
             if hasattr(e, "text"):
