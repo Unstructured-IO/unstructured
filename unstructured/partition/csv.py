@@ -945,6 +945,35 @@ def _delimiter_beside_numbers(sample: str) -> str | None:
     return None
 
 
+def _delimiter_below_title_lines(sample: str) -> str | None:
+    """The delimiter in `sample` when lines without one come before the table, else `None`.
+
+    An export can start with a title, such as "Sales report", above the header row. In a short
+    file, `csv.Sniffer` finds no delimiter because the title lines have none. The one found here
+    is on every line below them, equally often, and there are at least two such lines. It also has
+    to separate fields rather than punctuate text or numbers, so a column of cells such as
+    "Doe, Jane", "Good; fast" or "1,5" under a heading stays one column.
+    """
+    lines = [line for line in sample.split("\n") if line.strip()]
+    is_title = [not any(d in line for d in _SNIFFED_DELIMITERS) for line in lines]
+    n_titles = is_title.index(False) if False in is_title else 0
+    rows = lines[n_titles:]
+    if not n_titles or len(rows) < 2:
+        return None
+    for delimiter in _SNIFFED_DELIMITERS:
+        if len({row.count(delimiter) for row in rows}) != 1:
+            continue
+        if delimiter == ",":
+            # -- the commas of a row such as "2024,120" or "Store 5,120" can also belong to a
+            # -- number, so another row, often the header, has to show that they separate fields --
+            fields = [_holds_several_fields(row) for row in rows]
+            if any(fields) and all(f or not re.search(r",\s", row) for f, row in zip(fields, rows)):
+                return delimiter
+        elif all(re.search(rf"{re.escape(delimiter)}(?!\s|$)", row) for row in rows):
+            return delimiter
+    return None
+
+
 def _sniff_delimiter(first_line: str) -> str:
     """Sniff common field separators on the first line, treating other text as one column."""
     try:
@@ -1228,14 +1257,15 @@ class _CsvPartitioningContext:
             lines = text.split("\n")
             data = "\n".join([ln + "\n" for ln in lines[:-1]] + ([lines[-1]] if lines[-1] else []))
 
+        sample = _delimiter_sample(_normalize_line_endings(data))
         try:
-            sample = _delimiter_sample(_normalize_line_endings(data))
             if delimiter := _delimiter_beside_numbers(sample):
                 return delimiter
             return sniffer.sniff(sample, delimiters=_CSV_DELIMITERS).delimiter
         except csv.Error:
-            # -- sniffing will fail on single-column csv as no default can be assumed --
-            return None
+            # -- sniffing will fail on single-column csv as no default can be assumed, and on a
+            # -- short table below a title --
+            return _delimiter_below_title_lines(sample)
 
     @cached_property
     def header(self) -> int | None:

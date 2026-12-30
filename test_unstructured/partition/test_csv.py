@@ -771,6 +771,52 @@ def test_partition_csv_keeps_text_with_a_comma_beside_a_number_with_a_comma(text
     )
 
 
+@pytest.mark.parametrize("sep", [",", ";", "|", "\t"])
+@pytest.mark.parametrize(
+    "title", ["Monthly sales\n", "Acme\r\nMonthly sales\r\n\r\n", '"Sales, by region"\n']
+)
+def test_partition_csv_splits_the_rows_below_a_title(title: str, sep: str):
+    rows = [["Region", "Units", "Note"], ["North", "120", "up"], ["South", "95", ""]]
+    content = title + "".join(sep.join(row) + "\n" for row in rows)
+
+    (table,) = partition_csv(file=io.BytesIO(content.encode()))
+
+    assert table.metadata.text_as_html is not None
+    assert table.metadata.text_as_html.endswith(
+        "<tr><td>Region</td><td>Units</td><td>Note</td></tr>"
+        "<tr><td>North</td><td>120</td><td>up</td></tr>"
+        "<tr><td>South</td><td>95</td><td/></tr></table>"
+    )
+
+
+@pytest.mark.parametrize("label", ["202", "Store "])
+def test_partition_csv_splits_rows_with_digits_around_a_comma_below_a_title(label: str):
+    content = f"Sales\nName,Units\n{label}3,95\n{label}4,120\n"
+
+    (table,) = partition_csv(file=io.BytesIO(content.encode()))
+
+    assert table.text == f"Sales\n\nName Units\n\n{label}3 95\n\n{label}4 120"
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "Name\nDoe, Jane\nRoe, Richard\n",
+        "Name\nDoe, Jane\nRoe,Richard\n",
+        "Weight\n2,5 kg\n1,2 kg\n",
+        "Price\n1,5\n2,75\n",
+        "Population\n1,234,567\n2,345,678\n",
+        "Comment\nGood; fast\nBad; slow\n",
+        "Comment\nred,green\nblue\n",
+        "Comment\nred,green\n",
+    ],
+)
+def test_partition_csv_keeps_a_single_column_below_its_heading_whole(content: str):
+    (table,) = partition_csv(file=io.BytesIO(content.encode()))
+
+    assert table.text == content.strip().replace("\n", "\n\n")
+
+
 def test_delimiter_beside_numbers_does_not_split_a_sample_with_a_very_long_line():
     # -- a sample is about 64 KB, but its first line is kept whole however long it is --
     line = ";".join(["1,5"] * 100)
