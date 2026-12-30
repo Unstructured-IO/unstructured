@@ -13,7 +13,17 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import cached_property
 from types import MappingProxyType
-from typing import Any, Callable, FrozenSet, Iterator, Optional, Sequence, cast
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    FrozenSet,
+    Iterator,
+    Literal,
+    Optional,
+    Sequence,
+    cast,
+)
 
 from typing_extensions import ParamSpec, TypeAlias, TypedDict
 
@@ -25,6 +35,9 @@ from unstructured.documents.coordinates import (
 from unstructured.documents.html_sanitization import sanitize_html_markup
 from unstructured.partition.utils.constants import UNSTRUCTURED_INCLUDE_DEBUG_METADATA
 from unstructured.utils import get_call_args_applying_defaults
+
+if TYPE_CHECKING:
+    from unstructured.staging.base import _OriginalElementsDecoder
 
 Point: TypeAlias = "tuple[float, float]"
 Points: TypeAlias = "tuple[Point, ...]"
@@ -289,6 +302,8 @@ class ElementMetadata:
     links: Optional[list[Link]]
     # -- used in chunks only, allowing access to element(s) chunk was formed from when enabled --
     orig_elements: Optional[list[Element]]
+    # -- used in chunks only, the heading of the section a "by_title" chunk starts in --
+    section_title: Optional[str]
     # -- the worksheet name in XLXS documents --
     page_name: Optional[str]
     # -- page numbers currently supported for DOCX, HTML, PDF, and PPTX documents --
@@ -388,6 +403,7 @@ class ElementMetadata:
         segment_end_seconds: Optional[float] = None,
         segment_start_seconds: Optional[float] = None,
         style_name: Optional[str] = None,
+        section_title: Optional[str] = None,
     ) -> None:
         self.attached_to_filename = attached_to_filename
         self.bcc_recipient = bcc_recipient
@@ -443,6 +459,7 @@ class ElementMetadata:
         self.segment_end_seconds = segment_end_seconds
         self.segment_start_seconds = segment_start_seconds
         self.style_name = style_name
+        self.section_title = section_title
 
     def __eq__(self, other: object) -> bool:
         """Implments equivalence, like meta == other_meta.
@@ -456,7 +473,8 @@ class ElementMetadata:
 
     def __getattr__(self, attr_name: str) -> None:
         """Only called when attribute doesn't exist."""
-        if attr_name in self._known_field_names:
+        # The annotations already support membership without a per-instance copy.
+        if attr_name in self.__annotations__:
             return None
         raise AttributeError(f"'ElementMetadata' object has no attribute '{attr_name}'")
 
@@ -471,13 +489,20 @@ class ElementMetadata:
         super().__setattr__(__name, __value)
 
     @classmethod
-    def from_dict(cls, meta_dict: dict[str, Any]) -> ElementMetadata:
+    def from_dict(
+        cls,
+        meta_dict: dict[str, Any],
+        *,
+        _decoder: _OriginalElementsDecoder | None = None,
+    ) -> ElementMetadata:
         """Construct from a metadata-dict.
 
         This would generally be a dict formed using the `.to_dict()` method and stored as JSON
         before "rehydrating" it using this method.
         """
-        from unstructured.staging.base import elements_from_base64_gzipped_json
+        from unstructured.staging.base import _OriginalElementsDecoder
+
+        decoder = _OriginalElementsDecoder() if _decoder is None else _decoder
 
         # -- avoid unexpected mutation by working on a copy of provided dict --
         meta_dict = copy.deepcopy(meta_dict)
@@ -491,9 +516,9 @@ class ElementMetadata:
             elif field_name == "data_source":
                 self.data_source = DataSourceMetadata.from_dict(field_value)
             elif field_name == "orig_elements":
-                self.orig_elements = elements_from_base64_gzipped_json(field_value)
+                self.orig_elements = decoder.decode(field_value)
             elif field_name == "key_value_pairs":
-                self.key_value_pairs = _kvform_rehydrate_internal_elements(field_value)
+                self.key_value_pairs = _kvform_rehydrate_internal_elements(field_value, decoder)
             elif field_name == "text_as_html":
                 # -- serialized elements are untrusted input and this field is an HTML sink, so a
                 # -- value that is not a string cannot be sanitized and is not kept --
@@ -503,6 +528,9 @@ class ElementMetadata:
             else:
                 setattr(self, field_name, field_value)
 
+        # -- a nested read leaves the warning to the read that started it --
+        if _decoder is None:
+            decoder.warn_about_skipped()
         return self
 
     @property
@@ -528,7 +556,7 @@ class ElementMetadata:
         instance by assignment are not. Note this is a *snapshot* and will not reflect changes that
         occur after this call.
         """
-        known_field_names = self._known_field_names
+        known_field_names = self.__annotations__
         return MappingProxyType(
             {
                 field_name: field_value
@@ -623,6 +651,12 @@ class ConsolidationStrategy(enum.Enum):
     FIRST = "first"
     """Use the first value encountered, omit if not present in any elements."""
 
+    MIN = "min"
+    """Use the minimum non-None value, omit if not present in any elements."""
+
+    MAX = "max"
+    """Use the maximum non-None value, omit if not present in any elements."""
+
     STRING_CONCATENATE = "string_concatenate"
     """Combine the values of this field across elements. Only suitable for fields of `str` type."""
 
@@ -681,6 +715,7 @@ class ConsolidationStrategy(enum.Enum):
             "parent_id": cls.DROP,
             "routing": cls.DROP,
             "routing_score": cls.DROP,
+            "section_title": cls.DROP,  # -- added by chunking, not before --
             "sent_from": cls.FIRST,
             "sent_to": cls.FIRST,
             "signature": cls.FIRST,
@@ -693,12 +728,8 @@ class ConsolidationStrategy(enum.Enum):
             "chunk_index": cls.DROP,  # -- added by chunking, not before --
             "num_carried_over_header_rows": cls.DROP,  # -- added by chunking, not before --
             "url": cls.FIRST,
-            # TODO: ideally a chunk spanning multiple audio segments would keep min(start) and
-            # max(end) across its constituent elements. ConsolidationStrategy currently has no
-            # MIN/MAX variants, so DROP is the safe fallback for now. Add MIN/MAX strategies
-            # and switch these to cls.MIN / cls.MAX when that work is done.
-            "segment_start_seconds": cls.DROP,
-            "segment_end_seconds": cls.DROP,
+            "segment_start_seconds": cls.MIN,
+            "segment_end_seconds": cls.MAX,
             "key_value_pairs": cls.DROP,  # -- only occurs in FormKeysValues --
         }
 
@@ -950,9 +981,12 @@ class Element(abc.ABC):
 
 
 class CheckBox(Element):
-    """A checkbox with an attribute indicating whether its checked or not.
+    """A checkbox or radio button with an attribute indicating whether it is checked.
 
-    Primarily used in documents that are forms.
+    Primarily used in documents that are forms. ``control_type`` defaults to ``"checkbox"``;
+    ``"radio"`` preserves the kind of a detected radio button. Only radio buttons add the
+    optional ``control_type`` field to serialized elements, leaving legacy checkbox dictionaries
+    unchanged. Other control types are not supported.
     """
 
     def __init__(
@@ -963,6 +997,8 @@ class CheckBox(Element):
         checked: bool = False,
         metadata: Optional[ElementMetadata] = None,
         detection_origin: Optional[str] = None,
+        *,
+        control_type: Literal["checkbox", "radio"] = "checkbox",
     ):
         metadata = metadata if metadata else ElementMetadata()
         super().__init__(
@@ -973,6 +1009,19 @@ class CheckBox(Element):
             detection_origin=detection_origin,
         )
         self.checked: bool = checked
+        self.control_type = control_type
+
+    _control_type: Literal["checkbox", "radio"] = "checkbox"
+
+    @property
+    def control_type(self) -> Literal["checkbox", "radio"]:
+        return self._control_type
+
+    @control_type.setter
+    def control_type(self, value: Literal["checkbox", "radio"]) -> None:
+        if value not in ("checkbox", "radio"):
+            raise ValueError("control_type must be 'checkbox' or 'radio'")
+        self._control_type = value
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, CheckBox):
@@ -980,6 +1029,7 @@ class CheckBox(Element):
         return all(
             (
                 self.checked == other.checked,
+                self.control_type == other.control_type,
                 self.metadata.coordinates == other.metadata.coordinates,
             )
         )
@@ -989,6 +1039,8 @@ class CheckBox(Element):
         out = super().to_dict()
         out["type"] = "CheckBox"
         out["checked"] = self.checked
+        if self.control_type == "radio":
+            out["control_type"] = self.control_type
         out["element_id"] = self.id
         return out
 
@@ -1034,17 +1086,19 @@ class Text(Element):
         return "" if self.text is None else self.text
 
     def apply(self, *cleaners: Callable[[str], str]):
-        """Applies a cleaning brick to the text element.
+        """Apply string-to-string cleaners in order.
 
-        The function that's passed in should take a string as input and produce a string as
-        output.
+        If a cleaner returns a non-string, raise `ValueError` without changing the element.
         """
         cleaned_text = self.text
         for cleaner in cleaners:
             cleaned_text = cleaner(cleaned_text)
-
-        if not isinstance(cleaned_text, str):  # pyright: ignore[reportUnnecessaryIsInstance]
-            raise ValueError("Cleaner produced a non-string output.")
+            if not isinstance(cleaned_text, str):  # pyright: ignore[reportUnnecessaryIsInstance]
+                func = cleaner.func if isinstance(cleaner, functools.partial) else cleaner
+                name = getattr(func, "__name__", type(func).__name__)
+                raise ValueError(
+                    f"Cleaner {name!r} returned {type(cleaned_text).__name__} instead of str."
+                )
 
         self.text = cleaned_text
 
@@ -1223,7 +1277,9 @@ TYPE_TO_TEXT_ELEMENT_MAP: dict[str, type[Text]] = {
 }
 
 
-def _kvform_rehydrate_internal_elements(kv_pairs: list[dict[str, Any]]) -> list[FormKeyValuePair]:
+def _kvform_rehydrate_internal_elements(
+    kv_pairs: list[dict[str, Any]], decoder: _OriginalElementsDecoder
+) -> list[FormKeyValuePair]:
     """
     The key_value_pairs metadata field contains (in the vast majority of cases)
     nested Text elements. Those need to be turned from dicts into Elements explicitly,
@@ -1235,11 +1291,11 @@ def _kvform_rehydrate_internal_elements(kv_pairs: list[dict[str, Any]]) -> list[
     for kv_pair in kv_pairs:
         if kv_pair["key"]["custom_element"] is not None:
             (kv_pair["key"]["custom_element"],) = elements_from_dicts(
-                [kv_pair["key"]["custom_element"]]
+                [kv_pair["key"]["custom_element"]], _decoder=decoder
             )
         if kv_pair["value"] is not None and kv_pair["value"]["custom_element"] is not None:
             (kv_pair["value"]["custom_element"],) = elements_from_dicts(
-                [kv_pair["value"]["custom_element"]]
+                [kv_pair["value"]["custom_element"]], _decoder=decoder
             )
     return cast(list[FormKeyValuePair], kv_pairs)
 
