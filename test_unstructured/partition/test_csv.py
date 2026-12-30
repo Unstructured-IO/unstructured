@@ -2054,3 +2054,29 @@ def test_partition_csv_skips_only_the_first_of_two_sep_lines():
     (table,) = partition_csv(file=_OneByteAtATime(b'"sep=;"\r\nsep=,;x\n1;2\n'))
 
     assert table.text == "sep=, x\n\n1 2"
+
+
+@pytest.mark.parametrize("delimiter", [",", ";", "|"])
+@pytest.mark.parametrize("gap", ["\n", "\n\n"])
+def test_partition_csv_splits_columns_below_a_title_line(delimiter: str, gap: str):
+    rows = [["name", "qty", "price"], ["pen", "1", "2"], ["ink", "3", "4"]]
+    content = "Sales report" + gap + "".join(delimiter.join(row) + "\n" for row in rows)
+
+    (table,) = partition_csv(file=io.BytesIO(content.encode()))
+
+    assert "<tr><td>name</td><td>qty</td><td>price</td></tr>" in table.metadata.text_as_html
+    assert "<tr><td>ink</td><td>3</td><td>4</td></tr>" in table.metadata.text_as_html
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"Notes\nfirst, second, and third\nred, green, and blue\n",
+        b"Name\nDoe,Jane\nRoe,Rich\n",
+        b"Title\na,b,c\nplain line\n",
+    ],
+)
+def test_partition_csv_keeps_one_column_when_the_lines_below_are_not_a_table(content: bytes):
+    (table,) = partition_csv(file=io.BytesIO(content))
+
+    assert table.metadata.text_as_html.count("<td>") == 3

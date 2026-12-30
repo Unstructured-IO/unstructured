@@ -635,7 +635,17 @@ class _LoneCarriageReturnReader(io.TextIOBase):
 
     def sniff_delimiter(self) -> str:
         sample = self.peek_first_non_blank_line(for_sniffing=True)
-        return _sniff_delimiter(_normalize_line_endings(sample))
+        sample = _normalize_line_endings(sample)
+        may_be_title = sample and not any(char in sample for char in _SNIFFED_DELIMITERS)
+        if may_be_title and (delimiter := _delimiter_below_title(self._peek_first_chunk())):
+            return delimiter
+        return _sniff_delimiter(sample)
+
+    def _peek_first_chunk(self) -> str:
+        """The next chunk of decoded text, without consuming it."""
+        if not self._chunks and not self._fill():
+            return ""
+        return self._chunks[0][self._offset :]
 
     def peek_first_non_blank_line(
         self,
@@ -942,6 +952,28 @@ def _delimiter_beside_numbers(sample: str) -> str | None:
         for _, *cells in columns:
             if any("," in cell for cell in cells) and all(map(_NUMBER_CELL.fullmatch, cells)):
                 return delimiter
+    return None
+
+
+def _delimiter_below_title(sample: str) -> str | None:
+    """The delimiter of a table that has a title line such as "Sales report" above it.
+
+    Such a first line holds no delimiter, so the lines below it decide. The test is strict, to
+    keep a one-column file as one column: at least two lines follow, every one holds the same two
+    or more of one delimiter, and no comma is followed by a space, as it is in prose. A last line
+    that the sample may have cut short is not looked at.
+    """
+    text = _normalize_line_endings(_delimiter_sample(sample))
+    lines = [line for line in text.split("\n")[:-1] if line.strip()][1:]
+    if len(lines) < 2:
+        return None
+    for delimiter in _SNIFFED_DELIMITERS:
+        counts = {line.count(delimiter) for line in lines}
+        if len(counts) != 1 or counts.pop() < 2:
+            continue
+        if delimiter == "," and any(", " in line for line in lines):
+            continue
+        return delimiter
     return None
 
 
