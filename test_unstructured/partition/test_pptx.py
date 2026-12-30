@@ -4063,7 +4063,11 @@ def test_unreadable_table_width_keeps_table_and_following_text(width):
 
 @pytest.mark.usefixtures("fake_picture_partitioner")
 @pytest.mark.parametrize("kind", ["table", "picture"])
-def test_oversized_grouped_extent_keeps_shape_and_following_text(kind):
+@pytest.mark.parametrize(
+    ("width", "height", "grouped"),
+    [("9" * 400, "914400", True), ("-1", "-1", True), ("-1", "-1", False)],
+)
+def test_invalid_extent_keeps_shape_and_following_text(kind, width, height, grouped):
     prs = pptx.Presentation()
     slide = prs.slides.add_slide(prs.slide_layouts[6])
     if kind == "table":
@@ -4075,16 +4079,18 @@ def test_oversized_grouped_extent_keeps_shape_and_following_text(kind):
         PILImage.new("RGB", (2, 2)).save(image, format="PNG")
         shape = slide.shapes.add_picture(image, Inches(1), Inches(1), Inches(2), Inches(1))
         expected = "fallback picture"
-    shape._element.xfrm.ext.set("cx", "9" * 400)
-    _add_group(
-        slide.shapes._spTree,
-        [shape._element],
-        offset=(0, 0),
-        extent=(Inches(4), Inches(4)),
-        child_offset=(0, 0),
-        child_extent=(Inches(2), Inches(2)),
-        shape_id=100,
-    )
+    shape._element.xfrm.ext.set("cx", width)
+    shape._element.xfrm.ext.set("cy", height)
+    if grouped:
+        _add_group(
+            slide.shapes._spTree,
+            [shape._element],
+            offset=(0, 0),
+            extent=(Inches(4), Inches(4)),
+            child_offset=(0, 0),
+            child_extent=(Inches(2), Inches(2)),
+            shape_id=100,
+        )
     slide.shapes.add_textbox(Inches(1), Inches(4), Inches(3), Inches(1)).text = "After"
 
     assert [e.text for e in partition_pptx(file=_saved(prs))] == [expected, "After"]

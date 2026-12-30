@@ -1263,6 +1263,13 @@ class _PptxPartitioner:
         if shape_left is None or shape_top is None:
             return shape_left, shape_top, shape_width, shape_height
 
+        if (shape_width is not None and shape_width < 0) or (
+            shape_height is not None and shape_height < 0
+        ):
+            if isinstance(shape, Picture) or shape.has_table:
+                return None, None, shape_width, shape_height
+            return shape_left, shape_top, shape_width, shape_height
+
         transforms: list[_GroupTransform] = []
         for parent in shape._element.iterancestors():
             # -- SmartArt is read before its wrapper is replaced, so skip that --
@@ -1279,11 +1286,6 @@ class _PptxPartitioner:
             transforms.append(transform)
 
         if not transforms:
-            return shape_left, shape_top, shape_width, shape_height
-
-        if (shape_width is not None and shape_width < 0) or (
-            shape_height is not None and shape_height < 0
-        ):
             return shape_left, shape_top, shape_width, shape_height
 
         is_point = (
