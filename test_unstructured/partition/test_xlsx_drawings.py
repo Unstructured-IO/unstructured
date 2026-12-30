@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gc
 import io
 import weakref
 from pathlib import Path
@@ -330,6 +331,16 @@ def test_heading_table_above_text_rows_comes_before_a_note_beside_it(row: int, e
     assert texts == ["Task Owner", "Check the stock", "Call the printer"]
 
 
+def test_note_above_a_table_that_does_not_show_the_header_row_comes_first():
+    rows = [["Report"], [], [], [], [], [None, "Branch", "Orders"], [None, "Dover", 14]]
+    content = _workbook((rows, _drawing(_at(2, _shape("Note")))))
+
+    texts = _texts(_partition(content, include_header=True))
+
+    assert texts.index("Note") == len(texts) - 2
+    assert texts[-1].endswith("Branch Orders Dover 14")
+
+
 def test_note_beside_a_single_cell_row_follows_that_row():
     rows = [["January"], ["February"], ["Branch", "Orders"], ["Dover", 14], ["March"], ["April"]]
     drawing = _drawing(*(_at(n, _shape(f"Note {n}")) for n in range(1, 7)))
@@ -572,7 +583,7 @@ def test_relationships_of_a_worksheet_do_not_count_for_the_limits(
         "</Relationships>",
         links + "</Relationships>",
     )
-    monkeypatch.setattr(xlsx, "_MAX_DRAWING_BYTES", 1_001 + len(drawing))
+    monkeypatch.setattr(xlsx, "_MAX_DRAWING_BYTES", 1_000 + 2 * len(drawing))
 
     assert _texts(_partition(content)) == [_TABLE_TEXT, "Note"]
     assert "drawing" not in caplog.text
@@ -608,11 +619,14 @@ def test_limits_are_for_all_drawings_of_the_workbook_together(
 ):
     """The cells and the text before the limit stay, and one warning says where the text ends."""
     sheets = [(_TABLE, _drawing(_at(1, _shape(note)))) for note in "ABC"]
-    # -- opening a drawing costs 1,000 bytes, and each of these has one paragraph --
-    cost = 1_000 + len(sheets[0][1]) if name == "_MAX_DRAWING_BYTES" else 1
-    monkeypatch.setattr(xlsx, name, n_drawings * cost + (cost > 1 and n_drawings > 0))
+    content = _workbook(*sheets, *[(_TABLE, sheets[0][1])] * 20 * bool(cut_off_at))
+    with ZipFile(io.BytesIO(content)) as archive:
+        sizes = [archive.getinfo(f"xl/drawings/drawing{n}.xml") for n in (1, 2, 3)]
+    costs = [1_000 + size.compress_size + size.file_size for size in sizes]
+    limit = sum(costs[:n_drawings]) if name == "_MAX_DRAWING_BYTES" else n_drawings
+    monkeypatch.setattr(xlsx, name, limit)
 
-    elements = _partition(_workbook(*sheets, *[(_TABLE, sheets[0][1])] * 20 * bool(cut_off_at)))
+    elements = _partition(content)
 
     texts = _texts(elements)
     assert [text for text in texts if text != _TABLE_TEXT] == expected_notes
@@ -692,13 +706,51 @@ def test_no_part_of_a_paragraph_is_returned_when_the_text_is_cut_off(
     paragraphs = ["Share this only with approval.", "Second", "Third"]
     n_paragraphs = set()
 
-    for size in range(0, len(drawing) + 20, 10):
+    for size in range(0, 2 * len(drawing), 10):
         monkeypatch.setattr(xlsx, "_MAX_DRAWING_BYTES", 1_000 + size)
         texts = _texts(_partition(content))
         assert texts == paragraphs[: len(texts)]
         n_paragraphs.add(len(texts))
 
     assert n_paragraphs == {0, 1, 2, 3}
+
+
+def test_broken_drawing_does_not_use_up_the_paragraphs_of_the_others(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    broken = _drawing(_at(1, _shape(*["Lost"] * 100)))[:-5]
+    monkeypatch.setattr(xlsx, "_MAX_DRAWING_PARAGRAPHS", 100)
+
+    elements = _partition(_workbook(([], broken), ([], _drawing(_at(1, _shape("Note"))))))
+
+    assert _texts(elements) == ["Note"]
+
+
+def test_parser_is_released_before_the_next_worksheet_is_read(monkeypatch: pytest.MonkeyPatch):
+    texts: list[weakref.ref[Any]] = []
+    released: list[bool] = []
+    new_parser, parse = xlsx._DrawingText.new_parser, xlsx.ExcelWorkbookReader.parse
+
+    def new_and_watch(self: Any) -> Any:
+        texts.append(weakref.ref(self))
+        return new_parser(self)
+
+    def check_and_parse(self: Any, *args: Any, **kwargs: Any) -> Any:
+        released.append(all(text() is None for text in texts))
+        return parse(self, *args, **kwargs)
+
+    monkeypatch.setattr(xlsx._DrawingText, "new_parser", new_and_watch)
+    monkeypatch.setattr(xlsx.ExcelWorkbookReader, "parse", check_and_parse)
+    note = _drawing(_at(1, _shape("Note")))
+    gc.disable()
+    try:
+        elements = _partition(_workbook(([], note), ([], note[:-5]), ([], note)))
+    finally:
+        gc.enable()
+
+    assert _texts(elements) == ["Note", "Note"]
+    assert len(texts) == 3
+    assert released == [True, True, True]
 
 
 def test_drawing_with_very_deep_groups_is_not_read(caplog: pytest.LogCaptureFixture):

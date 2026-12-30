@@ -225,8 +225,11 @@ def _partition_sheet(
         return
 
     components = _ConnectedComponents.from_worksheet_df(sheet)
-    is_below_header = bool(header_columns)
-    for component in components:
+    for component_idx, component in enumerate(components):
+        # -- the first block shows the header row when one of its own columns has a heading --
+        is_below_header = component_idx == 0 and not header_columns.isdisjoint(
+            component.columns_with_headers(header_columns)
+        )
         subtable = component.subtable_with_headers(header_columns)
         subtable_parser = _SubtableParser(subtable)
         # -- the data-frame lacks the header row and most empty rows. A subtable has no empty rows,
@@ -261,7 +264,7 @@ def _partition_sheet(
             element = Table(text=text)
             element.metadata = _get_metadata(sheet_name, page_number, opts)
             element.metadata.text_as_html = html
-            # -- the first table shows the header row, even with empty rows between them --
+            # -- there can be empty rows between the header row and this table --
             yield header_row if is_below_header else row, element
             row += len(core_table)
 
@@ -271,7 +274,6 @@ def _partition_sheet(
             element.metadata = _get_metadata(sheet_name, page_number, opts)
             yield row, element
             row += 1
-        is_below_header = False
 
 
 class _TableRowRenderer(HTMLFormatter):
@@ -1110,12 +1112,13 @@ def _iter_worksheet_shapes(
 
 
 # -- limits for all drawings of a workbook together. Opening a drawing costs bytes too, because a
-# -- workbook can have any number of empty or missing ones. --
+# -- workbook can refer to any number of empty or missing ones, or to one of them any number of
+# -- times. --
 _MAX_DRAWING_BYTES = 10_000_000
 _MAX_DRAWING_PARAGRAPHS = 10_000
 _MAX_DRAWING_DEPTH = 256
 _DRAWING_OPEN_BYTES = 1_000
-_DRAWING_CHUNK_BYTES = 65_536
+_DRAWING_CHUNK_BYTES = 16_384
 
 _BELOW_ALL_CELLS = (sys.maxsize, 0)
 
@@ -1124,7 +1127,8 @@ class _DrawingReader:
     """Reads the text of the text boxes and shapes on the worksheets of an XLSX workbook.
 
     `_read_paragraphs` is the only place that opens a drawing. It takes the cost of each step from
-    the limits before that step, so a step that fails or gives no text is limited too.
+    the limit before that step, so a step that fails or gives no text is limited too. The XML and
+    its parser are released when it returns.
     """
 
     def __init__(self, reader: ExcelWorkbookReader):
@@ -1161,7 +1165,7 @@ class _DrawingReader:
             )
         if self._is_cut_off:
             logger.warning(
-                "The drawings of this workbook are too large to read them all. Their text is cut"
+                "The drawings of this workbook reach the limit for reading them. Their text is cut"
                 " off from worksheet %.100r on.",
                 self._cut_off_at,
             )
@@ -1191,28 +1195,31 @@ class _DrawingReader:
 
         When a limit is reached, these are the paragraphs that end before it.
         """
-        drawing = _DrawingParser(self._paragraphs_left)
         if self._bytes_left <= 0:
             self._is_cut_off = True
             return []
-        self._bytes_left -= _DRAWING_OPEN_BYTES
         archive = self._book._archive
+        self._bytes_left -= _DRAWING_OPEN_BYTES
+        info = archive.getinfo(path)
         # -- the only two that the Office format allows, and `zipfile` reads them in small pieces --
-        if archive.getinfo(path).compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+        if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
             raise ValueError("unsupported compression")
-        try:
-            with archive.open(path) as file:
-                is_at_end = False
-                while not (is_at_end or self._is_cut_off):
-                    size = min(_DRAWING_CHUNK_BYTES, max(self._bytes_left, 0))
-                    self._bytes_left -= size
-                    chunk = file.read(size)
-                    self._bytes_left += size - len(chunk)
-                    is_at_end = size > 0 and not chunk
-                    drawing.feed(chunk, is_at_end)
-                    self._is_cut_off = size == 0 or drawing.is_full
-        finally:
-            self._paragraphs_left -= len(drawing.paragraphs)
+        # -- what is read from the file and the XML that comes out of it both count --
+        self._bytes_left -= info.compress_size
+        drawing = _DrawingText(self._paragraphs_left)
+        parser = drawing.new_parser()
+        with archive.open(info) as file:
+            is_at_end = False
+            while not (is_at_end or self._is_cut_off):
+                # -- one byte over the limit tells whether there is more to read --
+                size = min(_DRAWING_CHUNK_BYTES, max(self._bytes_left, 0) + 1)
+                self._bytes_left -= size
+                chunk = file.read(size)
+                self._bytes_left += size - len(chunk)
+                is_at_end = not chunk
+                parser.Parse(chunk, is_at_end)
+                self._is_cut_off = self._bytes_left < 0 or drawing.is_full
+        self._paragraphs_left -= len(drawing.paragraphs)
         return drawing.paragraphs
 
 
@@ -1238,11 +1245,10 @@ _CHILDREN_TO_READ = {
 }
 
 
-class _DrawingParser:
+class _DrawingText:
     """Collects the paragraphs of one drawing while its XML arrives, without keeping the XML.
 
-    A paragraph is added at its end tag, so a part of one is never taken for the whole. Expat is
-    used because lxml keeps each new tag name for as long as the process runs.
+    A paragraph is added at its end tag, so a part of one is never taken for the whole.
     """
 
     def __init__(self, max_paragraphs: int):
@@ -1254,16 +1260,22 @@ class _DrawingParser:
         self._position = _BELOW_ALL_CELLS
         self._from: dict[str, str] = {}
         self._element_type: type[Text] = Text
+        # -- the pieces of the current text, joined once because there can be a million of them --
         self._text: list[str] = []
-        self._parser = expat.ParserCreate()
-        self._parser.buffer_text = True
-        self._parser.StartDoctypeDeclHandler = self._on_doctype
-        self._parser.StartElementHandler = self._on_start
-        self._parser.EndElementHandler = self._on_end
-        self._parser.CharacterDataHandler = self._on_text
 
-    def feed(self, chunk: bytes, is_at_end: bool) -> None:
-        self._parser.Parse(chunk, is_at_end)
+    def new_parser(self) -> Any:
+        """An XML parser that passes what it reads to this object.
+
+        Expat is used because lxml keeps each new tag name for as long as the process runs. The
+        parser is not kept here, because the two would then refer to each other and stay in memory.
+        """
+        parser = expat.ParserCreate()
+        parser.buffer_text = True
+        parser.StartDoctypeDeclHandler = self._on_doctype
+        parser.StartElementHandler = self._on_start
+        parser.EndElementHandler = self._on_end
+        parser.CharacterDataHandler = self._on_text
+        return parser
 
     def _on_doctype(self, *_: Any) -> None:
         raise ValueError("a drawing cannot have a document type")
@@ -1279,7 +1291,11 @@ class _DrawingParser:
             return
         self._path.append(name)
         if name in _ANCHORS:
-            self._position, self._from = _BELOW_ALL_CELLS, {}
+            self._position = _BELOW_ALL_CELLS
+        elif name == "from":
+            self._from = {}
+        elif name in ("row", "col"):
+            self._text = []
         elif name == "p":
             self._element_type, self._text = Text, []
         elif name == "br":
@@ -1288,20 +1304,17 @@ class _DrawingParser:
             self._element_type = ListItem
 
     def _on_text(self, text: str) -> None:
-        if self._skipped_depth:
-            return
-        name = self._path[-1]
-        if name == "t":
+        if not self._skipped_depth and self._path[-1] in ("t", "row", "col"):
             self._text.append(text)
-        elif name in ("row", "col"):
-            self._from[name] = self._from.get(name, "") + text
 
     def _on_end(self, _: str) -> None:
         if self._skipped_depth:
             self._skipped_depth -= 1
             return
         name = self._path.pop()
-        if name == "from":
+        if name in ("row", "col"):
+            self._from[name] = "".join(self._text)
+        elif name == "from":
             try:
                 self._position = int(self._from["row"]), int(self._from["col"])
             except (KeyError, ValueError):
