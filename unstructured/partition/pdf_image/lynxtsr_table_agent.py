@@ -23,9 +23,10 @@ class LynxTSRTableAgent:
 
     The model is two ONNX files, `eyes_splitter.onnx` (44 MB) and `head.onnx` (4 MB), trained and
     published by the author of LynxTSR under Apache-2.0, like the package:
-    https://huggingface.co/torvexlabs/lynxtsr. The package downloads them on first use, or takes
-    them from the folder named by `LYNXTSR_WEIGHTS`, and stops when their SHA-256 is not the one it
-    was released with.
+    https://huggingface.co/torvexlabs/lynxtsr. Its backbone and neck are derived from SLANet+
+    (PaddleOCR, Apache-2.0). The package downloads the files on first use, or takes them from the
+    folder named by `LYNXTSR_WEIGHTS`, and stops when their SHA-256 is not the one it was released
+    with.
     """
 
     @requires_dependencies("lynxtsr", extras="lynxtsr")
