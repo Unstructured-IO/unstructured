@@ -448,6 +448,38 @@ def test_partition_email_replaces_only_the_undecodable_byte_of_a_damaged_shift_j
     assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == "①番 \ufffd 髙島屋"
 
 
+# -- These bytes start a two-byte character in code page 932, but it is a user-defined one. --
+@pytest.mark.parametrize("byte", [bytes([b]) for b in range(0xF0, 0xFA)])
+@pytest.mark.parametrize("subtype", ["plain", "html"])
+def test_partition_email_keeps_the_character_after_a_stray_byte_in_a_shift_jis_part(
+    byte: bytes, subtype: str
+):
+    payload = "①番 se".encode("cp932") + byte + b"or"
+    if subtype == "html":
+        # -- the second stray byte is right before a tag --
+        payload = b"<html><body><p>" + payload + byte + b"</p><p>Room 7</p></body></html>"
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content(payload, maintype="text", subtype=subtype, cte="base64")
+    msg.set_param("charset", "shift_jis")
+
+    texts = [e.text for e in partition_email(file=io.BytesIO(msg.as_bytes()))]
+
+    assert texts == (
+        ["①番 se\ufffdor"] if subtype == "plain" else ["①番 se\ufffdor\ufffd", "Room 7"]
+    )
+
+
+def test_partition_email_reads_the_same_shift_jis_characters_next_to_a_cp932_one():
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    # -- "〜" in Shift_JIS, which code page 932 reads as "～" --
+    msg.set_content(b"\x87\x40 10\x81\x6011", maintype="text", subtype="plain", cte="base64")
+    msg.set_param("charset", "shift_jis")
+
+    assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == "① 10〜11"
+
+
 @pytest.mark.parametrize("bom", [b"", b"\xef\xbb\xbf"])
 def test_partition_email_reads_UTF_8_text_in_a_part_labelled_as_shift_jis(bom: bytes):
     text = "3月の請求書を送ります"
