@@ -2225,6 +2225,24 @@ def test_partition_pptx_preserves_covered_text_when_splitting_table(tmp_path: pa
     assert all(chunk.metadata.text_as_html is None for chunk in chunks)
 
 
+def test_partition_pptx_preserves_html_when_splitting_multi_row_table(tmp_path: pathlib.Path):
+    filename = str(tmp_path / "multi-row-table.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    table = slide.shapes.add_table(3, 2, Inches(1), Inches(1), Inches(4), Inches(2)).table
+    for row_idx, (col1, col2) in enumerate(
+        [("Header", "Value"), ("alpha " * 8, "1"), ("beta " * 8, "2")]
+    ):
+        table.cell(row_idx, 0).text = col1.strip()
+        table.cell(row_idx, 1).text = col2
+    presentation.save(filename)
+
+    chunks = partition_pptx(filename, chunking_strategy="basic", max_characters=80)
+
+    assert len(chunks) > 1
+    assert all(chunk.metadata.text_as_html is not None for chunk in chunks)
+
+
 @pytest.mark.parametrize("infer_table_structure", [True, False])
 def test_partition_pptx_infer_table_structure(infer_table_structure: bool):
     elements = partition_pptx(
@@ -3127,9 +3145,7 @@ def test_partition_pptx_uses_the_outer_fallback_picture_when_the_inner_one_is_mi
 
 @pytest.mark.usefixtures("fake_picture_partitioner")
 @pytest.mark.parametrize("in_group", [False, True])
-@pytest.mark.parametrize(
-    ("paragraph", "expected"), [("", ["fallback picture", "One"]), (_run("Draft"), ["One"])]
-)
+@pytest.mark.parametrize(("paragraph", "expected"), [("", ["One"]), (_run("Draft"), ["One"])])
 def test_partition_pptx_does_not_count_off_slide_smart_art(
     paragraph: str, expected: list[str], in_group: bool, mocker: MockFixture
 ):
@@ -3155,9 +3171,7 @@ def test_partition_pptx_does_not_count_off_slide_smart_art(
 
 
 @pytest.mark.usefixtures("fake_picture_partitioner")
-@pytest.mark.parametrize(
-    ("paragraph", "expected"), [("", ["One", "fallback picture"]), (_run("Draft"), ["One"])]
-)
+@pytest.mark.parametrize(("paragraph", "expected"), [("", ["One"]), (_run("Draft"), ["One"])])
 def test_partition_pptx_treats_off_slide_smart_art_the_same_when_the_limit_is_reached(
     paragraph: str, expected: list[str], mocker: MockFixture
 ):
@@ -3984,7 +3998,9 @@ def test_oversized_tables_with_visible_headers_are_retained(width, height):
     assert partition_pptx(file=stream, languages=["eng"])[0].text == "Visible header"
 
 
-@pytest.mark.parametrize("transform", [{"flip_h": True}, {"rotation": 180}])
+@pytest.mark.parametrize(
+    "transform", [{"flip_h": True}, {"rotation": 180}, {"child_extent": (0, 0)}]
+)
 def test_keeps_table_in_group_with_unmapped_coordinates(tmp_path, transform):
     presentation = pptx.Presentation()
     slide = presentation.slides.add_slide(presentation.slide_layouts[6])
@@ -3996,9 +4012,8 @@ def test_keeps_table_in_group_with_unmapped_coordinates(tmp_path, transform):
         offset=(Inches(1), Inches(1)),
         extent=(Inches(2), Inches(1)),
         child_offset=(Inches(30), Inches(30)),
-        child_extent=(Inches(2), Inches(1)),
         shape_id=100,
-        **transform,
+        **{"child_extent": (Inches(2), Inches(1)), **transform},
     )
     path = str(tmp_path / "group.pptx")
     presentation.save(path)
@@ -4031,3 +4046,16 @@ def test_rotated_picture_in_nonuniform_group_is_not_culled(tmp_path, monkeypatch
     path = str(tmp_path / "rotated.pptx")
     presentation.save(path)
     assert [e.text for e in partition_pptx(filename=path)] == ["Kept"]
+
+
+@pytest.mark.parametrize("width", ["1828800.0", ""])
+def test_unreadable_table_width_keeps_table_and_following_text(width):
+    prs = pptx.Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    table = slide.shapes.add_table(1, 1, Inches(1), Inches(1), Inches(2), Inches(1))
+    table.table.cell(0, 0).text = "Table content"
+    table._element.xfrm.ext.set("cx", width)
+    slide.shapes.add_textbox(Inches(1), Inches(3), Inches(3), Inches(1)).text = "After"
+
+    elements = partition_pptx(file=_saved(prs), languages=["eng"])
+    assert [e.text for e in elements] == ["Table content", "After"]

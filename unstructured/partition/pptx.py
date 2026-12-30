@@ -1223,7 +1223,13 @@ class _PptxPartitioner:
         # NOTE(robinson) - avoid processing shapes that are not on the actual slide
         if self._opts.include_off_slide_shapes:
             return False
-        left, top, width, height = self._shape_slide_box(shape)
+        try:
+            left, top, width, height = self._shape_slide_box(shape)
+        except (ValueError, PythonPptxError):
+            # Malformed dimensions cannot establish that a table or picture is off-slide.
+            if isinstance(shape, Picture) or shape.has_table:
+                return False
+            raise
         # -- a shape with no position is placed at the top-left of the slide, so it is on-slide --
         if left is None or top is None:
             return False
@@ -1458,7 +1464,7 @@ class PptxPartitionerOptions:
 
     @cached_property
     def include_off_slide_shapes(self) -> bool:
-        """When True, include text from shapes that are mostly outside the slide."""
+        """When True, include shapes that are mostly outside the slide."""
         return self._include_off_slide_shapes
 
     def increment_page_number(self) -> Iterator[PageBreak]:
