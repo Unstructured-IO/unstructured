@@ -1,4 +1,3 @@
-from collections import namedtuple
 from typing import Optional
 from unittest.mock import MagicMock, patch
 
@@ -199,6 +198,7 @@ def paddle_recognizer(monkeypatch):
     recognizer = MagicMock()
     monkeypatch.setenv("OCR_AGENT", OCR_AGENT_PADDLE)
     monkeypatch.setattr(OCRAgentPaddle, "load_agent", lambda self, language: recognizer)
+    monkeypatch.setattr("unstructured.partition.strategies.dependency_exists", lambda dep: True)
     OCRAgent.get_instance.cache_clear()
     yield recognizer
     OCRAgent.get_instance.cache_clear()
@@ -338,11 +338,11 @@ def google_vision_text_annotation():
 
 @pytest.fixture()
 def google_vision_client(google_vision_text_annotation):
-    Response = namedtuple("Response", "full_text_annotation")
+    from google.cloud.vision import AnnotateImageResponse
 
     class FakeGoogleVisionClient:
         def document_text_detection(self, image, image_context):
-            return Response(full_text_annotation=google_vision_text_annotation)
+            return AnnotateImageResponse(full_text_annotation=google_vision_text_annotation)
 
     class OCRAgentFakeGoogleVision(OCRAgentGoogleVision):
         def __init__(self, language: Optional[str] = None):
@@ -978,3 +978,88 @@ def test_process_file_with_ocr_binds_positional_image_paths(mocker, tmp_path):
     assert (stage, total_pages) == ("ocr", 2)
     assert progress_callback is None
     assert show_progress is False
+
+
+def test_supplement_page_layout_with_ocr_invalid_env_ocr(monkeypatch):
+    monkeypatch.setenv("OCR_AGENT", "invalid_ocr")
+    with pytest.raises(ValueError):
+        _ = ocr.supplement_page_layout_with_ocr(page_layout=None, image=None)
+
+
+def test_process_file_with_ocr_defaults_to_env_ocr_agent(
+    monkeypatch, mock_ocr_get_instance, mocker, mock_page
+):
+    from unstructured_inference.models import tables
+
+    from unstructured.partition.pdf_image.ocr import PILImage
+
+    monkeypatch.setenv("OCR_AGENT", OCR_AGENT_PADDLE)
+    mocker.patch.object(PILImage, "open", return_value=Image.new("RGB", (100, 100)))
+    mocker.patch.object(tables, "load_agent")
+    mocker.patch.object(tables, "tables_agent", MagicMock())
+    doc = MagicMock(DocumentLayout)
+    doc.pages = [mock_page]
+
+    ocr.process_file_with_ocr(
+        "foo",
+        doc,
+        [],
+        infer_table_structure=True,
+        is_image=True,
+        ocr_languages="eng",
+    )
+
+    assert mock_ocr_get_instance.call_args_list == [
+        mocker.call(ocr_agent_module=OCR_AGENT_PADDLE, language="en"),
+        mocker.call(ocr_agent_module=OCR_AGENT_PADDLE, language="en"),
+    ]
+
+
+def test_supplement_page_layout_with_ocr_uses_paddle_env_without_pytesseract(monkeypatch, mocker):
+    import importlib.abc
+    import sys
+
+    from unstructured_inference.models import tables
+
+    class _BlockPytesseractFinder(importlib.abc.MetaPathFinder):
+        def find_spec(self, fullname, path, target=None):
+            if fullname == "unstructured_pytesseract" or fullname.startswith(
+                "unstructured_pytesseract."
+            ):
+                raise ModuleNotFoundError("No module named 'unstructured_pytesseract'")
+            return None
+
+    monkeypatch.setenv("OCR_AGENT", OCR_AGENT_PADDLE)
+    monkeypatch.syspath_prepend("")
+    finder = _BlockPytesseractFinder()
+    monkeypatch.setattr(sys, "meta_path", [finder, *sys.meta_path])
+    for mod_name in [m for m in list(sys.modules) if "tesseract" in m]:
+        monkeypatch.delitem(sys.modules, mod_name, raising=False)
+
+    OCRAgent.get_instance.cache_clear()
+    try:
+        mocker.patch.object(OCRAgentPaddle, "load_agent", return_value=MagicMock(ocr=mock_ocr))
+        mocker.patch.object(tables, "load_agent")
+        mock_tables_agent = MagicMock()
+        mock_tables_agent.predict.return_value = ""
+        mocker.patch.object(tables, "tables_agent", mock_tables_agent)
+
+        page = MagicMock(spec=PageLayout)
+        page.elements_array = LayoutElements(
+            element_coords=np.array([[0.0, 0.0, 50.0, 50.0]]),
+            texts=np.array([""]),
+            element_class_ids=np.array([0]),
+            element_class_id_map={0: ElementType.TABLE},
+        )
+
+        result = ocr.supplement_page_layout_with_ocr(
+            page_layout=page,
+            image=Image.new("RGB", (100, 100)),
+            infer_table_structure=True,
+            ocr_languages="eng",
+        )
+
+        assert result is page
+        mock_tables_agent.predict.assert_called_once()
+    finally:
+        OCRAgent.get_instance.cache_clear()

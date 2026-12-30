@@ -18,6 +18,7 @@ from unstructured.partition.common.metadata import (
 )
 
 RECURSION_LIMIT = 50
+STRIKETHROUGH_TAGS = ("s", "strike", "del")
 
 
 def ontology_to_unstructured_elements(
@@ -406,7 +407,9 @@ def unstructured_elements_to_ontology(
     return root_element
 
 
-def parse_html_to_ontology(html_code: str) -> ontology.OntologyElement:
+def parse_html_to_ontology(
+    html_code: str, *, skip_headers_and_footers: bool = False, skip_strikethrough: bool = False
+) -> ontology.OntologyElement:
     """
     Parses the given HTML code and converts it into an Element object.
 
@@ -414,26 +417,77 @@ def parse_html_to_ontology(html_code: str) -> ontology.OntologyElement:
         html_code (str): The HTML code to be parsed.
             Parsing HTML will start from <div class="Page">.
             HTML comments (`<!-- ... -->`) are not page content and are removed first.
+        skip_headers_and_footers (bool): Whether to remove `<header>` and `<footer>` tags, with
+            their contents, before parsing. Defaults to False.
+        skip_strikethrough (bool): Whether to remove `<s>`, `<strike>` and `<del>` tags and their
+            contents before parsing. Defaults to False.
     Returns:
-        OntologyElement: The parsed Element object.
+        OntologyElement: The parsed Element object, or an empty Document when a skipped tag
+            contained the only page root.
 
     Raises:
-        ValueError: If no <body class="Document"> element is found in the HTML.
+        ValueError: If the HTML has no <body class="Document"> or <div class="Page"> element.
     """
+    original_html_code = html_code
+    skipped_tags = []
+    if skip_headers_and_footers:
+        skipped_tags.extend(["header", "footer"])
+    if skip_strikethrough:
+        skipped_tags.extend(STRIKETHROUGH_TAGS)
+    if skipped_tags:
+        html_code = remove_tags_from_html_content(html_code, skipped_tags)
     html_code = remove_empty_divs_from_html_content(html_code)
     html_code = remove_empty_tags_from_html_content(html_code)
     soup = BeautifulSoup(html_code, "html.parser")
-    document = soup.find("body", class_="Document")
-    if not document:
-        document = soup.find("div", class_="Page")
+    document = _find_page_root(soup)
 
     if not document:
+        # -- the page was inside a skipped tag, so nothing is left to parse --
+        if skipped_tags and _find_page_root(BeautifulSoup(original_html_code, "html.parser")):
+            return ontology.Document(
+                additional_attributes={"id": ontology.OntologyElement.generate_unique_id()}
+            )
         raise ValueError(
             "No <body class='Document'> or <div class='Page'> element found in the HTML."
         )
 
     document_element = parse_html_to_ontology_element(document)
     return document_element
+
+
+def _find_page_root(soup: BeautifulSoup) -> Tag | None:
+    """The `<body class="Document">` or, without one, the first `<div class="Page">`."""
+    return soup.find("body", class_="Document") or soup.find("div", class_="Page")
+
+
+def remove_headers_and_footers_from_html_content(html_content: str) -> str:
+    """Remove `<header>` and `<footer>` tags with their contents.
+
+    This goes by the HTML tag. The ontology class can differ from it, as in
+    `<header class="Letterhead">` or `<p class="Header">`, and a wrapper can be collapsed into a
+    single text element that no longer shows which tags it held.
+    """
+    return remove_tags_from_html_content(html_content, ["header", "footer"])
+
+
+def remove_tags_from_html_content(html_content: str, tags: Sequence[str]) -> str:
+    """Remove selected subtrees before their text and HTML are folded into other elements."""
+    soup = BeautifulSoup(html_content, "html.parser")
+    matches = soup.find_all(tags)
+    if not matches:
+        return html_content
+
+    for tag in matches:
+        # -- a nested one is already gone with the tag that contained it --
+        if tag.decomposed:
+            continue
+        parent = tag.parent if tag.name in STRIKETHROUGH_TAGS else None
+        tag.decompose()
+        # -- A struck link can also be written as <a><s>...</s></a>. Keep links that
+        # -- still have text or a child such as an image. --
+        if parent and parent.name == "a" and not parent.find() and not parent.get_text(strip=True):
+            parent.decompose()
+    return str(soup)
 
 
 def remove_empty_divs_from_html_content(html_content: str) -> str:

@@ -61,6 +61,11 @@ def test_presentation_mathml_preserves_display_boundary_and_page_number():
     "expression",
     [
         "<mspace/>",
+        "<mtext> </mtext>",
+        "<mfenced/>",
+        "<msqrt/>",
+        "<mtable/>",
+        "<mfrac><mrow/><mrow/></mfrac>",
         "<mfrac><mi>x</mi></mfrac>",
         "<mrow><mi>x</mi><maction><mi>y</mi></maction></mrow>",
         '<mfrac linethickness="0"><mi>x</mi><mi>y</mi></mfrac>',
@@ -79,6 +84,12 @@ def test_unsupported_or_malformed_math_keeps_existing_visual_fallback(expression
 @pytest.mark.parametrize(
     ("markup", "expected"),
     [
+        (
+            '<span>x²</span><span class="sr-only"><math><mstyle><semantics>'
+            '<msup><mi>x</mi><mn>2</mn></msup><annotation encoding="application/x-tex">'
+            "x^2</annotation></semantics></mstyle></math></span>",
+            "x²",
+        ),
         ("<span>x</span><span hidden><math><mi>x</mi></math></span>", "x"),
         (
             '<span>Speed: </span><span class="sr-only"><math alttext="v=d/t"></math></span>',
