@@ -132,6 +132,24 @@ class Describe_set_element_hierarchy:
         assert result[1].metadata.parent_id is None
         assert result[2].metadata.parent_id == "1"
 
+    def it_places_an_element_linked_to_an_element_of_the_hierarchy_in_that_hierarchy(self):
+        elements = [
+            Title(element_id="0", text="Heading"),
+            ListItem(
+                element_id="1", text="First item.", metadata=ElementMetadata(category_depth=1)
+            ),
+            Text(element_id="2", text="Continuation.", metadata=ElementMetadata(parent_id="1")),
+            ListItem(
+                element_id="3", text="Unrelated item.", metadata=ElementMetadata(category_depth=2)
+            ),
+        ]
+
+        result = set_element_hierarchy(elements)
+
+        # -- the continuation keeps its link and closes the list item it continues, as an unlinked
+        # -- continuation would, so the later item is not nested under that list item --
+        assert [e.metadata.parent_id for e in result] == [None, "0", "1", "0"]
+
     def it_sets_parent_id_for_each_element_in_elements(self):
         elements_to_set = [
             Title(text="Title"),  # 0
@@ -198,6 +216,35 @@ class Describe_set_element_hierarchy:
         result = set_element_hierarchy(elements)
 
         assert [e.metadata.parent_id for e in result] == [None, "0", "0"]
+
+    def it_starts_a_new_hierarchy_on_each_worksheet(self):
+        def on_sheet(element: Element, sheet_name: str) -> Element:
+            element.metadata = ElementMetadata(
+                page_name=sheet_name, filetype=FileType.XLSX.mime_type
+            )
+            return element
+
+        elements = [
+            on_sheet(Title(element_id="0", text="Sales 2025"), "Sales"),
+            on_sheet(Text(element_id="1", text="Growth"), "Sales"),
+            on_sheet(Text(element_id="2", text="Employees"), "Staff"),
+            on_sheet(Title(element_id="3", text="Contractors"), "Staff"),
+            on_sheet(Text(element_id="4", text="Agencies"), "Staff"),
+        ]
+
+        result = set_element_hierarchy(elements)
+
+        assert [e.metadata.parent_id for e in result] == [None, "0", None, None, "3"]
+
+    def it_does_not_start_a_new_hierarchy_when_page_name_is_not_a_worksheet(self):
+        title = Title(element_id="0", text="Introduction")
+        title.metadata = ElementMetadata(page_name="Chapter 1")
+        text = Text(element_id="1", text="More on this")
+        text.metadata = ElementMetadata(page_name="Chapter 2")
+
+        result = set_element_hierarchy([title, text])
+
+        assert [e.metadata.parent_id for e in result] == [None, "0"]
 
     def it_applies_custom_rule_set(self):
         elements_to_set = [

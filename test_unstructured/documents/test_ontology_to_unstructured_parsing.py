@@ -6,6 +6,7 @@ from bs4 import BeautifulSoup
 from unstructured.chunking.basic import chunk_elements
 from unstructured.chunking.title import chunk_by_title
 from unstructured.documents.elements import ElementMetadata, Text
+from unstructured.documents.html_sanitization import sanitize_html_markup
 from unstructured.documents.ontology import (
     Column,
     Document,
@@ -358,9 +359,10 @@ def test_parsed_ontology_can_be_serialized_from_html(html_file_path, json_file_p
 
     for i in range(len(expected_json_elements)):
         assert expected_json_elements[i] == predicted_elements[i]
-        assert (
-            expected_json_elements[i].metadata.text_as_html
-            == predicted_elements[i].metadata.text_as_html
+        # -- rehydration from JSON sanitizes `text_as_html`, which also rewrites a self-closing
+        # -- non-void tag such as `<div ... />` to its HTML form --
+        assert expected_json_elements[i].metadata.text_as_html == sanitize_html_markup(
+            predicted_elements[i].metadata.text_as_html
         )
 
 
