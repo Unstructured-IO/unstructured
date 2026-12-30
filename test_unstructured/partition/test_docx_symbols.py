@@ -151,7 +151,8 @@ def test_symbol_deleted_with_track_changes_stays_out_of_an_inline_text_box(chang
             f'<w:{change} w:id="1" w:author="a">'
             '<w:r><w:sym w:font="Wingdings" w:char="F0A8"/></w:r>'
             f"</w:{change}>"
-            '<w:r><w:sym w:font="Wingdings" w:char="F0FE"/><w:t xml:space="preserve"> yes</w:t></w:r>'
+            '<w:r><w:sym w:font="Wingdings" w:char="F0FE"/>'
+            '<w:t xml:space="preserve"> yes</w:t></w:r>'
             "</w:p></w:txbxContent></wps:txbx></wps:wsp></a:graphicData></a:graphic></wp:inline>"
             "</w:drawing>"
         )
