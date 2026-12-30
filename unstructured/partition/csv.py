@@ -218,6 +218,7 @@ def dataframe_to_text(dataframe: pd.DataFrame, *, header: bool) -> str:
     missing values retain the existing renderer's formatting. Otherwise body whitespace is
     collapsed. XML-incompatible characters in headers or cells use the installed HTML renderer.
     """
+
     def render() -> str:
         return HtmlTable.from_html_text(dataframe_to_html(dataframe, header=header)).text
 
