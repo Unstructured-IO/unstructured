@@ -32,12 +32,14 @@ CSS_DISPLAY_RE = re.compile(
     r"|(flow(-root)?|flex|grid|table|math|ruby) (block|inline)"
 )
 # -- the parts of a `style` attribute in which a semicolon does not end a declaration, then any
-# -- other character. A string also ends at a line break, and what is not closed runs to the end. --
+# -- other character. A string also ends at a line break, and what is not closed runs to the end.
+# -- Each part matches however it ends, also with a lone backslash, and never backtracks. Otherwise
+# -- the text after it would be read again from every `url(`, which is slow in a long attribute. --
 CSS_TOKEN_RE = re.compile(
-    r"""(?P<comment>/\*.*?(?:\*/|\Z))
-    |"(?:[^"\\\n]|\\.)*(?:"|\Z|(?=\n))
-    |'(?:[^'\\\n]|\\.)*(?:'|\Z|(?=\n))
-    |(?<![\w-])url\([ \t\n]*(?!["' \t\n])(?:[^)\\]|\\.)*(?:\)|\Z)
+    r"""(?P<comment>/\*(?:[^*]|\*(?!/))*+(?:\*/|\Z))
+    |"(?:[^"\\\n]|\\.)*+(?:"|(?=\n)|\\?\Z)
+    |'(?:[^'\\\n]|\\.)*+(?:'|(?=\n)|\\?\Z)
+    |(?<![\w-])url\([ \t\n]*+(?!["'])(?:[^)\\]|\\.)*+(?:\)|\\?\Z)
     |\\.
     |.""",
     re.DOTALL | re.IGNORECASE | re.VERBOSE,

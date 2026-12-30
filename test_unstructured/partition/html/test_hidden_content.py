@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import time
 from typing import Any, Literal
 
 import pytest
@@ -78,6 +79,10 @@ def test_skip_hidden_content_removes_elements_that_are_not_displayed(
         'style="background:url(data:image/png;display:none;base64)"',
         'style="width:calc(1px;display:none;)"',
         'style="x:\\;display:none"',
+        # -- what is not closed runs to the end, also when that is a lone backslash --
+        'style="font-family:&quot;;display:none;\\"',
+        'style="font-family:\';display:none;\\"',
+        'style="background:url(a.png;display:none;\\"',
         # -- a later value that can show it --
         'style="display:none; display:block flex"',
         'style="display:none; display:revert"',
@@ -95,6 +100,25 @@ def test_skip_hidden_content_keeps_elements_that_can_be_displayed(
     html = f"<p {attributes}>Refunds take five days.</p>"
 
     assert _text(html, version, skip_hidden_content=True) == "Refunds take five days."
+
+
+@both_parsers
+@pytest.mark.parametrize("ending", ["", "\\"])
+@pytest.mark.parametrize(
+    ("opening", "repeated"),
+    [("", "url("), ("'", "a\\'"), ("&quot;", "a\\&quot;"), ("", "/*"), ("", "(")],
+)
+def test_skip_hidden_content_reads_a_long_style_that_is_not_closed_once(
+    version: Literal["v1", "v2"], opening: str, repeated: str, ending: str
+):
+    """The rest of the attribute is not read again from each place that opens something."""
+    style = f"x:{opening}{repeated * 100_000};display:none;{ending}"
+
+    start = time.perf_counter()
+    text = _text(f'<p style="{style}">Final.</p>', version, skip_hidden_content=True)
+
+    assert text == "Final."
+    assert time.perf_counter() - start < 5
 
 
 @both_parsers
