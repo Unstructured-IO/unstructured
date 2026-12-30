@@ -1,7 +1,7 @@
 """Tests for the optional LynxTSR table structure model.
 
 A small stand-in replaces the `lynxtsr` package, so these tests need neither the package nor its
-model files.
+model files. `test_lynxtsr_model.py` runs the real ones.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from unstructured_inference.inference.layoutelement import LayoutElements
 from unstructured_inference.models import tables
 
 from unstructured.documents.elements import ElementType
-from unstructured.partition.pdf_image import ocr
+from unstructured.partition.pdf_image import lynxtsr_table_agent, ocr
 from unstructured.partition.pdf_image.lynxtsr_table_agent import (
     LynxTSRTableAgent,
     _count_header_rows,
@@ -96,11 +96,10 @@ def fake_lynxtsr(monkeypatch):
     module = types.ModuleType("lynxtsr")
     module.TableReader = MagicMock(return_value=reader)
     monkeypatch.setitem(sys.modules, "lynxtsr", module)
+    monkeypatch.setattr(lynxtsr_table_agent, "_agent", None)
     dependency_exists.cache_clear()
-    get_lynxtsr_table_agent.cache_clear()
     yield module
     dependency_exists.cache_clear()
-    get_lynxtsr_table_agent.cache_clear()
 
 
 def test_predict_returns_cells_that_the_html_step_accepts(fake_lynxtsr):
@@ -190,6 +189,44 @@ def test_predict_lets_one_thread_use_the_reader_at_a_time(fake_lynxtsr):
         thread.join()
 
     assert most_in_use == 1
+
+
+def test_threads_that_start_together_get_one_reader(fake_lynxtsr):
+    reader = fake_lynxtsr.TableReader.return_value
+
+    def load_slowly():
+        time.sleep(0.05)
+        return reader
+
+    fake_lynxtsr.TableReader.side_effect = load_slowly
+    together = threading.Barrier(8)
+    agents = []
+
+    def first_use():
+        together.wait()
+        agents.append(get_lynxtsr_table_agent())
+
+    threads = [threading.Thread(target=first_use) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert len(agents) == 8
+    assert all(agent is agents[0] for agent in agents)
+    fake_lynxtsr.TableReader.assert_called_once_with()
+
+
+def test_a_failed_load_is_tried_again(fake_lynxtsr):
+    reader = fake_lynxtsr.TableReader.return_value
+    fake_lynxtsr.TableReader.side_effect = [OSError("no network"), reader]
+
+    with pytest.raises(OSError, match="no network"):
+        get_lynxtsr_table_agent()
+    agent = get_lynxtsr_table_agent()
+
+    assert agent is get_lynxtsr_table_agent()
+    assert fake_lynxtsr.TableReader.call_count == 2
 
 
 def test_missing_package_names_the_extra(monkeypatch):

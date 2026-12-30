@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import functools
 import threading
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -21,6 +20,12 @@ class LynxTSRTableAgent:
 
     LynxTSR does not predict which rows are headers, so they are told from the merged cells: see
     `_count_header_rows`.
+
+    The model is two ONNX files, `eyes_splitter.onnx` (44 MB) and `head.onnx` (4 MB), trained and
+    published by the author of LynxTSR under Apache-2.0, like the package:
+    https://huggingface.co/torvexlabs/lynxtsr. The package downloads them on first use, or takes
+    them from the folder named by `LYNXTSR_WEIGHTS`, and stops when their SHA-256 is not the one it
+    was released with.
     """
 
     @requires_dependencies("lynxtsr", extras="lynxtsr")
@@ -100,7 +105,19 @@ def _count_header_rows(cells: list[dict[str, Any]]) -> int:
     return 1 if top_row_stands_alone else 0
 
 
-@functools.lru_cache(maxsize=1)
+_agent: Optional[LynxTSRTableAgent] = None
+_agent_lock = threading.Lock()
+
+
 def get_lynxtsr_table_agent() -> LynxTSRTableAgent:
-    """The process-wide agent, created on first use."""
-    return LynxTSRTableAgent()
+    """The process-wide agent, created on first use.
+
+    Threads that ask for it at the same time wait for the one that loads the model. When loading
+    fails nothing is kept, so the next call tries again.
+    """
+    global _agent
+    if _agent is None:
+        with _agent_lock:
+            if _agent is None:
+                _agent = LynxTSRTableAgent()
+    return _agent
