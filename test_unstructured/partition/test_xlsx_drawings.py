@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import weakref
 from pathlib import Path
 from typing import Any
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -477,6 +478,36 @@ def test_drawing_without_a_usable_anchor_is_placed_last():
     ]
 
 
+@pytest.mark.parametrize(("row", "expected_index"), [(1, 1), (3, 3), (4, 3), (6, 4), (7, 5)])
+def test_note_between_two_blocks_of_text_rows_comes_before_the_later_one(
+    row: int, expected_index: int
+):
+    """Only the first block adds a heading table, so the later one adds nothing above the note."""
+    rows = [
+        ["Task", "Owner", None, "Room", "Floor"],
+        ["Check the stock"],
+        ["Call the printer"],
+        [],
+        [],
+        [None, None, None, "Meet in the kitchen"],
+        [None, None, None, "Move to the office"],
+    ]
+
+    elements = _partition(
+        _workbook((rows, _drawing(_at(row, _shape("Note"))))), include_header=True
+    )
+
+    texts = _texts(elements)
+    assert texts.pop(expected_index) == "Note"
+    assert texts == [
+        "Task Owner",
+        "Check the stock",
+        "Call the printer",
+        "Meet in the kitchen",
+        "Move to the office",
+    ]
+
+
 def test_text_in_a_drawing_is_not_the_parent_of_the_cells_below_it():
     rows = [["Costs by district"], ["North", 3], ["South", 4], [], [], ["East", 5], ["West", 6]]
     content = _workbook((rows, _drawing(_at(2, _shape("Draft")), _at(3, _shape("Status")))))
@@ -547,6 +578,20 @@ def test_broken_chart_does_not_affect_the_shapes_around_it(
     assert caplog.text.count("Skipping 1 unreadable drawing(s) or chart(s)") == 1
 
 
+@pytest.mark.parametrize("target", ["../charts/chart1.xml", "/xl/charts/chart1.xml"])
+def test_chart_is_found_beside_a_comment_and_a_relationship_without_a_target(
+    caplog: pytest.LogCaptureFixture, target: str
+):
+    rels = _rels(rId1=target).replace(
+        "<Relationship ", '<!-- --><Relationship Id="rId2"/><Relationship '
+    )
+    parts = {"xl/drawings/_rels/drawing1.xml.rels": rels, "xl/charts/chart1.xml": _chart("Orders")}
+    drawing = _drawing(_at(1, _chart_frame()), _at(2, _chart_frame("rId2")))
+
+    assert _texts(_partition(_workbook(([], drawing), parts=parts))) == ["Orders"]
+    assert caplog.text.count("Skipping 1 unreadable drawing(s) or chart(s)") == 1
+
+
 @pytest.mark.parametrize(
     ("rels", "expected_texts", "n_skipped"),
     [
@@ -568,18 +613,46 @@ def test_many_unreadable_charts_are_skipped_with_one_warning(
     )
     rels_path = "xl/drawings/_rels/drawing1.xml.rels"
     parts = {rels_path: rels, "xl/charts/chart1.xml": _chart("Orders")}
-    rels_read: list[str] = []
-    get_dependents = xlsx.get_dependents
-    monkeypatch.setattr(
-        xlsx, "get_dependents", lambda a, path: rels_read.append(path) or get_dependents(a, path)
-    )
+    paths = _record_paths_read(monkeypatch)
 
     elements = _partition(_workbook((_TABLE, drawing), parts=parts))
 
     assert _texts(elements) == [_TABLE_TEXT, *expected_texts]
     assert caplog.text.count("Skipping") == 1
     assert f"Skipping {n_skipped} unreadable drawing(s) or chart(s)" in caplog.text
-    assert rels_read.count(rels_path) == 1
+    assert paths.count(rels_path) == 1
+
+
+@pytest.mark.parametrize("find_subtable", [True, False])
+@pytest.mark.parametrize("include_header", [True, False])
+def test_cells_are_released_before_drawings_are_read(
+    monkeypatch: pytest.MonkeyPatch, find_subtable: bool, include_header: bool
+):
+    """A large worksheet and a large drawing are not in memory at the same time."""
+    frames: list[weakref.ref[Any]] = []
+    released: list[bool] = []
+    parse, read = xlsx.ExcelWorkbookReader.parse, xlsx._DrawingReader.read
+
+    def parse_and_watch(self: Any, *args: Any, **kwargs: Any) -> Any:
+        frame = parse(self, *args, **kwargs)
+        frames.append(weakref.ref(frame))
+        return frame
+
+    def check_and_read(self: Any, sheet_name: str) -> Any:
+        released.append(all(frame() is None for frame in frames))
+        return read(self, sheet_name)
+
+    monkeypatch.setattr(xlsx.ExcelWorkbookReader, "parse", parse_and_watch)
+    monkeypatch.setattr(xlsx._DrawingReader, "read", check_and_read)
+    sheet = (_TWO_TABLES, _drawing(_at(1, _shape("Note"))))
+
+    elements = _partition(
+        _workbook(sheet, sheet), find_subtable=find_subtable, include_header=include_header
+    )
+
+    assert _texts(elements).count("Note") == 2
+    assert len(frames) == 2
+    assert released == [True, True]
 
 
 def test_position_is_read_once_for_an_anchor_with_many_shapes(monkeypatch: pytest.MonkeyPatch):
@@ -683,13 +756,14 @@ def test_xml_is_limited_for_a_part_and_for_the_whole_workbook(
 @pytest.mark.parametrize(
     ("limit", "expected_texts", "read", "sheets_with_a_warning"),
     [
-        (6, [_TABLE_TEXT, "A", "B", "C", _TABLE_TEXT, "D", "Orders", _TABLE_TEXT, "F"], "123", "3"),
-        (5, [_TABLE_TEXT, "A", "B", "C", _TABLE_TEXT, "D", "Orders", _TABLE_TEXT], "12", "23"),
-        (4, [_TABLE_TEXT, "A", "B", "C", _TABLE_TEXT, "D", _TABLE_TEXT], "12", "23"),
-        (2, [_TABLE_TEXT, "A", "B", _TABLE_TEXT, _TABLE_TEXT], "1", "123"),
+        (25, [_TABLE_TEXT, "A", "B", "C", _TABLE_TEXT, "D", "Orders", _TABLE_TEXT, "F"], "123", ""),
+        (21, [_TABLE_TEXT, "A", "B", "C", _TABLE_TEXT, "D", "Orders", _TABLE_TEXT], "12", "3"),
+        (20, [_TABLE_TEXT, "A", "B", "C", _TABLE_TEXT, "D", _TABLE_TEXT], "12", "23"),
+        (10, [_TABLE_TEXT, "A", "B", "C", _TABLE_TEXT, _TABLE_TEXT], "1", "23"),
+        (6, [_TABLE_TEXT, "A", "B", _TABLE_TEXT, _TABLE_TEXT], "1", "123"),
     ],
 )
-def test_paragraphs_in_drawings_are_limited_for_the_whole_workbook(
+def test_objects_in_drawings_are_limited_for_the_whole_workbook(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     limit: int,
@@ -697,8 +771,10 @@ def test_paragraphs_in_drawings_are_limited_for_the_whole_workbook(
     read: str,
     sheets_with_a_warning: str,
 ):
-    """The cells and the paragraphs before the limit are kept, and no drawing is read after it."""
+    """The cells and the text before the limit are kept, and no drawing is read after it."""
+    # -- 10 objects: 2 anchors, 2 shapes, and 3 paragraphs with a run --
     first = _drawing(_at(1, _shape("A", "B")), _at(2, _shape("C")))
+    # -- 11 objects: 4 for "D", and an anchor, frame, relationship, chart, title, paragraph, run --
     second = _drawing(_at(1, _shape("D")), _at(2, _chart_frame()))
     third = _drawing(_at(1, _shape("F")))
     parts = {
@@ -707,17 +783,97 @@ def test_paragraphs_in_drawings_are_limited_for_the_whole_workbook(
     }
     content = _workbook((_TABLE, first), (_TABLE, second), (_TABLE, third), parts=parts)
     paths = _record_paths_read(monkeypatch)
-    monkeypatch.setattr(xlsx, "_MAX_DRAWING_PARAGRAPHS_PER_WORKBOOK", limit)
+    monkeypatch.setattr(xlsx, "_MAX_DRAWING_OBJECTS_PER_WORKBOOK", limit)
 
     assert _texts(_partition(content)) == expected_texts
-    assert [path for path in paths if "drawings" in path] == [
+    assert [path for path in paths if path.startswith("xl/drawings/drawing")] == [
         f"xl/drawings/drawing{number}.xml" for number in read
     ]
     warnings = [message for message in caplog.messages if message.startswith("Skipping")]
     assert len(warnings) == len(sheets_with_a_warning)
     for number, warning in zip(sheets_with_a_warning, warnings):
         assert f"Sheet {number}" in warning
-        assert "the limit for paragraphs in drawings is reached" in warning
+        assert "the limit for objects in drawings is reached" in warning
+
+
+def test_text_before_the_limit_is_kept_and_no_part_is_read_after_it(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    drawing = _drawing(_at(1, _shape("Note")), _at(2, _chart_frame()))
+    parts = {
+        "xl/drawings/_rels/drawing1.xml.rels": _rels(rId1="../charts/chart1.xml"),
+        "xl/charts/chart1.xml": _chart("Orders", "Branch", "Amount"),
+    }
+    content = _workbook((_TABLE, drawing), parts=parts)
+    paths = _record_paths_read(monkeypatch)
+
+    # -- the limit is reached in the title of the second axis --
+    monkeypatch.setattr(xlsx, "_MAX_DRAWING_OBJECTS_PER_WORKBOOK", 16)
+    assert _texts(_partition(content)) == [_TABLE_TEXT, "Note", "Orders", "Branch"]
+
+    # -- the last object is the frame of the chart --
+    paths.clear()
+    monkeypatch.setattr(xlsx, "_MAX_DRAWING_OBJECTS_PER_WORKBOOK", 6)
+    assert _texts(_partition(content)) == [_TABLE_TEXT, "Note"]
+    assert paths == ["xl/drawings/drawing1.xml"]
+
+
+@pytest.mark.parametrize(
+    "without_text",
+    [
+        _at(2, "") * 50,
+        _at(2, "<xdr:sp/>" * 50),
+        _at(2, _group() * 50),
+        _at(2, "<mc:AlternateContent/>" * 50),
+        _at(2, _shape(*["<a:p></a:p>"] * 50)),
+        _at(2, _shape("<a:p>" + "<a:r/>" * 50 + "</a:p>")),
+        _at(2, _chart_frame("unknown") * 50),
+        _at(2, _chart_frame("rId1")),
+        _at(2, _chart_frame("rId2")),
+        _at(2, _chart_frame("rId3")),
+    ],
+    ids=[
+        "anchors",
+        "shapes",
+        "groups",
+        "alternate contents",
+        "paragraphs",
+        "runs",
+        "broken charts",
+        "axes",
+        "chart titles",
+        "charts",
+    ],
+)
+def test_objects_without_text_count_for_the_limit(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, without_text: str
+):
+    drawing = _drawing(_at(1, _shape("Before")), without_text, _at(3, _shape("After")))
+    parts = {
+        "xl/drawings/_rels/drawing1.xml.rels": _rels(
+            **{f"rId{n}": f"../charts/chart{n}.xml" for n in (1, 2, 3)}
+        ),
+        "xl/charts/chart1.xml": _chart().replace(
+            "<c:plotArea>", "<c:plotArea>" + "<c:valAx/>" * 50
+        ),
+        "xl/charts/chart3.xml": _chart().replace("<c:chart>", "<c:chart/>" * 50 + "<c:chart>"),
+        "xl/charts/chart2.xml": _chart().replace("<c:chart>", "<c:chart>" + "<c:title/>" * 50),
+    }
+    second = _drawing(_at(1, _shape("Next sheet")))
+    content = _workbook((_TABLE, drawing), (_TABLE, second), parts=parts)
+    assert _texts(_partition(content)) == [
+        *[_TABLE_TEXT, "Before", "After"],
+        *[_TABLE_TEXT, "Next sheet"],
+    ]
+    caplog.clear()
+    paths = _record_paths_read(monkeypatch)
+    monkeypatch.setattr(xlsx, "_MAX_DRAWING_OBJECTS_PER_WORKBOOK", 50)
+
+    assert _texts(_partition(content)) == [_TABLE_TEXT, "Before", _TABLE_TEXT]
+    assert "xl/drawings/drawing2.xml" not in paths
+    warnings = [message for message in caplog.messages if message.startswith("Skipping")]
+    assert len(warnings) == 2
+    assert "the limit for objects in drawings is reached" in warnings[1]
 
 
 @pytest.mark.parametrize(
@@ -743,7 +899,11 @@ def test_chart_shown_by_many_frames_is_read_once(
     assert _texts(_partition(content)) == [
         text for n in range(n_frames) for text in (f"{n}", *titles)
     ]
-    assert paths == ["xl/drawings/drawing1.xml", "xl/charts/chart1.xml"]
+    assert paths == [
+        "xl/drawings/drawing1.xml",
+        "xl/drawings/_rels/drawing1.xml.rels",
+        "xl/charts/chart1.xml",
+    ]
     assert caplog.text.count("Skipping 500 unreadable drawing(s) or chart(s)") == n_warnings
 
     # -- each frame still counts for the size limit, because it repeats the titles --
@@ -758,7 +918,8 @@ def _record_paths_read(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     read_xml = xlsx._DrawingReader._read_xml
 
     def record_and_read(self: Any, path: str) -> Any:
-        paths.append(path)
+        if self._objects_left:
+            paths.append(path)
         return read_xml(self, path)
 
     monkeypatch.setattr(xlsx._DrawingReader, "_read_xml", record_and_read)
