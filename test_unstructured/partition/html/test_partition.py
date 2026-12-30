@@ -425,6 +425,41 @@ def test_partition_html_from_url_reads_a_UTF_8_page_that_declares_no_charset(saf
     assert [e.text for e in elements] == ["Café menü", text]
 
 
+@pytest.mark.parametrize(
+    ("charset", "suffix", "expected"),
+    [
+        ("TIS-620", b"\x80", "€"),
+        ("Windows-874", b"\x80", "€"),
+        ("ISO-8859-11", b"\x80", "€"),
+        # -- 0x81 is defined in TIS-620 but not in Windows-874. --
+        ("tis-620", b"\x81", "\x81"),
+        ("windows-874", b"\x81", "\ufffd"),
+    ],
+)
+def test_partition_html_prefers_the_thai_http_charset_to_the_meta_tag(
+    safe_get_: Mock, charset: str, suffix: bytes, expected: str
+):
+    """The header governs decoding even when the document names another charset."""
+    page = '<meta charset="windows-1252"><p>ราคา: 5 '.encode("cp874") + suffix + b"</p>"
+    safe_get_.return_value = http_response(page, f'text/html; charset="{charset}"')
+
+    elements = partition_html(url="https://example.com")
+
+    assert [e.text for e in elements] == [f"ราคา: 5 {expected}"]
+
+
+def test_explicit_encoding_overrides_a_thai_http_charset(safe_get_: Mock):
+    """The caller can still correct a server's charset."""
+    text = "ราคา: 5 €"
+    safe_get_.return_value = http_response(
+        f"<p>{text}</p>".encode("utf-8"), "text/html; charset=windows-874"
+    )
+
+    elements = partition_html(url="https://example.com", encoding="utf-8")
+
+    assert [e.text for e in elements] == [text]
+
+
 def test_partition_html_from_url_decodes_with_an_explicit_encoding(safe_get_: Mock):
     text = "It’s a naïve “quote” — résumé…"
     safe_get_.return_value = http_response(f"<p>{text}</p>".encode("cp1252"), "text/html")

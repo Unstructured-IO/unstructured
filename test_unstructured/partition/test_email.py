@@ -44,6 +44,7 @@ from unstructured.partition.auto import _PartitionerLoader, partition
 from unstructured.partition.email import (
     EmailPartitioningContext,
     _AttachmentPartitioner,  # pyright: ignore[reportPrivateUsage]
+    _declared_encoding,
     _unwrap_flowed_text,  # pyright: ignore[reportPrivateUsage]
     partition_email,
 )
@@ -402,6 +403,41 @@ def test_partition_email_reads_gbk_text_in_a_text_attachment_labelled_as_gb2312(
 
     attached = [e.text for e in elements if e.metadata.filename == "notes.txt"]
     assert attached == ["朱镕基总理访问东京"]
+
+
+@pytest.mark.parametrize("charset", ["TIS-620", "Windows-874", "ISO-8859-11"])
+@pytest.mark.parametrize("subtype", ["plain", "html"])
+def test_partition_email_reads_thai_text_in_the_declared_mime_charset(charset: str, subtype: str):
+    """Thai MIME charsets preserve Windows punctuation even with a conflicting meta tag."""
+    text = "“ราคา” 5 €"
+    body = text if subtype == "plain" else f'<meta charset="windows-1252"><p>{text}</p>'
+    msg = EmailMessage()
+    msg.set_content(body.encode("cp874"), maintype="text", subtype=subtype, cte="base64")
+    msg.set_param("charset", charset)
+
+    assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == text
+
+
+@pytest.mark.parametrize("charset", ["tis-620", "windows-874"])
+def test_thai_mime_charset_takes_precedence_over_an_html_attachment_declaration(charset: str):
+    """An attachment's MIME header takes priority over its own meta tag."""
+    msg = EmailMessage()
+    msg.set_content("See the attached file.")
+    content = '<meta charset="windows-1252"><p>ราคา: 5 €</p>'.encode("cp874")
+    msg.add_attachment(content, maintype="text", subtype="html", filename="notes.html")
+    next(msg.iter_attachments()).set_param("charset", charset)
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()), process_attachments=True)
+
+    assert [e.text for e in elements if e.metadata.filename == "notes.html"] == ["ราคา: 5 €"]
+
+
+@pytest.mark.parametrize("charset", ["tis-620", "windows-874", "cp874"])
+def test_html_only_thai_labels_are_not_used_for_xml_attachments(charset: str):
+    """The HTML labels must not extend the XML declaration allowlist."""
+    content = f'<?xml version="1.0" encoding="{charset}"?><a>ราคา: 5 €</a>'.encode("cp874")
+
+    assert _declared_encoding(content, "xml") is None
 
 
 @pytest.mark.parametrize("charset", ["iso-8859-1", "latin1"])

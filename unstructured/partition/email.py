@@ -28,10 +28,12 @@ from unstructured.file_utils.encoding import (
     HTML_CODEC_SUPERSETS,
     HTML_DECLARED_CODECS,
     XML_DECLARED_CODECS,
+    decode_thai_text,
     detect_file_encoding,
     find_html_declared_encoding,
     find_xml_declared_encoding,
     lookup_html_codec,
+    thai_header_codec,
 )
 from unstructured.file_utils.model import FileType
 from unstructured.logger import logger
@@ -137,6 +139,9 @@ def _declared_encoding(document: bytes, subtype: str) -> str | None:
 def _part_content(part: MIMEPart) -> str | bytes | Message:
     """Read MIME content, detecting text encoding if its charset name is unknown.
 
+    Thai plain text and HTML with a MIME charset of TIS-620, ISO-8859-11 or Windows-874
+    use Windows-874 when possible, just like HTML pages declaring these encodings.
+
     Korean mail clients label text written in code page 949 as `ks_c_5601-1987` or `euc-kr`.
     Python reads those labels as strict EUC-KR (KS X 1001), which lacks most Hangul syllables
     (8,822 of 11,172, such as "똠" or "뷁"), so each of them became U+FFFD. Such text is decoded
@@ -166,6 +171,15 @@ def _part_content(part: MIMEPart) -> str | bytes | Message:
     UTF-8. Other encodings cannot be told apart reliably, so their bytes are still replaced.
     """
     charset = part.get_content_charset()
+    if (
+        charset
+        and part.get_content_type() in VALID_CONTENT_SOURCES
+        and (codec := thai_header_codec(charset))
+    ):
+        payload = part.get_payload(decode=True)
+        if isinstance(payload, bytes):
+            return decode_thai_text(payload, codec)
+
     is_text = part.get_content_maintype() == "text"
     superset = _windows_superset(charset) if is_text and charset else None
     if charset and superset:
