@@ -269,6 +269,9 @@ def test_detect_languages_fallback_does_not_truncate_language_names():
     ]
     assert detect_languages("Hi there.", language_fallback=lambda _: ["eng (US)"]) == ["eng"]
     assert detect_languages("Hi there.", language_fallback=lambda _: ["por (Brazil)"]) == ["por"]
+    assert detect_languages("Hi there.", language_fallback=lambda _: ["English-US"]) == ["eng"]
+    assert detect_languages("Hi there.", language_fallback=lambda _: ["English_US"]) == ["eng"]
+    assert detect_languages("Hi there.", language_fallback=lambda _: ["unknown-US"]) is None
     assert detect_languages("Hi there.", language_fallback=lambda _: ["en-US"]) == ["eng"]
     assert detect_languages("Hi there.", language_fallback=lambda _: ["pt_BR"]) == ["por"]
 
@@ -283,6 +286,11 @@ def test_detect_languages_fallback_does_not_truncate_language_names():
         (["en (US)"], ["eng"]),
         (["pt (BR)"], ["por"]),
         (["English (United States)"], ["eng"]),
+        (["English-US"], ["eng"]),
+        (["English_US"], ["eng"]),
+        (["Portuguese-BR"], ["por"]),
+        (["Chinese_Simplified"], ["zho"]),
+        (["Swahili-KE"], ["swa"]),
         (["Spanish (Mexico)"], ["spa"]),
         (["Chinese (Simplified)"], ["zho"]),
         (["Swahili (Kenya)"], ["swa"]),
@@ -299,7 +307,21 @@ def test_detect_languages_matches_regional_language_names(
     assert "not a valid standard language code" not in caplog.text
 
 
-@pytest.mark.parametrize("invalid_lang", ["unknown (Brazil)", "not (a language)", "ge (test)"])
+@pytest.mark.parametrize(
+    "invalid_lang",
+    [
+        "unknown (Brazil)",
+        "not (a language)",
+        "ge (test)",
+        "unknown-US",
+        "default_en",
+        "testing-123",
+        "snum_1",
+        "ge-US",
+        "English-",
+        "English ()",
+    ],
+)
 def test_detect_languages_rejects_invalid_qualified_names(
     invalid_lang: str, caplog: LogCaptureFixture
 ):
@@ -313,6 +335,8 @@ def test_apply_lang_metadata_regional_names_explicit_and_fallback():
         ("Portuguese (Brazil)", "por"),
         ("eng (US)", "eng"),
         ("por (Brazil)", "por"),
+        ("English-US", "eng"),
+        ("English_US", "eng"),
     ):
         explicit = list(
             apply_lang_metadata(
@@ -330,6 +354,30 @@ def test_apply_lang_metadata_regional_names_explicit_and_fallback():
             )
         )
         assert [e.metadata.languages for e in fallback] == [[expected]]
+
+
+def test_long_invalid_language_values_are_rejected_promptly():
+    import time
+
+    long_invalid = "a" + " " * 100_000 + "b"
+    text = "This text is long enough to skip the rule for short text."
+    elements = [NarrativeText(f"Paragraph {i} with enough words.") for i in range(10)]
+
+    start = time.monotonic()
+    assert detect_languages(text, [long_invalid]) == []
+    assert detect_languages("Hi there.", language_fallback=lambda _: [long_invalid]) is None
+    assert prepare_languages_for_tesseract([long_invalid]) == "eng"
+    result = list(
+        apply_lang_metadata(
+            elements=elements,
+            languages=[long_invalid],
+            detect_language_per_element=True,
+        )
+    )
+    elapsed = time.monotonic() - start
+
+    assert [e.metadata.languages for e in result] == [[] for _ in elements]
+    assert elapsed < 1.0
 
 
 def test_apply_lang_metadata_fallback_maps_tesseract_language_names_and_locales():
