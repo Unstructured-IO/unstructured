@@ -139,15 +139,28 @@ def _without_line_breaks(word: re.Match[str]) -> str:
 
 
 class _HeaderRegistry(HeaderRegistry):
-    """Parses a header as `email.policy.default` does, after correcting its encoded-words."""
+    """Parses a header as `email.policy.default` does, after correcting its encoded-words.
+
+    Text that only looks like an encoded-word, such as part of a Message-ID or of a multipart
+    boundary, is not changed. Python does not decode it, so it is still in the parsed header.
+    """
 
     def __call__(self, name: str, value: str) -> BaseHeader:
         """The parsed header `name`, whose unparsed text is `value`."""
-        value = _ENCODED_WORD_RE.sub(_relabel_encoded_word, value)
         try:
-            return super().__call__(name, value)
+            header = super().__call__(name, value)
         except ValueError:  # -- Python rejects an address with an encoded line break in its name --
-            return super().__call__(name, _ENCODED_WORD_RE.sub(_without_line_breaks, value))
+            value = _ENCODED_WORD_RE.sub(_without_line_breaks, value)
+            header = super().__call__(name, value)
+
+        # -- Content-Type and Content-Disposition have parameters, and as text they are unparsed --
+        params = getattr(header, "params", None)
+        parsed_text = str(header) if params is None else " ".join(params.values())
+        not_decoded = {word[0] for word in _ENCODED_WORD_RE.finditer(parsed_text)}
+        corrected_value = _ENCODED_WORD_RE.sub(
+            lambda word: word[0] if word[0] in not_decoded else _relabel_encoded_word(word), value
+        )
+        return header if corrected_value == value else super().__call__(name, corrected_value)
 
 
 class _EmailPolicy(email.policy.EmailPolicy):

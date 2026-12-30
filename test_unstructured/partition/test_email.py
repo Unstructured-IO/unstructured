@@ -724,6 +724,40 @@ def test_partition_email_leaves_other_encoded_headers_unchanged(subject: str, ex
     assert partition_email(file=io.BytesIO(eml))[0].metadata.subject == expected_value
 
 
+@pytest.mark.parametrize(
+    "text", ["=?gb2312?Q?=A8=43?=", "a.=?euc-kr?B?j2M=?=", "=?iso-8859-1?q?=80?=b"]
+)
+def test_partition_email_leaves_a_message_id_that_looks_like_an_encoded_word_unchanged(text: str):
+    eml = (
+        f"Message-ID: <{text}@example.com>\r\nSubject: =?gb2312?Q?=A8=43?=\r\n\r\nHello.\r\n"
+    ).encode("ascii")
+
+    metadata = partition_email(file=io.BytesIO(eml))[0].metadata
+
+    assert metadata.email_message_id == f"{text}@example.com"
+    assert metadata.subject == "–"
+
+
+def test_partition_email_leaves_other_text_that_looks_like_an_encoded_word_unchanged():
+    # -- Python does not decode an encoded-word that touches other text in a boundary or a name --
+    text = "a=?gb2312?Q?=A8=43?=b"
+    eml = (
+        f"From: {text} <from@example.com>\r\n"
+        "MIME-Version: 1.0\r\n"
+        f'Content-Type: multipart/mixed; boundary="{text}"\r\n'
+        "\r\n"
+        f"--{text}\r\n"
+        "\r\n"
+        "Hello.\r\n"
+        f"--{text}--\r\n"
+    ).encode("ascii")
+
+    elements = partition_email(file=io.BytesIO(eml))
+
+    assert [e.text for e in elements] == ["Hello."]
+    assert elements[0].metadata.sent_from == [f"{text} <from@example.com>"]
+
+
 def test_partition_email_ignores_the_charset_label_of_an_attachment_that_is_not_text():
     # -- the label holds a NUL character, for which `codecs.lookup()` raises ValueError --
     raw = (
