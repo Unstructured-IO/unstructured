@@ -341,37 +341,50 @@ class _FileTypeDetector:
         # -- "%PDF" and "BM" are all that `filetype` looks for, but a text can start with those --
         if file_type is FileType.PDF:
             # -- a PDF header alone can be ordinary text. Require a header line and a
-            # -- cross-reference trailer near the end before overriding a declared text type.
-            # -- This is a confidence check, not a full PDF validation.
+            # -- cross-reference trailer and plausible target before overriding a text type.
+            # -- This is a confidence check, not a full PDF validation. A header-bearing text file
+            # -- with no plausible trailer can require a full reverse scan in bounded chunks.
             if not re.match(rb"%PDF-[0-9]\.[0-9][ \t]*(?:\r\n?|\n)", file_head):
                 return None
             with self._ctx.open() as file:
                 try:
                     file.seek(0, os.SEEK_END)
                     end = file.tell()
-                    # -- Ignore PDF whitespace (including NUL) after the final EOF marker. Scan
-                    # -- padding backwards in bounded chunks, stopping at the first non-padding
-                    # -- byte, then inspect only the last 1024 bytes of the logical document.
+                    # -- Find a complete trailer even if a producer appended non-PDF bytes.
+                    # -- Retain one chunk of overlap for a trailer split across two reads.
+                    overlap = b""
                     while end:
                         start = max(0, end - _PDF_TRAILER_SAMPLE_BYTES)
                         file.seek(start)
-                        chunk = file.read(end - start).rstrip(b"\x00\t\n\f\r ")
-                        if chunk:
-                            logical_end = start + len(chunk)
-                            trailer_start = max(0, logical_end - _PDF_TRAILER_SAMPLE_BYTES)
-                            file.seek(trailer_start)
-                            file_tail = file.read(logical_end - trailer_start)
-                            break
+                        chunk = file.read(end - start)
+                        window = chunk + overlap
+                        trailers = list(
+                            re.finditer(rb"[\r\n]startxref\s+([0-9]{1,20})\s+%%EOF", window)
+                        )
+                        for trailer in reversed(trailers):
+                            # -- Only inspect candidates starting in this chunk, once each. --
+                            if trailer.start() >= len(chunk):
+                                continue
+                            offset = int(trailer[1])
+                            if not 0 < offset < start + trailer.start():
+                                continue
+                            file.seek(offset)
+                            xref = file.read(
+                                min(_PDF_TRAILER_SAMPLE_BYTES, start + trailer.start() - offset)
+                            )
+                            # -- A numeric offset in ordinary prose is not enough. Require
+                            # -- a cross-reference table entry or an XRef stream object. --
+                            if re.match(rb"xref\s+\d+\s+\d+\s+\d{10}\s+\d{5}\s+[nf]\b", xref):
+                                return file_type
+                            if re.match(rb"\d+\s+\d+\s+obj\s*<<", xref) and re.search(
+                                rb"/Type\s*/XRef\b", xref.split(b"stream", 1)[0]
+                            ):
+                                return file_type
+                        overlap = chunk
                         end = start
-                    else:
-                        return None
                 finally:
                     file.seek(0)
-            return (
-                file_type
-                if re.search(rb"(?:^|[\r\n])startxref\s+[0-9]+\s+%%EOF\s*$", file_tail)
-                else None
-            )
+            return None
         if file_type is FileType.BMP:
             return file_type if b"\x00" in file_head[:14] else None
 

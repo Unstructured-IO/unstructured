@@ -19,13 +19,13 @@ def test_auto_partition_preserves_plain_text_with_pdf_marker(text: str):
 
 
 @pytest.mark.parametrize(
-    "padding",
-    [b"\x00", b" " * 2048, b"\x00\t\r\n\f " * 2048],
-    ids=["nul", "long-whitespace", "long-mixed-padding"],
+    "suffix",
+    [b"\x00", b" " * 2048, b"\x00\t\r\n\f " * 2048, b"\n<html>junk", b"x" * 8192],
+    ids=["nul", "long-whitespace", "long-mixed-padding", "html-suffix", "long-nonpadding"],
 )
-def test_auto_partition_routes_a_padded_pdf_with_a_text_header_to_pdf(padding: bytes, mocker):
+def test_auto_partition_routes_a_pdf_with_a_text_header_to_pdf(suffix: bytes, mocker):
     with open(example_doc_path("pdf/DA-1p.pdf"), "rb") as f:
-        file = io.BytesIO(f.read() + padding)
+        file = io.BytesIO(f.read() + suffix)
     partition_pdf = mocker.Mock(return_value=[Text("example PDF text")])
     get_partitioner = mocker.patch.object(_PartitionerLoader, "get", return_value=partition_pdf)
 

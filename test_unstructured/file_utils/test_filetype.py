@@ -213,6 +213,10 @@ def test_it_prefers_a_PDF_or_image_signature_to_an_asserted_text_type(
         ("text/plain", b"%PDF-1.7 is how a PDF starts.", FileType.TXT),
         ("text/markdown", b"%PDF-1.7\nThe PDF header is a line of text.", FileType.MD),
         ("text/plain", b"%PDF-1.7\n%%EOF\n", FileType.TXT),
+        ("text/plain", b"%PDF-1.7\nstartxref\n0\n%%EOF\n", FileType.TXT),
+        ("text/plain", b"%PDF-1.7\nstartxref\n9\n%%EOF\n", FileType.TXT),
+        ("text/plain", b"%PDF-1.7\nxref is a keyword.\nstartxref\n9\n%%EOF\n", FileType.TXT),
+        ("text/plain", b"%PDF-1.7\nstartxref\n99999999999999999999\n%%EOF\n", FileType.TXT),
         ("text/html; charset=utf-8", b"%PDF-1.7\n%%EOF\n" + b" " * 2048, FileType.HTML),
         (
             "text/plain",
@@ -229,11 +233,32 @@ def test_it_trusts_an_asserted_text_type_when_the_text_only_resembles_a_signatur
 
 @pytest.mark.parametrize(
     "suffix",
-    [b"", b" \t\r\n", b"\x00", b" " * 1022, b" " * 2048, b"\x00\t\r\n\f " * 2048],
-    ids=["none", "whitespace", "nul", "split-eof", "long-whitespace", "long-mixed-padding"],
+    [
+        b"",
+        b" \t\r\n",
+        b"\x00",
+        b" " * 1022,
+        b" " * 2048,
+        b"\x00\t\r\n\f " * 2048,
+        b"\n<html>junk",
+        b"x" * 8192,
+        b"\nstartxref\n42\n%%EOF\n",
+    ],
+    ids=[
+        "none",
+        "whitespace",
+        "nul",
+        "split-eof",
+        "long-whitespace",
+        "long-mixed-padding",
+        "html-suffix",
+        "long-nonpadding",
+        "misleading-trailer",
+    ],
 )
-def test_it_recognizes_a_pdf_with_a_text_type_and_a_bounded_tail(suffix: bytes):
-    with open(example_doc_path("pdf/DA-619p.pdf"), "rb") as f:
+@pytest.mark.parametrize("pdf_path", ["pdf/DA-619p.pdf", "pdf/layout-parser-paper.pdf"])
+def test_it_recognizes_a_pdf_with_a_text_type_and_a_bounded_tail(suffix: bytes, pdf_path: str):
+    with open(example_doc_path(pdf_path), "rb") as f:
         payload = f.read() + suffix
     assert len(payload) > 1024 * 1024
 
@@ -248,13 +273,10 @@ def test_it_recognizes_a_pdf_with_a_text_type_and_a_bounded_tail(suffix: bytes):
 
     file = TrackingBytesIO(payload)
     assert detect_filetype(file=file, content_type="text/html; charset=utf-8") is FileType.PDF
-    logical_end = len(payload.rstrip(b"\x00\t\n\f\r "))
-    # -- only inspect trailing padding and one bounded logical trailer, not the whole PDF --
+    # -- scan only the suffix and trailer in bounded chunks, plus xref-target checks --
     trailer_reads = file.reads[file.reads.index((0, 1024 * 1024)) + 1 :]
-    padding_size = len(payload) - logical_end
-    assert len(trailer_reads) == padding_size // 1024 + 2
-    assert all(size <= 1024 for _, size in trailer_reads)
-    assert trailer_reads[-1] == (logical_end - 1024, 1024)
+    assert len(trailer_reads) <= len(suffix) // 1024 + 4
+    assert all(0 < size <= 1024 for _, size in trailer_reads)
     assert file.tell() == 0
 
 
