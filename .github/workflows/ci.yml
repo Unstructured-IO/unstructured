@@ -242,6 +242,36 @@ jobs:
         if: always() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped'))
         run: exit 1
 
+  # The real LynxTSR model. Not part of test_unit_all: when the model files cannot be downloaded,
+  # this job fails and the unit tests do not.
+  test_lynxtsr_model:
+    if: github.event_name == 'pull_request'
+    runs-on: opensource-linux-8core
+    container:
+      image: *ci-system-deps-image
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - uses: actions/checkout@v4
+    - uses: ./.github/actions/container-cache
+      with:
+        python-version: "3.12"
+        uv-extras: --extra pdf --extra image --extra lynxtsr
+        groups: --group test
+    - name: Cache the model files
+      id: model
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/huggingface/hub/models--torvexlabs--lynxtsr
+        key: lynxtsr-model-${{ hashFiles('uv.lock') }}
+        restore-keys: lynxtsr-model-
+    - name: Test
+      env:
+        # The same lock file means the same model files, so a cache hit needs no request.
+        HF_HUB_OFFLINE: ${{ steps.model.outputs.cache-hit == 'true' && '1' || '0' }}
+      run: make test-lynxtsr-model CI=true
+
   test_ingest_src:
     strategy:
       matrix:

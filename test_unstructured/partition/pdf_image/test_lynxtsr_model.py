@@ -1,10 +1,15 @@
 """The real `lynxtsr` package and its released model files, on a table drawn here.
 
 The drawing gives the right answer: the ruling lines are the edges of the cells, and every word is
-put into a known cell. Needs the `lynxtsr` extra; the model files (48 MB) are downloaded once.
+put into a known cell.
+
+Runs only with `make test-lynxtsr-model`: it needs the `lynxtsr` extra and the model files (48 MB),
+which come from Hugging Face the first time, and the unit suite must not depend on that download.
 """
 
 from __future__ import annotations
+
+import os
 
 import pytest
 from PIL import Image, ImageDraw, ImageFont
@@ -12,7 +17,8 @@ from unstructured_inference.models import tables
 
 from unstructured.partition.pdf_image import ocr
 
-pytest.importorskip("lynxtsr")
+if os.environ.get("TEST_LYNXTSR_MODEL") != "true":
+    pytest.skip("runs with `make test-lynxtsr-model`", allow_module_level=True)
 
 # | Part   | 2025         |
 # |        | Units | Cost |
