@@ -34,7 +34,9 @@ from test_unstructured.unit_utils import (
     property_mock,
 )
 from unstructured.chunking.title import chunk_by_title
+from unstructured.documents.coordinates import PointSpace
 from unstructured.documents.elements import (
+    CoordinatesMetadata,
     Element,
     ElementMetadata,
     EmailAddress,
@@ -2516,6 +2518,62 @@ def _saved(prs: Any) -> io.BytesIO:
     prs.save(file)
     file.seek(0)
     return file
+
+
+@pytest.mark.parametrize("kind", ["chart", "smart_art", "picture", "picture_with_coordinates"])
+def test_pptx_coordinates_for_graphic_frames_and_pictures(kind: str, mocker: MockFixture):
+    prs = pptx.Presentation()
+    prs.slide_width, prs.slide_height = Inches(10), Inches(7.5)
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    supplied = ((1.0, 4.0), (1.0, 2.0), (3.0, 2.0), (3.0, 4.0))
+    if kind == "chart":
+        data = CategoryChartData()
+        data.categories = ["East"]
+        data.add_series("Sales", (3,))
+        slide.shapes.add_chart(
+            XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(1), Inches(2), Inches(3), Inches(1), data
+        )
+    elif kind == "smart_art":
+        _add_smart_art(
+            slide,
+            points=[_smart_art_point("doc", type_="doc"), _smart_art_point("p1", _run("Sales"))],
+            connections=[_smart_art_connection("doc", "p1", 0)],
+        )
+        frame = slide.shapes[0]
+        frame.left, frame.top, frame.width, frame.height = map(Inches, (1, 2, 3, 1))
+    else:
+
+        class PicturePartitioner:
+            @classmethod
+            def iter_elements(
+                cls, picture: Picture, opts: PptxPartitionerOptions
+            ) -> Iterator[Element]:
+                image = Image("Sales")
+                if kind == "picture_with_coordinates":
+                    image.metadata.coordinates = CoordinatesMetadata(
+                        points=supplied, system=PointSpace(width=5, height=5)
+                    )
+                yield image
+
+        mocker.patch.object(PptxPartitionerOptions, "_PicturePartitionerCls", PicturePartitioner)
+        slide.shapes.add_picture(
+            example_doc_path("img/english-and-korean.png"),
+            Inches(1),
+            Inches(2),
+            Inches(3),
+            Inches(1),
+        )
+
+    (element,) = partition_pptx(file=_saved(prs), include_coordinates=True, languages=["eng"])
+
+    coordinates = element.metadata.coordinates
+    assert coordinates is not None
+    if kind == "picture_with_coordinates":
+        assert coordinates.points == supplied
+        assert coordinates.system == PointSpace(width=5, height=5)
+    else:
+        assert coordinates.points == ((72, 396), (72, 324), (288, 324), (288, 396))
+        assert coordinates.system == PointSpace(width=720, height=540)
 
 
 def test_partition_pptx_reads_smart_art_in_outline_order():
