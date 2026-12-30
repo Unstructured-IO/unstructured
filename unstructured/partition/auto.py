@@ -188,7 +188,7 @@ def partition(
             request_timeout=request_timeout,
         )
         encoding = encoding or declared_encoding
-        if kwargs.get("resolve_relative_urls"):
+        if kwargs.get("resolve_relative_urls") and file_type in (FileType.HTML, FileType.MD):
             kwargs["_document_url"] = getattr(file, "document_url", url)
     else:
         if headers != {}:

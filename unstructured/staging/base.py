@@ -808,6 +808,8 @@ def _fix_metadata_field_precision(elements: Iterable[Element]) -> list[Element]:
 def _get_metadata_table_fieldnames() -> list[str]:
     metadata_fields = list(ElementMetadata.__annotations__.keys())
     metadata_fields.remove("coordinates")
+    # -- optional column, see `_get_table_fieldnames()` --
+    metadata_fields.remove("section_title")
     metadata_fields.extend(
         [
             "sender",
@@ -899,11 +901,19 @@ def flatten_dict(
 
 
 def _get_table_fieldnames(rows: list[dict[str, Any]]):
-    return list(TABLE_FIELDNAMES)
+    fieldnames = list(TABLE_FIELDNAMES)
+    # -- only present when chunking recorded it, and last so the other columns do not move --
+    if any(row["metadata"].get("section_title") for row in rows):
+        fieldnames.append("section_title")
+    return fieldnames
 
 
 def convert_to_csv(elements: Iterable[Element]) -> str:
-    """Convert `elements` to CSV format."""
+    """Convert `elements` to CSV format.
+
+    The last column is `section_title` when at least one element has a value for it. Otherwise that
+    column is left out, so two exports can have a different number of columns.
+    """
     rows: list[dict[str, Any]] = elements_to_dicts(elements)
     table_fieldnames = _get_table_fieldnames(rows)
     # NOTE(robinson) - flatten metadata and add it to the table
@@ -956,6 +966,7 @@ def get_default_pandas_dtypes() -> dict[str, Any]:
         "sent_to": object,  # Optional[list[str]]
         "subject": pd.StringDtype(),  # Optional[str]  # type: ignore
         "section": pd.StringDtype(),  # Optional[str]  # type: ignore
+        "section_title": pd.StringDtype(),  # Optional[str]  # type: ignore
         "header_footer_type": pd.StringDtype(),  # Optional[str]  # type: ignore
         "emphasized_text_contents": object,  # Optional[list[str]]
         "emphasized_text_tags": object,  # Optional[list[str]]

@@ -114,6 +114,8 @@ def partition_html(
     resolve_relative_urls
         Resolve link and image URLs against the first HTML base URL or the final response URL.
         Defaults to False, preserving relative values. Resolution does not fetch linked resources.
+        A base longer than 2,048 characters or a resolution that would exceed 8,000,000 added
+        URL characters across the document leaves the original reference unchanged.
     """
     # -- parser rejects an empty str, nip that edge-case in the bud here --
     if text is not None and text.strip() == "" and not file and not filename and not url:
@@ -181,6 +183,7 @@ class HtmlPartitionerOptions:
         self._resolve_relative_urls = resolve_relative_urls
         self._document_url = url
         self._base_cache: dict[str, str | None] = {}
+        self._remaining_url_growth = 8_000_000
 
     @cached_property
     def detection_origin(self) -> str | None:
@@ -195,7 +198,7 @@ class HtmlPartitionerOptions:
         if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", reference):
             return value
         # Limit amplification when a document has many short relative links.
-        if len(base_href) > 8192 or len(self._document_url or "") > 8192:
+        if len(base_href) > 2048 or len(self._document_url or "") > 2048:
             return value
         if base_href not in self._base_cache:
             self._base_cache.clear()
@@ -203,7 +206,7 @@ class HtmlPartitionerOptions:
             try:
                 base = urljoin(self._document_url or "", base_href.strip(" \t\r\n\f"))
                 parsed = urlsplit(base)
-                if parsed.scheme in ("http", "https") and parsed.hostname and len(base) <= 8192:
+                if parsed.scheme in ("http", "https") and parsed.hostname and len(base) <= 2048:
                     _ = parsed.port  # Validate the port even if the reference has no authority.
                     self._base_cache[base_href] = base
             except ValueError:
@@ -214,6 +217,10 @@ class HtmlPartitionerOptions:
         try:
             resolved = urljoin(base, reference)
             _ = urlsplit(resolved).port
+            growth = max(0, len(resolved) - len(value))
+            if growth > self._remaining_url_growth:
+                return value
+            self._remaining_url_growth -= growth
             return resolved
         except ValueError:
             return value
