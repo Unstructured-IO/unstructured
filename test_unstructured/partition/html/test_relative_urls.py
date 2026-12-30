@@ -180,6 +180,7 @@ def test_downloaded_links_use_final_url(route, monkeypatch):
         encoding="utf-8",
         headers={"Content-Type": content_type + "; charset=utf-8"},
         content=body,
+        text=body.decode("utf-8"),
     )
     monkeypatch.setattr(module, "safe_get", lambda *args, **kwargs: response)
     elements = partitioner(
