@@ -143,6 +143,66 @@ def test_empty_link_keeps_the_word_boundary(version: Literal["v1", "v2"], withdr
     assert all('href="old"' not in (e.metadata.text_as_html or "") for e in elements)
 
 
+@pytest.mark.parametrize("version", ["v1", "v2"])
+@pytest.mark.parametrize(
+    ("before", "after", "expected"),
+    [
+        ("Submit", ", then continue.", "Submit, then continue."),
+        ("Submit", "!", "Submit!"),
+        ("Submit (", "today).", "Submit (today)."),
+        ("Submit<!-- -->", "today.", "Submit today."),
+        ("Submit", "<!-- -->today.", "Submit today."),
+        ("Submit<!-- left -->", "<!-- right -->today.", "Submit today."),
+        ("Submit<!-- -->", "<!-- -->, then continue.", "Submit, then continue."),
+        ("Submit<span><b>", "</b></span>today.", "Submit today."),
+        ("Submit<span>", "</span>today.", "Submit today."),
+        ("Submit<span><b>", "</b></span>, then continue.", "Submit, then continue."),
+        ("<b>Submit</b><!-- -->", "<!-- --><i>today.</i>", "Submit today."),
+        ("Submit,", "then continue.", "Submit, then continue."),
+        ("“Submit", "” today.", "“Submit” today."),
+        ("<code>Submit</code>", "today.", "Submit today."),
+    ],
+)
+def test_empty_link_uses_visible_text_on_both_sides(
+    version: Literal["v1", "v2"], before: str, after: str, expected: str
+) -> None:
+    """Comments and inline markup do not separate words or require a space before punctuation."""
+    link = '<a href="old"> <span><b><s>old</s></b></span> </a>'
+    html = f'<div class="Page"><p>{before}{link}{after}</p></div>'
+
+    elements = partition_html(text=html, html_parser_version=version, skip_strikethrough=True)
+
+    assert [e.text for e in elements if e.text] == [expected]
+    assert all('href="old"' not in (e.metadata.text_as_html or "") for e in elements)
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "separator"),
+    [
+        ("<b>Submit</b>", "<i>, then continue.</i>", ""),
+        ("<b>Submit </b>", "<!-- -->today.", ""),
+        ("Submit<!-- -->", "<em> today.</em>", ""),
+        ("Submit", "<br/>today.", ""),
+        ("", "Submit", ""),
+        ("Submit", "", ""),
+        ("Submit", "today", " "),
+    ],
+)
+def test_only_one_separator_between_visible_words(before: str, after: str, separator: str) -> None:
+    """Do not add spaces at the ends of a run, around a line break or next to existing spaces."""
+    links = '<a href="old"> <s>x</s> </a>' * 3
+    result = remove_tags_from_html_content(before + links + after, ["s"])
+    assert result == before + separator + after
+
+
+def test_filter_leaves_other_empty_links_alone() -> None:
+    """A named anchor without a struck descendant can still be a navigation target."""
+    anchor = '<a id="target"></a>'
+    html = f'Submit{anchor}<a href="old"> <s>old</s> </a>today.'
+
+    assert remove_tags_from_html_content(html, ["s"]) == f"Submit{anchor} today."
+
+
 def test_identical_struck_links_do_not_add_extra_spaces() -> None:
     """Whitespace next to a link already separates the words on that side."""
     link = '<a href="old"> <b><s>old</s></b> </a>'
@@ -233,11 +293,21 @@ def test_nested_links_keep_content_and_word_boundaries(remaining: str, expected:
     assert remove_tags_from_html_content(html, ["s"]) == f"Submit{expected}today"
 
 
-def test_affected_links_do_not_rescan_nested_content(monkeypatch: pytest.MonkeyPatch) -> None:
-    depth, count = 80, 100
+@pytest.mark.parametrize(("depth", "count"), [(80, 100), (160, 200)])
+def test_affected_links_do_not_rescan_nested_content(
+    depth: int, count: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Count the direct child scans as well as BeautifulSoup's descendant searches."""
     html = '<a href="keep"><s>old</s>' * depth + "<b>text</b>" * count + "</a>" * depth
-    visits = 0
+    visits = child_visits = 0
     descendants = Tag.descendants
+    children = Tag.children
+
+    def counted_children(tag: Tag) -> Iterator[object]:
+        nonlocal child_visits
+        for child in children.__get__(tag):
+            child_visits += 1
+            yield child
 
     def counted_descendants(tag: Tag) -> Iterator[object]:
         nonlocal visits
@@ -246,7 +316,10 @@ def test_affected_links_do_not_rescan_nested_content(monkeypatch: pytest.MonkeyP
             yield child
 
     monkeypatch.setattr(Tag, "descendants", property(counted_descendants))
+    monkeypatch.setattr(Tag, "children", property(counted_children))
     result = remove_tags_from_html_content(html, ["s"])
 
     assert result == html.replace("<s>old</s>", "")
-    assert visits <= 4 * (3 * depth + 2 * count)
+    size = 3 * depth + 2 * count
+    assert visits <= 4 * size
+    assert 0 < child_visits <= size

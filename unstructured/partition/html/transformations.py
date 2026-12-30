@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 from typing import Sequence, Type
+from unicodedata import category
 
-from bs4 import BeautifulSoup, Comment, Tag
+from bs4 import BeautifulSoup, Comment, NavigableString, PageElement, Tag
 
 from unstructured.documents import elements, ontology
 from unstructured.documents.html_sanitization import sanitize_attributes
@@ -20,17 +21,25 @@ from unstructured.partition.common.metadata import (
 RECURSION_LIMIT = 50
 STRIKETHROUGH_TAGS = ("s", "strike", "del")
 _LINK_FORMATTING_TAGS = {
+    "abbr",
     "b",
+    "cite",
+    "code",
     "em",
     "font",
     "i",
+    "kbd",
     "mark",
+    "q",
+    "samp",
     "small",
     "span",
     "strong",
     "sub",
     "sup",
+    "tt",
     "u",
+    "var",
 }
 
 
@@ -483,30 +492,87 @@ def remove_headers_and_footers_from_html_content(html_content: str) -> str:
     return remove_tags_from_html_content(html_content, ["header", "footer"])
 
 
-def _remove_empty_link(link: Tag) -> None:
-    """Drop a link containing only empty formatting, preserving a word boundary if needed."""
-    has_space = False
-    pending = list(link.contents)
-    while pending:
-        child = pending.pop()
-        if isinstance(child, Tag):
-            # -- A surviving link or image is content. Only descend into formatting wrappers. --
-            if child.name not in _LINK_FORMATTING_TAGS:
-                return
-            pending.extend(child.contents)
-        elif type(child) in Tag.MAIN_CONTENT_STRING_TYPES and child:
-            if str(child).strip():
-                return
-            has_space = True
+def _empty_links(soup: Tag, omitted: set[int]) -> dict[int, bool]:
+    """Map emptied links and their empty inline wrappers to whether they held whitespace.
 
-    before, after = link.previous_sibling, link.next_sibling
-    separated = (isinstance(before, str) and before[-1:].isspace()) or (
-        isinstance(after, str) and after[:1].isspace()
-    )
-    if has_space and not separated:
-        link.replace_with(" ")
-    else:
-        link.decompose()
+    Work from the inside out. Each tag examines only its direct children, including when
+    the parser preserves nested links. An unaffected link or an image counts as content.
+    """
+    empty: dict[int, bool] = {}
+    struck: set[int] = set()
+    links: dict[int, bool] = {}
+    for tag in reversed(soup.find_all(["a", *_LINK_FORMATTING_TAGS])):
+        has_space = has_strike = wraps_link = False
+        for child in tag.children:
+            if isinstance(child, Tag):
+                key = id(child)
+                if key in omitted:
+                    has_strike |= child.name in STRIKETHROUGH_TAGS
+                elif key in empty:
+                    has_space |= empty[key]
+                    has_strike |= key in struck
+                    wraps_link |= key in links
+                else:
+                    break
+            elif type(child) in Tag.MAIN_CONTENT_STRING_TYPES and child:
+                if str(child).strip():
+                    break
+                has_space = True
+        else:
+            if tag.name == "a" and not has_strike:
+                continue
+            empty[id(tag)] = has_space
+            if has_strike:
+                struck.add(id(tag))
+            if tag.name == "a" or wraps_link:
+                links[id(tag)] = has_space
+
+    return links
+
+
+def _filtered_html(soup: Tag, omitted: set[int], links: dict[int, bool]) -> str:
+    """Keep at most one space from a run of removed links between visible text.
+
+    Remember its original position across inline tags and comments. Each gap is resolved
+    once, without searching backwards or forwards from each link.
+    """
+    output: list[PageElement] = []
+    pending: list[PageElement | None] = list(reversed(soup.contents))
+    gap: tuple[int, Tag | None] | None = None
+    can_end_word = False
+    while pending:
+        node = pending.pop()
+        if node is None:  # -- end of a block --
+            can_end_word, gap = False, None
+            continue
+        if id(node) in omitted:
+            continue
+        if id(node) in links:
+            if links[id(node)] and can_end_word and gap is None:
+                gap = len(output), node.parent
+            continue
+        if isinstance(node, Tag):
+            if node.name != "a" and node.name not in _LINK_FORMATTING_TAGS:
+                can_end_word, gap = False, None
+                pending.append(None)
+            pending.extend(reversed(node.contents))
+        elif type(node) in Tag.MAIN_CONTENT_STRING_TYPES and node:
+            text = str(node)
+            if (
+                gap is not None
+                and not text[0].isspace()
+                and category(text[0]) not in {"Pe", "Pf"}  # closing brackets and quotes
+                and text[0] not in ",.;:!?%…。，、！？：；"
+            ):
+                index, parent = gap
+                space = NavigableString(" ")
+                space.parent = parent
+                output.insert(index, space)
+            gap = None
+            can_end_word = not text[-1].isspace() and category(text[-1]) not in {"Ps", "Pi"}
+        output.append(node)
+
+    return soup.decode(iterator=iter(output))
 
 
 def remove_tags_from_html_content(html_content: str, tags: Sequence[str]) -> str:
@@ -516,26 +582,11 @@ def remove_tags_from_html_content(html_content: str, tags: Sequence[str]) -> str
     if not matches:
         return html_content
 
-    # -- Mark each shared ancestor once. Distinct BeautifulSoup tags can compare equal. --
-    affected_ancestors: set[int] = set()
-    for tag in matches:
-        # -- a nested one is already gone with the tag that contained it --
-        if tag.decomposed:
-            continue
-        if tag.name in STRIKETHROUGH_TAGS:
-            for parent in tag.parents:
-                if id(parent) in affected_ancestors:
-                    break
-                affected_ancestors.add(id(parent))
-        tag.decompose()
-
-    # -- The HTML parser can preserve nested links. An inner removal may empty its parent. --
-    if affected_ancestors:
-        for link in reversed(soup.find_all("a")):
-            if id(link) in affected_ancestors:
-                _remove_empty_link(link)
-
-    return str(soup)
+    # -- Distinct BeautifulSoup tags can compare equal. Track their identities instead. --
+    omitted = {id(tag) for tag in matches}
+    filter_links = any(t.name in STRIKETHROUGH_TAGS for t in matches)
+    links = _empty_links(soup, omitted) if filter_links else {}
+    return _filtered_html(soup, omitted, links)
 
 
 def remove_empty_divs_from_html_content(html_content: str) -> str:
