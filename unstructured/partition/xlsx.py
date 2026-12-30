@@ -1119,33 +1119,44 @@ class _DrawingReader:
     def __init__(self, reader: ExcelWorkbookReader):
         self._book = reader._reader.book
         self._bytes_left = _MAX_DRAWING_BYTES_PER_WORKBOOK
+        self._n_skipped = 0
+        self._first_skipped: tuple[str, str] | None = None
 
     def read(self, sheet_name: str) -> list[tuple[int, type[Text], str]]:
         """The worksheet row, from 0, the element type and the text of each paragraph, in order."""
         if isinstance(self._book, xlrd.book.Book):
             return []
+        archive = self._book._archive
         rels_path = get_rels_path(self._book[sheet_name]._worksheet_path)
-        if rels_path not in self._book._archive.NameToInfo:
+        if rels_path not in archive.NameToInfo:
             return []
-        path = rels_path
-        try:
-            # -- a worksheet has at most one drawing, which holds all of its shapes and charts --
-            rel = next(self._read_rels(rels_path).find(SpreadsheetDrawing._rel_type), None)
-            if rel is None:
-                return []
-            path = rel.target
-            paragraphs = sorted(self._iter_paragraphs(path), key=itemgetter(0))
-        except Exception as e:
-            logger.warning("Skipping unreadable XLSX drawing %s: %r", path, e)
-            return []
+        self._n_skipped, self._first_skipped = 0, None
+        paragraphs: list[tuple[tuple[int, int], type[Text], str]] = []
+        # -- openpyxl has already parsed these relationships, so they don't count for the limits --
+        rels = get_dependents(archive, rels_path).find(SpreadsheetDrawing._rel_type)
+        for path in dict.fromkeys(rel.target for rel in rels):
+            try:
+                paragraphs += list(self._iter_paragraphs(path))
+            except Exception as e:
+                self._skip(path, e)
+        if self._first_skipped:
+            logger.warning(
+                "Skipping %d unreadable drawing(s) or chart(s) on worksheet %r. First in %r: %s",
+                self._n_skipped,
+                sheet_name,
+                *self._first_skipped,
+            )
+        paragraphs.sort(key=itemgetter(0))
         return [(row, element_type, text) for (row, _), element_type, text in paragraphs]
+
+    def _skip(self, path: str, error: Exception) -> None:
+        self._n_skipped += 1
+        self._first_skipped = self._first_skipped or (path, repr(error))
 
     def _iter_paragraphs(self, path: str) -> Iterator[tuple[tuple[int, int], type[Text], str]]:
         """Generate the row and column, element type and text of each paragraph and chart title."""
         chart_paths: dict[str, str] | None = None
-        n_skipped, first_error = 0, None
-        for anchor, shape in _iter_anchored_shapes(self._read_xml(path)):
-            position = _anchor_position(anchor)
+        for position, shape in _iter_anchored_shapes(self._read_xml(path)):
             for paragraph in shape.iterfind("{*}txBody/{*}p"):
                 if text := _paragraph_text(paragraph):
                     yield position, ListItem if _is_list_item(paragraph) else Text, text
@@ -1155,25 +1166,16 @@ class _DrawingReader:
             try:
                 if chart_paths is None:
                     chart_paths = {}  # -- a broken relationships part is only tried once --
-                    rels = self._read_rels(get_rels_path(path))
+                    rels_path = get_rels_path(path)
+                    self._count_bytes(rels_path)
+                    rels = get_dependents(self._book._archive, rels_path)
                     chart_paths = {rel.Id: rel.target for rel in rels}
                 titles = list(_iter_chart_titles(self._read_xml(chart_paths[chart.get(_REL_ID)])))
             except Exception as e:
-                n_skipped, first_error = n_skipped + 1, first_error or e
+                self._skip(path, e)
                 continue
             for title in titles:
                 yield position, Text, title
-        if n_skipped:
-            logger.warning(
-                "Skipping %d unreadable chart(s) in XLSX drawing %s: %r",
-                n_skipped,
-                path,
-                first_error,
-            )
-
-    def _read_rels(self, path: str) -> Any:
-        self._count_bytes(path)
-        return get_dependents(self._book._archive, path)
 
     def _read_xml(self, path: str) -> Any:
         self._count_bytes(path)
@@ -1189,30 +1191,36 @@ class _DrawingReader:
 
 
 _REL_ID = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+_BELOW_ALL_CELLS = (sys.maxsize, 0)
 
 
-def _iter_anchored_shapes(parent: Any, anchor: Any = None) -> Iterator[tuple[Any, Any]]:
-    """Generate `(anchor, shape)` for each shape and graphic frame, including those in groups."""
+def _iter_anchored_shapes(
+    parent: Any, position: tuple[int, int] = _BELOW_ALL_CELLS
+) -> Iterator[tuple[tuple[int, int], Any]]:
+    """Generate `(position, shape)` for each shape and graphic frame, including those in groups.
+
+    The position is worked out once for each anchor, because a file can have many shapes in one.
+    """
     for child in parent.iterchildren(*_SHAPE_TAGS):
         name = etree.QName(child).localname
         if name.endswith("Anchor"):
-            yield from _iter_anchored_shapes(child, child)
+            yield from _iter_anchored_shapes(child, _anchor_position(child))
         elif name == "grpSp":
-            yield from _iter_anchored_shapes(child, anchor)
+            yield from _iter_anchored_shapes(child, position)
         elif name == "AlternateContent":
             # -- the fallback for a slicer or newer chart is a box saying Excel cannot show it --
             if (choice := child.find("{*}Choice")) is not None:
-                yield from _iter_anchored_shapes(choice, anchor)
+                yield from _iter_anchored_shapes(choice, position)
         else:
-            yield anchor, child
+            yield position, child
 
 
 def _anchor_position(anchor: Any) -> tuple[int, int]:
-    """The 0-based row and column of `anchor`, or a place below all cells when it has none."""
+    """The 0-based row and column where `anchor` starts."""
     try:
         return int(anchor.findtext("{*}from/{*}row")), int(anchor.findtext("{*}from/{*}col"))
-    except (AttributeError, TypeError, ValueError):
-        return sys.maxsize, 0
+    except (TypeError, ValueError):
+        return _BELOW_ALL_CELLS
 
 
 def _iter_chart_titles(chart_space: Any) -> Iterator[str]:

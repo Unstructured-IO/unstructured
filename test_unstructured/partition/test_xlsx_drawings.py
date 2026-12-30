@@ -518,7 +518,7 @@ def test_broken_or_missing_drawing_is_skipped_with_a_warning(
     elements = _partition(content)
 
     assert _texts(elements) == [_TABLE_TEXT, _TABLE_TEXT, "Second note"]
-    assert caplog.text.count("Skipping unreadable XLSX drawing") == 1
+    assert caplog.text.count("Skipping 1 unreadable drawing(s) or chart(s)") == 1
 
 
 @pytest.mark.parametrize(
@@ -544,7 +544,7 @@ def test_broken_chart_does_not_affect_the_shapes_around_it(
     elements = _partition(_workbook((_TABLE, drawing), parts=parts))
 
     assert _texts(elements) == [_TABLE_TEXT, "Before", "After"]
-    assert caplog.text.count("Skipping 1 unreadable chart(s) in XLSX drawing") == 1
+    assert caplog.text.count("Skipping 1 unreadable drawing(s) or chart(s)") == 1
 
 
 @pytest.mark.parametrize(
@@ -578,8 +578,67 @@ def test_many_unreadable_charts_are_skipped_with_one_warning(
 
     assert _texts(elements) == [_TABLE_TEXT, *expected_texts]
     assert caplog.text.count("Skipping") == 1
-    assert f"Skipping {n_skipped} unreadable chart(s)" in caplog.text
+    assert f"Skipping {n_skipped} unreadable drawing(s) or chart(s)" in caplog.text
     assert rels_read.count(rels_path) == 1
+
+
+def test_position_is_read_once_for_an_anchor_with_many_shapes(monkeypatch: pytest.MonkeyPatch):
+    drawing = _drawing(_at(1, "<xdr:sp/>" * 500 + _shape("Note") + "<xdr:sp/>" * 500))
+    n_calls = 0
+    anchor_position = xlsx._anchor_position
+
+    def counted(anchor: Any) -> tuple[int, int]:
+        nonlocal n_calls
+        n_calls += 1
+        return anchor_position(anchor)
+
+    monkeypatch.setattr(xlsx, "_anchor_position", counted)
+
+    assert _texts(_partition(_workbook(([], drawing)))) == ["Note"]
+    assert n_calls == 1
+
+
+def test_each_drawing_a_worksheet_refers_to_is_read_once(caplog: pytest.LogCaptureFixture):
+    """The relationships can list one that was left behind before the one that Excel shows."""
+    targets = {
+        "rId2": "../drawings/missing&#10;CRITICAL.xml",
+        "rId3": "../drawings/missing.xml",
+        "rId4": "../drawings/drawing9.xml",
+        "rId5": "../drawings/drawing9.xml",
+        "rId1": "../drawings/drawing1.xml",
+    }
+    parts = {"xl/drawings/drawing9.xml": _drawing(_at(9, _shape("Left behind")))}
+    content = _workbook((_TABLE, _drawing(_at(1, _shape("Shown")))), parts=parts)
+    rels = _rels(**targets).replace(f"{_REL_TYPE}/chart", f"{_REL_TYPE}/drawing")
+    path = "xl/worksheets/_rels/sheet1.xml.rels"
+    with ZipFile(io.BytesIO(content)) as archive:
+        content = _replace_in_part(content, path, archive.read(path).decode(), rels)
+
+    assert _texts(_partition(content)) == [_TABLE_TEXT, "Shown", "Left behind"]
+    assert caplog.text.count("Skipping 2 unreadable drawing(s) or chart(s)") == 1
+    assert "missing\\nCRITICAL.xml" in caplog.text
+
+
+def test_relationships_of_a_worksheet_do_not_count_for_the_limits(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    """Each hyperlink on the worksheet is one of them."""
+    drawing = _drawing(_at(1, _shape("Note")))
+    links = "".join(
+        f'<Relationship Id="rId{n}" Type="{_REL_TYPE}/hyperlink" Target="https://example.com/{n}"'
+        ' TargetMode="External"/>'
+        for n in range(2, 100)
+    )
+    content = _replace_in_part(
+        _workbook((_TABLE, drawing)),
+        "xl/worksheets/_rels/sheet1.xml.rels",
+        "</Relationships>",
+        links + "</Relationships>",
+    )
+    monkeypatch.setattr(xlsx, "_MAX_DRAWING_BYTES_PER_WORKBOOK", len(drawing))
+
+    assert _texts(_partition(content)) == [_TABLE_TEXT, "Note"]
+    assert "Skipping" not in caplog.text
 
 
 def test_entities_in_a_drawing_are_not_expanded():
