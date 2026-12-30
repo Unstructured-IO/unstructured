@@ -44,8 +44,9 @@ _LOCALE_TAG_RE = re.compile(r"([A-Za-z]{2,3})[-_]")
 #    overlong invalid inputs before lookup or caching --
 _MAX_LANGUAGE_SPEC_LENGTH = 128
 
-# -- non-alphanumeric delimiters that can separate a language name/code from a qualifier --
-_QUALIFIER_DELIMITERS = frozenset(" (-_,/;:[")
+# -- punctuation delimiters that can separate a language name/code from a qualifier
+#    (all Unicode whitespace characters are also treated as qualifier boundaries) --
+_QUALIFIER_DELIMITERS = frozenset("(-_,/;:[.|–—\uff08")
 
 # pytesseract.get_languages(config="") only shows user installed language packs,
 # so manually include the list of all currently supported Tesseract languages
@@ -429,7 +430,7 @@ def _iter_qualified_bases(stripped: str) -> Iterator[str]:
         if ch.isalnum():
             seen_qualifier_alnum = True
             continue
-        if not seen_qualifier_alnum or ch not in _QUALIFIER_DELIMITERS:
+        if not seen_qualifier_alnum or not (ch.isspace() or ch in _QUALIFIER_DELIMITERS):
             continue
         base = stripped[:i].strip()
         if base and base not in seen_bases:

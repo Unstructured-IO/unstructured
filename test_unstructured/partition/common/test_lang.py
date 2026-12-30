@@ -272,11 +272,18 @@ def test_detect_languages_fallback_does_not_truncate_language_names():
     assert detect_languages("Hi there.", language_fallback=lambda _: ["English-US"]) == ["eng"]
     assert detect_languages("Hi there.", language_fallback=lambda _: ["English_US"]) == ["eng"]
     assert detect_languages("Hi there.", language_fallback=lambda _: ["English US"]) == ["eng"]
+    assert detect_languages("Hi there.", language_fallback=lambda _: ["English\tUS"]) == ["eng"]
+    assert detect_languages("Hi there.", language_fallback=lambda _: ["English\u00a0US"]) == ["eng"]
     assert detect_languages("Hi there.", language_fallback=lambda _: ["Chinese Simplified"]) == [
         "zho"
     ]
     assert detect_languages("Hi there.", language_fallback=lambda _: ["unknown US"]) is None
+    assert detect_languages("Hi there.", language_fallback=lambda _: ["unknown\tUS"]) is None
     assert detect_languages("Hi there.", language_fallback=lambda _: ["not a language"]) is None
+    assert (
+        detect_languages("Hi there.", language_fallback=lambda _: ["not\u00a0a\u00a0language"])
+        is None
+    )
     assert detect_languages("Hi there.", language_fallback=lambda _: ["unknown-US"]) is None
     assert detect_languages("Hi there.", language_fallback=lambda _: ["en-US"]) == ["eng"]
     assert detect_languages("Hi there.", language_fallback=lambda _: ["pt_BR"]) == ["por"]
@@ -295,6 +302,10 @@ def test_detect_languages_fallback_does_not_truncate_language_names():
         (["English-US"], ["eng"]),
         (["English_US"], ["eng"]),
         (["English US"], ["eng"]),
+        (["English\tUS"], ["eng"]),
+        (["English\u00a0US"], ["eng"]),
+        (["English.US"], ["eng"]),
+        (["English–US"], ["eng"]),
         (["Chinese Simplified"], ["zho"]),
         (["Chinese Traditional"], ["zho"]),
         (["Portuguese/Brazil"], ["por"]),
@@ -324,8 +335,12 @@ def test_detect_languages_matches_regional_language_names(
         "unknown (Brazil)",
         "not (a language)",
         "not a language",
+        "not\ta\tlanguage",
+        "not\u00a0a\u00a0language",
         "unknown-foo (bar)",
         "unknown US",
+        "unknown\tUS",
+        "unknown\u00a0US",
         "ge (test)",
         "unknown-US",
         "default_en",
@@ -352,6 +367,8 @@ def test_apply_lang_metadata_regional_names_explicit_and_fallback():
         ("English-US", "eng"),
         ("English_US", "eng"),
         ("English US", "eng"),
+        ("English\tUS", "eng"),
+        ("English\u00a0US", "eng"),
         ("Chinese Simplified", "zho"),
     ):
         explicit = list(
