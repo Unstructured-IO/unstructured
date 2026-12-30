@@ -124,7 +124,9 @@ def detect_filetype(
         content_type: MIME-type of document-source, when already known. Providing
           a value for this argument disables auto-detection unless it does not map
           to a FileType member, is ambiguous, or is contradicted by the content of
-          a binary file, in which case it is ignored.
+          a binary file, in which case it is ignored. A parameterized text type with
+          an inconclusive PDF signature check falls back to content detection, as
+          before normalization; PDF-like text can consequently be guessed as PDF.
         encoding: Only used for textual file-types. When omitted, `utf-8` is
           assumed. Should generally be omitted except to resolve a problem with
           textual file-types like HTML.
@@ -351,8 +353,19 @@ class _FileTypeDetector:
             return FileType.EMPTY
 
         # -- a PDF or an image is never text, so the asserted text type is wrong --
-        if file_type in TEXT_FILE_TYPES and (binary_file_type := self._pdf_or_image_file_type):
-            return binary_file_type
+        if file_type in TEXT_FILE_TYPES:
+            if binary_file_type := self._pdf_or_image_file_type:
+                return binary_file_type
+            # -- Before normalizing parameterized text types, ambiguous PDFs fell through to
+            # -- content detection. Preserve that routing when the existing MIME probe says PDF;
+            # -- this can include PDF-like prose. Bare text types and other guessed MIME types
+            # -- keep the declared type. The MIME probe is cached for the next strategy. --
+            if (
+                self._ctx.content_type_parameters_normalized
+                and isinstance(self._ctx.file_head, bytes)
+                and FileType.from_mime_type(self._ctx.mime_type) is FileType.PDF
+            ):
+                return None
 
         # -- except "application/octet-stream", which maps to `FileType.UNK`. Servers commonly send
         # -- it for any binary download, so it says nothing about the file-type --
@@ -641,6 +654,12 @@ class _FileTypeDetectionContext:
         self._file_arg = file
         self._encoding_arg = encoding
         self._content_type = normalize_content_type(content_type)
+        self._content_type_parameters_normalized = bool(
+            content_type
+            and ";" in content_type
+            and self._content_type
+            and ";" not in self._content_type
+        )
         self._metadata_file_path = metadata_file_path
 
     @classmethod
@@ -674,6 +693,11 @@ class _FileTypeDetectionContext:
         # -- Note `._content_type` is mutable via `.invalidate_content_type()` so this cannot be a
         # -- `@cached_property`.
         return self._content_type.lower() if self._content_type else None
+
+    @property
+    def content_type_parameters_normalized(self) -> bool:
+        """Whether normalizing the original asserted content-type removed its parameters."""
+        return self._content_type_parameters_normalized
 
     @cached_property
     def encoding(self) -> str:

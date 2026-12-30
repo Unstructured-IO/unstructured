@@ -171,6 +171,8 @@ def test_it_recognizes_an_asserted_audio_type_with_parameters():
     ("content_type", "file_bytes", "expected_value"),
     [
         ("text/html; charset=utf-8", b"<p>Hello there.</p>", FileType.HTML),
+        ("text/html; charset=utf-8", b"ordinary plain prose", FileType.HTML),
+        ("application/json; charset=utf-8", b'{"a": 1}', FileType.JSON),
         ("text/markdown;charset=UTF-8", b"# Title\n\n- item\n", FileType.MD),
         ("Text/X-RST ; charset=utf-8", b"Title\n=====\n\n* item\n", FileType.RST),
         ("text/tsv; charset=utf-8", b"a\tb\n1\t2\n", FileType.TSV),
@@ -219,7 +221,7 @@ def test_it_prefers_a_PDF_or_image_signature_to_an_asserted_text_type(
         ("text/plain", b"%PDF-1.7\nstartxref\n9\n%%EOF\n", FileType.TXT),
         ("text/plain", b"%PDF-1.7\nxref is a keyword.\nstartxref\n9\n%%EOF\n", FileType.TXT),
         ("text/plain", b"%PDF-1.7\nstartxref\n99999999999999999999\n%%EOF\n", FileType.TXT),
-        ("text/html; charset=utf-8", b"%PDF-1.7\n%%EOF\n" + b" " * 2048, FileType.HTML),
+        ("text/html", b"%PDF-1.7\n%%EOF\n" + b" " * 2048, FileType.HTML),
         (
             "text/plain",
             b"%PDF-1.7\nstartxref\n42\n%%EOF\nA text example." + b" " * 2048,
@@ -375,14 +377,37 @@ def test_it_recognizes_a_small_pdf_with_a_long_suffix_in_the_cached_head(make_pd
     assert file.tell() == 0
 
 
-@pytest.mark.parametrize("encoding", ["utf-8", "windows-1252", "utf-16"])
-def test_it_keeps_encoded_header_text_with_a_fake_trailer_in_the_cached_head(encoding: str):
+@pytest.mark.parametrize(
+    ("encoding", "expected"),
+    [("utf-8", FileType.PDF), ("windows-1252", FileType.PDF), ("utf-16", FileType.PDF)],
+)
+def test_it_preserves_the_fallback_only_for_pdf_like_encoded_header_text(encoding: str, expected):
     text = "%PDF-1.7\nCafé is plain text, xref is a keyword.\nstartxref\n9\n%%EOF\n"
     payload = (text + "x" * (1024 * 1024 + 32)).encode(encoding)
     assert detect_filetype(file=io.BytesIO(payload), content_type="text/plain") is FileType.TXT
     assert (
         detect_filetype(file=io.BytesIO(payload), content_type=f"text/html; charset={encoding}")
-        is FileType.HTML
+        is expected
+    )
+
+
+def test_it_keeps_a_normalized_text_type_when_the_mime_probe_is_not_pdf(ctx_mime_type_):
+    ctx_mime_type_.return_value = "text/plain"
+    file = io.BytesIO(b"%PDF-1.7 is how a PDF starts.")
+    assert detect_filetype(file=file, content_type="text/html; charset=utf-8") is FileType.HTML
+    ctx_mime_type_.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [b"%PDF-1.7 is how a PDF starts.", b"%PDF-1.7\n%%EOF\n" + b" " * 2048],
+)
+def test_it_falls_back_to_content_detection_for_ambiguous_parameterized_pdf_like_text(payload):
+    assert detect_filetype(file=io.BytesIO(payload), content_type="text/plain") is FileType.TXT
+    assert detect_filetype(file=io.BytesIO(payload), content_type="text/html") is FileType.HTML
+    assert (
+        detect_filetype(file=io.BytesIO(payload), content_type="text/html; charset=utf-8")
+        is FileType.PDF
     )
 
 
@@ -395,7 +420,7 @@ def test_it_shares_the_candidate_budget_between_the_tail_and_cached_head():
     assert detect_filetype(file=io.BytesIO(payload), content_type="text/html") is FileType.PDF
 
 
-def test_it_preserves_an_explicit_pdf_type_with_the_trailer_outside_both_windows():
+def test_it_falls_back_for_a_large_pdf_with_the_trailer_outside_both_windows(tmp_path: Path):
     with open(example_doc_path("pdf/layout-parser-paper.pdf"), "rb") as f:
         raw = f.read()
     assert len(raw) > 2 * 1024 * 1024
@@ -404,11 +429,41 @@ def test_it_preserves_an_explicit_pdf_type_with_the_trailer_outside_both_windows
     assert detect_filetype(file=io.BytesIO(payload), content_type="application/pdf") is FileType.PDF
     assert detect_filetype(file=io.BytesIO(payload), content_type="text/html") is FileType.HTML
 
+    class TrackingBytesIO(io.BytesIO):
+        def __init__(self, data: bytes):
+            super().__init__(data)
+            self.reads: list[tuple[int, int]] = []
+
+        def read(self, size: int = -1) -> bytes:
+            self.reads.append((self.tell(), size))
+            return super().read(size)
+
+    file = TrackingBytesIO(payload)
+    assert detect_filetype(file=file, content_type="text/html; charset=utf-8") is FileType.PDF
+    assert file.reads.count((0, 1024 * 1024)) == 1
+    trailer_reads = file.reads[file.reads.index((0, 1024 * 1024)) + 1 :]
+    assert len(trailer_reads) <= 1024 + 2 * 16
+    assert sum(size for _, size in trailer_reads) <= 2 * 1024 * 1024
+    assert all(0 < size <= 64 * 1024 for _, size in trailer_reads)
+    assert file.tell() == 0
+
+    path = tmp_path / "example.pdf"
+    path.write_bytes(payload)
+    assert (
+        detect_filetype(file_path=str(path), content_type="text/html; charset=utf-8")
+        is FileType.PDF
+    )
+    assert detect_filetype(file_path=str(path), content_type="text/html") is FileType.HTML
+
 
 def test_it_trusts_a_text_type_for_a_path_containing_only_a_pdf_marker(tmp_path: Path):
     path = tmp_path / "example.txt"
     path.write_bytes(b"%PDF-1.7 is how a PDF starts.")
     assert detect_filetype(file_path=str(path), content_type="text/plain") is FileType.TXT
+    assert (
+        detect_filetype(file_path=str(path), content_type="text/html; charset=utf-8")
+        is FileType.PDF
+    )
 
 
 def test_it_preserves_an_explicit_pdf_type_without_a_complete_trailer():
@@ -421,6 +476,7 @@ def test_it_preserves_an_explicit_pdf_type_without_a_complete_trailer():
 def test_it_trusts_an_asserted_text_type_of_a_file_that_is_opened_in_text_mode():
     file = io.StringIO("%PDF-1.7 is how a PDF starts.")
     assert detect_filetype(file=file, content_type="text/markdown") is FileType.MD
+    assert detect_filetype(file=file, content_type="text/html; charset=utf-8") is FileType.HTML
 
 
 def test_it_preserves_an_explicitly_registered_parameterized_type():

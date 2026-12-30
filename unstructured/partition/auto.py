@@ -183,9 +183,8 @@ def partition(
     disable_language_detection = languages == [""] and not ocr_languages
     languages = check_language_args(languages or [], ocr_languages)
 
-    content_type = normalize_content_type(content_type)
-
     if url is not None:
+        content_type = normalize_content_type(content_type)
         file, file_type, declared_encoding = _file_type_and_encoding_from_url(
             url=url,
             content_type=content_type,
@@ -207,6 +206,9 @@ def partition(
             content_type=content_type,
             metadata_file_path=metadata_filename,
         )
+        # -- Detection needs the original parameters for the legacy ambiguous-PDF fallback;
+        # -- metadata uses the normalized media type. --
+        content_type = normalize_content_type(content_type)
 
     set_partition_document_type(file_type)
 
