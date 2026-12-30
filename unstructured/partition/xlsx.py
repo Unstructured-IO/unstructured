@@ -525,8 +525,20 @@ _SPREADSHEET_NAMESPACES = frozenset(
 
 # -- control characters are escaped out of a worksheet title before it reaches a log message,
 # -- so that a title holding a newline cannot spread one warning over several lines of a
-# -- plain-text log --
-_CONTROL_CHARACTER_ESCAPES = {c: f"\\x{c:02x}" for c in (*range(0x20), 0x7F)}
+# -- plain-text log. NEL and the two Unicode separators are escaped for the same reason: they
+# -- are outside the C0 range, but `str.splitlines` breaks on all three and so do the readers
+# -- of a line-oriented log --
+_CONTROL_CHARACTER_ESCAPES: dict[int, str] = {
+    **{c: f"\\x{c:02x}" for c in (*range(0x20), 0x7F, 0x85)},
+    0x2028: "\\u2028",
+    0x2029: "\\u2029",
+}
+
+# -- Excel's own limit on the length of a worksheet name. Neither the file format nor the
+# -- read-only reader applies it, so a title is cut to it before it reaches a message and the
+# -- cut is marked. Cutting before escaping keeps an escape sequence whole and bounds the
+# -- escaped title at four characters for each character kept --
+_WORKSHEET_TITLE_CHARACTERS = 31
 
 # -- the one `id` attribute of a sheet record that names a relationship. A record may also
 # -- carry an `id` of an extension's own, and openpyxl reads this namespace alone, so matching
@@ -560,7 +572,7 @@ def _warn_on_formula_cells_without_saved_results(file_bytes: bytes) -> None:
     try:
         with zipfile.ZipFile(io.BytesIO(file_bytes)) as zip_file:
             for sheet_title, member_name in _worksheet_members(zip_file):
-                title = sheet_title.translate(_CONTROL_CHARACTER_ESCAPES)
+                title = _worksheet_title_for_logging(sheet_title)
                 try:
                     if _worksheet_holds_no_formula_tag(zip_file, member_name):
                         continue
@@ -584,6 +596,18 @@ def _warn_on_formula_cells_without_saved_results(file_bytes: bytes) -> None:
                 )
     except Exception:  # -- a diagnostic never fails the partitioning that ran it --
         logger.debug("formula-cell diagnostic failed", exc_info=True)
+
+
+def _worksheet_title_for_logging(sheet_title: str) -> str:
+    """The worksheet title as a log message carries it, cut to Excel's limit and escaped.
+
+    A workbook can name a worksheet well past the 31 characters Excel allows, and the
+    read-only reader hands the name over as the file writes it, so a service partitioning
+    uploaded workbooks would otherwise write one unbounded record for each affected sheet.
+    """
+    if len(sheet_title) > _WORKSHEET_TITLE_CHARACTERS:
+        sheet_title = sheet_title[:_WORKSHEET_TITLE_CHARACTERS] + "..."
+    return sheet_title.translate(_CONTROL_CHARACTER_ESCAPES)
 
 
 def _iter_part_elements(

@@ -1838,6 +1838,57 @@ def test_partition_xlsx_formula_warning_escapes_control_characters_in_a_workshee
     assert "worksheet 'Q1\\x0a2026 WARNING forged\\x09line'" in message
 
 
+def test_partition_xlsx_formula_warning_bounds_a_long_worksheet_title(
+    caplog: pytest.LogCaptureFixture,
+):
+    # -- a workbook can name a worksheet far past the 31 characters Excel allows, and the
+    # -- read-only reader keeps the name as written, so an unbounded title went into one
+    # -- warning per affected sheet --
+    long_title = "Budget " * 400
+    workbook_with_a_long_title = _repackaged(
+        _budget_workbook_file(),
+        {
+            "xl/workbook.xml": lambda content: (
+                "xl/workbook.xml",
+                content.replace(b'name="Sheet"', f'name="{long_title}"'.encode()),
+            )
+        },
+    )
+
+    with caplog.at_level(logging.WARNING, logger="unstructured"):
+        elements = partition_xlsx(file=workbook_with_a_long_title)
+
+    assert elements == [Table("Item Amount\n\nRent 1000\n\nPower 450"), Title("Total")]
+    (record,) = [r for r in caplog.records if "formula cell(s)" in r.getMessage()]
+    message = record.getMessage()
+    assert "worksheet 'Budget Budget Budget Budget Bud...'" in message
+    assert len(message) < 200
+    assert "B4" in message
+
+
+def test_partition_xlsx_formula_warning_escapes_line_separators_in_a_worksheet_title(
+    caplog: pytest.LogCaptureFixture,
+):
+    # -- NEL and the two Unicode separators are not C0 characters, but `str.splitlines` breaks
+    # -- on all three, so a title holding one still split a record in a line-oriented log --
+    workbook = openpyxl.Workbook()
+    worksheet = workbook.active
+    worksheet.title = "Q1\u20282026\u20292027\u00853"
+    worksheet.append(["Item", "Amount"])
+    worksheet.append(["Total", "=SUM(B1:B1)"])
+    file = io.BytesIO()
+    workbook.save(file)
+    file.seek(0)
+
+    with caplog.at_level(logging.WARNING, logger="unstructured"):
+        partition_xlsx(file=file)
+
+    (record,) = [r for r in caplog.records if "formula cell(s)" in r.getMessage()]
+    message = record.getMessage()
+    assert len(message.splitlines()) == 1
+    assert "worksheet 'Q1\\u20282026\\u20292027\\x853'" in message
+
+
 # ================================================================================================
 # OTHER ARGS
 # ================================================================================================
