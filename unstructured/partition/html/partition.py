@@ -190,6 +190,9 @@ class HtmlPartitionerOptions:
         text = self._source_html_text
         if not self._include_form_values:
             return text
+        # Filter before the first parse: lxml can move block content outside <s> or <strike>.
+        if self._skip_strikethrough:
+            text = remove_tags_from_html_content(text, STRIKETHROUGH_TAGS)
         return materialize_form_values(text, preserve_controls=self._html_parser_version == "v2")
 
     @cached_property

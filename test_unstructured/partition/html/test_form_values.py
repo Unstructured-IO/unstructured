@@ -277,3 +277,21 @@ def test_form_values_can_make_main_extractable():
     html = '<p>Outside</p><main><form><input value="Inside"></form></main>'
     elements = partition_html(text=html, include_form_values=True, languages=["eng"])
     assert [e.text for e in elements] == ["Inside"]
+
+
+@pytest.mark.parametrize("version", ["v1", "v2"])
+@pytest.mark.parametrize("tag", ["s", "strike"])
+def test_struck_paragraph_is_removed_before_form_materialization(version, tag):
+    html = (
+        '<body class="Document"><div class="Page">'
+        f'<{tag}><p class="NarrativeText">Withdrawn</p></{tag}>'
+        '<p class="NarrativeText">Current <input value="Ada"></p></div></body>'
+    )
+    elements = partition_html(
+        text=html,
+        include_form_values=True,
+        skip_strikethrough=True,
+        html_parser_version=version,
+        languages=["eng"],
+    )
+    assert " ".join(" ".join(e.text for e in elements).split()) == "Current Ada"
