@@ -8,7 +8,6 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 import openpyxl
 import pytest
-from openpyxl.chart import BarChart, Reference
 
 from unstructured.chunking.title import chunk_by_title
 from unstructured.documents.elements import Element, ListItem, Table, Text
@@ -18,8 +17,6 @@ from unstructured.partition.xlsx import partition_xlsx
 _NAMESPACES = (
     'xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"'
     ' xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
-    ' xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"'
-    ' xmlns:cx="http://schemas.microsoft.com/office/drawing/2014/chartex"'
     ' xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"'
     ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
 )
@@ -45,13 +42,6 @@ def _group(*shapes: str) -> str:
     return f"<xdr:grpSp><xdr:nvGrpSpPr/>{''.join(shapes)}</xdr:grpSp>"
 
 
-def _chart_frame(rel_id: str = "rId1", prefix: str = "c") -> str:
-    return (
-        "<xdr:graphicFrame><a:graphic><a:graphicData>"
-        f'<{prefix}:chart r:id="{rel_id}"/></a:graphicData></a:graphic></xdr:graphicFrame>'
-    )
-
-
 def _at(row: int, content: str, column: int = 4) -> str:
     """Anchor `content` with its top-left corner in the cell at 1-based `row` and `column`."""
     return (
@@ -65,26 +55,12 @@ def _drawing(*anchors: str) -> str:
     return f"<xdr:wsDr {_NAMESPACES}>{''.join(anchors)}</xdr:wsDr>"
 
 
-def _chart(title: str = "", *axis_titles: str) -> str:
-    """A chart part. Each title is the text typed in, or the XML of a `c:tx`."""
-
-    def title_xml(text: str) -> str:
-        rich = text if text.startswith("<") else f"<c:tx><c:rich>{_paragraph(text)}</c:rich></c:tx>"
-        return f"<c:title>{rich}</c:title>"
-
-    axes = "".join(f"<c:valAx>{title_xml(text)}</c:valAx>" for text in axis_titles)
-    return (
-        f"<c:chartSpace {_NAMESPACES}><c:chart>{title_xml(title) if title else ''}"
-        f"<c:plotArea>{axes}</c:plotArea></c:chart></c:chartSpace>"
-    )
-
-
 def _rels(**targets: str) -> str:
-    """A relationships part with a chart relationship for each id."""
+    """A relationships part with a drawing relationship for each id."""
     return (
         '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
         + "".join(
-            f'<Relationship Id="{rel_id}" Type="{_REL_TYPE}/chart" Target="{target}"/>'
+            f'<Relationship Id="{rel_id}" Type="{_REL_TYPE}/drawing" Target="{target}"/>'
             for rel_id, target in targets.items()
         )
         + "</Relationships>"
@@ -116,7 +92,7 @@ def _workbook(
             target = f"../drawings/drawing{number}.xml"
             archive.writestr(
                 f"xl/worksheets/_rels/sheet{number}.xml.rels",
-                _rels(rId1=target).replace(f"{_REL_TYPE}/chart", f"{_REL_TYPE}/drawing"),
+                _rels(rId1=target),
             )
             archive.writestr(f"xl/drawings/drawing{number}.xml", drawing)
         for name, content in (parts or {}).items():
@@ -178,13 +154,9 @@ def test_text_box_is_included_from_a_path_or_a_file(tmp_path: Path, source: str,
 
 
 def test_drawing_text_can_be_left_out():
-    drawing = _drawing(_at(1, _shape("Note")), _at(5, _chart_frame()))
-    parts = {
-        "xl/drawings/_rels/drawing1.xml.rels": _rels(rId1="../charts/chart1.xml"),
-        "xl/charts/chart1.xml": _chart("Orders"),
-    }
+    drawing = _drawing(_at(1, _shape("Note")))
 
-    with_drawing = _partition(_workbook((_TABLE, drawing), parts=parts), include_drawing_text=False)
+    with_drawing = _partition(_workbook((_TABLE, drawing)), include_drawing_text=False)
     without_drawing = _partition(_workbook((_TABLE, None)))
 
     assert [e.to_dict() for e in with_drawing] == [e.to_dict() for e in without_drawing]
@@ -198,6 +170,9 @@ def test_each_paragraph_is_an_element_and_a_line_break_is_a_newline():
         _paragraph("Prices are in euros", "and do not include tax."),
         _paragraph("Dover opened in May", properties='<a:buChar char="•"/>'),
         _paragraph("Orders are counted once", properties='<a:buAutoNum type="arabicPeriod"/>'),
+        _paragraph(
+            "Returns are left out", properties='<a:buBlip><a:blip r:embed="rId1"/></a:buBlip>'
+        ),
     )
 
     elements = _partition(_workbook(([], _drawing(_at(1, box), _at(2, _shape(""))))))
@@ -207,12 +182,13 @@ def test_each_paragraph_is_an_element_and_a_line_break_is_a_newline():
         (Text, "Prices are in euros\nand do not include tax."),
         (ListItem, "Dover opened in May"),
         (ListItem, "Orders are counted once"),
+        (ListItem, "Returns are left out"),
     ]
 
 
 def test_text_split_into_runs_and_the_value_of_a_linked_cell_are_joined():
     paragraph = (
-        "<a:p><a:r><a:t>Total </a:t></a:r><a:r><a:t>orders: </a:t></a:r>"
+        "<a:p><a:r><a:t>To<!-- -->tal </a:t></a:r><a:r><a:t>orders: </a:t></a:r>"
         '<a:fld id="{0}" type="TxLink"><a:rPr/><a:t>1,204</a:t></a:fld><a:endParaRPr/></a:p>'
     )
 
@@ -242,9 +218,12 @@ def test_same_text_in_two_boxes_is_kept_twice():
 
 
 @pytest.mark.parametrize("is_wrapper_around_anchor", [False, True])
-@pytest.mark.parametrize("content", [_chart_frame(prefix="cx"), _shape("Regions")])
+@pytest.mark.parametrize(
+    ("content", "expected_texts"),
+    [("<xdr:graphicFrame/>", ["Note"]), (_shape("Regions"), ["Regions", "Note"])],
+)
 def test_the_box_that_replaces_an_unsupported_drawing_is_not_read(
-    content: str, is_wrapper_around_anchor: bool
+    content: str, expected_texts: list[str], is_wrapper_around_anchor: bool
 ):
     """Excel stores one for a slicer and for a newer type of chart, such as a waterfall."""
     replacement = _shape("This chart is not available in your version of Excel.")
@@ -258,61 +237,10 @@ def test_the_box_that_replaces_an_unsupported_drawing_is_not_read(
             f"<mc:Fallback>{replacement}</mc:Fallback></mc:AlternateContent>",
         )
     )
-    parts = {
-        "xl/drawings/_rels/drawing1.xml.rels": _rels(rId1="../charts/chartEx1.xml").replace(
-            f"{_REL_TYPE}/chart", "http://schemas.microsoft.com/office/2014/relationships/chartEx"
-        ),
-        "xl/charts/chartEx1.xml": (
-            f"<cx:chartSpace {_NAMESPACES}><cx:chart><cx:title><cx:tx><cx:txData>"
-            "<cx:v>Regions</cx:v></cx:txData></cx:tx></cx:title></cx:chart></cx:chartSpace>"
-        ),
-    }
 
-    elements = _partition(_workbook(([], _drawing(drawing)), parts=parts))
+    elements = _partition(_workbook(([], _drawing(drawing, _at(2, _shape("Note"))))))
 
-    assert _texts(elements) == ["Regions"]
-
-
-def test_chart_titles_are_included_without_the_data_the_chart_takes_from_cells():
-    book = openpyxl.Workbook()
-    sheet = book.active
-    for row in _TABLE:
-        sheet.append(row)
-    chart = BarChart()
-    chart.add_data(Reference(sheet, min_col=2, min_row=1, max_row=3), titles_from_data=True)
-    chart.set_categories(Reference(sheet, min_col=1, min_row=2, max_row=3))
-    chart.title = "Orders by branch\nThis year"
-    chart.x_axis.title = "District"
-    chart.y_axis.title = "Thousands"
-    sheet.add_chart(chart, "D1")
-    file = io.BytesIO()
-    book.save(file)
-
-    elements = _partition(file.getvalue())
-
-    assert [type(e) for e in elements] == [Table, Text, Text, Text]
-    assert _texts(elements) == [
-        _TABLE_TEXT,
-        "Orders by branch\nThis year",
-        "District",
-        "Thousands",
-    ]
-
-
-def test_chart_title_linked_to_a_cell_is_read_from_the_chart():
-    """It can show a cell on a worksheet that is not in the output."""
-    linked = (
-        "<c:tx><c:strRef><c:f>Lists!$A$1</c:f><c:strCache><c:ptCount val='1'/>"
-        "<c:pt idx='0'><c:v>Orders in 2026</c:v></c:pt></c:strCache></c:strRef></c:tx>"
-    )
-    parts = {
-        "xl/drawings/_rels/drawing1.xml.rels": _rels(rId1="/xl/charts/chart1.xml"),
-        "xl/charts/chart1.xml": _chart(linked),
-    }
-
-    elements = _partition(_workbook((_TABLE, _drawing(_at(1, _chart_frame()))), parts=parts))
-
-    assert _texts(elements) == [_TABLE_TEXT, "Orders in 2026"]
+    assert _texts(elements) == expected_texts
 
 
 def test_hidden_shapes_are_read_like_hidden_cells_and_hidden_sheets_follow_the_option():
@@ -445,6 +373,12 @@ def test_drawings_are_ordered_by_position():
         ([[]] * 3 + [["Total"]], {}, ["Banner", "Total", "Note"]),
         ([[]] * 3 + _TABLE[:2], {"include_header": True}, ["Banner", Table, "Note"]),
         ([[]] + _TABLE[:2], {"include_header": True}, ["Banner", Table, "Note"]),
+        (_TABLE[:1] + [[]] * 6 + _TABLE[1:], {"include_header": True}, [Table, "Banner", "Note"]),
+        (
+            [[]] * 2 + [["Employee"], ["Alice"]],
+            {"include_header": True},
+            ["Banner", "Employee", "Alice", "Note"],
+        ),
         (_TABLE, {"include_header": True}, [Table, "Banner", "Note"]),
         (
             [["Employee"], ["Alice"]],
@@ -549,78 +483,7 @@ def test_broken_or_missing_drawing_is_skipped_with_a_warning(
     elements = _partition(content)
 
     assert _texts(elements) == [_TABLE_TEXT, _TABLE_TEXT, "Second note"]
-    assert caplog.text.count("Skipping 1 unreadable drawing(s) or chart(s)") == 1
-
-
-@pytest.mark.parametrize(
-    "parts",
-    [
-        {},  # -- no relationships --
-        {"xl/drawings/_rels/drawing1.xml.rels": _rels(rId1="../charts/chart1.xml")},  # -- no part
-        {
-            "xl/drawings/_rels/drawing1.xml.rels": _rels(rId1="../charts/chart1.xml"),
-            "xl/charts/chart1.xml": "<c:chartSpace",
-        },
-        {
-            "xl/drawings/_rels/drawing1.xml.rels": "<Relationships",
-            "xl/charts/chart1.xml": _chart("Orders"),
-        },
-    ],
-)
-def test_broken_chart_does_not_affect_the_shapes_around_it(
-    caplog: pytest.LogCaptureFixture, parts: dict[str, str]
-):
-    drawing = _drawing(_at(1, _shape("Before")), _at(2, _chart_frame()), _at(3, _shape("After")))
-
-    elements = _partition(_workbook((_TABLE, drawing), parts=parts))
-
-    assert _texts(elements) == [_TABLE_TEXT, "Before", "After"]
-    assert caplog.text.count("Skipping 1 unreadable drawing(s) or chart(s)") == 1
-
-
-@pytest.mark.parametrize("target", ["../charts/chart1.xml", "/xl/charts/chart1.xml"])
-def test_chart_is_found_beside_a_comment_and_a_relationship_without_a_target(
-    caplog: pytest.LogCaptureFixture, target: str
-):
-    rels = _rels(rId1=target).replace(
-        "<Relationship ", '<!-- --><Relationship Id="rId2"/><Relationship '
-    )
-    parts = {"xl/drawings/_rels/drawing1.xml.rels": rels, "xl/charts/chart1.xml": _chart("Orders")}
-    drawing = _drawing(_at(1, _chart_frame()), _at(2, _chart_frame("rId2")))
-
-    assert _texts(_partition(_workbook(([], drawing), parts=parts))) == ["Orders"]
-    assert caplog.text.count("Skipping 1 unreadable drawing(s) or chart(s)") == 1
-
-
-@pytest.mark.parametrize(
-    ("rels", "expected_texts", "n_skipped"),
-    [
-        (_rels(rId1="../charts/chart1.xml"), ["Before", "Orders", "After"], 500),
-        ("<Relationships", ["Before", "After"], 501),
-    ],
-    ids=["unknown ids", "broken relationships"],
-)
-def test_many_unreadable_charts_are_skipped_with_one_warning(
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-    rels: str,
-    expected_texts: list[str],
-    n_skipped: int,
-):
-    unknown = [_at(2, _chart_frame(f"rId{n}")) for n in range(2, 502)]
-    drawing = _drawing(
-        _at(1, _shape("Before")), *unknown, _at(3, _chart_frame()), _at(4, _shape("After"))
-    )
-    rels_path = "xl/drawings/_rels/drawing1.xml.rels"
-    parts = {rels_path: rels, "xl/charts/chart1.xml": _chart("Orders")}
-    paths = _record_paths_read(monkeypatch)
-
-    elements = _partition(_workbook((_TABLE, drawing), parts=parts))
-
-    assert _texts(elements) == [_TABLE_TEXT, *expected_texts]
-    assert caplog.text.count("Skipping") == 1
-    assert f"Skipping {n_skipped} unreadable drawing(s) or chart(s)" in caplog.text
-    assert paths.count(rels_path) == 1
+    assert caplog.text.count("Skipped 1 unreadable drawing(s).") == 1
 
 
 @pytest.mark.parametrize("find_subtable", [True, False])
@@ -682,29 +545,31 @@ def test_each_drawing_a_worksheet_refers_to_is_read_once(caplog: pytest.LogCaptu
     }
     parts = {"xl/drawings/drawing9.xml": _drawing(_at(9, _shape("Left behind")))}
     content = _workbook((_TABLE, _drawing(_at(1, _shape("Shown")))), parts=parts)
-    rels = _rels(**targets).replace(f"{_REL_TYPE}/chart", f"{_REL_TYPE}/drawing")
+    rels = _rels(**targets)
     path = "xl/worksheets/_rels/sheet1.xml.rels"
     with ZipFile(io.BytesIO(content)) as archive:
         content = _replace_in_part(content, path, archive.read(path).decode(), rels)
 
     assert _texts(_partition(content)) == [_TABLE_TEXT, "Shown", "Left behind"]
-    assert caplog.text.count("Skipping 2 unreadable drawing(s) or chart(s)") == 1
+    assert caplog.text.count("Skipped 2 unreadable drawing(s).") == 1
     assert "missing\\nCRITICAL.xml" in caplog.text
 
 
-def test_long_names_in_a_broken_file_are_cut_in_the_warning(caplog: pytest.LogCaptureFixture):
-    long = "x" * 1_000_000
-    drawing = _drawing(
-        _at(1, _shape("Before")), _at(2, _chart_frame(long)), _at(3, _shape("After"))
+def test_broken_drawings_give_one_short_warning_for_the_whole_workbook(
+    caplog: pytest.LogCaptureFixture,
+):
+    name = "x" * 10_000
+    broken = f"<xdr:wsDr {_NAMESPACES}><{name}></xdr:wsDr>"
+
+    elements = _partition(
+        _workbook(*[(_TABLE, broken)] * 20, (_TABLE, _drawing(_at(1, _shape("Note")))))
     )
-    parts = {"xl/drawings/_rels/drawing1.xml.rels": _rels(rId1="../charts/chart1.xml")}
 
-    elements = _partition(_workbook((_TABLE, drawing), parts=parts))
-
-    assert _texts(elements) == [_TABLE_TEXT, "Before", "After"]
-    (record,) = [r for r in caplog.records if "Skipping" in r.getMessage()]
-    assert "First in 'xl/drawings/drawing1.xml': KeyError('xxx" in record.getMessage()
-    assert len(record.getMessage()) < 600
+    assert _texts(elements) == [*[_TABLE_TEXT] * 21, "Note"]
+    (warning,) = [message for message in caplog.messages if "drawing" in message]
+    assert "Skipped 20 unreadable drawing(s). First 'xl/drawings/drawing1.xml'" in warning
+    assert "on worksheet 'Sheet 1': XMLSyntaxError(" in warning
+    assert len(warning) < 600
 
 
 def test_relationships_of_a_worksheet_do_not_count_for_the_limits(
@@ -723,207 +588,90 @@ def test_relationships_of_a_worksheet_do_not_count_for_the_limits(
         "</Relationships>",
         links + "</Relationships>",
     )
-    monkeypatch.setattr(xlsx, "_MAX_DRAWING_BYTES_PER_WORKBOOK", len(drawing))
+    monkeypatch.setattr(xlsx, "_MAX_DRAWING_BYTES", len(drawing))
 
     assert _texts(_partition(content)) == [_TABLE_TEXT, "Note"]
-    assert "Skipping" not in caplog.text
+    assert "drawing" not in caplog.text
 
 
-def test_entities_in_a_drawing_are_not_expanded():
-    drawing = '<!DOCTYPE wsDr [<!ENTITY e "expanded">]>' + _drawing(
-        _at(1, _shape("A&e;")), _at(2, _shape("Note"))
-    )
+def test_drawing_that_defines_entities_is_not_read(caplog: pytest.LogCaptureFixture):
+    """Office doesn't write them, and leaving them out can change what a sentence says."""
+    entity = '<!DOCTYPE wsDr [<!ENTITY e "not">]>' + _drawing(_at(1, _shape("Do &e; pay")))
+    note = _drawing(_at(1, _shape("Note")))
 
-    elements = _partition(_workbook(([], drawing)))
-
-    assert _texts(elements) == ["A", "Note"]
-
-
-def test_xml_is_limited_for_a_part_and_for_the_whole_workbook(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-):
-    small, large = _drawing(_at(1, _shape("Small"))), _drawing(_at(1, _shape("L" * 200)))
-    content = _workbook((_TABLE, large), (_TABLE, small), (_TABLE, small))
-
-    monkeypatch.setattr(xlsx, "_MAX_DRAWING_PART_BYTES", len(small))
-    assert _texts(_partition(content)) == [_TABLE_TEXT, *[_TABLE_TEXT, "Small"] * 2]
-
-    monkeypatch.setattr(xlsx, "_MAX_DRAWING_BYTES_PER_WORKBOOK", 2 * len(small) - 1)
-    assert _texts(_partition(content)) == [_TABLE_TEXT, _TABLE_TEXT, "Small", _TABLE_TEXT]
-    assert caplog.text.count("it exceeds the size limit") == 3
+    assert _texts(_partition(_workbook(([], entity), ([], note)))) == ["Note"]
+    assert "Skipped 1 unreadable drawing(s)." in caplog.text
 
 
 @pytest.mark.parametrize(
-    ("limit", "expected_texts", "read", "sheets_with_a_warning"),
+    ("name", "limit", "expected_notes", "cut_off_at"),
     [
-        (25, [_TABLE_TEXT, "A", "B", "C", _TABLE_TEXT, "D", "Orders", _TABLE_TEXT, "F"], "123", ""),
-        (21, [_TABLE_TEXT, "A", "B", "C", _TABLE_TEXT, "D", "Orders", _TABLE_TEXT], "12", "3"),
-        (20, [_TABLE_TEXT, "A", "B", "C", _TABLE_TEXT, "D", _TABLE_TEXT], "12", "23"),
-        (10, [_TABLE_TEXT, "A", "B", "C", _TABLE_TEXT, _TABLE_TEXT], "1", "23"),
-        (6, [_TABLE_TEXT, "A", "B", _TABLE_TEXT, _TABLE_TEXT], "1", "123"),
+        # -- 21 elements and attributes and one paragraph for each drawing --
+        ("_MAX_DRAWING_NODES", 63, ["A", "B", "C"], None),
+        ("_MAX_DRAWING_NODES", 42, ["A", "B"], "Sheet 3"),
+        ("_MAX_DRAWING_NODES", 21, ["A"], "Sheet 2"),
+        ("_MAX_DRAWING_PARAGRAPHS", 3, ["A", "B", "C"], None),
+        ("_MAX_DRAWING_PARAGRAPHS", 2, ["A", "B"], "Sheet 3"),
+        ("_MAX_DRAWING_PARAGRAPHS", 0, [], "Sheet 1"),
+        ("_MAX_DRAWING_BYTES", 1, ["A"], "Sheet 2"),
     ],
 )
-def test_objects_in_drawings_are_limited_for_the_whole_workbook(
+def test_limits_are_for_all_drawings_of_the_workbook_together(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
+    name: str,
     limit: int,
-    expected_texts: list[str],
-    read: str,
-    sheets_with_a_warning: str,
+    expected_notes: list[str],
+    cut_off_at: str | None,
 ):
-    """The cells and the text before the limit are kept, and no drawing is read after it."""
-    # -- 10 objects: 2 anchors, 2 shapes, and 3 paragraphs with a run --
-    first = _drawing(_at(1, _shape("A", "B")), _at(2, _shape("C")))
-    # -- 11 objects: 4 for "D", and an anchor, frame, relationship, chart, title, paragraph, run --
-    second = _drawing(_at(1, _shape("D")), _at(2, _chart_frame()))
-    third = _drawing(_at(1, _shape("F")))
-    parts = {
-        "xl/drawings/_rels/drawing2.xml.rels": _rels(rId1="../charts/chart1.xml"),
-        "xl/charts/chart1.xml": _chart("Orders"),
-    }
-    content = _workbook((_TABLE, first), (_TABLE, second), (_TABLE, third), parts=parts)
-    paths = _record_paths_read(monkeypatch)
-    monkeypatch.setattr(xlsx, "_MAX_DRAWING_OBJECTS_PER_WORKBOOK", limit)
+    """The cells and the text before the limit stay, and one warning says where the text ends."""
+    sheets = [(_TABLE, _drawing(_at(1, _shape(note)))) for note in "ABC"]
+    monkeypatch.setattr(xlsx, name, limit)
 
-    assert _texts(_partition(content)) == expected_texts
-    assert [path for path in paths if path.startswith("xl/drawings/drawing")] == [
-        f"xl/drawings/drawing{number}.xml" for number in read
-    ]
-    warnings = [message for message in caplog.messages if message.startswith("Skipping")]
-    assert len(warnings) == len(sheets_with_a_warning)
-    for number, warning in zip(sheets_with_a_warning, warnings):
-        assert f"Sheet {number}" in warning
-        assert "the limit for objects in drawings is reached" in warning
+    elements = _partition(_workbook(*sheets, *[(_TABLE, sheets[0][1])] * 20 * bool(cut_off_at)))
 
-
-def test_text_before_the_limit_is_kept_and_no_part_is_read_after_it(
-    monkeypatch: pytest.MonkeyPatch,
-):
-    drawing = _drawing(_at(1, _shape("Note")), _at(2, _chart_frame()))
-    parts = {
-        "xl/drawings/_rels/drawing1.xml.rels": _rels(rId1="../charts/chart1.xml"),
-        "xl/charts/chart1.xml": _chart("Orders", "Branch", "Amount"),
-    }
-    content = _workbook((_TABLE, drawing), parts=parts)
-    paths = _record_paths_read(monkeypatch)
-
-    # -- the limit is reached in the title of the second axis --
-    monkeypatch.setattr(xlsx, "_MAX_DRAWING_OBJECTS_PER_WORKBOOK", 16)
-    assert _texts(_partition(content)) == [_TABLE_TEXT, "Note", "Orders", "Branch"]
-
-    # -- the last object is the frame of the chart --
-    paths.clear()
-    monkeypatch.setattr(xlsx, "_MAX_DRAWING_OBJECTS_PER_WORKBOOK", 6)
-    assert _texts(_partition(content)) == [_TABLE_TEXT, "Note"]
-    assert paths == ["xl/drawings/drawing1.xml"]
+    texts = _texts(elements)
+    assert [text for text in texts if text != _TABLE_TEXT] == expected_notes
+    assert texts.count(_TABLE_TEXT) == (23 if cut_off_at else 3)
+    warnings = [message for message in caplog.messages if "drawing" in message]
+    assert len(warnings) == bool(cut_off_at)
+    if cut_off_at:
+        assert f"Their text is cut off from worksheet '{cut_off_at}' on." in warnings[0]
 
 
 @pytest.mark.parametrize(
     "without_text",
     [
-        _at(2, "") * 50,
-        _at(2, "<xdr:sp/>" * 50),
-        _at(2, _group() * 50),
-        _at(2, "<mc:AlternateContent/>" * 50),
-        _at(2, _shape(*["<a:p></a:p>"] * 50)),
-        _at(2, _shape("<a:p>" + "<a:r/>" * 50 + "</a:p>")),
-        _at(2, _chart_frame("unknown") * 50),
-        _at(2, _chart_frame("rId1")),
-        _at(2, _chart_frame("rId2")),
-        _at(2, _chart_frame("rId3")),
+        _at(2, "") * 5_000,
+        _at(2, "<xdr:sp/>" * 5_000),
+        _at(2, _group() * 5_000),
+        _at(2, "<xdr:graphicFrame/>" * 5_000),
+        _at(2, "<mc:AlternateContent/>" * 5_000),
+        _at(2, _shape(*["<a:p></a:p>"] * 5_000)),
+        _at(2, _shape("<a:p>" + "<a:r/>" * 5_000 + "</a:p>")),
+        _at(2, "<xdr:unknown/>" * 5_000),
+        _at(2, '<xdr:sp a="" b="" c="" d=""/>' * 1_000),
     ],
     ids=[
-        "anchors",
-        "shapes",
-        "groups",
-        "alternate contents",
-        "paragraphs",
-        "runs",
-        "broken charts",
-        "axes",
-        "chart titles",
-        "charts",
+        *["anchors", "shapes", "groups", "frames", "alternate contents", "paragraphs", "runs"],
+        *["unknown elements", "attributes"],
     ],
 )
-def test_objects_without_text_count_for_the_limit(
+def test_reading_stops_at_the_limit_when_there_is_no_text(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, without_text: str
 ):
     drawing = _drawing(_at(1, _shape("Before")), without_text, _at(3, _shape("After")))
-    parts = {
-        "xl/drawings/_rels/drawing1.xml.rels": _rels(
-            **{f"rId{n}": f"../charts/chart{n}.xml" for n in (1, 2, 3)}
-        ),
-        "xl/charts/chart1.xml": _chart().replace(
-            "<c:plotArea>", "<c:plotArea>" + "<c:valAx/>" * 50
-        ),
-        "xl/charts/chart3.xml": _chart().replace("<c:chart>", "<c:chart/>" * 50 + "<c:chart>"),
-        "xl/charts/chart2.xml": _chart().replace("<c:chart>", "<c:chart>" + "<c:title/>" * 50),
-    }
-    second = _drawing(_at(1, _shape("Next sheet")))
-    content = _workbook((_TABLE, drawing), (_TABLE, second), parts=parts)
+    content = _workbook((_TABLE, drawing), (_TABLE, _drawing(_at(1, _shape("Next sheet")))))
     assert _texts(_partition(content)) == [
         *[_TABLE_TEXT, "Before", "After"],
         *[_TABLE_TEXT, "Next sheet"],
     ]
-    caplog.clear()
-    paths = _record_paths_read(monkeypatch)
-    monkeypatch.setattr(xlsx, "_MAX_DRAWING_OBJECTS_PER_WORKBOOK", 50)
+    assert "drawing" not in caplog.text
+    monkeypatch.setattr(xlsx, "_DRAWING_CHUNK_BYTES", 1_000)
+    monkeypatch.setattr(xlsx, "_MAX_DRAWING_NODES", 1_000)
 
     assert _texts(_partition(content)) == [_TABLE_TEXT, "Before", _TABLE_TEXT]
-    assert "xl/drawings/drawing2.xml" not in paths
-    warnings = [message for message in caplog.messages if message.startswith("Skipping")]
-    assert len(warnings) == 2
-    assert "the limit for objects in drawings is reached" in warnings[1]
-
-
-@pytest.mark.parametrize(
-    ("chart", "titles", "n_warnings"), [("<broken", [], 1), (_chart("Orders"), ["Orders"], 0)]
-)
-def test_chart_shown_by_many_frames_is_read_once(
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-    chart: str,
-    titles: list[str],
-    n_warnings: int,
-):
-    n_frames = 500
-    frames = [
-        shape for n in range(n_frames) for shape in (_at(n, _shape(f"{n}")), _at(n, _chart_frame()))
-    ]
-    drawing = _drawing(*frames)
-    rels = _rels(rId1="../charts/chart1.xml")
-    parts = {"xl/drawings/_rels/drawing1.xml.rels": rels, "xl/charts/chart1.xml": chart}
-    content = _workbook(([], drawing), parts=parts)
-    paths = _record_paths_read(monkeypatch)
-
-    assert _texts(_partition(content)) == [
-        text for n in range(n_frames) for text in (f"{n}", *titles)
-    ]
-    assert paths == [
-        "xl/drawings/drawing1.xml",
-        "xl/drawings/_rels/drawing1.xml.rels",
-        "xl/charts/chart1.xml",
-    ]
-    assert caplog.text.count("Skipping 500 unreadable drawing(s) or chart(s)") == n_warnings
-
-    # -- each frame still counts for the size limit, because it repeats the titles --
-    budget = len(drawing) + len(rels) + 3 * len(chart)
-    monkeypatch.setattr(xlsx, "_MAX_DRAWING_BYTES_PER_WORKBOOK", budget)
-    assert _texts(_partition(content)).count("Orders") == 3 * len(titles)
-
-
-def _record_paths_read(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """A list that gets the path of each drawing and chart that is read from now on."""
-    paths: list[str] = []
-    read_xml = xlsx._DrawingReader._read_xml
-
-    def record_and_read(self: Any, path: str) -> Any:
-        if self._objects_left:
-            paths.append(path)
-        return read_xml(self, path)
-
-    monkeypatch.setattr(xlsx._DrawingReader, "_read_xml", record_and_read)
-    return paths
+    assert caplog.text.count("Their text is cut off from worksheet 'Sheet 1' on.") == 1
 
 
 def _replace_in_part(content: bytes, part: str, old: str, new: str) -> bytes:

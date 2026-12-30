@@ -16,9 +16,9 @@ from array import array
 from collections import defaultdict
 from contextlib import contextmanager
 from functools import cached_property
-from itertools import chain, zip_longest
+from itertools import zip_longest
 from operator import itemgetter
-from typing import IO, Any, Iterable, Iterator, Optional, Sequence
+from typing import IO, Any, Iterator, Optional, Sequence
 
 import numpy as np
 import openpyxl
@@ -29,7 +29,7 @@ from msoffcrypto import OfficeFile
 from msoffcrypto.exceptions import FileFormatError
 from openpyxl.cell.cell import TYPE_ERROR
 from openpyxl.drawing.spreadsheet_drawing import SpreadsheetDrawing
-from openpyxl.packaging.relationship import get_dependents, get_rels_path
+from openpyxl.packaging.relationship import get_rels_path
 from pandas.io.excel._openpyxl import OpenpyxlReader
 from pandas.io.excel._xlrd import XlrdReader
 from pandas.io.formats.format import DataFrameFormatter
@@ -113,14 +113,13 @@ def partition_xlsx(
         If True, preserve XLSX error values such as #DIV/0! and #N/A as visible text. By default
         retain the reader's missing-cell treatment. This option does not calculate formulas.
     include_drawing_text
-        If True, include the text of the text boxes and shapes on each XLSX worksheet, and the title
-        and axis titles of its charts. The text comes after the block of cells that its drawing
-        starts beside or below, as `Text`, or `ListItem` when it has a bullet or number. The names
-        and values in a chart, which normally repeat cells, and the text of cell comments and
-        SmartArt are not included. Hidden shapes are read, like hidden cells. Chart sheets and XLS
-        workbooks give no drawing text. A drawing or chart that is broken, larger than 10 MB, or
-        beyond the first 50 MB of drawings in the workbook is skipped with a warning. So is the rest
-        of the drawings after 100,000 objects in them, such as shapes, paragraphs and chart titles.
+        If True, include the text of the text boxes and shapes on each XLSX worksheet. The text
+        comes after the block of cells that its drawing starts beside or below, as `Text`, or
+        `ListItem` for a paragraph with its own bullet or number. Hidden shapes are read, like
+        hidden cells. Charts, SmartArt, equations and cell comments are not read, and XLS workbooks
+        give no drawing text. A warning tells when a broken drawing is skipped, or when text is cut
+        off because the drawings of the workbook have more than 10 MB of XML, 500,000 XML elements
+        and attributes, or 10,000 paragraphs.
 
     Notes
     -----
@@ -176,6 +175,8 @@ def partition_xlsx(
             # -- in reading order, where a note beside a table comes after that table --
             merged = heapq.merge(cells, drawings, key=itemgetter(0))
             elements.extend(element for _, element in merged)
+        if drawing_reader:
+            drawing_reader.log_missing_text()
 
     return elements
 
@@ -195,6 +196,7 @@ def _partition_sheet(
     check_header = opts.find_subtable and opts.include_header
     header_only = check_header and sheet.empty and len(sheet.columns) > 0
     header_columns: set[int] = set()
+    header_row = worksheet_rows[0] if worksheet_rows else 0
     if check_header:
         header_columns = {
             i
@@ -212,7 +214,7 @@ def _partition_sheet(
                 text=str(sheet.columns[first]),
                 metadata=_get_metadata(sheet_name, page_number, opts),
             )
-            yield 0, heading
+            yield header_row, heading
     if not opts.find_subtable or header_only:
         text, html = _render_table(sheet, opts)
         if not text or (header_only and not text.strip()):
@@ -223,6 +225,7 @@ def _partition_sheet(
         return
 
     components = _ConnectedComponents.from_worksheet_df(sheet)
+    is_below_header = bool(header_columns)
     for component in components:
         subtable = component.subtable_with_headers(header_columns)
         subtable_parser = _SubtableParser(subtable)
@@ -242,7 +245,7 @@ def _partition_sheet(
             metadata = _get_metadata(sheet_name, page_number, opts)
             metadata.text_as_html = html
             # -- only the block directly below the header row adds a heading, so this is first --
-            yield 0, Table(text=text, metadata=metadata)
+            yield header_row, Table(text=text, metadata=metadata)
 
         # -- emit each leading single-cell row as its own `Text`-subtype element --
         for content in subtable_parser.iter_leading_single_cell_rows_texts():
@@ -250,6 +253,7 @@ def _partition_sheet(
             element.metadata = _get_metadata(sheet_name, page_number, opts)
             yield row, element
             row += 1
+            is_below_header = False
 
         core_table = subtable_parser.core_table
         if core_table is not None:
@@ -257,8 +261,8 @@ def _partition_sheet(
             element = Table(text=text)
             element.metadata = _get_metadata(sheet_name, page_number, opts)
             element.metadata.text_as_html = html
-            # -- the header row is part of a table right below it --
-            yield 0 if header_columns and row == 1 else row, element
+            # -- the first table shows the header row, even with empty rows between them --
+            yield header_row if is_below_header else row, element
             row += len(core_table)
 
         # -- no core-table is emitted if it's empty (all rows are single-cell rows) --
@@ -267,6 +271,7 @@ def _partition_sheet(
             element.metadata = _get_metadata(sheet_name, page_number, opts)
             yield row, element
             row += 1
+        is_below_header = False
 
 
 class _TableRowRenderer(HTMLFormatter):
@@ -1104,12 +1109,12 @@ def _iter_worksheet_shapes(
         workbook.close()
 
 
-# -- limits on the XML of the drawings, which can take 30 times as much memory once it is parsed --
-_MAX_DRAWING_PART_BYTES = 10_000_000
-_MAX_DRAWING_BYTES_PER_WORKBOOK = 50_000_000
-# -- everything the reader stops at counts, with or without text: each anchor, group, shape, chart,
-# -- title, paragraph and run. That limits both the time it takes and the elements it can add. --
-_MAX_DRAWING_OBJECTS_PER_WORKBOOK = 100_000
+# -- limits for all drawings of a workbook together. An XML element or attribute takes about 250
+# -- bytes once it is parsed, however short it is in the file. --
+_MAX_DRAWING_BYTES = 10_000_000
+_MAX_DRAWING_NODES = 500_000
+_MAX_DRAWING_PARAGRAPHS = 10_000
+_DRAWING_CHUNK_BYTES = 65_536
 
 _SHAPE_TAGS = (
     "{*}twoCellAnchor",
@@ -1118,170 +1123,140 @@ _SHAPE_TAGS = (
     "{*}AlternateContent",
     "{*}grpSp",
     "{*}sp",
-    "{*}graphicFrame",
 )
-_REL_ID = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
 _BELOW_ALL_CELLS = (sys.maxsize, 0)
 
 
-class _DrawingLimitReached(Exception):
-    """The drawings of a workbook have more objects than are read."""
-
-    def __repr__(self) -> str:
-        return "the limit for objects in drawings is reached"
-
-
 class _DrawingReader:
-    """Reads the text of the text boxes, shapes and charts on the worksheets of an XLSX workbook."""
+    """Reads the text of the text boxes and shapes on the worksheets of an XLSX workbook.
+
+    `_read_xml` is the only place that opens a drawing. It counts what arrives while it arrives, so
+    the work after it is limited too.
+    """
 
     def __init__(self, reader: ExcelWorkbookReader):
         self._book = reader._reader.book
-        self._bytes_left = _MAX_DRAWING_BYTES_PER_WORKBOOK
-        self._objects_left = _MAX_DRAWING_OBJECTS_PER_WORKBOOK
-        self._n_skipped = 0
-        self._first_skipped: tuple[str, str] | None = None
+        self._bytes_left = _MAX_DRAWING_BYTES
+        self._nodes_left = _MAX_DRAWING_NODES
+        self._paragraphs_left = _MAX_DRAWING_PARAGRAPHS
+        self._is_cut_off = False
+        self._cut_off_at = ""
+        self._n_unreadable = 0
+        self._first_unreadable: tuple[str, str, str] | None = None
 
     def read(self, sheet_name: str) -> list[tuple[int, type[Text], str]]:
         """The worksheet row, from 0, the element type and the text of each paragraph, in order."""
-        if isinstance(self._book, xlrd.book.Book):
-            return []
-        archive = self._book._archive
-        rels_path = get_rels_path(self._book[sheet_name]._worksheet_path)
-        if rels_path not in archive.NameToInfo:
-            return []
-        self._n_skipped, self._first_skipped = 0, None
         paragraphs: list[tuple[tuple[int, int], type[Text], str]] = []
-        # -- openpyxl has already parsed these relationships, so they don't count for the limits --
-        rels = get_dependents(archive, rels_path).find(SpreadsheetDrawing._rel_type)
-        for path in dict.fromkeys(rel.target for rel in rels):
+        for path in [] if self._is_cut_off else self._drawing_paths(sheet_name):
             try:
-                # -- `extend` keeps the paragraphs before an error --
-                paragraphs.extend(self._iter_paragraphs(path))
+                paragraphs += self._read_paragraphs(path)
             except Exception as e:
-                self._skip(path, e)
-        if self._first_skipped:
-            # -- the names and the error can hold text of any length from the file --
-            logger.warning(
-                "Skipping %d unreadable drawing(s) or chart(s) on worksheet %.100r. "
-                "First in %.200r: %.200s",
-                self._n_skipped,
-                sheet_name,
-                *self._first_skipped,
-            )
+                self._n_unreadable += 1
+                self._first_unreadable = self._first_unreadable or (path, sheet_name, repr(e))
+            if self._is_cut_off:
+                self._cut_off_at = sheet_name
+                break
         paragraphs.sort(key=itemgetter(0))
         return [(row, element_type, text) for (row, _), element_type, text in paragraphs]
 
-    def _skip(self, path: str, error: Exception) -> None:
-        self._n_skipped += 1
-        self._first_skipped = self._first_skipped or (path, repr(error))
+    def log_missing_text(self) -> None:
+        """Warn once for the whole workbook. The names and the error can be of any length."""
+        if self._first_unreadable:
+            logger.warning(
+                "Skipped %d unreadable drawing(s). First %.200r on worksheet %.100r: %.200s",
+                self._n_unreadable,
+                *self._first_unreadable,
+            )
+        if self._is_cut_off:
+            logger.warning(
+                "The drawings of this workbook are too large to read them all. Their text is cut"
+                " off from worksheet %.100r on.",
+                self._cut_off_at,
+            )
 
-    def _visit(self, objects: Iterable[Any]) -> Iterator[Any]:
-        """Generate `objects`, counting each for the limit. Every loop over a drawing uses this."""
-        for obj in objects:
-            if not self._objects_left:
-                raise _DrawingLimitReached
-            self._objects_left -= 1
-            yield obj
+    def _drawing_paths(self, sheet_name: str) -> list[str]:
+        if isinstance(self._book, xlrd.book.Book):
+            return []
+        archive = self._book._archive
+        sheet_path = self._book[sheet_name]._worksheet_path
+        rels_path = get_rels_path(sheet_path)
+        if rels_path not in archive.NameToInfo:
+            return []
+        # -- openpyxl has already read these relationships, but each hyperlink is one of them and
+        # -- its objects for them are slow --
+        rels = etree.fromstring(archive.read(rels_path), etree.XMLParser(resolve_entities=False))
+        # -- a target is relative to the folder of the worksheet, or starts with "/" --
+        folder = "/" + posixpath.dirname(sheet_path)
+        targets = [
+            posixpath.normpath(posixpath.join(folder, rel.get("Target", ""))).lstrip("/")
+            for rel in rels.iterchildren("{*}Relationship")
+            if rel.get("Type") == SpreadsheetDrawing._rel_type
+        ]
+        return list(dict.fromkeys(targets))
 
-    def _iter_paragraphs(self, path: str) -> Iterator[tuple[tuple[int, int], type[Text], str]]:
-        """Generate the row and column, element type and text of each paragraph and chart title."""
-        chart_paths: dict[str, str] | None = None
-        titles_by_path: dict[str, list[str] | None] = {}  # -- None for an unreadable chart --
-        for position, shape in self._iter_anchored_shapes(self._read_xml(path)):
-            for paragraph in self._visit(shape.iterfind("{*}txBody/{*}p")):
-                if text := self._paragraph_text(paragraph):
-                    yield position, ListItem if _is_list_item(paragraph) else Text, text
-            chart = shape.find("{*}graphic/{*}graphicData/{*}chart")
-            if chart is None:
-                continue
-            try:
-                if chart_paths is None:
-                    chart_paths = {}  # -- a broken relationships part is only tried once --
-                    rels = self._read_xml(get_rels_path(path))
-                    # -- a target is relative to the folder of the drawing, or starts with "/" --
-                    folder = "/" + posixpath.dirname(path)
-                    chart_paths = {
-                        rel.get("Id"): posixpath.normpath(
-                            posixpath.join(folder, rel.get("Target", ""))
-                        ).lstrip("/")
-                        for rel in self._visit(rels.iterchildren("{*}Relationship"))
-                    }
-                chart_path = chart_paths[chart.get(_REL_ID)]
-                known_titles = titles_by_path.get(chart_path)
-                if chart_path not in titles_by_path:
-                    titles_by_path[chart_path] = None
-                    chart_space = self._read_xml(chart_path)
-                    known_titles = titles_by_path[chart_path] = []
-                    titles = self._iter_chart_titles(chart_space, known_titles)
-                elif known_titles is None:
-                    raise ValueError("the chart cannot be read")
-                else:
-                    self._count_bytes(chart_path)  # -- its titles are emitted again --
-                    titles = self._visit(known_titles)
-            except _DrawingLimitReached:
-                raise
-            except Exception as e:
-                self._skip(path, e)
-                continue
-            for title in titles:
-                yield position, Text, title
+    def _read_paragraphs(self, path: str) -> list[tuple[tuple[int, int], type[Text], str]]:
+        """The row and column, element type and text of each paragraph in the drawing at `path`.
 
-    def _iter_anchored_shapes(
-        self, parent: Any, position: tuple[int, int] = _BELOW_ALL_CELLS
-    ) -> Iterator[tuple[tuple[int, int], Any]]:
-        """Generate `(position, shape)` for each shape and graphic frame, including those in groups.
-
-        The position is worked out once for each anchor, because a file can have many shapes in one.
+        The parsed XML is released on return, so no two drawings are in memory together.
         """
-        for child in self._visit(parent.iterchildren(*_SHAPE_TAGS)):
-            name = etree.QName(child).localname
-            if name.endswith("Anchor"):
-                yield from self._iter_anchored_shapes(child, _anchor_position(child))
-            elif name == "grpSp":
-                yield from self._iter_anchored_shapes(child, position)
-            elif name == "AlternateContent":
-                # -- the fallback for a slicer or newer chart is a box saying it cannot be shown --
-                if (choice := child.find("{*}Choice")) is not None:
-                    yield from self._iter_anchored_shapes(choice, position)
-            else:
-                yield position, child
-
-    def _iter_chart_titles(self, chart_space: Any, known_titles: list[str]) -> Iterator[str]:
-        """Generate the title of a chart and those of its axes, adding each to `known_titles`."""
-        parents = chain(
-            chart_space.iterfind("{*}chart"), chart_space.iterfind("{*}chart/{*}plotArea/*")
-        )
-        for parent in self._visit(parents):
-            for title in self._visit(parent.iterfind("{*}title")):
-                # -- a title linked to a cell has the last value of that cell, not paragraphs --
-                lines = [
-                    self._paragraph_text(p)
-                    for p in self._visit(title.iterfind("{*}tx/{*}rich/{*}p"))
-                ] or [value.text or "" for value in self._visit(title.iterfind("{*}tx//{*}v"))]
-                if text := "\n".join(lines).strip():
-                    known_titles.append(text)
-                    yield text
-
-    def _paragraph_text(self, paragraph: Any) -> str:
-        """The text of a DrawingML paragraph, with each line break as a newline."""
-        return "".join(
-            "\n" if etree.QName(child).localname == "br" else child.findtext("{*}t", "")
-            for child in self._visit(paragraph.iterchildren("{*}r", "{*}fld", "{*}br"))
-        ).strip()
+        paragraphs: list[tuple[tuple[int, int], type[Text], str]] = []
+        root = self._read_xml(path)
+        for position, shape in [] if root is None else _iter_anchored_shapes(root):
+            for paragraph in shape.iterfind("{*}txBody/{*}p"):
+                if text := _paragraph_text(paragraph):
+                    if not self._paragraphs_left:
+                        self._is_cut_off = True
+                        return paragraphs
+                    self._paragraphs_left -= 1
+                    element_type = ListItem if _is_list_item(paragraph) else Text
+                    paragraphs.append((position, element_type, text))
+        return paragraphs
 
     def _read_xml(self, path: str) -> Any:
-        self._count_bytes(path)
-        parser = etree.XMLParser(resolve_entities=False)
-        return etree.fromstring(self._book._archive.read(path), parser)
+        """The root of the drawing at `path`, or `None` when the limit is reached before it.
 
-    def _count_bytes(self, path: str) -> None:
-        """Raise when the part at `path` exceeds a limit, or when no more objects can be read."""
-        if not self._objects_left:
-            raise _DrawingLimitReached
-        size = self._book._archive.getinfo(path).file_size
-        if size > min(self._bytes_left, _MAX_DRAWING_PART_BYTES):
-            raise ValueError("it exceeds the size limit for drawings")
-        self._bytes_left -= size
+        When the limit is reached further on, the root has the part of the drawing before that.
+        """
+        parser = etree.XMLPullParser(
+            events=("start",), remove_comments=True, remove_pis=True, resolve_entities=False
+        )
+        root = None
+        with self._book._archive.open(path) as file:
+            while chunk := file.read(_DRAWING_CHUNK_BYTES):
+                if self._bytes_left <= 0 or self._nodes_left <= 0:
+                    self._is_cut_off = True
+                    break
+                self._bytes_left -= len(chunk)
+                parser.feed(chunk)
+                for _, element in parser.read_events():
+                    self._nodes_left -= 1 + len(element.attrib)
+                    root = element if root is None else root
+        if not self._is_cut_off:
+            parser.close()
+        if root is not None and root.getroottree().docinfo.doctype:
+            raise ValueError("a drawing cannot have a document type")
+        return root
+
+
+def _iter_anchored_shapes(
+    parent: Any, position: tuple[int, int] = _BELOW_ALL_CELLS
+) -> Iterator[tuple[tuple[int, int], Any]]:
+    """Generate `(position, shape)` for each shape, including those in groups.
+
+    The position is worked out once for each anchor, because a file can have many shapes in one.
+    """
+    for child in parent.iterchildren(*_SHAPE_TAGS):
+        name = etree.QName(child).localname
+        if name.endswith("Anchor"):
+            yield from _iter_anchored_shapes(child, _anchor_position(child))
+        elif name == "grpSp":
+            yield from _iter_anchored_shapes(child, position)
+        elif name == "AlternateContent":
+            # -- the fallback for a slicer or newer chart is a box saying it cannot be shown --
+            if (choice := child.find("{*}Choice")) is not None:
+                yield from _iter_anchored_shapes(choice, position)
+        else:
+            yield position, child
 
 
 def _anchor_position(anchor: Any) -> tuple[int, int]:
@@ -1292,8 +1267,17 @@ def _anchor_position(anchor: Any) -> tuple[int, int]:
         return _BELOW_ALL_CELLS
 
 
+def _paragraph_text(paragraph: Any) -> str:
+    """The text of a DrawingML paragraph, with each line break as a newline."""
+    return "".join(
+        "\n" if etree.QName(child).localname == "br" else child.findtext("{*}t", "")
+        for child in paragraph.iterchildren("{*}r", "{*}fld", "{*}br")
+    ).strip()
+
+
 def _is_list_item(paragraph: Any) -> bool:
-    return any(paragraph.find(f"{{*}}pPr/{{*}}{n}") is not None for n in ("buChar", "buAutoNum"))
+    bullets = ("buChar", "buAutoNum", "buBlip")
+    return any(paragraph.find(f"{{*}}pPr/{{*}}{bullet}") is not None for bullet in bullets)
 
 
 def _create_element(text: str) -> Element:
