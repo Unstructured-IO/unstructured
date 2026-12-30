@@ -115,6 +115,15 @@ def test_clean_ligatures(text, expected):
         # The same dashes as they arrive: UTF-8 bytes decoded as Latin-1
         ("pages 10–12".encode().decode("latin-1"), "pages 10–12"),
         ("wait — no".encode().decode("latin-1"), "wait — no"),
+        # Quotation marks that arrive the same way
+        ("“A lovely quote!”".encode().decode("latin-1"), "“A lovely quote!”"),
+        ("„A lovely quote!‟".encode().decode("latin-1"), "„A lovely quote!‟"),
+        ("‚A lovely quote!‛".encode().decode("latin-1"), "‚A lovely quote!‛"),
+        ("• Next item".encode().decode("latin-1"), "• Next item"),
+        ("Costs† and fees‡".encode().decode("latin-1"), "Costs† and fees‡"),
+        ("‹quoted›".encode().decode("latin-1"), "‹quoted›"),
+        # The right single quotation mark is also the apostrophe and becomes a straight one
+        ("‘Our dog’s bowl.".encode().decode("latin-1"), "‘Our dog's bowl."),
     ],
 )
 def test_replace_unicode_quotes(text, expected):
@@ -173,11 +182,59 @@ def test_remove_sentence_punctuation_excludes(exclude_punctuation, expected):
         ("Risk   factors ", "Risk factors"),
         ("RISK\r\nFACTORS", "RISK FACTORS"),
         ("RISK\rFACTORS", "RISK FACTORS"),
+        ("ITEM\t1.\tBUSINESS", "ITEM 1. BUSINESS"),
+        ("Line\x0bfeed", "Line feed"),
+        ("Page\x0cbreak", "Page break"),
+        ("\u3000Hello\n", "Hello"),
+        ("Hello \u2003", "Hello"),
     ],
 )
 def test_clean_extra_whitespace(text, expected):
     assert core.clean_extra_whitespace(text) == expected
     assert core.clean(text=text, extra_whitespace=True) == expected
+    cleaned, moved = core.clean_extra_whitespace_with_index_run(text)
+    assert cleaned == expected
+    assert len(moved) == len(text)
+    # The index loop returns -1 for a position inside stripped leading whitespace,
+    # so only non-whitespace characters are checked against the cleaned text.
+    for index, char in enumerate(text):
+        if char.isspace() or char == "\xa0":
+            continue
+        adjusted = core.index_adjustment_after_clean_extra_whitespace(index, moved)
+        assert 0 <= adjusted < len(cleaned)
+        assert cleaned[adjusted] == char
+
+
+def test_whitespace_index_adjustment_keeps_a_link_before_a_later_tab_collapse():
+    """A link start is an original index, and a later tab collapse must not move it.
+
+    ``B`` in ``A    B\\t\\tC`` is original index 5 and cleaned index 2.
+    """
+    text = "A    B\t\tC\n"
+    cleaned, moved = core.clean_extra_whitespace_with_index_run(text)
+
+    assert cleaned == "A B C"
+    assert core.index_adjustment_after_clean_extra_whitespace(0, moved) == 0
+    assert cleaned[0] == "A"
+    assert text.index("B") == 5
+    assert core.index_adjustment_after_clean_extra_whitespace(5, moved) == 2
+    assert cleaned[2] == "B"
+    assert core.index_adjustment_after_clean_extra_whitespace(text.index("C"), moved) == 4
+    assert cleaned[4] == "C"
+
+
+def test_whitespace_index_adjustment_maps_text_after_leading_tabs():
+    """Leading tabs are stripped; the following text still maps onto the cleaned string."""
+    text = "\t\tLink\t\tmore"
+    cleaned, moved = core.clean_extra_whitespace_with_index_run(text)
+
+    assert cleaned == "Link more"
+    link_at = text.index("Link")
+    assert core.index_adjustment_after_clean_extra_whitespace(link_at, moved) == 0
+    more_at = text.index("more")
+    assert core.index_adjustment_after_clean_extra_whitespace(more_at, moved) == cleaned.index(
+        "more"
+    )
 
 
 @pytest.mark.parametrize(
@@ -649,6 +706,79 @@ def test_group_bullet_paragraph_splits_indented_dash_bullets():
 )
 def test_group_broken_paragraphs_does_not_split_on_hyphens(text: str, expected: str):
     assert core.group_broken_paragraphs(text) == expected
+
+
+@pytest.mark.parametrize("sep", ["\n", "\r\n"])
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("SELECT * FROM users\n", "SELECT * FROM users"),
+        # -- six words, but fewer than five on each side of the "*" --
+        ("SELECT * FROM users WHERE id\n", "SELECT * FROM users WHERE id"),
+        ("Torque\n\n10 N\u00b7m\n\nEnd", "Torque\n\n10 N\u00b7m\n\nEnd"),
+        ("3 \u2219 4\n\nEnd", "3 \u2219 4\n\nEnd"),
+        # -- no spaces between words, so a sentence of any length counts as short --
+        (
+            "卡尔\u00b7马克思于1818年出生在德国的特里尔城。\n\n完",
+            "卡尔\u00b7马克思于1818年出生在德国的特里尔城。\n\n完",
+        ),
+        # -- several symbols in one line, at its end, and next to each other --
+        ("a*b*c \u00b7 d\n", "a*b*c \u00b7 d"),
+        ("Total *\nTax: 2\n", "Total *\n\nTax: 2"),
+        ("x ** 2\n", "x ** 2"),
+        # -- a form feed after the symbol ends its line, as it does on a page of plain text --
+        ("Total *\fTax: 2\n", "Total *\n\n\fTax: 2"),
+        # -- the lines around a symbol stay separate --
+        ("Price: 5 * 3 = 15\nTax: 2\n", "Price: 5 * 3 = 15\n\nTax: 2"),
+        # -- an unambiguous bullet still splits the line, and only there --
+        ("List: • 2 * 3 • eggs\n", "List: \n\n•\n\n 2 * 3 \n\n•\n\n eggs"),
+    ],
+)
+def test_group_broken_paragraphs_keeps_a_symbol_inside_a_short_line(
+    text: str, expected: str, sep: str
+):
+    assert core.group_broken_paragraphs(text.replace("\n", sep)).rstrip() == expected
+
+
+def _text_of_lines(text: str) -> list[str]:
+    return [line.strip() for line in core.group_broken_paragraphs(text).split("\n\n")]
+
+
+@pytest.mark.parametrize("glyph", ["*", "\u00b7", "\u2219"])
+@pytest.mark.parametrize("sep", ["\n", "\r\n"])
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Steps:\n* first\n* second\n", ["Steps:", "*", "first", "*", "second"]),
+        ("Steps:\n  * first\n\t* second\n", ["Steps:", "*", "first", "*", "second"]),
+        ("Document title\f* first\n", ["Document title", "*", "first"]),
+        # -- a line of symbols only, or one that starts with a run of them --
+        ("Intro\n* * *\nMore text\n", ["Intro", "*", "*", "*", "More text"]),
+        ("Intro\n***\nMore text\n", ["Intro\n**", "*", "More text"]),
+        ("Intro\n** x\nMore\n", ["Intro\n*", "*", "x", "More"]),
+        # -- after another bullet, a symbol starts the item --
+        ("Intro\n- * first\n", ["Intro", "-", "*", "first"]),
+        ("List: • * first\n", ["List:", "•", "*", "first"]),
+        ("List: •* first\n", ["List: •", "*", "first"]),
+        ("List: • milk • eggs\n", ["List:", "•", "milk", "•", "eggs"]),
+    ],
+)
+def test_group_broken_paragraphs_still_splits_at_a_symbol_that_starts_a_line(
+    text: str, expected: list[str], sep: str, glyph: str
+):
+    text = text.replace("*", glyph).replace("\n", sep)
+
+    assert [line.replace(sep, "\n") for line in _text_of_lines(text)] == [
+        line.replace("*", glyph) for line in expected
+    ]
+
+
+def test_group_broken_paragraphs_keeps_the_symbols_a_custom_line_split_cuts_at():
+    line_split = re.compile(r"(\*|\s*\n\s*)")
+
+    assert core.group_broken_paragraphs("w*h\nEnd\n", line_split=line_split) == (
+        "w\n\n*\n\nh\n\nEnd"
+    )
 
 
 def test_group_broken_paragraphs_still_splits_short_unrelated_lines():

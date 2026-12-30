@@ -59,6 +59,41 @@ def test_extract_email_address():
     assert extract.extract_email_address(text) == ["im.rabn@npf.gov.nr"]
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Sinead O'Connor <Sinead.O'Connor@example.ie>", ["sinead.o'connor@example.ie"]),
+        ("miles.o'brien@example.com", ["miles.o'brien@example.com"]),
+        ("write to 'jane@example.com' today", ["jane@example.com"]),
+        ("'o'brien@example.com'", ["o'brien@example.com"]),
+        ("b'jane@example.com'", ["jane@example.com"]),
+        (r"received b'jane@example.com\r\n' from client", ["jane@example.com"]),
+        ("rb'miles.o'brien@example.com'", ["miles.o'brien@example.com"]),
+        (
+            "email IN (N'jane@example.com', N'joe@example.com')",
+            ["jane@example.com", "joe@example.com"],
+        ),
+        ("n'diaye@example.com's inbox", ["n'diaye@example.com"]),
+        ("'d'arcy@example.com' and d'arcy@example.com", ["d'arcy@example.com"] * 2),
+        ("sendmail -f'bounce@example.com'", ["bounce@example.com"]),
+        ("mutt -c'cc@example.com'", ["cc@example.com"]),
+        ("certbot -m'admin@example.com'", ["admin@example.com"]),
+        ("'mailto:'+'jane@example.com'", ["jane@example.com"]),
+        ("'From: '.'jane@example.com'", ["jane@example.com"]),
+        ("e'jane@example.com'", ["jane@example.com"]),
+        (r"SELECT E'jane@example.com\n'", ["jane@example.com"]),
+        ("t'jane@example.com'", ["jane@example.com"]),
+        # A name can start like a literal, so the closing quote has to follow the address
+        ("n'diaye@example.com is the teams' contact", ["n'diaye@example.com"]),
+        ("t'hooft@example.com is the teams' contact", ["t'hooft@example.com"]),
+        # An elided word looks the same as a name such as "d'arcy" and is kept
+        ("de la part d'alice@example.com", ["d'alice@example.com"]),
+    ],
+)
+def test_extract_email_address_with_apostrophe(text, expected):
+    assert extract.extract_email_address(text) == expected
+
+
 def test_extract_ip_address():
     assert extract.extract_ip_address(EMAIL_META_DATA_INPUT) == [
         "ba23::58b5:2236:45g2:88h2",
@@ -78,6 +113,55 @@ def test_extract_ip_address():
 )
 def test_extract_ip_address_does_not_cut_numbers_out_of_longer_ones(text, expected):
     assert extract.extract_ip_address(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("2001:db8::1", ["2001:db8::1"]),
+        ("::1", ["::1"]),
+        ("2001:db8::/32", ["2001:db8::"]),
+        ("1:2:3:4:5:6:7::", ["1:2:3:4:5:6:7::"]),
+        ("fe80::1%eth0", ["fe80::1%eth0"]),
+        ("fe80::1%br-lan or fe80::1%eth0.100.", ["fe80::1%br-lan", "fe80::1%eth0.100"]),
+        (
+            "2001:0DB8:85A3:0000:0000:8A2E:0370:7334",
+            ["2001:0DB8:85A3:0000:0000:8A2E:0370:7334"],
+        ),
+        ("from x.org (x.org [IPv6:2a00:1450:4864:20::22d])", ["2a00:1450:4864:20::22d"]),
+        ("[2001:db8::1]:443 or 10.0.0.1:443", ["2001:db8::1", "10.0.0.1"]),
+        ("2001:db8::1: refused by ip:2001:db8::2.", ["2001:db8::1", "2001:db8::2"]),
+        ("v=spf1 ip6:2001:db8::/32 -all", ["2001:db8::"]),
+        ("src:2001:db8::1 dst:2001:db8::2", ["2001:db8::1", "2001:db8::2"]),
+        ("source:2001:db8::1 node:2001:db8::2", ["2001:db8::1", "2001:db8::2"]),
+        ("inet6:::1 interface:fe80::1", ["::1", "fe80::1"]),
+        ("::ffff:192.0.2.1", ["192.0.2.1"]),
+        ("fe80::1%eth0-10.0.0.1", ["fe80::1%eth0", "10.0.0.1"]),
+        ("2001:db8::1%2C10.0.0.1", ["2001:db8::1", "10.0.0.1"]),
+    ],
+)
+def test_extract_ip_address_finds_ipv6_addresses(text, expected):
+    assert extract.extract_ip_address(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "12:34:56",
+        "00:1B:44:11:3A:B7",
+        "std::vector and Ada::Cafe",
+        "a note :: another",
+        "1:2:3:4:5:6:7:8:9",
+        "1::2::3",
+        "12345::1",
+        "2001:db8::12345",
+        ":::80",
+        "tcp6 0 0 :::22 :::* LISTEN",
+        "Server listening on :::3000",
+    ],
+)
+def test_extract_ip_address_ignores_text_that_is_not_an_ipv6_address(text):
+    assert extract.extract_ip_address(text) == []
 
 
 def test_extract_ip_address_name():
@@ -245,3 +329,51 @@ def test_extract_image_urls_from_html(text, expected):
 )
 def test_extract_image_urls_from_html_with_port_or_tilde(url):
     assert extract.extract_image_urls_from_html(f'<img src="{url}">') == [url]
+
+
+@pytest.mark.parametrize(
+    ("text", "url"),
+    [
+        ('<img src="https://x.test/a.png?w=800">', "https://x.test/a.png?w=800"),
+        (
+            '<img src="https://b.s3.test/a.png?X-Amz-Expires=60&X-Amz-Signature=ab12">',
+            "https://b.s3.test/a.png?X-Amz-Expires=60&X-Amz-Signature=ab12",
+        ),
+        ("<img src='https://x.test/a.jpg?w=1&amp;h=2'>", "https://x.test/a.jpg?w=1&h=2"),
+        ('<img src="https://x.test/a.jpg?sig=Zm9v%3D=">', "https://x.test/a.jpg?sig=Zm9v%3D="),
+        ('<img src="https://x.test/a.gif?v=2#frag">', "https://x.test/a.gif?v=2"),
+        ("See https://x.test/a.png?v=2.", "https://x.test/a.png?v=2"),
+        ("Is it https://x.test/a.png?", "https://x.test/a.png"),
+        ("(https://x.test/a.png?v=2)", "https://x.test/a.png?v=2"),
+    ],
+)
+def test_extract_image_urls_from_html_keeps_the_query_string(text, url):
+    assert extract.extract_image_urls_from_html(text) == [url]
+
+
+@pytest.mark.parametrize(
+    ("text", "urls"),
+    [
+        ("url(https://x.test/a.png?v=1);color:red", ["https://x.test/a.png?v=1"]),
+        ("url(&quot;https://x.test/a.png?w=800&quot;);", ["https://x.test/a.png?w=800"]),
+        ("url(https://x.test/a.png?v=1)}.b{color:red}", ["https://x.test/a.png?v=1"]),
+        ("[![b](https://x.test/a.png?v=1)](https://ci.test/job)", ["https://x.test/a.png?v=1"]),
+        (
+            "![a](https://x.test/a.png?v=1)![b](https://y.test/b.png)",
+            ["https://x.test/a.png?v=1", "https://y.test/b.png"],
+        ),
+        (
+            "https://x.test/a.png?v=1,https://y.test/b.png",
+            ["https://x.test/a.png?v=1", "https://y.test/b.png"],
+        ),
+        ("**https://x.test/a.png?v=1**", ["https://x.test/a.png?v=1"]),
+        ('{\\"src\\": \\"https://x.test/a.png?v=1\\"}', ["https://x.test/a.png?v=1"]),
+        ("\u201chttps://x.test/a.png?v=1\u201d", ["https://x.test/a.png?v=1"]),
+        ("https://x.test/a.png?a=1&#038;b=2&#x26;c=3", ["https://x.test/a.png?a=1&b=2&c=3"]),
+        ("https://x.test/a.png?crop=(0,0,10,10)", ["https://x.test/a.png?crop=(0,0,10,10)"]),
+        ("https://x.test/a.png?tag[]", ["https://x.test/a.png?tag[]"]),
+        ("https://x.test/a.png?a=1&copy=2", ["https://x.test/a.png?a=1&copy=2"]),
+    ],
+)
+def test_extract_image_urls_from_html_stops_the_query_at_surrounding_text(text, urls):
+    assert extract.extract_image_urls_from_html(text) == urls

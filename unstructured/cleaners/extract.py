@@ -1,9 +1,10 @@
 import datetime
+import html
 import re
 from typing import List, Optional
 
 from unstructured.nlp.patterns import (
-    EMAIL_ADDRESS_PATTERN,
+    EMAIL_ADDRESS_EXTRACTION_PATTERN_RE,
     EMAIL_DATETIMETZ_PATTERN,
     IMAGE_URL_PATTERN,
     IP_ADDRESS_NAME_PATTERN,
@@ -11,6 +12,11 @@ from unstructured.nlp.patterns import (
     MAPI_ID_PATTERN,
     US_PHONE_NUMBERS_IN_TEXT_RE,
     US_PHONE_NUMBERS_RE,
+)
+
+# only ";"-terminated references, so "&copy=2" in a plain URL stays as written
+_CHARACTER_REFERENCE_RE = re.compile(
+    r"&(?:#[0-9]{1,8}|#[xX][0-9a-fA-F]{1,8}|[a-zA-Z][a-zA-Z0-9]{1,31});"
 )
 
 
@@ -65,10 +71,14 @@ def extract_text_after(text: str, pattern: str, index: int = 0, strip: bool = Tr
 
 
 def extract_email_address(text: str) -> List[str]:
-    return re.findall(EMAIL_ADDRESS_PATTERN, text.lower())
+    return [
+        quoted or plain
+        for quoted, plain in EMAIL_ADDRESS_EXTRACTION_PATTERN_RE.findall(text.lower())
+    ]
 
 
 def extract_ip_address(text: str) -> List[str]:
+    """Extracts the IPv4 and IPv6 addresses in the text, in the order they appear."""
     return re.findall(IP_ADDRESS_PATTERN_RE, text)
 
 
@@ -150,4 +160,6 @@ def extract_ordered_bullets(text) -> tuple:
 
 
 def extract_image_urls_from_html(text: str) -> List[str]:
+    # HTML writes characters such as "&" and quotes as references, e.g. "&amp;" and "&quot;"
+    text = _CHARACTER_REFERENCE_RE.sub(lambda match: html.unescape(match.group()), text)
     return re.findall(IMAGE_URL_PATTERN, text)

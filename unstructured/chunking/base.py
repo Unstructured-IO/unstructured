@@ -23,6 +23,7 @@ from unstructured.documents.elements import (
     CompositeElement,
     ConsolidationStrategy,
     CoordinatesMetadata,
+    DataSourceMetadata,
     Element,
     ElementMetadata,
     Image,
@@ -34,6 +35,7 @@ from unstructured.documents.elements import (
 )
 from unstructured.file_utils.model import FileType
 from unstructured.logger import logger
+from unstructured.partition.common.metadata import attachment_identity
 
 # ================================================================================================
 # MODEL
@@ -584,9 +586,13 @@ class PreChunker:
         is subject to mid-text splitting in the second phase of the chunking process.
         """
         pre_chunk_builder = PreChunkBuilder(self._opts)
+        is_in_next_document = is_in_next_source_document()
 
         for element in self._elements:
-            is_semantic_boundary = self._is_in_new_semantic_unit(element)
+            # -- an attachment, or an element of another file, starts a new source document. Its
+            # -- text never shares a chunk with, or takes overlap from, the document before it --
+            is_document_boundary = is_in_next_document(element)
+            is_semantic_boundary = self._is_in_new_semantic_unit(element) or is_document_boundary
             # -- start new pre-chunk when necessary to uphold segregation guarantees --
             if (
                 is_semantic_boundary
@@ -594,7 +600,9 @@ class PreChunker:
                 or not pre_chunk_builder.will_fit(element)
             ):
                 yield from pre_chunk_builder.flush()
-                if is_semantic_boundary and self._opts.clear_overlap_on_semantic_boundary:
+                if is_document_boundary:
+                    pre_chunk_builder.start_next_source_document()
+                elif is_semantic_boundary and self._opts.clear_overlap_on_semantic_boundary:
                     pre_chunk_builder.clear_overlap()
 
             # -- add this element to the work-in-progress (WIP) pre-chunk --
@@ -626,6 +634,8 @@ class _MetadataOnlyImage(Image):
         self.field_values: dict[str, list[Any]] = {}
         self._unique_values: dict[str, dict[Any, None]] = {}
         self._record_ids: dict[str, dict[str, set[Any]]] = {}
+        # -- all images of a run are from the same document, since a pre-chunk never spans two --
+        self.source_document = _source_document(image)
         self.add(image)
 
     def add(self, image: Image) -> None:
@@ -727,6 +737,11 @@ class PreChunkBuilder:
         self._measure_token_text = lru_cache(maxsize=1)(opts.measure)
         self._elements: list[Element] = []
         self._contains_table = False
+        # -- ordinal of the source document the elements being accumulated belong to --
+        self._source_document = 0
+        # A table rejected on admission will start the next pre-chunk. Keep its sizing
+        # through that flush so a trial against the following element can reuse it.
+        self._pending_row_split: _TableChunker | None = None
 
         # -- overlap is only between pre-chunks so starts empty --
         self._overlap_prefix: str = ""
@@ -774,6 +789,15 @@ class PreChunkBuilder:
         self._text_segments = []
         self._text_len = 0
 
+    def start_next_source_document(self) -> None:
+        """Mark the elements added from here on as coming from the next source document.
+
+        Called on an empty builder (just flushed). No overlap is carried into the new document and
+        the pre-chunks it forms are never combined with those of the prior document.
+        """
+        self.clear_overlap()
+        self._source_document += 1
+
     def flush(self) -> Iterator[PreChunk]:
         """Generate zero-or-one `PreChunk` object and clear the accumulator.
 
@@ -791,8 +815,12 @@ class PreChunkBuilder:
             elements,
             self._overlap_prefix,
             self._opts,
+            source_document=self._source_document,
             overlap_time_spans=self._overlap_time_spans,
         )
+        if self._pending_row_split is not None and self._pending_row_split._table is elements[0]:
+            pre_chunk._unprefixed_table = self._pending_row_split
+            self._pending_row_split = None
         # -- clear builder before yield so we're not sensitive to the timing of how/when this
         # -- iterator is exhausted and can add elements for the next pre-chunk immediately.
         # -- table tails must not prefix the following narrative pre-chunk (overlap_all) --
@@ -814,10 +842,8 @@ class PreChunkBuilder:
             # -- `PreChunkCombiner` (by-title) can derive the prefix from the finalized pre-chunk
             # -- even when `combine_text_under_n_chars` is zero. Under token counting a
             # -- table's tail is measured on the text of the rows of its HTML when the table would
-            # -- be split from that HTML, which means parsing the HTML of a table that the
-            # -- combiner then emits as narrative and never parses otherwise. Size the next
-            # -- pre-chunk against the requested `overlap` instead and leave the tail to the
-            # -- combiner. --
+            # -- be split from that HTML. Avoid extracting row text for a tail the combiner may
+            # -- discard. Reserve the requested overlap until the group is final. --
             self._reset_state("", overlap_reserve=self._opts.inter_chunk_overlap)
         elif self._overlap_reserve and not pre_chunk._text:
             # -- Nothing will be emitted, so the next group still needs room for the table. --
@@ -878,20 +904,26 @@ class PreChunkBuilder:
             # though its rows need the HTML splitter. Check either order before grouping.
             if self._opts.inter_chunk_overlap and not self._opts.isolate_table:
                 table = element if isinstance(element, Table) else self._elements[0]
-                if (
-                    isinstance(table, Table)
-                    and (table is element or len(self._elements) == 1)
-                    and (table.text or "").strip()
-                    and table.metadata.text_as_html
-                    and _TableChunker(table, "", self._opts).splits_html_rows
-                ):
-                    return False
+                if isinstance(table, Table) and (table is element or len(self._elements) == 1):
+                    if (
+                        self._pending_row_split is not None
+                        and self._pending_row_split._table is table
+                    ):
+                        return False
+                    if (chunker := _row_split_table(table, self._opts)) is not None:
+                        self._pending_row_split = chunker
+                        return False
             # -- Removing whitespace can increase the token count. Before accepting a group,
             # -- check that it fits as emitted with its original prefix, the fallback used by
             # -- `with_overlap_from`. An empty element cannot change an existing group's text.
             if not self._opts.inter_chunk_overlap or (not element.text and len(self._elements) > 1):
                 return True
-            group = PreChunk([*self._elements, element], self._overlap_prefix, self._opts)
+            group = PreChunk(
+                [*self._elements, element],
+                self._overlap_prefix,
+                self._opts,
+                source_document=self._source_document,
+            )
             return group._text == new_text or self._opts.measure(group._text) <= available
         # -- for character counting, use the efficient incremental approach --
         return not self._remaining_space < len(element.text or "")
@@ -956,12 +988,16 @@ class PreChunk:
         overlap_prefix: str,
         opts: ChunkingOptions,
         *,
+        source_document: int = 0,
         overlap_time_spans: tuple[_SegmentTimeSpan, ...] = (),
     ) -> None:
         self._elements = list(elements)
         self._overlap_prefix = overlap_prefix
         self._opts = opts
         self._table_prefixes: tuple[str, str] | None = None
+        self._unprefixed_table: _TableChunker | None = None
+        # -- ordinal, within the element stream, of the source document these elements came from --
+        self._source_document = source_document
         self._overlap_time_spans = overlap_time_spans
 
     def __eq__(self, other: Any) -> bool:
@@ -979,11 +1015,15 @@ class PreChunk:
             self._elements, pre_chunk._elements
         ):
             return False
+        # -- pre-chunks from different source documents, like an email and its attachment, are
+        # -- never combined; the chunk's metadata would attribute both to the first document --
+        if self._source_document != pre_chunk._source_document:
+            return False
+        token_overlap = self._opts.use_token_counting and self._opts.inter_chunk_overlap > 0
         if (
-            self._opts.use_token_counting
-            and self._opts.inter_chunk_overlap
-            and any(_element_is_table_family(element) for element in self._elements)
-            and any(_element_is_table_family(element) for element in pre_chunk._elements)
+            token_overlap
+            and _elements_contain_table_family(self._elements)
+            and _elements_contain_table_family(pre_chunk._elements)
         ):
             return False
         # -- both thresholds below are expressed in the configured units, so the text has to be
@@ -996,7 +1036,25 @@ class PreChunk:
         # -- `.combine()` is non-mutating.
         combined_len = self._opts.measure(self.combine(pre_chunk)._text)
 
-        return combined_len <= self._opts.hard_max
+        if combined_len > self._opts.hard_max:
+            return False
+
+        # A semantic boundary (e.g. a Title after a table) can bypass the builder's
+        # size check. Neither side may lose its HTML rows to a narrative merge.
+        if token_overlap:
+            return not (self._splits_html_rows or pre_chunk._splits_html_rows)
+        return True
+
+    @cached_property
+    def _splits_html_rows(self) -> bool:
+        """Whether this standalone table requires row splitting without an overlap prefix."""
+        if not self._is_single_table:
+            return False
+        if self._unprefixed_table is None:
+            table = self._elements[0]
+            assert isinstance(table, Table)
+            self._unprefixed_table = _row_split_table(table, self._opts)
+        return self._unprefixed_table is not None
 
     def combine(self, other_pre_chunk: PreChunk) -> PreChunk:
         """Return new `PreChunk` that combines this and `other_pre_chunk`."""
@@ -1006,6 +1064,7 @@ class PreChunk:
             self._elements + other_pre_chunk._elements,
             overlap_prefix=self._overlap_prefix,
             opts=self._opts,
+            source_document=self._source_document,
             overlap_time_spans=self._overlap_time_spans,
         )
 
@@ -1135,7 +1194,13 @@ class PreChunk:
         spans = preceding.overlap_time_spans if prefix else ()
         if prefix == self._overlap_prefix and spans == self._overlap_time_spans:
             return self
-        rebased = PreChunk(self._elements, prefix, self._opts, overlap_time_spans=spans)
+        rebased = PreChunk(
+            self._elements,
+            prefix,
+            self._opts,
+            source_document=self._source_document,
+            overlap_time_spans=spans,
+        )
         # -- the builder grouped these elements against the prefix they already carry. A tail of
         # -- the combined chunk is sized from a longer text and can be a few tokens longer, which
         # -- would push the group over the window and split it mid-chunk. The prefix they carry is
@@ -1151,11 +1216,13 @@ class PreChunk:
                 self._elements,
                 self._overlap_prefix,
                 self._opts,
+                source_document=self._source_document,
                 overlap_time_spans=self._overlap_time_spans,
             )
         if self._is_single_table:
             # -- The choice above applies if the table combines with the next section as
             # -- narrative. Keep both candidates until we know it will stand alone. --
+            rebased._unprefixed_table = self._unprefixed_table
             rebased._table_prefixes = (prefix, self._overlap_prefix)
             rebased._table_spans = {self._overlap_prefix: self._overlap_time_spans, prefix: spans}
         return rebased
@@ -1172,14 +1239,20 @@ class PreChunk:
             return None
         table = self._elements[0]
         assert isinstance(table, Table)
+
+        def chunker_for(prefix: str) -> _TableChunker:
+            if not prefix and self._unprefixed_table is not None:
+                return self._unprefixed_table
+            return _TableChunker(table, prefix, self._opts, html_source=self._unprefixed_table)
+
         if self._table_prefixes is None:
-            return _TableChunker(table, self._overlap_prefix, self._opts)
+            return chunker_for(self._overlap_prefix)
         # -- A standalone table uses one newline and retains interior whitespace. Compare
         # -- prefixes on that text before the table chunker drops an oversized prefix. --
         prefix, fallback = self._table_prefixes
-        proposed = _TableChunker(table, prefix, self._opts)
+        proposed = chunker_for(prefix)
         if proposed.prefixed_text_size > self._opts.hard_max:
-            original = _TableChunker(table, fallback, self._opts)
+            original = chunker_for(fallback)
             if original.prefixed_text_size <= self._opts.hard_max:
                 return original
         return proposed
@@ -1195,6 +1268,16 @@ class PreChunk:
             elif e.metadata.page_number is not None:
                 return e.metadata.page_number
         return None
+
+    @property
+    def elements(self) -> tuple[Element, ...]:
+        """The elements staged in this pre-chunk, in document order."""
+        return tuple(self._elements)
+
+    @property
+    def source_document(self) -> int:
+        """Ordinal, within the element stream, of the source document of this pre-chunk."""
+        return self._source_document
 
     @cached_property
     def segment_time_range(self) -> _SegmentTimeRange:
@@ -1273,15 +1356,26 @@ class PreChunk:
 
 def _iter_pre_chunk_outputs(
     pre_chunks: Iterable[PreChunk],
-) -> Iterator[CompositeElement | Table | TableChunk]:
-    """Carry source time bounds across pre-chunks that actually emit no output."""
+    *,
+    on_empty: Callable[[Element], Element] | None = None,
+) -> Iterator[Element]:
+    """Carry time bounds forward unless the pre-chunk emits a chunk or returns its originals."""
     pending = _SegmentTimeRange()
+    source_document = None
     for pre_chunk in pre_chunks:
+        # -- a textless run never lends its time bounds to the next source document --
+        if pre_chunk._source_document != source_document:
+            pending = _SegmentTimeRange()
+            source_document = pre_chunk._source_document
         emitted = False
         for chunk in pre_chunk.iter_chunks(carried_time_range=pending):
             emitted = True
             yield chunk
             del chunk
+        if not emitted and on_empty is not None:
+            # -- Returned originals carry their own timestamps. --
+            yield from map(on_empty, pre_chunk._elements)
+            emitted = True
         pending = _SegmentTimeRange() if emitted else pending.merge(pre_chunk.segment_time_range)
         # -- keep only scalar bounds, releasing source elements before filling the next pre-chunk --
         del pre_chunk
@@ -1524,13 +1618,20 @@ class _Chunker:
 
     def _chunk_metadata(self) -> ElementMetadata:
         """Fresh metadata for one text-split chunk of the pre-chunk."""
-        # -- we need to make a copy, otherwise adding a field would also change metadata value
-        # -- already assigned to another chunk. A shallow copy suffices for scalar fields, but
-        # -- `enrichment_origins` is mutable, so deep-copy it. (Deep-copying the whole metadata is
-        # -- avoided because it may carry the full `orig_elements`.)
+        # -- each chunk owns its mutable metadata, including lists and nested data-source
+        # -- fields. Keep original-element references shared instead of copying the source
+        # -- document once for every text split.
         metadata = copy.copy(self._consolidated_metadata)
-        if metadata.enrichment_origins is not None:
-            metadata.enrichment_origins = copy.deepcopy(metadata.enrichment_origins)
+        for field_name, value in metadata.fields.items():
+            if field_name == "orig_elements":
+                continue
+            if isinstance(value, DataSourceMetadata):
+                copied = copy.copy(value)
+                copied.__dict__.update(DataSourceMetadata.to_dict(value))
+                value = copied
+            else:
+                value = copy.deepcopy(value)
+            setattr(metadata, field_name, value)
         return metadata
 
     @cached_property
@@ -1606,6 +1707,14 @@ class _Chunker:
         return list(iter_orig_elements())
 
 
+def _row_split_table(table: Table, opts: ChunkingOptions) -> _TableChunker | None:
+    """Return the unprefixed chunker only for a nonblank table that splits by HTML rows."""
+    if not table.metadata.text_as_html or not (table.text or "").strip():
+        return None
+    chunker = _TableChunker(table, "", opts)
+    return chunker if chunker.splits_html_rows else None
+
+
 class _TableChunker:
     """Responsible for forming chunks, especially splits, from a single-table pre-chunk.
 
@@ -1620,7 +1729,10 @@ class _TableChunker:
         opts: ChunkingOptions,
         *,
         on_prefix_dropped: Callable[[], None] | None = None,
+        html_source: _TableChunker | None = None,
     ) -> None:
+        # Prefixes change text sizing, but the parsed HTML and its size are shared.
+        self._html_source = html_source
         self._table = table
         self._overlap_prefix = overlap_prefix
         self._opts = opts
@@ -1698,6 +1810,8 @@ class _TableChunker:
     @cached_property
     def _html_size(self) -> int:
         """Size of the compactified HTML for this table, `0` when it has none."""
+        if self._html_source is not None:
+            return self._html_source._html_size
         return self._opts.measure(self._html) if self._html else 0
 
     @cached_property
@@ -1726,7 +1840,7 @@ class _TableChunker:
         return not (
             self._table.metadata.filetype in (FileType.PPT.mime_type, FileType.PPTX.mime_type)
             and self._html_table is not None
-            and self._html_table.text != self._table_text
+            and " ".join(self._html_table.text.split()) != self._table_text
         )
 
     @cached_property
@@ -1765,6 +1879,8 @@ class _TableChunker:
 
         `None` when the `Table` element has no `.metadata.text_as_html`.
         """
+        if self._html_source is not None:
+            return self._html_source._html_table
         if (text_as_html := self._table.metadata.text_as_html) is None:
             return None
 
@@ -3967,10 +4083,11 @@ class _TextSplitter:
             else:
                 high = mid
 
-        # -- adjust to word boundary: search forward for whitespace then skip it --
+        # -- Only skip a partial word. A fitting tail can start exactly after whitespace. --
         pos = low
-        while pos < len(text) and not text[pos].isspace():
-            pos += 1
+        if pos > 0 and not text[pos - 1].isspace():
+            while pos < len(text) and not text[pos].isspace():
+                pos += 1
         while pos < len(text) and text[pos].isspace():
             pos += 1
 
@@ -4207,6 +4324,7 @@ class PreChunkCombiner:
         self._pre_chunks = pre_chunks
         self._opts = opts
         self._current_page_number: int | None = None
+        self._current_source_document: int | None = None
 
     def iter_combined_pre_chunks(self) -> Iterator[PreChunk]:
         """Generate pre-chunk objects, combining `PreChunk` objects when they'll fit in window."""
@@ -4214,10 +4332,16 @@ class PreChunkCombiner:
         token_overlap = self._opts.use_token_counting and self._opts.inter_chunk_overlap > 0
 
         for pre_chunk in self._pre_chunks:
-            # -- finish accumulating pre-chunk when it's full or the next one is on a new page --
-            if self._is_on_new_page(pre_chunk) or not accum.will_fit(pre_chunk):
+            # -- finish accumulating pre-chunk when it's full or the next one is on a new page or
+            # -- from another source document --
+            is_in_new_document = self._is_in_new_source_document(pre_chunk)
+            # -- page numbers restart in each source document --
+            if is_in_new_document:
+                self._current_page_number = None
+            is_on_new_page = self._is_on_new_page(pre_chunk)
+            if is_on_new_page or is_in_new_document or not accum.will_fit(pre_chunk):
                 for combined in accum.flush():
-                    if token_overlap:
+                    if token_overlap and not is_in_new_document:
                         # -- the original prefix came from just the last uncombined pre-chunk --
                         pre_chunk = pre_chunk.with_overlap_from(combined)
                     yield combined
@@ -4245,6 +4369,21 @@ class PreChunkCombiner:
         self._current_page_number = page_number
 
         return prior_page_number is not None and page_number != prior_page_number
+
+    def _is_in_new_source_document(self, pre_chunk: PreChunk) -> bool:
+        """True when `pre_chunk` is from another source document than the pre-chunk before it.
+
+        Pre-chunks of different source documents, like an email and its attachment, are never
+        combined; the chunk's metadata would attribute both to the first document. This is checked
+        here rather than only in `PreChunk.can_combine()` because the character-mode accumulator
+        does not call it. Must be called exactly once for each pre-chunk.
+        """
+        prior_source_document = self._current_source_document
+        self._current_source_document = pre_chunk._source_document
+        return (
+            prior_source_document is not None
+            and pre_chunk._source_document != prior_source_document
+        )
 
 
 class _PreChunkAccumulator:
@@ -4345,7 +4484,12 @@ class _PreChunkAccumulator:
             return
         assert self._pre_chunk is not None
         self._pre_chunk = self._pre_chunk.combine(
-            PreChunk(self._pending_elements, overlap_prefix="", opts=self._opts)
+            PreChunk(
+                self._pending_elements,
+                overlap_prefix="",
+                opts=self._opts,
+                source_document=self._pre_chunk.source_document,
+            )
         )
         self._pending_elements = []
 
@@ -4399,6 +4543,101 @@ class _PreChunkAccumulator:
 # ================================================================================================
 
 
+_DocumentIdentity: TypeAlias = "tuple[int | None, str | None, str | None, str | None]"
+
+
+def _source_document(element: Element) -> _DocumentIdentity | None:
+    """Identify the document `element` was partitioned from, None when nothing identifies it.
+
+    An attachment of an email (or MSG) message is identified by the attachment-id its partitioner
+    marks each of its elements with, which differs for each attachment even when two attachments
+    have the same file-name or none. Elements of the message body, or of any other document, are
+    identified by their `file_directory` and `filename`.
+
+    The attachment-id is transient: it is not an `ElementMetadata` field and does not survive
+    `elements_to_dicts()` / `elements_from_dicts()` or JSON. After such a round trip an attachment
+    is identified only by its `filename` and the `attached_to_filename` of its message, so two
+    attachments of one message with the same file-name, or two without one, are the same document
+    and their text can share a chunk.
+
+    An element with no filename and no attachment marker is not identified, and it continues the
+    document before it unless that was an attachment (see `is_in_next_source_document()`). So
+    documents nothing tells apart can still share a chunk, as before this boundary existed:
+    - two concatenated messages that have no attachments and were read without a filename;
+    - two files read from unnamed file objects, or two files with the same name and no directory;
+    - after `elements_to_dicts()` / `elements_from_dicts()`, an unnamed attached message of an
+      unnamed message and its parent's body, or the body of a second unnamed message and the last
+      attachment of the first.
+
+    `url` is deliberately not part of the identity. It records where a document was fetched from,
+    not which document an element belongs to; `partition(url=...)` sets it on every element, which
+    then has no filename unless `metadata_filename` is given. So the elements of two documents
+    partitioned from different URLs without `metadata_filename` are not told apart and can share a
+    chunk; pass `metadata_filename` to keep them apart.
+    """
+    if isinstance(element, _MetadataOnlyImage):
+        return element.source_document
+
+    metadata = element.metadata
+    identity = (
+        attachment_identity(element),
+        metadata.file_directory,
+        metadata.filename,
+        metadata.attached_to_filename,
+    )
+    if identity[0] is None and identity[2] is None and identity[3] is None:
+        return None
+    return identity
+
+
+def is_in_next_source_document() -> BoundaryPredicate:
+    """Not a predicate itself, calling this returns a predicate that triggers on each new document.
+
+    The returned predicate is True for an element whose source document (see `_source_document()`)
+    differs from that of the elements before it, as when an email's attachment follows the message
+    body or another attachment. The first element never triggers.
+
+    An element nothing identifies continues the current document, like a `PageBreak` that has no
+    metadata yet. When such elements come first, like the body of an email partitioned from a file
+    object without `metadata_filename`, they form an unidentified document of their own, so an
+    attachment that follows still starts a new document. Such an element after an attachment's
+    elements is not part of the attachment, every element of which is marked, so it also starts
+    an unidentified document; that is the body of the next message when the elements of two
+    messages read without a filename are concatenated. A `PageBreak` never starts a document and
+    never changes the current one, whatever its metadata.
+    Like `is_on_next_page()`, it keeps state for a single element-stream.
+    """
+    no_document_yet = object()
+    current_document: _DocumentIdentity | None | object = no_document_yet
+
+    def source_document_changed(element: Element) -> bool:
+        nonlocal current_document
+
+        # -- a PageBreak has no text of its own, so it never starts a document. Its metadata can
+        # -- differ from the text around it (e.g. a filename but no file_directory when
+        # -- `metadata_filename` is a bare name), so it must not change the current document --
+        if isinstance(element, PageBreak):
+            return False
+
+        document = _source_document(element)
+        if document is None:
+            if current_document is no_document_yet:
+                current_document = None
+                return False
+            # -- an attachment's elements are all marked, so an unidentified element after one is
+            # -- not part of it; it is the body of the next message, as in
+            # -- `partition_email(file=a) + partition_email(file=b)` --
+            if isinstance(current_document, tuple) and current_document[0] is not None:
+                current_document = None
+                return True
+            return False
+        changed = current_document is not no_document_yet and document != current_document
+        current_document = document
+        return changed
+
+    return source_document_changed
+
+
 def is_on_next_page() -> BoundaryPredicate:
     """Not a predicate itself, calling this returns a predicate that triggers on each new page.
 
@@ -4411,14 +4650,23 @@ def is_on_next_page() -> BoundaryPredicate:
 
     An element with `page_number == None` or a page-number lower than the stored value is ignored
     and returns False.
+
+    Page tracking restarts at each new source document (see `is_in_next_source_document()`), so
+    the first element of a document, like an attachment following a 3-page PDF, starts its first
+    page as the first element of the stream does.
     """
     current_page_number: int = 1
     is_first: bool = True
+    is_in_next_document = is_in_next_source_document()
 
     def page_number_incremented(element: Element) -> bool:
         nonlocal current_page_number, is_first
 
         page_number = element.metadata.page_number
+
+        # -- page numbers of one document say nothing about the pages of the next --
+        if is_in_next_document(element):
+            is_first = True
 
         # -- The first element never reports a page break, it starts the first page of the
         # -- document. That page could be numbered (page_number is non-None) or not. If it is not

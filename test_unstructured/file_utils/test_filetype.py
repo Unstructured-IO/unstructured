@@ -159,6 +159,19 @@ def test_it_detects_correct_file_type_from_file_no_name_with_correct_asserted_co
     assert file_type is expected_value
 
 
+def test_it_recognizes_an_asserted_audio_type_with_parameters():
+    """An upload can declare its type even when there is no extension or useful signature."""
+    file = io.BytesIO(bytes(44))
+    assert detect_filetype(file=file, content_type='Audio/WebM; codecs="opus"') is FileType.WEBM
+
+
+def test_it_preserves_an_explicitly_registered_parameterized_type():
+    """A custom format registered with its parameters still takes precedence."""
+    mime = "audio/example;version=2"
+    custom = create_file_type("EXAMPLE_V2", canonical_mime_type=mime)
+    assert detect_filetype(file=io.BytesIO(bytes(44)), content_type=mime) is custom
+
+
 def test_long_first_ndjson_record_matches_stream_and_path(tmp_path: Path):
     payload = (json.dumps({"text": "x" * 9000}) + '\n{"text": "second"}\n').encode()
     path = tmp_path / "unknown"
@@ -457,6 +470,27 @@ def test_it_falls_back_to_extension_strategy_when_prior_strategies_fail(
     assert file_type is expected_value
 
 
+@pytest.mark.parametrize(
+    "length",
+    [
+        pytest.param(b"\x82\x05\xe9", id="definite"),
+        pytest.param(b"\x80", id="indefinite"),
+    ],
+)
+@pytest.mark.parametrize("mime_type", ["application/octet-stream", None])
+def test_a_p7s_file_is_an_email_only_when_it_is_text(
+    mime_type: str | None, length: bytes, ctx_mime_type_: Mock
+):
+    ctx_mime_type_.return_value = mime_type
+    # -- the start of a signature: a SEQUENCE with the object identifier of "signed data" --
+    signature = b"\x30" + length + bytes.fromhex("06092a864886f70d010702a0")
+
+    assert (
+        detect_filetype(file=io.BytesIO(signature), metadata_file_path="smime.p7s") is FileType.UNK
+    )
+    assert detect_filetype(example_doc_path("eml/signed-doc.p7s")) is FileType.EML
+
+
 # ================================================================================================
 # SPECIAL CASES
 # ================================================================================================
@@ -729,7 +763,7 @@ def it_rejects_a_multiline_single_json_object():
 def it_accepts_a_single_line_json_object_as_one_record_ndjson():
     """A single-line JSON object is a valid 1-record NDJSON payload.
 
-    `partition_ndjson` parses it via `splitlines()` and yields one record. Existing callers
+    `partition_ndjson` parses it via `split_lines()` and yields one record. Existing callers
     rely on this; only multi-line single objects are pathological.
     """
     assert is_ndjson_processable(file_text='{"a": 1}') is True
@@ -801,6 +835,28 @@ def and_it_falls_back_to_JSON_when_multiple_lines_are_not_all_JSON_values():
 def it_classifies_multiple_json_object_lines_as_NDJSON():
     payload = b'{"sku": "GRD-8842"}\n{"sku": "GRD-1290"}\n{"sku": "GRD-3317"}\n'
     assert detect_filetype(file=io.BytesIO(payload)) == FileType.NDJSON
+
+
+@pytest.mark.parametrize("separator", [chr(0x85), chr(0x2028), chr(0x2029)])
+def and_it_classifies_lines_whose_strings_hold_a_Unicode_line_separator_as_NDJSON(
+    separator: str, tmp_path: Path
+):
+    # -- JSON allows U+0085, U+2028 and U+2029 unescaped in a string, so they don't end a line --
+    lines = [json.dumps({"key": f"a{separator}b"}, ensure_ascii=False), json.dumps({"key": "c"})]
+    path = tmp_path / "records.json"
+    path.write_bytes("\n".join(lines).encode("utf-8"))
+
+    assert detect_filetype(str(path)) == FileType.NDJSON
+
+
+@pytest.mark.parametrize("separator", [chr(0x85), chr(0x2028), chr(0x2029)])
+def and_it_classifies_records_delimited_only_by_a_Unicode_line_separator_as_NDJSON(
+    separator: str, tmp_path: Path
+):
+    path = tmp_path / "records.json"
+    path.write_bytes(f'{{"key": "a"}}{separator}{{"key": "b"}}{separator}'.encode("utf-8"))
+
+    assert detect_filetype(str(path)) == FileType.NDJSON
 
 
 def and_it_classifies_an_arbitrary_ndjson_file_as_NDJSON():

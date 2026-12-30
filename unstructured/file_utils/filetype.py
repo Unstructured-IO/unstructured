@@ -50,6 +50,7 @@ from typing_extensions import ParamSpec
 from unstructured.documents.elements import Element
 from unstructured.file_utils.encoding import detect_file_encoding, format_encoding_str
 from unstructured.file_utils.model import FileType
+from unstructured.file_utils.ndjson import parse_line, split_lines
 from unstructured.logger import logger
 from unstructured.nlp.patterns import EMAIL_HEAD_RE, LIST_OF_DICTS_PATTERN
 from unstructured.partition.common.common import add_element_metadata, exactly_one
@@ -64,6 +65,18 @@ try:
     LIBMAGIC_AVAILABLE = True
 except ImportError:
     LIBMAGIC_AVAILABLE = False  # pyright: ignore[reportConstantRedefinition]
+
+
+def normalize_audio_content_type(content_type: str | None) -> str | None:
+    """Strip codec parameters from audio uploads without overriding document detection."""
+    if not content_type:
+        return content_type
+    value = content_type.strip().lower()
+    if not value.startswith("audio/"):
+        return content_type
+    if ";" in value and FileType.from_mime_type(value) is not None:
+        return value
+    return value.partition(";")[0].rstrip()
 
 
 def detect_filetype(
@@ -279,6 +292,12 @@ class _FileTypeDetector:
         # -- otherwise we trust the passed `content_type` as long as `FileType` recognizes it --
         file_type = FileType.from_mime_type(self._ctx.content_type)
 
+        # -- empty recordings have nothing to transcribe, even with an explicit audio type --
+        if file_type and file_type.partitioner_shortname == "audio":
+            with self._ctx.open() as file:
+                if not file.read(1):
+                    return FileType.EMPTY
+
         # -- except "application/octet-stream", which maps to `FileType.UNK`. Servers commonly send
         # -- it for any binary download, so it says nothing about the file-type --
         return None if file_type is FileType.UNK else file_type
@@ -336,8 +355,7 @@ class _FileTypeDetector:
             # -- pretty-printed JSON still classifies JSON -- its first line `{` or `[` does not
             # -- parse) --
             file_text = file_text.rpartition("\n")[0]
-            lines = [line for line in file_text.splitlines() if line.strip()]
-            if lines and self._all_lines_are_json_values(lines):
+            if self._count_ndjson_records(file_text) >= 1:
                 return FileType.NDJSON
             return FileType.JSON
 
@@ -349,8 +367,7 @@ class _FileTypeDetector:
             pass
 
         # -- two or more newline-delimited JSON values indicate NDJSON --
-        lines = [line for line in file_text.splitlines() if line.strip()]
-        if len(lines) >= 2 and self._all_lines_are_json_values(lines):
+        if self._count_ndjson_records(file_text) >= 2:
             return FileType.NDJSON
 
         return FileType.JSON
@@ -368,18 +385,22 @@ class _FileTypeDetector:
 
     def _is_ndjson_shaped(self, file_text: str) -> bool:
         """True when `file_text` is at least one non-blank line, each a valid JSON value."""
-        lines = [line for line in file_text.splitlines() if line.strip()]
-        return bool(lines) and self._all_lines_are_json_values(lines)
+        return self._count_ndjson_records(file_text) >= 1
 
     @staticmethod
-    def _all_lines_are_json_values(lines: list[str]) -> bool:
-        """True when every line strictly parses as a JSON value."""
+    def _count_ndjson_records(file_text: str) -> int:
+        """Number of records in newline-delimited JSON `file_text`, ignoring blank lines.
+
+        This is 0 when any line doesn't strictly parse as JSON.
+        """
+        count = 0
         try:
-            for line in lines:
-                loads_strict_json(line)
-            return True
+            for line in split_lines(file_text):
+                if line.strip():
+                    count += len(parse_line(line, loads_strict_json))
         except (json.JSONDecodeError, RecursionError):
-            return False
+            return 0
+        return count
 
     @property
     def _file_type_from_guessed_mime_type(self) -> FileType | None:
@@ -447,9 +468,21 @@ class _FileTypeDetector:
         """Determine file-type from filename extension.
 
         Returns `None` when no filename is available or when the extension does not map to a
-        supported file-type.
+        supported file-type. A ".p7s" file is an email only when it is text. The "smime.p7s" that
+        mail programs attach to a signed email holds just the signature, which is binary.
         """
+        if self._ctx.extension == ".p7s" and _is_der_encoded(self._ctx.file_head):
+            return None
         return FileType.from_extension(self._ctx.extension)
+
+
+def _is_der_encoded(file_head: bytes) -> bool:
+    """True when `file_head` starts like a DER or BER encoded signature, never true for text.
+
+    That is a SEQUENCE tag (0x30) and then the first byte of a length over 127 bytes or of an
+    indefinite one, which has its high bit set.
+    """
+    return file_head[:1] == b"\x30" and file_head[1:2] >= b"\x80"
 
 
 class _FileTypeDetectionContext:
@@ -475,7 +508,7 @@ class _FileTypeDetectionContext:
         self._file_path_arg = file_path
         self._file_arg = file
         self._encoding_arg = encoding
-        self._content_type = content_type
+        self._content_type = normalize_audio_content_type(content_type)
         self._metadata_file_path = metadata_file_path
 
     @classmethod
