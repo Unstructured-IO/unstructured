@@ -44,6 +44,9 @@ _LOCALE_TAG_RE = re.compile(r"([A-Za-z]{2,3})[-_]")
 #    overlong invalid inputs before lookup or caching --
 _MAX_LANGUAGE_SPEC_LENGTH = 128
 
+# -- non-alphanumeric delimiters that can separate a language name/code from a qualifier --
+_QUALIFIER_DELIMITERS = frozenset(" (-_,/;:[")
+
 # pytesseract.get_languages(config="") only shows user installed language packs,
 # so manually include the list of all currently supported Tesseract languages
 PYTESSERACT_LANG_CODES = [
@@ -174,6 +177,8 @@ PYTESSERACT_LANG_CODES = [
     "yid",
     "yor",
 ]
+
+_PYTESSERACT_LANG_CODES_SET = frozenset(PYTESSERACT_LANG_CODES)
 
 PYTESSERACT_TO_PADDLE_LANG_CODE_MAP = {
     "afr": "af",  # Afrikaans
@@ -412,24 +417,24 @@ def _lookup_iso639_language(lang: str) -> Optional[iso639.Language]:
 
 
 def _iter_qualified_bases(stripped: str) -> Iterator[str]:
-    """Yield candidate base names from a qualified language string in linear time."""
-    if stripped.endswith(")"):
-        open_idx = stripped.rfind("(")
-        if 0 < open_idx < len(stripped) - 2 and ")" not in stripped[open_idx + 1 : -1]:
-            base = stripped[:open_idx].strip()
-            if base:
-                yield base
+    """Yield candidate language prefixes before a qualifier boundary, longest first.
 
-    for sep in (" - ", ", ", "-", "_"):
-        first_idx = stripped.find(sep)
-        if first_idx <= 0:
+    Runs in linear time with no regex backtracking and requires at least one
+    alphanumeric character in the trailing qualifier.
+    """
+    seen_qualifier_alnum = False
+    seen_bases: set[str] = set()
+    for i in range(len(stripped) - 1, 0, -1):
+        ch = stripped[i]
+        if ch.isalnum():
+            seen_qualifier_alnum = True
             continue
-        last_idx = stripped.rfind(sep)
-        for idx in (first_idx,) if first_idx == last_idx else (first_idx, last_idx):
-            if stripped[idx + len(sep) :].strip():
-                base = stripped[:idx].strip()
-                if base:
-                    yield base
+        if not seen_qualifier_alnum or ch not in _QUALIFIER_DELIMITERS:
+            continue
+        base = stripped[:i].strip()
+        if base and base not in seen_bases:
+            seen_bases.add(base)
+            yield base
 
 
 def _resolve_language_object(lang: str) -> Optional[iso639.Language]:
@@ -444,14 +449,17 @@ def _resolve_language_object(lang: str) -> Optional[iso639.Language]:
         return language
 
     # Preserve recognized language names and codes followed by regional/script qualifiers
-    # (e.g. "Portuguese (Brazil)", "eng (US)", "English-US", "English_US", "Portuguese - Brazil")
-    # without matching arbitrary 2-3 letter non-major codes like "not (a language)".
+    # (e.g. "Portuguese (Brazil)", "English US", "Chinese Simplified", "English-US", "eng (US)")
+    # without matching arbitrary 2-3 letter non-major codes like "not a language".
     for base in _iter_qualified_bases(stripped):
-        language = _lookup_iso639_language(base)
+        lowered = base.lower()
+        mapped = TESSERACT_LANGUAGES_AND_CODES.get(lowered, base)
+        subtag = _primary_language_subtag(mapped)
+        language = _cached_iso639_language_match(subtag)
         if language is not None and (
-            len(base) > 3
-            or base.lower() in TESSERACT_LANGUAGES_AND_CODES
-            or base.lower() in PYTESSERACT_LANG_CODES
+            len(subtag) > 3
+            or lowered in TESSERACT_LANGUAGES_AND_CODES
+            or subtag.lower() in _PYTESSERACT_LANG_CODES_SET
             or language.part1 is not None
         ):
             return language
