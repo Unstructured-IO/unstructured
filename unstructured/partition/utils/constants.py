@@ -80,7 +80,7 @@ TESSERACT_LANGUAGES_AND_CODES = {
     "bosnian": "bos",
     "breton": "bre",
     "bulgarian": "bul",
-    "catalan; Valencian": "cat",
+    "catalan; valencian": "cat",
     "cebuano": "ceb",
     "czech": "ces",
     "chinese - simplified": "chi_sim",

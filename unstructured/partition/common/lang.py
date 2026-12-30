@@ -437,7 +437,7 @@ def _validate_fallback_languages(
         if lang == "zho":
             validated.append("zho")
         else:
-            language = _get_iso639_language_object(lang[:3])
+            language = _get_iso639_language_object(_primary_language_subtag(lang))
             if language is not None:
                 validated.append(language.part3)
     return validated if validated else None
@@ -500,7 +500,7 @@ def detect_languages(
     if languages and "auto" not in languages:
         for lang in languages:
             str_lang = TESSERACT_LANGUAGES_AND_CODES.get(lang.lower(), lang)
-            language = _get_iso639_language_object(_primary_language_subtag(str_lang)[:3])
+            language = _get_iso639_language_object(_primary_language_subtag(str_lang))
             # different values can be the same language, like "en-US" and "en-GB"
             if language and language.part3 not in doc_languages:
                 doc_languages.append(language.part3)
@@ -532,7 +532,7 @@ def detect_languages(
             if lang_val.startswith("zh"):  # pyright: ignore
                 langdetect_langs.append("zho")
             else:
-                language = _get_iso639_language_object(lang_val[:3])  # pyright: ignore
+                language = _get_iso639_language_object(_primary_language_subtag(lang_val))
                 if language:
                     langdetect_langs.append(language.part3)
 
@@ -618,6 +618,12 @@ def _clean_ocr_languages_arg(ocr_languages: list[str] | str) -> str:
 @lru_cache(maxsize=256)
 def _cached_iso639_language_match(lang: str) -> Optional[iso639.Language]:
     try:
-        return iso639.Language.match(lang.lower())  # pyright: ignore[reportUnknownMemberType]
+        # Codes are 2-3 letters; strict_case avoids matching typos like "ge" to
+        # two-letter language names while still matching full ISO 639 names case-insensitively.
+        if len(lang) <= 3:
+            return iso639.Language.match(lang.lower())  # pyright: ignore[reportUnknownMemberType]
+        return iso639.Language.match(  # pyright: ignore[reportUnknownMemberType]
+            lang, strict_case=False
+        )
     except iso639.LanguageNotFoundError:
         return None

@@ -230,6 +230,47 @@ def test_detect_languages_handles_spelled_out_languages():
 @pytest.mark.parametrize(
     ("languages", "expected"),
     [
+        (["Turkmen"], ["tuk"]),
+        (["turkmen"], ["tuk"]),
+        (["Samoan"], ["smo"]),
+        (["Igbo"], ["ibo"]),
+        (["Chichewa"], ["nya"]),
+        (["Greenlandic"], ["kal"]),
+        (["Norwegian Nynorsk"], ["nno"]),
+        (["Catalan"], ["cat"]),
+        (["Valencian"], ["cat"]),
+        (["catalan; Valencian"], ["cat"]),
+    ],
+)
+def test_detect_languages_matches_full_iso639_names_without_prefix_truncation(
+    languages: list[str], expected: list[str]
+):
+    text = "This text is long enough to skip the rule for short text."
+    assert detect_languages(text, languages) == expected
+
+
+@pytest.mark.parametrize("invalid_lang", ["unknown", "default", "testing", "snum", "ge"])
+def test_detect_languages_rejects_invalid_names_with_code_prefixes(
+    invalid_lang: str, caplog: LogCaptureFixture
+):
+    text = "This text is long enough to skip the rule for short text."
+    assert detect_languages(text, [invalid_lang]) == []
+    assert "not a valid standard language code" in caplog.text
+
+
+def test_detect_languages_fallback_does_not_truncate_language_names():
+    assert detect_languages("Hi there.", language_fallback=lambda _: ["unknown"]) is None
+    assert detect_languages("Hi there.", language_fallback=lambda _: ["Turkmen"]) == ["tuk"]
+    assert detect_languages("Hi there.", language_fallback=lambda _: ["en-US"]) == ["eng"]
+
+
+def test_prepare_languages_for_tesseract_handles_iso639_language_names():
+    assert prepare_languages_for_tesseract(["Catalan"]) == "cat"
+
+
+@pytest.mark.parametrize(
+    ("languages", "expected"),
+    [
         (["en-US"], ["eng"]),
         (["es_MX"], ["spa"]),
         (["zh-CN"], ["zho"]),
