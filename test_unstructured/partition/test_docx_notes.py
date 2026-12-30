@@ -317,3 +317,30 @@ def test_note_preprocessing_matches_body(kind):
     table = next(e for e in elements if "Evidence" in e.text)
     assert "Removed" not in table.metadata.text_as_html
     assert table.metadata.text_as_html.count("<tr") == 1
+
+
+@pytest.mark.parametrize("kind", ["footnote", "endnote"])
+def test_notes_render_equations_and_numbered_paragraphs(kind):
+    document = docx.Document()
+    add_reference(document.add_paragraph("Body"), kind, 2)
+    part = add_notes(document, kind)
+    number = b'<w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="5"/></w:numPr></w:pPr>'
+    equation = f'<m:oMath {nsdecls("m")}><m:r><m:t>x</m:t></m:r></m:oMath>'.encode()
+    display = f'<m:oMathPara {nsdecls("m")}>'.encode() + equation + b"</m:oMathPara>"
+    paragraph = b"<w:p>" + number + b"<w:r><w:t>Step</w:t></w:r></w:p>"
+    part._blob = part.blob.replace(
+        b"<w:tbl>",
+        b"<w:p><w:r><w:t>Inline:</w:t></w:r>"
+        + equation
+        + b"</w:p><w:p>"
+        + display
+        + b"</w:p>"
+        + paragraph * 2
+        + b"<w:tbl>",
+    ).replace(b"<w:t>Evidence</w:t></w:r>", b"<w:t>Evidence</w:t></w:r>" + equation)
+    stream = BytesIO()
+    document.save(stream)
+    elements = partition_docx(file=stream, languages=["eng"])
+    notes = [e.text for e in elements if e.metadata.header_footer_type == kind]
+    assert notes[1:5] == ["Inline:x", "x", "1. Step", "2. Step"]
+    assert "Evidencex" in notes[-1]

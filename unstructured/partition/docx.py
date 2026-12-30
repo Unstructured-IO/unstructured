@@ -707,7 +707,14 @@ class _DocxPartitioner:
             part, note = self._notes[key]
             try:
                 rendered = list(self._render_note(part, note, kind, parent_id))
-            except (KeyError, ValueError, TypeError, AttributeError, OverflowError, InvalidXmlError):
+            except (
+                KeyError,
+                ValueError,
+                TypeError,
+                AttributeError,
+                OverflowError,
+                InvalidXmlError,
+            ):
                 logging.warning("Skipping malformed DOCX %s %s", kind, note_id)
                 continue
             yield from rendered
