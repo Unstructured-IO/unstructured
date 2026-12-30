@@ -206,10 +206,6 @@ def _merge_table_chunks(chunks: list[TableChunk]) -> Table:
     # -- combine HTML if all chunks have it --
     if all(c.metadata.text_as_html for c in chunks):
         combined = fragment_fromstring("<table></table>")
-        first_parsed = fragment_fromstring(chunks[0].metadata.text_as_html)
-        # -- a split table's caption is carried by its first chunk only --
-        for caption in first_parsed.xpath("./caption")[:1]:
-            combined.append(caption)
         canonical_header_row_count, canonical_header_rows = _first_carried_header_rows(chunks)
         if canonical_header_rows:
             thead = fragment_fromstring("<thead></thead>")
@@ -218,9 +214,16 @@ def _merge_table_chunks(chunks: list[TableChunk]) -> Table:
             combined.append(thead)
 
         for c in chunks:
-            parsed = (
-                first_parsed if c is chunks[0] else fragment_fromstring(c.metadata.text_as_html)
-            )
+            try:
+                parsed = fragment_fromstring(c.metadata.text_as_html)
+            except (ParserError, ValueError):
+                # Invalid HTML, like missing HTML, must not leave a partial table.
+                metadata.text_as_html = None
+                return Table(text=text, metadata=metadata)
+            if c is chunks[0]:
+                # -- a split table's caption precedes any reconstructed header --
+                for caption in parsed.xpath("./caption")[:1]:
+                    combined.insert(0, caption)
             carried_over_header_rows = _num_carried_over_header_rows(c)
             rows = parsed.xpath("./tr | ./thead/tr | ./tbody/tr | ./tfoot/tr")
             skip_count = carried_over_header_rows
