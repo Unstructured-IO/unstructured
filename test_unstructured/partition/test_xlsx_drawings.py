@@ -680,6 +680,91 @@ def test_xml_is_limited_for_a_part_and_for_the_whole_workbook(
     assert caplog.text.count("it exceeds the size limit") == 3
 
 
+@pytest.mark.parametrize(
+    ("limit", "expected_texts", "read", "sheets_with_a_warning"),
+    [
+        (6, [_TABLE_TEXT, "A", "B", "C", _TABLE_TEXT, "D", "Orders", _TABLE_TEXT, "F"], "123", "3"),
+        (5, [_TABLE_TEXT, "A", "B", "C", _TABLE_TEXT, "D", "Orders", _TABLE_TEXT], "12", "23"),
+        (4, [_TABLE_TEXT, "A", "B", "C", _TABLE_TEXT, "D", _TABLE_TEXT], "12", "23"),
+        (2, [_TABLE_TEXT, "A", "B", _TABLE_TEXT, _TABLE_TEXT], "1", "123"),
+    ],
+)
+def test_paragraphs_in_drawings_are_limited_for_the_whole_workbook(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    limit: int,
+    expected_texts: list[str],
+    read: str,
+    sheets_with_a_warning: str,
+):
+    """The cells and the paragraphs before the limit are kept, and no drawing is read after it."""
+    first = _drawing(_at(1, _shape("A", "B")), _at(2, _shape("C")))
+    second = _drawing(_at(1, _shape("D")), _at(2, _chart_frame()))
+    third = _drawing(_at(1, _shape("F")))
+    parts = {
+        "xl/drawings/_rels/drawing2.xml.rels": _rels(rId1="../charts/chart1.xml"),
+        "xl/charts/chart1.xml": _chart("Orders"),
+    }
+    content = _workbook((_TABLE, first), (_TABLE, second), (_TABLE, third), parts=parts)
+    paths = _record_paths_read(monkeypatch)
+    monkeypatch.setattr(xlsx, "_MAX_DRAWING_PARAGRAPHS_PER_WORKBOOK", limit)
+
+    assert _texts(_partition(content)) == expected_texts
+    assert [path for path in paths if "drawings" in path] == [
+        f"xl/drawings/drawing{number}.xml" for number in read
+    ]
+    warnings = [message for message in caplog.messages if message.startswith("Skipping")]
+    assert len(warnings) == len(sheets_with_a_warning)
+    for number, warning in zip(sheets_with_a_warning, warnings):
+        assert f"Sheet {number}" in warning
+        assert "the limit for paragraphs in drawings is reached" in warning
+
+
+@pytest.mark.parametrize(
+    ("chart", "titles", "n_warnings"), [("<broken", [], 1), (_chart("Orders"), ["Orders"], 0)]
+)
+def test_chart_shown_by_many_frames_is_read_once(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    chart: str,
+    titles: list[str],
+    n_warnings: int,
+):
+    n_frames = 500
+    frames = [
+        shape for n in range(n_frames) for shape in (_at(n, _shape(f"{n}")), _at(n, _chart_frame()))
+    ]
+    drawing = _drawing(*frames)
+    rels = _rels(rId1="../charts/chart1.xml")
+    parts = {"xl/drawings/_rels/drawing1.xml.rels": rels, "xl/charts/chart1.xml": chart}
+    content = _workbook(([], drawing), parts=parts)
+    paths = _record_paths_read(monkeypatch)
+
+    assert _texts(_partition(content)) == [
+        text for n in range(n_frames) for text in (f"{n}", *titles)
+    ]
+    assert paths == ["xl/drawings/drawing1.xml", "xl/charts/chart1.xml"]
+    assert caplog.text.count("Skipping 500 unreadable drawing(s) or chart(s)") == n_warnings
+
+    # -- each frame still counts for the size limit, because it repeats the titles --
+    budget = len(drawing) + len(rels) + 3 * len(chart)
+    monkeypatch.setattr(xlsx, "_MAX_DRAWING_BYTES_PER_WORKBOOK", budget)
+    assert _texts(_partition(content)).count("Orders") == 3 * len(titles)
+
+
+def _record_paths_read(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """A list that gets the path of each drawing and chart that is read from now on."""
+    paths: list[str] = []
+    read_xml = xlsx._DrawingReader._read_xml
+
+    def record_and_read(self: Any, path: str) -> Any:
+        paths.append(path)
+        return read_xml(self, path)
+
+    monkeypatch.setattr(xlsx._DrawingReader, "_read_xml", record_and_read)
+    return paths
+
+
 def _replace_in_part(content: bytes, part: str, old: str, new: str) -> bytes:
     file = io.BytesIO()
     with ZipFile(io.BytesIO(content)) as source, ZipFile(file, "w", ZIP_DEFLATED) as target:

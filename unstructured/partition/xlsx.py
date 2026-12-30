@@ -118,7 +118,8 @@ def partition_xlsx(
         and values in a chart, which normally repeat cells, and the text of cell comments and
         SmartArt are not included. Hidden shapes are read, like hidden cells. Chart sheets and XLS
         workbooks give no drawing text. A drawing or chart that is broken, larger than 10 MB, or
-        beyond the first 50 MB of drawings in the workbook is skipped with a warning.
+        beyond the first 50 MB or 100,000 paragraphs of drawings in the workbook is skipped with a
+        warning.
 
     Notes
     -----
@@ -1101,6 +1102,8 @@ def _iter_worksheet_shapes(
 # -- limits on the XML of the drawings, which can take 30 times as much memory once it is parsed --
 _MAX_DRAWING_PART_BYTES = 10_000_000
 _MAX_DRAWING_BYTES_PER_WORKBOOK = 50_000_000
+# -- each paragraph becomes an element, which takes far more memory than its XML --
+_MAX_DRAWING_PARAGRAPHS_PER_WORKBOOK = 100_000
 
 _SHAPE_TAGS = (
     "{*}twoCellAnchor",
@@ -1119,6 +1122,7 @@ class _DrawingReader:
     def __init__(self, reader: ExcelWorkbookReader):
         self._book = reader._reader.book
         self._bytes_left = _MAX_DRAWING_BYTES_PER_WORKBOOK
+        self._paragraphs_left = _MAX_DRAWING_PARAGRAPHS_PER_WORKBOOK
         self._n_skipped = 0
         self._first_skipped: tuple[str, str] | None = None
 
@@ -1136,7 +1140,14 @@ class _DrawingReader:
         rels = get_dependents(archive, rels_path).find(SpreadsheetDrawing._rel_type)
         for path in dict.fromkeys(rel.target for rel in rels):
             try:
-                paragraphs += list(self._iter_paragraphs(path))
+                if self._paragraphs_left:
+                    for paragraph in self._iter_paragraphs(path):
+                        paragraphs.append(paragraph)
+                        self._paragraphs_left -= 1
+                        if not self._paragraphs_left:
+                            break
+                if not self._paragraphs_left:
+                    raise ValueError("the limit for paragraphs in drawings is reached")
             except Exception as e:
                 self._skip(path, e)
         if self._first_skipped:
@@ -1158,6 +1169,7 @@ class _DrawingReader:
     def _iter_paragraphs(self, path: str) -> Iterator[tuple[tuple[int, int], type[Text], str]]:
         """Generate the row and column, element type and text of each paragraph and chart title."""
         chart_paths: dict[str, str] | None = None
+        titles_by_path: dict[str, list[str] | None] = {}  # -- None for an unreadable chart --
         for position, shape in _iter_anchored_shapes(self._read_xml(path)):
             for paragraph in shape.iterfind("{*}txBody/{*}p"):
                 if text := _paragraph_text(paragraph):
@@ -1172,7 +1184,17 @@ class _DrawingReader:
                     self._count_bytes(rels_path)
                     rels = get_dependents(self._book._archive, rels_path)
                     chart_paths = {rel.Id: rel.target for rel in rels}
-                titles = list(_iter_chart_titles(self._read_xml(chart_paths[chart.get(_REL_ID)])))
+                chart_path = chart_paths[chart.get(_REL_ID)]
+                if chart_path in titles_by_path:
+                    self._count_bytes(chart_path)  # -- its titles are emitted again --
+                else:
+                    titles_by_path[chart_path] = None
+                    titles_by_path[chart_path] = list(
+                        _iter_chart_titles(self._read_xml(chart_path))
+                    )
+                titles = titles_by_path[chart_path]
+                if titles is None:
+                    raise ValueError("the chart cannot be read")
             except Exception as e:
                 self._skip(path, e)
                 continue
