@@ -96,11 +96,13 @@ def partition_html(
         If True, omit elements that the page does not display: those with an inline
         `display: none` style or the `hidden` attribute. They can hold text meant for the reader,
         such as a closed tab, and also outdated drafts, email preview text or instructions written
-        for an LLM. Stylesheets are not evaluated, so an element that one of them hides is kept,
-        and one that it shows again is omitted. Other ways to hide text, such as `visibility`,
-        `opacity` or its color, are not evaluated either, so this is not a complete defense
-        against prompt injection. An unclosed hidden tag can take the text after it along, up to
-        the end of the element that contains it. Defaults to False.
+        for an LLM. `hidden="until-found"` is kept, because the reader can open that text or
+        search for it. Stylesheets are not evaluated, so an element that one of them hides is kept,
+        and one that it shows again is omitted. An element whose `display` has a CSS function such
+        as `var()` is kept too, because its result is not known. Other ways to hide text, such as
+        `visibility`, `opacity` or its color, are not evaluated either, so this is not a complete
+        defense against prompt injection. An unclosed hidden tag can take the text after it along,
+        up to the end of the element that contains it. Defaults to False.
 
     html_parser_version (Literal['v1', 'v2']):
         The version of the HTML parser to use. The default is 'v1'. For 'v2' the parser will

@@ -19,27 +19,38 @@ from unstructured.partition.common.metadata import (
 )
 
 RECURSION_LIMIT = 50
-# -- the values that a browser accepts for any CSS property, and for `all`, which sets them all. The
-# -- result of a `var()` is not known here, so it does not count as hidden. --
-CSS_WIDE_RE = re.compile(r"inherit|initial|unset|revert(-layer)?|.*\bvar\(.+")
-# -- the other values that a browser accepts for the CSS `display` property. The two-word ones are
-# -- the long form of a one-word value, like `block flex`. --
-CSS_DISPLAY_RE = re.compile(
-    r"none|contents|block|inline(-block|-flex|-grid|-table)?|flow(-root)?|list-item|flex|grid|math"
-    r"|ruby(-text)?|table(-caption|-cell|-(column|row)(-group)?|-(footer|header)-group)?"
-    r"|-webkit-(inline-)?(box|flex)"
-    r"|(block|inline) (flow(-root)?|flex|grid|table|math|ruby)"
-    r"|(flow(-root)?|flex|grid|table|math|ruby) (block|inline)"
+# -- the values of any CSS property, and of `all`, which sets them all --
+CSS_WIDE_VALUES = frozenset(
+    ("inherit", "initial", "unset", "revert", "revert-layer", "revert-rule")
 )
+# -- the one-word values of the CSS `display` property that a current browser accepts --
+CSS_DISPLAY_RE = re.compile(
+    r"none|contents|block|flow(-root)?|list-item|math|(inline-)?(table|flex|grid(-lanes)?)"
+    r"|inline(-block)?|ruby(-(base|text)(-container)?)?|-webkit-(inline-)?(box|flex)"
+    r"|table-(caption|cell|(column|row)(-group)?|(footer|header)-group)"
+)
+# -- The words that the longer values combine, in any order, by the role they have: (o)uter display,
+# -- (f)low, other (i)nner display and (l)ist item. So `inline flow-root list-item` is "flo". --
+CSS_DISPLAY_ROLES = {
+    **dict.fromkeys(("block", "inline"), "o"),
+    **dict.fromkeys(("flow", "flow-root"), "f"),
+    **dict.fromkeys(("table", "flex", "grid", "grid-lanes", "ruby", "math"), "i"),
+    "list-item": "l",
+}
+CSS_DISPLAY_COMBINATIONS = ("fo", "io", "lo", "fl", "flo")
+# -- a function whose result is not known here, so a value that has one does not count as hidden --
+CSS_SUBSTITUTION_RE = re.compile(r"(?<![\w-])(var|env|attr|if|--[\w-]+)\(")
 # -- the parts of a `style` attribute in which a semicolon does not end a declaration, then any
 # -- other character. A string also ends at a line break, and what is not closed runs to the end.
 # -- Each part matches however it ends, also with a lone backslash, and never backtracks. Otherwise
 # -- the text after it would be read again from every `url(`, which is slow in a long attribute. --
 CSS_TOKEN_RE = re.compile(
     r"""(?P<comment>/\*(?:[^*]|\*(?!/))*+(?:\*/|\Z))
-    |"(?:[^"\\\n]|\\.)*+(?:"|(?=\n)|\\?\Z)
-    |'(?:[^'\\\n]|\\.)*+(?:'|(?=\n)|\\?\Z)
-    |(?<![\w-])url\([ \t\n]*+(?!["'])(?:[^)\\]|\\.)*+(?:\)|\\?\Z)
+    |(?P<text>
+        "(?:[^"\\\n]|\\.)*+(?:"|(?=\n)|\\?\Z)
+        |'(?:[^'\\\n]|\\.)*+(?:'|(?=\n)|\\?\Z)
+        |(?<![\w-])url\([ \t\n]*+(?!["'])(?:[^)\\]|\\.)*+(?:\)|\\?\Z)
+    )
     |\\.
     |.""",
     re.DOTALL | re.IGNORECASE | re.VERBOSE,
@@ -468,10 +479,11 @@ def parse_html_to_ontology(
         skipped_tags.extend(["header", "footer"])
     if skip_strikethrough:
         skipped_tags.extend(STRIKETHROUGH_TAGS)
-    if skipped_tags:
-        html_code = remove_tags_from_html_content(html_code, skipped_tags)
+    # -- this goes first because the others keep the last one of a repeated `style` attribute --
     if skip_hidden_content:
         html_code = remove_hidden_tags_from_html_content(html_code)
+    if skipped_tags:
+        html_code = remove_tags_from_html_content(html_code, skipped_tags)
     html_code = remove_empty_divs_from_html_content(html_code)
     html_code = remove_empty_tags_from_html_content(html_code)
     soup = BeautifulSoup(html_code, "html.parser")
@@ -530,7 +542,8 @@ def remove_tags_from_html_content(html_content: str, tags: Sequence[str]) -> str
 
 def remove_hidden_tags_from_html_content(html_content: str) -> str:
     """Remove the tags that are not displayed, with their contents."""
-    soup = BeautifulSoup(html_content, "html.parser")
+    # -- a browser ignores an attribute that the tag already has --
+    soup = BeautifulSoup(html_content, "html.parser", on_duplicate_attribute="ignore")
     hidden_tags = soup.find_all(lambda tag: is_hidden(tag.name, tag.attrs))
     if not hidden_tags:
         return html_content
@@ -547,60 +560,84 @@ def is_hidden(tag_name: str, attributes: Mapping[str, Any]) -> bool:
 
     That is an inline `display: none`, or the `hidden` attribute without an inline `display` that
     overrides it. `<html>` and `<body>` never count, because a page that hides one of them shows it
-    again with a script.
+    again with a script. Neither does `hidden="until-found"`, which is for text that the reader can
+    open or search for, like that of a closed `<details>`.
     """
     if tag_name in ("html", "body"):
         return False
-    display = _inline_display(attributes.get("style") or "")
-    return display == "none" if display else "hidden" in attributes
+    if display := _inline_display(attributes.get("style") or ""):
+        return display == "none"
+    # -- `hidden` is an HTML attribute, without effect on a formula or a drawing --
+    if "hidden" not in attributes or tag_name in ("math", "svg"):
+        return False
+    return (attributes["hidden"] or "").lower() != "until-found"
 
 
 def _inline_display(style: str) -> str:
     """The value of `display` in a `style` attribute, or an empty string when it has none."""
     display, is_important = "", False
-    for declaration in _css_declarations(style):
-        name, _, value = declaration.partition(":")
-        value, mark, priority = value.partition("!")
-        name, value, priority = _css_words(name), _css_words(value), _css_words(priority)
+    for name, *rest in _css_declarations(style):
+        if name not in ("display", "all") or not rest:
+            continue
+        value, *priority = rest
         # -- a browser ignores a declaration that is not valid --
-        is_valid = (name in ("display", "all") and CSS_WIDE_RE.fullmatch(value)) or (
-            name == "display" and CSS_DISPLAY_RE.fullmatch(value)
+        is_valid = (
+            value in CSS_WIDE_VALUES
+            or CSS_SUBSTITUTION_RE.search(value)
+            or (name == "display" and _is_css_display(value))
         )
-        if not is_valid or (mark and priority != "important"):
+        if not is_valid or priority not in ([], ["important"]):
             continue
         # -- the last one wins, unless only an earlier one is `!important` --
-        if mark or not is_important:
-            display, is_important = value, bool(mark)
+        if priority or not is_important:
+            # -- These two go back to what the `hidden` attribute says. `revert` does not: browsers
+            # -- apply that attribute as a style of the author, and `revert` undoes those too. --
+            display = "" if value in ("revert-layer", "revert-rule") else value
+            is_important = bool(priority)
     return display
 
 
-def _css_declarations(style: str) -> list[str]:
-    """Split a `style` attribute at the semicolons that end a declaration.
+def _is_css_display(value: str) -> bool:
+    words = value.split(" ")
+    if len(words) == 1:
+        return CSS_DISPLAY_RE.fullmatch(value) is not None
+    roles = sorted(CSS_DISPLAY_ROLES.get(word, "?") for word in words)
+    return "".join(roles) in CSS_DISPLAY_COMBINATIONS
 
-    Those in a string, a comment, a `url()`, an escape or a pair of brackets do not.
+
+def _css_declarations(style: str) -> list[list[str]]:
+    """Split a `style` attribute into declarations, each into its name, value and priority.
+
+    A `;`, `:` or `!` only counts outside a string, a comment, a `url()`, an escape and a pair of
+    brackets. The contents of strings and `url()` are left out.
     """
-    declarations: list[list[str]] = [[]]
+    declarations: list[list[list[str]]] = [[[]]]
     closers: list[str] = []
     for match in CSS_TOKEN_RE.finditer(re.sub(r"\r\n?|\f", "\n", style)):
-        token = match.group()
-        if token == ";" and not closers:
-            declarations.append([])
-            continue
+        token, parts = match.group(), declarations[-1]
+        if not closers:
+            if token == ";":
+                declarations.append([[]])
+                continue
+            if token == (":" if len(parts) == 1 else "!"):
+                parts.append([])
+                continue
         if token in ("(", "[", "{"):
             closers.append({"(": ")", "[": "]", "{": "}"}[token])
         elif closers and token == closers[-1]:
             closers.pop()
         # -- a comment separates the words around it --
-        declarations[-1].append(" " if match["comment"] else token)
-    return ["".join(tokens) for tokens in declarations]
+        parts[-1].append(" " if match["comment"] else '""' if match["text"] else token)
+    return [[_css_words("".join(part)) for part in parts] for parts in declarations]
 
 
 def _css_words(text: str) -> str:
     """Lowercase words separated by one space, with CSS escapes like `n\\6f ne` resolved."""
 
     def unescape(match: re.Match[str]) -> str:
-        code = int(match[1], 16) if match[1] else 0
-        return match[2] or (chr(code) if 0 < code <= 0x10FFFF else "\ufffd")
+        code = int(match[1], 16) if match[1] else ord(match[2])
+        # -- an escaped space does not separate words --
+        return chr(code) if 0x20 < code <= 0x10FFFF else "\ufffd"
 
     return re.sub(r"[ \t\n]+", " ", CSS_ESCAPE_RE.sub(unescape, text.strip(CSS_WHITESPACE))).lower()
 

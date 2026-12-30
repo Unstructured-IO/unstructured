@@ -27,7 +27,7 @@ def _text(html: str, version: Literal["v1", "v2"] = "v1", **kwargs: Any) -> str:
     "attributes",
     [
         "hidden",
-        'hidden="until-found"',
+        'hidden="hidden"',
         'style="display:none"',
         'style="color: red; DISPLAY : None !important;"',
         'style="display:/* x; */none"',
@@ -44,6 +44,17 @@ def _text(html: str, version: Literal["v1", "v2"] = "v1", **kwargs: Any) -> str:
         'style="display:none; background:url(a.png;display:block;)"',
         'style="font-family:&quot;a\\&quot;;&quot;; display:none"',
         'style="d\\69splay:n\\6f ne"',
+        # -- the first one of a repeated attribute counts --
+        'style="display:none" style="display:block"',
+        # -- values that are not valid --
+        'style="display:none; display:list-item table"',
+        'style="display:none; display:block inline"',
+        'style="display:none; display:inline list-item flex"',
+        'style="display:none; display:&quot;var(--shown)&quot;"',
+        'style="display:none; display:block !important !important"',
+        # -- these two go back to the `hidden` attribute --
+        'hidden style="display:revert-layer"',
+        'hidden style="display:block; all:revert-layer"',
         "HIDDEN",
     ],
 )
@@ -88,6 +99,20 @@ def test_skip_hidden_content_removes_elements_that_are_not_displayed(
         'style="display:none; display:revert"',
         'style="display:none; display:var(--shown)"',
         'style="display:none; all:unset"',
+        'style="display:none; display:inline list-item"',
+        'style="display:none; display:list-item flow-root block"',
+        'style="display:none; display:grid inline"',
+        'style="display:none; display:revert-layer"',
+        # -- a mark in a string or in brackets does not begin a priority --
+        'style="display:none; display:var(--shown, &quot;!&quot;)"',
+        "style=\"display:none; display:var(--shown, 'a !important')\"",
+        'style="display:none; display:var(--shown, (!)) !important; display:none"',
+        # -- the first one of a repeated attribute counts --
+        'style="display:block" style="display:none"',
+        # -- browsers apply `hidden` as a style of the author, and `revert` undoes those --
+        'hidden style="display:revert"',
+        # -- text that the reader can open or search for, like that of a closed `<details>` --
+        'hidden="until-found"',
         'class="hidden"',
         # -- an inline `display` overrides the attribute --
         'hidden style="display:block"',
@@ -203,6 +228,28 @@ def test_skip_hidden_content_keeps_a_page_that_is_hidden_until_a_script_runs(
     elements = partition_html(text=html, html_parser_version=version, skip_hidden_content=True)
 
     assert [e.text for e in elements if e.text] == ["Refunds take five days."]
+
+
+@pytest.mark.parametrize("option", ["skip_headers_and_footers", "skip_strikethrough"])
+def test_skip_hidden_content_keeps_the_first_repeated_attribute_with_other_options(option: str):
+    html = (
+        '<header>Top.</header><p style="display:block" style="display:none">Final. <s>Old.</s></p>'
+        '<p style="display:none" style="display:block">Draft.</p>'
+    )
+
+    text = _text(html, "v2", skip_hidden_content=True, **{option: True})
+
+    assert "Final." in text
+    assert "Draft." not in text
+
+
+def test_skip_hidden_content_keeps_a_formula_because_hidden_is_an_html_attribute():
+    html = (
+        "<p>Area: <math hidden><semantics><mrow><mi>x</mi></mrow>"
+        '<annotation encoding="application/x-tex">y^2</annotation></semantics></math></p>'
+    )
+
+    assert _text(html, skip_hidden_content=True) == "Area: y^2"
 
 
 def test_skip_hidden_content_removes_the_only_page_in_v2():
