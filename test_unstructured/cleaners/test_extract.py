@@ -196,6 +196,27 @@ def test_extract_datetimetz_keeps_first_timestamp_with_space_padded_day():
     )
 
 
+@pytest.mark.parametrize("prefix", ["Friday,  ", "Sent,  ", "Sent,\t "])
+def test_extract_datetimetz_skips_invalid_padded_match(prefix):
+    """An invalid padded match should not hide a later timestamp."""
+    text = f"{prefix}5 Mar 2021 11:04:09 +1200\nDate: Thu, 4 Mar 2021 10:00:00 +0000"
+
+    assert extract.extract_datetimetz(text) == datetime.datetime(
+        2021, 3, 4, 10, tzinfo=datetime.timezone.utc
+    )
+
+
+def test_extract_datetimetz_returns_none_for_invalid_padded_date():
+    """Ignore a padded date that cannot exist."""
+    assert extract.extract_datetimetz("Fri,  31 Feb 2021 11:04:09 +1200") is None
+
+
+def test_extract_datetimetz_still_raises_for_invalid_unpadded_date():
+    """Keep the original error for a single space after the weekday."""
+    with pytest.raises(ValueError):
+        extract.extract_datetimetz("Fri, 31 Feb 2021 11:04:09 +1200")
+
+
 def test_extract_datetimetz_does_not_join_paragraphs():
     """A blank line separates a weekday from unrelated text."""
     assert extract.extract_datetimetz("Fri,\n\n5 Mar 2021 11:04:09 +1200") is None
