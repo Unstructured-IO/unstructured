@@ -16,6 +16,7 @@ from unstructured.nlp.patterns import (
     BULLETS_PATTERN,
     DOUBLE_PARAGRAPH_PATTERN_RE,
     E_BULLET_PATTERN,
+    E_LIST_ITEM_PATTERN,
     E_WORD_PATTERN,
     LINE_BREAK_RE,
     PARAGRAPH_PATTERN,
@@ -110,13 +111,35 @@ def clean_ligatures(text) -> str:
     return cleaned_text
 
 
-def _has_e_bullets(text: str) -> bool:
-    """True if a line of `text` starts with an "e" that is a misread bullet.
+def _restore_e_list_bullets(paragraphs: list[str]) -> list[str]:
+    """Replace the "e" with "·" in the paragraphs that are lists of misread bullets.
 
-    pytesseract converts some bullet points to standalone "e" characters. In Portuguese, Italian
-    and Galician "e" is the word for "and", and a wrapped line can start with it. Text in those
-    languages also has the word inside its lines, more often than at the start of one, while a
-    misread bullet is found only at the start.
+    pytesseract converts some bullet points to standalone "e" characters. A paragraph is such a list
+    when it starts with an "e" before a capital letter and has another line like that, or is next to
+    a paragraph that starts the same way. The rest of the text has no say in it. A line with an "e"
+    before a small letter is not touched, since it can continue an item: "e" is also a word.
+    """
+    paragraphs = [paragraph for paragraph in paragraphs if paragraph.strip()]
+    counts = [0]
+    for paragraph in paragraphs:
+        starts_as_item = E_LIST_ITEM_PATTERN.match(paragraph.strip())
+        counts.append(len(E_LIST_ITEM_PATTERN.findall(paragraph.strip())) if starts_as_item else 0)
+    counts.append(0)
+    return [
+        E_LIST_ITEM_PATTERN.sub("·", paragraph.strip())
+        if counts[i] and sum(counts[i - 1 : i + 2]) > 1
+        else paragraph
+        for i, paragraph in enumerate(paragraphs, start=1)
+    ]
+
+
+def _has_e_bullets(text: str) -> bool:
+    """True if an "e" that starts a line of `text` is a misread bullet, False if it is a word.
+
+    This is for the lines that `_restore_e_list_bullets()` leaves, which could be either. In
+    Portuguese, Italian and Galician "e" is the word for "and", and a wrapped line can start with
+    it. Text in those languages also has the word inside its lines, more often than at the start of
+    one, while a misread bullet is found only at the start.
     """
     starts = len(E_BULLET_PATTERN.findall(text))
     return starts > 0 and starts > len(E_WORD_PATTERN.findall(text))
@@ -131,6 +154,7 @@ def group_bullet_paragraph(paragraph: str) -> list[str]:
     >>> group_bullet_paragraph("• Red\\nfox\\n• Friendly\\nbear")
     ['• Red fox ', '• Friendly bear']
     """
+    paragraph = "".join(_restore_e_list_bullets([paragraph]))
     return _group_bullet_paragraph(paragraph, has_e_bullets=_has_e_bullets(paragraph))
 
 
@@ -280,13 +304,14 @@ def group_broken_paragraphs(
         else re.compile(PARAGRAPH_PATTERN)
     )
 
+    text_paragraphs = _restore_e_list_bullets(paragraph_split.split(text))
     # -- decided on the whole text, since a single paragraph is often too short to tell --
-    has_e_bullets = _has_e_bullets(text)
+    has_e_bullets = _has_e_bullets("\n\n".join(text_paragraphs))
 
     # -- a caller that passes its own `line_split` keeps its paragraphs whole --
     paragraphs = [
         part
-        for paragraph in paragraph_split.split(text)
+        for paragraph in text_paragraphs
         for part in (
             _split_off_bullet_lists(paragraph, has_e_bullets)
             if line_split is PARAGRAPH_PATTERN_RE

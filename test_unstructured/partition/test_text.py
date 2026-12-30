@@ -452,6 +452,24 @@ def test_partition_text_keeps_the_word_e_at_the_start_of_a_line():
     ]
 
 
+def test_partition_text_finds_a_list_of_misread_bullets_in_text_with_the_word_e():
+    text = (
+        "Resumo de compras e vendas e custos.\n"
+        "\n"
+        "e Planejamento financeiro do ano inteiro\n"
+        "e Contas a pagar do mês corrente\n"
+    )
+
+    elements = partition_text(text=text)
+
+    assert [e.text for e in elements] == [
+        "Resumo de compras e vendas e custos.",
+        "Planejamento financeiro do ano inteiro",
+        "Contas a pagar do mês corrente",
+    ]
+    assert [type(e) for e in elements[1:]] == [ListItem, ListItem]
+
+
 def test_partition_text_groups_broken_paragraphs():
     text = (
         "The big brown fox\n"
