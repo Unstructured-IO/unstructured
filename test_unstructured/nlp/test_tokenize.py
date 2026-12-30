@@ -583,6 +583,10 @@ def test_the_install_lock_serializes_separate_process_groups(tmp_path: Path):
             ["It cost $3.50 in the U.S. last year.", "OK?"],
         ),
         ("Unfinished at the end. And then", ["Unfinished at the end."]),
+        # -- the model keeps the whitespace after a sentence in that sentence --
+        ("First one here.\nSecond one here.", ["First one here.", "Second one here."]),
+        ("First one here.  Second one here.", ["First one here.", "Second one here."]),
+        ("First one here.\n\nSecond one here.", ["First one here.", "Second one here."]),
         ("第一句。「第二句！」第三句", ["第一句。", "「第二句！」"]),
         ("هل أنت بخير؟ نعم.", ["هل أنت بخير؟", "نعم."]),
         ("یہ پہلا جملہ ہے۔ یہ دوسرا ہے۔", ["یہ پہلا جملہ ہے۔", "یہ دوسرا ہے۔"]),
@@ -592,10 +596,10 @@ def test_the_install_lock_serializes_separate_process_groups(tmp_path: Path):
             ["The buyer pays on delivery.", "2. The supplier shall insure the goods."],
         ),
         ("The terms are: 1. The buyer pays.", ["The terms are: 1. The buyer pays."]),
-        # -- the model reports "The buyer pays.\nb." as one sentence, and no end is moved --
+        # -- each item keeps its letter when items are on separate lines --
         (
             "a. The buyer pays.\nb. The seller ships.",
-            ["a. The buyer pays.\nb. The seller ships."],
+            ["a. The buyer pays.", "b. The seller ships."],
         ),
         (
             "Section 5. The lease ends in May. IV. The tenant leaves.",

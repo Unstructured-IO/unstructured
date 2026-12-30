@@ -391,7 +391,10 @@ def sentence_ends(text: str) -> List[int]:
     if any(ch in text for ch in ".!?\u2026"):
         # -- spaCy raises on a lone surrogate, the replacement has the same length --
         for sent in _process(_SURROGATE.sub("\ufffd", text)).sents:
+            # -- the model keeps the whitespace after a sentence ("\n", "  ") in that sentence --
             end = sent.end_char
+            while end > sent.start_char and text[end - 1].isspace():
+                end -= 1
             if end < len(text) and not text[end].isspace():
                 continue
             window_start = max(0, end - 40)
