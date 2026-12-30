@@ -617,8 +617,8 @@ def test_partition_text_keeps_a_symbol_inside_a_short_line(
         ("Intro\n* * *\nMore text\n", [("Title", "Intro"), ("Title", "More text")]),
         ("Intro\n***\nMore\n", [("Title", "Intro"), ("Text", "**"), ("Title", "More")]),
         ("Intro\n** x\nMore\n", [("Title", "Intro"), ("Title", "x"), ("Title", "More")]),
-        # -- a paragraph that starts with a bullet is still split at each symbol --
-        ("*p = 2 * 3;\n", [("ListItem", "p = 2"), ("ListItem", "3;")]),
+        # -- only the symbol at the start of the line is a bullet --
+        ("*p = 2 * 3;\n", [("ListItem", "p = 2 * 3;")]),
     ],
 )
 def test_partition_text_still_reads_a_symbol_at_the_start_of_a_line_as_a_bullet(
@@ -627,6 +627,24 @@ def test_partition_text_still_reads_a_symbol_at_the_start_of_a_line_as_a_bullet(
     elements = partition_text(text=text.replace("\n", sep))
 
     assert [(type(e).__name__, e.text) for e in elements] == expected
+
+
+@pytest.mark.parametrize("sep", ["\n", "\r\n"])
+def test_partition_text_keeps_a_symbol_inside_a_list_item(sep: str):
+    text = (
+        "Agenda\n\n- *Owner:* Alice\n- set it to 10 N\u00b7m\n- delete *.tmp files\n* w * h\n\nDone"
+    )
+
+    elements = partition_text(text=text.replace("\n", sep))
+
+    assert [(type(e).__name__, e.text) for e in elements] == [
+        ("Title", "Agenda"),
+        ("ListItem", "*Owner:* Alice"),
+        ("ListItem", "set it to 10 N\u00b7m"),
+        ("ListItem", "delete *.tmp files"),
+        ("ListItem", "w * h"),
+        ("Title", "Done"),
+    ]
 
 
 @pytest.mark.parametrize("sep", ["\n", "\r\n"])
