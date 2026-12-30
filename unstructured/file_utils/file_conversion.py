@@ -12,6 +12,9 @@ from unstructured.errors import UnprocessableEntityError
 from unstructured.partition.common.common import exactly_one
 from unstructured.utils import requires_dependencies
 
+# -- a link whose text is only a "↩", with or without the variation selector pandoc adds to it --
+_RETURN_ARROW_LINK_RE = re.compile("<a\\s[^<>]*>\u21a9\ufe0e?</a>")
+
 ORG_TO_HTML_TEMPLATE = Path(__file__).with_name("org_to_html.template")
 
 
@@ -91,7 +94,8 @@ def convert_file_to_html_text_using_pandoc(
 ) -> str:
     """Converts a document to HTML raw text.
 
-    Enables the doucment to be processed using `partition_html()`.
+    Enables the doucment to be processed using `partition_html()`. The links pandoc adds to get back
+    from a footnote to its reference are left out, because their "↩︎" is not text of the document.
     """
     exactly_one(filename=filename, file=file)
 
@@ -100,11 +104,15 @@ def convert_file_to_html_text_using_pandoc(
             tmp_file_path = os.path.join(temp_dir_path, f"tmp_file.{source_format}")
             with open(tmp_file_path, "wb") as tmp_file:
                 shutil.copyfileobj(file, tmp_file, length=1024 * 1024)
-            return convert_file_to_text(
+            html_text = convert_file_to_text(
                 filename=tmp_file_path, source_format=source_format, target_format="html"
             )
+    else:
+        assert filename is not None
+        html_text = convert_file_to_text(
+            filename=filename, source_format=source_format, target_format="html"
+        )
 
-    assert filename is not None
-    return convert_file_to_text(
-        filename=filename, source_format=source_format, target_format="html"
+    return _RETURN_ARROW_LINK_RE.sub(
+        lambda link: "" if 'class="footnote-back"' in link[0] else link[0], html_text
     )

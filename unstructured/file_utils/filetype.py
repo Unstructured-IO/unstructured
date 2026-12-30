@@ -468,9 +468,21 @@ class _FileTypeDetector:
         """Determine file-type from filename extension.
 
         Returns `None` when no filename is available or when the extension does not map to a
-        supported file-type.
+        supported file-type. A ".p7s" file is an email only when it is text. The "smime.p7s" that
+        mail programs attach to a signed email holds just the signature, which is binary.
         """
+        if self._ctx.extension == ".p7s" and _is_der_encoded(self._ctx.file_head):
+            return None
         return FileType.from_extension(self._ctx.extension)
+
+
+def _is_der_encoded(file_head: bytes) -> bool:
+    """True when `file_head` starts like a DER or BER encoded signature, never true for text.
+
+    That is a SEQUENCE tag (0x30) and then the first byte of a length over 127 bytes or of an
+    indefinite one, which has its high bit set.
+    """
+    return file_head[:1] == b"\x30" and file_head[1:2] >= b"\x80"
 
 
 class _FileTypeDetectionContext:

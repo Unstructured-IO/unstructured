@@ -290,10 +290,23 @@ class HtmlTable:
 
     @cached_property
     def text(self) -> str:
-        """The clean, concatenated, text for this table."""
-        table_text = " ".join(self._table.itertext())
-        # -- blank cells will introduce extra whitespace, so normalize after accumulating --
-        return " ".join(table_text.split())
+        """The clean text for this table, with rows separated by blank lines."""
+        parts: list[str] = []
+
+        def _collect(element: HtmlElement) -> None:
+            if element.text and (text := " ".join(element.text.split())):
+                parts.append(text)
+            for child in element:
+                if isinstance(child.tag, str):
+                    if child.tag in ("thead", "tbody", "tfoot"):
+                        _collect(child)
+                    elif child_text := " ".join(" ".join(child.itertext()).split()):
+                        parts.append(child_text)
+                if child.tail and (tail := " ".join(child.tail.split())):
+                    parts.append(tail)
+
+        _collect(self._table)
+        return "\n\n".join(parts)
 
 
 class HtmlRow:

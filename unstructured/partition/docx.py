@@ -17,10 +17,11 @@ from docx.document import Document
 from docx.enum.section import WD_SECTION_START
 from docx.exceptions import InvalidXmlError
 from docx.opc.constants import RELATIONSHIP_TYPE as RT
+from docx.opc.parts.coreprops import CorePropertiesPart
 from docx.oxml import OxmlElement
 from docx.oxml import parser as docx_oxml_parser
 from docx.oxml.ns import nsmap, qn
-from docx.oxml.table import CT_Tbl, CT_Tc
+from docx.oxml.table import CT_Row, CT_Tbl, CT_Tc
 from docx.oxml.text.hyperlink import CT_Hyperlink
 from docx.oxml.text.paragraph import CT_P
 from docx.oxml.xmlchemy import BaseOxmlElement
@@ -200,7 +201,8 @@ def partition_docx(
         The filename to use for the metadata. Relevant because partition_doc converts the document
         to .docx before partition. We want the original source filename in the metadata.
     metadata_last_modified
-        The last modified date for the document.
+        Override the last modified date for the document. Otherwise, use its embedded core-property
+        modification date, falling back to the source file's modification date when available.
     starting_page_number
         Assign this number to the first page of this document and increment the page number from
         there.
@@ -229,6 +231,7 @@ def partition_docx(
     opts = DocxPartitionerOptions.load(
         file=file,
         file_path=filename,
+        converted=kwargs.get("metadata_file_type") in (FileType.DOC, FileType.ODT),
         skip_strikethrough=skip_strikethrough,
         include_page_breaks=include_page_breaks,
         include_image_alt_text=include_image_alt_text,
@@ -313,6 +316,7 @@ class DocxPartitionerOptions:
         file_path: str | None,
         include_page_breaks: bool,
         infer_table_structure: bool,
+        converted: bool = False,
         starting_page_number: int = 1,
         strategy: str | None = None,
         languages: list[str] | None = None,
@@ -320,6 +324,7 @@ class DocxPartitionerOptions:
         include_image_alt_text: bool = False,
         skip_strikethrough: bool = False,
     ):
+        self._converted = converted
         self._file = file
         self._file_path = file_path
         self._skip_strikethrough = skip_strikethrough
@@ -348,7 +353,8 @@ class DocxPartitionerOptions:
 
         Content python-docx would skip because a wrapper element encloses it is lifted into place
         first; see `_unwrap_nested_content()`. A link stored as a field becomes a regular hyperlink;
-        see `_link_hyperlink_fields()`. An equation is replaced with its text; see
+        see `_link_hyperlink_fields()`. A table row deleted with track changes on is removed; see
+        `_remove_deleted_rows()`. An equation is replaced with its text; see
         `_render_equations()`. A page or column break between words becomes a line break; see
         `_render_breaks_between_words()`.
         """
@@ -357,7 +363,8 @@ class DocxPartitionerOptions:
             if isinstance(part, (DocumentPart, HeaderPart, FooterPart)):
                 _link_hyperlink_fields(part)
                 _unwrap_nested_content(part.element)
-                _render_legacy_checkboxes(part.element)
+                _remove_deleted_rows(part.element)
+                _render_legacy_form_fields(part.element)
                 if self._skip_strikethrough:
                     _remove_struck_text(part.element)
                 _unwrap_ruby_base(part.element)
@@ -407,6 +414,28 @@ class DocxPartitionerOptions:
     @cached_property
     def last_modified(self) -> str | None:
         """The best last-modified date available, None if no sources are available."""
+        # -- Access the existing part directly: Document.core_properties creates one with the
+        # -- current time when it is absent, which is not the source document's modification date.
+        if not self._converted:
+            package = self.document.part.package
+            for relationship in (
+                RT.CORE_PROPERTIES,
+                "http://schemas.openxmlformats.org/officedocument/2006/relationships/"
+                "metadata/core-properties",
+            ):
+                try:
+                    part = package.part_related_by(relationship)
+                    if not isinstance(part, CorePropertiesPart):
+                        continue
+                    modified = part.core_properties.modified
+                except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+                    continue
+                if modified is not None:
+                    # Ignore the python-docx template date and sandboxed pandoc's epoch.
+                    timestamp = modified.isoformat(timespec="seconds")
+                    if timestamp not in ("2013-12-23T23:15:00+00:00", "1970-01-01T00:00:00+00:00"):
+                        return timestamp
+
         if not self._file_path:
             return None
 
@@ -467,7 +496,11 @@ class DocxPartitionerOptions:
     def _document_text(self) -> str:
         """The text of each body, table and text-box paragraph, used for language detection."""
         paragraphs = self.document.element.body.xpath(".//w:p[not(ancestor::w:txbxContent)]")
-        texts = (text for p in paragraphs for text in _iter_paragraph_texts(p))
+        texts = (
+            _paragraph_text(Paragraph(text_p, None))  # pyright: ignore[reportArgumentType]
+            for p in paragraphs
+            for text_p in _iter_with_text_box_paragraphs(p)
+        )
         return " ".join(text for text in texts if text.strip())
 
     @cached_property
@@ -752,7 +785,7 @@ class _DocxPartitioner:
                 if isinstance(paragraph := block_item, Paragraph):
                     # -- all docx content is ultimately in a paragraph; a nested table contributes
                     # -- structure only
-                    yield paragraph.text
+                    yield from _iter_paragraph_texts(paragraph._p)
                 elif isinstance(table := block_item, DocxTable):
                     # -- only the text matters, so visit each `tc` once rather than each grid
                     # -- position; a vMerge="continue" `tc` repeats the cell above it --
@@ -874,7 +907,8 @@ class _DocxPartitioner:
     def _header_footer_text(self, hdrftr: _Header | _Footer) -> str:
         """The text enclosed in `hdrftr` as a single string.
 
-        Each paragraph is included along with the text of each table cell. Empty text is omitted.
+        Each paragraph is included along with the text of each table cell and of each text box. The
+        text of a text box follows that of the paragraph it is anchored in. Empty text is omitted.
         Each paragraph text-item is separated by a newline ("\n") although note that a paragraph
         that contains a line-break will also include a newline representing that line-break, so
         newlines do not necessarily distinguish separate paragraphs.
@@ -903,7 +937,7 @@ class _DocxPartitioner:
                 return
             for block_item in block_items:
                 if isinstance(block_item, Paragraph):
-                    yield block_item.text.strip()
+                    yield from (text.strip() for text in _iter_paragraph_texts(block_item._p))
                 # -- can only be a Paragraph or Table so far but more types may come later --
                 elif isinstance(  # pyright: ignore[reportUnnecessaryIsInstance]
                     block_item, DocxTable
@@ -1089,21 +1123,14 @@ class _DocxPartitioner:
                     text_box_paragraph, _text_boxes(text_box_paragraph._p)
                 )
 
-    def _iter_paragraph_emphasis(
-        self, paragraph: Paragraph, include_inline_shapes: bool = True
-    ) -> Iterator[dict[str, str]]:
+    def _iter_paragraph_emphasis(self, paragraph: Paragraph) -> Iterator[dict[str, str]]:
         """Generate e.g. {"text": "MUST", "tag": "b"} for emphasis, including hyperlink runs.
 
         The text of an inline shape goes between the text before and after it in the run that holds
-        it, see `_paragraph_text()`, so such a run is reported in parts. The text of a table cell
-        does not have the text of inline shapes, so there they are left out.
+        it, see `_paragraph_text()`, so such a run is reported in parts.
         """
         p = paragraph._p
-        items = (
-            _PARAGRAPH_TEXT_XPATH(p, depth=_text_box_depth(p))
-            if include_inline_shapes
-            else p.xpath("w:r | w:hyperlink")
-        )
+        items = _PARAGRAPH_TEXT_XPATH(p, depth=_text_box_depth(p))
         contents = _iter_run_contents(p, items, *_RUN_TEXT_TAGS)
         for r, run_contents in itertools.groupby(contents, key=lambda e: e.getparent()):
             text = "".join(str(e) for e in run_contents).strip()
@@ -1291,7 +1318,8 @@ class _DocxPartitioner:
         """Generate e.g. {"text": "word", "tag": "b"} for each emphasis in `table`.
 
         Each cell is visited once, like `._iter_table_texts()`, rather than once per layout-grid
-        position it spans. Nested tables are visited in document order, just like their text.
+        position it spans. Nested tables and text boxes are visited in document order, just like
+        their text.
         A paragraph whose formatting cannot be read (e.g. a `w:b` value that is not a boolean)
         contributes no emphasis, and the rest of the table is unaffected.
         """
@@ -1304,16 +1332,19 @@ class _DocxPartitioner:
                     if isinstance(block_item, DocxTable):
                         yield from self._iter_table_emphasis(block_item)
                         continue
-                    # -- collect the paragraph's emphasis before yielding any, so a failure part
-                    # -- way through drops the whole paragraph and leaves no partial entries --
-                    try:
-                        emphases = list(
-                            self._iter_paragraph_emphasis(block_item, include_inline_shapes=False)
-                        )
-                    except Exception as e:
-                        logging.warning(f"Skipping emphasis of a DOCX table paragraph due to: {e}")
-                        continue
-                    yield from emphases
+                    for p in _iter_with_text_box_paragraphs(block_item._p):
+                        # -- collect the paragraph's emphasis before yielding any, so a failure part
+                        # -- way through drops the whole paragraph and leaves no partial entries --
+                        try:
+                            emphases = list(
+                                self._iter_paragraph_emphasis(Paragraph(p, block_item._parent))
+                            )
+                        except Exception as e:
+                            logging.warning(
+                                f"Skipping emphasis of a DOCX table paragraph due to: {e}"
+                            )
+                            continue
+                        yield from emphases
 
     def _iter_table_texts(self, table: DocxTable) -> Iterator[str]:
         """Generate text of each cell in `table` stripped of leading and trailing whitespace.
@@ -1329,7 +1360,7 @@ class _DocxPartitioner:
             """
             for block_item in cell.iter_inner_content():
                 if isinstance(block_item, Paragraph):
-                    yield block_item.text.strip()
+                    yield from (text.strip() for text in _iter_paragraph_texts(block_item._p))
                 # -- can only be a Paragraph or Table so far but more types may come later --
                 elif isinstance(  # pyright: ignore[reportUnnecessaryIsInstance]
                     block_item, DocxTable
@@ -1650,24 +1681,47 @@ def _parse_hyperlink_instruction(instruction: str) -> tuple[str, str] | None:
     return (address, fragment) if address else None
 
 
-def _render_legacy_checkboxes(root: BaseOxmlElement) -> None:
-    """Expose an uncached FORMCHECKBOX at its position in the surrounding text."""
-    for checkbox in root.xpath('.//w:r/w:fldChar[@w:fldCharType="begin"]/w:ffData/w:checkBox'):
-        begin = checkbox.getparent().getparent()
-        if not _is_uncached_checkbox(begin):
+def _render_legacy_form_fields(root: BaseOxmlElement) -> None:
+    """Expose an uncached check box or drop-down list at its position in the surrounding text."""
+    for settings in root.xpath(
+        './/w:r/w:fldChar[@w:fldCharType="begin"]/w:ffData/*[self::w:checkBox or self::w:ddList]'
+    ):
+        begin = settings.getparent().getparent()
+        is_checkbox = settings.tag == _W + "checkBox"
+        if not _is_uncached_form_field(begin, "FORMCHECKBOX" if is_checkbox else "FORMDROPDOWN"):
             continue
-
-        # Word uses the default only when the user has not set a current state.
-        state = checkbox.find(_W + "checked")
-        if state is None:
-            state = checkbox.find(_W + "default")
-        checked = state is not None and state.get(_W + "val") not in _OFF_VALUES
         marker = etree.Element(_W + "t")
-        marker.text = "☒" if checked else "☐"
+        marker.text = _checkbox_mark(settings) if is_checkbox else _selected_item(settings)
         begin.addnext(marker)
 
 
-def _is_uncached_checkbox(begin: etree._Element) -> bool:
+def _checkbox_mark(checkbox: etree._Element) -> str:
+    """The state of a legacy check box as a character."""
+    # Word uses the default only when the user has not set a current state.
+    state = checkbox.find(_W + "checked")
+    if state is None:
+        state = checkbox.find(_W + "default")
+    checked = state is not None and state.get(_W + "val") not in _OFF_VALUES
+    return "☒" if checked else "☐"
+
+
+def _selected_item(dropdown: etree._Element) -> str:
+    """The item a legacy drop-down list shows.
+
+    That is the one the user selected, else the default one and without either the first one. As in
+    ISO/IEC 29500-1, an index that is not in the list is ignored.
+    """
+    items = [item.get(_W + "val") or "" for item in dropdown.findall(_W + "listEntry")]
+    for tag in ("result", "default"):
+        selection = dropdown.find(_W + tag)
+        index = "" if selection is None else selection.get(_W + "val") or ""
+        # -- `int()` raises on thousands of digits --
+        if index.isdecimal() and len(index) < 10 and int(index) < len(items):
+            return items[int(index)]
+    return items[0] if items else ""
+
+
+def _is_uncached_form_field(begin: etree._Element, field_type: str) -> bool:
     """Check the instruction and existing result up to the end of this complex field."""
 
     def following_tokens() -> Iterator[etree._Element]:
@@ -1692,7 +1746,7 @@ def _is_uncached_checkbox(begin: etree._Element) -> bool:
                 return False
             if kind == "end":
                 instruction = "".join(instructions).split()
-                return bool(instruction) and instruction[0].upper() == "FORMCHECKBOX"
+                return bool(instruction) and instruction[0].upper() == field_type
     return False
 
 
@@ -1728,6 +1782,49 @@ def _unwrap_nested_content(root: BaseOxmlElement) -> None:
             continue
         index = parent.index(wrapper)
         parent[index : index + 1] = children
+
+
+def _remove_deleted_rows(root: BaseOxmlElement) -> None:
+    """Remove each table row that was deleted with track changes on, in place.
+
+    Word keeps such a row until the change is accepted and marks it with a `w:del` in its row
+    properties. python-docx skips the deleted text in its cells but not the row, which would be read
+    as an empty one. A table whose rows were all deleted is removed with them.
+    """
+    tables: dict[etree._Element, None] = {}
+    for tr in root.xpath(".//w:tr[w:trPr/w:del]"):
+        _start_vertical_merges_in_next_row(tr)
+        tbl = tr.getparent()
+        tbl.remove(tr)
+        tables[tbl] = None
+    for tbl in tables:
+        if tbl.tag == _W + "tbl" and tbl.find(_W + "tr") is None:
+            tbl.getparent().remove(tbl)
+
+
+def _start_vertical_merges_in_next_row(tr: CT_Row) -> None:
+    """Make each vertical merge that starts in `tr` start in the row below, in place.
+
+    Without its first row the rest of the merge would be read as part of the cell above it.
+    """
+
+    def cells_with_offset(tr: CT_Row) -> Iterator[tuple[int, CT_Tc]]:
+        offset = tr.grid_before
+        for tc in tr.tc_lst:
+            yield offset, tc
+            offset += max(tc.grid_span, 1)
+
+    next_tr = next(tr.itersiblings(_W + "tr"), None)
+    if next_tr is None:
+        return
+    try:
+        starts = {offset for offset, tc in cells_with_offset(tr) if tc.vMerge == "restart"}
+        for offset, tc in cells_with_offset(next_tr) if starts else ():
+            if offset in starts and tc.vMerge == "continue":
+                tc.vMerge = "restart"
+    except Exception as e:
+        # -- e.g. a `w:gridSpan` value that is not a number --
+        logging.warning(f"Leaving the vertical merges of a deleted DOCX table row as is: {e}")
 
 
 def _unwrap_ruby_base(root: BaseOxmlElement) -> None:
@@ -1779,13 +1876,8 @@ def _render_breaks_between_words(root: BaseOxmlElement) -> None:
     decided: set[BaseOxmlElement] = set()
     for p in dict.fromkeys(p for br in breaks for p in br.xpath("ancestor::w:p")):
         is_in_body = p.getparent().tag == qn("w:body")
-        # -- the items that make up the text of `p`, in order. It has the text of inline shapes in
-        # -- the body and in text boxes, see `_paragraph_text()`, but not in cells and headers. --
-        items = (
-            _PARAGRAPH_TEXT_XPATH(p, depth=_text_box_depth(p))
-            if is_in_body or p.getparent().tag == qn("w:txbxContent")
-            else p.xpath("w:r | w:hyperlink")
-        )
+        # -- the items that make up the text of `p`, in order, see `_paragraph_text()` --
+        items = _PARAGRAPH_TEXT_XPATH(p, depth=_text_box_depth(p))
         # -- the last break since the last character, when that character is part of a word --
         after_word, break_ = False, None
         page_break_in_link = None
@@ -2125,20 +2217,38 @@ def _iter_run_contents(
     return (e for e in p.iter(*tags) if e.getparent() in runs)
 
 
-def _iter_table_paragraph_texts(tbl: CT_Tbl) -> Iterator[str]:
-    """Generate the text of each cell paragraph in `tbl`, excluding shapes in cells."""
+def _iter_table_paragraphs(tbl: CT_Tbl) -> Iterator[CT_P]:
+    """Generate each cell paragraph in `tbl` (including nested tables) and its text boxes."""
     for tr in tbl.iterchildren(qn("w:tr")):
         for tc in tr.iterchildren(qn("w:tc")):
             for block in tc.iterchildren(qn("w:p"), qn("w:tbl")):
                 if isinstance(block, CT_Tbl):
-                    yield from _iter_table_paragraph_texts(block)
+                    yield from _iter_table_paragraphs(block)
                 else:
-                    yield Paragraph(block, None).text  # pyright: ignore[reportArgumentType]
+                    yield from _iter_with_text_box_paragraphs(block)
 
 
 def _iter_paragraph_texts(p: CT_P) -> Iterator[str]:
-    """Generate the text of `p`, then that of each paragraph and table cell in its text boxes."""
-    yield _paragraph_text(Paragraph(p, None))  # pyright: ignore[reportArgumentType]
+    """Generate the text of `p`, then that of each paragraph and table cell in its text boxes.
+
+    It is the text of `_paragraph_text()`, with a space added where the text of an inline shape
+    would otherwise join the word before or after it.
+    """
+    for paragraph in _iter_with_text_box_paragraphs(p):
+        items = _PARAGRAPH_TEXT_XPATH(paragraph, depth=_text_box_depth(paragraph))
+        contents = (e for e in _iter_run_contents(paragraph, items, *_RUN_TEXT_TAGS) if str(e))
+        text = ""
+        # -- the paragraphs of an inline shape are its own --
+        for _, part in itertools.groupby(contents, key=lambda e: next(e.iterancestors(qn("w:p")))):
+            part_text = "".join(str(e) for e in part)
+            joins_words = text and not (text[-1].isspace() or part_text[0].isspace())
+            text += f" {part_text}" if joins_words else part_text
+        yield text
+
+
+def _iter_with_text_box_paragraphs(p: CT_P) -> Iterator[CT_P]:
+    """Generate `p`, then each paragraph and table-cell paragraph in its text boxes, in order."""
+    yield p
     for text_box in _text_boxes(p):
         for block in text_box.iterchildren(qn("w:p"), qn("w:tbl")):
             if isinstance(block, CT_Tbl):
@@ -2146,9 +2256,9 @@ def _iter_paragraph_texts(p: CT_P) -> Iterator[str]:
                     ancestor.tag in (_W + "del", _W + "moveFrom")
                     for ancestor in block.iterancestors()
                 ):
-                    yield from _iter_table_paragraph_texts(block)
+                    yield from _iter_table_paragraphs(block)
                 continue
-            yield from _iter_paragraph_texts(block)
+            yield from _iter_with_text_box_paragraphs(block)
 
 
 def _text_boxes(p: CT_P) -> list[etree._Element]:
@@ -2293,36 +2403,30 @@ _NUMBERING_XPATH = etree.XPath(
 _BOXES_AT_DEPTH = "descendant::w:txbxContent[count(ancestor::w:txbxContent) = $depth]"
 _INLINE_AT_DEPTH = "wp:inline[count(ancestor::w:txbxContent) = $depth]"
 _HAS_BOX_TABLE = ".//w:txbxContent/w:tbl"
-_ACTIVE_BOX = "[not(ancestor::mc:Fallback)][in-selected-box-branch()]"
+_ACTIVE_BOX = (
+    "[not(ancestor::mc:Fallback)][not(ancestor::w:del | ancestor::w:moveFrom)]"
+    "[in-selected-box-branch()]"
+)
 _FLOATING_BOXES = f"{_BOXES_AT_DEPTH}[not(ancestor::{_INLINE_AT_DEPTH})]{_ACTIVE_BOX}"
 _INLINE_TABLE_BOXES = (
     f"descendant::{_INLINE_AT_DEPTH}[{_HAS_BOX_TABLE}]/{_BOXES_AT_DEPTH}{_ACTIVE_BOX}"
 )
 _BOXES_IN_RUN = f"{_FLOATING_BOXES} | {_INLINE_TABLE_BOXES}"
-_INLINE_SHAPES = "descendant::wp:inline[ancestor::w:drawing]"
-_CELL_DRAWING_FILTER = (
-    "[ancestor::w:r][in-selected-box-branch()][not(ancestor::w:del | ancestor::w:moveFrom)]"
-)
-_CELL_RUN_FILTER = "[in-selected-box-branch()][not(ancestor::w:del | ancestor::w:moveFrom)]"
-# Drawings (inline or floating) inside a text-box table cell are skipped by the ordinary table
-# serializer, so every active drawing in those cells contributes its runs to the enclosing anchor.
-_BOX_TABLE_CELL_DRAWING_RUNS = " | ".join(
-    f"w:r/{boxes}/w:tbl//{shape}{_CELL_DRAWING_FILTER}//w:r{_CELL_RUN_FILTER}"
-    for boxes in (_FLOATING_BOXES, _INLINE_TABLE_BOXES)
-    for shape in ("w:drawing", "w:pict")
+_INLINE_SHAPES = (
+    "descendant::wp:inline[ancestor::w:drawing][not(ancestor::w:del | ancestor::w:moveFrom)]"
 )
 # A run without a separately emitted box keeps the original first-inline rule. Only a run
-# sharing text with a recovered box needs to exclude alternate copies and box-owned inline text.
+# sharing text with a recovered box needs to exclude alternate copies and box-owned inline text
+# (both direct box paragraphs and table cells inside the box, which now emit their own shapes).
 _PARAGRAPH_TEXT_XPATH = etree.XPath(
     "w:r | w:hyperlink"
     f" | w:r[not({_BOXES_IN_RUN})]/{_INLINE_SHAPES}[1]//w:r"
     f" | w:r[{_BOXES_IN_RUN}]/{_INLINE_SHAPES}[in-selected-box-branch()]"
     f"[not(count(ancestor::w:txbxContent) = $depth and {_HAS_BOX_TABLE})]"
-    "[not(ancestor::w:r/parent::w:p/parent::w:txbxContent"
-    "[count(ancestor::w:txbxContent) = $depth]"
+    "[not(ancestor::w:r/parent::w:p[parent::w:txbxContent | parent::w:tc]"
+    "/ancestor::w:txbxContent[count(ancestor::w:txbxContent) = $depth]"
     "[not(ancestor::mc:Fallback)])]"
-    "[1]//w:r"
-    f" | {_BOX_TABLE_CELL_DRAWING_RUNS}",
+    "[1]//w:r",
     namespaces=_TEXT_BOX_NAMESPACES,
     extensions=_BOX_XPATH_EXTENSIONS,
 )

@@ -123,6 +123,24 @@ def _chart_cache(source: Any) -> Any:
     return caches[0] if caches else None
 
 
+def _matching_category_caches(first: Any, series: Sequence[Any]) -> Iterator[Any]:
+    """Yield later caches for the same reference type and range, in series order."""
+    formula = first.find(f"*/{qn('c:f')}")
+    if formula is None:
+        return
+    ref_tag = formula.getparent().tag
+    ref_text = formula.text
+    if not ref_text or not ref_text.strip():
+        return
+    for item in series[1:]:
+        cache = _chart_cache(item.find(qn("c:cat")))
+        if cache is None:
+            continue
+        ref = cache.getparent()
+        if ref.tag == ref_tag and ref.findtext(qn("c:f")) == ref_text:
+            yield cache
+
+
 def _chart_cache_extent(cache: Any, limit: int) -> int:
     """Validate declared sizes and sparse indices before allocating chart rows."""
     if cache is None:
@@ -177,7 +195,8 @@ def _chart_plot_rows(plot: Any, budget: _ChartBudget) -> list[list[str]]:
     series = plot.findall(qn("c:ser"))
     if not series:
         return []
-    categories = _chart_cache(series[0].find(qn("c:cat")))
+    first = series[0].find(qn("c:cat"))
+    categories = _chart_cache(first)
     category_count = _chart_cache_extent(categories, cell_limit)
     levels = categories.findall(qn("c:lvl")) if categories is not None else []
     levels = levels or [categories]
@@ -185,17 +204,61 @@ def _chart_plot_rows(plot: Any, budget: _ChartBudget) -> list[list[str]]:
     row_count = max(
         category_count, *(_chart_cache_extent(cache, cell_limit) for cache in value_caches)
     )
+    can_borrow = first is not None and categories is None
+    if not row_count and not can_borrow:
+        return []
+    # Reject an oversized table before allocating a value map and a name per series.
+    if (max(row_count, 1) + 1) * (len(levels) + len(series)) > cell_limit:
+        raise _ChartLimit
+    values = [_chart_cache_points(cache) for cache in value_caches]
+    names = [_chart_cached_text(item.find(qn("c:tx"))) for item in series]
+    for name in names:
+        budget.charge(name)
+    for points in values:
+        for value in points.values():
+            budget.charge(value)
+
+    if can_borrow:
+        # Only the optional labels are speculative. Scan and charge the series just once.
+        for candidate in _matching_category_caches(first, series):
+            trial = copy(budget)
+            try:
+                extent = _chart_cache_extent(candidate, cell_limit)
+                count = candidate.find(qn("c:ptCount"))
+                if not extent or count is None or extent > int(count.get("val")):
+                    continue
+                rows = _chart_rows_with_categories(
+                    candidate.findall(qn("c:lvl")) or [candidate],
+                    names,
+                    values,
+                    max(row_count, extent),
+                    trial,
+                )
+            except (TypeError, ValueError, _ChartLimit):
+                continue
+            budget.cells, budget.chars = trial.cells, trial.chars
+            return rows
+    return _chart_rows_with_categories(levels, names, values, row_count, budget)
+
+
+def _chart_rows_with_categories(
+    levels: list[Any],
+    names: list[str],
+    values: list[dict[int, str]],
+    row_count: int,
+    budget: _ChartBudget,
+) -> list[list[str]]:
+    """Validate and charge the category columns before expanding the table."""
     if not row_count:
         return []
     depth = len(levels)
-    if (row_count + 1) * (depth + len(series)) > cell_limit:
+    cells = (row_count + 1) * (depth + len(names))
+    if cells > budget.cells:
         raise _ChartLimit
-    budget.cells -= (row_count + 1) * (depth + len(series))
+    budget.cells -= cells
 
     labels = [_chart_cache_points(level) for level in reversed(levels)]
-    values = [_chart_cache_points(cache) for cache in value_caches]
     headers = ["Category"] if depth == 1 else [f"Category {i + 1}" for i in range(depth)]
-    headers.extend(_chart_cached_text(item.find(qn("c:tx"))) for item in series)
     for header in headers:
         budget.charge(header)
     for points in labels[:-1]:
@@ -203,10 +266,9 @@ def _chart_plot_rows(plot: Any, budget: _ChartBudget) -> list[list[str]]:
         for start in sorted(points, reverse=True):
             budget.charge(points[start], end - start)
             end = start
-    for points in [labels[-1], *values]:
-        for value in points.values():
-            budget.charge(value)
-    rows = [headers]
+    for value in labels[-1].values():
+        budget.charge(value)
+    rows = [headers + names]
     parents = [""] * (depth - 1)
     for index in range(row_count):
         for level, points in enumerate(labels[:-1]):

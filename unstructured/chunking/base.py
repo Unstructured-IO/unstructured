@@ -617,6 +617,8 @@ class _MetadataOnlyImage(Image):
         self.field_values: dict[str, list[Any]] = {}
         self._unique_values: dict[str, dict[Any, None]] = {}
         self._record_ids: dict[str, dict[str, set[Any]]] = {}
+        # -- all images of a run are from the same document, since a pre-chunk never spans two --
+        self.source_document = _source_document(image)
         self.add(image)
 
     def add(self, image: Image) -> None:
@@ -1050,6 +1052,11 @@ class PreChunk:
         return None
 
     @property
+    def elements(self) -> tuple[Element, ...]:
+        """The elements staged in this pre-chunk, in document order."""
+        return tuple(self._elements)
+
+    @property
     def source_document(self) -> int:
         """Ordinal, within the element stream, of the source document of this pre-chunk."""
         return self._source_document
@@ -1125,8 +1132,10 @@ class PreChunk:
 
 def _iter_pre_chunk_outputs(
     pre_chunks: Iterable[PreChunk],
-) -> Iterator[CompositeElement | Table | TableChunk]:
-    """Carry source time bounds across pre-chunks that actually emit no output."""
+    *,
+    on_empty: Callable[[Element], Element] | None = None,
+) -> Iterator[Element]:
+    """Carry time bounds forward unless the pre-chunk emits a chunk or returns its originals."""
     pending = _SegmentTimeRange()
     source_document = None
     for pre_chunk in pre_chunks:
@@ -1139,6 +1148,10 @@ def _iter_pre_chunk_outputs(
             emitted = True
             yield chunk
             del chunk
+        if not emitted and on_empty is not None:
+            # -- Returned originals carry their own timestamps. --
+            yield from map(on_empty, pre_chunk._elements)
+            emitted = True
         pending = _SegmentTimeRange() if emitted else pending.merge(pre_chunk.segment_time_range)
         # -- keep only scalar bounds, releasing source elements before filling the next pre-chunk --
         del pre_chunk
@@ -1528,7 +1541,7 @@ class _TableChunker:
         if (
             self._table.metadata.filetype in (FileType.PPT.mime_type, FileType.PPTX.mime_type)
             and self._html_table is not None
-            and self._html_table.text != self._table_text
+            and " ".join(self._html_table.text.split()) != self._table_text
         ):
             yield from self._iter_text_only_table_chunks()
             return
@@ -4137,6 +4150,9 @@ def _source_document(element: Element) -> _DocumentIdentity | None:
     partitioned from different URLs without `metadata_filename` are not told apart and can share a
     chunk; pass `metadata_filename` to keep them apart.
     """
+    if isinstance(element, _MetadataOnlyImage):
+        return element.source_document
+
     metadata = element.metadata
     identity = (
         attachment_identity(element),
