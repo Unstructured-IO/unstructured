@@ -191,11 +191,12 @@ class _CodeLineFinder(Preprocessor):
         if match is None:
             return None
         fence = match[1]
-        # -- A line with more backticks can be text that starts with inline code, so they only count
-        # -- as attributes in a quoted value, like "```{.py title="`a`"}".
+        # -- A line with more backticks is text if as many of them close the inline code that it
+        # -- starts with. `fenced_code` accepts others in the attributes, like "```{.py title=`a`}".
         rest = line[match.end() :]
         if "`" in fence and "`" in rest:
-            is_text = "`" in self.QUOTED_RE.sub("", rest)
+            runs = re.findall("`+", self.QUOTED_RE.sub(" ", rest))
+            is_text = len(fence) in map(len, runs)
             return None if is_text or not _is_accepted(line[match.start(1) :], fence) else fence
         return fence
 

@@ -1652,6 +1652,21 @@ def test_partition_md_keeps_a_line_that_starts_with_inline_code_and_has_its_only
     assert elements[-1].text == code
 
 
+@pytest.mark.parametrize(
+    "example", ["````bash\nnpm start\n````", "- Start it:\n\n  ```bash\n  npm start\n  ```"]
+)
+def test_partition_md_reads_a_code_fence_with_an_unquoted_backtick_in_its_braces(example: str):
+    text = f"```{{.py title=`a`}}\nx = 1\n```\n\n## Next\n\nSome prose.\n\n{example}\n"
+
+    elements = partition_md(text=text)
+
+    assert [(e.category, e.text) for e in elements][:3] == [
+        (ElementType.CODE_SNIPPET, "x = 1"),
+        (ElementType.TITLE, "Next"),
+        (ElementType.UNCATEGORIZED_TEXT, "Some prose."),
+    ]
+
+
 def test_partition_md_leaves_a_fence_in_raw_html_as_written_when_it_can_not_pair_with_another():
     text = '<pre>\n```js title="a.js"\nx = 1\n```\n</pre>\n\nSome prose.\n'
 
