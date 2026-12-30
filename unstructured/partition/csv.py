@@ -239,7 +239,12 @@ def read_delimited_text(
     # -- each cell is read as the text the file holds: by default Pandas empties a cell that says
     # -- "N/A", "NULL" or "None", turns a column of whole numbers with one empty cell into floats
     # -- (12 reads "12.0") and drops the leading zeros of a code such as "007" --
-    cells_as_written: dict[str, Any] = {"dtype": str, "keep_default_na": False}
+    # -- spaces after a delimiter are skipped, so the quotes in `1, "Doe, Jane"` hold one cell --
+    cells_as_written: dict[str, Any] = {
+        "dtype": str,
+        "keep_default_na": False,
+        "skipinitialspace": True,
+    }
     # -- the first non-blank line is peeked once for the sniff, the way it always has been: the
     # -- sample the sniff joins is a whole record of any size, so it is passed as a temporary
     # -- rather than held through the read. A repeated header label is restored from the first
@@ -395,6 +400,8 @@ def _record_is_complete(line: str, sep: str) -> bool:
                 continue
             else:
                 continue
+        if at_field_start and char == " ":
+            continue
         if at_field_start and char == '"':
             in_quotes, at_field_start = True, False
         elif char == sep:
@@ -409,8 +416,9 @@ def _split_header_record(line: str, sep: str) -> list[str]:
 
     The record is whole within the line, as `_record_is_complete()` has checked, so no field
     spans lines and the only line ending is the one the line ends with, which is not field text.
-    A field is opened by a quote only at its start, a pair of quotes inside a quoted field is one
-    literal quote, and a character after the quote closing a field is literal text of it.
+    Spaces at the start of a field are skipped, a field is opened by a quote only at its start, a
+    pair of quotes inside a quoted field is one literal quote, and a character after the quote
+    closing a field is literal text of it.
 
     Splitting the record here rather than through the csv module keeps the restored labels the
     same whatever the process-wide field-size limit happens to be: `csv.reader` raises on a
@@ -443,6 +451,8 @@ def _split_header_record(line: str, sep: str) -> list[str]:
             else:
                 field.append(char)
                 continue
+        if at_field_start and char == " ":
+            continue
         if at_field_start and char == '"':
             in_quotes, at_field_start = True, False
             continue
@@ -872,17 +882,18 @@ def _normalize_line_endings(text: str) -> str:
 _CSV_DELIMITERS = ",;|"
 _SNIFFED_DELIMITERS = _CSV_DELIMITERS + "\t"
 
-# A quote opens a field at the start of a record or after a possible delimiter. Doubled quotes
-# stay inside the field. A sample can end partway through a quoted field that spans lines.
+# A quote opens a field at the start of a record or after a possible delimiter, with or without
+# spaces before it. Doubled quotes stay inside the field. A sample can end partway through a
+# quoted field that spans lines.
 _QUOTED_SAMPLE_FIELD = re.compile(
-    rf'(?<![^{re.escape(_SNIFFED_DELIMITERS)}\r\n])"[^"]*(?:""[^"]*)*("|\Z)'
+    rf'(?<![^{re.escape(_SNIFFED_DELIMITERS)}\r\n])( *)"[^"]*(?:""[^"]*)*("|\Z)'
 )
 
 
 def _delimiter_sample(text: str) -> str:
     """Hide quoted cell contents from Sniffer's character-frequency heuristic."""
     text = text.lstrip("\ufeff")
-    return _QUOTED_SAMPLE_FIELD.sub(r'"x\1', text) if '"' in text else text
+    return _QUOTED_SAMPLE_FIELD.sub(r'\1"x\2', text) if '"' in text else text
 
 
 # -- a cell holding one number, such as "2", "1,5" or "$1,234", or no text at all --
@@ -962,12 +973,12 @@ def _first_record_width(
 ) -> tuple[int, Iterator[str]]:
     """The field count of the first non-blank record, and the chunks that follow it.
 
-    Follows the quoting rules Pandas applies by default: a `"` opens a quoted field only at the
-    start of a field, `""` inside a quoted field is a literal quote, and delimiters and newlines
-    inside a quoted field are part of the field. A record with no delimiter is blank when Pandas
-    skips it: for its C engine when it has no quote and only spaces and tabs; for its Python engine
-    when its one field's value, quoted or not, is empty or only `str.isspace()` characters. The
-    count is 0 when there is no non-blank record. The limit is applied to the record alone.
+    Follows the quoting rules Pandas applies: a `"` opens a quoted field only at the start of a
+    field, after any spaces, `""` inside a quoted field is a literal quote, and delimiters and
+    newlines inside a quoted field are part of the field. A record with no delimiter is blank when
+    Pandas skips it: for its C engine when it has no quote and only spaces and tabs; for its Python
+    engine when its one field's value, quoted or not, is empty or only `str.isspace()` characters.
+    The count is 0 when there is no non-blank record. The limit is applied to the record alone.
     """
     is_blank = str.isspace if python_engine else (lambda text: not text.strip(" \t"))
     special = re.compile(f"[{re.escape(delimiter)}\n]")
@@ -995,6 +1006,10 @@ def _first_record_width(
                 if j < 0:
                     break
                 quote_pending, i = True, j + 1
+                continue
+
+            if at_field_start and chunk[i] == " ":
+                i += 1
                 continue
 
             if at_field_start and chunk[i] == '"':
@@ -1078,10 +1093,10 @@ class _RecordWidths:
     """The field count of the widest record in text fed to it chunk by chunk.
 
     Starts at the beginning of a record and follows the quoting rules of `_first_record_width()`:
-    a `"` opens a quoted field only at the start of a field, `""` inside a quoted field is a
-    literal quote, and delimiters and newlines inside a quoted field are part of the field. Blank
-    lines need no rule of their own: a blank line is one field, which is never wider than the
-    first, non-blank, record.
+    a `"` opens a quoted field only at the start of a field, after any spaces, `""` inside a quoted
+    field is a literal quote, and delimiters and newlines inside a quoted field are part of the
+    field. Blank lines need no rule of their own: a blank line is one field, which is never wider
+    than the first, non-blank, record.
 
     Text outside quotes is measured a line at a time with `str.count()`, so the scan takes a step
     for each line and each quote rather than for each field.
@@ -1136,7 +1151,8 @@ class _RecordWidths:
                 self._completed_rows += 1
             if i < end:
                 n_delimiters += chunk.count(delimiter, i, end)
-                at_field_start = chunk[end - 1] == delimiter
+                if text := chunk[i:end].rstrip(" "):
+                    at_field_start = text[-1] == delimiter
                 i = end
             if quote >= 0:  # -- a quote anywhere but at the start of a field is literal text --
                 in_quotes, at_field_start = at_field_start, False

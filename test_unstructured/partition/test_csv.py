@@ -1330,6 +1330,41 @@ def test_partition_csv_keeps_an_empty_header_record_off_the_data_rows(tmp_path: 
     assert element.text == "Unnamed: 0 Unnamed: 1\n\nA A"
 
 
+@pytest.mark.parametrize(
+    ("data", "expected_html"),
+    [
+        (
+            b'id, name, note\n1, "Doe, Jane", ok\n',
+            "<table><tr><td>id</td><td>name</td><td>note</td></tr>"
+            "<tr><td>1</td><td>Doe, Jane</td><td>ok</td></tr></table>",
+        ),
+        # -- a line break in the quoted cell does not end the row --
+        (
+            b'id,  note\n1,  "line one\nline two"\n',
+            "<table><tr><td>id</td><td>note</td></tr>"
+            "<tr><td>1</td><td>line one line two</td></tr></table>",
+        ),
+        # -- another delimiter in the quoted cells is not taken for the one of the file --
+        (
+            b'"a;b", "c;d"\n"e;f", "g;h"\n',
+            "<table><tr><td>a;b</td><td>c;d</td></tr><tr><td>e;f</td><td>g;h</td></tr></table>",
+        ),
+        # -- a repeated header label is read as written --
+        (
+            b'"name", "name"\n"Alice", "Bob"\n',
+            "<table><tr><td>name</td><td>name</td></tr><tr><td>Alice</td><td>Bob</td></tr></table>",
+        ),
+    ],
+)
+@pytest.mark.parametrize("include_header", [True, False])
+def test_partition_csv_reads_a_quoted_cell_after_a_space_as_one_cell(
+    data: bytes, expected_html: str, include_header: bool
+):
+    element = partition_csv(file=io.BytesIO(data), include_header=include_header)[0]
+
+    assert element.metadata.text_as_html == expected_html
+
+
 def test_the_header_record_splitter_agrees_with_the_csv_module():
     # -- the header record is split for restoration by an in-module scanner, so the labels do
     # -- not depend on the csv module's process-wide field-size limit; over every record that
@@ -1345,7 +1380,7 @@ def test_the_header_record_splitter_agrees_with_the_csv_module():
                     if not csv_module._record_is_complete(line, sep):
                         continue
                     assert csv_module._split_header_record(line, sep) == next(
-                        csv.reader([line], delimiter=sep), no_record
+                        csv.reader([line], delimiter=sep, skipinitialspace=True), no_record
                     )
 
 
@@ -1635,6 +1670,8 @@ def _random_csv(rng: random.Random) -> tuple[bytes, list[list[str]]]:
         ('"say ""hi"""', 'say "hi"'),
         ('x"y', 'x"y'),
         ('"ab"cd', "abcd"),
+        (' "c,d"', "c,d"),
+        ('  x"y', 'x"y'),
         ('""', ""),
     ]
     newline = rng.choice(["\n", "\r\n"])
