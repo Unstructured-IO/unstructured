@@ -308,6 +308,12 @@ def test_extract_ordered_bullets(text, expected):
             "http://my-path/my%20image.JPG",
             (["http://my-path/my%20image.JPG"]),
         ),
+        (
+            '<img src="https://x.test/photo.webp"> <img src="https://x.test/b.WEBP?w=800">',
+            (["https://x.test/photo.webp", "https://x.test/b.WEBP?w=800"]),
+        ),
+        # -- "webp" at the start of a longer word is not an image extension --
+        ('<script src="https://x.test/main.webpack.js"></script>', ([])),
         # url with reference #
         (
             "https://my-image.jpg#ref",

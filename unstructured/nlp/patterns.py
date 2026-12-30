@@ -236,7 +236,8 @@ IMAGE_URL_PATTERN = (
     r"(?:[a-z0-9$_@.&+!*\\(\\),%-])+"
     r"(?::\d+)?"  # optional port
     r"(?:/[a-z0-9$_@.&+!*\\(\\),%~-]*)*"
-    r"\.(?:jpg|jpeg|png|gif|bmp|heic)"
+    # "webp" must not match the start of a longer word, as in "main.webpack.js"
+    r"\.(?:jpg|jpeg|png|gif|bmp|heic|webp(?![a-z0-9]))"
     # optional query string, such as the signature of a signed URL. Brackets are kept only in
     # pairs, and it does not end in punctuation, which belongs to the surrounding text
     rf"(?:\?(?:{_IMAGE_QUERY_CHAR}|\({_IMAGE_QUERY_CHAR}*\)|\[{_IMAGE_QUERY_CHAR}*\])*"
