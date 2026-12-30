@@ -40,6 +40,10 @@ _ASCII_RE = re.compile(r"^[\x00-\x7F]+$")
 # -- a two- or three-letter language code followed by a script or region, like "en-US" or "pt_BR" --
 _LOCALE_TAG_RE = re.compile(r"([A-Za-z]{2,3})[-_]")
 
+# -- a recognized language name followed by a regional/script qualifier --
+_PARENTHETICAL_QUALIFIER_RE = re.compile(r"^(.+?)\s*\([^()]+\)$")
+_SEPARATOR_QUALIFIER_RE = re.compile(r"^(.+?)(?:\s+-\s+|,\s+).+$")
+
 # pytesseract.get_languages(config="") only shows user installed language packs,
 # so manually include the list of all currently supported Tesseract languages
 PYTESSERACT_LANG_CODES = [
@@ -363,7 +367,7 @@ def _convert_language_code_to_pytesseract_lang_code(lang: str) -> str:
     if lang in PYTESSERACT_LANG_CODES:
         return lang
 
-    lang_iso639 = _get_iso639_language_object(lang)
+    lang_iso639 = _resolve_language_object(lang)
 
     # tesseract uses 3 digit codes (639-3, 639-2b, etc) as prefixes, with suffixes for orthography
     # use first 3 letters of tesseract codes for matching to standard codes
@@ -399,6 +403,35 @@ def _primary_language_subtag(lang: str) -> str:
     """
     match = _LOCALE_TAG_RE.match(lang)
     return match.group(1) if match else lang
+
+
+def _lookup_iso639_language(lang: str) -> Optional[iso639.Language]:
+    """Match a stripped language string via Tesseract names, locale subtags, or ISO 639."""
+    mapped = TESSERACT_LANGUAGES_AND_CODES.get(lang.lower(), lang)
+    return _cached_iso639_language_match(_primary_language_subtag(mapped))
+
+
+def _resolve_language_object(lang: str) -> Optional[iso639.Language]:
+    """Resolve a user- or fallback-supplied language string to an ISO 639 Language."""
+    stripped = lang.strip()
+    language = _lookup_iso639_language(stripped)
+    if language is not None:
+        return language
+
+    # Preserve recognized language names followed by regional/script qualifiers
+    # (e.g. "Portuguese (Brazil)", "Chinese (Simplified)", "Portuguese - Brazil")
+    # without matching arbitrary 2-3 letter prefixes.
+    for pattern in (_PARENTHETICAL_QUALIFIER_RE, _SEPARATOR_QUALIFIER_RE):
+        match = pattern.match(stripped)
+        if match:
+            base = match.group(1).strip()
+            if len(base) > 3 or base.lower() in TESSERACT_LANGUAGES_AND_CODES:
+                language = _lookup_iso639_language(base)
+                if language is not None:
+                    return language
+
+    logger.warning(f"{stripped} is not a valid standard language code.")
+    return None
 
 
 def _get_iso639_language_object(lang: str) -> Optional[iso639.Language]:
@@ -439,8 +472,7 @@ def _validate_fallback_languages(
         if lang == "zho":
             validated.append("zho")
         else:
-            str_lang = TESSERACT_LANGUAGES_AND_CODES.get(lang.lower(), lang)
-            language = _get_iso639_language_object(_primary_language_subtag(str_lang))
+            language = _resolve_language_object(lang)
             if language is not None:
                 validated.append(language.part3)
     return validated if validated else None
@@ -502,9 +534,7 @@ def detect_languages(
     # and the rest of the inputted languages will be ignored
     if languages and "auto" not in languages:
         for lang in languages:
-            stripped = lang.strip()
-            str_lang = TESSERACT_LANGUAGES_AND_CODES.get(stripped.lower(), stripped)
-            language = _get_iso639_language_object(_primary_language_subtag(str_lang))
+            language = _resolve_language_object(lang)
             # different values can be the same language, like "en-US" and "en-GB"
             if language and language.part3 not in doc_languages:
                 doc_languages.append(language.part3)
