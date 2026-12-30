@@ -12,6 +12,7 @@ import pytest
 from markdown.blockprocessors import UListProcessor
 from markdown.extensions import Extension
 from markdown.extensions.fenced_code import FencedCodeExtension
+from markdown.postprocessors import Postprocessor
 from oxmsg.attachment import Attachment
 from pytest_mock import MockFixture
 
@@ -470,7 +471,10 @@ def test_partition_md_does_not_look_for_lists_or_tables_in_code():
 
     elements = partition_md(text=text, languages=[""])
 
-    assert [e.text for e in elements if e.category == "CodeSnippet"] == ["files\n- a\n- b"]
+    assert [e.text for e in elements if e.category == "CodeSnippet"] == [
+        "files\n- a\n- b",
+        "files\n- a",
+    ]
     assert [e.text for e in elements if e.category == "ListItem"] == ["Then this:"]
 
 
@@ -529,7 +533,7 @@ def test_partition_md_does_not_look_for_lists_or_tables_in_a_fence_left_in_place
         for e in elements
         if e.category in ("ListItem", "Table") and e.text not in ("Apply this change:", "Config:")
     ] == []
-    assert " ".join(code.split()) in " ".join(e.text for e in elements)
+    assert " ".join(code.split()) in " ".join(" ".join(e.text for e in elements).split())
 
 
 @pytest.mark.parametrize("extension", ["tables", "codehilite"])
@@ -622,14 +626,11 @@ def test_partition_md_does_not_look_for_a_fence_in_raw_html(html: str):
         "<!--\n```\n-->\n- - -\nText",
         "> <!--\n> Fruit:\n> - apple\n> -->",
         "```{.yaml} {.wide}\na:\n- b\n```",
-        "Steps:\n1. Add this:\n   ```yaml\n   services:\n   - web\n   ```\n2. Run it",
         "* * *\n  ```js title='a.js'\n/*\n- b\n\n*/\n```",
         "```{.yaml} {.wide}\na: 1\n```\n\nThen:\n\n```\nfiles\n- a\n- b\n```",
         # -- a list with a line that is also in code or in raw HTML --
         "<!--\n- apple\n-->\n\nFruit:\n- apple\n- pear",
-        "- Config:\n\n   ```yaml\n   parts:\n   - web\n   ```\n\nParts:\n- web\n- db",
         "```\n- pear\n```\n\nFruit:\n- apple\n- pear",
-        "Steps:\n1. ```bash\n\n   pip install x\n   ```\n2. Run it",
         "- Linux\n\n    Steps:\n    1. Install:\n\n        ```\n        # install it\n        ```",
         # -- a line that would make an item a heading or a table --
         "Intro\n- a\n- b\n===",
@@ -647,13 +648,10 @@ def test_partition_md_does_not_look_for_a_fence_in_raw_html(html: str):
         "fence-in-a-comment",
         "list-in-a-comment",
         "unknown-attributes",
-        "list-with-a-list-in-its-code",
         "after-a-thematic-break",
         "unknown-attributes-then-a-fence",
         "item-also-in-a-comment",
-        "item-also-in-a-fence-left-in-place",
         "item-also-in-a-fence",
-        "start-of-a-fence-in-an-item",
         "code-after-a-list-in-a-list-item",
         "equals-signs-after-the-last-item",
         "dashes-after-the-last-item",
@@ -1212,6 +1210,256 @@ def test_partition_fenced_code():
     assert elements[3].text == expected_xml
 
     assert elements[4].text == expected_xml
+
+
+@pytest.mark.parametrize("indent", [3, 4])
+def test_partition_md_reads_a_fenced_code_block_in_a_list_item(indent: int):
+    code = "```bash\n# needs Node 20\nif x; then\n  npm ci\n\nfi\n```"
+    code = "\n".join(" " * indent + line if line else "" for line in code.split("\n"))
+    text = f"1. Install it:\n\n{code}\n\n2. Open the page.\n"
+
+    elements = partition_md(text=text)
+
+    assert [(e.category, e.text) for e in elements] == [
+        (ElementType.LIST_ITEM, "Install it:"),
+        (ElementType.CODE_SNIPPET, "# needs Node 20\nif x; then\n  npm ci\n\nfi"),
+        (ElementType.LIST_ITEM, "Open the page."),
+    ]
+    assert partition_md(text=text, extensions=[FencedCodeExtension()]) == elements
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # -- no blank line before the fence --
+        ("- a\n  ```\n  x < 1\n  ```\n- b\n", ["ListItem a", "CodeSnippet x < 1", "ListItem b"]),
+        # -- the item starts with the fence --
+        ("- ```sh\n  x\n  ```\n- b\n", ["CodeSnippet x", "ListItem b"]),
+        # -- a nested list --
+        (
+            "- a\n    - b\n\n        ```\n        x\n        ```\n- c\n",
+            ["ListItem a", "ListItem b", "CodeSnippet x", "ListItem c"],
+        ),
+        # -- tildes, and a longer fence around a shorter one --
+        ("- a\n  ~~~\n  ```\n  ~~~\n", ["ListItem a", "CodeSnippet ```"]),
+        ("- a\n  ````\n  ```\n  ````\n", ["ListItem a", "CodeSnippet ```"]),
+        # -- up to three spaces do not need a list --
+        ("a b\n\n   ```\n   x\n   ```\n", ["UncategorizedText a b", "CodeSnippet x"]),
+        # -- four spaces outside a list are an indented code block --
+        ("a b\n\n    ```\n    x\n    ```\n", ["UncategorizedText a b", "CodeSnippet ```\nx\n```"]),
+        ("- a\n\nb c\n\n    ```\n", ["ListItem a", "UncategorizedText b c", "CodeSnippet ```"]),
+        # -- a list in a code block, and code on one line --
+        ("```\n- x\n  ```\n  y\n  ```\n```\n", ["CodeSnippet - x\n  ```\n  y\n  ```"]),
+        ("- a\n  ```x``` b\n", ["ListItem a x b"]),
+        # -- a fence that is never closed ends with its list item --
+        (
+            "- a\n\n  ```\n  x\n\nb c\n\n- d\n\n  ```\n  y\n  ```\n",
+            [
+                "ListItem a",
+                "UncategorizedText ``` x",
+                "UncategorizedText b c",
+                "ListItem d",
+                "CodeSnippet y",
+            ],
+        ),
+    ],
+)
+def test_partition_md_indented_code_fences(text: str, expected: list[str]):
+    assert [f"{e.category} {e.text}" for e in partition_md(text=text)] == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # -- the text after the code and the items after it, in a list without blank lines --
+        (
+            "1. Run:\n   ```\n   x\n   ```\n   Then do X.\n2. b\n3. c\n",
+            [
+                "ListItem Run:",
+                "CodeSnippet x",
+                "NarrativeText Then do X.",
+                "ListItem b",
+                "ListItem c",
+            ],
+        ),
+        (
+            "- ```\n  x\n  ```\n  Then do X.\n- b\n",
+            ["CodeSnippet x", "NarrativeText Then do X.", "ListItem b"],
+        ),
+        # -- a fence shown as an example: after a rule, a heading, a year, and in a list item --
+        ("* * *\n\n    ```\n    x\n    ```\n", ["CodeSnippet ```\nx\n```"]),
+        (
+            "- a\n# T\n\n    ```\n    x\n    ```\n",
+            ["ListItem a", "Title T", "CodeSnippet ```\nx\n```"],
+        ),
+        (
+            "In\n1986. A year.\n\n    ```\n    x\n    ```\n",
+            ["UncategorizedText In 1986. A year.", "CodeSnippet ```\nx\n```"],
+        ),
+        (
+            "- a\n\n        ```\n        x\n          y\n        ```\n",
+            ["ListItem a", "CodeSnippet ```\nx\n  y\n```"],
+        ),
+        ("<pre>\n  ```\n  a < b\n  ```\n</pre>\n", ["CodeSnippet   ```\n  a < b\n  ```"]),
+        # -- a line that is indented four spaces more than the fence does not close it --
+        (
+            "  ```\n  x\n      ```\n  ```\n\n## T\n\n  ```\n  y\n  ```\n",
+            ["CodeSnippet x\n    ```", "Title T", "CodeSnippet y"],
+        ),
+    ],
+)
+def test_partition_md_keeps_the_text_around_indented_code_fences(text: str, expected: list[str]):
+    assert [f"{e.category} {e.text}" for e in partition_md(text=text)] == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # -- raw HTML is not Markdown, so its entities and tags are read as such --
+        (
+            "<pre>\n  ```\n  &lt;b&gt;\n\n  <b>x</b>\n  ```\n</pre>\n",
+            ["CodeSnippet   ```\n  <b>\n\n  x\n  ```"],
+        ),
+        (
+            "<pre>\n<!-- </pre> -->\n  ```\n  x\n  ```\n</pre>\n",
+            ["CodeSnippet \n  ```\n  x\n  ```"],
+        ),
+        # -- a tag in a comment does not affect the fences after it --
+        ("<!-- <pre> -->\n\n- a\n  ```\n  x\n  ```\n", ["ListItem a", "CodeSnippet x"]),
+        # -- a line below the fence does not make a heading of the list marker --
+        ("1. ```\n   x\n   ```\n---\n", ["CodeSnippet x"]),
+        ("1. ```\n   x\n   ```\n===\n", ["CodeSnippet x", "UncategorizedText ==="]),
+        ("- a\n    - ```\n      x\n      ```\n    ---\n", ["ListItem a", "CodeSnippet x"]),
+        (
+            "1. a\n    1. ```\n       x\n       ```\n    ===\n",
+            ["ListItem a", "CodeSnippet x", "UncategorizedText ==="],
+        ),
+    ],
+)
+def test_partition_md_indented_code_fences_next_to_html_and_rules(text: str, expected: list[str]):
+    assert [f"{e.category} {e.text}" for e in partition_md(text=text)] == expected
+
+
+def test_partition_md_keeps_an_example_fence_that_another_extension_renders():
+    text = "a b\n\n    ```\n    x < y\n    ```\n"
+    elements = partition_md(text=text, extensions=["fenced_code", "codehilite"])
+    assert [e.text for e in elements] == ["a b", "```\nx < y\n```"]
+
+
+def test_partition_md_keeps_an_example_fence_that_pygments_splits():
+    text = "Example:\n\n    :::python\n    x = 1\n      ```\n      pip install widget\n      ```\n"
+    elements = partition_md(text=text, extensions=["fenced_code", "codehilite"])
+    assert [e.text for e in elements] == [
+        "Example:",
+        "x = 1\n  ```\n  pip install widget\n  ```",
+    ]
+
+
+def test_partition_md_keeps_a_fence_in_raw_html_that_contains_markdown():
+    text = (
+        '<div markdown="1">\n<pre>\n  ```\n  &lt;b&gt;\n  ```\n</pre>\n\n'
+        "- a\n  ```\n  x\n  ```\n</div>\n"
+    )
+    elements = partition_md(text=text, extensions=["extra"])
+    assert [f"{e.category} {e.text}" for e in elements] == [
+        "CodeSnippet   ```\n  <b>\n  ```",
+        "ListItem a",
+        "CodeSnippet x",
+    ]
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        "<div>\n{}\n</div>",
+        "<div>\n<div>\n{}\n</div>\n</div>",
+        "<table><tr><td>\n{}\n</td></tr></table>",
+        "<pre>\n<!-- </pre> -->\n{}\n</pre>",
+        "<div>\n<p>a</p>\n{}\n</div>",
+    ],
+    ids=["div", "nested-div", "table", "pre-with-a-comment", "after-a-child"],
+)
+@pytest.mark.parametrize("parent", ["div", "details"])
+def test_partition_md_does_not_escape_a_fence_in_raw_html_inside_markdown(html: str, parent: str):
+    raw = html.format("  ```\n  &lt;b&gt; <b>x</b>\n  ```")
+    text = f'<{parent} markdown="1">\n{raw}\n\n- a\n  ```\n  y\n  ```\n</{parent}>\n'
+
+    elements = partition_md(text=text, extensions=["extra"])
+
+    assert "``` <b> x ```" in " ".join(" ".join(e.text for e in elements[:-2]).split())
+    assert [f"{e.category} {e.text}" for e in elements[-2:]] == ["ListItem a", "CodeSnippet y"]
+
+
+@pytest.mark.parametrize("rule", ["---", "===="])
+def test_partition_md_does_not_add_a_line_to_an_example_fence_above_a_rule(rule: str):
+    text = f"Example:\n\n    ```\n    x\n    ```\n    {rule}\n"
+    for extensions in (["fenced_code"], ["fenced_code", "codehilite"]):
+        elements = partition_md(text=text, extensions=extensions)
+        assert [e.text for e in elements] == ["Example:", f"```\nx\n```\n{rule}"]
+
+
+def test_partition_md_reads_code_fences_after_a_pre_tag_that_is_never_closed():
+    text = "Example:\n\n    <pre>\n\n- a\n  ```\n  x\n  ```\n"
+    elements = partition_md(text=text)
+    assert [f"{e.category} {e.text}" for e in elements[-2:]] == ["ListItem a", "CodeSnippet x"]
+
+
+@pytest.mark.parametrize("name", ["removed", "replaced"])
+def test_partition_md_reads_indented_code_fences_without_the_raw_html_step(name: str):
+    class CustomStep(Postprocessor):
+        def run(self, text: str) -> str:
+            return text
+
+    class CustomExtension(Extension):
+        def extendMarkdown(self, md: markdown.Markdown) -> None:
+            md.postprocessors.deregister("raw_html")
+            if name == "replaced":
+                md.postprocessors.register(CustomStep(md), "raw_html", 30)
+
+    text = "- a\n  ```\n  x\n  ```\n"
+    elements = partition_md(text=text, extensions=["fenced_code", CustomExtension()])
+    assert [e.text for e in elements] == ["a", "x"]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "Steps:\n1. Add this:\n   ```yaml\n   services:\n   - web\n   ```\n2. Run it",
+            [
+                "UncategorizedText Steps:",
+                "ListItem Add this:",
+                "CodeSnippet services:\n- web",
+                "ListItem Run it",
+            ],
+        ),
+        (
+            "Steps:\n1. ```bash\n\n   pip install x\n   ```\n2. Run it",
+            ["UncategorizedText Steps:", "CodeSnippet pip install x", "ListItem Run it"],
+        ),
+        # -- a list with a line that is also in the code stays in its paragraph --
+        (
+            "- Config:\n\n   ```yaml\n   parts:\n   - web\n   ```\n\nParts:\n- web\n- db",
+            [
+                "ListItem Config:",
+                "CodeSnippet parts:\n- web",
+                "UncategorizedText Parts: - web - db",
+            ],
+        ),
+    ],
+)
+def test_partition_md_reads_a_list_with_code_that_contains_a_list(text: str, expected: list[str]):
+    elements = partition_md(text=text, languages=[""])
+    assert [f"{e.category} {e.text}" for e in elements] == expected
+
+
+@pytest.mark.parametrize("extension", ["extra", "markdown.extensions.fenced_code"])
+def test_partition_md_reads_indented_code_fences_with_any_name_of_the_extension(extension: str):
+    elements = partition_md(text="- a\n  ```\n  x\n  ```\n", extensions=[extension])
+    assert [(e.category, e.text) for e in elements] == [
+        (ElementType.LIST_ITEM, "a"),
+        (ElementType.CODE_SNIPPET, "x"),
+    ]
 
 
 def test_partition_md_custom_extensions_parameter():

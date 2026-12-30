@@ -2,14 +2,17 @@ from __future__ import annotations
 
 import re
 import xml.etree.ElementTree as etree
-from html import escape
+from html import escape, unescape
 from typing import IO, Any, Optional
 
 import markdown
 from markdown.blockparser import BlockParser
 from markdown.blockprocessors import BlockProcessor
 from markdown.extensions import Extension
+from markdown.postprocessors import Postprocessor
 from markdown.preprocessors import Preprocessor
+from markdown.treeprocessors import Treeprocessor
+from markdown.util import AtomicString, code_escape
 
 from unstructured.documents.elements import Element
 from unstructured.file_utils.encoding import read_response_text, read_txt_file
@@ -164,8 +167,10 @@ class _ListOrTableAfterTextProcessor(BlockProcessor):
     blank line.
 
     Only a table or a plain list ends the paragraph. A list with code in it stays in the paragraph,
-    because Python-Markdown would read the code as text, headings and more lists. So does a list or
-    a table with a line that is also in `code_lines`, wherever in the document that is.
+    because Python-Markdown would read the code as text, headings and more lists. That does not
+    apply to an indented fence, which is a token by now, see `_IndentedFencePreprocessor`. A list
+    or a table with a line that is also in `code_lines`, wherever in the document that is, stays in
+    the paragraph too.
 
     What comes after the list or the table is read as it would be after the paragraph.
     """
@@ -336,6 +341,184 @@ class _RawHtmlAutolinksExtension(Extension):
         md.preprocessors.register(_RawHtmlAutolinks(md), "raw_html_autolinks", 19)
 
 
+class _IndentedFencePreprocessor(Preprocessor):
+    """Puts a one-line token in place of each fenced code block that `fenced_code` left behind.
+
+    That extension only finds a fence at the start of a line, so the code in a list item, which is
+    indented, would be read as Markdown. The token keeps the indentation of the fence, so
+    Python-Markdown decides where it belongs, and `_IndentedFencePostprocessor` fills it in.
+    """
+
+    # -- "b" marks a token with a blank line added after it, which goes away with the token --
+    TOKEN_RE = re.compile(r"\x02fence(?P<number>\d+)(?:\x03|b\x03\n?)")
+
+    # -- a fence can follow a list marker on the same line --
+    FENCE_RE = re.compile(r"([ ]*(?:(?:[*+-]|\d+\.)[ ]+)?)(?:(`{3,})[^`]*|(~{3,}).*)$")
+    UNDERLINE_RE = re.compile(r"[ ]*(?:-+|=+)[ ]*$")
+
+    def __init__(self, md: markdown.Markdown):
+        super().__init__(md)
+        self.blocks: list[tuple[int, list[str]]] = []  # -- the indentation and the lines --
+
+    def run(self, lines: list[str]) -> list[str]:
+        self.blocks = []
+        out: list[str] = []
+        block: list[str] = []  # -- the lines of the open code block --
+        prefix = fence = ""
+
+        for i, line in enumerate(lines):
+            text = line.strip()
+            indent = len(line) - len(line.lstrip(" "))
+
+            if block:
+                is_closing = len(text) >= len(fence) and not text.strip(fence[0])
+                if is_closing and indent < len(prefix) + 4:
+                    # -- without a blank line, the token would be read as a heading --
+                    needs_blank = self.UNDERLINE_RE.match("".join(lines[i + 1 : i + 2]))
+                    token = f"\x02fence{len(self.blocks)}{'b' if needs_blank else ''}\x03"
+                    out += [prefix + token, ""] if needs_blank else [prefix + token]
+                    self.blocks.append((len(prefix), [*block, line]))
+                    block = []
+                    continue
+                if not text or indent >= len(prefix):
+                    block.append(line)
+                    continue
+                # -- the text around the code ended first, so that was not a code block --
+                out += block
+                block = []
+
+            match = self.FENCE_RE.match(line)
+            if match and match.group(1):
+                prefix, fence = match.group(1), match.group(2) or match.group(3)
+                block = [line]
+            else:
+                out.append(line)
+
+        return out + block
+
+    def as_text(self, match: re.Match[str]) -> str:
+        """The lines that the token in `match` stands for, indented like the token."""
+        width, block = self.blocks[int(match.group("number"))]
+        text = match.string
+        before = text[text.rfind("\n", 0, match.start()) + 1 : match.start()]
+        indent = " " * len(unescape(before.rpartition(">")[2]))
+        return f"\n{indent}".join([*(line[width:] for line in block[:-1]), block[-1].strip()])
+
+
+class _RawHtmlFencePreprocessor(Preprocessor):
+    """Puts the original lines back in raw HTML, which is not Markdown."""
+
+    def __init__(self, md: markdown.Markdown, preprocessor: _IndentedFencePreprocessor):
+        super().__init__(md)
+        self.preprocessor = preprocessor
+
+    def run(self, lines: list[str]) -> list[str]:
+        def restore(match: re.Match[str]) -> str:
+            indent, block = self.preprocessor.blocks[int(match.group("number"))]
+            return "\n".join(block)[indent:]
+
+        def restore_in_element(text: str | None) -> str | None:
+            # -- the text of an element is escaped later, so the lines are stashed as raw HTML --
+            if not text or "\x02fence" not in text:
+                return text
+            return AtomicString(
+                self.preprocessor.TOKEN_RE.sub(lambda m: self.md.htmlStash.store(restore(m)), text)
+            )
+
+        stash = self.md.htmlStash.rawHtmlBlocks
+        for i, html in enumerate(list(stash)):
+            if isinstance(html, str):
+                stash[i] = self.preprocessor.TOKEN_RE.sub(restore, html)
+            # -- `md_in_html` also stores elements. Those with this attribute contain Markdown. --
+            elif "markdown" not in html.attrib:
+                for element in html.iter():
+                    element.text = restore_in_element(element.text)
+                    element.tail = restore_in_element(element.tail)
+        return lines
+
+
+class _CodeFenceTreeprocessor(Treeprocessor):
+    """Puts the original lines back in code blocks, before an extension highlights the code."""
+
+    def __init__(self, md: markdown.Markdown, preprocessor: _IndentedFencePreprocessor):
+        super().__init__(md)
+        self.preprocessor = preprocessor
+
+    def run(self, root: etree.Element) -> None:
+        def restore(match: re.Match[str]) -> str:
+            return code_escape(self.preprocessor.as_text(match))
+
+        for block in root.iter("pre"):
+            for code in block.iter("code"):
+                if code.text and "\x02fence" in code.text:
+                    code.text = AtomicString(self.preprocessor.TOKEN_RE.sub(restore, code.text))
+
+
+class _IndentedFencePostprocessor(Postprocessor):
+    """Fills in the tokens of `_IndentedFencePreprocessor`.
+
+    Raw HTML is still in the stash when this runs, so its tags and comments cannot be mistaken for
+    those of the text around it.
+    """
+
+    TAG_OR_TOKEN_RE = re.compile(
+        rf"<(/?)(pre|code)\b|{_IndentedFencePreprocessor.TOKEN_RE.pattern}", re.IGNORECASE
+    )
+
+    def __init__(self, md: markdown.Markdown, preprocessor: _IndentedFencePreprocessor):
+        super().__init__(md)
+        self.preprocessor = preprocessor
+
+    def run(self, text: str) -> str:
+        # -- extensions can stash rendered code or elements, with a token in them --
+        stash = self.md.htmlStash.rawHtmlBlocks
+        steps = self.md.postprocessors
+        # -- a caller's `extensions` can remove or replace the `raw_html` step --
+        if "raw_html" in steps and hasattr(steps["raw_html"], "stash_to_string"):
+            stash_to_string: Any = getattr(steps["raw_html"], "stash_to_string")
+            stash[:] = [self.fill_in(stash_to_string(html)) for html in stash]
+        return self.fill_in(text)
+
+    def fill_in(self, text: str) -> str:
+        literal = ""  # -- the open `pre` or `code` tag, in which a fence is part of the text --
+
+        def replace(match: re.Match[str]) -> str:
+            nonlocal literal
+            slash, tag, number = match.groups()
+            if tag:
+                tag = tag.lower()
+                if not slash:
+                    literal = literal or tag
+                elif tag == literal:
+                    literal = ""
+                return match.group()
+
+            if literal:
+                return escape(self.preprocessor.as_text(match))
+            width, block = self.preprocessor.blocks[int(number)]
+            code = "\n".join(line[width:] for line in block[1:-1])
+            return f"<pre><code>{escape(code)}\n</code></pre>"
+
+        return self.TAG_OR_TOKEN_RE.sub(replace, text)
+
+
+class _IndentedFenceExtension(Extension):
+    """Reads the fenced code blocks that `fenced_code` leaves behind, if that extension is used."""
+
+    def extendMarkdown(self, md: markdown.Markdown) -> None:
+        if "fenced_code_block" not in md.preprocessors:
+            return
+        # -- right after `fenced_code` (25), so the fences it takes are already gone --
+        fences = _IndentedFencePreprocessor(md)
+        md.preprocessors.register(fences, "indented_fence", 24)
+        # -- after `html_block` (20), which stashes the raw HTML, and before `raw_html_autolinks` --
+        md.preprocessors.register(_RawHtmlFencePreprocessor(md, fences), "raw_html_fence", 19.5)
+        # -- before `hilite` (30) of the `codehilite` extension --
+        md.treeprocessors.register(_CodeFenceTreeprocessor(md, fences), "code_fence", 31)
+        # -- before `raw_html` (30), which puts it back --
+        md.postprocessors.register(_IndentedFencePostprocessor(md, fences), "indented_fence", 31)
+
+
 def _validate_markdown_extensions(extensions: Any) -> list[Any]:
     """Return ``extensions`` if it is a list of strings and/or ``Extension`` instances.
 
@@ -446,7 +629,12 @@ def partition_md(
 
     html = markdown.markdown(
         text,
-        extensions=[*extensions, _ListOrTableAfterTextExtension(), _RawHtmlAutolinksExtension()],
+        extensions=[
+            *extensions,
+            _ListOrTableAfterTextExtension(),
+            _IndentedFenceExtension(),
+            _RawHtmlAutolinksExtension(),
+        ],
     )
 
     html_kwargs: dict[str, Any] = {
