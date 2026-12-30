@@ -120,7 +120,7 @@ def partition_xlsx(
         `ListItem` for a paragraph with its own bullet or number. Hidden shapes are read, like
         hidden cells. Charts, SmartArt, equations and cell comments are not read, and XLS workbooks
         give no drawing text. A warning tells when a broken drawing is skipped, or when text is cut
-        off because the drawings of the workbook have more than 10 MB of XML or 10,000 paragraphs.
+        off because the drawings of the workbook have more than 5 MB of XML or 10,000 paragraphs.
 
     Notes
     -----
@@ -1116,7 +1116,7 @@ def _iter_worksheet_shapes(
 # -- limits for all drawings of a workbook together. Opening a drawing costs bytes too, because a
 # -- workbook can refer to any number of empty or missing ones, or to one of them any number of
 # -- times. --
-_MAX_DRAWING_BYTES = 10_000_000
+_MAX_DRAWING_BYTES = 5_000_000
 _MAX_DRAWING_PARAGRAPHS = 10_000
 _MAX_DRAWING_DEPTH = 256
 _DRAWING_OPEN_BYTES = 1_000
@@ -1129,6 +1129,7 @@ _UNREADABLE_DRAWING_ERRORS = (
     zipfile.BadZipFile,
     zlib.error,
     struct.error,
+    ArithmeticError,
     EOFError,
     LookupError,
     OSError,
@@ -1292,7 +1293,9 @@ class _DrawingText:
         Expat is used because lxml keeps each new tag name for as long as the process runs. The
         parser is not kept here, because the two would then refer to each other and stay in memory.
         """
-        parser = expat.ParserCreate()
+        # -- without a dictionary that keeps each name, and one of the attributes of each tag --
+        parser = expat.ParserCreate(None, None, None)
+        parser.ordered_attributes = True
         parser.buffer_text = True
         parser.XmlDeclHandler = self._on_xml_declaration
         parser.StartDoctypeDeclHandler = self._on_doctype
@@ -1309,7 +1312,7 @@ class _DrawingText:
     def _on_doctype(self, *_: Any) -> None:
         raise ValueError("a drawing cannot have a document type")
 
-    def _on_start(self, tag: str, _: dict[str, str]) -> None:
+    def _on_start(self, tag: str, _: list[str]) -> None:
         if len(self._path) + self._skipped_depth >= _MAX_DRAWING_DEPTH:
             raise ValueError("the elements of the drawing are nested too deep")
         name = tag.rpartition(":")[2] if self._path else "drawing"

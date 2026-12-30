@@ -508,6 +508,25 @@ def test_broken_or_missing_drawing_is_skipped_with_a_warning(
     assert caplog.text.count("Skipped 1 unreadable drawing(s).") == 1
 
 
+def test_drawing_with_an_impossible_place_in_the_file_is_skipped(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    getinfo = ZipFile.getinfo
+
+    def misplaced(self: ZipFile, name: str) -> Any:
+        info = getinfo(self, name)
+        if name == "xl/drawings/drawing1.xml":
+            info.header_offset = 2**63
+        return info
+
+    note = _drawing(_at(1, _shape("Note")))
+    content = _workbook((_TABLE, note), (_TABLE, note))
+    monkeypatch.setattr(ZipFile, "getinfo", misplaced)
+
+    assert _texts(_partition(content)) == [_TABLE_TEXT, _TABLE_TEXT, "Note"]
+    assert "Skipped 1 unreadable drawing(s)." in caplog.text
+
+
 @pytest.mark.parametrize("find_subtable", [True, False])
 @pytest.mark.parametrize("include_header", [True, False])
 def test_cells_are_released_before_drawings_are_read(
