@@ -186,6 +186,8 @@ def test_it_recognizes_an_asserted_document_type_with_parameters(
     ("file_name", "expected_value"),
     [
         ("pdf/DA-1p.pdf", FileType.PDF),
+        ("pdf/DA-619p.pdf", FileType.PDF),
+        ("pdf/chevron-page.pdf", FileType.PDF),
         ("img/bmp_24.bmp", FileType.BMP),
         ("img/DA-1p.heic", FileType.HEIC),
         ("img/DA-1p.jpg", FileType.JPG),
@@ -208,12 +210,49 @@ def test_it_prefers_a_PDF_or_image_signature_to_an_asserted_text_type(
         ("text/html", b"BMW sells cars.", FileType.HTML),
         ("text/plain", b"%PDFLaTeX source\n\\documentclass{article}\n", FileType.TXT),
         ("text/markdown", b"A PDF starts with %PDF-1.7\n", FileType.MD),
+        ("text/plain", b"%PDF-1.7 is how a PDF starts.", FileType.TXT),
+        ("text/markdown", b"%PDF-1.7\nThe PDF header is a line of text.", FileType.MD),
+        ("text/plain", b"%PDF-1.7\n%%EOF\n", FileType.TXT),
     ],
 )
 def test_it_trusts_an_asserted_text_type_when_the_text_only_resembles_a_signature(
     content_type: str, file_bytes: bytes, expected_value: FileType
 ):
     assert detect_filetype(file=io.BytesIO(file_bytes), content_type=content_type) is expected_value
+
+
+@pytest.mark.parametrize("suffix", [b"", b" \t\r\n"])
+def test_it_recognizes_a_pdf_with_a_text_type_and_a_bounded_tail(suffix: bytes):
+    with open(example_doc_path("pdf/DA-619p.pdf"), "rb") as f:
+        payload = f.read() + suffix
+    assert len(payload) > 1024 * 1024
+
+    class TrackingBytesIO(io.BytesIO):
+        def __init__(self, data: bytes):
+            super().__init__(data)
+            self.reads: list[tuple[int, int]] = []
+
+        def read(self, size: int = -1) -> bytes:
+            self.reads.append((self.tell(), size))
+            return super().read(size)
+
+    file = TrackingBytesIO(payload)
+    assert detect_filetype(file=file, content_type="text/plain") is FileType.PDF
+    assert file.reads[-1] == (len(payload) - 1024, 1024)
+    assert file.tell() == 0
+
+
+def test_it_trusts_a_text_type_for_a_path_containing_only_a_pdf_marker(tmp_path: Path):
+    path = tmp_path / "example.txt"
+    path.write_bytes(b"%PDF-1.7 is how a PDF starts.")
+    assert detect_filetype(file_path=str(path), content_type="text/plain") is FileType.TXT
+
+
+def test_it_preserves_an_explicit_pdf_type_without_a_complete_trailer():
+    assert (
+        detect_filetype(file=io.BytesIO(b"%PDF-1.7\n"), content_type="application/pdf")
+        is FileType.PDF
+    )
 
 
 def test_it_trusts_an_asserted_text_type_of_a_file_that_is_opened_in_text_mode():

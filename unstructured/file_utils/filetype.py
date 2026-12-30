@@ -59,6 +59,7 @@ from unstructured.utils import get_call_args_applying_defaults, loads_strict_jso
 
 _JSON_DISAMBIGUATION_CHUNK_SIZE = 8192
 _JSON_DISAMBIGUATION_MAX_CHARS = 1024 * 1024
+_PDF_TRAILER_SAMPLE_BYTES = 1024
 # -- what a client sends for a document it knows no more specific type for --
 _GENERIC_MIME_TYPES = ("application/octet-stream", "text/plain")
 # -- what a PDF or image signature overrules when it is declared --
@@ -339,7 +340,23 @@ class _FileTypeDetector:
         file_type = FileType.from_mime_type(ft.guess_mime(file_head))
         # -- "%PDF" and "BM" are all that `filetype` looks for, but a text can start with those --
         if file_type is FileType.PDF:
-            return file_type if b"%PDF-" in file_head[:8] else None
+            # -- a PDF header alone can be ordinary text. Require a header line and a
+            # -- cross-reference trailer near the end before overriding a declared text type.
+            # -- This is a confidence check, not a full PDF validation.
+            if not re.match(rb"%PDF-[0-9]\.[0-9][ \t]*(?:\r\n?|\n)", file_head):
+                return None
+            with self._ctx.open() as file:
+                try:
+                    file.seek(0, os.SEEK_END)
+                    file.seek(max(0, file.tell() - _PDF_TRAILER_SAMPLE_BYTES))
+                    file_tail = file.read(_PDF_TRAILER_SAMPLE_BYTES)
+                finally:
+                    file.seek(0)
+            return (
+                file_type
+                if re.search(rb"(?:^|[\r\n])startxref\s+[0-9]+\s+%%EOF\s*$", file_tail)
+                else None
+            )
         if file_type is FileType.BMP:
             return file_type if b"\x00" in file_head[:14] else None
 
