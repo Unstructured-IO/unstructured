@@ -483,23 +483,30 @@ def remove_headers_and_footers_from_html_content(html_content: str) -> str:
     return remove_tags_from_html_content(html_content, ["header", "footer"])
 
 
-def _nearest_link(tag: Tag, cache: dict[int, Tag | None]) -> Tag | None:
-    """Remember the nearest link, including its absence, for each shared ancestor."""
-    path: list[int] = []
-    link = None
-    for parent in tag.parents:
-        if parent.name == "a":
-            link = parent
-            break
-        key = id(parent)
-        if key in cache:
-            link = cache[key]
-            break
-        path.append(key)
+def _remove_empty_link(link: Tag) -> None:
+    """Drop a link containing only empty formatting, preserving a word boundary if needed."""
+    has_space = False
+    pending = list(link.contents)
+    while pending:
+        child = pending.pop()
+        if isinstance(child, Tag):
+            # -- A surviving link or image is content. Only descend into formatting wrappers. --
+            if child.name not in _LINK_FORMATTING_TAGS:
+                return
+            pending.extend(child.contents)
+        elif type(child) in Tag.MAIN_CONTENT_STRING_TYPES and child:
+            if str(child).strip():
+                return
+            has_space = True
 
-    for key in path:
-        cache[key] = link
-    return link
+    before, after = link.previous_sibling, link.next_sibling
+    separated = (isinstance(before, str) and before[-1:].isspace()) or (
+        isinstance(after, str) and after[:1].isspace()
+    )
+    if has_space and not separated:
+        link.replace_with(" ")
+    else:
+        link.decompose()
 
 
 def remove_tags_from_html_content(html_content: str, tags: Sequence[str]) -> str:
@@ -509,34 +516,24 @@ def remove_tags_from_html_content(html_content: str, tags: Sequence[str]) -> str
     if not matches:
         return html_content
 
-    # -- Check each affected link once, after all its struck passages have been removed.
-    # -- Two distinct BeautifulSoup tags can compare equal, so key them by identity. --
-    link_cache: dict[int, Tag | None] = {}
-    affected_links: dict[int, Tag] = {}
+    # -- Mark each shared ancestor once. Distinct BeautifulSoup tags can compare equal. --
+    affected_ancestors: set[int] = set()
     for tag in matches:
         # -- a nested one is already gone with the tag that contained it --
         if tag.decomposed:
             continue
         if tag.name in STRIKETHROUGH_TAGS:
-            link = _nearest_link(tag, link_cache)
-            if link is not None:
-                affected_links[id(link)] = link
+            for parent in tag.parents:
+                if id(parent) in affected_ancestors:
+                    break
+                affected_ancestors.add(id(parent))
         tag.decompose()
 
-    for link in affected_links.values():
-        text = link.get_text()
-        # -- Empty formatting wrappers can outlive the strike. Keep other content like images. --
-        if text.strip() or link.find(lambda child: child.name not in _LINK_FORMATTING_TAGS):
-            continue
-        # -- The only space between the surrounding words may have been inside the link. --
-        before, after = link.previous_sibling, link.next_sibling
-        separated = (isinstance(before, str) and before[-1:].isspace()) or (
-            isinstance(after, str) and after[:1].isspace()
-        )
-        if text and not separated:
-            link.replace_with(" ")
-        else:
-            link.decompose()
+    # -- The HTML parser can preserve nested links. An inner removal may empty its parent. --
+    if affected_ancestors:
+        for link in reversed(soup.find_all("a")):
+            if id(link) in affected_ancestors:
+                _remove_empty_link(link)
 
     return str(soup)
 

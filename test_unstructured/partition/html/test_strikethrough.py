@@ -204,3 +204,49 @@ def test_struck_passages_visit_shared_ancestors_once(
 
     assert result == ("" if linked else html.replace("<s>old</s>", ""))
     assert visits <= 3 * (depth + count)
+
+
+@pytest.mark.parametrize(
+    "links",
+    [
+        '<a href="outer"><s>x</s><a href="inner"><s>y</s></a></a>',
+        '<a href="outer"><a href="inner"><s>y</s></a><s>x</s></a>',
+        '<a href="outer"><span><a href="inner"><s>y</s></a></span></a>',
+    ],
+)
+def test_empty_nested_links_are_removed_from_the_inside_out(links: str) -> None:
+    assert remove_tags_from_html_content(links, ["s"]) == ""
+
+
+@pytest.mark.parametrize(
+    ("remaining", "expected"),
+    [
+        (" ", " "),
+        ("", ""),
+        ("<!-- comment -->", ""),
+        ("<b>new</b>", '<a href="outer"><a href="inner"><b>new</b></a></a>'),
+        ('<img src="x"/>', '<a href="outer"><a href="inner"><img src="x"/></a></a>'),
+    ],
+)
+def test_nested_links_keep_content_and_word_boundaries(remaining: str, expected: str) -> None:
+    html = f'Submit<a href="outer"><s>x</s><a href="inner"><s>y</s>{remaining}</a></a>today'
+    assert remove_tags_from_html_content(html, ["s"]) == f"Submit{expected}today"
+
+
+def test_affected_links_do_not_rescan_nested_content(monkeypatch: pytest.MonkeyPatch) -> None:
+    depth, count = 80, 100
+    html = '<a href="keep"><s>old</s>' * depth + "<b>text</b>" * count + "</a>" * depth
+    visits = 0
+    descendants = Tag.descendants
+
+    def counted_descendants(tag: Tag) -> Iterator[object]:
+        nonlocal visits
+        for child in descendants.__get__(tag):
+            visits += 1
+            yield child
+
+    monkeypatch.setattr(Tag, "descendants", property(counted_descendants))
+    result = remove_tags_from_html_content(html, ["s"])
+
+    assert result == html.replace("<s>old</s>", "")
+    assert visits <= 4 * (3 * depth + 2 * count)
