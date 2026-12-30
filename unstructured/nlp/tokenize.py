@@ -354,20 +354,26 @@ _UNAMBIGUOUS_SENTENCE_CLOSE: Final[re.Pattern[str]] = re.compile(
 _SENTENCE_CLOSE: Final[re.Pattern[str]] = re.compile(
     rf"[.!?\u2026{_UNAMBIGUOUS_CLOSERS}][{_CLOSING_QUOTES}]*\Z"
 )
-# -- The number or label of a list item or section. The model takes its period for the end of a
-# -- sentence, but it belongs with the text after it. It is only a label at the start of a line or
-# -- sentence or after a colon, so "The answer is 5." is still a sentence. --
-_TRAILING_LABEL: Final[re.Pattern[str]] = re.compile(
-    rf"""
-    (?: \A | \n | [.!?:;\u2026{_UNAMBIGUOUS_CLOSERS}][{_CLOSING_QUOTES}]*\s )\s*
-    (?P<label>
-      (?: (?:Section|Sec\.|Article|Art\.|No\.)\s* )?
-      (?: \d+(?:\.\d+)* | [A-Za-z] | [IVXLivxl]+ )
-      [.)]
-    )\Z
-    """,
-    re.VERBOSE,
+# -- A list number or label: "2.", "a)", "IV.", "3.1.", "(b)". The model takes its period for the
+# -- end of a sentence, but whatever comes before it ("a valid ID 2. Proof of address",
+# -- "SECTION 5.", "Clause 12.") it usually belongs with the text after it, so no sentence is taken
+# -- to end right after one. A sentence that really ends with a short number ("The answer is 5.")
+# -- is then not a split point and the chunker uses an earlier one. Four-digit numbers such as
+# -- years still end a sentence. Roman numerals have to be well formed, so "ill." is not one. --
+_ROMAN_NUMERAL: Final[str] = (
+    r"(?=[IVXLC])C{0,3}(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3})"
+    r"|(?=[ivxlc])c{0,3}(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})"
 )
+_ENUMERATOR: Final[re.Pattern[str]] = re.compile(
+    rf"(?<!\S)\(?(?:\d{{1,3}}(?:\.\d+)*|[A-Za-z]|{_ROMAN_NUMERAL})[.)]\Z"
+)
+# -- Abbreviations that the model can take for the end of a sentence. "approx." never ends one; the
+# -- others don't when a number follows them ("Art. 5 of the Convention", "Invoice No. 4471"). --
+_APPROX: Final[re.Pattern[str]] = re.compile(r"(?<!\S)approx\.\Z")
+_ABBREVIATION_BEFORE_NUMBER: Final[re.Pattern[str]] = re.compile(
+    r"(?<!\S)(?:Arts?|Nos?|Nr|Sec|Secs|Vol|Vols|Ch|Fig|Figs|Eq|Ref|Para|pp?|vol|ch|fig|eq|para)\.\Z"
+)
+_NUMBER_NEXT: Final[re.Pattern[str]] = re.compile(r"\s*\d")
 _SURROGATE: Final[re.Pattern[str]] = re.compile(r"[\ud800-\udfff]")
 
 
@@ -376,9 +382,10 @@ def sentence_ends(text: str) -> List[int]:
 
     `text[:offset]` includes the closing punctuation of the sentence but not the whitespace after
     it. A sentence is only reported when it has closing punctuation, because where the model breaks
-    unpunctuated text is a guess. A list number or section label is not a sentence by itself.
-
-    Known limit: a German ordinal ("am 3. Mai") can be taken for the end of a sentence.
+    unpunctuated text is a guess. No sentence is reported to end right after a list number or
+    label such as "2.", "b)" or "IV.", so a sentence ending in a short number is not reported
+    either. A German ordinal ("am 3. Mai") is not taken for the end of a sentence for the same
+    reason.
     """
     ends = {match.end() for match in _UNAMBIGUOUS_SENTENCE_CLOSE.finditer(text)}
     if any(ch in text for ch in ".!?\u2026"):
@@ -388,11 +395,14 @@ def sentence_ends(text: str) -> List[int]:
             if end < len(text) and not text[end].isspace():
                 continue
             window_start = max(0, end - 40)
-            label = _TRAILING_LABEL.search(text[window_start:end])
-            if label:
-                # -- the sentence before the label, if any, is what ends here --
-                end = len(text[: window_start + label.start("label")].rstrip())
-            elif text.endswith("approx.", 0, end):
+            # -- never move an end to another position, only leave one out --
+            if _ENUMERATOR.search(text, window_start, end) or _APPROX.search(
+                text, window_start, end
+            ):
+                continue
+            if _ABBREVIATION_BEFORE_NUMBER.search(text, window_start, end) and _NUMBER_NEXT.match(
+                text, end
+            ):
                 continue
             if _SENTENCE_CLOSE.search(text, max(0, end - 8), end):
                 ends.add(end)

@@ -592,16 +592,46 @@ def test_the_install_lock_serializes_separate_process_groups(tmp_path: Path):
             ["The buyer pays on delivery.", "2. The supplier shall insure the goods."],
         ),
         ("The terms are: 1. The buyer pays.", ["The terms are: 1. The buyer pays."]),
+        # -- the model reports "The buyer pays.\nb." as one sentence, and no end is moved --
         (
             "a. The buyer pays.\nb. The seller ships.",
-            ["a. The buyer pays.", "b. The seller ships."],
+            ["a. The buyer pays.\nb. The seller ships."],
         ),
         (
             "Section 5. The lease ends in May. IV. The tenant leaves.",
             ["Section 5. The lease ends in May.", "IV. The tenant leaves."],
         ),
-        # -- but a sentence can end with a number --
-        ("The answer is 5. We agree.", ["The answer is 5.", "We agree."]),
+        # -- a label is not split from its text whatever comes before it --
+        (
+            "Bring a valid ID 2. Proof of address 3. A recent photo.",
+            ["Bring a valid ID 2. Proof of address 3. A recent photo."],
+        ),
+        (
+            "Bring a valid ID, 2. Proof of address; and 3. A recent photo.",
+            ["Bring a valid ID, 2. Proof of address; and 3. A recent photo."],
+        ),
+        (
+            "The rent is due monthly. SECTION 5. The lease ends in May.",
+            ["The rent is due monthly.", "SECTION 5. The lease ends in May."],
+        ),
+        (
+            "The rent is due monthly. Clause 12. The supplier shall insure the goods.",
+            ["The rent is due monthly.", "Clause 12. The supplier shall insure the goods."],
+        ),
+        # -- so a short number at the end of a sentence is not a split point, but a longer one is --
+        ("The answer is 5. We agree.", ["The answer is 5. We agree."]),
+        ("It ended in 2026. We agree.", ["It ended in 2026.", "We agree."]),
+        (
+            "The payment is for Invoice No. 4471. Please settle it soon.",
+            ["The payment is for Invoice No. 4471.", "Please settle it soon."],
+        ),
+        ("Er kommt am 3. Mai. Wir warten.", ["Er kommt am 3. Mai.", "Wir warten."]),
+        (
+            "This is set out in Art. 5 of the Convention. It applies here.",
+            ["This is set out in Art. 5 of the Convention.", "It applies here."],
+        ),
+        # -- a word made of Roman numeral letters is not a numeral --
+        ("He was ill. We left.", ["He was ill.", "We left."]),
         ("It weighs approx. 5 kg in total. OK.", ["It weighs approx. 5 kg in total.", "OK."]),
         # -- a lone surrogate, which spaCy rejects, doesn't raise or shift the offsets --
         ("One \ud800 is here. Two is here.", ["One \ud800 is here.", "Two is here."]),

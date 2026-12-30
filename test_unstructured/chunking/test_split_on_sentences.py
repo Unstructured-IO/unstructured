@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Callable
 
 import pytest
@@ -117,6 +118,55 @@ def test_a_list_number_stays_with_its_item(label: str):
     assert " ".join(chunks) == " ".join(items)
     # -- every chunk begins with the number of an item and ends with the end of one --
     assert all(any(c.startswith(item) for item in items) for c in chunks)
+
+
+@pytest.mark.parametrize(
+    ("label", "closer"),
+    [
+        ("{}.", ","),
+        ("{}.", "; and"),
+        ("{}.", ""),
+        ("SECTION {}.", "."),
+        ("Clause {}.", "."),
+        ("ARTICLE {}.", "."),
+    ],
+)
+def test_a_list_number_stays_with_its_item_in_other_shapes(label: str, closer: str):
+    items = [
+        f"{label.format(i)} The supplier shall deliver the {noun} to the address{closer}"
+        for i, noun in enumerate(["goods", "spare parts", "manuals", "tools"] * 6, start=1)
+    ]
+    text = " ".join(items)
+    bare_label = re.compile(r"(?:^|\s)(?:SECTION |Clause |ARTICLE )?\d+\.\Z")
+
+    def label_splits(split_on_sentences: bool) -> int:
+        chunks = _texts(
+            chunk_elements([Text(text)], max_characters=200, split_on_sentences=split_on_sentences)
+        )
+        assert " ".join(chunks) == text
+        return sum(1 for c in chunks if bare_label.search(c))
+
+    # -- a chunk ends with a bare label no more often than when splitting between words --
+    assert label_splits(True) <= label_splits(False)
+
+
+def test_a_long_item_is_not_split_from_its_heading():
+    text = "Clause 12. The supplier shall " + "deliver the goods and " * 12 + "insure them."
+
+    chunks = _texts(chunk_elements([Text(text)], max_characters=100, split_on_sentences=True))
+
+    assert chunks[0] != "Clause 12."
+    assert chunks[0].startswith("Clause 12. The supplier")
+    assert " ".join(chunks) == text
+
+
+def test_a_number_after_an_abbreviation_stays_with_it():
+    text = "The payment is for Invoice No. 4471. Please settle it soon. " * 4
+
+    chunks = _texts(chunk_elements([Text(text)], max_characters=70, split_on_sentences=True))
+
+    assert all(c.endswith("No. 4471.") or c.endswith("soon.") for c in chunks)
+    assert " ".join(chunks) == text.strip()
 
 
 def test_it_accepts_a_lone_surrogate():
