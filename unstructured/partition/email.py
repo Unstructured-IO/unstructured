@@ -24,6 +24,7 @@ from typing import IO, Any, Final, Iterator, cast
 from dateutil import parser
 
 from unstructured.documents.elements import Element, ElementMetadata
+from unstructured.errors import UnprocessableEntityError
 from unstructured.file_utils.encoding import (
     HTML_CODEC_SUPERSETS,
     HTML_DECLARED_CODECS,
@@ -66,6 +67,9 @@ _BOMS: Final[tuple[bytes, ...]] = (
 # -- names of Japanese code page 932 that web browsers know. Python does not know "x-sjis", and it
 # -- knows "windows-31j" only since version 3.13 --
 _CP932_NAMES: Final[tuple[str, ...]] = ("windows-31j", "x-sjis")
+# -- bytes that EUC-JP never has. Japanese text in cp932 nearly always has some: they start every
+# -- hiragana, full-width katakana and common kanji --
+_NOT_EUC_JP_RE: Final[re.Pattern[bytes]] = re.compile(rb"[\x80-\x8d\x90-\xa0]")
 
 # -- Bytes that show that a text is UTF-8 and not Windows-1252: a BOM at the start, a curly quote,
 # -- dash, ellipsis, "€" or "™", which are mojibake such as "â€™" in Windows-1252, or a byte that
@@ -135,6 +139,17 @@ def _declared_encoding(document: bytes, subtype: str) -> str | None:
     return None
 
 
+def _is_detected_as_euc_jp(payload: bytes) -> bool:
+    """True when `detect_file_encoding()` takes `payload` for EUC-JP or one of its extensions."""
+    if _NOT_EUC_JP_RE.search(payload):
+        return False
+    try:
+        encoding, _ = detect_file_encoding(file=payload)
+    except UnprocessableEntityError:
+        return False
+    return encoding.startswith("euc-j")
+
+
 def _part_content(part: MIMEPart) -> str | bytes | Message:
     """Read MIME content, detecting text encoding if its charset name is unknown.
 
@@ -169,7 +184,7 @@ def _part_content(part: MIMEPart) -> str | bytes | Message:
     When Python does not know the name `windows-31j` or `x-sjis`, text with this label is decoded as
     cp932, unless it is valid UTF-8, which detection prefers too. Detection often takes Japanese
     text for Korean or Chinese, or fails. It is still used for text that starts with a BOM, has a
-    NUL, as UTF-16 does, or is all ASCII, as ISO-2022-JP is.
+    NUL, as UTF-16 does, or is all ASCII, as ISO-2022-JP is, and for text that it takes for EUC-JP.
     """
     charset = part.get_content_charset()
     is_text = part.get_content_maintype() == "text"
@@ -221,7 +236,8 @@ def _part_content(part: MIMEPart) -> str | bytes | Message:
             try:
                 return payload.decode("utf-8-sig")
             except UnicodeDecodeError:
-                return payload.decode("cp932", errors="replace")
+                if not _is_detected_as_euc_jp(payload):
+                    return payload.decode("cp932", errors="replace")
         _, content = detect_file_encoding(file=payload)
         return content
 

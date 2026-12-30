@@ -166,6 +166,10 @@ def _python_knows(charset):
         (b"", "utf-16-be", "3月の請求書 №12"),
         # -- all bytes are ASCII --
         (b"", "iso2022_jp", "3月の請求書を送ります。"),
+        # -- cp932 can decode these bytes too, as half-width katakana and other characters --
+        (b"", "euc_jp", "お世話になっております。請求書を送ります。ご確認ください。" * 4),
+        # -- cp932 cannot decode these bytes --
+        (b"", "euc_jp", "お世話になっております。東京都の請求書を送ります。ご確認ください。" * 4),
     ],
 )
 def test_text_in_another_encoding_with_a_windows_name_of_japanese_text_is_still_detected(
@@ -180,3 +184,35 @@ def test_text_in_another_encoding_with_a_windows_name_of_japanese_text_is_still_
     elements = partition_email(file=io.BytesIO(message.as_bytes()))
 
     assert [element.text for element in elements] == [text]
+
+
+def test_euc_jp_text_attachment_with_a_windows_name_of_japanese_text_is_still_detected():
+    text = "お世話になっております。請求書を送ります。ご確認ください。" * 4
+    attachment = EmailMessage()
+    attachment.set_content(text.encode("euc_jp"), maintype="text", subtype="plain")
+    attachment.set_param("charset", "x-sjis")
+    parsed = email.message_from_bytes(attachment.as_bytes(), policy=email.policy.default)
+
+    partitioner = _AttachmentPartitioner(parsed, EmailPartitioningContext())
+
+    assert partitioner._file_bytes.decode("utf-8") == text
+
+
+@pytest.mark.parametrize("charset", ["windows-31j", "x-sjis"])
+@pytest.mark.parametrize(
+    ("payload", "text"),
+    [
+        # -- half-width katakana: EUC-JP can decode these bytes too, as kanji --
+        ("ｶﾌﾞｼｷｶﾞｲｼｬ ﾔﾏﾀﾞ".encode("cp932"), "ｶﾌﾞｼｷｶﾞｲｼｬ ﾔﾏﾀﾞ"),
+        # -- the second byte of "熙" is missing, and no byte that is left is one EUC-JP never has --
+        ("ﾔﾏﾀﾞ 熙".encode("cp932")[:-1] + b"\n" + "ﾀﾛｳ".encode("cp932"), "ﾔﾏﾀﾞ \ufffd ﾀﾛｳ"),
+    ],
+)
+def test_cp932_text_that_could_be_euc_jp_is_read_as_cp932(charset, payload, text):
+    message = EmailMessage()
+    message.set_content(payload, maintype="text", subtype="plain", cte="base64")
+    message.set_param("charset", charset)
+
+    elements = partition_email(file=io.BytesIO(message.as_bytes()))
+
+    assert " ".join(element.text for element in elements) == text
