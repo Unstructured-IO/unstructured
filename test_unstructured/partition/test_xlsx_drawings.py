@@ -4,7 +4,7 @@ import io
 import weakref
 from pathlib import Path
 from typing import Any
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZIP_BZIP2, ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 import openpyxl
 import pytest
@@ -518,22 +518,6 @@ def test_cells_are_released_before_drawings_are_read(
     assert released == [True, True]
 
 
-def test_position_is_read_once_for_an_anchor_with_many_shapes(monkeypatch: pytest.MonkeyPatch):
-    drawing = _drawing(_at(1, "<xdr:sp/>" * 500 + _shape("Note") + "<xdr:sp/>" * 500))
-    n_calls = 0
-    anchor_position = xlsx._anchor_position
-
-    def counted(anchor: Any) -> tuple[int, int]:
-        nonlocal n_calls
-        n_calls += 1
-        return anchor_position(anchor)
-
-    monkeypatch.setattr(xlsx, "_anchor_position", counted)
-
-    assert _texts(_partition(_workbook(([], drawing)))) == ["Note"]
-    assert n_calls == 1
-
-
 def test_each_drawing_a_worksheet_refers_to_is_read_once(caplog: pytest.LogCaptureFixture):
     """The relationships can list one that was left behind before the one that Excel shows."""
     targets = {
@@ -568,7 +552,7 @@ def test_broken_drawings_give_one_short_warning_for_the_whole_workbook(
     assert _texts(elements) == [*[_TABLE_TEXT] * 21, "Note"]
     (warning,) = [message for message in caplog.messages if "drawing" in message]
     assert "Skipped 20 unreadable drawing(s). First 'xl/drawings/drawing1.xml'" in warning
-    assert "on worksheet 'Sheet 1': XMLSyntaxError(" in warning
+    assert "on worksheet 'Sheet 1': ExpatError(" in warning
     assert len(warning) < 600
 
 
@@ -588,7 +572,7 @@ def test_relationships_of_a_worksheet_do_not_count_for_the_limits(
         "</Relationships>",
         links + "</Relationships>",
     )
-    monkeypatch.setattr(xlsx, "_MAX_DRAWING_BYTES", len(drawing))
+    monkeypatch.setattr(xlsx, "_MAX_DRAWING_BYTES", 1_001 + len(drawing))
 
     assert _texts(_partition(content)) == [_TABLE_TEXT, "Note"]
     assert "drawing" not in caplog.text
@@ -604,29 +588,29 @@ def test_drawing_that_defines_entities_is_not_read(caplog: pytest.LogCaptureFixt
 
 
 @pytest.mark.parametrize(
-    ("name", "limit", "expected_notes", "cut_off_at"),
+    ("name", "n_drawings", "expected_notes", "cut_off_at"),
     [
-        # -- 21 elements and attributes and one paragraph for each drawing --
-        ("_MAX_DRAWING_NODES", 63, ["A", "B", "C"], None),
-        ("_MAX_DRAWING_NODES", 42, ["A", "B"], "Sheet 3"),
-        ("_MAX_DRAWING_NODES", 21, ["A"], "Sheet 2"),
         ("_MAX_DRAWING_PARAGRAPHS", 3, ["A", "B", "C"], None),
         ("_MAX_DRAWING_PARAGRAPHS", 2, ["A", "B"], "Sheet 3"),
         ("_MAX_DRAWING_PARAGRAPHS", 0, [], "Sheet 1"),
-        ("_MAX_DRAWING_BYTES", 1, ["A"], "Sheet 2"),
+        ("_MAX_DRAWING_BYTES", 3, ["A", "B", "C"], None),
+        ("_MAX_DRAWING_BYTES", 2, ["A", "B"], "Sheet 3"),
+        ("_MAX_DRAWING_BYTES", 0, [], "Sheet 1"),
     ],
 )
 def test_limits_are_for_all_drawings_of_the_workbook_together(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     name: str,
-    limit: int,
+    n_drawings: int,
     expected_notes: list[str],
     cut_off_at: str | None,
 ):
     """The cells and the text before the limit stay, and one warning says where the text ends."""
     sheets = [(_TABLE, _drawing(_at(1, _shape(note)))) for note in "ABC"]
-    monkeypatch.setattr(xlsx, name, limit)
+    # -- opening a drawing costs 1,000 bytes, and each of these has one paragraph --
+    cost = 1_000 + len(sheets[0][1]) if name == "_MAX_DRAWING_BYTES" else 1
+    monkeypatch.setattr(xlsx, name, n_drawings * cost + (cost > 1 and n_drawings > 0))
 
     elements = _partition(_workbook(*sheets, *[(_TABLE, sheets[0][1])] * 20 * bool(cut_off_at)))
 
@@ -668,13 +652,67 @@ def test_reading_stops_at_the_limit_when_there_is_no_text(
     ]
     assert "drawing" not in caplog.text
     monkeypatch.setattr(xlsx, "_DRAWING_CHUNK_BYTES", 1_000)
-    monkeypatch.setattr(xlsx, "_MAX_DRAWING_NODES", 1_000)
+    monkeypatch.setattr(xlsx, "_MAX_DRAWING_BYTES", 8_000)
 
     assert _texts(_partition(content)) == [_TABLE_TEXT, "Before", _TABLE_TEXT]
     assert caplog.text.count("Their text is cut off from worksheet 'Sheet 1' on.") == 1
 
 
-def _replace_in_part(content: bytes, part: str, old: str, new: str) -> bytes:
+@pytest.mark.parametrize("kind", ["empty", "missing", "tiny", "damaged", "other compression"])
+def test_drawings_that_give_nothing_count_for_the_limit(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, kind: str
+):
+    """Any number of worksheets can refer to them."""
+    part = "xl/drawings/other.xml"
+    note = _drawing(_at(1, _shape("Note")))
+    content = _workbook(
+        *[(_TABLE, note)] * 30,
+        parts={} if kind == "missing" else {part: {"empty": "", "tiny": "<a/>"}.get(kind, note)},
+    )
+    for number in range(1, 30):
+        rels = f"xl/worksheets/_rels/sheet{number}.xml.rels"
+        content = _replace_in_part(content, rels, f"drawing{number}.xml", "other.xml")
+    if kind == "other compression":
+        content = _replace_in_part(content, part, "", "", {part: ZIP_BZIP2})
+    if kind == "damaged":
+        content = _replace_in_part(content, part, "", "", {part: ZIP_STORED})
+        content = content.replace(b"Note", b"Nope", 1)
+    monkeypatch.setattr(xlsx, "_MAX_DRAWING_BYTES", 20_000)
+
+    assert _texts(_partition(content)) == [_TABLE_TEXT] * 30
+    assert caplog.text.count("Their text is cut off from worksheet") == 1
+
+
+def test_no_part_of_a_paragraph_is_returned_when_the_text_is_cut_off(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    runs = "<a:r><a:t>Share this only</a:t></a:r><a:r><a:t> with approval.</a:t></a:r>"
+    drawing = _drawing(_at(1, _shape(f"<a:p>{runs}</a:p>", "Second", "Third")))
+    content = _workbook(([], drawing))
+    paragraphs = ["Share this only with approval.", "Second", "Third"]
+    n_paragraphs = set()
+
+    for size in range(0, len(drawing) + 20, 10):
+        monkeypatch.setattr(xlsx, "_MAX_DRAWING_BYTES", 1_000 + size)
+        texts = _texts(_partition(content))
+        assert texts == paragraphs[: len(texts)]
+        n_paragraphs.add(len(texts))
+
+    assert n_paragraphs == {0, 1, 2, 3}
+
+
+def test_drawing_with_very_deep_groups_is_not_read(caplog: pytest.LogCaptureFixture):
+    deep = _drawing(_at(1, "<xdr:grpSp>" * 300 + _shape("Deep") + "</xdr:grpSp>" * 300))
+
+    assert _texts(_partition(_workbook(([], deep), ([], _drawing(_at(1, _shape("Note"))))))) == [
+        "Note"
+    ]
+    assert "Skipped 1 unreadable drawing(s)." in caplog.text
+
+
+def _replace_in_part(
+    content: bytes, part: str, old: str, new: str, compression: dict[str, int] | None = None
+) -> bytes:
     file = io.BytesIO()
     with ZipFile(io.BytesIO(content)) as source, ZipFile(file, "w", ZIP_DEFLATED) as target:
         for name in source.namelist():
@@ -682,5 +720,5 @@ def _replace_in_part(content: bytes, part: str, old: str, new: str) -> bytes:
             if name == part:
                 assert old.encode() in data
                 data = data.replace(old.encode(), new.encode())
-            target.writestr(name, data)
+            target.writestr(name, data, (compression or {}).get(name))
     return file.getvalue()

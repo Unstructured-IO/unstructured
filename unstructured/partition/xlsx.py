@@ -19,6 +19,7 @@ from functools import cached_property
 from itertools import zip_longest
 from operator import itemgetter
 from typing import IO, Any, Iterator, Optional, Sequence
+from xml.parsers import expat
 
 import numpy as np
 import openpyxl
@@ -118,8 +119,7 @@ def partition_xlsx(
         `ListItem` for a paragraph with its own bullet or number. Hidden shapes are read, like
         hidden cells. Charts, SmartArt, equations and cell comments are not read, and XLS workbooks
         give no drawing text. A warning tells when a broken drawing is skipped, or when text is cut
-        off because the drawings of the workbook have more than 10 MB of XML, 500,000 XML elements
-        and attributes, or 10,000 paragraphs.
+        off because the drawings of the workbook have more than 10 MB of XML or 10,000 paragraphs.
 
     Notes
     -----
@@ -1109,35 +1109,27 @@ def _iter_worksheet_shapes(
         workbook.close()
 
 
-# -- limits for all drawings of a workbook together. An XML element or attribute takes about 250
-# -- bytes once it is parsed, however short it is in the file. --
+# -- limits for all drawings of a workbook together. Opening a drawing costs bytes too, because a
+# -- workbook can have any number of empty or missing ones. --
 _MAX_DRAWING_BYTES = 10_000_000
-_MAX_DRAWING_NODES = 500_000
 _MAX_DRAWING_PARAGRAPHS = 10_000
+_MAX_DRAWING_DEPTH = 256
+_DRAWING_OPEN_BYTES = 1_000
 _DRAWING_CHUNK_BYTES = 65_536
 
-_SHAPE_TAGS = (
-    "{*}twoCellAnchor",
-    "{*}oneCellAnchor",
-    "{*}absoluteAnchor",
-    "{*}AlternateContent",
-    "{*}grpSp",
-    "{*}sp",
-)
 _BELOW_ALL_CELLS = (sys.maxsize, 0)
 
 
 class _DrawingReader:
     """Reads the text of the text boxes and shapes on the worksheets of an XLSX workbook.
 
-    `_read_xml` is the only place that opens a drawing. It counts what arrives while it arrives, so
-    the work after it is limited too.
+    `_read_paragraphs` is the only place that opens a drawing. It takes the cost of each step from
+    the limits before that step, so a step that fails or gives no text is limited too.
     """
 
     def __init__(self, reader: ExcelWorkbookReader):
         self._book = reader._reader.book
         self._bytes_left = _MAX_DRAWING_BYTES
-        self._nodes_left = _MAX_DRAWING_NODES
         self._paragraphs_left = _MAX_DRAWING_PARAGRAPHS
         self._is_cut_off = False
         self._cut_off_at = ""
@@ -1197,87 +1189,131 @@ class _DrawingReader:
     def _read_paragraphs(self, path: str) -> list[tuple[tuple[int, int], type[Text], str]]:
         """The row and column, element type and text of each paragraph in the drawing at `path`.
 
-        The parsed XML is released on return, so no two drawings are in memory together.
+        When a limit is reached, these are the paragraphs that end before it.
         """
-        paragraphs: list[tuple[tuple[int, int], type[Text], str]] = []
-        root = self._read_xml(path)
-        for position, shape in [] if root is None else _iter_anchored_shapes(root):
-            for paragraph in shape.iterfind("{*}txBody/{*}p"):
-                if text := _paragraph_text(paragraph):
-                    if not self._paragraphs_left:
-                        self._is_cut_off = True
-                        return paragraphs
-                    self._paragraphs_left -= 1
-                    element_type = ListItem if _is_list_item(paragraph) else Text
-                    paragraphs.append((position, element_type, text))
-        return paragraphs
-
-    def _read_xml(self, path: str) -> Any:
-        """The root of the drawing at `path`, or `None` when the limit is reached before it.
-
-        When the limit is reached further on, the root has the part of the drawing before that.
-        """
-        parser = etree.XMLPullParser(
-            events=("start",), remove_comments=True, remove_pis=True, resolve_entities=False
-        )
-        root = None
-        with self._book._archive.open(path) as file:
-            while chunk := file.read(_DRAWING_CHUNK_BYTES):
-                if self._bytes_left <= 0 or self._nodes_left <= 0:
-                    self._is_cut_off = True
-                    break
-                self._bytes_left -= len(chunk)
-                parser.feed(chunk)
-                for _, element in parser.read_events():
-                    self._nodes_left -= 1 + len(element.attrib)
-                    root = element if root is None else root
-        if not self._is_cut_off:
-            parser.close()
-        if root is not None and root.getroottree().docinfo.doctype:
-            raise ValueError("a drawing cannot have a document type")
-        return root
+        drawing = _DrawingParser(self._paragraphs_left)
+        if self._bytes_left <= 0:
+            self._is_cut_off = True
+            return []
+        self._bytes_left -= _DRAWING_OPEN_BYTES
+        archive = self._book._archive
+        # -- the only two that the Office format allows, and `zipfile` reads them in small pieces --
+        if archive.getinfo(path).compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            raise ValueError("unsupported compression")
+        try:
+            with archive.open(path) as file:
+                is_at_end = False
+                while not (is_at_end or self._is_cut_off):
+                    size = min(_DRAWING_CHUNK_BYTES, max(self._bytes_left, 0))
+                    self._bytes_left -= size
+                    chunk = file.read(size)
+                    self._bytes_left += size - len(chunk)
+                    is_at_end = size > 0 and not chunk
+                    drawing.feed(chunk, is_at_end)
+                    self._is_cut_off = size == 0 or drawing.is_full
+        finally:
+            self._paragraphs_left -= len(drawing.paragraphs)
+        return drawing.paragraphs
 
 
-def _iter_anchored_shapes(
-    parent: Any, position: tuple[int, int] = _BELOW_ALL_CELLS
-) -> Iterator[tuple[tuple[int, int], Any]]:
-    """Generate `(position, shape)` for each shape, including those in groups.
+# -- the elements on the way to the text of a shape, each with the children to read. `Choice` is the
+# -- only part of `AlternateContent` here, because the fallback for a slicer or newer chart is a box
+# -- saying it cannot be shown. --
+_ANCHORS = ("twoCellAnchor", "oneCellAnchor", "absoluteAnchor")
+_SHAPES = (*_ANCHORS, "AlternateContent", "grpSp", "sp")
+_BULLETS = ("buChar", "buAutoNum", "buBlip")
+_CHILDREN_TO_READ = {
+    "drawing": _SHAPES,
+    **dict.fromkeys(_ANCHORS, ("from", *_SHAPES)),
+    "from": ("row", "col"),
+    "AlternateContent": ("Choice",),
+    "Choice": _SHAPES,
+    "grpSp": _SHAPES,
+    "sp": ("txBody",),
+    "txBody": ("p",),
+    "p": ("pPr", "r", "fld", "br"),
+    "pPr": _BULLETS,
+    "r": ("t",),
+    "fld": ("t",),
+}
 
-    The position is worked out once for each anchor, because a file can have many shapes in one.
+
+class _DrawingParser:
+    """Collects the paragraphs of one drawing while its XML arrives, without keeping the XML.
+
+    A paragraph is added at its end tag, so a part of one is never taken for the whole. Expat is
+    used because lxml keeps each new tag name for as long as the process runs.
     """
-    for child in parent.iterchildren(*_SHAPE_TAGS):
-        name = etree.QName(child).localname
-        if name.endswith("Anchor"):
-            yield from _iter_anchored_shapes(child, _anchor_position(child))
-        elif name == "grpSp":
-            yield from _iter_anchored_shapes(child, position)
-        elif name == "AlternateContent":
-            # -- the fallback for a slicer or newer chart is a box saying it cannot be shown --
-            if (choice := child.find("{*}Choice")) is not None:
-                yield from _iter_anchored_shapes(choice, position)
-        else:
-            yield position, child
 
+    def __init__(self, max_paragraphs: int):
+        self.paragraphs: list[tuple[tuple[int, int], type[Text], str]] = []
+        self.is_full = False
+        self._max_paragraphs = max_paragraphs
+        self._path: list[str] = []
+        self._skipped_depth = 0
+        self._position = _BELOW_ALL_CELLS
+        self._from: dict[str, str] = {}
+        self._element_type: type[Text] = Text
+        self._text: list[str] = []
+        self._parser = expat.ParserCreate()
+        self._parser.buffer_text = True
+        self._parser.StartDoctypeDeclHandler = self._on_doctype
+        self._parser.StartElementHandler = self._on_start
+        self._parser.EndElementHandler = self._on_end
+        self._parser.CharacterDataHandler = self._on_text
 
-def _anchor_position(anchor: Any) -> tuple[int, int]:
-    """The 0-based row and column where `anchor` starts."""
-    try:
-        return int(anchor.findtext("{*}from/{*}row")), int(anchor.findtext("{*}from/{*}col"))
-    except (TypeError, ValueError):
-        return _BELOW_ALL_CELLS
+    def feed(self, chunk: bytes, is_at_end: bool) -> None:
+        self._parser.Parse(chunk, is_at_end)
 
+    def _on_doctype(self, *_: Any) -> None:
+        raise ValueError("a drawing cannot have a document type")
 
-def _paragraph_text(paragraph: Any) -> str:
-    """The text of a DrawingML paragraph, with each line break as a newline."""
-    return "".join(
-        "\n" if etree.QName(child).localname == "br" else child.findtext("{*}t", "")
-        for child in paragraph.iterchildren("{*}r", "{*}fld", "{*}br")
-    ).strip()
+    def _on_start(self, tag: str, _: dict[str, str]) -> None:
+        if len(self._path) + self._skipped_depth >= _MAX_DRAWING_DEPTH:
+            raise ValueError("the elements of the drawing are nested too deep")
+        name = tag.rpartition(":")[2] if self._path else "drawing"
+        if self._skipped_depth or (
+            self._path and name not in _CHILDREN_TO_READ.get(self._path[-1], ())
+        ):
+            self._skipped_depth += 1
+            return
+        self._path.append(name)
+        if name in _ANCHORS:
+            self._position, self._from = _BELOW_ALL_CELLS, {}
+        elif name == "p":
+            self._element_type, self._text = Text, []
+        elif name == "br":
+            self._text.append("\n")
+        elif name in _BULLETS:
+            self._element_type = ListItem
 
+    def _on_text(self, text: str) -> None:
+        if self._skipped_depth:
+            return
+        name = self._path[-1]
+        if name == "t":
+            self._text.append(text)
+        elif name in ("row", "col"):
+            self._from[name] = self._from.get(name, "") + text
 
-def _is_list_item(paragraph: Any) -> bool:
-    bullets = ("buChar", "buAutoNum", "buBlip")
-    return any(paragraph.find(f"{{*}}pPr/{{*}}{bullet}") is not None for bullet in bullets)
+    def _on_end(self, _: str) -> None:
+        if self._skipped_depth:
+            self._skipped_depth -= 1
+            return
+        name = self._path.pop()
+        if name == "from":
+            try:
+                self._position = int(self._from["row"]), int(self._from["col"])
+            except (KeyError, ValueError):
+                self._position = _BELOW_ALL_CELLS
+        elif name == "Choice":
+            # -- the first choice is the one to read --
+            self._path[-1] = "read"
+        elif name == "p" and (text := "".join(self._text).strip()):
+            if len(self.paragraphs) < self._max_paragraphs:
+                self.paragraphs.append((self._position, self._element_type, text))
+            else:
+                self.is_full = True
 
 
 def _create_element(text: str) -> Element:
