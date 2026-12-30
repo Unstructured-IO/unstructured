@@ -3703,6 +3703,61 @@ def test_partition_html_extracts_a_sphinx_style_api_reference():
 # -- disclosure widgets (`<details>`/`<summary>`) -------------------------------------------------
 
 
+def test_partition_html_extracts_the_title_of_an_accordion_section_from_its_button():
+    # -- the markup of Bootstrap, USWDS, and the W3C accordion pattern --
+    elements = partition_html(
+        text="""
+        <h1>Support</h1>
+        <div class="accordion">
+          <h2 class="accordion-header">
+            <button class="accordion-button" type="button" aria-expanded="true">
+              Which <b>Bluetooth</b> profiles are required?
+              <svg><title>Collapse</title></svg>
+            </button>
+          </h2>
+          <div class="accordion-body">
+            <p>The hands-free profile is required for phone calls.</p>
+          </div>
+          <h2 class="accordion-header">
+            <button class="accordion-button" type="button">How long is the warranty?</button>
+          </h2>
+          <div class="accordion-body">
+            <p>The warranty lasts for two years after the purchase.</p>
+          </div>
+        </div>
+        """
+    )
+
+    support, bluetooth, bluetooth_answer, warranty, warranty_answer = elements
+    assert [(e.category, e.text) for e in (support, bluetooth, warranty)] == [
+        ("Title", "Support"),
+        ("Title", "Which Bluetooth profiles are required?"),
+        ("Title", "How long is the warranty?"),
+    ]
+    assert bluetooth.metadata.parent_id == warranty.metadata.parent_id == support.id
+    assert bluetooth_answer.metadata.parent_id == bluetooth.id
+    assert warranty_answer.metadata.parent_id == warranty.id
+
+
+@pytest.mark.parametrize(
+    ("html", "expected_texts"),
+    [
+        ("<h2>Install <button>Copy link</button></h2>", ["Install"]),
+        ("<h2><button>Copy link</button> Install</h2>", ["Install"]),
+        ("<h2><button>Previous</button><button>Next</button></h2>", []),
+        ("<p>Install it. <button>Copy</button></p>", ["Install it."]),
+        ("<button>Submit</button>", []),
+        # -- space and icons around the button are not text --
+        ("<h2>&nbsp;<svg><title>Open</title></svg><button>Install</button></h2>", ["Install"]),
+        ("<h2><span><button><span>Install</span></button></span></h2>", ["Install"]),
+    ],
+)
+def test_partition_html_only_reads_a_button_that_is_a_whole_heading(
+    html: str, expected_texts: list[str]
+):
+    assert [e.text for e in partition_html(text=html)] == expected_texts
+
+
 def test_partition_html_extracts_details_and_summary_content():
     """`<details>` and `<summary>` were mapped to `RemovedBlock`, so an accordion vanished.
 
