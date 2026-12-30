@@ -68,7 +68,7 @@ def test_coordinate_extraction_is_opt_in():
     assert partition_pptx(file=file, languages=["eng"])[0].metadata.coordinates is None
 
 
-@pytest.mark.parametrize("height, rotation", [(1, 45), (1, 90), (1, 270), (2, 45)])
+@pytest.mark.parametrize(("height", "rotation"), [(1, 45), (1, 90), (1, 270), (2, 45)])
 def test_group_scales_the_child_before_rotation(height, rotation):
     presentation = pptx.Presentation()
     slide = presentation.slides.add_slide(presentation.slide_layouts[6])
@@ -91,7 +91,9 @@ def test_group_scales_the_child_before_rotation(height, rotation):
         assert max(values) - min(values) == pytest.approx(side)
 
 
-@pytest.mark.parametrize("attribute, value", [("rot", "5400000"), ("flipH", "1"), ("flipV", "1")])
+@pytest.mark.parametrize(
+    ("attribute", "value"), [("rot", "5400000"), ("flipH", "1"), ("flipV", "1")]
+)
 @pytest.mark.parametrize("nested", [True, False])
 def test_unsupported_group_transforms_omit_coordinates(attribute, value, nested):
     presentation = pptx.Presentation()
@@ -108,3 +110,25 @@ def test_unsupported_group_transforms_omit_coordinates(attribute, value, nested)
 
     assert element.text == "Grouped text"
     assert element.metadata.coordinates is None
+
+
+def test_title_inherits_rotation_from_layout():
+    presentation = pptx.Presentation()
+    presentation.slide_width, presentation.slide_height = Inches(10), Inches(7.5)
+    layout = presentation.slide_layouts[0]
+    title = layout.placeholders[0]
+    title.left, title.top = Inches(1), Inches(3)
+    title.width, title.height = Inches(6), Inches(1)
+    title.rotation = 270
+    slide = presentation.slides.add_slide(layout)
+    slide.shapes.title.text = "Inherited position"
+    file = io.BytesIO()
+    presentation.save(file)
+
+    elements = partition_pptx(file=file, include_coordinates=True, languages=["eng"])
+    element = next(e for e in elements if e.text == "Inherited position")
+    points = element.metadata.coordinates.points
+    expected = ((252, 504), (252, 72), (324, 72), (324, 504))
+    assert len(points) == len(expected)
+    for actual, target in zip(points, expected):
+        assert actual == pytest.approx(target)

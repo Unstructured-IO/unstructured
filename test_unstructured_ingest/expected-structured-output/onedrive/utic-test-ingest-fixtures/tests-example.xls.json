@@ -1,8 +1,8 @@
 [
   {
     "type": "Table",
-    "element_id": "8884b4ed11191538c7215455e7b639b0",
-    "text": "MC What is 2+2? 4 correct 3 incorrect MA What C datatypes are 8 bits? (assume i386) int float double char TF Bagpipes are awesome. true ESS How have the original Henry Hornbostel buildings influenced campus architecture and design in the last 30 years? ORD Rank the following in their order of operation. Parentheses Exponents Division Addition FIB The student activities fee is 95 dollars for students enrolled in 19 units or more, MAT Match the lower-case greek letter with its capital form. \u03bb \u039b \u03b1 \u03b3 \u0393 \u03c6 \u03a6",
+    "element_id": "dfd399fb3fc359689867dbb453b4cea0",
+    "text": "MC What is 2+2? 4 correct 3 incorrect\n\nMA What C datatypes are 8 bits? (assume i386) int float double char\n\nTF Bagpipes are awesome. true\n\nESS How have the original Henry Hornbostel buildings influenced campus architecture and design in the last 30 years?\n\nORD Rank the following in their order of operation. Parentheses Exponents Division Addition\n\nFIB The student activities fee is 95 dollars for students enrolled in 19 units or more,\n\nMAT Match the lower-case greek letter with its capital form. \u03bb \u039b \u03b1 \u03b3 \u0393 \u03c6 \u03a6",
     "metadata": {
       "filename": "tests-example.xls",
       "page_name": "Example Test",
@@ -74,8 +74,8 @@
   },
   {
     "type": "Table",
-    "element_id": "88ba959ad0c3d1c0983292d5e5142f05",
-    "text": "Abbreviation Question Type MC Multiple Choice MA Multiple Answer TF True/False ESS Essay ORD Ordering MAT Matching FIB Fill in the Blank FIL File response NUM Numeric Response SR Short response OP Opinion FIB_PLUS Multiple Fill in the Blank JUMBLED_SENTENCE Jumbled Sentence QUIZ_BOWL Quiz Bowl",
+    "element_id": "f23b3092d7c65c37acc5508eab81daca",
+    "text": "Abbreviation Question Type\n\nMC Multiple Choice\n\nMA Multiple Answer\n\nTF True/False\n\nESS Essay\n\nORD Ordering\n\nMAT Matching\n\nFIB Fill in the Blank\n\nFIL File response\n\nNUM Numeric Response\n\nSR Short response\n\nOP Opinion\n\nFIB_PLUS Multiple Fill in the Blank\n\nJUMBLED_SENTENCE Jumbled Sentence\n\nQUIZ_BOWL Quiz Bowl",
     "metadata": {
       "filename": "tests-example.xls",
       "page_name": "Format Abbr.",
