@@ -1405,7 +1405,7 @@ def test_a_quote_after_a_space_that_is_not_closed_on_its_line_is_text(
     ("data", "expected"),
     [
         (b'a, "b, c"\n', True),
-        (b'a, "b ""c"""  , d\r\n', True),
+        (b'a, "b ""c""", d\r\n', True),
         (b'a, "b"', True),
         (b' "a, b", c\n', True),
         (b'"a, ""b"", c",d\n', False),
@@ -1444,6 +1444,48 @@ def test_read_delimited_table_reads_a_quoted_cell_after_a_space_with_a_sniffed_d
     if header == 0:
         rows.insert(0, list(frame.columns))
     assert rows == [["a;b", "c;d"], ["1", "e;f"]]
+
+
+@pytest.mark.parametrize("chunk_size", [1, 3, 1 << 16])
+@pytest.mark.parametrize(
+    ("delimiter", "expected_row"),
+    [
+        ("\t", ["1", "Doe, Jane ", "ok"]),
+        # -- the Python engine, which reads a sniffed delimiter, raises on a space after a quote --
+        (None, ["1", ' "Doe, Jane" ', "ok"]),
+    ],
+)
+def test_read_delimited_table_reads_a_quoted_cell_with_spaces_on_both_sides(
+    delimiter: str | None,
+    expected_row: list[str],
+    chunk_size: int,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(csv_module, "_CSV_CHUNK_CHARS", chunk_size)
+    data = b'id\tname\tnote\n1\t "Doe, Jane" \tok\n'
+
+    frame = read_delimited_table(
+        lambda: contextlib.nullcontext(io.BytesIO(data)),
+        delimiter=delimiter,
+        header=None,
+        encoding=None,
+    )
+
+    assert frame.values.tolist() == [["id", "name", "note"], expected_row]
+
+
+@pytest.mark.parametrize("include_header", [True, False])
+def test_partition_csv_reads_a_tab_separated_quoted_cell_with_spaces_on_both_sides(
+    include_header: bool,
+):
+    data = b'id\tname\tnote\n1\t "Doe, Jane" \tok\n'
+
+    (table,) = partition_csv(file=io.BytesIO(data), include_header=include_header)
+
+    assert table.metadata.text_as_html == (
+        "<table><tr><td>id</td><td>name</td><td>note</td></tr>"
+        '<tr><td>1</td><td>"Doe, Jane"</td><td>ok</td></tr></table>'
+    )
 
 
 @pytest.mark.parametrize("skip_initial_space", [True, False])

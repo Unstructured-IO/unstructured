@@ -530,11 +530,13 @@ def _quoted_cells_follow_spaces(
     closed on its own line, at the end of the cell. A quote that is not, or that is alone in its
     cell like a ditto mark, is text, and taking it for an opening quote could join cells or rows
     that are separate. One such quote, or a quote still open at the end of the file, makes the
-    answer False.
+    answer False. Spaces may follow the closing quote only when `delimiter` is given: without one
+    the file is read with Pandas' Python engine, which raises on them.
     """
     reader = _LoneCarriageReturnReader(
         file, encoding, errors="replace", skip_sep_line=skip_sep_line
     )
+    python_engine = delimiter is None
     if delimiter is None:
         delimiter = reader.sniff_delimiter()
     not_space = re.compile("[^ ]")
@@ -542,7 +544,7 @@ def _quoted_cells_follow_spaces(
     in_quotes = quote_pending = False
     at_field_start, after_spaces = True, False
     opening = False  # -- a quote after spaces has opened a cell with no text yet --
-    must_end = False  # -- a cell quoted after spaces has closed, so only spaces may follow --
+    must_end = False  # -- a cell quoted after spaces has closed, so no text may follow --
 
     for chunk in map(_normalize_line_endings, reader.iter_chunks()):
         i, n = 0, len(chunk)
@@ -569,6 +571,8 @@ def _quoted_cells_follow_spaces(
                 quote_pending, i = True, quote + 1
                 continue
             if must_end:
+                if python_engine and chunk[i] == " ":
+                    return False
                 match = not_space.search(chunk, i)
                 if match is None:
                     break
