@@ -19,7 +19,7 @@ from contextlib import contextmanager
 from functools import cached_property
 from itertools import zip_longest
 from operator import itemgetter
-from typing import IO, Any, Iterator, Optional, Sequence
+from typing import IO, Any, Callable, Iterator, Optional, Sequence
 from xml.parsers import expat
 
 import numpy as np
@@ -32,6 +32,7 @@ from msoffcrypto.exceptions import FileFormatError
 from openpyxl.cell.cell import TYPE_ERROR
 from openpyxl.drawing.spreadsheet_drawing import SpreadsheetDrawing
 from openpyxl.packaging.relationship import get_rels_path
+from openpyxl.xml.functions import fromstring
 from pandas.io.excel._openpyxl import OpenpyxlReader
 from pandas.io.excel._xlrd import XlrdReader
 from pandas.io.formats.format import DataFrameFormatter
@@ -1134,6 +1135,7 @@ _UNREADABLE_DRAWING_ERRORS = (
     LookupError,
     OSError,
     RuntimeError,
+    SyntaxError,  # -- from both XML parsers that openpyxl can use --
     ValueError,
 )
 
@@ -1159,15 +1161,16 @@ class _DrawingReader:
 
     def read(self, sheet_name: str) -> list[tuple[int, type[Text], str]]:
         """The worksheet row, from 0, the element type and the text of each paragraph, in order."""
+        if self._is_cut_off:
+            return []
         paragraphs: list[tuple[tuple[int, int], type[Text], str]] = []
-        for path in [] if self._is_cut_off else self._drawing_paths(sheet_name):
-            try:
-                paragraphs += self._read_paragraphs(path)
-            except TimeoutError:
-                raise
-            except _UNREADABLE_DRAWING_ERRORS as e:
-                self._n_unreadable += 1
-                self._first_unreadable = self._first_unreadable or (path, sheet_name, repr(e))
+        paths_read: set[str] = set()
+        for folder, target in self._read_or_skip(
+            "relationships", sheet_name, self._drawing_targets, sheet_name
+        ):
+            paragraphs += self._read_or_skip(
+                target, sheet_name, self._read_paragraphs, folder, target, paths_read
+            )
             if self._is_cut_off:
                 self._cut_off_at = sheet_name
                 break
@@ -1189,7 +1192,21 @@ class _DrawingReader:
                 self._cut_off_at,
             )
 
-    def _drawing_paths(self, sheet_name: str) -> list[str]:
+    def _read_or_skip(
+        self, part: str, sheet_name: str, read: Callable[..., list[Any]], *args: Any
+    ) -> list[Any]:
+        """All that is read for the drawings passes here, so it can't take the cells with it."""
+        try:
+            return read(*args)
+        except TimeoutError:
+            raise
+        except _UNREADABLE_DRAWING_ERRORS as e:
+            self._n_unreadable += 1
+            self._first_unreadable = self._first_unreadable or (part, sheet_name, repr(e))
+            return []
+
+    def _drawing_targets(self, sheet_name: str) -> list[tuple[str, str]]:
+        """The folder of the worksheet and the target as written, for each drawing it refers to."""
         if isinstance(self._book, xlrd.book.Book):
             return []
         archive = self._book._archive
@@ -1198,27 +1215,50 @@ class _DrawingReader:
         if rels_path not in archive.NameToInfo:
             return []
         # -- openpyxl has already read these relationships, but each hyperlink is one of them and
-        # -- its objects for them are slow --
-        rels = etree.fromstring(archive.read(rels_path), etree.XMLParser(resolve_entities=False))
-        # -- a target is relative to the folder of the worksheet, or starts with "/" --
+        # -- its objects for them are slow. Its own parser accepts what it has accepted before. --
+        rels = fromstring(archive.read(rels_path))
         folder = "/" + posixpath.dirname(sheet_path)
-        targets = [
-            posixpath.normpath(posixpath.join(folder, rel.get("Target", ""))).lstrip("/")
-            for rel in rels.iterchildren("{*}Relationship")
-            if rel.get("Type") == SpreadsheetDrawing._rel_type
-        ]
-        return list(dict.fromkeys(targets))
+        targets: list[tuple[str, str]] = []
+        bytes_left = self._bytes_left
+        for rel in rels:
+            if (
+                # -- lxml passes these too, and looks for attributes in their text --
+                isinstance(rel, etree._ProcessingInstruction)
+                or rel.get("Type") != SpreadsheetDrawing._rel_type
+                or rel.get("TargetMode") == "External"
+            ):
+                continue
+            target = rel.get("Target", "")
+            targets.append((folder, target))
+            # -- the first one beyond the limit is where the reading stops --
+            if bytes_left <= 0:
+                break
+            bytes_left -= self._opening_cost(folder, target)
+        return targets
 
-    def _read_paragraphs(self, path: str) -> list[tuple[tuple[int, int], type[Text], str]]:
-        """The row and column, element type and text of each paragraph in the drawing at `path`.
+    @staticmethod
+    def _opening_cost(folder: str, target: str) -> int:
+        """In bytes. The two names can be of any length too."""
+        return max(_DRAWING_OPEN_BYTES, len(folder) + len(target))
 
-        When a limit is reached, these are the paragraphs that end before it.
+    def _read_paragraphs(
+        self, folder: str, target: str, paths_read: set[str]
+    ) -> list[tuple[tuple[int, int], type[Text], str]]:
+        """The row and column, element type and text of each paragraph in the drawing at `target`.
+
+        When a limit is reached, these are the paragraphs that end before it. There are none when
+        the worksheet refers to the same drawing again.
         """
         if self._bytes_left <= 0:
             self._is_cut_off = True
             return []
+        self._bytes_left -= self._opening_cost(folder, target)
+        # -- a target is relative to the folder of the worksheet, or starts with "/" --
+        path = posixpath.normpath(posixpath.join(folder, target)).lstrip("/")
+        if path in paths_read:
+            return []
+        paths_read.add(path)
         archive = self._book._archive
-        self._bytes_left -= _DRAWING_OPEN_BYTES
         info = archive.getinfo(path)
         # -- the only two that the Office format allows, and `zipfile` reads them in small pieces --
         if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):

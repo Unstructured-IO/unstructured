@@ -2,14 +2,19 @@ from __future__ import annotations
 
 import gc
 import io
+import os
+import subprocess
+import sys
 import weakref
 import zlib
 from pathlib import Path
 from typing import Any
+from xml.etree import ElementTree
 from zipfile import ZIP_BZIP2, ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 import openpyxl
 import pytest
+from lxml import etree
 
 from unstructured.chunking.title import chunk_by_title
 from unstructured.documents.elements import Element, ListItem, Table, Text
@@ -592,9 +597,58 @@ def test_broken_drawings_give_one_short_warning_for_the_whole_workbook(
 
     assert _texts(elements) == [*[_TABLE_TEXT] * 21, "Note"]
     (warning,) = [message for message in caplog.messages if "drawing" in message]
-    assert "Skipped 20 unreadable drawing(s). First 'xl/drawings/drawing1.xml'" in warning
+    assert "Skipped 20 unreadable drawing(s). First '../drawings/drawing1.xml'" in warning
     assert "on worksheet 'Sheet 1': ExpatError(" in warning
     assert len(warning) < 600
+
+
+@pytest.mark.parametrize(
+    "error", [ElementTree.ParseError("bad"), etree.XMLSyntaxError("bad", 1, 1, 1)]
+)
+def test_unreadable_relationships_keep_the_cells_and_the_other_drawings(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, error: Exception
+):
+    fromstring = xlsx.fromstring
+    results = iter([fromstring, error, fromstring])
+
+    def parse(data: bytes) -> Any:
+        result = next(results)
+        if isinstance(result, Exception):
+            raise result
+        return result(data)
+
+    monkeypatch.setattr(xlsx, "fromstring", parse)
+    content = _workbook(*[(_TABLE, _drawing(_at(1, _shape(f"Note {n}")))) for n in (1, 2, 3)])
+
+    assert _texts(_partition(content)) == [
+        *[_TABLE_TEXT, "Note 1", _TABLE_TEXT, _TABLE_TEXT, "Note 3"]
+    ]
+    assert caplog.text.count("Skipped 1 unreadable drawing(s).") == 1
+    assert "'relationships' on worksheet 'Sheet 2'" in caplog.text
+
+
+def test_relationships_are_read_with_the_parser_of_openpyxl(tmp_path: Path):
+    """Without lxml it accepts a text that is too long for the default limit of lxml."""
+    content = _workbook((_TABLE, _drawing(_at(1, _shape("Note")))))
+    rels = "xl/worksheets/_rels/sheet1.xml.rels"
+    content = _replace_in_part(
+        content, rels, "</Relationships>", "x" * 10_000_001 + "</Relationships>"
+    )
+    (tmp_path / "book.xlsx").write_bytes(content)
+    code = (
+        "import sys; from unstructured.partition.xlsx import partition_xlsx;"
+        "elements = partition_xlsx(sys.argv[1], languages=['eng']);"
+        "print([' '.join(e.text.split()) for e in elements])"
+    )
+
+    result = subprocess.run(
+        [sys.executable, "-c", code, str(tmp_path / "book.xlsx")],
+        env={**os.environ, "OPENPYXL_LXML": "False"},
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.stdout.strip() == str([_TABLE_TEXT, "Note"]), result.stderr
 
 
 def test_relationships_of_a_worksheet_do_not_count_for_the_limits(
@@ -617,6 +671,55 @@ def test_relationships_of_a_worksheet_do_not_count_for_the_limits(
 
     assert _texts(_partition(content)) == [_TABLE_TEXT, "Note"]
     assert "drawing" not in caplog.text
+
+
+def test_drawing_outside_the_workbook_is_left_alone(caplog: pytest.LogCaptureFixture):
+    """As openpyxl does. It is not unreadable, so there is nothing to warn about."""
+    link = (
+        f'<Relationship Id="rId9" Type="{_REL_TYPE}/drawing" Target="a.xml" TargetMode="External"/>'
+    )
+    content = _replace_in_part(
+        _workbook((_TABLE, _drawing(_at(1, _shape("Note"))))),
+        "xl/worksheets/_rels/sheet1.xml.rels",
+        "</Relationships>",
+        link + "</Relationships>",
+    )
+
+    assert _texts(_partition(content)) == [_TABLE_TEXT, "Note"]
+    assert "drawing" not in caplog.text
+
+
+def test_only_elements_refer_to_a_drawing():
+    """The attributes of a processing instruction are just its text, but lxml looks for them."""
+    instruction = f'<?x Type="{_REL_TYPE}/drawing" Target="../drawings/drawing9.xml"?>'
+    content = _replace_in_part(
+        _workbook(
+            (_TABLE, _drawing(_at(1, _shape("Note")))),
+            parts={"xl/drawings/drawing9.xml": _drawing(_at(1, _shape("Not shown")))},
+        ),
+        "xl/worksheets/_rels/sheet1.xml.rels",
+        "</Relationships>",
+        instruction + "</Relationships>",
+    )
+
+    assert _texts(_partition(content)) == [_TABLE_TEXT, "Note"]
+
+
+def test_long_names_of_drawings_count_for_the_limit(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    note = _drawing(_at(1, _shape("Note")))
+    content = _replace_in_part(
+        _workbook((_TABLE, note), (_TABLE, note)),
+        "xl/worksheets/_rels/sheet1.xml.rels",
+        "</Relationships>",
+        f'<Relationship Id="rId9" Type="{_REL_TYPE}/drawing" Target="{"x" * 50_000}"/>'
+        "</Relationships>",
+    )
+    monkeypatch.setattr(xlsx, "_MAX_DRAWING_BYTES", 50_000)
+
+    assert _texts(_partition(content)) == [_TABLE_TEXT, "Note", _TABLE_TEXT]
+    assert "cut off from worksheet 'Sheet 2' on" in caplog.text
 
 
 def test_drawing_that_defines_entities_is_not_read(caplog: pytest.LogCaptureFixture):
