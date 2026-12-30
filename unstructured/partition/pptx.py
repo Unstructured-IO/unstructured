@@ -1225,7 +1225,7 @@ class _PptxPartitioner:
             return False
         try:
             left, top, width, height = self._shape_slide_box(shape)
-        except (ValueError, PythonPptxError):
+        except (ValueError, ArithmeticError, PythonPptxError):
             # Malformed dimensions cannot establish that a table or picture is off-slide.
             if isinstance(shape, Picture) or shape.has_table:
                 return False
