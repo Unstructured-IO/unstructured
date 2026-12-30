@@ -1,10 +1,16 @@
 """Auto-partitioning must retain text that happens to start with a PDF marker."""
 
 import io
+import os
 
 import pytest
 
-from test_unstructured.unit_utils import ascii_pdf, example_doc_path, long_xref_stream_pdf
+from test_unstructured.unit_utils import (
+    ascii_pdf,
+    example_doc_path,
+    long_xref_stream_pdf,
+    silent_wav,
+)
 from unstructured.documents.elements import Text
 from unstructured.file_utils.model import FileType
 from unstructured.partition.auto import _PartitionerLoader, partition
@@ -69,6 +75,40 @@ def test_auto_partition_routes_inconclusive_parameterized_pdf_like_content(large
     else:
         payload = b"%PDF-1.7 is how a PDF starts."
     file = io.BytesIO(payload)
+    partition_pdf = mocker.Mock(return_value=[Text("example PDF text")])
+    get_partitioner = mocker.patch.object(_PartitionerLoader, "get", return_value=partition_pdf)
+
+    elements = partition(file=file, content_type="text/html; charset=utf-8")
+
+    get_partitioner.assert_called_once_with(FileType.PDF)
+    partition_pdf.assert_called_once()
+    assert [element.metadata.filetype for element in elements] == ["application/pdf"]
+
+
+@pytest.mark.parametrize(
+    ("content_type", "expected"),
+    [("text/html; charset=utf-8", FileType.WAV), ("text/html", FileType.HTML)],
+)
+def test_auto_partition_routes_audio_with_a_text_header(content_type, expected, mocker):
+    file = io.BytesIO(silent_wav())
+    partitioner = mocker.Mock(return_value=[Text("synthetic partition result")])
+    get_partitioner = mocker.patch.object(_PartitionerLoader, "get", return_value=partitioner)
+
+    elements = partition(file=file, content_type=content_type)
+
+    get_partitioner.assert_called_once_with(expected)
+    partitioner.assert_called_once()
+    assert [element.metadata.filetype for element in elements] == [expected.mime_type]
+
+
+def test_auto_partition_routes_parameterized_pdf_when_end_seek_is_unsupported(mocker):
+    class NoEndSeek(io.BytesIO):
+        def seek(self, offset, whence=os.SEEK_SET):
+            if whence == os.SEEK_END:
+                raise OSError("end seek unavailable")
+            return super().seek(offset, whence)
+
+    file = NoEndSeek(ascii_pdf())
     partition_pdf = mocker.Mock(return_value=[Text("example PDF text")])
     get_partitioner = mocker.patch.object(_PartitionerLoader, "get", return_value=partition_pdf)
 

@@ -125,9 +125,9 @@ def detect_filetype(
         content_type: MIME-type of document-source, when already known. Providing
           a value for this argument disables auto-detection unless it does not map
           to a FileType member, is ambiguous, or is contradicted by the content of
-          a binary file, in which case it is ignored. A parameterized text type with
-          an inconclusive PDF signature check falls back to content detection, as
-          before normalization; PDF-like text can consequently be guessed as PDF.
+          a binary file, in which case it is ignored. A parameterized text type falls
+          back to content detection when the existing MIME probe recognizes a non-text
+          type, as before normalization; PDF-like text can consequently be guessed as PDF.
         encoding: Only used for textual file-types. When omitted, `utf-8` is
           assumed. Should generally be omitted except to resolve a problem with
           textual file-types like HTML.
@@ -384,16 +384,16 @@ class _FileTypeDetector:
         if file_type in TEXT_FILE_TYPES:
             if binary_file_type := self._pdf_or_image_file_type:
                 return binary_file_type
-            # -- Before normalizing parameterized text types, ambiguous PDFs fell through to
-            # -- content detection. Preserve that routing when the existing MIME probe says PDF;
-            # -- this can include PDF-like prose. Bare text types and other guessed MIME types
-            # -- keep the declared type. The MIME probe is cached for the next strategy. --
-            if (
-                self._ctx.content_type_parameters_normalized
-                and isinstance(self._ctx.file_head, bytes)
-                and FileType.from_mime_type(self._ctx.mime_type) is FileType.PDF
+            # -- Before normalizing parameterized text types, they fell through to content
+            # -- detection. Preserve that routing for a recognized non-text MIME type, which
+            # -- can include PDF-like prose. Bare text types, guessed text, and generic or
+            # -- unknown MIME results keep the declared type. The MIME probe is cached. --
+            if self._ctx.content_type_parameters_normalized and isinstance(
+                self._ctx.file_head, bytes
             ):
-                return None
+                guessed_file_type = FileType.from_mime_type(self._ctx.mime_type)
+                if guessed_file_type not in (None, FileType.UNK, FileType.EMPTY, *TEXT_FILE_TYPES):
+                    return None
 
         # -- except "application/octet-stream", which maps to `FileType.UNK`. Servers commonly send
         # -- it for any binary download, so it says nothing about the file-type --
@@ -418,7 +418,11 @@ class _FileTypeDetector:
                 return None
             with self._ctx.open() as file:
                 try:
-                    file.seek(0, os.SEEK_END)
+                    try:
+                        file.seek(0, os.SEEK_END)
+                    except OSError:
+                        # -- Some streams support rewind but not seeking from the end. --
+                        return None
                     end = file.tell()
                     # -- Inspect the physical tail, then any non-overlapping part of the already
                     # -- cached head. A small PDF may end there before a very long appended suffix.

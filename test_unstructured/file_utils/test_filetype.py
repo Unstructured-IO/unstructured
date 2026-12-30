@@ -26,6 +26,7 @@ from test_unstructured.unit_utils import (
     long_xref_stream_pdf,
     patch,
     property_mock,
+    silent_wav,
 )
 from unstructured.errors import UnprocessableEntityError
 from unstructured.file_utils.filetype import (
@@ -464,11 +465,70 @@ def test_it_preserves_the_fallback_only_for_pdf_like_encoded_header_text(encodin
     )
 
 
-def test_it_keeps_a_normalized_text_type_when_the_mime_probe_is_not_pdf(ctx_mime_type_):
-    ctx_mime_type_.return_value = "text/plain"
+@pytest.mark.parametrize(
+    "guessed_mime", ["text/plain", "application/octet-stream", "inode/x-empty", None]
+)
+def test_it_keeps_a_normalized_text_type_without_a_known_non_text_mime(
+    ctx_mime_type_, guessed_mime
+):
+    ctx_mime_type_.return_value = guessed_mime
     file = io.BytesIO(b"%PDF-1.7 is how a PDF starts.")
     assert detect_filetype(file=file, content_type="text/html; charset=utf-8") is FileType.HTML
     ctx_mime_type_.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("content_type", "expected"),
+    [
+        ("text/html; charset=utf-8", FileType.WAV),
+        ("application/json; charset=utf-8", FileType.WAV),
+        ("text/html", FileType.HTML),
+        ("text/plain; charset=utf-8", FileType.WAV),
+        ("audio/wav", FileType.WAV),
+    ],
+)
+def test_it_preserves_non_text_content_detection_for_parameterized_text(
+    content_type, expected, tmp_path
+):
+    payload = silent_wav()
+    path = tmp_path / "upload"
+    path.write_bytes(payload)
+    assert detect_filetype(file=io.BytesIO(payload), content_type=content_type) is expected
+    assert detect_filetype(file_path=str(path), content_type=content_type) is expected
+
+
+def test_it_still_recognizes_zip_based_documents_before_parameterized_text():
+    assert (
+        detect_filetype(example_doc_path("simple.docx"), content_type="text/html; charset=utf-8")
+        is FileType.DOCX
+    )
+
+
+@pytest.mark.parametrize("error_type", [OSError, io.UnsupportedOperation])
+@pytest.mark.parametrize("payload", [b"%PDF-1.7\nA text example.\n", ascii_pdf()])
+@pytest.mark.parametrize(
+    ("content_type", "expected"),
+    [
+        ("text/html", FileType.HTML),
+        ("text/plain", FileType.TXT),
+        ("text/html; charset=utf-8", FileType.PDF),
+        ("application/pdf", FileType.PDF),
+    ],
+)
+def test_it_handles_a_stream_that_cannot_seek_from_the_end(
+    error_type, payload, content_type, expected
+):
+    class NoEndSeek(io.BytesIO):
+        def seek(self, offset, whence=os.SEEK_SET):
+            if whence == os.SEEK_END:
+                raise error_type("end seek unavailable")
+            return super().seek(offset, whence)
+
+    file = NoEndSeek(payload)
+    assert detect_filetype(file=file, content_type=content_type) is expected
+    # -- An explicit PDF does not enter the confidence scan. --
+    if content_type != "application/pdf":
+        assert file.tell() == 0
 
 
 @pytest.mark.parametrize(

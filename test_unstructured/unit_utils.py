@@ -6,10 +6,12 @@ import contextlib
 import copy
 import datetime as dt
 import difflib
+import io
 import json
 import pathlib
 import sys
 import types
+import wave
 from typing import Any, Iterator, List, Optional
 from unittest.mock import (
     ANY,
@@ -54,6 +56,15 @@ skip_if_parser_drops_control_characters = pytest.mark.skipif(
     fragment_fromstring("<p>a\x0bb</p>").text == "ab",
     reason="the installed lxml's HTML parser drops control characters",
 )
+
+
+def silent_wav() -> bytes:
+    """Generate a short, silent mono PCM WAV without any audio dependencies."""
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as audio:
+        audio.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+        audio.writeframes(bytes(160))
+    return buffer.getvalue()
 
 
 def long_xref_stream_pdf() -> bytes:
