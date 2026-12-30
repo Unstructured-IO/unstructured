@@ -60,6 +60,9 @@ from unstructured.utils import get_call_args_applying_defaults, loads_strict_jso
 _JSON_DISAMBIGUATION_CHUNK_SIZE = 8192
 _JSON_DISAMBIGUATION_MAX_CHARS = 1024 * 1024
 _PDF_TRAILER_SAMPLE_BYTES = 1024
+_PDF_TRAILER_SCAN_BYTES = 1024 * 1024
+_PDF_XREF_SAMPLE_BYTES = 64 * 1024
+_PDF_XREF_MAX_CANDIDATES = 16
 # -- what a client sends for a document it knows no more specific type for --
 _GENERIC_MIME_TYPES = ("application/octet-stream", "text/plain")
 # -- what a PDF or image signature overrules when it is declared --
@@ -342,8 +345,8 @@ class _FileTypeDetector:
         if file_type is FileType.PDF:
             # -- a PDF header alone can be ordinary text. Require a header line and a
             # -- cross-reference trailer and plausible target before overriding a text type.
-            # -- This is a confidence check, not a full PDF validation. A header-bearing text file
-            # -- with no plausible trailer can require a full reverse scan in bounded chunks.
+            # -- This is a bounded confidence check, not full PDF validation. Very long suffixes
+            # -- or XRef dictionaries beyond the inspection budget do not override a text type.
             if not re.match(rb"%PDF-[0-9]\.[0-9][ \t]*(?:\r\n?|\n)", file_head):
                 return None
             with self._ctx.open() as file:
@@ -353,8 +356,10 @@ class _FileTypeDetector:
                     # -- Find a complete trailer even if a producer appended non-PDF bytes.
                     # -- Retain one chunk of overlap for a trailer split across two reads.
                     overlap = b""
-                    while end:
-                        start = max(0, end - _PDF_TRAILER_SAMPLE_BYTES)
+                    scan_start = max(0, end - _PDF_TRAILER_SCAN_BYTES)
+                    candidates_left = _PDF_XREF_MAX_CANDIDATES
+                    while end > scan_start:
+                        start = max(scan_start, end - _PDF_TRAILER_SAMPLE_BYTES)
                         file.seek(start)
                         chunk = file.read(end - start)
                         window = chunk + overlap
@@ -368,18 +373,36 @@ class _FileTypeDetector:
                             offset = int(trailer[1])
                             if not 0 < offset < start + trailer.start():
                                 continue
+                            candidates_left -= 1
                             file.seek(offset)
-                            xref = file.read(
-                                min(_PDF_TRAILER_SAMPLE_BYTES, start + trailer.start() - offset)
+                            xref_size = min(
+                                _PDF_XREF_SAMPLE_BYTES, start + trailer.start() - offset
                             )
+                            first_sample_size = min(_PDF_TRAILER_SAMPLE_BYTES, xref_size)
+                            xref = file.read(first_sample_size)
                             # -- A numeric offset in ordinary prose is not enough. Require
                             # -- a cross-reference table entry or an XRef stream object. --
                             if re.match(rb"xref\s+\d+\s+\d+\s+\d{10}\s+\d{5}\s+[nf]\b", xref):
                                 return file_type
-                            if re.match(rb"\d+\s+\d+\s+obj\s*<<", xref) and re.search(
-                                rb"/Type\s*/XRef\b", xref.split(b"stream", 1)[0]
-                            ):
-                                return file_type
+                            if re.match(rb"\d+\s+\d+\s+obj\s*<<", xref):
+                                # -- The Type entry need not be first in the dictionary. Keep
+                                # -- the small fast path, then inspect a larger bounded sample
+                                # -- for a stream dictionary that extends beyond it. --
+                                dictionary = re.split(rb">>\s*stream(?:\r\n?|\n)", xref, maxsplit=1)
+                                if (
+                                    len(dictionary) == 1
+                                    and not re.search(rb"/Type\s*/XRef\b", dictionary[0])
+                                    and len(xref) == first_sample_size
+                                    and first_sample_size < xref_size
+                                ):
+                                    xref += file.read(xref_size - first_sample_size)
+                                    dictionary = re.split(
+                                        rb">>\s*stream(?:\r\n?|\n)", xref, maxsplit=1
+                                    )
+                                if re.search(rb"/Type\s*/XRef\b", dictionary[0]):
+                                    return file_type
+                            if not candidates_left:
+                                return None
                         overlap = chunk
                         end = start
                 finally:

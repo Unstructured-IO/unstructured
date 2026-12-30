@@ -22,6 +22,7 @@ from test_unstructured.unit_utils import (
     Mock,
     example_doc_path,
     input_path,
+    long_xref_stream_pdf,
     patch,
     property_mock,
 )
@@ -278,6 +279,78 @@ def test_it_recognizes_a_pdf_with_a_text_type_and_a_bounded_tail(suffix: bytes, 
     assert len(trailer_reads) <= len(suffix) // 1024 + 4
     assert all(0 < size <= 1024 for _, size in trailer_reads)
     assert file.tell() == 0
+
+
+def test_it_recognizes_a_pdf_with_a_long_xref_stream_dictionary():
+    payload = long_xref_stream_pdf()
+    assert payload.index(b"/Type /XRef") - payload.index(b"4 0 obj") > 1024
+    file = io.BytesIO(payload)
+    assert detect_filetype(file=file, content_type="text/html; charset=utf-8") is FileType.PDF
+    assert file.tell() == 0
+
+
+@pytest.mark.parametrize("many_candidates", [False, True])
+def test_it_bounds_pdf_trailer_inspection_for_large_header_text(many_candidates: bool):
+    # -- a plausible indirect-object prefix at offset 9 forces a larger target sample, but
+    # -- there is no XRef dictionary Type entry in this ordinary text. --
+    payload = b"%PDF-1.7\n9 0 obj\n<< /Padding (" + b"x" * (2 * 1024 * 1024)
+    if many_candidates:
+        payload += b"\nstartxref\n9\n%%EOF\n" * 1000
+
+    class TrackingBytesIO(io.BytesIO):
+        def __init__(self, data: bytes):
+            super().__init__(data)
+            self.reads: list[tuple[int, int]] = []
+
+        def read(self, size: int = -1) -> bytes:
+            self.reads.append((self.tell(), size))
+            return super().read(size)
+
+    file = TrackingBytesIO(payload)
+    assert detect_filetype(file=file, content_type="text/plain") is FileType.TXT
+    trailer_reads = file.reads[file.reads.index((0, 1024 * 1024)) + 1 :]
+    # -- 1 MiB of 1 KiB trailer reads and up to 16 XRef samples of at most 64 KiB;
+    # -- a candidate may use a small first read and a second, larger read. --
+    assert len(trailer_reads) <= 1024 + 2 * 16
+    assert sum(size for _, size in trailer_reads) <= 2 * 1024 * 1024
+    assert all(0 < size <= 64 * 1024 for _, size in trailer_reads)
+    assert sum(offset == 9 for offset, _ in trailer_reads) == (16 if many_candidates else 0)
+    assert all(
+        offset >= len(payload) - 1024 * 1024 or offset in (9, 9 + 1024)
+        for offset, _ in trailer_reads
+    )
+    assert file.tell() == 0
+
+
+def test_it_does_not_exceed_xref_request_budget_after_a_short_read():
+    payload = b"%PDF-1.7\n9 0 obj\n<< /Padding (" + b"x" * (128 * 1024)
+    payload += b"\nstartxref\n9\n%%EOF\n"
+
+    class ShortReadBytesIO(io.BytesIO):
+        def __init__(self, data: bytes):
+            super().__init__(data)
+            self.target_requests: list[int] = []
+
+        def read(self, size: int = -1) -> bytes:
+            # -- the stream returns fewer bytes than requested for the initial XRef sample --
+            if self.tell() == 9 and size == 1024:
+                self.target_requests.append(size)
+                return super().read(20)
+            if self.tell() == 29:
+                self.target_requests.append(size)
+            return super().read(size)
+
+    file = ShortReadBytesIO(payload)
+    assert detect_filetype(file=file, content_type="text/plain") is FileType.TXT
+    assert file.target_requests
+    assert sum(file.target_requests) <= 64 * 1024
+    assert file.tell() == 0
+
+
+def test_it_preserves_an_explicit_pdf_type_even_if_the_trailer_exceeds_the_scan_budget():
+    payload = long_xref_stream_pdf() + b"x" * (1024 * 1024)
+    assert detect_filetype(file=io.BytesIO(payload), content_type="application/pdf") is FileType.PDF
+    assert detect_filetype(file=io.BytesIO(payload), content_type="text/html") is FileType.HTML
 
 
 def test_it_trusts_a_text_type_for_a_path_containing_only_a_pdf_marker(tmp_path: Path):
