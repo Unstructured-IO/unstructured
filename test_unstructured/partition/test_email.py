@@ -470,6 +470,36 @@ def test_partition_email_keeps_the_character_after_a_stray_byte_in_a_shift_jis_p
     )
 
 
+# -- Each pair is one character in code page 932. ED, EE, FA and FB are "í", "î", "ú" and "û" in
+# -- Windows-1252; FC only takes the ASCII characters up to "K". --
+@pytest.mark.parametrize("pair", [b"\xeda", b"\xeea", b"\xfaa", b"\xfba", b"\xfcA"])
+@pytest.mark.parametrize("subtype", ["plain", "html"])
+def test_partition_email_keeps_the_ascii_character_after_an_extension_lead_in_a_shift_jis_part(
+    pair: bytes, subtype: str
+):
+    payload = (
+        b"d" + pair if subtype == "plain" else b"<html><body><p>d" + pair + b"</p></body></html>"
+    )
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content(payload, maintype="text", subtype=subtype, cte="base64")
+    msg.set_param("charset", "shift_jis")
+
+    text = partition_email(file=io.BytesIO(msg.as_bytes()))[0].text
+
+    assert text == "d\ufffd" + pair[1:].decode()
+
+
+@pytest.mark.parametrize("text", ["①⑳", "ⅠⅩ", "㍉㍻"])
+def test_partition_email_reads_a_cp932_character_whose_second_byte_is_ascii_after_87(text: str):
+    msg = EmailMessage()
+    msg["Subject"] = "Meeting"
+    msg.set_content(text.encode("cp932"), maintype="text", subtype="plain", cte="base64")
+    msg.set_param("charset", "shift_jis")
+
+    assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == text
+
+
 def test_partition_email_reads_the_same_shift_jis_characters_next_to_a_cp932_one():
     msg = EmailMessage()
     msg["Subject"] = "Meeting"
