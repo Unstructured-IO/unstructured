@@ -39,6 +39,7 @@ from unstructured.documents.elements import (
     Text,
     Title,
 )
+from unstructured.errors import UnprocessableEntityError
 from unstructured.file_utils.model import FileType
 from unstructured.partition.auto import _PartitionerLoader, partition
 from unstructured.partition.email import (
@@ -418,13 +419,24 @@ def test_partition_email_reads_thai_text_in_the_declared_mime_charset(charset: s
     assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == text
 
 
-@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
+@pytest.mark.parametrize(
+    ("bom", "encoding"),
+    [
+        (b"", "utf-8"),
+        (codecs.BOM_UTF8, "utf-8"),
+        (codecs.BOM_UTF16_LE, "utf-16-le"),
+        (codecs.BOM_UTF16_BE, "utf-16-be"),
+        (codecs.BOM_UTF32_LE, "utf-32-le"),
+        (codecs.BOM_UTF32_BE, "utf-32-be"),
+    ],
+)
 @pytest.mark.parametrize("subtype", ["plain", "html"])
 @pytest.mark.parametrize("text", ["Café", "สวัสดี"])
-def test_partition_email_reads_utf8_labelled_windows_874_in_body_and_attachment(
-    encoding: str, subtype: str, text: str
+def test_partition_email_reads_unicode_labelled_windows_874_in_body_and_attachment(
+    bom: bytes, encoding: str, subtype: str, text: str
 ):
-    content = (text if subtype == "plain" else f"<p>{text}</p>").encode(encoding)
+    """The byte order mark takes precedence over the unregistered charset label."""
+    content = bom + (text if subtype == "plain" else f"<p>{text}</p>").encode(encoding)
     filename = "notes.txt" if subtype == "plain" else "notes.html"
     msg = EmailMessage()
     msg.set_content(content, maintype="text", subtype=subtype, cte="base64")
@@ -439,8 +451,37 @@ def test_partition_email_reads_utf8_labelled_windows_874_in_body_and_attachment(
 
 
 @pytest.mark.parametrize(
+    "payload",
+    [
+        codecs.BOM_UTF8 + b"\xff",
+        codecs.BOM_UTF16_LE + b"A",
+        codecs.BOM_UTF16_BE + b"A",
+        codecs.BOM_UTF32_LE + b"A\x00",
+        codecs.BOM_UTF32_BE + b"\x00A",
+    ],
+)
+@pytest.mark.parametrize("attachment", [False, True])
+def test_windows_874_does_not_mask_corrupt_unicode(payload: bytes, attachment: bool):
+    """A truncated Unicode part still raises the usual decoding error."""
+    msg = EmailMessage()
+    if attachment:
+        msg.set_content("See attached.")
+        msg.add_attachment(payload, maintype="text", subtype="html", filename="notes.html")
+        next(msg.iter_attachments()).set_param("charset", "windows-874")
+    else:
+        msg.set_content(payload, maintype="text", subtype="plain", cte="base64")
+        msg.set_param("charset", "windows-874")
+
+    with pytest.raises(UnprocessableEntityError, match="decode failed"):
+        partition_email(file=io.BytesIO(msg.as_bytes()), process_attachments=True)
+
+
+@pytest.mark.parametrize(
     ("charset", "payload", "expected"),
     [
+        ("cp874", codecs.BOM_UTF16_LE + b"ABC", "\ufffd\ufffdABC"),
+        ("tis-620", codecs.BOM_UTF16_LE + b"ABC", "\ufffd\ufffdABC"),
+        ("iso-8859-11", codecs.BOM_UTF16_LE + b"ABC", "\ufffd\ufffdABC"),
         ("cp874", "รถ".encode("cp874"), "รถ"),
         ("tis-620", "รถ".encode("cp874"), "รถ"),
         ("iso-8859-11", "รถ".encode("cp874"), "รถ"),

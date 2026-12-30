@@ -139,9 +139,9 @@ def _declared_encoding(document: bytes, subtype: str) -> str | None:
 def _part_content(part: MIMEPart) -> str | bytes | Message:
     """Read MIME content, detecting text encoding if its charset name is unknown.
 
-    Plain text and HTML labelled `windows-874` are read as UTF-8 when valid, otherwise as
-    Windows-874. Explicit `cp874`, TIS-620 and ISO-8859-11 prefer Windows-874 even when the
-    bytes happen to form valid UTF-8.
+    For plain text and HTML labelled `windows-874`, a Unicode BOM takes precedence. Without
+    one, read valid UTF-8 first and otherwise use Windows-874. Explicit `cp874`, TIS-620 and
+    ISO-8859-11 still prefer Windows-874 even if the bytes happen to form valid UTF-8.
 
     Korean mail clients label text written in code page 949 as `ks_c_5601-1987` or `euc-kr`.
     Python reads those labels as strict EUC-KR (KS X 1001), which lacks most Hangul syllables
@@ -179,7 +179,7 @@ def _part_content(part: MIMEPart) -> str | bytes | Message:
     ):
         payload = part.get_payload(decode=True)
         if isinstance(payload, bytes):
-            return decode_thai_text(payload, *thai_codecs)
+            return decode_thai_text(payload, *thai_codecs, strict_bom=True)
 
     is_text = part.get_content_maintype() == "text"
     superset = _windows_superset(charset) if is_text and charset else None

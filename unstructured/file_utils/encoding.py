@@ -115,6 +115,25 @@ def _decode(byte_data: bytes, encoding: str, final: bool) -> str:
     return codecs.getincrementaldecoder(encoding)().decode(byte_data, final=False)
 
 
+def _bom_encoding(byte_data: bytes) -> str | None:
+    """Return the Unicode encoding identified by a byte order mark, if present."""
+    # UTF-32 must precede UTF-16: their little-endian BOMs share a prefix.
+    return next(
+        (
+            encoding
+            for bom, encoding in (
+                (codecs.BOM_UTF32_LE, "utf-32"),
+                (codecs.BOM_UTF32_BE, "utf-32"),
+                (codecs.BOM_UTF8, "utf-8-sig"),
+                (codecs.BOM_UTF16_LE, "utf-16"),
+                (codecs.BOM_UTF16_BE, "utf-16"),
+            )
+            if byte_data.startswith(bom)
+        ),
+        None,
+    )
+
+
 def detect_file_encoding(
     filename: str = "",
     file: Optional[Union[bytes, IO[bytes]]] = None,
@@ -140,21 +159,7 @@ def detect_file_encoding(
     else:
         raise FileNotFoundError("No filename nor file were specified")
 
-    # UTF-32 must precede UTF-16: their little-endian BOMs share a prefix.
-    bom_encoding = next(
-        (
-            encoding
-            for bom, encoding in (
-                (codecs.BOM_UTF32_LE, "utf-32"),
-                (codecs.BOM_UTF32_BE, "utf-32"),
-                (codecs.BOM_UTF8, "utf-8-sig"),
-                (codecs.BOM_UTF16_LE, "utf-16"),
-                (codecs.BOM_UTF16_BE, "utf-16"),
-            )
-            if byte_data.startswith(bom)
-        ),
-        None,
-    )
+    bom_encoding = _bom_encoding(byte_data)
     encoding = bom_encoding
     # -- Pure ASCII keeps its detected `ascii` label. NUL is excluded because BOM-less UTF-16/32
     # -- pads ASCII characters with NUL bytes, which UTF-8 also accepts.
@@ -316,8 +321,8 @@ def lookup_html_codec(encoding: str) -> str:
 def thai_header_codecs(charset: str) -> tuple[str, str] | None:
     """Preferred and fallback codecs for a Thai HTTP or MIME charset.
 
-    Python does not recognize `windows-874`, so that label gets the UTF-8 fallback for unknown
-    charsets first. Keep explicit `cp874` and other known Thai labels distinct: the bytes for
+    Python does not recognize `windows-874`, so keep Unicode detection for that label.
+    Keep explicit `cp874` and other known Thai labels distinct: the bytes for
     Thai "รถ" also spell "ö" in UTF-8.
     """
     label = format_encoding_str(charset).strip()
@@ -332,8 +337,17 @@ def thai_header_codecs(charset: str) -> tuple[str, str] | None:
     return None
 
 
-def decode_thai_text(content: bytes, preferred: str, fallback: str) -> str:
-    """Use the fallback for the whole payload if any byte fails strict decoding."""
+def decode_thai_text(content: bytes, preferred: str, fallback: str, *, strict_bom: bool) -> str:
+    """Honor a BOM for the UTF-8-first label before trying the legacy fallback.
+
+    Malformed Unicode in email raises the same error as file detection. HTTP responses
+    keep their replacement behavior unless the caller specified an explicit encoding.
+    """
+    if preferred == "utf-8-sig" and (encoding := _bom_encoding(content)):
+        if strict_bom:
+            return detect_file_encoding(file=content)[1]
+        return content.decode(encoding, errors="replace")
+
     try:
         return content.decode(preferred)
     except UnicodeDecodeError:
@@ -371,8 +385,8 @@ def read_response_text(
     """Return the body of an HTTP `response` as text.
 
     An explicit `encoding` is decoded strictly, as `read_txt_file()` does. Otherwise the charset
-    declared in the Content-Type header is used. HTML labelled `windows-874` is read as UTF-8
-    when valid, otherwise as Windows-874. TIS-620 and ISO-8859-11 prefer Windows-874 punctuation.
+    declared in the Content-Type header is used. HTML labelled `windows-874` uses a Unicode BOM
+    first, then UTF-8 if valid, then CP874. TIS-620 and ISO-8859-11 prefer Windows-874 punctuation.
 
     When the header declares no charset, `requests` reads any `text/*` type as ISO-8859-1 (the
     RFC 2616 default), which turns UTF-8 into mojibake. A body that is valid UTF-8 is read as
@@ -394,7 +408,7 @@ def read_response_text(
         return response.text
 
     if is_html and declared_charset and (thai_codecs := thai_header_codecs(declared_charset)):
-        return decode_thai_text(response.content, *thai_codecs)
+        return decode_thai_text(response.content, *thai_codecs, strict_bom=False)
 
     if not declared_charset:
         try:

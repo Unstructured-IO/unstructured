@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import codecs
 import io
 import os
 import pathlib
@@ -448,14 +449,35 @@ def test_partition_html_prefers_the_thai_http_charset_to_the_meta_tag(
     assert [e.text for e in elements] == [f"ราคา: 5 {expected}"]
 
 
-@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
+@pytest.mark.parametrize(
+    ("bom", "encoding"),
+    [
+        (b"", "utf-8"),
+        (codecs.BOM_UTF8, "utf-8"),
+        (codecs.BOM_UTF16_LE, "utf-16-le"),
+        (codecs.BOM_UTF16_BE, "utf-16-be"),
+        (codecs.BOM_UTF32_LE, "utf-32-le"),
+        (codecs.BOM_UTF32_BE, "utf-32-be"),
+    ],
+)
 @pytest.mark.parametrize("text", ["Café", "สวัสดี"])
-def test_partition_html_reads_utf8_labelled_windows_874(safe_get_: Mock, encoding: str, text: str):
+def test_partition_html_reads_unicode_labelled_windows_874(
+    safe_get_: Mock, bom: bytes, encoding: str, text: str
+):
     safe_get_.return_value = http_response(
-        f"<p>{text}</p>".encode(encoding), "text/html; charset=Windows-874"
+        bom + f"<p>{text}</p>".encode(encoding), "text/html; charset=Windows-874"
     )
 
     assert partition_html(url="https://example.com")[0].text == text
+
+
+def test_partition_html_keeps_readable_text_in_truncated_windows_874_response(safe_get_: Mock):
+    """An HTTP response still uses replacement characters for undecodable bytes."""
+    safe_get_.return_value = http_response(
+        codecs.BOM_UTF16_LE + "Café".encode("utf-16-le") + b"A", "text/html; charset=windows-874"
+    )
+
+    assert partition_html(url="https://example.com")[0].text == "Café\ufffd"
 
 
 @pytest.mark.parametrize("charset", ["cp874", "tis-620", "iso-8859-11"])
