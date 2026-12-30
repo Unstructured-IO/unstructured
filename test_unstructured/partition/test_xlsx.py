@@ -162,7 +162,7 @@ def test_partition_xlsx_reads_each_cell_as_written(
         assert not trailing
         rows.append(("-1e+23", "", "", "", "", "", "", "", ""))
 
-    assert table.text == " ".join(cell for row in rows for cell in row if cell)
+    assert table.text == "\n\n".join(" ".join(cell for cell in row if cell) for row in rows)
     if infer_table_structure:
         html_rows = [
             "<tr>" + "".join(f"<td>{cell}</td>" if cell else "<td/>" for cell in row) + "</tr>"
@@ -217,7 +217,7 @@ def test_partition_xlsx_keeps_a_repeated_header_label_as_written(
     )
 
     assert table.text == (
-        "Code Amount Unnamed: 2 Amount Amount.1 1.5 2 1.5 A-1 12.30 x 14.10 00001 a b c"
+        "Code Amount Unnamed: 2 Amount Amount.1 1.5 2 1.5\n\nA-1 12.30 x 14.10 00001 a b c"
     )
     assert table.metadata.text_as_html == (
         "<table><tr><td>Code</td><td>Amount</td><td>Unnamed: 2</td><td>Amount</td>"
@@ -236,7 +236,7 @@ def test_partition_xlsx_keeps_a_repeated_header_label_when_a_later_row_is_wider_
 
     (table,) = partition_xlsx(file=stream, include_header=True)
 
-    assert table.text == "Amount Amount Unnamed: 2 1 2 3 4 5"
+    assert table.text == "Amount Amount Unnamed: 2\n\n1 2\n\n3 4 5"
 
 
 @pytest.mark.parametrize("find_subtable", [True, False])
@@ -250,7 +250,7 @@ def test_partition_xlsx_leaves_a_missing_date_empty_under_a_header(find_subtable
 
     (table,) = partition_xlsx(file=stream, find_subtable=find_subtable, include_header=True)
 
-    assert table.text == "Invoice Paid on Amount INV-1 2024-01-05 1200 INV-2 980"
+    assert table.text == "Invoice Paid on Amount\n\nINV-1 2024-01-05 1200\n\nINV-2 980"
     assert table.metadata.text_as_html == (
         "<table><tr><td>Invoice</td><td>Paid on</td><td>Amount</td></tr>"
         "<tr><td>INV-1</td><td>2024-01-05</td><td>1200</td></tr>"
@@ -274,7 +274,7 @@ def test_xlsx_keeps_exact_integer_tokens_distinct_from_scientific_numbers(find_s
                 data = data.replace(b"<v>12345</v>", b"<v>99999999999999991611392</v>")
             target.writestr(entry, data)
     (table,) = partition_xlsx(file=modified, find_subtable=find_subtable, include_header=True)
-    assert table.text == "Integer Reading 99999999999999991611392 1e+23"
+    assert table.text == "Integer Reading\n\n99999999999999991611392 1e+23"
     assert table.metadata.text_as_html == (
         "<table><tr><td>Integer</td><td>Reading</td></tr>"
         "<tr><td>99999999999999991611392</td><td>1e+23</td></tr></table>"
@@ -288,7 +288,7 @@ def test_partition_xlsx_from_filename():
     assert len(elements) == 4
 
     assert clean_extra_whitespace(elements[0].text) == EXPECTED_TITLE
-    assert clean_extra_whitespace(elements[1].text) == EXPECTED_TEXT_XLSX
+    assert elements[1].text == EXPECTED_TEXT_XLSX
     assert elements[1].metadata.text_as_html == EXPECTED_TABLE_XLSX
     assert elements[1].metadata.page_number == 1
     assert elements[1].metadata.filetype == EXPECTED_FILETYPE
@@ -321,7 +321,7 @@ def test_partition_xlsx_from_filename_with_metadata_filename():
     assert sum(isinstance(element, Table) for element in elements) == 2
     assert sum(isinstance(element, Title) for element in elements) == 2
     assert clean_extra_whitespace(elements[0].text) == EXPECTED_TITLE
-    assert clean_extra_whitespace(elements[1].text) == EXPECTED_TEXT_XLSX
+    assert elements[1].text == EXPECTED_TEXT_XLSX
     assert elements[0].metadata.filename == "test"
 
 
@@ -345,7 +345,7 @@ def test_partition_xlsx_from_filename_with_header():
     assert len(elements) == 2
     assert all(isinstance(e, Table) for e in elements)
     e = elements[0]
-    assert e.text == "Stanley Cups Unnamed: 1 Unnamed: 2 " + EXPECTED_TEXT_XLSX
+    assert e.text == "Stanley Cups Unnamed: 1 Unnamed: 2\n\n" + EXPECTED_TEXT_XLSX
     assert e.metadata.text_as_html is not None
 
 
@@ -356,7 +356,7 @@ def test_partition_xlsx_from_file():
     assert sum(isinstance(element, Table) for element in elements) == 2
     assert len(elements) == 4
     assert clean_extra_whitespace(elements[0].text) == EXPECTED_TITLE
-    assert clean_extra_whitespace(elements[1].text) == EXPECTED_TEXT_XLSX
+    assert elements[1].text == EXPECTED_TEXT_XLSX
     assert elements[1].metadata.text_as_html == EXPECTED_TABLE_XLSX
     assert elements[1].metadata.page_number == 1
     assert elements[1].metadata.filetype == EXPECTED_FILETYPE
@@ -389,7 +389,7 @@ def test_partition_xlsx_reads_a_stream_that_cannot_seek():
     assert sum(isinstance(element, Table) for element in elements) == 2
     assert len(elements) == 4
     assert clean_extra_whitespace(elements[0].text) == EXPECTED_TITLE
-    assert clean_extra_whitespace(elements[1].text) == EXPECTED_TEXT_XLSX
+    assert elements[1].text == EXPECTED_TEXT_XLSX
     assert elements[1].metadata.text_as_html == EXPECTED_TABLE_XLSX
 
 
@@ -415,7 +415,7 @@ def test_partition_xlsx_from_file_like_object_with_name():
     assert sum(isinstance(element, Table) for element in elements) == 2
     assert len(elements) == 4
     assert clean_extra_whitespace(elements[0].text) == EXPECTED_TITLE
-    assert clean_extra_whitespace(elements[1].text) == EXPECTED_TEXT_XLSX
+    assert elements[1].text == EXPECTED_TEXT_XLSX
     assert elements[1].metadata.text_as_html == EXPECTED_TABLE_XLSX
     assert elements[1].metadata.page_number == 1
     assert elements[1].metadata.filetype == EXPECTED_FILETYPE
@@ -427,7 +427,7 @@ def test_partition_xlsx_from_file_with_metadata_filename():
         elements = partition_xlsx(file=f, metadata_filename="test", include_header=False)
 
     assert sum(isinstance(element, Table) for element in elements) == 2
-    assert clean_extra_whitespace(elements[1].text) == EXPECTED_TEXT_XLSX
+    assert elements[1].text == EXPECTED_TEXT_XLSX
     assert elements[1].metadata.filename == "test"
 
 
@@ -438,7 +438,7 @@ def test_partition_xlsx_from_file_with_header():
     assert len(elements) == 2
     assert all(isinstance(e, Table) for e in elements)
     e = elements[0]
-    assert e.text == "Stanley Cups Unnamed: 1 Unnamed: 2 " + EXPECTED_TEXT_XLSX
+    assert e.text == "Stanley Cups Unnamed: 1 Unnamed: 2\n\n" + EXPECTED_TEXT_XLSX
     assert e.metadata.text_as_html is not None
 
 
@@ -476,7 +476,7 @@ def test_partition_xlsx_reads_a_workbook_with_cell_styles_openpyxl_rejects(
     )
     expected = partition_xlsx(file_path, find_subtable=find_subtable)
     # -- a date and a number are told apart only by the number format --
-    assert expected[0].text == "Order Date Units A1 2026-03-01 00:00:00 46082"
+    assert expected[0].text == "Order Date Units\n\nA1 2026-03-01 00:00:00 46082"
     file = _replace_in_styles(file_path, element, replacement)
     with pytest.raises((IndexError, TypeError, ValueError)):
         openpyxl.load_workbook(file)
@@ -505,7 +505,7 @@ def test_partition_xlsx_keeps_a_custom_date_format_when_openpyxl_rejects_the_cel
     elements = partition_xlsx(file=_replace_in_styles(file_path, "fills", "<fills><fill/></fills>"))
 
     text = elements[0].text
-    assert text.startswith("Order Date Price A1 2026-03-01")
+    assert text.startswith("Order Date Price\n\nA1 2026-03-01")
     assert text.endswith(" 46082")
 
 
@@ -539,7 +539,7 @@ def test_partition_xlsx_reads_dates_when_a_cell_style_has_alternate_versions(tmp
 
     elements = partition_xlsx(file=file)
 
-    assert elements[0].text == "Order Date Units A1 2026-03-01 00:00:00 46082"
+    assert elements[0].text == "Order Date Units\n\nA1 2026-03-01 00:00:00 46082"
 
 
 def test_partition_xlsx_still_raises_when_the_cell_styles_are_not_the_problem(tmp_path: Path):
@@ -556,7 +556,7 @@ def test_partition_xlsx_reads_xls_whose_workbook_stream_ends_in_padding():
     elements = partition_xlsx(example_doc_path("xlwt-padded-workbook.xls"))
 
     assert [(type(e).__name__, e.text) for e in elements] == [
-        ("Table", "Fruit Count Apple 3 Pear 7")
+        ("Table", "Fruit Count\n\nApple 3\n\nPear 7")
     ]
     assert elements[0].metadata.page_name == "Fruit"
 
@@ -623,32 +623,32 @@ def test_partition_xlsx_metadata_language_from_filename():
 
 def test_partition_xlsx_subtables():
     assert partition_xlsx("example-docs/xlsx-subtable-cases.xlsx") == [
-        Table("a b c d e"),
+        Table("a b\n\nc d e"),
         ListItem("f"),
         Title("a"),
-        Table("b c d e"),
+        Table("b c\n\nd e"),
         Title("a"),
         Title("b"),
-        Table("c d e f"),
-        Table("a b c d"),
+        Table("c d\n\ne f"),
+        Table("a b\n\nc d"),
         ListItem("2. e"),
-        Table("a b c d"),
+        Table("a b\n\nc d"),
         Title("e"),
         Title("f"),
         Title("a"),
-        Table("b c d e"),
+        Table("b c\n\nd e"),
         Title("f"),
         Title("a"),
         Title("b"),
-        Table("c d e f"),
+        Table("c d\n\ne f"),
         Title("g"),
         Title("a"),
-        Table("b c d e"),
+        Table("b c\n\nd e"),
         Title("f"),
         Title("g"),
         Title("a"),
         Title("b"),
-        Table("c d e f"),
+        Table("c d\n\ne f"),
         Title("g"),
         Title("h"),
         Table("a b c"),
@@ -696,7 +696,7 @@ def test_partition_xlsx_generated_dense_table_preserves_text_and_html(tmp_path: 
 
     elements = partition_xlsx(str(xlsx_path))
 
-    assert elements == [Table("Team Location Stanley Cups Blues STL 1 Flyers PHI 2")]
+    assert elements == [Table("Team Location Stanley Cups\n\nBlues STL 1\n\nFlyers PHI 2")]
     assert elements[0].metadata.text_as_html == (
         "<table>"
         "<tr><td>Team</td><td>Location</td><td>Stanley Cups</td></tr>"
@@ -719,7 +719,7 @@ def test_partition_xlsx_generated_sparse_far_edge_cells_preserves_text_and_html(
 
     elements = partition_xlsx(str(xlsx_path))
 
-    assert elements == [Title("Far Edge Title"), Table("Key Value answer 42")]
+    assert elements == [Title("Far Edge Title"), Table("Key Value\n\nanswer 42")]
     assert elements[1].metadata.text_as_html == (
         "<table><tr><td>Key</td><td>Value</td></tr><tr><td>answer</td><td>42</td></tr></table>"
     )
@@ -748,12 +748,12 @@ def test_partition_xlsx_generated_separated_blocks_and_single_cell_rows(tmp_path
 
     assert elements == [
         Title("North Report"),
-        Table("Region Revenue North 100"),
+        Table("Region Revenue\n\nNorth 100"),
         Title("Reviewed"),
         Title("South Report"),
-        Table("Region Revenue EU 200"),
+        Table("Region Revenue\n\nEU 200"),
         Title("Approved"),
-        Table("A B C D 1 2 3 4"),
+        Table("A B C D\n\n1 2 3 4"),
     ]
     assert elements[1].metadata.text_as_html == (
         "<table><tr><td>Region</td><td>Revenue</td></tr><tr><td>North</td><td>100</td></tr></table>"
@@ -872,7 +872,7 @@ def test_partition_xlsx_keeps_cell_text_that_pandas_reads_as_missing_by_default(
 
     (table,) = partition_xlsx(file=file)
 
-    assert table.text == "Item Status Pear N/A Fig NA Plum null Kiwi None"
+    assert table.text == "Item Status\n\nPear N/A\n\nFig NA\n\nPlum null\n\nKiwi None"
     assert "<td>N/A</td>" in table.metadata.text_as_html
 
 
@@ -888,11 +888,12 @@ def test_partition_xlsx_with_find_subtables_False_emits_one_Table_element_per_wo
     elements = partition_xlsx("example-docs/stanley-cups.xlsx", find_subtable=False)
     assert elements == [
         Table(
-            "Stanley Cups Team Location Stanley Cups Blues STL 1 Flyers PHI 2 Maple Leafs TOR 13"
+            "Stanley Cups\n\nTeam Location Stanley Cups\n\nBlues STL 1\n\nFlyers PHI 2\n\n"
+            "Maple Leafs TOR 13"
         ),
         Table(
-            "Stanley Cups Since 67 Team Location Stanley Cups Blues STL 1 Flyers PHI 2 Maple"
-            " Leafs TOR 0"
+            "Stanley Cups Since 67\n\nTeam Location Stanley Cups\n\nBlues STL 1\n\nFlyers PHI 2\n\n"
+            "Maple Leafs TOR 0"
         ),
     ]
 
@@ -915,7 +916,7 @@ def test_partition_xlsx_emits_no_element_for_a_blank_worksheet(
         file=file, find_subtable=find_subtable, infer_table_structure=infer_table_structure
     )
 
-    assert elements == [Table("Team Cups Blues 1")]
+    assert elements == [Table("Team Cups\n\nBlues 1")]
     assert elements[0].metadata.page_name == "Data"
     assert elements[0].metadata.page_number == 2
 
@@ -938,11 +939,12 @@ def test_partition_xlsx_with_find_subtables_False_and_infer_table_structure_Fals
     )
     assert elements == [
         Table(
-            "Stanley Cups Team Location Stanley Cups Blues STL 1 Flyers PHI 2 Maple Leafs TOR 13"
+            "Stanley Cups\n\nTeam Location Stanley Cups\n\nBlues STL 1\n\nFlyers PHI 2\n\n"
+            "Maple Leafs TOR 13"
         ),
         Table(
-            "Stanley Cups Since 67 Team Location Stanley Cups Blues STL 1 Flyers PHI 2 Maple"
-            " Leafs TOR 0"
+            "Stanley Cups Since 67\n\nTeam Location Stanley Cups\n\nBlues STL 1\n\nFlyers PHI 2\n\n"
+            "Maple Leafs TOR 0"
         ),
     ]
     assert all(e.metadata.text_as_html is None for e in elements)
@@ -969,7 +971,7 @@ def test_partition_xlsx_reads_a_line_break_or_tab_in_a_cell_as_whitespace(
 
     (table,) = partition_xlsx(file_path, find_subtable=find_subtable, include_header=include_header)
 
-    assert table.text == "Item Notes Widget first line second line Gadget A a b"
+    assert table.text == "Item Notes\n\nWidget first line second line\n\nGadget A a b"
     assert table.metadata.text_as_html is not None
     assert "\\n" not in table.metadata.text_as_html
     assert "\\t" not in table.metadata.text_as_html
@@ -984,19 +986,19 @@ def test_partition_xlsx_reads_a_line_break_or_tab_in_a_cell_as_whitespace(
         # -- literal backslash sequences stay literal beside real line breaks and tabs --
         (
             {(1, 1): "A", (1, 2): "B", (2, 1): "a\nb\tc", (2, 2): r"path\nfile\tname"},
-            r"A B a b c path\nfile\tname",
+            "A B\n\na b c path\\nfile\\tname",
             r"<tr><td>a b c</td><td>path\nfile\tname</td></tr>",
         ),
         # -- a cell holding only a line break renders as an empty cell --
         (
             {(1, 1): "A", (1, 2): "B", (2, 1): "x", (2, 2): "\n"},
-            "A B x",
+            "A B\n\nx",
             "<tr><td>x</td><td/></tr>",
         ),
         # -- a wrapped header cell is joined with a space like a body cell --
         (
             {(1, 1): "Unit\nprice", (1, 2): "Qty", (2, 1): "3", (2, 2): "4"},
-            "Unit price Qty 3 4",
+            "Unit price Qty\n\n3 4",
             "<tr><td>Unit price</td><td>Qty</td></tr>",
         ),
     ],
@@ -1623,7 +1625,7 @@ def test_partition_xlsx_writes_a_date_without_a_time(
 
     (table,) = partition_xlsx(file_path, find_subtable=find_subtable)
 
-    assert table.text == "Date Paid 2026-01-02 5 6 2026-01-03 7"
+    assert table.text == "Date Paid\n\n2026-01-02 5\n\n6\n\n2026-01-03 7"
     assert table.metadata.text_as_html == (
         "<table><tr><td>Date</td><td>Paid</td></tr><tr><td>2026-01-02</td><td>5</td></tr>"
         "<tr><td/><td>6</td></tr><tr><td>2026-01-03</td><td>7</td></tr></table>"
@@ -1654,7 +1656,7 @@ def test_partition_xlsx_keeps_the_time_of_a_point_in_time(
 
     (table,) = partition_xlsx(file_path)
 
-    assert table.text == f"When Paid {value:%Y-%m-%d %H:%M:%S} 5"
+    assert table.text == f"When Paid\n\n{value:%Y-%m-%d %H:%M:%S} 5"
 
 
 def test_partition_xlsx_does_not_parse_a_number_format_longer_than_excel_allows(tmp_path: Path):
@@ -1665,7 +1667,7 @@ def test_partition_xlsx_does_not_parse_a_number_format_longer_than_excel_allows(
     (table,) = partition_xlsx(file_path)
 
     assert table.text == (
-        "Date Paid 2026-01-01 00:00:00 1 2026-01-02 00:00:00 2 2026-01-03 00:00:00 3"
+        "Date Paid\n\n2026-01-01 00:00:00 1\n\n2026-01-02 00:00:00 2\n\n2026-01-03 00:00:00 3"
     )
 
 
@@ -1686,7 +1688,7 @@ def test_partition_xlsx_reads_a_date_whose_style_is_not_in_the_workbook(tmp_path
 
     (table,) = partition_xlsx(broken_file_path)
 
-    assert table.text == "Date Paid 2026-01-02 00:00:00 5"
+    assert table.text == "Date Paid\n\n2026-01-02 00:00:00 5"
 
 
 def test_partition_xlsx_parses_each_number_format_once(
@@ -1705,7 +1707,7 @@ def test_partition_xlsx_parses_each_number_format_once(
 
     (table,) = partition_xlsx(file_path)
 
-    assert table.text == "Date Paid 2026-01-01 1 2026-01-02 2 2026-01-03 3"
+    assert table.text == "Date Paid\n\n2026-01-01 1\n\n2026-01-02 2\n\n2026-01-03 3"
     assert parsed == ["dd/mm/yyyy"]
 
 
