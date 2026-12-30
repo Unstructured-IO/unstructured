@@ -176,10 +176,23 @@ def read_delimited_table(
 
     def read(codec: str | None) -> pd.DataFrame:
         sep = delimiter(codec) if callable(delimiter) else delimiter
+        count_cells = partial(
+            check_cell_count,
+            delimiter=sep,
+            encoding=codec,
+            header=header == 0,
+            skip_sep_line=skip_sep_line,
+        )
+        # -- the limit is applied first, so a file over it is not read to its end --
         with open_source() as file:
-            n_columns = check_cell_count(
-                file, sep, codec, header=header == 0, skip_sep_line=skip_sep_line
+            n_columns = count_cells(file)
+        with open_source() as file:
+            skip_initial_space = _quoted_cells_follow_spaces(
+                file, sep, codec, skip_sep_line=skip_sep_line
             )
+        if skip_initial_space:
+            with open_source() as file:
+                n_columns = count_cells(file, skip_initial_space=True)
         with open_source() as file:
             return read_delimited_text(
                 file,
@@ -188,6 +201,7 @@ def read_delimited_table(
                 encoding=codec,
                 n_columns=n_columns,
                 skip_sep_line=skip_sep_line,
+                skip_initial_space=skip_initial_space,
             )
 
     codec = encoding
@@ -215,6 +229,7 @@ def read_delimited_text(
     encoding: str | None,
     n_columns: int | None = None,
     skip_sep_line: bool = False,
+    skip_initial_space: bool = False,
 ) -> pd.DataFrame:
     """Read delimited text from `file` into a data-frame, with each lone "\r" made a "\n".
 
@@ -234,16 +249,18 @@ def read_delimited_text(
     every record is read whole and a shorter one is padded with empty cells. A header is then the
     first row, labeled the way Pandas labels a header row, and a repeated label is restored as
     written the same way `_restore_repeated_header_labels()` restores it.
+
+    With `skip_initial_space`, spaces at the start of a cell are skipped, so the quotes in
+    `1, "Doe, Jane"` hold one cell. `check_cell_count()` must be given the same value.
     """
     reader = _LoneCarriageReturnReader(file, encoding, skip_sep_line=skip_sep_line)
     # -- each cell is read as the text the file holds: by default Pandas empties a cell that says
     # -- "N/A", "NULL" or "None", turns a column of whole numbers with one empty cell into floats
     # -- (12 reads "12.0") and drops the leading zeros of a code such as "007" --
-    # -- spaces after a delimiter are skipped, so the quotes in `1, "Doe, Jane"` hold one cell --
     cells_as_written: dict[str, Any] = {
         "dtype": str,
         "keep_default_na": False,
-        "skipinitialspace": True,
+        "skipinitialspace": skip_initial_space,
     }
     # -- the first non-blank line is peeked once for the sniff, the way it always has been: the
     # -- sample the sniff joins is a whole record of any size, so it is passed as a temporary
@@ -275,21 +292,30 @@ def read_delimited_text(
     dataframe = dataframe.fillna("")
     if n_columns is None:
         return _restore_repeated_header_labels(
-            dataframe, first_line=first_line, sep=sep, header=header
+            dataframe,
+            first_line=first_line,
+            sep=sep,
+            header=header,
+            skip_initial_space=skip_initial_space,
         )
 
     if header is None:
         return dataframe
     header_cells = dataframe.iloc[0].tolist()
     labels = _header_labels(header_cells, sep)
-    fields = _repeated_header_fields(first_line, sep)
+    fields = _repeated_header_fields(first_line, sep, skip_initial_space)
     if fields is not None and _is_header_record(fields, header_cells):
         labels = [cell if cell != "" else label for cell, label in zip(header_cells, labels)]
     return dataframe.iloc[1:].set_axis(labels, axis=1)
 
 
 def _restore_repeated_header_labels(
-    dataframe: pd.DataFrame, *, first_line: str, sep: str, header: int | None
+    dataframe: pd.DataFrame,
+    *,
+    first_line: str,
+    sep: str,
+    header: int | None,
+    skip_initial_space: bool,
 ) -> pd.DataFrame:
     """Give `dataframe` the header labels the file holds where Pandas has renamed a repeated one.
 
@@ -303,7 +329,7 @@ def _restore_repeated_header_labels(
     """
     if header != 0:
         return dataframe
-    fields = _repeated_header_fields(first_line, sep)
+    fields = _repeated_header_fields(first_line, sep, skip_initial_space)
     if fields is None or len(fields) != len(dataframe.columns):
         return dataframe
     dataframe.columns = [
@@ -312,7 +338,9 @@ def _restore_repeated_header_labels(
     return dataframe
 
 
-def _repeated_header_fields(first_line: str, sep: str) -> list[str] | None:
+def _repeated_header_fields(
+    first_line: str, sep: str, skip_initial_space: bool
+) -> list[str] | None:
     """The fields of the header record in `first_line` when a label repeats in it, else `None`.
 
     `first_line` is the first line the read itself would not skip, peeked by
@@ -323,9 +351,9 @@ def _repeated_header_fields(first_line: str, sep: str) -> list[str] | None:
     """
     if len(sep) != 1 or not first_line:
         return None
-    if not _record_is_complete(first_line, sep):
+    if not _record_is_complete(first_line, sep, skip_initial_space):
         return None
-    fields = _split_header_record(first_line, sep)
+    fields = _split_header_record(first_line, sep, skip_initial_space)
     labels = [field for field in fields if field != ""]
     if len(labels) == len(set(labels)):
         return None
@@ -378,7 +406,7 @@ def _is_skippable_blank_line(line: str, *, delimiter: str) -> bool:
     return delimiter not in line and '"' not in line and not line.strip(" \t\n\r")
 
 
-def _record_is_complete(line: str, sep: str) -> bool:
+def _record_is_complete(line: str, sep: str, skip_initial_space: bool = False) -> bool:
     """Whether `line` holds a whole delimited record, with no quoted field left open in it.
 
     A quoted header cell holding a line break spans physical lines, so the first line alone
@@ -400,7 +428,7 @@ def _record_is_complete(line: str, sep: str) -> bool:
                 continue
             else:
                 continue
-        if at_field_start and char == " ":
+        if skip_initial_space and at_field_start and char == " ":
             continue
         if at_field_start and char == '"':
             in_quotes, at_field_start = True, False
@@ -411,14 +439,14 @@ def _record_is_complete(line: str, sep: str) -> bool:
     return not in_quotes or quote_pending
 
 
-def _split_header_record(line: str, sep: str) -> list[str]:
+def _split_header_record(line: str, sep: str, skip_initial_space: bool = False) -> list[str]:
     """The fields of `line`, split the way the csv module would split them, without its limit.
 
     The record is whole within the line, as `_record_is_complete()` has checked, so no field
     spans lines and the only line ending is the one the line ends with, which is not field text.
-    Spaces at the start of a field are skipped, a field is opened by a quote only at its start, a
-    pair of quotes inside a quoted field is one literal quote, and a character after the quote
-    closing a field is literal text of it.
+    A field is opened by a quote only at its start, a pair of quotes inside a quoted field is one
+    literal quote, and a character after the quote closing a field is literal text of it. With
+    `skip_initial_space`, spaces at the start of a field are skipped.
 
     Splitting the record here rather than through the csv module keeps the restored labels the
     same whatever the process-wide field-size limit happens to be: `csv.reader` raises on a
@@ -451,7 +479,7 @@ def _split_header_record(line: str, sep: str) -> list[str]:
             else:
                 field.append(char)
                 continue
-        if at_field_start and char == " ":
+        if skip_initial_space and at_field_start and char == " ":
             continue
         if at_field_start and char == '"':
             in_quotes, at_field_start = True, False
@@ -493,6 +521,77 @@ def _header_labels(cells: list[str], sep: str) -> list[str]:
     return [str(label) for label in columns.columns]
 
 
+def _quoted_cells_follow_spaces(
+    file: IO[bytes], delimiter: str | None, encoding: str | None, *, skip_sep_line: bool = False
+) -> bool:
+    """Whether `file` writes quoted cells after spaces, as in `1, "Doe, Jane"`.
+
+    True when at least one quote follows the spaces at the start of a cell and each such quote is
+    closed on its own line, at the end of the cell. A quote that is not, or that is alone in its
+    cell like a ditto mark, is text, and taking it for an opening quote could join cells or rows
+    that are separate. One such quote, or a quote still open at the end of the file, makes the
+    answer False.
+    """
+    reader = _LoneCarriageReturnReader(
+        file, encoding, errors="replace", skip_sep_line=skip_sep_line
+    )
+    if delimiter is None:
+        delimiter = reader.sniff_delimiter()
+    not_space = re.compile("[^ ]")
+    found = False
+    in_quotes = quote_pending = False
+    at_field_start, after_spaces = True, False
+    opening = False  # -- a quote after spaces has opened a cell with no text yet --
+    must_end = False  # -- a cell quoted after spaces has closed, so only spaces may follow --
+
+    for chunk in map(_normalize_line_endings, reader.iter_chunks()):
+        i, n = 0, len(chunk)
+        while i < n:
+            if quote_pending:
+                quote_pending = False
+                if chunk[i] == '"':  # -- `""` is a literal quote --
+                    i += 1
+                    continue
+                in_quotes, must_end = False, after_spaces
+            if opening:
+                match = not_space.search(chunk, i)
+                if match is None:
+                    break
+                if match[0] == delimiter:  # -- the quote is alone in its cell --
+                    return False
+                opening = False
+            if in_quotes:
+                quote = chunk.find('"', i)
+                if after_spaces and chunk.find("\n", i, n if quote < 0 else quote) >= 0:
+                    return False
+                if quote < 0:
+                    break
+                quote_pending, i = True, quote + 1
+                continue
+            if must_end:
+                match = not_space.search(chunk, i)
+                if match is None:
+                    break
+                if match[0] not in (delimiter, "\n"):
+                    return False
+                must_end, i = False, match.start()
+
+            quote = chunk.find('"', i)
+            unquoted = chunk[i:] if quote < 0 else chunk[i:quote]
+            if text := unquoted.rstrip(" "):
+                at_field_start, after_spaces = text[-1] in (delimiter, "\n"), False
+            after_spaces = after_spaces or len(text) < len(unquoted)
+            if quote < 0:
+                break
+            if at_field_start:
+                in_quotes, opening = True, after_spaces
+                found = found or after_spaces
+            at_field_start, i = False, quote + 1
+
+    # -- a quote ending the file closes its cell --
+    return found and (quote_pending or not in_quotes)
+
+
 def check_cell_count(
     file: IO[bytes],
     delimiter: str | None,
@@ -500,6 +599,7 @@ def check_cell_count(
     *,
     header: bool = False,
     skip_sep_line: bool = False,
+    skip_initial_space: bool = False,
 ) -> int | None:
     """Return the required width override when a later record is wider than the first.
 
@@ -542,7 +642,7 @@ def check_cell_count(
     chunks = (_normalize_line_endings(chunk) for chunk in reader.iter_chunks())
 
     first_width, chunks = _first_record_width(
-        chunks, delimiter, python_engine, max_cells, raise_limit_exceeded
+        chunks, delimiter, python_engine, max_cells, raise_limit_exceeded, skip_initial_space
     )
     if not first_width:
         return None
@@ -552,7 +652,12 @@ def check_cell_count(
         # Keep the header path's allowance for blank lines ahead of the first two data records.
         for _ in range(2):
             width, chunks = _first_record_width(
-                chunks, delimiter, python_engine, max_cells, raise_limit_exceeded
+                chunks,
+                delimiter,
+                python_engine,
+                max_cells,
+                raise_limit_exceeded,
+                skip_initial_space,
             )
             if not width:
                 return n_cols if n_cols > first_width else None
@@ -560,7 +665,7 @@ def check_cell_count(
             if n_rows * n_cols > max_cells:
                 raise_limit_exceeded(n_rows, n_cols)
 
-    widths = _RecordWidths(delimiter)
+    widths = _RecordWidths(delimiter, skip_initial_space)
     for chunk in chunks:
         if not chunk:
             continue
@@ -882,18 +987,26 @@ def _normalize_line_endings(text: str) -> str:
 _CSV_DELIMITERS = ",;|"
 _SNIFFED_DELIMITERS = _CSV_DELIMITERS + "\t"
 
-# A quote opens a field at the start of a record or after a possible delimiter, with or without
-# spaces before it. Doubled quotes stay inside the field. A sample can end partway through a
-# quoted field that spans lines.
+# A quote opens a field at the start of a record or after a possible delimiter. Doubled quotes
+# stay inside the field. A sample can end partway through a quoted field that spans lines. After
+# spaces, a quote opens a field only when it is not alone in it and closes it on the same line.
+_DELIMITER_CLASS = re.escape(_SNIFFED_DELIMITERS)
 _QUOTED_SAMPLE_FIELD = re.compile(
-    rf'(?<![^{re.escape(_SNIFFED_DELIMITERS)}\r\n])( *)"[^"]*(?:""[^"]*)*("|\Z)'
+    rf"(?<![^{_DELIMITER_CLASS}\r\n])"
+    r'(?:"[^"]*(?:""[^"]*)*("|\Z)'
+    rf'|( +)"(?! *[{_DELIMITER_CLASS}])[^"\r\n]*(?:""[^"\r\n]*)*"'
+    rf"(?= *(?:[{_DELIMITER_CLASS}\r\n]|\Z)))"
 )
 
 
 def _delimiter_sample(text: str) -> str:
     """Hide quoted cell contents from Sniffer's character-frequency heuristic."""
     text = text.lstrip("\ufeff")
-    return _QUOTED_SAMPLE_FIELD.sub(r'\1"x\2', text) if '"' in text else text
+
+    def masked(match: re.Match[str]) -> str:
+        return f'{match[2]}"x"' if match[2] else f'"x{match[1]}'
+
+    return _QUOTED_SAMPLE_FIELD.sub(masked, text) if '"' in text else text
 
 
 # -- a cell holding one number, such as "2", "1,5" or "$1,234", or no text at all --
@@ -970,15 +1083,17 @@ def _first_record_width(
     python_engine: bool,
     max_cells: int,
     raise_limit_exceeded: Callable[[int, int], NoReturn],
+    skip_initial_space: bool = False,
 ) -> tuple[int, Iterator[str]]:
     """The field count of the first non-blank record, and the chunks that follow it.
 
-    Follows the quoting rules Pandas applies: a `"` opens a quoted field only at the start of a
-    field, after any spaces, `""` inside a quoted field is a literal quote, and delimiters and
-    newlines inside a quoted field are part of the field. A record with no delimiter is blank when
-    Pandas skips it: for its C engine when it has no quote and only spaces and tabs; for its Python
-    engine when its one field's value, quoted or not, is empty or only `str.isspace()` characters.
-    The count is 0 when there is no non-blank record. The limit is applied to the record alone.
+    Follows the quoting rules Pandas applies by default: a `"` opens a quoted field only at the
+    start of a field, `""` inside a quoted field is a literal quote, and delimiters and newlines
+    inside a quoted field are part of the field. A record with no delimiter is blank when Pandas
+    skips it: for its C engine when it has no quote and only spaces and tabs; for its Python engine
+    when its one field's value, quoted or not, is empty or only `str.isspace()` characters. The
+    count is 0 when there is no non-blank record. The limit is applied to the record alone. With
+    `skip_initial_space`, spaces at the start of a field are skipped.
     """
     is_blank = str.isspace if python_engine else (lambda text: not text.strip(" \t"))
     special = re.compile(f"[{re.escape(delimiter)}\n]")
@@ -1008,7 +1123,7 @@ def _first_record_width(
                 quote_pending, i = True, j + 1
                 continue
 
-            if at_field_start and chunk[i] == " ":
+            if skip_initial_space and at_field_start and chunk[i] == " ":
                 i += 1
                 continue
 
@@ -1093,17 +1208,18 @@ class _RecordWidths:
     """The field count of the widest record in text fed to it chunk by chunk.
 
     Starts at the beginning of a record and follows the quoting rules of `_first_record_width()`:
-    a `"` opens a quoted field only at the start of a field, after any spaces, `""` inside a quoted
-    field is a literal quote, and delimiters and newlines inside a quoted field are part of the
-    field. Blank lines need no rule of their own: a blank line is one field, which is never wider
-    than the first, non-blank, record.
+    a `"` opens a quoted field only at the start of a field, `""` inside a quoted field is a
+    literal quote, and delimiters and newlines inside a quoted field are part of the field. Blank
+    lines need no rule of their own: a blank line is one field, which is never wider than the
+    first, non-blank, record.
 
     Text outside quotes is measured a line at a time with `str.count()`, so the scan takes a step
     for each line and each quote rather than for each field.
     """
 
-    def __init__(self, delimiter: str):
+    def __init__(self, delimiter: str, skip_initial_space: bool = False):
         self._delimiter = delimiter
+        self._skip_initial_space = skip_initial_space
         self._completed_rows = 0
         self.row_count = 0
         self._widest = 0
@@ -1151,7 +1267,8 @@ class _RecordWidths:
                 self._completed_rows += 1
             if i < end:
                 n_delimiters += chunk.count(delimiter, i, end)
-                if text := chunk[i:end].rstrip(" "):
+                text = chunk[i:end].rstrip(" ") if self._skip_initial_space else chunk[i:end]
+                if text:
                     at_field_start = text[-1] == delimiter
                 i = end
             if quote >= 0:  # -- a quote anywhere but at the start of a field is literal text --

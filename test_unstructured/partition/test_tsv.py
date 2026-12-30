@@ -680,6 +680,18 @@ def test_partition_tsv_reads_a_line_break_in_a_quoted_cell_as_whitespace_not_an_
     )
 
 
+@pytest.mark.parametrize("include_header", [True, False])
+def test_partition_tsv_reads_a_quoted_cell_after_a_space_as_one_cell(include_header: bool):
+    data = b'id\t name\t note\n1\t "Doe\tJane"\t ok\n'
+
+    element = partition_tsv(file=io.BytesIO(data), include_header=include_header)[0]
+
+    assert element.metadata.text_as_html == (
+        "<table><tr><td>id</td><td>name</td><td>note</td></tr>"
+        "<tr><td>1</td><td>Doe Jane</td><td>ok</td></tr></table>"
+    )
+
+
 def test_partition_tsv_reads_a_repeated_header_label_as_written(tmp_path: Path):
     file_path = tmp_path / "repeated-labels.tsv"
     file_path.write_text("name\tname\tage\nAlice\tBob\t30\n")

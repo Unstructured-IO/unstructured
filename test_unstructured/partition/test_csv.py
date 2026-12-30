@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import bz2
+import contextlib
 import csv
 import gzip
 import io
@@ -42,6 +43,7 @@ from test_unstructured.unit_utils import (
     skip_if_parser_drops_control_characters,
 )
 from unstructured.chunking.title import chunk_by_title
+from unstructured.common.html_table import HtmlTable
 from unstructured.documents.elements import Table
 from unstructured.errors import UnprocessableEntityError
 from unstructured.file_utils.encoding import EncodingDetectionWarning
@@ -53,6 +55,7 @@ from unstructured.partition.csv import (
     _read_whole_lines,
     check_cell_count,
     partition_csv,
+    read_delimited_table,
     read_delimited_text,
 )
 from unstructured.partition.tsv import partition_tsv
@@ -1338,11 +1341,10 @@ def test_partition_csv_keeps_an_empty_header_record_off_the_data_rows(tmp_path: 
             "<table><tr><td>id</td><td>name</td><td>note</td></tr>"
             "<tr><td>1</td><td>Doe, Jane</td><td>ok</td></tr></table>",
         ),
-        # -- a line break in the quoted cell does not end the row --
+        # -- a cell quoted without a space before it can still span lines --
         (
-            b'id,  note\n1,  "line one\nline two"\n',
-            "<table><tr><td>id</td><td>note</td></tr>"
-            "<tr><td>1</td><td>line one line two</td></tr></table>",
+            b'"line one\nline two", "a, b"\n',
+            "<table><tr><td>line one line two</td><td>a, b</td></tr></table>",
         ),
         # -- another delimiter in the quoted cells is not taken for the one of the file --
         (
@@ -1365,7 +1367,87 @@ def test_partition_csv_reads_a_quoted_cell_after_a_space_as_one_cell(
     assert element.metadata.text_as_html == expected_html
 
 
-def test_the_header_record_splitter_agrees_with_the_csv_module():
+@pytest.mark.parametrize("include_header", [True, False])
+@pytest.mark.parametrize("sep", [",", "\t"])
+@pytest.mark.parametrize(
+    ("rows", "expected_rows"),
+    [
+        # -- an unclosed quote --
+        (['A|1| "', "B|2|x"], [["A", "1", '"'], ["B", "2", "x"]]),
+        # -- two quotes on separate rows, which would otherwise join the rows --
+        (['A|1| "', 'B|2| "'], [["A", "1", '"'], ["B", "2", '"']]),
+        # -- two quotes in the same row --
+        (['A| "| "', "B|2|x"], [["A", '"', '"'], ["B", "2", "x"]]),
+        # -- text after the second quote --
+        (['A|1| "big" one', "B|2|x"], [["A", "1", '"big" one'], ["B", "2", "x"]]),
+        # -- a quoted cell in the same file --
+        (['A|1| "x"', 'B|2| "', 'C|3| "'], [["A", "1", '"x"'], ["B", "2", '"'], ["C", "3", '"']]),
+    ],
+)
+def test_a_quote_after_a_space_that_is_not_closed_on_its_line_is_text(
+    rows: list[str], expected_rows: list[list[str]], sep: str, include_header: bool
+):
+    data = "\n".join(["item| qty| note", *rows, ""]).replace("|", sep).encode()
+    partitioner = partition_csv if sep == "," else partition_tsv
+
+    (table,) = partitioner(file=io.BytesIO(data), include_header=include_header)
+
+    html = HtmlTable.from_html_text(table.metadata.text_as_html)
+    assert [list(row.iter_cell_texts()) for row in html.iter_rows()] == [
+        ["item", "qty", "note"],
+        *expected_rows,
+    ]
+
+
+@pytest.mark.parametrize("chunk_size", [1, 3, 1 << 16])
+@pytest.mark.parametrize("sep", [",", None])
+@pytest.mark.parametrize(
+    ("data", "expected"),
+    [
+        (b'a, "b, c"\n', True),
+        (b'a, "b ""c"""  , d\r\n', True),
+        (b'a, "b"', True),
+        (b' "a, b", c\n', True),
+        (b'"a, ""b"", c",d\n', False),
+        (b'"a\n, ""b"", c", "d"\n', True),
+        (b'a, b "c"\n', False),
+        (b'a,"b"\n', False),
+        (b'a, "b\nc", d\n', False),
+        (b'a, " , ", d\n', False),
+        (b'a, "b"\nc, "', False),
+        (b'a, "b"\nc,"d', False),
+        (b"a, b\n", False),
+    ],
+)
+def test_quoted_cells_follow_spaces_only_when_each_is_closed_on_its_line(
+    data: bytes, expected: bool, sep: str | None, chunk_size: int, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(csv_module, "_CSV_CHUNK_CHARS", chunk_size)
+
+    assert csv_module._quoted_cells_follow_spaces(io.BytesIO(data), sep, None) is expected
+
+
+@pytest.mark.parametrize("header", [0, None])
+def test_read_delimited_table_reads_a_quoted_cell_after_a_space_with_a_sniffed_delimiter(
+    header: int | None,
+):
+    data = b'"a;b"; "c;d"\n1; "e;f"\n'
+
+    frame = read_delimited_table(
+        lambda: contextlib.nullcontext(io.BytesIO(data)),
+        delimiter=None,
+        header=header,
+        encoding=None,
+    )
+
+    rows = frame.values.tolist()
+    if header == 0:
+        rows.insert(0, list(frame.columns))
+    assert rows == [["a;b", "c;d"], ["1", "e;f"]]
+
+
+@pytest.mark.parametrize("skip_initial_space", [True, False])
+def test_the_header_record_splitter_agrees_with_the_csv_module(skip_initial_space: bool):
     # -- the header record is split for restoration by an in-module scanner, so the labels do
     # -- not depend on the csv module's process-wide field-size limit; over every record that
     # -- scanner can be reached with (whole within one line, so no field spans lines) it splits
@@ -1377,10 +1459,11 @@ def test_the_header_record_splitter_agrees_with_the_csv_module():
             for chars in itertools.product(alphabet, repeat=length):
                 for suffix in ("", "\n", "\r\n"):
                     line = "".join(chars) + suffix
-                    if not csv_module._record_is_complete(line, sep):
+                    if not csv_module._record_is_complete(line, sep, skip_initial_space):
                         continue
-                    assert csv_module._split_header_record(line, sep) == next(
-                        csv.reader([line], delimiter=sep, skipinitialspace=True), no_record
+                    assert csv_module._split_header_record(line, sep, skip_initial_space) == next(
+                        csv.reader([line], delimiter=sep, skipinitialspace=skip_initial_space),
+                        no_record,
                     )
 
 
@@ -1449,7 +1532,7 @@ def test_partition_csv_does_not_split_an_oversized_sniffed_header(
 
     element = partition_csv(file=io.BytesIO(text.encode()), include_header=True)[0]
 
-    assert sniff.call_count == 2
+    assert sniff.call_count == 3
     assert all(call.args[0].startswith("name\t") for call in sniff.call_args_list)
     split.assert_not_called()
     expected_second = "name.1" if duplicate else "other"
@@ -1655,11 +1738,12 @@ def test_partition_csv_counts_the_cells_of_a_wide_record_after_the_first(
     read_csv_.assert_not_called()
 
 
-def _random_csv(rng: random.Random) -> tuple[bytes, list[list[str]]]:
+def _random_csv(rng: random.Random, skip_initial_space: bool) -> tuple[bytes, list[list[str]]]:
     """A CSV file of random records, and the cells Pandas reads from each record.
 
     Fields mix plain and quoted text, quoted delimiters, line breaks and doubled quotes, a quote
-    inside an unquoted field, and text after the closing quote; records are separated by "\n" or
+    inside an unquoted field, and text after the closing quote, with fields that start with spaces
+    when `skip_initial_space` is True; records are separated by "\n" or
     "\r\n", with blank lines between them and sometimes a byte-order mark first.
     """
     fields: list[tuple[str, str]] = [  # -- (as written, as read) --
@@ -1670,10 +1754,10 @@ def _random_csv(rng: random.Random) -> tuple[bytes, list[list[str]]]:
         ('"say ""hi"""', 'say "hi"'),
         ('x"y', 'x"y'),
         ('"ab"cd', "abcd"),
-        (' "c,d"', "c,d"),
-        ('  x"y', 'x"y'),
         ('""', ""),
     ]
+    if skip_initial_space:
+        fields += [(' "c,d"', "c,d"), ('  x"y', 'x"y')]
     newline = rng.choice(["\n", "\r\n"])
     lines: list[str] = []
     records: list[list[str]] = []
@@ -1690,17 +1774,23 @@ def _random_csv(rng: random.Random) -> tuple[bytes, list[list[str]]]:
 
 
 @pytest.mark.parametrize("chunk_size", [1, 3, 1 << 16])
+@pytest.mark.parametrize("skip_initial_space", [True, False])
 @pytest.mark.parametrize("seed", range(25))
 def test_check_cell_count_measures_the_widest_record_pandas_reads(
-    seed: int, chunk_size: int, monkeypatch: pytest.MonkeyPatch
+    seed: int, skip_initial_space: bool, chunk_size: int, monkeypatch: pytest.MonkeyPatch
 ):
-    data, records = _random_csv(random.Random(seed))
+    data, records = _random_csv(random.Random(seed), skip_initial_space)
     widest = max(map(len, records))
     monkeypatch.setattr(csv_module, "_CSV_CHUNK_CHARS", chunk_size)
 
-    n_columns = check_cell_count(io.BytesIO(data), ",", None)
+    n_columns = check_cell_count(io.BytesIO(data), ",", None, skip_initial_space=skip_initial_space)
     frame = read_delimited_text(
-        io.BytesIO(data), sep=",", header=None, encoding=None, n_columns=n_columns
+        io.BytesIO(data),
+        sep=",",
+        header=None,
+        encoding=None,
+        n_columns=n_columns,
+        skip_initial_space=skip_initial_space,
     )
 
     assert n_columns == (widest if widest > len(records[0]) else None)
