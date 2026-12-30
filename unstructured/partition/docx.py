@@ -575,6 +575,19 @@ class DocxPartitionerOptions:
         return self
 
 
+def _alt_chunk_size(element: Element) -> int:
+    """Charge repeated anchors for text, rendered markup and embedded link/image data."""
+    metadata = element.metadata
+    return (
+        len(element.text or "")
+        + len(metadata.text_as_html or "")
+        + sum(len(url or "") for url in metadata.link_urls or ())
+        + sum(len(text or "") for text in metadata.link_texts or ())
+        + len(metadata.image_url or "")
+        + len(metadata.image_base64 or "")
+    )
+
+
 class _DocxPartitioner:
     """Provides `.partition()` for MS-Word 2007+ (.docx) files."""
 
@@ -698,8 +711,7 @@ class _DocxPartitioner:
                 self._alt_chunk_elements[part] = parsed
                 if parsed is not None:
                     self._alt_chunk_sizes[part] = sum(
-                        len(element.text or "") + len(element.metadata.text_as_html or "")
-                        for element in parsed
+                        _alt_chunk_size(element) for element in parsed
                     )
             source = self._alt_chunk_elements[part]
         else:
@@ -708,7 +720,7 @@ class _DocxPartitioner:
         if source is None or len(source) > self._alt_chunk_budget or size > self._alt_chunk_chars:
             if not self._alt_chunk_warned:
                 logging.warning(
-                    "Skipping DOCX altChunk exceeding document element, character or part byte budget"
+                    "Skipping DOCX altChunk exceeding element, character or part byte budget"
                 )
                 self._alt_chunk_warned = True
             return
@@ -756,7 +768,7 @@ class _DocxPartitioner:
             elements: list[Element] = []
             remaining = self._alt_chunk_chars
             for element in _HtmlPartitioner.iter_elements(options):
-                remaining -= len(element.text or "") + len(element.metadata.text_as_html or "")
+                remaining -= _alt_chunk_size(element)
                 if remaining < 0 or len(elements) >= self._alt_chunk_budget:
                     # Budgets only decrease. Cache a rejection, never a partial import.
                     return None

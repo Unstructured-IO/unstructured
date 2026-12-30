@@ -348,6 +348,7 @@ def test_table_chunks_bound_zero_rowspans_to_their_original_row_groups(
         kwargs["text"] = html
     else:
         partition = partition_docx
+        kwargs["include_image_alt_text"] = True
         kwargs["file"] = BytesIO(document_with_chunk(html=html.encode()))
 
     elements = partition(**kwargs)
@@ -619,3 +620,28 @@ def test_recursive_import_keeps_surrounding_paragraphs(mocker):
     )
     elements = partition_docx(file=BytesIO(document_with_chunk()), languages=["eng"])
     assert [e.text for e in elements] == ["Before imported content", "After imported content"]
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_import_image_alt_text_in_standalone_and_table_images(enabled):
+    html = (
+        b'<img src="plot.png" alt="Chart">'
+        b'<table><tr><td>Data</td><td><img src="cell.png" alt="Legend"></td></tr></table>'
+    )
+    elements = partition_docx(
+        file=BytesIO(document_with_chunk(html=html)),
+        include_image_alt_text=enabled,
+        languages=["eng"],
+    )
+    table = next(e for e in elements if isinstance(e, Table))
+    assert "Data" in table.text
+    assert ("Legend" in table.text) is enabled
+    assert any(e.text == "Chart" for e in elements) is enabled
+
+
+def test_repeated_link_is_charged_for_its_destination(monkeypatch):
+    url = "https://example.org/" + "a" * 1000
+    monkeypatch.setenv("DOCX_ALT_CHUNK_MAX_CHARS", str(len(url) + 20))
+    payload = document_with_chunk(html=f'<p><a href="{url}">Link</a></p>'.encode(), repeated=True)
+    elements = partition_docx(file=BytesIO(payload), languages=["eng"])
+    assert [e.metadata.link_urls for e in elements if e.text == "Link"] == [[url]]
