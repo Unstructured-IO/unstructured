@@ -2446,6 +2446,42 @@ def test_partition_docx_renders_arabic_letter_number_formats(
     ]
 
 
+@pytest.mark.parametrize(
+    ("num_fmt", "start", "expected_labels"),
+    [
+        ("ganada", 1, ["가.", "나.", "다.", "라."]),
+        ("ganada", 11, ["카.", "타.", "파.", "하."]),
+        ("chosung", 1, ["ㄱ.", "ㄴ.", "ㄷ.", "ㄹ."]),
+        ("chosung", 11, ["ㅋ.", "ㅌ.", "ㅍ.", "ㅎ."]),
+    ],
+)
+def test_partition_docx_renders_korean_letter_number_formats(
+    tmp_path, num_fmt: str, start: int, expected_labels: list[str]
+):
+    numbering_xml = _single_definition_numbering(_lvl_xml(0, num_fmt, "%1.", start=start))
+    path = _numbered_docx(
+        tmp_path, [(f"항목 {n}", 1, 0) for n in range(4)], numbering_xml=numbering_xml
+    )
+
+    elements = partition_docx(path)
+
+    assert [e.text for e in elements] == [
+        f"{label} 항목 {n}" for n, label in enumerate(expected_labels)
+    ]
+
+
+@pytest.mark.parametrize("num_fmt", ["ganada", "chosung"])
+def test_partition_docx_leaves_out_a_korean_letter_label_past_the_last_letter(
+    tmp_path, num_fmt: str
+):
+    numbering_xml = _single_definition_numbering(_lvl_xml(0, num_fmt, "%1.", start=15))
+    path = _numbered_docx(tmp_path, [("항목", 1, 0)], numbering_xml=numbering_xml)
+
+    elements = partition_docx(path)
+
+    assert [e.text for e in elements] == ["항목"]
+
+
 def test_partition_docx_falls_back_to_plain_text_for_a_number_format_it_cannot_render(tmp_path):
     numbering_xml = _single_definition_numbering(_lvl_xml(0, "japaneseCounting", "%1"))
     path = _numbered_docx(tmp_path, [("one", 1, 0), ("two", 1, 0)], numbering_xml=numbering_xml)

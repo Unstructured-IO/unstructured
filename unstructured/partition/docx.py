@@ -2638,6 +2638,8 @@ class _ListLabels:
             # -- Word also puts an invisible U+200C beside each letter, left out here --
             letters = _ARABIC_LETTERS[num_fmt]
             return letters[(value - 1) % 28] * ((value - 1) // 28 + 1)
+        if num_fmt in _KOREAN_LETTERS and 0 < value <= 14:
+            return _KOREAN_LETTERS[num_fmt][value - 1]
         if num_fmt in ("lowerRoman", "upperRoman") and 0 < value < 4000:
             roman = ""
             for numeral, size in _ROMAN_NUMERALS:
@@ -2667,6 +2669,12 @@ _MAX_LIST_NUMBER = 32767
 _ARABIC_LETTERS = {
     "arabicAlpha": "أبتثجحخدذرزسشصضطظعغفقكلمنهوي",
     "arabicAbjad": "أبجدهوزحطيكلمنسعفصقرشتثخذضظغ",
+}
+
+# -- the 14 basic Korean consonants, with the vowel "a" (ganada) and on their own (chosung) --
+_KOREAN_LETTERS = {
+    "ganada": "가나다라마바사아자차카타파하",
+    "chosung": "ㄱㄴㄷㄹㅁㅂㅅㅇㅈㅊㅋㅌㅍㅎ",
 }
 
 _ROMAN_NUMERALS = (
