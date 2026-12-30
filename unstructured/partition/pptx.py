@@ -714,7 +714,11 @@ class _PptxPartitioner:
 
                 for element in elements:
                     if self._opts.include_coordinates and element.metadata.coordinates is None:
-                        element.metadata.coordinates = self._shape_coordinates(shape)
+                        try:
+                            element.metadata.coordinates = self._shape_coordinates(shape)
+                        except (ValueError, ArithmeticError, PythonPptxError):
+                            # Geometry is optional. Preserve otherwise extractable content.
+                            element.metadata.coordinates = None
                     yield element
 
     def _shape_coordinates(self, shape: BaseShape) -> CoordinatesMetadata | None:

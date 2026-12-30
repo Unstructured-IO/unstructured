@@ -132,3 +132,20 @@ def test_title_inherits_rotation_from_layout():
     assert len(points) == len(expected)
     for actual, target in zip(points, expected):
         assert actual == pytest.approx(target)
+
+
+@pytest.mark.parametrize("attribute", ["cx", "cy"])
+def test_malformed_table_extent_does_not_drop_following_shapes(attribute):
+    prs = pptx.Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    table = slide.shapes.add_table(1, 1, Inches(1), Inches(1), Inches(2), Inches(1))
+    table.table.cell(0, 0).text = "Table content"
+    table._element.xfrm.ext.set(attribute, "invalid")
+    slide.shapes.add_textbox(Inches(1), Inches(3), Inches(3), Inches(1)).text = "After"
+    stream = io.BytesIO()
+    prs.save(stream)
+
+    elements = partition_pptx(file=stream, include_coordinates=True, languages=["eng"])
+    assert [e.text for e in elements] == ["Table content", "After"]
+    assert elements[0].metadata.coordinates is None
+    assert elements[1].metadata.coordinates is not None
