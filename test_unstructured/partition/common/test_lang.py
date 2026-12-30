@@ -267,6 +267,8 @@ def test_detect_languages_fallback_does_not_truncate_language_names():
     assert detect_languages("Hi there.", language_fallback=lambda _: ["Portuguese (Brazil)"]) == [
         "por"
     ]
+    assert detect_languages("Hi there.", language_fallback=lambda _: ["eng (US)"]) == ["eng"]
+    assert detect_languages("Hi there.", language_fallback=lambda _: ["por (Brazil)"]) == ["por"]
     assert detect_languages("Hi there.", language_fallback=lambda _: ["en-US"]) == ["eng"]
     assert detect_languages("Hi there.", language_fallback=lambda _: ["pt_BR"]) == ["por"]
 
@@ -276,6 +278,10 @@ def test_detect_languages_fallback_does_not_truncate_language_names():
     [
         (["Portuguese (Brazil)"], ["por"]),
         (["portuguese (brazil)"], ["por"]),
+        (["eng (US)"], ["eng"]),
+        (["por (Brazil)"], ["por"]),
+        (["en (US)"], ["eng"]),
+        (["pt (BR)"], ["por"]),
         (["English (United States)"], ["eng"]),
         (["Spanish (Mexico)"], ["spa"]),
         (["Chinese (Simplified)"], ["zho"]),
@@ -303,22 +309,27 @@ def test_detect_languages_rejects_invalid_qualified_names(
 
 
 def test_apply_lang_metadata_regional_names_explicit_and_fallback():
-    explicit = list(
-        apply_lang_metadata(
-            elements=[NarrativeText("First sentence."), NarrativeText("Second sentence.")],
-            languages=["Portuguese (Brazil)"],
+    for lang_input, expected in (
+        ("Portuguese (Brazil)", "por"),
+        ("eng (US)", "eng"),
+        ("por (Brazil)", "por"),
+    ):
+        explicit = list(
+            apply_lang_metadata(
+                elements=[NarrativeText("First sentence."), NarrativeText("Second sentence.")],
+                languages=[lang_input],
+            )
         )
-    )
-    assert [e.metadata.languages for e in explicit] == [["por"], ["por"]]
+        assert [e.metadata.languages for e in explicit] == [[expected], [expected]]
 
-    fallback = list(
-        apply_lang_metadata(
-            elements=[NarrativeText("Hi.")],
-            languages=["auto"],
-            language_fallback=lambda _: ["Portuguese (Brazil)"],
+        fallback = list(
+            apply_lang_metadata(
+                elements=[NarrativeText("Hi.")],
+                languages=["auto"],
+                language_fallback=lambda _, value=lang_input: [value],
+            )
         )
-    )
-    assert [e.metadata.languages for e in fallback] == [["por"]]
+        assert [e.metadata.languages for e in fallback] == [[expected]]
 
 
 def test_apply_lang_metadata_fallback_maps_tesseract_language_names_and_locales():

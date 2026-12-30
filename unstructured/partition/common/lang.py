@@ -418,17 +418,21 @@ def _resolve_language_object(lang: str) -> Optional[iso639.Language]:
     if language is not None:
         return language
 
-    # Preserve recognized language names followed by regional/script qualifiers
-    # (e.g. "Portuguese (Brazil)", "Chinese (Simplified)", "Portuguese - Brazil")
-    # without matching arbitrary 2-3 letter prefixes.
+    # Preserve recognized language names and codes followed by regional/script qualifiers
+    # (e.g. "Portuguese (Brazil)", "eng (US)", "por (Brazil)", "Portuguese - Brazil")
+    # without matching arbitrary 2-3 letter non-major codes like "not (a language)".
     for pattern in (_PARENTHETICAL_QUALIFIER_RE, _SEPARATOR_QUALIFIER_RE):
         match = pattern.match(stripped)
         if match:
             base = match.group(1).strip()
-            if len(base) > 3 or base.lower() in TESSERACT_LANGUAGES_AND_CODES:
-                language = _lookup_iso639_language(base)
-                if language is not None:
-                    return language
+            language = _lookup_iso639_language(base)
+            if language is not None and (
+                len(base) > 3
+                or base.lower() in TESSERACT_LANGUAGES_AND_CODES
+                or base.lower() in PYTESSERACT_LANG_CODES
+                or language.part1 is not None
+            ):
+                return language
 
     logger.warning(f"{stripped} is not a valid standard language code.")
     return None
