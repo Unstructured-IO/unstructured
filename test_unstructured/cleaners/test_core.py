@@ -697,6 +697,26 @@ def _grouped(text: str) -> list[str]:
             f"Compras e vendas.\n\n{_E_LIST}\n\n- Controle de estoque\ne custos",
             ["Compras e vendas.", *_E_LIST_ITEMS, "- Controle de estoque e custos"],
         ),
+        # -- only some of the bullets are misread: the first one is not --
+        (
+            f"{_E_WORDS}\n\n• Controle de estoque\n{_E_LIST}\n\n{_E_WORDS}",
+            [_E_WORDS, "• Controle de estoque", *_E_LIST_ITEMS, _E_WORDS],
+        ),
+        # -- only the first one is --
+        (
+            f"{_E_WORDS}\n\ne Planejamento do ano\n• Contas a pagar\n• Controle de estoque",
+            [_E_WORDS, "· Planejamento do ano", "• Contas a pagar", "• Controle de estoque"],
+        ),
+        # -- one of them is, with a blank line between the items --
+        (
+            f"{_E_WORDS}\n\n• Planejamento do ano\n\ne Contas a pagar\n\n• Estoque\n\n{_E_WORDS}",
+            [_E_WORDS, "• Planejamento do ano", "· Contas a pagar", "• Estoque", _E_WORDS],
+        ),
+        # -- a wrapped item with a real bullet, after the misread ones --
+        (
+            f"{_E_WORDS}\n\n• Estoque\n{_E_LIST}\n• Reunião com Ana\ne Maria",
+            [_E_WORDS, "• Estoque", *_E_LIST_ITEMS, "• Reunião com Ana e Maria"],
+        ),
     ],
 )
 def test_group_broken_paragraphs_finds_a_list_of_misread_bullets_among_words_e(
@@ -716,10 +736,21 @@ def test_group_broken_paragraphs_finds_a_list_of_misread_bullets_among_words_e(
         "A reunião contou com a presença de Ana\ne Maria, além de João, Pedro\ne Paulo.",
         # -- a wrapped item --
         "- Planejamento financeiro do ano\ne controle de custos",
+        # -- a wrapped item, with the word before a name --
+        "• Reunião com Ana\ne Maria",
     ],
 )
 def test_group_broken_paragraphs_keeps_the_word_e_at_the_start_of_lines(text: str):
     assert _grouped(f"{_E_WORDS}\n\n{text}") == [_E_WORDS, text.replace("\n", " ")]
+
+
+def test_group_broken_paragraphs_keeps_the_word_e_before_a_name_in_each_item_of_a_list():
+    text = f"{_E_WORDS}\n\n• Reunião com Ana\ne Maria\n• Almoço com João\ne Pedro"
+    assert _grouped(text) == [
+        _E_WORDS,
+        "• Reunião com Ana e Maria",
+        "• Almoço com João e Pedro",
+    ]
 
 
 @pytest.mark.parametrize("n_paragraphs", [1, 10])

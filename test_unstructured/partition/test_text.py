@@ -470,6 +470,26 @@ def test_partition_text_finds_a_list_of_misread_bullets_in_text_with_the_word_e(
     assert [type(e) for e in elements[1:]] == [ListItem, ListItem]
 
 
+def test_partition_text_finds_the_misread_bullets_of_a_list_that_also_has_real_ones():
+    text = (
+        "Resumo de compras e vendas e custos.\n"
+        "\n"
+        "• Planejamento financeiro do ano inteiro\n"
+        "e Contas a pagar do mês corrente\n"
+        "e Controle de estoque\n"
+    )
+
+    elements = partition_text(text=text)
+
+    assert [e.text for e in elements] == [
+        "Resumo de compras e vendas e custos.",
+        "Planejamento financeiro do ano inteiro",
+        "Contas a pagar do mês corrente",
+        "Controle de estoque",
+    ]
+    assert [type(e) for e in elements[1:]] == [ListItem, ListItem, ListItem]
+
+
 def test_partition_text_groups_broken_paragraphs():
     text = (
         "The big brown fox\n"

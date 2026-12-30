@@ -112,25 +112,42 @@ def clean_ligatures(text) -> str:
 
 
 def _restore_e_list_bullets(paragraphs: list[str]) -> list[str]:
-    """Replace the "e" with "·" in the paragraphs that are lists of misread bullets.
+    """Replace the "e" with "·" in the lists that have misread bullets.
 
-    pytesseract converts some bullet points to standalone "e" characters. A paragraph is such a list
-    when it starts with an "e" before a capital letter and has another line like that, or is next to
-    a paragraph that starts the same way. The rest of the text has no say in it. A line with an "e"
-    before a small letter is not touched, since it can continue an item: "e" is also a word.
+    pytesseract converts some bullet points to standalone "e" characters, in a whole list or only in
+    some of its items. An "e" before a capital letter is such a bullet in two cases, whatever the
+    rest of the text says:
+
+    - Its paragraph starts with one, and has another item or is next to a paragraph that starts with
+      an item. An item starts with a real bullet or with an "e" like that.
+    - It is in an item with a real bullet that has two or more lines like that.
+
+    A single line like that after a real bullet is not touched, since it can continue the item:
+    "e" is also a word, as in "• Reunião com Ana\\ne Maria". Nor is an "e" before a small letter.
     """
     paragraphs = [paragraph for paragraph in paragraphs if paragraph.strip()]
-    counts = [0]
+    item_counts = [0]
     for paragraph in paragraphs:
-        starts_as_item = E_LIST_ITEM_PATTERN.match(paragraph.strip())
-        counts.append(len(E_LIST_ITEM_PATTERN.findall(paragraph.strip())) if starts_as_item else 0)
-    counts.append(0)
-    return [
-        E_LIST_ITEM_PATTERN.sub("·", paragraph.strip())
-        if counts[i] and sum(counts[i - 1 : i + 2]) > 1
-        else paragraph
-        for i, paragraph in enumerate(paragraphs, start=1)
-    ]
+        lines = [line.strip() for line in paragraph.strip().split("\n")]
+        is_item = [bool(UNICODE_BULLETS_RE.match(x) or E_LIST_ITEM_PATTERN.match(x)) for x in lines]
+        item_counts.append(sum(is_item) if is_item[0] else 0)
+    item_counts.append(0)
+
+    restored: list[str] = []
+    for i, paragraph in enumerate(paragraphs, start=1):
+        stripped = paragraph.strip()
+        if E_LIST_ITEM_PATTERN.match(stripped):
+            if sum(item_counts[i - 1 : i + 2]) > 1:
+                paragraph = E_LIST_ITEM_PATTERN.sub("·", stripped)
+        elif item_counts[i]:
+            paragraph = "".join(
+                E_LIST_ITEM_PATTERN.sub("·", item)
+                if len(E_LIST_ITEM_PATTERN.findall(item)) > 1
+                else item
+                for item in BULLET_SPLIT_RE_0W.split(stripped)
+            )
+        restored.append(paragraph)
+    return restored
 
 
 def _has_e_bullets(text: str) -> bool:
