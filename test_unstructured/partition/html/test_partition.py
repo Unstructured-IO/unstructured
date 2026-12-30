@@ -448,16 +448,36 @@ def test_partition_html_prefers_the_thai_http_charset_to_the_meta_tag(
     assert [e.text for e in elements] == [f"ราคา: 5 {expected}"]
 
 
-def test_explicit_encoding_overrides_a_thai_http_charset(safe_get_: Mock):
-    """The caller can still correct a server's charset."""
-    text = "ราคา: 5 €"
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
+@pytest.mark.parametrize("text", ["Café", "สวัสดี"])
+def test_partition_html_reads_utf8_labelled_windows_874(safe_get_: Mock, encoding: str, text: str):
     safe_get_.return_value = http_response(
-        f"<p>{text}</p>".encode("utf-8"), "text/html; charset=windows-874"
+        f"<p>{text}</p>".encode(encoding), "text/html; charset=Windows-874"
     )
 
-    elements = partition_html(url="https://example.com", encoding="utf-8")
+    assert partition_html(url="https://example.com")[0].text == text
 
-    assert [e.text for e in elements] == [text]
+
+@pytest.mark.parametrize("charset", ["cp874", "tis-620", "iso-8859-11"])
+def test_partition_html_keeps_known_thai_charsets_when_bytes_are_also_utf8(
+    safe_get_: Mock, charset: str
+):
+    # -- The Thai word for car has the same bytes as UTF-8 "ö". --
+    safe_get_.return_value = http_response(
+        "<p>รถ</p>".encode("cp874"), f"text/html; charset={charset}"
+    )
+
+    assert partition_html(url="https://example.com")[0].text == "รถ"
+
+
+def test_explicit_encoding_overrides_a_thai_http_charset(safe_get_: Mock):
+    """The caller can disambiguate a Windows-874 response that is also valid UTF-8."""
+    safe_get_.return_value = http_response(
+        "<p>Label: รถ</p>".encode("cp874"), "text/html; charset=windows-874"
+    )
+
+    assert partition_html(url="https://example.com")[0].text == "Label: ö"
+    assert partition_html(url="https://example.com", encoding="cp874")[0].text == "Label: รถ"
 
 
 def test_partition_html_from_url_decodes_with_an_explicit_encoding(safe_get_: Mock):

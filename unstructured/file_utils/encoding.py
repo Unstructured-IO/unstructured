@@ -313,21 +313,31 @@ def lookup_html_codec(encoding: str) -> str:
     return codecs.lookup(encoding).name
 
 
-def thai_header_codec(charset: str) -> str | None:
-    """Return the declared Thai codec for an HTTP or MIME charset, if applicable."""
+def thai_header_codecs(charset: str) -> tuple[str, str] | None:
+    """Preferred and fallback codecs for a Thai HTTP or MIME charset.
+
+    Python does not recognize `windows-874`, so that label gets the UTF-8 fallback for unknown
+    charsets first. Keep explicit `cp874` and other known Thai labels distinct: the bytes for
+    Thai "รถ" also spell "ö" in UTF-8.
+    """
+    label = format_encoding_str(charset).strip()
+    if label == "windows-874":
+        return "utf-8-sig", "cp874"
     try:
-        codec = lookup_html_codec(format_encoding_str(charset))
+        codec = codecs.lookup(label).name
     except (LookupError, ValueError):
         return None
-    return codec if codec == "cp874" or HTML_CODEC_SUPERSETS.get(codec) == "cp874" else None
+    if codec == "cp874" or HTML_CODEC_SUPERSETS.get(codec) == "cp874":
+        return "cp874", codec
+    return None
 
 
-def decode_thai_text(content: bytes, codec: str) -> str:
-    """Prefer Windows-874 punctuation, falling back to the declared codec for undefined bytes."""
+def decode_thai_text(content: bytes, preferred: str, fallback: str) -> str:
+    """Use the fallback for the whole payload if any byte fails strict decoding."""
     try:
-        return content.decode("cp874")
+        return content.decode(preferred)
     except UnicodeDecodeError:
-        return content.decode(codec, errors="replace")
+        return content.decode(fallback, errors="replace")
 
 
 def _decode_as_html_declares(content: bytes) -> Optional[str]:
@@ -361,8 +371,8 @@ def read_response_text(
     """Return the body of an HTTP `response` as text.
 
     An explicit `encoding` is decoded strictly, as `read_txt_file()` does. Otherwise the charset
-    declared in the Content-Type header is used. For HTML, Thai charsets use the same
-    Windows-874 preference as a declaration in the page.
+    declared in the Content-Type header is used. HTML labelled `windows-874` is read as UTF-8
+    when valid, otherwise as Windows-874. TIS-620 and ISO-8859-11 prefer Windows-874 punctuation.
 
     When the header declares no charset, `requests` reads any `text/*` type as ISO-8859-1 (the
     RFC 2616 default), which turns UTF-8 into mojibake. A body that is valid UTF-8 is read as
@@ -383,8 +393,8 @@ def read_response_text(
     except (TypeError, ValueError):  # -- malformed charset parameter, which `requests` ignores --
         return response.text
 
-    if is_html and declared_charset and (codec := thai_header_codec(declared_charset)):
-        return decode_thai_text(response.content, codec)
+    if is_html and declared_charset and (thai_codecs := thai_header_codecs(declared_charset)):
+        return decode_thai_text(response.content, *thai_codecs)
 
     if not declared_charset:
         try:

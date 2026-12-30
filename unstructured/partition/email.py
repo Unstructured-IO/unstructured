@@ -33,7 +33,7 @@ from unstructured.file_utils.encoding import (
     find_html_declared_encoding,
     find_xml_declared_encoding,
     lookup_html_codec,
-    thai_header_codec,
+    thai_header_codecs,
 )
 from unstructured.file_utils.model import FileType
 from unstructured.logger import logger
@@ -139,8 +139,9 @@ def _declared_encoding(document: bytes, subtype: str) -> str | None:
 def _part_content(part: MIMEPart) -> str | bytes | Message:
     """Read MIME content, detecting text encoding if its charset name is unknown.
 
-    Thai plain text and HTML with a MIME charset of TIS-620, ISO-8859-11 or Windows-874
-    use Windows-874 when possible, just like HTML pages declaring these encodings.
+    Plain text and HTML labelled `windows-874` are read as UTF-8 when valid, otherwise as
+    Windows-874. Explicit `cp874`, TIS-620 and ISO-8859-11 prefer Windows-874 even when the
+    bytes happen to form valid UTF-8.
 
     Korean mail clients label text written in code page 949 as `ks_c_5601-1987` or `euc-kr`.
     Python reads those labels as strict EUC-KR (KS X 1001), which lacks most Hangul syllables
@@ -174,11 +175,11 @@ def _part_content(part: MIMEPart) -> str | bytes | Message:
     if (
         charset
         and part.get_content_type() in VALID_CONTENT_SOURCES
-        and (codec := thai_header_codec(charset))
+        and (thai_codecs := thai_header_codecs(charset))
     ):
         payload = part.get_payload(decode=True)
         if isinstance(payload, bytes):
-            return decode_thai_text(payload, codec)
+            return decode_thai_text(payload, *thai_codecs)
 
     is_text = part.get_content_maintype() == "text"
     superset = _windows_superset(charset) if is_text and charset else None

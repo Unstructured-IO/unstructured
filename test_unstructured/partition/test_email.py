@@ -418,6 +418,43 @@ def test_partition_email_reads_thai_text_in_the_declared_mime_charset(charset: s
     assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == text
 
 
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
+@pytest.mark.parametrize("subtype", ["plain", "html"])
+@pytest.mark.parametrize("text", ["Café", "สวัสดี"])
+def test_partition_email_reads_utf8_labelled_windows_874_in_body_and_attachment(
+    encoding: str, subtype: str, text: str
+):
+    content = (text if subtype == "plain" else f"<p>{text}</p>").encode(encoding)
+    filename = "notes.txt" if subtype == "plain" else "notes.html"
+    msg = EmailMessage()
+    msg.set_content(content, maintype="text", subtype=subtype, cte="base64")
+    msg.set_param("charset", "windows-874")
+    msg.add_attachment(content, maintype="text", subtype=subtype, filename=filename)
+    next(msg.iter_attachments()).set_param("charset", "windows-874")
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()), process_attachments=True)
+
+    assert [e.text for e in elements if e.metadata.filename != filename] == [text]
+    assert [e.text for e in elements if e.metadata.filename == filename] == [text]
+
+
+@pytest.mark.parametrize(
+    ("charset", "payload", "expected"),
+    [
+        ("cp874", "รถ".encode("cp874"), "รถ"),
+        ("tis-620", "รถ".encode("cp874"), "รถ"),
+        ("iso-8859-11", "รถ".encode("cp874"), "รถ"),
+        ("windows-874", b"\x81" + "รถ".encode("cp874"), "\ufffdรถ"),
+    ],
+)
+def test_thai_mime_charset_preserves_legacy_bytes(charset: str, payload: bytes, expected: str):
+    msg = EmailMessage()
+    msg.set_content(payload, maintype="text", subtype="plain", cte="base64")
+    msg.set_param("charset", charset)
+
+    assert partition_email(file=io.BytesIO(msg.as_bytes()))[0].text == expected
+
+
 @pytest.mark.parametrize("charset", ["tis-620", "windows-874"])
 def test_thai_mime_charset_takes_precedence_over_an_html_attachment_declaration(charset: str):
     """An attachment's MIME header takes priority over its own meta tag."""
