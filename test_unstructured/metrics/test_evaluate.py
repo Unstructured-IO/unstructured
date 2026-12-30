@@ -386,6 +386,31 @@ def test_get_mean_grouping_df_input(grouping: str, count_row: int, tmp_path):
     assert grouped_df[grouping].dropna().nunique() == count_row
 
 
+def test_get_mean_grouping_csv_input(tmp_path):
+    """A CSV report should expose the same grouping and metric columns as a TSV report."""
+    report = tmp_path / "metrics.csv"
+    DUMMY_DF_CCT.to_csv(report, index=False)
+
+    get_mean_grouping("connector", str(report), str(tmp_path), "text_extraction")
+
+    grouped = pd.read_csv(
+        tmp_path / "all-connector-agg-cct.tsv", sep="\t", header=[0, 1], index_col=0
+    )
+    assert grouped.loc["connector1", ("cct-accuracy", "mean")] == pytest.approx(0.903)
+
+
+def test_filter_metrics_csv_input(tmp_path):
+    """Only the metrics report has a header; the first filename in the filter is data."""
+    report = tmp_path / "metrics.csv"
+    DUMMY_DF_CCT.to_csv(report, index=False)
+    filenames = tmp_path / "filenames.csv"
+    DUMMY_DF_CCT["filename"].iloc[:2].to_csv(filenames, index=False, header=False)
+
+    filtered = filter_metrics(str(report), str(filenames), return_type="dataframe")
+
+    pd.testing.assert_frame_equal(filtered, DUMMY_DF_CCT.iloc[:2])
+
+
 @pytest.mark.skipif(is_in_docker, reason="Skipping this test in Docker container")
 def test_get_mean_grouping_tsv_input(tmp_path):
     output_dir = os.path.join(TESTING_FILE_DIR, UNSTRUCTURED_OUTPUT_DIRNAME)

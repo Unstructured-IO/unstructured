@@ -18,7 +18,7 @@ class HuggingFaceEmbeddingConfig(EmbeddingConfig):
     model_name: Optional[str] = Field(default="sentence-transformers/all-MiniLM-L6-v2")
     model_kwargs: Optional[dict] = Field(default_factory=lambda: {"device": "cpu"})
     encode_kwargs: Optional[dict] = Field(default_factory=lambda: {"normalize_embeddings": False})
-    cache_folder: Optional[dict] = Field(default=None)
+    cache_folder: Optional[str] = Field(default=None)
 
     @requires_dependencies(
         ["langchain_huggingface"],
@@ -39,10 +39,15 @@ class HuggingFaceEmbeddingEncoder(BaseEmbeddingEncoder):
     def get_exemplary_embedding(self) -> List[float]:
         return self.embed_query(query="Q")
 
+    def initialize(self):
+        pass
+
+    @property
     def num_of_dimensions(self):
         exemplary_embedding = self.get_exemplary_embedding()
         return np.shape(exemplary_embedding)
 
+    @property
     def is_unit_vector(self):
         exemplary_embedding = self.get_exemplary_embedding()
         return np.isclose(np.linalg.norm(exemplary_embedding), 1.0)

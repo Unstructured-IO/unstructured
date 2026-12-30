@@ -55,3 +55,10 @@ def test_filter_requires_exactly_one_selection_even_when_empty(include, exclude)
         filter_element_types(elements, include_element_types=include, exclude_element_types=exclude)
 
     assert next(elements).text == "Heading"
+
+
+def test_empty_string_include_preserves_exclusions():
+    body = NarrativeText("Body")
+    assert filter_element_types(
+        [Title("Heading"), body], include_element_types="", exclude_element_types=[Title]
+    ) == [body]
