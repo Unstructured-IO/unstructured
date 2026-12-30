@@ -7,15 +7,17 @@ from __future__ import annotations
 
 from copy import copy
 from functools import cached_property
-from itertools import chain, groupby
-from typing import Iterable, Iterator, Optional
+from itertools import groupby
+from typing import Callable, Iterable, Iterator, Optional
 
 from unstructured.chunking.base import (
     BoundaryPredicate,
     ChunkingOptions,
+    PreChunk,
     PreChunkCombiner,
     PreChunker,
     _iter_pre_chunk_outputs,
+    is_in_next_source_document,
     is_on_next_page,
     is_title,
 )
@@ -27,12 +29,16 @@ from unstructured.documents.elements import (
     TableChunk,
 )
 
+SECTION_TITLE_MAX_CHARS: int = 200
+"""Longest `.metadata.section_title`; a longer title is cut because every chunk repeats it."""
+
 
 def chunk_by_title(
     elements: Iterable[Element],
     *,
     combine_text_under_n_chars: Optional[int] = None,
     include_orig_elements: Optional[bool] = None,
+    include_section_title: Optional[bool] = None,
     max_characters: Optional[int] = None,
     max_tokens: Optional[int] = None,
     multipage_sections: Optional[bool] = None,
@@ -72,6 +78,13 @@ def chunk_by_title(
         chunking. Chunks split from an element larger than `SPLIT_ORIG_ELEMENTS_MAX_CHARS`
         (1,000,000 characters of text, HTML and image data) get no `.metadata.orig_elements`,
         since each of them would repeat the whole element.
+    include_section_title
+        Default: `False`. When `True`, set `.metadata.section_title` of each chunk to the text of
+        the `Title` element it falls under, including the second and later chunks of a section,
+        which do not contain that title. A chunk that combines several sections gets the title of
+        the first one; the others are in its text. The field is not set on a chunk that starts
+        before the first title of its source document. Only the first 200 characters of a longer
+        title are recorded. Chunk text and size do not change.
     max_characters
         Chunks elements text and text_as_html (if present) into chunks of length
         n characters (hard max). Mutually exclusive with `max_tokens`.
@@ -115,9 +128,10 @@ def chunk_by_title(
 
         Text on either side is chunked independently, without overlap across skipped elements.
         A passed-through element keeps its `parent_id` only if that parent was passed through
-        earlier. With `include_orig_elements=True`, a run containing only textless elements
-        also passes through, since no chunk can hold its originals. With
-        `include_orig_elements=False`, explicitly select `"Image"` to retain textless images.
+        earlier. With `include_orig_elements=True`, elements that produce no chunk also pass
+        through in order. These can include images next to tables, empty tables and page breaks
+        with no text. With `include_orig_elements=False`, select `"Image"` explicitly to keep
+        textless images.
     skip_table_chunking
         Default: `False`. When `True`, `Table` elements are passed through unchanged without
         being split into `TableChunk` elements, regardless of their size.
@@ -130,6 +144,7 @@ def chunk_by_title(
     opts = _ByTitleChunkingOptions.new(
         combine_text_under_n_chars=combine_text_under_n_chars,
         include_orig_elements=include_orig_elements,
+        include_section_title=include_section_title,
         max_characters=max_characters,
         max_tokens=max_tokens,
         multipage_sections=multipage_sections,
@@ -151,6 +166,7 @@ def iter_chunks_by_title(
     *,
     combine_text_under_n_chars: Optional[int] = None,
     include_orig_elements: Optional[bool] = None,
+    include_section_title: Optional[bool] = None,
     max_characters: Optional[int] = None,
     max_tokens: Optional[int] = None,
     multipage_sections: Optional[bool] = None,
@@ -193,6 +209,7 @@ def iter_chunks_by_title(
     opts = _ByTitleChunkingOptions.new(
         combine_text_under_n_chars=combine_text_under_n_chars,
         include_orig_elements=include_orig_elements,
+        include_section_title=include_section_title,
         max_characters=max_characters,
         max_tokens=max_tokens,
         multipage_sections=multipage_sections,
@@ -220,9 +237,10 @@ def _iter_chunks_by_title(
     elements: Iterable[Element], opts: _ByTitleChunkingOptions
 ) -> Iterator[Element]:
     """Lazy implementation of actual "by-title" chunking, shared with `_chunk_by_title`."""
+    section_titles = _SectionTitleTracker() if opts.include_section_title else None
     skip_types = opts.skip_element_types
     if not skip_types:
-        yield from _iter_section_chunks(elements, opts)
+        yield from _iter_section_chunks(elements, opts, section_titles)
         return
 
     def should_skip(element: Element) -> bool:
@@ -232,48 +250,106 @@ def _iter_chunks_by_title(
 
     # -- Keep only IDs, not the passed-through elements or their image payloads.
     passed_ids: set[str] = set()
+
+    def pass_through(element: Element) -> Element:
+        """Keep an original element, clearing any stale parent link on a copy."""
+        element_id = element.id
+        parent_id = element.metadata.parent_id
+        if parent_id is not None and parent_id not in passed_ids:
+            element = copy(element)
+            element.metadata = copy(element.metadata)
+            element.metadata.parent_id = None
+        passed_ids.add(element_id)
+        return element
+
+    on_empty = pass_through if opts.include_orig_elements else None
     for skip, group in groupby(elements, key=should_skip):
-        if not skip and opts.include_orig_elements:
-            skip, group = _check_textless_run(group)
         if not skip:
-            yield from _iter_section_chunks(group, opts)
+            yield from _iter_section_chunks(group, opts, section_titles, on_empty=on_empty)
             continue
 
         for element in group:
-            element_id = element.id
-            parent_id = element.metadata.parent_id
-            if parent_id is not None and parent_id not in passed_ids:
-                element = copy(element)
-                element.metadata = copy(element.metadata)
-                element.metadata.parent_id = None
-            passed_ids.add(element_id)
+            element = pass_through(element)
+            if section_titles is not None:
+                element = _with_section_title(element, section_titles.advance([element]))
             yield element
             del element
 
 
-def _check_textless_run(group: Iterator[Element]) -> tuple[bool, Iterator[Element]]:
-    """Return whether the run needs passing through and replay the prefix read to find out.
-
-    Look ahead only to the first chunkable element. A table can produce a chunk from HTML alone.
-    """
-    prefix: list[Element] = []
-    for element in group:
-        prefix.append(element)
-        if element.text.strip() or isinstance(element, Table):
-            # -- Pass the iterator so chain releases the prefix as soon as it is consumed.
-            return False, chain(iter(prefix), group)
-    return True, iter(prefix)
-
-
 def _iter_section_chunks(
-    elements: Iterable[Element], opts: _ByTitleChunkingOptions
+    elements: Iterable[Element],
+    opts: _ByTitleChunkingOptions,
+    section_titles: Optional[_SectionTitleTracker],
+    *,
+    on_empty: Callable[[Element], Element] | None = None,
 ) -> Iterator[Element]:
     """Chunk one uninterrupted run so combining and overlap cannot cross a skipped element."""
     pre_chunks = PreChunkCombiner(
         PreChunker.iter_pre_chunks(elements, opts), opts=opts
     ).iter_combined_pre_chunks()
 
-    yield from _iter_pre_chunk_outputs(pre_chunks)
+    if section_titles is None:
+        yield from _iter_pre_chunk_outputs(pre_chunks, on_empty=on_empty)
+        return
+
+    section_title: Optional[str] = None
+
+    def iter_tracked_pre_chunks() -> Iterator[PreChunk]:
+        """Update `section_title` as each pre-chunk is taken, just before its chunks are formed."""
+        nonlocal section_title
+        for pre_chunk in pre_chunks:
+            section_title = section_titles.advance(pre_chunk.elements)
+            yield pre_chunk
+            # -- release the source elements before the next pre-chunk is filled --
+            del pre_chunk
+
+    # -- the originals `on_empty` returns for a pre-chunk get its title too --
+    for chunk in _iter_pre_chunk_outputs(iter_tracked_pre_chunks(), on_empty=on_empty):
+        yield _with_section_title(chunk, section_title)
+        del chunk
+
+
+class _SectionTitleTracker:
+    """Follows the element-stream to tell which title each part of it falls under.
+
+    One tracker is used for the whole stream, because a section continues after an element that
+    `skip_element_types` passes through.
+    """
+
+    def __init__(self) -> None:
+        self._title: Optional[str] = None
+        self._is_in_next_document = is_in_next_source_document()
+
+    def advance(self, elements: Iterable[Element]) -> Optional[str]:
+        """Move past `elements`, the next ones in the stream, and return the title they start under.
+
+        Elements without text do not count as the start, so a page-break or image just before a
+        title does not assign its section to the one before.
+        """
+        title_at_start: Optional[str] = None
+        has_started = False
+        for element in elements:
+            # -- a title says nothing about the next source document --
+            if self._is_in_next_document(element):
+                self._title = None
+            if not element.text.strip():
+                continue
+            if is_title(element):
+                self._title = " ".join(element.text.split())[:SECTION_TITLE_MAX_CHARS].rstrip()
+            if not has_started:
+                title_at_start = self._title
+                has_started = True
+        return title_at_start if has_started else self._title
+
+
+def _with_section_title(element: Element, section_title: Optional[str]) -> Element:
+    """Return `element` with its section-title set, on a copy because it can be the caller's."""
+    if section_title is None:
+        return element
+    element = copy(element)
+    element.metadata = copy(element.metadata)
+    element.metadata.section_title = section_title
+    return element
 
 
 class _ByTitleChunkingOptions(ChunkingOptions):
@@ -281,6 +357,8 @@ class _ByTitleChunkingOptions(ChunkingOptions):
 
     `by_title`-specific options:
 
+    include_section_title
+        Record the title each chunk falls under in its `.metadata.section_title`.
     combine_text_under_n_chars
         A remedy to over-chunking caused by elements mis-identified as Title elements.
         Every Title element would start a new chunk and this setting mitigates that, at the
@@ -289,6 +367,11 @@ class _ByTitleChunkingOptions(ChunkingOptions):
         Indicates that page-boundaries should not be respected while chunking, i.e. elements
         appearing on two different pages can appear in the same chunk.
     """
+
+    @cached_property
+    def include_section_title(self) -> bool:
+        """When True, add the title each chunk falls under to its metadata."""
+        return bool(self._kwargs.get("include_section_title"))
 
     @cached_property
     def skip_element_types(self) -> frozenset[str]:

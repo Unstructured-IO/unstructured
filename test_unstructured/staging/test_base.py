@@ -1,5 +1,6 @@
 import base64
 import csv
+import io
 import json
 import logging
 import os
@@ -9,6 +10,7 @@ import tempfile
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier, local
+from typing import Any
 from unittest.mock import mock_open, patch
 
 import pandas as pd
@@ -389,6 +391,23 @@ def test_convert_to_csv(tmp_path: str):
     with open(output_csv_path) as csv_file:
         csv_rows = csv.DictReader(csv_file)
         assert all(set(row.keys()) == set(base.TABLE_FIELDNAMES) for row in csv_rows)
+
+
+def test_convert_to_csv_adds_a_section_title_column_only_when_a_chunk_has_one():
+    elements = [Text("Before."), Title("Refunds"), Text("Five days.")]
+
+    def csv_rows(**opts: Any) -> list[list[str]]:
+        chunks = chunk_by_title(elements, combine_text_under_n_chars=0, **opts)
+        return list(csv.reader(io.StringIO(base.convert_to_csv(chunks))))
+
+    header, *_ = csv_rows()
+    assert header == base.TABLE_FIELDNAMES
+    assert "section_title" not in header
+
+    # -- the column is the last one, so the others stay where they were --
+    header_with_titles, *rows = csv_rows(include_section_title=True)
+    assert header_with_titles == header + ["section_title"]
+    assert [row[-1] for row in rows] == ["", "Refunds"]
 
 
 def test_convert_to_dataframe():

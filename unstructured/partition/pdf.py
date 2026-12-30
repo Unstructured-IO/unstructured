@@ -16,7 +16,7 @@ from typing import IO, TYPE_CHECKING, Any, Generator, Iterator, NoReturn, Option
 
 import numpy as np
 import wrapt
-from pdfminer.layout import LTContainer, LTImage, LTItem, LTPage, LTTextBox
+from pdfminer.layout import LTContainer, LTImage, LTItem, LTPage, LTTextBox, LTTextLineVertical
 from pdfminer.pdfpage import PDFPage
 from pdfminer.utils import open_filename
 from pi_heif import register_heif_opener
@@ -81,6 +81,7 @@ from unstructured.partition.pdf_image.pdfminer_utils import (
     overlaps_page,
     rect_to_bbox,
 )
+from unstructured.partition.pdf_image.table_text import table_text_in_row_order
 from unstructured.partition.strategies import (
     determine_pdf_or_image_strategy,
     pdf_strategy_can_resolve_to_fast,
@@ -219,8 +220,9 @@ def partition_pdf(
         a layout detection model to identify document elements. When using the
         "ocr_only" strategy, partition_pdf simply extracts the text from the
         document using OCR and processes it. If the "fast" strategy is used, the text
-        is extracted directly from the PDF. The default strategy `auto` will determine
-        when a page can be extracted using `fast` mode, otherwise it will fall back to `hi_res`.
+        is extracted directly from the PDF. Fast groups near-vertical text runs separately
+        from horizontal text, taking both page rotation and font writing mode into account.
+        The default strategy `auto` uses `fast` when possible and falls back to `hi_res`.
     infer_table_structure
         Only applicable if `strategy=hi_res`.
         If True, any Table elements that are extracted will also have a metadata field
@@ -669,7 +671,9 @@ def _process_pdfminer_pages(
         STAGE_TEXT, progress_total_pages, progress_callback, show_progress
     ) as reporter:
         for page_number, (page, page_layout) in enumerate(
-            open_pdfminer_pages_generator(fp, password=password, pdfminer_config=pdfminer_config),
+            open_pdfminer_pages_generator(
+                fp, password=password, pdfminer_config=pdfminer_config, auto_detect_vertical=True
+            ),
             start=starting_page_number,
         ):
             elements.append(
@@ -1990,6 +1994,9 @@ def _process_uncategorized_text_elements(elements: list[Element]):
 def _extract_text(item: LTItem) -> str:
     """Recursively extracts text from PDFMiner objects to account
     for scenarios where the text is in a sub-container."""
+    if isinstance(item, LTTextLineVertical):
+        return get_text_with_deduplication(item, env_config.PDF_CHAR_DUPLICATE_THRESHOLD)
+
     if hasattr(item, "get_text"):
         return item.get_text()
 
@@ -2023,26 +2030,24 @@ def _combine_list_elements(
     elements: list[Element], coordinate_system: PixelSpace | PointSpace
 ) -> list[Element]:
     """Combine elements that should be considered a single ListItem element."""
-    tmp_element = None
+    tmp_element, tmp_index = None, -1
     updated_elements: list[Element] = []
     for element in elements:
         if isinstance(element, ListItem):
             tmp_element = element
-            tmp_text = element.text
             tmp_coords = element.metadata.coordinates
+            tmp_index = len(updated_elements)
         elif tmp_element and check_coords_within_boundary(
             coordinates=element.metadata.coordinates,
             boundary=tmp_coords,
         ):
-            tmp_element.text = f"{tmp_text} {element.text}"
-            # replace "element" with the corrected element
-            element = _combine_coordinates_into_element1(
+            tmp_element.text = f"{tmp_element.text} {element.text}"
+            updated_elements[tmp_index] = _combine_coordinates_into_element1(
                 element1=tmp_element,
                 element2=element,
                 coordinate_system=coordinate_system,
             )
-            # remove previously added ListItem element with incomplete text
-            updated_elements.pop()
+            continue
         updated_elements.append(element)
     return updated_elements
 
@@ -2221,6 +2226,17 @@ def document_to_element_list(
                 if last_modification_date:
                     element.metadata.last_modified = last_modification_date
                 element.metadata.text_as_html = getattr(layout_element, "text_as_html", None)
+                # -- a link locates its text by an offset into the element text, which reordering
+                # -- would invalidate, so the text of a table with links is left alone
+                if (
+                    isinstance(element, Table)
+                    and element.text
+                    and element.metadata.text_as_html
+                    and not element.metadata.links
+                ):
+                    element.text = table_text_in_row_order(
+                        element.text, element.metadata.text_as_html
+                    )
                 element.metadata.table_as_cells = getattr(layout_element, "table_as_cells", None)
                 element.metadata.table_extraction_method = getattr(
                     layout_element, "table_extraction_method", None
