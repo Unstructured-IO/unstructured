@@ -520,9 +520,19 @@ def remove_headers_and_footers_from_html_content(html_content: str) -> str:
     return remove_tags_from_html_content(html_content, ["header", "footer"])
 
 
-def remove_tags_from_html_content(html_content: str, tags: Sequence[str]) -> str:
-    """Remove selected subtrees before their text and HTML are folded into other elements."""
-    soup = BeautifulSoup(html_content, "html.parser")
+def remove_tags_from_html_content(
+    html_content: str, tags: Sequence[str], *, keep_first_attribute: bool = False
+) -> str:
+    """Remove selected subtrees before their text and HTML are folded into other elements.
+
+    When a tag repeats an attribute, the last one is kept. `keep_first_attribute` keeps the first
+    one, as a browser does, which `is_hidden()` needs when it reads the result.
+    """
+    soup = BeautifulSoup(
+        html_content,
+        "html.parser",
+        on_duplicate_attribute="ignore" if keep_first_attribute else None,
+    )
     matches = soup.find_all(tags)
     if not matches:
         return html_content

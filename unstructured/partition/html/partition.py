@@ -319,7 +319,11 @@ class _HtmlPartitioner:
         # -- lxml implicitly closes <s> and <strike> at a <p>, leaving struck paragraphs
         # -- outside the tag. Remove the subtrees before lxml can move their contents. --
         if self._opts.skip_strikethrough:
-            html_text = remove_tags_from_html_content(html_text, STRIKETHROUGH_TAGS)
+            html_text = remove_tags_from_html_content(
+                html_text,
+                STRIKETHROUGH_TAGS,
+                keep_first_attribute=self._opts.skip_hidden_content,
+            )
 
         huge_tree = os.environ.get("UNSTRUCTURED_HTML_HUGE_TREE", "").lower() in (
             "1",

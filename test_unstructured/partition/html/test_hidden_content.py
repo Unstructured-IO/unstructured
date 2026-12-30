@@ -230,17 +230,32 @@ def test_skip_hidden_content_keeps_a_page_that_is_hidden_until_a_script_runs(
     assert [e.text for e in elements if e.text] == ["Refunds take five days."]
 
 
-@pytest.mark.parametrize("option", ["skip_headers_and_footers", "skip_strikethrough"])
-def test_skip_hidden_content_keeps_the_first_repeated_attribute_with_other_options(option: str):
-    html = (
-        '<header>Top.</header><p style="display:block" style="display:none">Final. <s>Old.</s></p>'
-        '<p style="display:none" style="display:block">Draft.</p>'
-    )
+@both_parsers
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"skip_strikethrough": True},
+        {"skip_headers_and_footers": True},
+        {"skip_strikethrough": True, "skip_headers_and_footers": True},
+    ],
+)
+@pytest.mark.parametrize("struck", ["<s>Old.</s>", "<strike>Old.</strike>", "<del>Old.</del>"])
+def test_skip_hidden_content_keeps_the_first_repeated_attribute_with_other_options(
+    version: Literal["v1", "v2"], options: dict[str, bool], struck: str
+):
+    final = '<p style="display:block" style="display:none">Final.</p>'
+    draft = '<p style="display:none" style="display:block">Draft.</p>'
 
-    text = _text(html, "v2", skip_hidden_content=True, **{option: True})
+    # -- the struck text is in the visible element, in the hidden one or in another one --
+    for html in (
+        f"<header>Top.</header>{final.replace('</p>', f' {struck}</p>')}{draft}",
+        f"<header>Top.</header>{final}{draft.replace('</p>', f' {struck}</p>')}",
+        f"<header>Top.</header>{final}{draft}<p>End. {struck}</p>",
+    ):
+        text = _text(html, version, skip_hidden_content=True, **options)
 
-    assert "Final." in text
-    assert "Draft." not in text
+        assert "Final." in text
+        assert "Draft." not in text
 
 
 def test_skip_hidden_content_keeps_a_formula_because_hidden_is_an_html_attribute():
