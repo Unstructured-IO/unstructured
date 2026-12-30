@@ -37,6 +37,12 @@ def _text(html: str, version: Literal["v1", "v2"] = "v1", **kwargs: Any) -> str:
         'style="display:none; display:shown"',
         'hidden style="display:shown"',
         'style="display:none /* not closed; display:block"',
+        # -- only the text of a string, a `url()` or an escape says otherwise --
+        'style="display:none; font-family:&quot;;display:block;&quot;"',
+        "style=\"display:none; font-family:';display:block;'\"",
+        'style="display:none; background:url(a.png;display:block;)"',
+        'style="font-family:&quot;a\\&quot;;&quot;; display:none"',
+        'style="d\\69splay:n\\6f ne"',
         "HIDDEN",
     ],
 )
@@ -63,6 +69,20 @@ def test_skip_hidden_content_removes_elements_that_are_not_displayed(
         'aria-hidden="true"',
         # -- a declaration that a browser ignores --
         'style="display:none!ie"',
+        'style="dis/**/play:none"',
+        'style="display:&nbsp;none"',
+        # -- there is no declaration of `display` in a string, a `url()`, brackets or an escape --
+        'style="font-family: &quot;;display:none;&quot;"',
+        "style=\"font-family: ';display:none;'\"",
+        'style="font-family: &quot;a\\&quot;;display:none;&quot;"',
+        'style="background:url(data:image/png;display:none;base64)"',
+        'style="width:calc(1px;display:none;)"',
+        'style="x:\\;display:none"',
+        # -- a later value that can show it --
+        'style="display:none; display:block flex"',
+        'style="display:none; display:revert"',
+        'style="display:none; display:var(--shown)"',
+        'style="display:none; all:unset"',
         'class="hidden"',
         # -- an inline `display` overrides the attribute --
         'hidden style="display:block"',
@@ -113,6 +133,31 @@ def test_skip_hidden_content_keeps_a_custom_element_named_like_the_option():
     html = "<hidden-content><p>Refunds take five days.</p></hidden-content><p hidden>Draft.</p>"
 
     assert _text(html, skip_hidden_content=True) == "Refunds take five days."
+
+
+@both_parsers
+@pytest.mark.parametrize("attributes", ["hidden", 'style="display:none"'])
+def test_skip_hidden_content_keeps_the_visible_formula_when_its_mathml_is_hidden(
+    version: Literal["v1", "v2"], attributes: str
+):
+    html = (
+        f'<p>Area: <span class="katex"><span class="katex-mathml" {attributes}><math><semantics>'
+        '<mrow><mi>x</mi></mrow><annotation encoding="application/x-tex">y^2</annotation>'
+        '</semantics></math></span><span class="katex-html" aria-hidden="true">r^2</span></span>'
+        "</p>"
+    )
+
+    assert _text(html, version, skip_hidden_content=True) == "Area: r^2"
+
+
+def test_skip_hidden_content_keeps_the_mathml_when_the_visual_formula_is_hidden():
+    html = (
+        '<p>Area: <span class="katex"><span class="katex-mathml"><math><semantics>'
+        '<mrow><mi>x</mi></mrow><annotation encoding="application/x-tex">y^2</annotation>'
+        '</semantics></math></span><span class="katex-html" hidden>r^2</span></span></p>'
+    )
+
+    assert _text(html, skip_hidden_content=True) == "Area: y^2"
 
 
 def test_skip_hidden_content_does_not_choose_a_hidden_main():

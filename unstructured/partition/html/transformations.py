@@ -19,12 +19,31 @@ from unstructured.partition.common.metadata import (
 )
 
 RECURSION_LIMIT = 50
-# -- the values that a browser accepts for the CSS `display` property --
+# -- the values that a browser accepts for any CSS property, and for `all`, which sets them all. The
+# -- result of a `var()` is not known here, so it does not count as hidden. --
+CSS_WIDE_RE = re.compile(r"inherit|initial|unset|revert(-layer)?|.*\bvar\(.+")
+# -- the other values that a browser accepts for the CSS `display` property. The two-word ones are
+# -- the long form of a one-word value, like `block flex`. --
 CSS_DISPLAY_RE = re.compile(
     r"none|contents|block|inline(-block|-flex|-grid|-table)?|flow(-root)?|list-item|flex|grid|math"
     r"|ruby(-text)?|table(-caption|-cell|-(column|row)(-group)?|-(footer|header)-group)?"
-    r"|-webkit-(inline-)?(box|flex)|inherit|initial|unset"
+    r"|-webkit-(inline-)?(box|flex)"
+    r"|(block|inline) (flow(-root)?|flex|grid|table|math|ruby)"
+    r"|(flow(-root)?|flex|grid|table|math|ruby) (block|inline)"
 )
+# -- the parts of a `style` attribute in which a semicolon does not end a declaration, then any
+# -- other character. A string also ends at a line break, and what is not closed runs to the end. --
+CSS_TOKEN_RE = re.compile(
+    r"""(?P<comment>/\*.*?(?:\*/|\Z))
+    |"(?:[^"\\\n]|\\.)*(?:"|\Z|(?=\n))
+    |'(?:[^'\\\n]|\\.)*(?:'|\Z|(?=\n))
+    |(?<![\w-])url\([ \t\n]*(?!["' \t\n])(?:[^)\\]|\\.)*(?:\)|\Z)
+    |\\.
+    |.""",
+    re.DOTALL | re.IGNORECASE | re.VERBOSE,
+)
+CSS_ESCAPE_RE = re.compile(r"\\(?:([0-9a-f]{1,6})[ \t\n]?|([^\n]))", re.IGNORECASE)
+CSS_WHITESPACE = " \t\n"
 STRIKETHROUGH_TAGS = ("s", "strike", "del")
 
 
@@ -537,20 +556,51 @@ def is_hidden(tag_name: str, attributes: Mapping[str, Any]) -> bool:
 def _inline_display(style: str) -> str:
     """The value of `display` in a `style` attribute, or an empty string when it has none."""
     display, is_important = "", False
-    # -- a comment that is not closed runs to the end --
-    style = re.sub(r"/\*.*?(\*/|\Z)", "", style, flags=re.DOTALL).lower()
-    for declaration in style.split(";"):
+    for declaration in _css_declarations(style):
         name, _, value = declaration.partition(":")
-        value, mark, priority = (part.strip() for part in value.partition("!"))
-        if name.strip() != "display":
-            continue
+        value, mark, priority = value.partition("!")
+        name, value, priority = _css_words(name), _css_words(value), _css_words(priority)
         # -- a browser ignores a declaration that is not valid --
-        if not CSS_DISPLAY_RE.fullmatch(value) or (mark and priority != "important"):
+        is_valid = (name in ("display", "all") and CSS_WIDE_RE.fullmatch(value)) or (
+            name == "display" and CSS_DISPLAY_RE.fullmatch(value)
+        )
+        if not is_valid or (mark and priority != "important"):
             continue
         # -- the last one wins, unless only an earlier one is `!important` --
         if mark or not is_important:
             display, is_important = value, bool(mark)
     return display
+
+
+def _css_declarations(style: str) -> list[str]:
+    """Split a `style` attribute at the semicolons that end a declaration.
+
+    Those in a string, a comment, a `url()`, an escape or a pair of brackets do not.
+    """
+    declarations: list[list[str]] = [[]]
+    closers: list[str] = []
+    for match in CSS_TOKEN_RE.finditer(re.sub(r"\r\n?|\f", "\n", style)):
+        token = match.group()
+        if token == ";" and not closers:
+            declarations.append([])
+            continue
+        if token in ("(", "[", "{"):
+            closers.append({"(": ")", "[": "]", "{": "}"}[token])
+        elif closers and token == closers[-1]:
+            closers.pop()
+        # -- a comment separates the words around it --
+        declarations[-1].append(" " if match["comment"] else token)
+    return ["".join(tokens) for tokens in declarations]
+
+
+def _css_words(text: str) -> str:
+    """Lowercase words separated by one space, with CSS escapes like `n\\6f ne` resolved."""
+
+    def unescape(match: re.Match[str]) -> str:
+        code = int(match[1], 16) if match[1] else 0
+        return match[2] or (chr(code) if 0 < code <= 0x10FFFF else "\ufffd")
+
+    return re.sub(r"[ \t\n]+", " ", CSS_ESCAPE_RE.sub(unescape, text.strip(CSS_WHITESPACE))).lower()
 
 
 def remove_empty_divs_from_html_content(html_content: str) -> str:

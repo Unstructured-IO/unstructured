@@ -349,8 +349,18 @@ class _HtmlPartitioner:
                 message += " For trusted inputs only, you can set UNSTRUCTURED_HTML_HUGE_TREE=1."
             logger.warning(message)
 
-        Math._normalize_katex(root)
         close_implied_ruby_ends(root)
+
+        # -- remove what the page does not display before anything below chooses which content to
+        # -- keep: the MathML or the visual rendering of a KaTeX formula, or a `<main>`. The parser
+        # -- makes tag names lowercase, so no tag of the page can be named "HIDDEN". --
+        if self._opts.skip_hidden_content:
+            for element in root.iter("*"):
+                if is_hidden(element.tag, element.attrib):
+                    element.tag = "HIDDEN"
+            etree.strip_elements(root, "HIDDEN", with_tail=False)
+
+        Math._normalize_katex(root)
 
         # -- remove a variety of HTML element types like <script> and <style> that we prefer not
         # -- to encounter while parsing. `<rt>` is a reading aid like furigana for ruby base text
@@ -364,14 +374,6 @@ class _HtmlPartitioner:
         # -- remove <header> and <footer> tags if the caller doesn't want their contents --
         if self._opts.skip_headers_and_footers:
             etree.strip_elements(root, ["header", "footer"], with_tail=False)
-
-        # -- remove what the page does not display, also before choosing a `<main>` below. The
-        # -- parser makes tag names lowercase, so no tag of the page can be named "HIDDEN". --
-        if self._opts.skip_hidden_content:
-            for element in root.iter("*"):
-                if is_hidden(element.tag, element.attrib):
-                    element.tag = "HIDDEN"
-            etree.strip_elements(root, "HIDDEN", with_tail=False)
 
         # -- jump to the core content if the document indicates where it is --
         if (main := root.find(".//main")) is not None and _flow_has_extractable_content(
