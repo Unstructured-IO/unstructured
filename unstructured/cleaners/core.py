@@ -16,6 +16,7 @@ from unstructured.nlp.patterns import (
     BULLETS_PATTERN,
     DOUBLE_PARAGRAPH_PATTERN_RE,
     E_BULLET_PATTERN,
+    E_WORD_PATTERN,
     LINE_BREAK_RE,
     PARAGRAPH_PATTERN,
     PARAGRAPH_PATTERN_RE,
@@ -109,6 +110,18 @@ def clean_ligatures(text) -> str:
     return cleaned_text
 
 
+def _has_e_bullets(text: str) -> bool:
+    """True if a line of `text` starts with an "e" that is a misread bullet.
+
+    pytesseract converts some bullet points to standalone "e" characters. In Portuguese, Italian
+    and Galician "e" is the word for "and", and a wrapped line can start with it. Text in those
+    languages also has the word inside its lines, more often than at the start of one, while a
+    misread bullet is found only at the start.
+    """
+    starts = len(E_BULLET_PATTERN.findall(text))
+    return starts > 0 and starts > len(E_WORD_PATTERN.findall(text))
+
+
 def group_bullet_paragraph(paragraph: str) -> list[str]:
     """Join wrapped lines within each bullet and return a list of bullet items.
 
@@ -118,12 +131,18 @@ def group_bullet_paragraph(paragraph: str) -> list[str]:
     >>> group_bullet_paragraph("• Red\\nfox\\n• Friendly\\nbear")
     ['• Red fox ', '• Friendly bear']
     """
+    return _group_bullet_paragraph(paragraph, has_e_bullets=_has_e_bullets(paragraph))
+
+
+def _group_bullet_paragraph(paragraph: str, has_e_bullets: bool) -> list[str]:
+    """`group_bullet_paragraph()` for a paragraph of a text already checked for "e" bullets."""
     paragraph_pattern_re = re.compile(PARAGRAPH_PATTERN)
 
-    # pytesseract converts some bullet points to standalone "e" characters.
     # Substitute "e" with bullets since they are later used in partition_text
     # to determine list element type.
-    paragraph = E_BULLET_PATTERN.sub("·", paragraph).strip()
+    if has_e_bullets:
+        paragraph = E_BULLET_PATTERN.sub("·", paragraph)
+    paragraph = paragraph.strip()
 
     bullet_paras = BULLET_SPLIT_RE_0W.split(paragraph)
     clean_paragraphs = []
@@ -138,7 +157,7 @@ def group_bullet_paragraph(paragraph: str) -> list[str]:
 _LEAD_IN_LIST_BULLETS = ("\u2022", "\u25cf", "\u25cb")
 
 
-def _split_off_bullet_lists(paragraph: str) -> list[str]:
+def _split_off_bullet_lists(paragraph: str, has_e_bullets: bool = True) -> list[str]:
     """Split a paragraph into its bulleted lists and the lines around them.
 
     A list can follow its lead-in line without a blank line, such as "Shopping list:" followed
@@ -149,12 +168,13 @@ def _split_off_bullet_lists(paragraph: str) -> list[str]:
     Only lists whose items start with "•", "●" or "○" are split off. A list starts at such a
     line after a line that ends with ":", and after an item only another item or the lead-in of
     the next list may follow. Any other shape keeps the paragraph whole: a paragraph that starts
-    with a bullet, a line that starts with "e " (an OCR bullet) or with another bullet glyph, a
-    bullet glyph inside a line ("10 N·m", "*really*", "3 · 4", "• milk • eggs"), a bullet
-    line without a lead-in, or a line after an item, which can continue that item.
+    with a bullet, a line that starts with "e " when that is an OCR bullet (`has_e_bullets`) or
+    with another bullet glyph, a bullet glyph inside a line ("10 N·m", "*really*", "3 · 4",
+    "• milk • eggs"), a bullet line without a lead-in, or a line after an item, which can continue
+    that item.
     """
     stripped = paragraph.strip()
-    if UNICODE_BULLETS_RE.match(stripped) or E_BULLET_PATTERN.search(stripped):
+    if UNICODE_BULLETS_RE.match(stripped) or (has_e_bullets and E_BULLET_PATTERN.search(stripped)):
         return [paragraph]
 
     lines = paragraph.split("\n")
@@ -260,12 +280,15 @@ def group_broken_paragraphs(
         else re.compile(PARAGRAPH_PATTERN)
     )
 
+    # -- decided on the whole text, since a single paragraph is often too short to tell --
+    has_e_bullets = _has_e_bullets(text)
+
     # -- a caller that passes its own `line_split` keeps its paragraphs whole --
     paragraphs = [
         part
         for paragraph in paragraph_split.split(text)
         for part in (
-            _split_off_bullet_lists(paragraph)
+            _split_off_bullet_lists(paragraph, has_e_bullets)
             if line_split is PARAGRAPH_PATTERN_RE
             else [paragraph]
         )
@@ -276,8 +299,10 @@ def group_broken_paragraphs(
         if not stripped_par:
             continue
 
-        if UNICODE_BULLETS_RE.match(stripped_par) or E_BULLET_PATTERN.match(stripped_par):
-            clean_paragraphs.extend(group_bullet_paragraph(paragraph))
+        if UNICODE_BULLETS_RE.match(stripped_par) or (
+            has_e_bullets and E_BULLET_PATTERN.match(stripped_par)
+        ):
+            clean_paragraphs.extend(_group_bullet_paragraph(paragraph, has_e_bullets))
             continue
         # NOTE(robinson) - This block is to account for lines like the following that shouldn't be
         # grouped together, but aren't separated by a double line break.

@@ -113,6 +113,9 @@ BULLET_SPLIT_RE_0W = re.compile(
 )
 UNAMBIGUOUS_BULLETS_RE = re.compile(UNAMBIGUOUS_BULLETS_PATTERN)
 E_BULLET_PATTERN = re.compile(r"^e(?=\s)", re.MULTILINE)
+# An "e" that follows other text on its line. It is a word there ("compras e vendas"), as in
+# Portuguese and Italian, where it means "and".
+E_WORD_PATTERN = re.compile(r"(?<=[\w,;)])[^\S\n\r]+e(?=\s)")
 
 # NOTE(klaijan) - Captures reference of format [1] or [i] or [a] at any point in the line.
 REFERENCE_PATTERN = r"\[(?:[\d]+|[a-z]|[ivxlcdm])\]"

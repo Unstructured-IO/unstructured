@@ -618,6 +618,48 @@ the fox met a friendly bear."""
     ]
 
 
+def test_group_bullet_paragraph_keeps_the_word_e_of_a_wrapped_item():
+    text = "- Compras e vendas do mês\ne controle de estoque\n- Contas a pagar"
+    assert core.group_bullet_paragraph(text) == [
+        "- Compras e vendas do mês e controle de estoque ",
+        "- Contas a pagar",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # -- Portuguese: a wrapped item, whose own paragraph has no other "e" --
+        (
+            "Vendas e custos de 2025\n\n- Planejamento financeiro\ne metas do setor\n- Custos",
+            "Vendas e custos de 2025\n\n- Planejamento financeiro e metas do setor \n\n- Custos",
+        ),
+        # -- Portuguese: a paragraph that starts with the word --
+        (
+            "A empresa comprou e vendeu mais.\n\ne assim o ano terminou\ncom lucro recorde.",
+            "A empresa comprou e vendeu mais.\n\ne assim o ano terminou com lucro recorde.",
+        ),
+        # -- Italian: the word inside a line can also be at its end --
+        (
+            "Il prezzo del pane e\ndel latte resta fermo.\n\n• Entrate del primo mese\ne uscite",
+            "Il prezzo del pane e del latte resta fermo.\n\n• Entrate del primo mese e uscite",
+        ),
+        # -- English: "e" only starts lines, so it is a misread bullet --
+        (
+            "Things to buy today:\n\ne milk and\nbread\ne eggs",
+            "Things to buy today:\n\n· milk and bread \n\n· eggs",
+        ),
+        # -- one "e" inside a line is not enough to keep a list of misread bullets --
+        (
+            "e send the form by e mail\ne call the office\ne wait",
+            "· send the form by e mail \n\n· call the office \n\n· wait",
+        ),
+    ],
+)
+def test_group_broken_paragraphs_tells_the_word_e_from_a_misread_bullet(text: str, expected: str):
+    assert core.group_broken_paragraphs(text) == expected
+
+
 def test_group_bullet_paragraph_splits_dash_bullets_at_line_start():
     text = """- The big red fox
 is walking down the lane.

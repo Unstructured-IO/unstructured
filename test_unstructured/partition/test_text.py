@@ -433,6 +433,25 @@ def test_partition_text_keeps_a_sentence_that_starts_with_an_email_address_narra
     ]
 
 
+def test_partition_text_keeps_the_word_e_at_the_start_of_a_line():
+    """In Portuguese "e" means "and"; it was removed as a misread bullet and split the item."""
+    text = (
+        "O relatório trata de compras e vendas da empresa.\n"
+        "\n"
+        "- Planejamento financeiro do ano\n"
+        "e controle de custos\n"
+        "- Contas a pagar\n"
+    )
+
+    elements = partition_text(text=text)
+
+    assert [e.text for e in elements] == [
+        "O relatório trata de compras e vendas da empresa.",
+        "Planejamento financeiro do ano e controle de custos",
+        "Contas a pagar",
+    ]
+
+
 def test_partition_text_groups_broken_paragraphs():
     text = (
         "The big brown fox\n"
