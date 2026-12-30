@@ -21,7 +21,6 @@ from unstructured.telemetry import (
     partition_runtime_telemetry,
     set_partition_document_type_from_mime,
 )
-from unstructured.utils import is_temp_file_path
 
 _AUDIO_MIME_TYPE_FALLBACK = FileType.WAV.mime_type
 _COPY_CHUNK_SIZE = 1024 * 1024
@@ -55,10 +54,14 @@ def partition_audio(
     ``pip install "unstructured[audio]"``.
 
     .. note::
-        **Chunking drops segment timestamps.** When elements are merged by a chunking
-        strategy, ``segment_start_seconds`` and ``segment_end_seconds`` are currently
-        discarded (consolidation strategy ``DROP``). If audio timeline alignment matters
-        for your use-case, consume the un-chunked elements directly.
+        Chunking retains the earliest start and latest end of the source segments in each
+        chunk. These bounds describe the contributing segments, including any gaps between
+        them. If one segment is split across text chunks, each fragment retains that segment's
+        full interval; word-level timestamps are not inferred.
+        With ``overlap_all=True``, the range also covers the source of the overlap text. A
+        pre-chunk that emits no output carries its own time bounds into the next emitting
+        pre-chunk; all fragments split from that pre-chunk retain the combined bounds. A terminal
+        run with no following output produces no chunk. Only time bounds cross that boundary.
 
     Parameters
     ----------
@@ -96,7 +99,11 @@ def partition_audio(
         assert file is not None  # guaranteed by exactly_one()
         # -- a pipe or streamed HTTP body cannot be rewound, so it is read exactly once, straight
         # -- to disk, and its file-type is detected from that copy rather than from the stream --
-        seekable = not hasattr(file, "seekable") or file.seekable()
+        try:
+            seekable = not hasattr(file, "seekable") or file.seekable()
+        except AttributeError:
+            # Streaming tar members delegate seekable() to a reader without that method.
+            seekable = False
         if seekable:
             mime_type = _audio_mime_type(None, file, metadata_filename)
             # -- recorded before the copy, so a failed copy still reports its document type --
@@ -117,7 +124,8 @@ def partition_audio(
         agent = SpeechToTextAgent.get_agent(stt_agent)
         segments = agent.transcribe_segments(audio_path, language=language)
     finally:
-        if filename is None and is_temp_file_path(audio_path):
+        # -- without `filename`, `audio_path` is always our own copy, wherever the temp dir is --
+        if filename is None:
             Path(audio_path).unlink(missing_ok=True)
 
     if not segments:
@@ -186,7 +194,7 @@ def _audio_suffix(file: IO[bytes], metadata_filename: str | None) -> str:
         # -- `file.name` is an int file descriptor for `os.fdopen()` streams --
         if isinstance(name, (str, os.PathLike)) and name:
             suffix = Path(name).suffix
-            if suffix:
+            if suffix and len(os.fsencode(suffix)) <= 32:
                 return suffix
     return ".wav"
 

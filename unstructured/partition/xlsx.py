@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import io
 import math
+import re
 import struct
+import warnings
+import zipfile
 from collections import defaultdict
 from contextlib import contextmanager
 from functools import cached_property
@@ -15,8 +19,10 @@ import numpy as np
 import openpyxl
 import pandas as pd
 import xlrd
+from lxml import etree
 from msoffcrypto import OfficeFile
 from msoffcrypto.exceptions import FileFormatError
+from openpyxl.cell.cell import TYPE_ERROR
 from pandas.io.excel._openpyxl import OpenpyxlReader
 from pandas.io.excel._xlrd import XlrdReader
 from pandas.io.formats.format import DataFrameFormatter
@@ -68,6 +74,7 @@ def partition_xlsx(
     include_hidden_sheets: bool = True,
     infer_table_structure: bool = True,
     starting_page_number: int = 1,
+    include_cell_errors: bool = False,
     **kwargs: Any,
 ) -> list[Element]:
     """Partitions Microsoft Excel Documents in .xlsx format into its document elements.
@@ -93,13 +100,18 @@ def partition_xlsx(
     include_hidden_sheets
         Include hidden and very-hidden worksheets by default. When False, skip parsing
         them into data frames. Page numbers still refer to the original workbook order.
+    include_cell_errors
+        If True, preserve XLSX error values such as #DIV/0! and #N/A as visible text. By default
+        retain the reader's missing-cell treatment. This option does not calculate formulas.
 
     Notes
     -----
     The shared XLSX/XLS reader preserves literal text such as "NA", "N/A", "None", and "null".
-    Empty cells and empty strings remain missing. Excel error cells and formula caches retain
-    the engine's existing behavior. Numeric and boolean cells retain their values when a column
-    also contains blanks or text. Excel display formats such as currencies are not applied.
+    Empty cells and empty strings remain missing. Unless include_cell_errors is enabled, Excel
+    error cells retain the engine's existing behavior. Formula caches are not recalculated.
+    Numeric and boolean cells retain their values when a column
+    also contains blanks or text. Excel display formats such as currencies are not applied. An
+    XLSX date is written as "2026-01-02", without a time, when its format shows only the date.
     """
     opts = _XlsxPartitionerOptions(
         file_path=filename,
@@ -108,11 +120,15 @@ def partition_xlsx(
         include_header=include_header,
         include_hidden_sheets=include_hidden_sheets,
         infer_table_structure=infer_table_structure,
+        include_cell_errors=include_cell_errors,
     )
 
     elements: list[Element] = []
     with open_excel_workbook(
-        opts._file_bytes, compact_empty_rows=opts.find_subtable, for_display=True
+        opts._file_bytes,
+        compact_empty_rows=opts.find_subtable,
+        for_display=True,
+        preserve_error_cells=opts._include_cell_errors,
     ) as reader:
         for page_number, sheet_name in enumerate(reader.sheet_names, start=starting_page_number):
             if not include_hidden_sheets and reader.is_sheet_hidden(sheet_name):
@@ -135,15 +151,53 @@ def _partition_sheet(
     sheet: pd.DataFrame, sheet_name: str, page_number: int, opts: _XlsxPartitionerOptions
 ) -> Iterator[Element]:
     """Partition one worksheet without retaining its frame while the next sheet is read."""
-    if not opts.find_subtable:
+    # Header-only sheets have no populated data cells for component detection.
+    check_header = opts.find_subtable and opts.include_header
+    header_only = check_header and sheet.empty and len(sheet.columns) > 0
+    header_columns: set[int] = set()
+    if check_header:
+        header_columns = {
+            i
+            for i, name in enumerate(sheet.columns)
+            if pd.notna(name) and str(name).strip() and name != f"Unnamed: {i}"
+        }
+        first = min(header_columns, default=len(sheet.columns))
+        if header_only:
+            if first == len(sheet.columns):
+                return
+            sheet = sheet.iloc[:, first:]
+        elif first == len(sheet.columns) - 1 and sheet.iloc[:, :first].isna().all(axis=None):
+            # Single-column components emit text rows with no table to render the heading.
+            yield Text(
+                text=str(sheet.columns[first]),
+                metadata=_get_metadata(sheet_name, page_number, opts),
+            )
+    if not opts.find_subtable or header_only:
         text, html = _render_table(sheet, opts)
+        if not text or (header_only and not text.strip()):
+            return
         metadata = _get_metadata(sheet_name, page_number, opts)
         metadata.text_as_html = html
         yield Table(text=text, metadata=metadata)
         return
 
-    for component in _ConnectedComponents.from_worksheet_df(sheet):
-        subtable_parser = _SubtableParser(component.subtable)
+    components = _ConnectedComponents.from_worksheet_df(sheet)
+    for component in components:
+        subtable = component.subtable_with_headers(header_columns)
+        subtable_parser = _SubtableParser(subtable)
+
+        # -- The data rows of a block without a core-table are emitted as text. Render its headings
+        # -- first if it adds a heading that no table on the sheet shows. --
+        added_columns = component.added_heading_columns(header_columns)
+        if (
+            added_columns
+            and subtable_parser.core_table is None
+            and not added_columns.issubset(components.table_columns(header_columns))
+        ):
+            text, html = _render_table(subtable.iloc[:0], opts)
+            metadata = _get_metadata(sheet_name, page_number, opts)
+            metadata.text_as_html = html
+            yield Table(text=text, metadata=metadata)
 
         # -- emit each leading single-cell row as its own `Text`-subtype element --
         for content in subtable_parser.iter_leading_single_cell_rows_texts():
@@ -210,7 +264,7 @@ class _TableRowRenderer(HTMLFormatter):
             self._html.write(table.html[len("<table>") : -len("</table>")])
         if table.text:
             if self._text.tell():
-                self._text.write(" ")
+                self._text.write("\n\n")
             self._text.write(table.text)
 
     def table_text_and_html(self) -> tuple[str, str | None]:
@@ -242,6 +296,29 @@ def _cell_for_display(value: Any) -> Any:
         # like empty cells so they cannot promote an otherwise integer column to floats. --
         return "" if math.isnan(value) else str(value)
     return value
+
+
+# -- the parts of a number format that are not date or time codes: quoted text, a locale, color or
+# -- elapsed time in brackets, and a character that is escaped, skipped or repeated --
+_FORMAT_LITERAL_RE = re.compile(r'"[^"]*"|\[[^\]]*\]|[\\_*].')
+# -- a section used only for some values, like "[<1]" --
+_FORMAT_CONDITION_RE = re.compile(r"\[[<>=]")
+
+# -- the most characters Excel allows in a number format. openpyxl reads a longer one from the file,
+# -- and matching many unclosed brackets takes quadratic time --
+_NUMBER_FORMAT_MAX_CHARS = 255
+
+
+def _is_date_only_format(number_format: str) -> bool:
+    """Whether a cell with this Excel number format shows the date of its value and no time.
+
+    A format longer than Excel allows is not parsed, so its cells keep their time. So do those of a
+    format with a condition, like "[<1]", where the value decides which section is shown.
+    """
+    if len(number_format) > _NUMBER_FORMAT_MAX_CHARS or _FORMAT_CONDITION_RE.search(number_format):
+        return False
+    codes = _FORMAT_LITERAL_RE.sub("", number_format).partition(";")[0].lower()
+    return any(c in codes for c in "dy") and not any(c in codes for c in "hs")
 
 
 class ExcelWorkbookReader:
@@ -303,7 +380,11 @@ class ExcelWorkbookReader:
 
 @contextmanager
 def open_excel_workbook(
-    file_bytes: bytes, *, compact_empty_rows: bool = False, for_display: bool = False
+    file_bytes: bytes,
+    *,
+    compact_empty_rows: bool = False,
+    for_display: bool = False,
+    preserve_error_cells: bool = False,
 ) -> Iterator[ExcelWorkbookReader]:
     """Open a workbook after rejecting password-protected files and validating its cell count.
 
@@ -312,6 +393,7 @@ def open_excel_workbook(
     for subtable detection, but must be disabled when sheet row coordinates are significant.
     Display mode preserves individual numeric values for rendering. The default keeps typed
     columns for other consumers. The reader closes even if parsing or processing a sheet fails.
+    When preserve_error_cells is enabled, XLSX error cells retain their displayed error text.
     """
     _reject_encrypted_workbook(file_bytes)
     if file_bytes.startswith(_ZIP_SIGNATURE):
@@ -321,11 +403,23 @@ def open_excel_workbook(
     else:
         raise UnprocessableEntityError("Not a valid XLSX or XLS file.")
     compact_empty_rows = compact_empty_rows and engine == "openpyxl"
-    _check_worksheet_cell_count(file_bytes, engine, env_config.XLSX_MAX_CELLS, compact_empty_rows)
+    max_cells = env_config.XLSX_MAX_CELLS
+    try:
+        _check_worksheet_cell_count(file_bytes, engine, max_cells, compact_empty_rows)
+    except (IndexError, TypeError, ValueError):
+        # -- openpyxl raises one of these when it cannot read the cell styles. When the cause is
+        # -- something else, the second attempt raises the same error.
+        if engine != "openpyxl":
+            raise
+        file_bytes = _keep_only_number_formats(file_bytes)
+        _check_worksheet_cell_count(file_bytes, engine, max_cells, compact_empty_rows)
     stream = io.BytesIO(file_bytes)
-    if compact_empty_rows or (for_display and engine == "openpyxl"):
+    if engine == "openpyxl" and (compact_empty_rows or for_display or preserve_error_cells):
         reader = _RowCompactingOpenpyxlReader(
-            stream, compact_empty_rows=compact_empty_rows, for_display=for_display
+            stream,
+            compact_empty_rows=compact_empty_rows,
+            for_display=for_display,
+            preserve_error_cells=preserve_error_cells,
         )
     elif for_display:
         reader = _DisplayXlrdReader(stream)
@@ -335,6 +429,51 @@ def open_excel_workbook(
         yield ExcelWorkbookReader(reader, for_display=for_display)
     finally:
         reader.close()
+
+
+_STYLES_PART = "xl/styles.xml"
+_SHEET_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+
+# -- the styles openpyxl needs to define its default "Normal" style --
+_DEFAULT_STYLES = f"""\
+<styleSheet xmlns="{_SHEET_NS}">
+  <fonts><font/></fonts>
+  <fills><fill><patternFill/></fill></fills>
+  <borders><border/></borders>
+  <cellStyleXfs><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+  <cellStyles><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
+</styleSheet>"""
+
+
+def _keep_only_number_formats(file_bytes: bytes) -> bytes:
+    """The XLSX file `file_bytes` without fonts, fills, borders and named styles.
+
+    Some programs write styles that other spreadsheet applications accept but openpyxl does not,
+    such as an empty `<fill/>`, and openpyxl then cannot load the workbook at all. Only the number
+    format of each cell is needed here, to tell a date from a number.
+    """
+    buffer = io.BytesIO(file_bytes)
+    with zipfile.ZipFile(buffer, "a", zipfile.ZIP_DEFLATED) as archive:
+        if _STYLES_PART not in archive.namelist():
+            return file_bytes
+        parser = etree.XMLParser(resolve_entities=False)
+        original = etree.fromstring(archive.read(_STYLES_PART), parser)
+        styles = etree.fromstring(_DEFAULT_STYLES)
+        styles.extend(original.findall("{*}numFmts"))
+        cell_formats = etree.SubElement(styles, f"{{{_SHEET_NS}}}cellXfs")
+        # -- A cell refers to its `xf` by position. An `mc:AlternateContent` holds several versions
+        # -- of a single `xf`, so it takes one position too. --
+        for child in original.iterfind("{*}cellXfs/*"):
+            cell_format = next(child.iter("{*}xf"), child)
+            etree.SubElement(
+                cell_formats, f"{{{_SHEET_NS}}}xf", numFmtId=cell_format.get("numFmtId", "0")
+            )
+        with warnings.catch_warnings():
+            # -- The new part has the same name as the original, and readers use the last one. This
+            # -- avoids decompressing and compressing the rest of the file. --
+            warnings.filterwarnings("ignore", message="Duplicate name")
+            archive.writestr(_STYLES_PART, etree.tostring(styles))
+    return buffer.getvalue()
 
 
 def _reject_encrypted_workbook(file_bytes: bytes) -> None:
@@ -369,6 +508,7 @@ class _XlsxPartitionerOptions:
         include_header: bool,
         infer_table_structure: bool,
         include_hidden_sheets: bool = True,
+        include_cell_errors: bool = False,
     ):
         self._file_path = file_path
         self._file = file
@@ -376,6 +516,7 @@ class _XlsxPartitionerOptions:
         self._include_header = include_header
         self._infer_table_structure = infer_table_structure
         self._include_hidden_sheets = include_hidden_sheets
+        self._include_cell_errors = include_cell_errors
 
     @cached_property
     def find_subtable(self) -> bool:
@@ -414,7 +555,10 @@ class _XlsxPartitionerOptions:
     def sheets(self) -> dict[str, pd.DataFrame | None]:
         """Worksheets in workbook order; skipped hidden sheets retain a None placeholder."""
         with open_excel_workbook(
-            self._file_bytes, compact_empty_rows=self.find_subtable, for_display=True
+            self._file_bytes,
+            compact_empty_rows=self.find_subtable,
+            for_display=True,
+            preserve_error_cells=self._include_cell_errors,
         ) as reader:
             return {
                 name: (
@@ -490,6 +634,28 @@ class _ConnectedComponent:
         min_x, min_y, max_x, max_y = self._extents
         return self._worksheet.iloc[min_x : max_x + 1, min_y : max_y + 1]
 
+    def columns_with_headers(self, header_columns: set[int]) -> range:
+        """Positions of this component's columns and of adjacent ones that only have a heading."""
+        top, left, _, right = self._extents
+        # -- Only the block directly below the worksheet header can touch its cells. --
+        if top == 0:
+            while left in header_columns and left - 1 in header_columns:
+                left -= 1
+            while right in header_columns and right + 1 in header_columns:
+                right += 1
+        return range(left, right + 1)
+
+    def added_heading_columns(self, header_columns: set[int]) -> set[int]:
+        """Positions of the adjacent columns that only have a heading."""
+        _, left, _, right = self._extents
+        return set(self.columns_with_headers(header_columns)) - set(range(left, right + 1))
+
+    def subtable_with_headers(self, header_columns: set[int]) -> pd.DataFrame:
+        """Include adjacent headings even when their columns have no data cells."""
+        top, _, bottom, _ = self._extents
+        columns = self.columns_with_headers(header_columns)
+        return self._worksheet.iloc[top : bottom + 1, columns.start : columns.stop]
+
     @cached_property
     def _extents(self) -> tuple[int, int, int, int]:
         """Compute bounding box of this connected component."""
@@ -523,6 +689,15 @@ class _ConnectedComponents:
     def from_worksheet_df(cls, worksheet_df: pd.DataFrame) -> Self:
         """Construct from a worksheet dataframe produced by reading Excel with pandas."""
         return cls(worksheet_df)
+
+    def table_columns(self, header_columns: set[int]) -> set[int]:
+        """Positions of all columns that appear in a table, whether or not they have values."""
+        return {
+            column
+            for component in self
+            if _SubtableParser(component.subtable).core_table is not None
+            for column in component.columns_with_headers(header_columns)
+        }
 
     @cached_property
     def _connected_components(self) -> list[_ConnectedComponent]:
@@ -718,17 +893,47 @@ class _RowCompactingOpenpyxlReader(OpenpyxlReader):
     output is unchanged. A whole worksheet does render its empty rows, so it is not read this way.
     """
 
-    def __init__(self, source: Any, *, compact_empty_rows: bool = True, for_display: bool = False):
+    def __init__(
+        self,
+        source: Any,
+        *,
+        compact_empty_rows: bool = True,
+        for_display: bool = False,
+        preserve_error_cells: bool = False,
+    ):
         super().__init__(source)
         self._compact_empty_rows = compact_empty_rows
         self._for_display = for_display
+        self._preserve_error_cells = preserve_error_cells
+        # -- many cells share a number format, so each one is parsed once per workbook --
+        self._date_only_by_format: dict[str, bool] = {}
 
     def _convert_cell(self, cell: Any) -> Any:
+        if self._preserve_error_cells and cell.value is not None and cell.data_type == TYPE_ERROR:
+            return cell.value
         # openpyxl distinguishes integer XML tokens from doubles. Preserve that distinction
         # before Pandas expands a large whole-valued double into a long integer.
         if self._for_display and isinstance(cell.value, float) and abs(cell.value) > 2**53:
             return str(cell.value).removesuffix(".0")
+        # Excel stores a date as a day at midnight, which openpyxl reads as a `datetime`. Only the
+        # cell's number format tells it apart from a point in time, and Pandas does not keep that.
+        if (
+            self._for_display
+            and isinstance(cell.value, dt.datetime)
+            and cell.value.time() == dt.time()
+            and self._shows_only_a_date(cell)
+        ):
+            return cell.value.date()
         return super()._convert_cell(cell)
+
+    def _shows_only_a_date(self, cell: Any) -> bool:
+        try:
+            number_format = cell.number_format
+        except IndexError:  # -- the cell's style is not in the workbook --
+            return False
+        if number_format not in self._date_only_by_format:
+            self._date_only_by_format[number_format] = _is_date_only_format(number_format)
+        return self._date_only_by_format[number_format]
 
     def get_sheet_data(self, sheet: Any, file_rows_needed: int | None = None) -> list[list[Any]]:
         if not self._compact_empty_rows or file_rows_needed is not None:

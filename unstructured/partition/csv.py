@@ -84,7 +84,11 @@ def partition_csv(
             with ctx.open() as file:
                 encoding = detect_delimited_text_encoding(file) or "utf-8"
         dataframe = read_delimited_table(
-            ctx.open, delimiter=ctx.sniff_delimiter, header=ctx.header, encoding=encoding
+            ctx.open,
+            delimiter=ctx.sniff_delimiter,
+            header=ctx.header,
+            encoding=encoding,
+            skip_sep_line=True,
         )
     finally:
         # -- close the copy made of a `file` that cannot seek, when there is one --
@@ -166,19 +170,28 @@ def read_delimited_table(
     delimiter: str | Callable[[str | None], str | None],
     header: int | None,
     encoding: str | None,
+    skip_sep_line: bool = False,
 ) -> pd.DataFrame:
     """Check and read a table, with one full-source detection retry for an inferred encoding.
 
-    Each call to `open_source` starts at the same position in the decompressed input.
+    Each call to `open_source` starts at the same position in the decompressed input. A first line
+    like "sep=;" is left out of the table when `skip_sep_line` is True.
     """
 
     def read(codec: str | None) -> pd.DataFrame:
         sep = delimiter(codec) if callable(delimiter) else delimiter
         with open_source() as file:
-            n_columns = check_cell_count(file, sep, codec, header=header == 0)
+            n_columns = check_cell_count(
+                file, sep, codec, header=header == 0, skip_sep_line=skip_sep_line
+            )
         with open_source() as file:
             return read_delimited_text(
-                file, sep=sep, header=header, encoding=codec, n_columns=n_columns
+                file,
+                sep=sep,
+                header=header,
+                encoding=codec,
+                n_columns=n_columns,
+                skip_sep_line=skip_sep_line,
             )
 
     codec = encoding
@@ -203,28 +216,33 @@ def dataframe_to_text(dataframe: pd.DataFrame, *, header: bool) -> str:
 
     Render just the header when requested to retain Pandas' header-label formatting. Frames with
     missing values retain the existing renderer's formatting. Otherwise body whitespace is
-    collapsed, and cells containing NUL use the installed HTML renderer.
+    collapsed. XML-incompatible characters in headers or cells use the installed HTML renderer.
     """
+    def render() -> str:
+        return HtmlTable.from_html_text(dataframe_to_html(dataframe, header=header)).text
+
+    incompatible = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
     if dataframe.isna().any(axis=None):
-        return HtmlTable.from_html_text(dataframe_to_html(dataframe, header=header)).text
+        return render()
 
-    def iter_text() -> Iterator[str]:
-        """Yield nonempty header and cell text in reading order."""
-        if header:
-            yield HtmlTable.from_html_text(dataframe_to_html(dataframe.iloc[:0], header=True)).text
-        for row in dataframe.itertuples(index=False, name=None):
-            for value in row:
-                raw = str(value)
-                if re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]", raw):
-                    # Keep control characters intact until the HTML renderer handles them.
-                    yield raw
-                elif text := " ".join(raw.split()):
-                    yield text
-
-    text = " ".join(text for text in iter_text() if text)
-    if re.search(r"[\x00-\x1f\ud800-\udfff\ufffe\uffff]", text):
-        return HtmlTable.from_html_text(dataframe_to_html(dataframe, header=header)).text
-    return text
+    rows: list[str] = []
+    if header:
+        if any(incompatible.search(str(label)) for label in dataframe.columns):
+            return render()
+        header_html = dataframe_to_html(dataframe.iloc[:0], header=True)
+        if heading := HtmlTable.from_html_text(header_html).text:
+            rows.append(heading)
+    for row in dataframe.itertuples(index=False, name=None):
+        cells: list[str] = []
+        for value in row:
+            raw = str(value)
+            if incompatible.search(raw):
+                return render()
+            if text := " ".join(raw.split()):
+                cells.append(text)
+        if cells:
+            rows.append(" ".join(cells))
+    return "\n\n".join(rows)
 
 
 def read_delimited_text(
@@ -234,6 +252,7 @@ def read_delimited_text(
     header: int | None,
     encoding: str | None,
     n_columns: int | None = None,
+    skip_sep_line: bool = False,
 ) -> pd.DataFrame:
     """Read delimited text from `file` into a data-frame, with each lone "\r" made a "\n".
 
@@ -254,7 +273,7 @@ def read_delimited_text(
     first row, labeled the way Pandas labels a header row, and a repeated label is restored as
     written the same way `_restore_repeated_header_labels()` restores it.
     """
-    reader = _LoneCarriageReturnReader(file, encoding)
+    reader = _LoneCarriageReturnReader(file, encoding, skip_sep_line=skip_sep_line)
     # -- each cell is read as the text the file holds: by default Pandas empties a cell that says
     # -- "N/A", "NULL" or "None", turns a column of whole numbers with one empty cell into floats
     # -- (12 reads "12.0") and drops the leading zeros of a code such as "007" --
@@ -503,7 +522,12 @@ def _header_labels(cells: list[str], sep: str) -> list[str]:
 
 
 def check_cell_count(
-    file: IO[bytes], delimiter: str | None, encoding: str | None, *, header: bool = False
+    file: IO[bytes],
+    delimiter: str | None,
+    encoding: str | None,
+    *,
+    header: bool = False,
+    skip_sep_line: bool = False,
 ) -> int | None:
     """Return the required width override when a later record is wider than the first.
 
@@ -538,7 +562,9 @@ def check_cell_count(
     # -- with no delimiter given, `read_delimited_text()` sniffs one and uses Pandas' Python
     # -- engine, which skips more kinds of blank line --
     python_engine = delimiter is None
-    reader = _LoneCarriageReturnReader(file, encoding, errors="replace")
+    reader = _LoneCarriageReturnReader(
+        file, encoding, errors="replace", skip_sep_line=skip_sep_line
+    )
     if delimiter is None:
         delimiter = reader.sniff_delimiter()
     chunks = (_normalize_line_endings(chunk) for chunk in reader.iter_chunks())
@@ -623,15 +649,25 @@ class _LoneCarriageReturnReader(io.TextIOBase):
 
     Each character is copied a bounded number of times however the text is read, so reading is
     linear in the size of the file; `._chars_copied` counts the copies.
+
+    With `skip_sep_line`, a first line like "sep=;" is dropped from the text.
     """
 
-    def __init__(self, file: IO[bytes], encoding: str | None, *, errors: str = "strict"):
+    def __init__(
+        self,
+        file: IO[bytes],
+        encoding: str | None,
+        *,
+        errors: str = "strict",
+        skip_sep_line: bool = False,
+    ):
         self._file = file
         self._decoder = codecs.getincrementaldecoder(_python_encoding(encoding))(errors=errors)
         self._chunks: collections.deque[str] = collections.deque()
         self._offset = 0  # -- read position in the first queued chunk --
         self._held_cr = False
         self._at_start = True
+        self._skip_sep_line = skip_sep_line
         self._eof = False
         self._chars_copied = 0
 
@@ -797,6 +833,16 @@ class _LoneCarriageReturnReader(io.TextIOBase):
         text = self._decoder.decode(chunk, final=not chunk)
         if self._at_start:
             text, self._at_start = _strip_leading_bom(text)
+            if self._skip_sep_line:
+                # -- a short first read can end partway through a "sep=;" line --
+                while chunk and len(text) < _SEP_LINE_MAX_CHARS:
+                    chunk = self._file.read(_CSV_CHUNK_CHARS)
+                    text += self._decoder.decode(chunk, final=not chunk)
+                    text, self._at_start = _strip_leading_bom(text)
+                self._skip_sep_line = False
+                if sep_line := _SEP_LINE.match(text):
+                    # -- the line can be put ahead of a file that starts with a byte-order mark --
+                    text, self._at_start = _strip_leading_bom(text[sep_line.end() :])
         if self._held_cr:
             text = "\r" + text
             self._held_cr = False
@@ -822,6 +868,12 @@ class _LoneCarriageReturnReader(io.TextIOBase):
 
 
 _LONE_CARRIAGE_RETURN = re.compile("\r(?!\n)")
+
+# The line Excel reads the delimiter from, like "sep=;", when it is the first one in the file. It is
+# not data, and Excel does not show it. Excel quotes the line when it saves such a file with another
+# delimiter. A letter, a digit or a space is not taken for a delimiter, so "sep=1" stays data.
+_SEP_LINE = re.compile(r'(?P<quote>"?)sep=(?P<delimiter>[^\w\s"]|\t)(?P=quote)(?:\r\n?|\n)', re.I)
+_SEP_LINE_MAX_CHARS = len('"sep=;"\r\n')
 
 
 def _is_blank_whitespace(line: str) -> bool:
@@ -869,6 +921,66 @@ def _delimiter_sample(text: str) -> str:
     """Hide quoted cell contents from Sniffer's character-frequency heuristic."""
     text = text.lstrip("\ufeff")
     return _QUOTED_SAMPLE_FIELD.sub(r'"x\1', text) if '"' in text else text
+
+
+# -- a cell holding one number, such as "2", "1,5" or "$1,234", or no text at all --
+_NUMBER_CELL = re.compile(
+    r"[^\w,]*(?:"
+    r"(?:\d+(?:[.,]\d+)?"
+    r"|\d{1,3}(?:\.\d{3})+(?:,\d+)?"  # -- "1.234,56" --
+    r"|\d{1,3}(?:,\d{3})+(?:\.\d+)?"  # -- "1,234.56" --
+    r"|\d{1,3}(?:\s\d{3})+(?:[.,]\d+)?)"  # -- "1 234,56" --
+    r"[^\w.,]*)?"
+)
+# -- a comma with no space after it that is not between two digits --
+_SEPARATING_COMMA = re.compile(r",(?![\s\d])|(?<!\d),(?!\s)")
+_LETTER_OR_SPACE = re.compile(r"[^\W\d_]|\s")
+# -- a sample is about 64 KB, but its first line is kept whole however long it is --
+_NUMBER_CHECK_MAX_CHARS = 128 * 1024
+
+
+def _holds_several_fields(cell: str) -> bool:
+    """Whether the commas in `cell` separate fields, as in "7,Alice", "7,8,9" or "7,2026-01-02".
+
+    In text, a comma has a space after it or is part of a number, as in "Doe, Jane" or "2,5 kg".
+    """
+    cell = cell.strip()
+    if "," not in cell or _NUMBER_CELL.fullmatch(cell):
+        return False
+    return bool(_SEPARATING_COMMA.search(cell)) or not _LETTER_OR_SPACE.search(cell)
+
+
+def _delimiter_beside_numbers(sample: str) -> str | None:
+    """The delimiter in `sample` when its commas belong to numbers, as in "A;1,5", else `None`.
+
+    `csv.Sniffer` prefers a comma to a delimiter that is as regular, and the comma of a number is
+    on every row that holds one. The delimiter found here is on every line equally often and has a
+    column of numbers beside it, some with a comma. The first line can be a header, so the column
+    is looked for below it. One line alone does not show which of the two is the delimiter, and
+    commas that separate fields in another column show that the comma is.
+
+    A sample far longer than usual is not looked at. This runs before the cell-count check, and
+    splitting a very long line would build all its cells.
+    """
+    if len(sample) > _NUMBER_CHECK_MAX_CHARS:
+        return None
+    lines = [line for line in sample.split("\n") if line.strip()]
+    if len(lines) < 2:
+        return None
+    for delimiter in _SNIFFED_DELIMITERS.replace(",", ""):
+        counts = {line.count(delimiter) for line in lines}
+        if len(counts) != 1 or 0 in counts:
+            continue
+        columns = list(zip(*(line.split(delimiter) for line in lines)))
+        # -- a delimiter that ends every line has nothing beside the numbers --
+        if sum(any(cell.strip() for cell in column) for column in columns) < 2:
+            continue
+        if any(_holds_several_fields(cell) for _, *cells in columns for cell in cells):
+            continue
+        for _, *cells in columns:
+            if any("," in cell for cell in cells) and all(map(_NUMBER_CELL.fullmatch, cells)):
+                return delimiter
+    return None
 
 
 def _sniff_delimiter(first_line: str) -> str:
@@ -1149,11 +1261,15 @@ class _CsvPartitioningContext:
             # -- a "\n" code unit between two binary lines --
             decoder = codecs.getincrementaldecoder(encoding or "utf-8")()
             text = decoder.decode(b"".join(_read_whole_lines(file, num_bytes)))
+            if sep_line := _SEP_LINE.match(_strip_leading_bom(text)[0]):
+                return sep_line["delimiter"]
             lines = text.split("\n")
             data = "\n".join([ln + "\n" for ln in lines[:-1]] + ([lines[-1]] if lines[-1] else []))
 
         try:
             sample = _delimiter_sample(_normalize_line_endings(data))
+            if delimiter := _delimiter_beside_numbers(sample):
+                return delimiter
             return sniffer.sniff(sample, delimiters=_CSV_DELIMITERS).delimiter
         except csv.Error:
             # -- sniffing will fail on single-column csv as no default can be assumed --

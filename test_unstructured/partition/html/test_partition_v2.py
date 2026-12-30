@@ -272,6 +272,133 @@ def test_an_unclosed_html_comment_does_not_raise_and_keeps_the_text_before_it():
     assert any((e.text or "").startswith("Hi") for e in elements)
 
 
+@pytest.mark.parametrize("skip_headers_and_footers", [True, False])
+def test_v2_parser_can_skip_headers_and_footers(skip_headers_and_footers: bool):
+    html = (
+        '<body class="Document"><div class="Page">'
+        "<header><p>Acme Corp intranet</p></header>"
+        "<p>The quarterly results are in.</p>"
+        "<footer>Page 1 of 3</footer>"
+        "</div></body>"
+    )
+
+    elements = partition_html(
+        text=html,
+        html_parser_version="v2",
+        skip_headers_and_footers=skip_headers_and_footers,
+        unique_element_ids=False,
+    )
+
+    texts = [element.text for element in elements if element.text]
+    if skip_headers_and_footers:
+        assert texts == ["The quarterly results are in."]
+        assert not any(element.category in ("Header", "Footer") for element in elements)
+    else:
+        assert "Acme Corp intranet" in texts
+        assert "Page 1 of 3" in texts
+
+
+@pytest.mark.parametrize(
+    ("page_content", "expected_when_skipping"),
+    [
+        pytest.param(
+            '<div id="wrap"><header>SKIP</header><p>Main</p><footer>SKIP</footer></div>',
+            "Main",
+            id="inside a wrapper that becomes one text element",
+        ),
+        pytest.param(
+            '<header class="Letterhead">SKIP</header><p>Main</p>',
+            "Main",
+            id="header tag with another ontology class",
+        ),
+        pytest.param(
+            '<footer class="Paragraph">SKIP</footer><p>Main</p>',
+            "Main",
+            id="footer tag with another ontology class",
+        ),
+        pytest.param(
+            '<p class="Header">Kept</p><p class="Footer">Main</p>',
+            "Kept Main",
+            id="Header and Footer classes on other tags",
+        ),
+        pytest.param(
+            "<header><p>SKIP</p><footer>SKIP</footer></header>Tail<p>Main</p>",
+            "Tail Main",
+            id="nested tags and text after a header",
+        ),
+        pytest.param(
+            '<section class="Section"><HEADER>SKIP</HEADER><p>Main</p></section>',
+            "Main",
+            id="inside a layout element",
+        ),
+        pytest.param(
+            "<table><tr><td><header>SKIP</header>Main</td></tr></table>",
+            "Main",
+            id="inside a table cell",
+        ),
+    ],
+)
+@pytest.mark.parametrize("skip_headers_and_footers", [True, False])
+def test_v2_parser_skips_headers_and_footers_by_html_tag(
+    page_content: str, expected_when_skipping: str, skip_headers_and_footers: bool
+):
+    elements = partition_html(
+        text=f'<div class="Page">{page_content}</div>',
+        html_parser_version="v2",
+        skip_headers_and_footers=skip_headers_and_footers,
+    )
+
+    words = " ".join(e.text for e in elements).split()
+    html = "".join(e.metadata.text_as_html or "" for e in elements)
+    assert [w for w in words if w != "SKIP"] == expected_when_skipping.split()
+    assert ("SKIP" in words) is (not skip_headers_and_footers and "SKIP" in page_content)
+    assert ("SKIP" in html) is ("SKIP" in words)
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        '<header><div class="Page"><p>Content</p></div></header>',
+        '<footer><div class="Page"><p>Content</p></div></footer>',
+        '<header><body class="Document"><div class="Page"><p>Content</p></div></body></header>',
+        '<div><header><div class="Page"><p>Content</p></div></header></div><p>Outside</p>',
+    ],
+)
+def test_v2_parser_returns_no_elements_when_the_only_page_is_in_a_skipped_tag(html: str):
+    def partition(skip_headers_and_footers: bool):
+        return partition_html(
+            text=html,
+            html_parser_version="v2",
+            skip_headers_and_footers=skip_headers_and_footers,
+        )
+
+    assert partition(skip_headers_and_footers=True) == []
+    assert "Content" in [e.text for e in partition(skip_headers_and_footers=False)]
+
+
+def test_v2_parser_keeps_a_page_outside_the_skipped_tag():
+    elements = partition_html(
+        text=(
+            '<header><div class="Page"><p>Skipped</p></div></header>'
+            '<div class="Page"><p>Main</p></div>'
+        ),
+        html_parser_version="v2",
+        skip_headers_and_footers=True,
+    )
+
+    assert [e.text for e in elements if e.text] == ["Main"]
+
+
+@pytest.mark.parametrize("skip_headers_and_footers", [True, False])
+def test_v2_parser_still_raises_when_the_html_never_had_a_page(skip_headers_and_footers: bool):
+    with pytest.raises(ValueError, match="element found in the HTML"):
+        partition_html(
+            text="<header>Site Header</header><p>Content</p>",
+            html_parser_version="v2",
+            skip_headers_and_footers=skip_headers_and_footers,
+        )
+
+
 def test_multivalued_html_attributes_are_space_joined_in_text_as_html():
     # language=HTML
     html = """
