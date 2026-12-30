@@ -571,6 +571,25 @@ class Heading(Flow):
 
     _ElementCls = Title
 
+    @cached_property
+    def _title_button(self) -> etree._Element | None:
+        """The `<button>` that holds all the text of this heading, if there is one.
+
+        Every button in this heading asks for it as the heading is traversed. It is cached so the
+        text is searched only once, not once for each button.
+        """
+        heading_words = self._words(self)
+        for button in self.xpath(".//button[not(ancestor::button)]"):
+            # -- a button without text, like one that only has an image, is a control --
+            if button_words := self._words(button):
+                return button if button_words == heading_words else None
+        return None
+
+    @staticmethod
+    def _words(e: etree._Element) -> list[str]:
+        """The words in `e`, leaving out the title of an icon."""
+        return "".join(e.xpath(".//text()[not(ancestor::svg)]")).split()
+
 
 class Summary(Heading):
     """A `<summary>` element, the visible label of a `<details>` disclosure widget.
@@ -1476,7 +1495,7 @@ class RemovedPhrasing(Phrasing):
 
 
 class Button(RemovedPhrasing):
-    """A `<button>` element, skipped unless it is a whole heading.
+    """A `<button>` element, skipped unless it holds the title of a heading.
 
     A button like "Copy" or "Submit" is a control of the page and not document text. The exception
     is an accordion, where the title of each section is a button inside a heading, like
@@ -1484,22 +1503,12 @@ class Button(RemovedPhrasing):
     """
 
     def iter_text_segments(self, enclosing_emphasis: str = "") -> Iterator[TextSegment | Element]:
-        """Generate text segments for the tail and, when this is a whole heading, the contents."""
-        if self._is_whole_heading:
+        """Generate text segments for the tail and, when this holds a title, the contents."""
+        heading = next(self.iterancestors("h1", "h2", "h3", "h4", "h5", "h6"), None)
+        if heading is not None and cast(Heading, heading)._title_button is self:
             yield from Phrasing.iter_text_segments(self, enclosing_emphasis)
         else:
             yield from super().iter_text_segments(enclosing_emphasis)
-
-    @property
-    def _is_whole_heading(self) -> bool:
-        """True when this button is in an `<h1>..<h6>` that has no text outside the button."""
-        heading = next(self.iterancestors("h1", "h2", "h3", "h4", "h5", "h6"), None)
-        return heading is not None and self._words(heading) == self._words(self)
-
-    @staticmethod
-    def _words(e: etree._Element) -> list[str]:
-        """The words in `e`, leaving out the title of an icon."""
-        return "".join(e.xpath(".//text()[not(ancestor::svg)]")).split()
 
 
 # -- DEFAULT ELEMENT -----------------------------------------------------------------------------

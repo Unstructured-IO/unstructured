@@ -9,6 +9,7 @@ import os
 import pathlib
 import tempfile
 import threading
+import timeit
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any, Optional
 
@@ -3750,12 +3751,35 @@ def test_partition_html_extracts_the_title_of_an_accordion_section_from_its_butt
         # -- space and icons around the button are not text --
         ("<h2>&nbsp;<svg><title>Open</title></svg><button>Install</button></h2>", ["Install"]),
         ("<h2><span><button><span>Install</span></button></span></h2>", ["Install"]),
+        # -- a button that only has an image is a control --
+        ('<h2><button><img src="open.png" alt="Open"></button></h2>', []),
+        (
+            '<h2><button><img src="open.png" alt="Open"></button><button>Install</button></h2>',
+            ["Install"],
+        ),
     ],
 )
 def test_partition_html_only_reads_a_button_that_is_a_whole_heading(
     html: str, expected_texts: list[str]
 ):
     assert [e.text for e in partition_html(text=html)] == expected_texts
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "<h2>{}</h2>",
+        "<h2><div><span>{}</span></div></h2>",
+        "<details><summary><h2>{}</h2></summary></details>",
+    ],
+)
+def test_partition_html_reads_a_heading_in_time_linear_in_its_button_count(template: str):
+    def seconds_to_partition(button_count: int) -> float:
+        html = template.format("<button>Next</button>" * button_count)
+        return min(timeit.repeat(lambda: partition_html(text=html), number=1, repeat=3))
+
+    # -- 16 times the buttons take about 16 times as long when linear, 256 when quadratic --
+    assert seconds_to_partition(4_000) < 48 * seconds_to_partition(250)
 
 
 def test_partition_html_extracts_details_and_summary_content():
