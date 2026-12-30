@@ -22,6 +22,7 @@ from unstructured.partition.html.parser import (
     close_implied_ruby_ends,
     create_html_parser,
     iter_elements_with_list_item_depths,
+    unwrap_title_buttons,
 )
 from unstructured.partition.html.transformations import (
     STRIKETHROUGH_TAGS,
@@ -345,6 +346,9 @@ class _HtmlPartitioner:
         # -- remove <header> and <footer> tags if the caller doesn't want their contents --
         if self._opts.skip_headers_and_footers:
             etree.strip_elements(root, ["header", "footer"], with_tail=False)
+
+        # -- after the removals above, so a `<script>` in a heading doesn't count as its text --
+        unwrap_title_buttons(root)
 
         # -- jump to the core content if the document indicates where it is --
         if (main := root.find(".//main")) is not None and _flow_has_extractable_content(

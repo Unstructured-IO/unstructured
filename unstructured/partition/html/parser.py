@@ -571,25 +571,6 @@ class Heading(Flow):
 
     _ElementCls = Title
 
-    @cached_property
-    def _title_button(self) -> etree._Element | None:
-        """The `<button>` that holds all the text of this heading, if there is one.
-
-        Every button in this heading asks for it as the heading is traversed. It is cached so the
-        text is searched only once, not once for each button.
-        """
-        heading_words = self._words(self)
-        for button in self.xpath(".//button[not(ancestor::button)]"):
-            # -- a button without text, like one that only has an image, is a control --
-            if button_words := self._words(button):
-                return button if button_words == heading_words else None
-        return None
-
-    @staticmethod
-    def _words(e: etree._Element) -> list[str]:
-        """The words in `e`, leaving out the title of an icon."""
-        return "".join(e.xpath(".//text()[not(ancestor::svg)]")).split()
-
 
 class Summary(Heading):
     """A `<summary>` element, the visible label of a `<details>` disclosure widget.
@@ -1494,23 +1475,6 @@ class RemovedPhrasing(Phrasing):
         yield from self._iter_tail_segment(enclosing_emphasis)
 
 
-class Button(RemovedPhrasing):
-    """A `<button>` element, skipped unless it holds the title of a heading.
-
-    A button like "Copy" or "Submit" is a control of the page and not document text. The exception
-    is an accordion, where the title of each section is a button inside a heading, like
-    `<h3><button>Section title</button></h3>`.
-    """
-
-    def iter_text_segments(self, enclosing_emphasis: str = "") -> Iterator[TextSegment | Element]:
-        """Generate text segments for the tail and, when this holds a title, the contents."""
-        heading = next(self.iterancestors("h1", "h2", "h3", "h4", "h5", "h6"), None)
-        if heading is not None and cast(Heading, heading)._title_button is self:
-            yield from Phrasing.iter_text_segments(self, enclosing_emphasis)
-        else:
-            yield from super().iter_text_segments(enclosing_emphasis)
-
-
 # -- DEFAULT ELEMENT -----------------------------------------------------------------------------
 
 
@@ -1653,6 +1617,73 @@ def _move_out(first: etree._Element, e: etree._Element) -> None:
 
 
 # ------------------------------------------------------------------------------------------------
+# TITLE-BUTTON NORMALIZER
+# ------------------------------------------------------------------------------------------------
+
+
+def unwrap_title_buttons(root: etree._Element) -> None:
+    """Turn each `<button>` that holds the title of a heading into a `<span>`, so it is read.
+
+    The parser skips a button because its label is usually a control of the page, like "Copy" or
+    "Submit". The exception is an accordion, where the title of each section is a button inside a
+    heading, like `<h3><button>Section title</button></h3>`.
+
+    This looks at each heading once, before the document is read. Every other button is then skipped
+    without a look at the elements around it.
+    """
+    for heading in root.iter("h1", "h2", "h3", "h4", "h5", "h6"):
+        if (button := _title_button(heading)) is not None:
+            # -- it gets the element-class of a `<span>` when the document is read --
+            button.tag = "span"
+
+
+def _title_button(heading: etree._Element) -> etree._Element | None:
+    """The `<button>` that holds the title of `heading`, if there is one.
+
+    That is the only button with a label, in a heading that has nothing else in it but icons. When
+    there is anything else, like text, a picture or a form field, the button is a control beside it.
+    """
+    title_button: etree._Element | None = None
+    # -- a list rather than recursion, so the depth of the wrappers adds no work for each button --
+    wrappers = [heading]
+    while wrappers:
+        wrapper = wrappers.pop()
+        if (wrapper.text or "").strip():
+            return None
+        for e in wrapper:
+            if (e.tail or "").strip():
+                return None
+            if e.tag == "button":
+                # -- a button without a label, like one that only has an image, is a control --
+                if not _has_label(e):
+                    continue
+                # -- buttons can't be nested; one inside this one follows it, without an end tag
+                # -- between them --
+                if title_button is not None or e.find(".//button") is not None:
+                    return None
+                title_button = e
+            # -- an image is only known to be decoration when its `alt` is there and empty --
+            elif e.tag == "svg" or (e.tag == "img" and e.get("alt") == ""):
+                continue
+            elif isinstance(
+                e, (Heading, ImageBlock, Math, RemovedBlock, RemovedPhrasing, TableBlock)
+            ):
+                return None
+            else:
+                wrappers.append(e)
+    return title_button
+
+
+def _has_label(button: etree._Element) -> bool:
+    """True when `button` has text the parser would read, other than a symbol like "+"."""
+    return any(
+        re.search(r"\w", x.text) is not None
+        for x in Phrasing.iter_text_segments(cast(Phrasing, button))
+        if not isinstance(x, Image)
+    )
+
+
+# ------------------------------------------------------------------------------------------------
 # TEXT-ELEMENT CLASSIFIER
 # ------------------------------------------------------------------------------------------------
 
@@ -1774,7 +1805,7 @@ element_class_lookup.get_namespace(None).update(
         "var": Phrasing,  # -- variable like "x" in a mathematical expression --
         "wbr": Phrasing,  # -- word-break opportunity; empty --
         # -- removed phrasing --
-        "button": Button,
+        "button": RemovedPhrasing,
         "label": RemovedPhrasing,
         # -- removed phrasing, content is not rendered as text --
         "audio": RemovedPhrasing,  # -- content is fallback for browsers without audio support --
