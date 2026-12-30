@@ -1368,6 +1368,42 @@ def test_partition_md_keeps_a_fence_in_raw_html_that_contains_markdown():
     ]
 
 
+@pytest.mark.parametrize(
+    "html",
+    [
+        "<div>\n{}\n</div>",
+        "<div>\n<div>\n{}\n</div>\n</div>",
+        "<table><tr><td>\n{}\n</td></tr></table>",
+        "<pre>\n<!-- </pre> -->\n{}\n</pre>",
+        "<div>\n<p>a</p>\n{}\n</div>",
+    ],
+    ids=["div", "nested-div", "table", "pre-with-a-comment", "after-a-child"],
+)
+@pytest.mark.parametrize("parent", ["div", "details"])
+def test_partition_md_does_not_escape_a_fence_in_raw_html_inside_markdown(html: str, parent: str):
+    raw = html.format("  ```\n  &lt;b&gt; <b>x</b>\n  ```")
+    text = f'<{parent} markdown="1">\n{raw}\n\n- a\n  ```\n  y\n  ```\n</{parent}>\n'
+
+    elements = partition_md(text=text, extensions=["extra"])
+
+    assert "``` <b> x ```" in " ".join(" ".join(e.text for e in elements[:-2]).split())
+    assert [f"{e.category} {e.text}" for e in elements[-2:]] == ["ListItem a", "CodeSnippet y"]
+
+
+@pytest.mark.parametrize("rule", ["---", "===="])
+def test_partition_md_does_not_add_a_line_to_an_example_fence_above_a_rule(rule: str):
+    text = f"Example:\n\n    ```\n    x\n    ```\n    {rule}\n"
+    for extensions in (["fenced_code"], ["fenced_code", "codehilite"]):
+        elements = partition_md(text=text, extensions=extensions)
+        assert [e.text for e in elements] == ["Example:", f"```\nx\n```\n{rule}"]
+
+
+def test_partition_md_reads_code_fences_after_a_pre_tag_that_is_never_closed():
+    text = "Example:\n\n    <pre>\n\n- a\n  ```\n  x\n  ```\n"
+    elements = partition_md(text=text)
+    assert [f"{e.category} {e.text}" for e in elements[-2:]] == ["ListItem a", "CodeSnippet x"]
+
+
 @pytest.mark.parametrize("name", ["removed", "replaced"])
 def test_partition_md_reads_indented_code_fences_without_the_raw_html_step(name: str):
     class CustomStep(Postprocessor):

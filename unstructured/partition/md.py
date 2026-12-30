@@ -167,8 +167,10 @@ class _ListOrTableAfterTextProcessor(BlockProcessor):
     blank line.
 
     Only a table or a plain list ends the paragraph. A list with code in it stays in the paragraph,
-    because Python-Markdown would read the code as text, headings and more lists. So does a list or
-    a table with a line that is also in `code_lines`, wherever in the document that is.
+    because Python-Markdown would read the code as text, headings and more lists. That does not
+    apply to an indented fence, which is a token by now, see `_IndentedFencePreprocessor`. A list
+    or a table with a line that is also in `code_lines`, wherever in the document that is, stays in
+    the paragraph too.
 
     What comes after the list or the table is read as it would be after the paragraph.
     """
@@ -345,17 +347,14 @@ class _IndentedFencePreprocessor(Preprocessor):
     That extension only finds a fence at the start of a line, so the code in a list item, which is
     indented, would be read as Markdown. The token keeps the indentation of the fence, so
     Python-Markdown decides where it belongs, and `_IndentedFencePostprocessor` fills it in.
-
-    A fence in a raw `pre` element is part of its text, so it is left as it is.
     """
 
-    TOKEN_RE = re.compile(r"\x02fence(?P<number>\d+)\x03")
+    # -- "b" marks a token with a blank line added after it, which goes away with the token --
+    TOKEN_RE = re.compile(r"\x02fence(?P<number>\d+)(?:\x03|b\x03\n?)")
 
     # -- a fence can follow a list marker on the same line --
     FENCE_RE = re.compile(r"([ ]*(?:(?:[*+-]|\d+\.)[ ]+)?)(?:(`{3,})[^`]*|(~{3,}).*)$")
     UNDERLINE_RE = re.compile(r"[ ]*(?:-+|=+)[ ]*$")
-    PRE_RE = re.compile(r"[ ]*(?:<[^<>]*>[ ]*)*<pre\b", re.IGNORECASE)
-    PRE_END_RE = re.compile(r"</pre\b", re.IGNORECASE)
 
     def __init__(self, md: markdown.Markdown):
         super().__init__(md)
@@ -366,7 +365,6 @@ class _IndentedFencePreprocessor(Preprocessor):
         out: list[str] = []
         block: list[str] = []  # -- the lines of the open code block --
         prefix = fence = ""
-        in_pre = False
 
         for i, line in enumerate(lines):
             text = line.strip()
@@ -375,11 +373,12 @@ class _IndentedFencePreprocessor(Preprocessor):
             if block:
                 is_closing = len(text) >= len(fence) and not text.strip(fence[0])
                 if is_closing and indent < len(prefix) + 4:
-                    out.append(f"{prefix}\x02fence{len(self.blocks)}\x03")
+                    # -- without a blank line, the token would be read as a heading --
+                    needs_blank = self.UNDERLINE_RE.match("".join(lines[i + 1 : i + 2]))
+                    token = f"\x02fence{len(self.blocks)}{'b' if needs_blank else ''}\x03"
+                    out += [prefix + token, ""] if needs_blank else [prefix + token]
                     self.blocks.append((len(prefix), [*block, line]))
                     block = []
-                    if self.UNDERLINE_RE.match("".join(lines[i + 1 : i + 2])):
-                        out.append("")  # -- or the token would be read as a heading --
                     continue
                 if not text or indent >= len(prefix):
                     block.append(line)
@@ -387,11 +386,6 @@ class _IndentedFencePreprocessor(Preprocessor):
                 # -- the text around the code ended first, so that was not a code block --
                 out += block
                 block = []
-
-            if in_pre or self.PRE_RE.match(line):
-                in_pre = not self.PRE_END_RE.search(line)
-                out.append(line)
-                continue
 
             match = self.FENCE_RE.match(line)
             if match and match.group(1):
@@ -423,11 +417,23 @@ class _RawHtmlFencePreprocessor(Preprocessor):
             indent, block = self.preprocessor.blocks[int(match.group("number"))]
             return "\n".join(block)[indent:]
 
+        def restore_in_element(text: str | None) -> str | None:
+            # -- the text of an element is escaped later, so the lines are stashed as raw HTML --
+            if not text or "\x02fence" not in text:
+                return text
+            return AtomicString(
+                self.preprocessor.TOKEN_RE.sub(lambda m: self.md.htmlStash.store(restore(m)), text)
+            )
+
         stash = self.md.htmlStash.rawHtmlBlocks
-        for i, html in enumerate(stash):
-            # -- `md_in_html` also stores elements, whose content is still to be parsed --
+        for i, html in enumerate(list(stash)):
             if isinstance(html, str):
                 stash[i] = self.preprocessor.TOKEN_RE.sub(restore, html)
+            # -- `md_in_html` also stores elements. Those with this attribute contain Markdown. --
+            elif "markdown" not in html.attrib:
+                for element in html.iter():
+                    element.text = restore_in_element(element.text)
+                    element.tail = restore_in_element(element.tail)
         return lines
 
 
@@ -455,7 +461,9 @@ class _IndentedFencePostprocessor(Postprocessor):
     those of the text around it.
     """
 
-    TAG_OR_TOKEN_RE = re.compile(r"<(/?)(pre|code)\b|\x02fence(?P<number>\d+)\x03", re.IGNORECASE)
+    TAG_OR_TOKEN_RE = re.compile(
+        rf"<(/?)(pre|code)\b|{_IndentedFencePreprocessor.TOKEN_RE.pattern}", re.IGNORECASE
+    )
 
     def __init__(self, md: markdown.Markdown, preprocessor: _IndentedFencePreprocessor):
         super().__init__(md)
