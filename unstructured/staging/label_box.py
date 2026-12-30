@@ -81,7 +81,7 @@ def stage_for_label_box(
     config_data: List[Dict[str, str]] = []
     for element, element_id, attachment_list in zip(elements, ids, attachments):
         output_filename = f"{element_id}.txt"
-        data_url = "/".join([url_prefix.rstrip("/"), quote(output_filename, safe="")])
+        data_url = "/".join([url_prefix.rstrip("/"), quote(output_filename)])
         output_filepath = os.path.join(output_directory, output_filename)
         with open(output_filepath, "w+") as output_text_file:
             output_text_file.write(element.text)

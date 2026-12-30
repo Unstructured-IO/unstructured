@@ -68,3 +68,15 @@ def test_unreserved_identifiers_keep_their_existing_urls(hosted_directory, exter
     assert config["data"] == f"{prefix}/{expected_id}.txt"
     assert config["externalId"] == expected_id
     assert requests.get(config["data"], timeout=5).text == element.text
+
+
+def test_external_id_preserves_subdirectory_and_escapes_fragment(tmp_path):
+    (tmp_path / "reports").mkdir()
+    config = stage_for_label_box(
+        [Text("Source text")],
+        str(tmp_path),
+        "https://example.com/data",
+        external_ids=["reports/chapter#one"],
+    )
+    assert config[0]["data"] == "https://example.com/data/reports/chapter%23one.txt"
+    assert (tmp_path / "reports" / "chapter#one.txt").read_text() == "Source text"

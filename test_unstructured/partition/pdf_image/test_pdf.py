@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import importlib
 import io
 import json
@@ -20,8 +21,10 @@ from unittest import mock
 import pytest
 from pdf2image.exceptions import PDFPageCountError
 from pdfminer.pdfdocument import PDFPasswordIncorrect
+from pdfminer.pdfpage import PDFPage
 from PIL import Image
-from pypdf import PdfWriter
+from pypdf import PdfReader, PdfWriter
+from pypdf.annotations import Link
 from pypdf.errors import LimitReachedError
 from pypdf.generic import (
     ArrayObject,
@@ -36,7 +39,11 @@ from unstructured_inference.inference.elements import Rectangle
 from unstructured_inference.inference.layout import DocumentLayout, PageLayout
 from unstructured_inference.inference.layoutelement import LayoutElement
 
-from test_unstructured.unit_utils import assert_round_trips_through_JSON, example_doc_path
+from test_unstructured.unit_utils import (
+    assert_round_trips_through_JSON,
+    example_doc_path,
+    pdf_language_doc_path,
+)
 from unstructured.chunking.title import chunk_by_title
 from unstructured.documents.coordinates import PixelSpace
 from unstructured.documents.elements import (
@@ -48,15 +55,24 @@ from unstructured.documents.elements import (
     Header,
     ListItem,
     NarrativeText,
+    Table,
     Text,
     Title,
 )
 from unstructured.errors import PageCountExceededError, UnprocessableEntityError
+from unstructured.nlp import tokenize
 from unstructured.partition import pdf, strategies
+from unstructured.partition.auto import partition
 from unstructured.partition.pdf_image import ocr, pdf_image_utils, pdfminer_processing
 from unstructured.partition.pdf_image.pdfminer_processing import get_uris_from_annots
+from unstructured.partition.pdf_image.pdfminer_utils import (
+    CustomPDFPageInterpreter,
+    PagesToSkip,
+    PDFMinerConfig,
+)
 from unstructured.partition.utils import config as partition_config
 from unstructured.partition.utils.constants import (
+    OCR_AGENT_MINICPM,
     OCR_AGENT_PADDLE,
     OCR_AGENT_TESSERACT,
     SORT_MODE_BASIC,
@@ -490,9 +506,22 @@ def test_partition_pdf_outputs_valid_amount_of_elements_and_metadata_values(
                 _test(result)
 
 
+@pytest.fixture
+def stub_model_name_test_ocr(monkeypatch):
+    """Keep model selection independent of downstream OCR and page rendering."""
+
+    def passthrough(source, out_layout, **kwargs):
+        return out_layout
+
+    monkeypatch.setattr(ocr, "process_file_with_ocr", passthrough)
+    monkeypatch.setattr(ocr, "process_data_with_ocr", passthrough)
+    _stub_page_render(monkeypatch, lambda *args, **kwargs: [])
+
+
 @mock.patch.dict(os.environ, {"UNSTRUCTURED_HI_RES_MODEL_NAME": "checkbox"})
 def test_partition_pdf_with_model_name_env_var(
     monkeypatch,
+    stub_model_name_test_ocr,
 ):
     filename = example_doc_path("pdf/layout-parser-paper-fast.pdf")
     monkeypatch.setattr(pdf, "pdf_has_extractable_text", lambda *args, **kwargs: False)
@@ -575,6 +604,7 @@ def test_partition_pdf_render_too_large_error_is_unprocessable(monkeypatch):
 @pytest.mark.parametrize("model_name", ["checkbox", "yolox"])
 def test_partition_pdf_with_model_name(
     monkeypatch,
+    stub_model_name_test_ocr,
     model_name,
 ):
     filename = example_doc_path("pdf/layout-parser-paper-fast.pdf")
@@ -605,7 +635,7 @@ def test_partition_pdf_with_model_name(
             assert mock_process.call_args[1]["model_name"] == model_name
 
 
-def test_partition_pdf_with_hi_res_model_name(monkeypatch):
+def test_partition_pdf_with_hi_res_model_name(monkeypatch, stub_model_name_test_ocr):
     filename = example_doc_path("pdf/layout-parser-paper-fast.pdf")
     monkeypatch.setattr(pdf, "pdf_has_extractable_text", lambda *args, **kwargs: False)
     with mock.patch.object(
@@ -620,7 +650,7 @@ def test_partition_pdf_with_hi_res_model_name(monkeypatch):
         assert mock_process.call_args[1]["model_name"] == "checkbox"
 
 
-def test_partition_pdf_or_image_with_hi_res_model_name(monkeypatch):
+def test_partition_pdf_or_image_with_hi_res_model_name(monkeypatch, stub_model_name_test_ocr):
     filename = example_doc_path("pdf/layout-parser-paper-fast.pdf")
     monkeypatch.setattr(pdf, "pdf_has_extractable_text", lambda *args, **kwargs: False)
     with mock.patch.object(
@@ -639,9 +669,10 @@ def test_partition_pdf_with_auto_strategy():
     filename = example_doc_path("pdf/layout-parser-paper-fast.pdf")
     elements = pdf.partition_pdf(filename=filename, strategy=PartitionStrategy.AUTO)
     title = "LayoutParser: A Uniﬁed Toolkit for Deep Learning Based Document Image Analysis"
-    assert elements[6].text == title
-    assert elements[6].metadata.filename == "layout-parser-paper-fast.pdf"
-    assert elements[6].metadata.file_directory == os.path.dirname(filename)
+    assert elements[0].text == "arXiv:2103.15348v2 [cs.CV] 21 Jun 2021"
+    assert elements[1].text == title
+    assert elements[1].metadata.filename == "layout-parser-paper-fast.pdf"
+    assert elements[1].metadata.file_directory == os.path.dirname(filename)
 
 
 def test_partition_pdf_with_page_breaks():
@@ -666,6 +697,423 @@ def test_partition_pdf_with_fast_strategy():
     assert {element.metadata.page_number for element in elements} == {3, 4}
     for element in elements:
         assert element.metadata.filename == "layout-parser-paper-fast.pdf"
+
+
+def _text_pdf(
+    content: bytes,
+    page_rotation: int = 0,
+    font: bytes | None = None,
+) -> bytes:
+    """Create a one-page PDF with the supplied text operators."""
+    writer = _writer_with_pages(b"BT /F1 12 Tf " + content + b" ET")
+    page = writer.pages[0]
+    page.rotate(page_rotation)
+    if font is not None:
+        page["/Resources"]["/Font"][NameObject("/F1")] = DictionaryObject.read_from_stream(
+            io.BytesIO(font.lstrip()), pdf=None
+        )
+    return _pdf_bytes(writer)
+
+
+def _shipping_label(matrix: str, page_rotation: int = 0) -> bytes:
+    """Put a rotated order number between two ordinary lines."""
+    return _text_pdf(
+        f"70 700 Td (Shipping label) Tj {matrix} 80 250 Tm (PO-78650) Tj "
+        "1 0 0 1 70 100 Tm (2026-12-25) Tj".encode(),
+        page_rotation,
+    )
+
+
+@pytest.mark.parametrize("label_x", [96, 240], ids=["left", "right"])
+@pytest.mark.parametrize(
+    ("matrix", "label_y"),
+    [("0 1 -1 0", 697), ("0 -1 1 0", 713)],
+    ids=["up", "down"],
+)
+def test_fast_keeps_rotated_label_beside_list_item(label_x, matrix, label_y):
+    data = _text_pdf(
+        b"100 700 Td (- Alpha beta gamma delta) Tj "
+        b"1 0 0 1 110 686 Tm (epsilon) Tj " + f"{matrix} {label_x} {label_y} Tm (AB) Tj".encode()
+    )
+    elements = pdf.partition_pdf(file=io.BytesIO(data), strategy="fast")
+    assert sorted(e.text for e in elements) == ["AB", "Alpha beta gamma delta epsilon"]
+
+
+def test_fast_keeps_both_list_continuations_with_a_rotated_label_between_them():
+    data = _text_pdf(
+        b"100 700 Td (- Alpha beta gamma delta) Tj "
+        b"1 0 0 1 220 686 Tm (epsilon) Tj "
+        b"0 -1 1 0 150 685 Tm (AB) Tj "
+        b"1 0 0 1 140 695 Tm /F1 8 Tf (zeta) Tj"
+    )
+    elements = pdf.partition_pdf(file=io.BytesIO(data), strategy="fast")
+    assert [e.text for e in elements] == ["Alpha beta gamma delta epsilon zeta", "AB"]
+    assert isinstance(elements[0], ListItem)
+    assert elements[0].metadata.coordinates.points[2] == pytest.approx((258.016, 108.484))
+
+
+@pytest.mark.parametrize("partitioner", [partition, pdf.partition_pdf])
+@pytest.mark.parametrize("from_file", [False, True], ids=["filename", "file"])
+@pytest.mark.parametrize("matrix", ["1 0 0 1", "0 1 -1 0", "0 -1 1 0", "-1 0 0 -1"])
+def test_fast_rotated_order_number(tmp_path, partitioner, from_file, matrix):
+    data = _shipping_label(matrix)
+    path = tmp_path / "label.pdf"
+    path.write_bytes(data)
+    source = {"file": io.BytesIO(data)} if from_file else {"filename": str(path)}
+    elements = partitioner(**source, strategy="fast")
+    assert [e.text for e in elements] == ["Shipping label", "PO-78650", "2026-12-25"]
+
+
+@pytest.mark.parametrize("label", ["CONFIDENTIAL", "DRAFT COPY"])
+def test_fast_diagonal_watermark(label):
+    # 52.3 degrees on a Letter page.
+    data = _text_pdf(f"/F1 48 Tf .611527 .791224 -.791224 .611527 100 120 Tm ({label}) Tj".encode())
+    elements = pdf.partition_pdf(file=io.BytesIO(data), strategy="fast")
+    assert [e.text for e in elements] == [label]
+
+
+@pytest.mark.parametrize(
+    ("matrix", "rotation"),
+    [("0 1 -1 0", 0), ("0 -1 1 0", 0), ("1 0 0 1", 270), ("1 0 0 1", 90)],
+)
+def test_fast_rotated_address(matrix, rotation):
+    data = _text_pdf(
+        f"{matrix} 250 400 Tm 14 TL (Ship to:) Tj T* (Jane Roe) Tj "
+        "T* (12 Main Street) Tj T* (Springfield) Tj".encode(),
+        rotation,
+    )
+    elements = pdf.partition_pdf(file=io.BytesIO(data), strategy="fast")
+    assert [e.text for e in elements] == ["Ship to: Jane Roe 12 Main Street Springfield"]
+
+
+@pytest.mark.parametrize("matrix", ["0 1 -1 0", "0 -1 1 0", "1 0 0 1"])
+def test_fast_word_gaps(matrix):
+    data = _text_pdf(f"{matrix} 250 400 Tm [(MNLI) -300 (Dev) -300 (Accuracy)] TJ".encode())
+    elements = pdf.partition_pdf(file=io.BytesIO(data), strategy="fast")
+    assert [e.text for e in elements] == ["MNLI Dev Accuracy"]
+    elements = pdf.partition_pdf(file=io.BytesIO(data), strategy="fast", pdfminer_word_margin=0)
+    assert [e.text for e in elements] == ["MNLIDevAccuracy"]
+
+
+@pytest.mark.parametrize(
+    ("rotation", "expected"),
+    [
+        (90, ["2026-12-25", "PO-78650", "Shipping label"]),
+        (180, ["2026-12-25", "PO-78650", "Shipping label"]),
+        (270, ["Shipping label", "PO-78650", "2026-12-25"]),
+    ],
+)
+def test_fast_rotated_page(rotation, expected):
+    data = _shipping_label("1 0 0 1", page_rotation=rotation)
+    elements = pdf.partition_pdf(file=io.BytesIO(data), strategy="fast")
+    # Separate boxes follow their position on the displayed page.
+    assert [e.text for e in elements] == expected
+
+
+@pytest.mark.parametrize(
+    ("filename", "expected"),
+    [
+        ("rotated-page-90.pdf", "Hello World"),
+        ("pdf/layout-parser-paper.pdf", "arXiv:2103.15348v2"),
+        ("pdf/multi-column-2p.pdf", "arXiv:2004.04906v3"),
+    ],
+)
+def test_fast_rotated_text_in_sample(filename, expected):
+    elements = pdf.partition_pdf(filename=example_doc_path(filename), strategy="fast")
+    assert any(expected in e.text for e in elements)
+
+
+def test_fast_respects_explicit_vertical_detection():
+    data = _shipping_label("0 1 -1 0")
+    config = PDFMinerConfig(detect_vertical=False)
+    pages = pdf.extractable_elements(file=data, pdfminer_config=config)
+    assert all(e.text != "PO-78650" for e in pages[0])
+    assert config.detect_vertical is False
+
+
+def _vertical_chinese_pdf(content: bytes, *, horizontal_font: bool = False) -> bytes:
+    """Draw a Chinese column with Helvetica available for rotated text."""
+    font = b"""
+    << /Type /Font /Subtype /Type0 /BaseFont /STSong-Light /Encoding /UniGB-UCS2-V
+       /DescendantFonts [<< /Type /Font /Subtype /CIDFontType0 /BaseFont /STSong-Light
+           /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) >> >>] >>
+    """
+    if horizontal_font:
+        font = font.replace(b"UniGB-UCS2-V", b"UniGB-UCS2-H")
+    writer = _writer_with_pages(content)
+    writer.pages[0]["/Resources"]["/Font"][NameObject("/CJK")] = DictionaryObject.read_from_stream(
+        io.BytesIO(font.lstrip()), pdf=None
+    )
+    return _pdf_bytes(writer)
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_fast_preserves_native_vertical_chinese_column_order(mixed):
+    content = b"BT /CJK 12 Tf 116 700 Td <7b2c4e005217> Tj -16 -22 Td <7b2c4e8c5217> Tj ET"
+    if mixed:
+        content += b" BT /F1 12 Tf 0 1 -1 0 80 250 Tm (PO-78650) Tj ET"
+    elements = pdf.partition_pdf(file=io.BytesIO(_vertical_chinese_pdf(content)), strategy="fast")
+    expected = ["PO-78650", "第 一 列第 二 列"] if mixed else ["第 一 列第 二 列"]
+    assert [e.text for e in elements] == expected
+    points = elements[-1].metadata.coordinates.points
+    assert points[0] == pytest.approx((94, 90.56))
+    assert points[2] == pytest.approx((122, 148.56))
+
+
+def test_fast_keeps_rotated_digits_inside_native_vertical_column():
+    """Keep the date in its column and group a separate rotated label on the same page."""
+    data = _vertical_chinese_pdf(
+        b"BT /CJK 12 Tf 100 700 Td <516c5143> Tj "
+        b"/F1 12 Tf 0 -1 1 0 96.484 677.44 Tm (2024) Tj "
+        b"/CJK 12 Tf 1 0 0 1 100 649.312 Tm <5e74590f> Tj ET "
+        b"BT /F1 12 Tf 0 1 -1 0 80 250 Tm (PO-78650) Tj ET"
+    )
+    elements = pdf.partition_pdf(file=io.BytesIO(data), strategy="fast")
+    assert [e.text for e in elements] == ["PO-78650", "公 元 2 0 2 4 年 夏"]
+    points = elements[1].metadata.coordinates.points
+    assert points[0] == pytest.approx((94, 90.56))
+    assert points[2] == pytest.approx((106, 165.248))
+
+
+@pytest.mark.parametrize(
+    ("content", "horizontal_font", "expected", "top"),
+    [
+        pytest.param(
+            b"BT /CJK 12 Tf 100 700 Td <516c5143> Tj 1 0 0 1 100 649.312 Tm <5e74590f> Tj\n"
+            b"/F1 12 Tf 0 -1 1 0 96.484 677.44 Tm (2024) Tj ET",
+            False,
+            "公 元 2 0 2 4 年 夏",
+            90.56,
+            id="digits-drawn-last",
+        ),
+        pytest.param(
+            b"BT /CJK 12 Tf 94 689.44 Td <516c> Tj 0 -12 Td <5143> Tj "
+            b"/F1 12 Tf 0 -1 1 0 96.484 677.44 Tm (2024) Tj "
+            b"/CJK 12 Tf 1 0 0 1 94 638.752 Tm <5e74> Tj 0 -12 Td <590f> Tj ET",
+            True,
+            "公 元 2 0 2 4 年 夏",
+            90.56,
+            id="horizontal-font",
+        ),
+        pytest.param(
+            b"BT /F1 12 Tf 0 -1 1 0 96.484 677.44 Tm (2024) Tj "
+            b"/CJK 12 Tf 1 0 0 1 100 649.312 Tm <5e74590f> Tj ET",
+            False,
+            "2 0 2 4 年 夏",
+            114.56,
+            id="digits-at-top",
+        ),
+    ],
+)
+def test_fast_keeps_rotated_digits_in_column(content, horizontal_font, expected, top):
+    """Keep aligned digits with their column across font modes and drawing orders."""
+    data = _vertical_chinese_pdf(content, horizontal_font=horizontal_font)
+    elements = pdf.partition_pdf(file=io.BytesIO(data), strategy="fast")
+    assert [e.text for e in elements] == [expected]
+    points = elements[0].metadata.coordinates.points
+    assert points[0] == pytest.approx((94, top))
+    assert points[2] == pytest.approx((106, 165.248))
+
+
+@pytest.mark.parametrize(
+    ("content", "expected", "top", "bottom"),
+    [
+        pytest.param(
+            b"BT /CJK 12 Tf 100 700 Td <4ee4548c> Tj "
+            b"/F1 12 Tf 0 -1 1 0 96.484 677.44 Tm ( 6 ) Tj "
+            b"/CJK 12 Tf 1 0 0 1 100 662.656 Tm <5e74> Tj "
+            b"/F1 12 Tf 0 -1 1 0 96.484 652.096 Tm ( 12 ) Tj "
+            b"/CJK 12 Tf 1 0 0 1 100 630.64 Tm <6708> Tj ET",
+            "令 和 6 年 1 2 月",
+            90.56,
+            171.92,
+            id="space-glyphs-around-digits",
+        ),
+        pytest.param(
+            b"BT /CJK 12 Tf 100 671.872 Td <5e74> Tj 0 -25.344 Td <6708> Tj "
+            b"/F1 12 Tf 0 -1 1 0 96.484 700 Tm (2024) Tj "
+            b"0 -1 1 0 96.484 661.312 Tm (12) Tj "
+            b"0 -1 1 0 96.484 635.968 Tm (25) Tj ET",
+            "2 0 2 4 年 1 2 月 2 5",
+            92,
+            169.376,
+            id="upright-characters-between-digit-runs",
+        ),
+    ],
+)
+def test_fast_keeps_rotated_digits_with_interior_column_neighbors(content, expected, top, bottom):
+    """Keep dates in one column when the aligned digits are inside a rotated line."""
+    data = _vertical_chinese_pdf(content)
+    elements = pdf.partition_pdf(file=io.BytesIO(data), strategy="fast")
+    assert [e.text for e in elements] == [expected]
+    points = elements[0].metadata.coordinates.points
+    assert points[0] == pytest.approx((94, top))
+    assert points[2] == pytest.approx((106, bottom))
+
+
+@pytest.mark.parametrize("matrix", ["0 1 -1 0 116 700", "0 -1 1 0 107 707"])
+@pytest.mark.parametrize(
+    ("before", "after", "expected"),
+    [
+        ("", "1 0 0 1 120 700 Tm ( to continue) Tj", "> to continue"),
+        ("72 700 Td (Press ) Tj", "1 0 0 1 120 700 Tm ( to continue) Tj", "Press > to continue"),
+        ("72 700 Td (Press ) Tj", "", "Press >"),
+        (
+            "72 714 Td (Follow the instructions.) Tj 0 -14 Td (Press ) Tj",
+            "1 0 0 1 120 700 Tm ( to continue) Tj 1 0 0 1 72 686 Tm (and then wait.) Tj",
+            "Follow the instructions. Press > to continue and then wait.",
+        ),
+    ],
+    ids=["start", "middle", "end", "paragraph"],
+)
+def test_fast_keeps_single_rotated_glyph_in_horizontal_text(matrix, before, after, expected):
+    """Keep an inline symbol with its sentence, including across line breaks."""
+    data = _text_pdf(f"{before} {matrix} Tm (>) Tj {after}".encode())
+    elements = pdf.partition_pdf(file=io.BytesIO(data), strategy="fast")
+    assert [e.text for e in elements] == [expected]
+
+
+def test_fast_keeps_rotated_label_separate_from_left_aligned_paragraph():
+    """Keep aligned multi-character lines out of the vertical column check."""
+    data = _text_pdf(
+        b"94 680 Td (Here is a regular paragraph.) Tj 0 -1 1 0 96.484 677.44 Tm (PO-78650) Tj"
+    )
+    elements = pdf.partition_pdf(file=io.BytesIO(data), strategy="fast")
+    assert [e.text for e in elements] == ["Here is a regular paragraph.", "PO-78650"]
+
+
+@pytest.mark.parametrize(
+    ("cells", "expected"),
+    [
+        pytest.param(
+            b"1 0 0 1 100 685 Tm (0) Tj 28 0 Td (1) Tj -28 -15 Td (2) Tj 28 0 Td (3) Tj",
+            ["Safety", "0 2", "Forklift", "1 3"],
+            id="digits",
+        ),
+        pytest.param(b"1 0 0 1 100 685 Tm (X) Tj", ["Safety", "X", "Forklift"], id="x"),
+        pytest.param(b"", ["Safety", "Forklift"], id="empty"),
+    ],
+)
+def test_fast_keeps_upward_rotated_table_headings_in_order(cells, expected):
+    """Read 11-point upward headings over single-character or empty table cells."""
+    data = _text_pdf(
+        b"/F1 11 Tf 0 1 -1 0 108.723 698 Tm (Safety) Tj 0 1 -1 0 136.723 698 Tm (Forklift) Tj "
+        + cells
+    )
+    elements = pdf.partition_pdf(file=io.BytesIO(data), strategy="fast")
+    assert [e.text for e in elements] == expected
+
+
+@pytest.mark.parametrize("depth", [1, 2])
+@pytest.mark.parametrize(
+    ("matrix", "expected"),
+    [("0 1 -1 0", "Order Bill"), ("0 -1 1 0", "Order Bill"), ("1 0 0 1", "OrderBBill")],
+)
+def test_fast_text_in_form(depth, matrix, expected):
+    writer = _writer_with_pages(f"q {matrix} 80 250 cm /Label Do Q".encode())
+    page = writer.pages[0]
+    resources = page["/Resources"]
+    # A gap before an overprinted B, followed by a line outside the page.
+    content = b"BT /F1 12 Tf 10 20 Td [(Order) -300 (B) 657 (Bill)] TJ 0 750 Td (Hidden) Tj ET"
+    for _ in range(depth):
+        form = _flate_stream(content)
+        form[NameObject("/Subtype")] = NameObject("/Form")
+        form[NameObject("/BBox")] = page.mediabox
+        form[NameObject("/Resources")] = resources
+        objects = DictionaryObject({NameObject("/Label"): writer._add_object(form)})
+        resources = DictionaryObject({NameObject("/XObject"): objects})
+        content = b"/Label Do"
+    page[NameObject("/Resources")] = resources
+    elements = pdf.partition_pdf(file=io.BytesIO(_pdf_bytes(writer)), strategy="fast")
+    assert [e.text for e in elements] == [expected]
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        (b"70 700 Td <65e5672c8a9e> Tj", "日 本 語"),
+        (
+            b"100 700 Td <6625590f> Tj 6 -24 Td <3002300d> Tj -6 -24 Td <79cb51ac> Tj",
+            "春 夏 。 」 秋 冬",
+        ),
+    ],
+)
+def test_fast_preserves_native_vertical_japanese_punctuation(content, expected):
+    font = b"""
+    << /Type /Font /Subtype /Type0 /BaseFont /HeiseiMin-W3 /Encoding /UniJIS-UCS2-V
+       /DescendantFonts [<< /Type /Font /Subtype /CIDFontType0 /BaseFont /HeiseiMin-W3
+           /CIDSystemInfo << /Registry (Adobe) /Ordering (Japan1) >> >>] >>
+    """
+    data = _text_pdf(content, font=font)
+    elements = pdf.partition_pdf(file=io.BytesIO(data), strategy="fast")
+    assert [e.text for e in elements] == [expected]
+
+
+@pytest.mark.parametrize("matrix", ["0 1 -1 0", "0 -1 1 0"])
+def test_fast_rotated_fake_bold(matrix):
+    # Back up by just under each glyph's width to print it twice.
+    data = _text_pdf(
+        f"{matrix} 80 250 Tm [(B) 657 (B) (O) 768 (O) (L) 546 (L) (D) 712 (D)] TJ".encode()
+    )
+    elements = pdf.partition_pdf(file=io.BytesIO(data), strategy="fast")
+    assert [e.text for e in elements] == ["BOLD"]
+
+
+def test_fast_vertical_detection_is_per_page():
+    stacked = _text_pdf(b"70 700 Td (A) Tj 0 -12 Td (B) Tj 0 -12 Td (C) Tj")
+    writer = PdfWriter()
+    writer.append(io.BytesIO(_shipping_label("0 1 -1 0")))
+    writer.append(io.BytesIO(stacked))
+    data = io.BytesIO()
+    writer.write(data)
+    elements = pdf.partition_pdf(file=data, strategy="fast")
+    assert [e.text for e in elements if e.metadata.page_number == 1] == [
+        "Shipping label",
+        "PO-78650",
+        "2026-12-25",
+    ]
+    second_page = [e.text for e in elements if e.metadata.page_number == 2]
+    assert second_page == ["A B C"]
+
+
+def test_fast_rotated_label_preserves_horizontal_lines_on_same_page():
+    data = _text_pdf(
+        b"70 700 Td (A) Tj 0 -12 Td (B) Tj 0 -12 Td (C) Tj 0 1 -1 0 80 250 Tm (PO-78650) Tj"
+    )
+    elements = pdf.partition_pdf(file=io.BytesIO(data), strategy="fast")
+    assert [e.text for e in elements] == ["A B C", "PO-78650"]
+
+
+def test_fast_respects_custom_char_margin():
+    data = _shipping_label("0 1 -1 0")
+    elements = pdf.partition_pdf(file=io.BytesIO(data), strategy="fast", pdfminer_char_margin=0)
+    assert all(e.text != "PO-78650" for e in elements)
+
+
+@pytest.mark.parametrize("matrix", ["0 1 -1 0", "0 -1 1 0"])
+@pytest.mark.parametrize(("size", "label"), [(6, "Bill"), (3, "111")])
+def test_fast_rotated_small_text_keeps_repeated_characters(matrix, size, label):
+    data = _text_pdf(f"/F1 {size} Tf {matrix} 80 250 Tm ({label}) Tj".encode())
+    elements = pdf.partition_pdf(file=io.BytesIO(data), strategy="fast")
+    assert [e.text for e in elements] == [label]
+
+
+@pytest.mark.parametrize(
+    ("matrix", "rect"),
+    [("0 1 -1 0", (66, 710, 71, 723)), ("0 -1 1 0", (69, 677, 74, 690))],
+)
+def test_fast_rotated_link_after_repeated_characters(matrix, rect):
+    data = _text_pdf(f"/F1 6 Tf {matrix} 70 700 Tm (Bill LINK) Tj".encode())
+    writer = PdfWriter()
+    writer.append(io.BytesIO(data))
+    writer.add_annotation(0, Link(rect=rect, url="https://example.com"))
+    stream = io.BytesIO()
+    writer.write(stream)
+    (element,) = pdf.partition_pdf(file=stream, strategy="fast")
+    assert element.text == "Bill LINK"
+    (link,) = element.metadata.links
+    assert link["text"] == "LINK"
+    assert link["start_index"] == element.text.index("LINK")
 
 
 def test_partition_pdf_with_fast_neg_coordinates():
@@ -840,25 +1288,44 @@ def test_partition_pdf_falls_back_to_fast_from_ocr_only(monkeypatch, caplog):
     assert "pytesseract is not installed" in caplog.text
 
 
-def test_partition_pdf_falls_back_to_hi_res_from_ocr_only(monkeypatch, caplog):
-    filename = example_doc_path("pdf/layout-parser-paper-fast.pdf")
+@pytest.mark.parametrize("strategy", [PartitionStrategy.OCR_ONLY, PartitionStrategy.AUTO])
+def test_scanned_pdf_rejects_missing_configured_ocr_before_hi_res(monkeypatch, mocker, strategy):
+    monkeypatch.setenv("OCR_AGENT", OCR_AGENT_PADDLE)
+    monkeypatch.setattr(strategies, "dependency_exists", lambda dep: dep != "paddle")
+    mocker.patch.object(pdf, "extractable_elements", return_value=[])
+    local = mocker.patch.object(pdf, "_partition_pdf_or_image_local", side_effect=AssertionError)
+    infer = mocker.patch.object(layout, "process_file_with_model", side_effect=AssertionError)
 
-    def mock_exists(dep):
-        return dep not in ["unstructured_pytesseract"]
+    with pytest.raises(ValueError, match="OCRAgentPaddle"):
+        pdf.partition_pdf(filename=example_doc_path("pdf/loremipsum-flat.pdf"), strategy=strategy)
 
-    monkeypatch.setattr(strategies, "dependency_exists", mock_exists)
-    monkeypatch.setattr(pdf, "extractable_elements", lambda *args, **kwargs: [])
+    local.assert_not_called()
+    infer.assert_not_called()
 
-    mock_return = [Text("Hello there!")]
-    with mock.patch.object(
-        pdf,
-        "_partition_pdf_or_image_local",
-        return_value=mock_return,
-    ) as mock_partition:
-        pdf.partition_pdf(filename=filename, url=None, strategy=PartitionStrategy.OCR_ONLY)
 
-    mock_partition.assert_called_once()
-    assert "pytesseract is not installed" in caplog.text
+@pytest.mark.parametrize("role", ["page", "table"])
+def test_hi_res_rejects_missing_ocr_before_rendering(monkeypatch, mocker, role):
+    monkeypatch.setattr(
+        strategies, "dependency_exists", lambda dep: dep != "unstructured_paddleocr"
+    )
+    mocker.patch.object(pdf, "pdf_has_extractable_text", return_value=False)
+    mocker.patch.object(pdf, "_inference_reuses_page_images", return_value=True)
+    render = mocker.patch.object(
+        pdf_image_utils, "convert_pdf_to_image", side_effect=AssertionError
+    )
+    infer = mocker.patch.object(layout, "process_file_with_model", side_effect=AssertionError)
+
+    with pytest.raises(ValueError, match=rf"{role}.*OCRAgentPaddle"):
+        pdf.partition_pdf(
+            filename=example_doc_path("pdf/loremipsum-flat.pdf"),
+            strategy=PartitionStrategy.HI_RES,
+            ocr_agent=OCR_AGENT_PADDLE if role == "page" else OCR_AGENT_TESSERACT,
+            infer_table_structure=role == "table",
+            table_ocr_agent=OCR_AGENT_PADDLE,
+        )
+
+    render.assert_not_called()
+    infer.assert_not_called()
 
 
 def test_partition_pdf_falls_back_to_ocr_only(monkeypatch, caplog):
@@ -879,6 +1346,28 @@ def test_partition_pdf_falls_back_to_ocr_only(monkeypatch, caplog):
 
     mock_partition.assert_called_once()
     assert "unstructured_inference is not installed" in caplog.text
+
+
+@pytest.mark.parametrize("strategy", [PartitionStrategy.OCR_ONLY, PartitionStrategy.HI_RES])
+def test_ocr_only_uses_explicit_agent_even_on_fallback(monkeypatch, mocker, strategy):
+    monkeypatch.setenv("OCR_AGENT", OCR_AGENT_TESSERACT)
+    monkeypatch.setattr(
+        strategies, "dependency_exists", lambda dep: dep in {"paddle", "unstructured_paddleocr"}
+    )
+    get_instance = mocker.patch.object(pdf.OCRAgent, "get_instance")
+    get_instance.return_value.get_layout_elements_from_image.return_value.as_list.return_value = []
+    mocker.patch.object(
+        pdf_image_utils, "convert_pdf_to_images", return_value=iter([Image.new("RGB", (10, 10))])
+    )
+
+    pdf.partition_pdf(
+        filename=example_doc_path("pdf/layout-parser-paper-fast.pdf"),
+        strategy=strategy,
+        ocr_agent=OCR_AGENT_PADDLE,
+        languages=["eng"],
+    )
+
+    get_instance.assert_called_once_with(ocr_agent_module=OCR_AGENT_PADDLE, language="en")
 
 
 def test_partition_pdf_uses_table_extraction():
@@ -944,7 +1433,7 @@ def test_partition_pdf_strategies_keep_languages_metadata(strategy):
     ],
 )
 def test_partition_pdf_detects_document_language(strategy):
-    filename = example_doc_path("language-docs/fr_olap.pdf")
+    filename = pdf_language_doc_path(strategy)
     elements = pdf.partition_pdf(
         filename=filename,
         url=None,
@@ -965,7 +1454,7 @@ def test_partition_pdf_detects_document_language(strategy):
     ],
 )
 def test_partition_pdf_detects_language_per_element(strategy):
-    filename = example_doc_path("language-docs/fr_olap.pdf")
+    filename = pdf_language_doc_path(strategy)
     elements = pdf.partition_pdf(
         filename=filename,
         url=None,
@@ -986,15 +1475,21 @@ def test_partition_pdf_detects_language_per_element(strategy):
     ],
 )
 def test_partition_pdf_hi_res_ocr_mode_with_table_extraction(ocr_mode):
-    filename = example_doc_path("pdf/layout-parser-paper.pdf")
+    # Fixture pages 1, 2, and 3 contain original paper pages 5, 6, and 8.
+    original_pages = dict(enumerate((5, 6, 8), start=1))
+    filename = example_doc_path("pdf/layout-parser-paper-tables.pdf")
     elements = pdf.partition_pdf(
         filename=filename,
         ocr_mode=ocr_mode,
         strategy=PartitionStrategy.HI_RES,
         infer_table_structure=True,
     )
-    table = [el.metadata.text_as_html for el in elements if el.metadata.text_as_html]
-    assert len(table) == 2
+    assert {el.metadata.page_number for el in elements} == set(original_pages)
+    tables = [el for el in elements if el.category == ElementType.TABLE]
+    assert [original_pages[el.metadata.page_number] for el in tables] == [5, 8]
+    table = [el.metadata.text_as_html for el in tables]
+    assert all(table)
+    assert len([el for el in elements if el.metadata.text_as_html]) == 2
     assert "<table><thead><tr>" in table[0]
     assert "</thead><tbody><tr>" in table[0]
     assert "Layouts of history Japanese documents" in table[0]
@@ -1025,9 +1520,16 @@ def test_partition_pdf_with_dpi():
 def test_partition_pdf_requiring_recursive_text_grab():
     filename = example_doc_path("pdf/reliance.pdf")
     elements = pdf.partition_pdf(filename=filename, strategy=PartitionStrategy.FAST)
-    assert len(elements) > 50
     assert elements[0].metadata.page_number == 1
     assert elements[-1].metadata.page_number == 3
+
+    # -- Pages 2 and 3 are the halves of one spread. Each draws the whole spread through form
+    # -- objects, with the other half's text off the page, so each text belongs to one page only.
+    def pages_with(text):
+        return [el.metadata.page_number for el in elements if text in el.text]
+
+    assert pages_with("India’s largest company") == [2]
+    assert pages_with("Key Performance Indicators") == [3]
 
 
 def test_partition_pdf_text_not_extractable():
@@ -1567,6 +2069,111 @@ def test_partition_pdf_with_all_number_table_and_ocr_only_strategy():
     assert pdf.partition_pdf(filename, strategy=PartitionStrategy.OCR_ONLY)
 
 
+def _pdf_with_table_columns_as_text_blocks(rows: list[list[str]]) -> bytes:
+    """One-page PDF with a ruled table whose lines are so close that pdfminer reads each column
+    as one text block."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=612, height=792)
+    fonts = DictionaryObject(
+        {
+            NameObject(name): DictionaryObject(
+                {
+                    NameObject("/Type"): NameObject("/Font"),
+                    NameObject("/Subtype"): NameObject("/Type1"),
+                    NameObject("/BaseFont"): NameObject(base_font),
+                }
+            )
+            for name, base_font in (("/F1", "/Helvetica"), ("/F2", "/Helvetica-Bold"))
+        }
+    )
+    page[NameObject("/Resources")] = DictionaryObject({NameObject("/Font"): fonts})
+
+    def text(font: str, size: int, x: int, y: int, value: str) -> str:
+        return f"BT /{font} {size} Tf {x} {y} Td ({value}) Tj ET"
+
+    bottom = 579 - 13 * (len(rows) - 1) - 8
+    content = [
+        text("F2", 16, 80, 700, "Annual Sales by Region"),
+        text("F1", 11, 80, 670, "The table below lists unit sales for each region by year."),
+        *(
+            text("F1" if r else "F2", 11, x, 579 - 13 * r, cell)
+            for r, row in enumerate(rows)
+            for x, cell in zip((90, 260, 380, 500), row)
+        ),
+        *(f"80 {y} m 560 {y} l S" for y in (600, 575, bottom)),
+        *(f"{x} 600 m {x} {bottom} l S" for x in (80, 560)),
+        text("F1", 11, 80, bottom - 30, "Figures are in thousands of units."),
+    ]
+    stream = DecodedStreamObject()
+    stream.set_data("\n".join(content).encode())
+    page[NameObject("/Contents")] = writer._add_object(stream)
+    buffer = io.BytesIO()
+    writer.write(buffer)
+    return buffer.getvalue()
+
+
+def test_partition_pdf_hi_res_reads_table_text_by_rows():
+    rows = [
+        ["Region", "2021", "2022", "2023"],
+        ["North", "1,204", "1,350", "1,512"],
+        ["South", "980", "1,045", "1,110"],
+        ["East", "1,530", "1,610", "1,705"],
+        ["West", "870", "925", "990"],
+        ["Total", "4,584", "4,930", "5,317"],
+    ]
+
+    elements = pdf.partition_pdf(
+        file=io.BytesIO(_pdf_with_table_columns_as_text_blocks(rows)),
+        strategy=PartitionStrategy.HI_RES,
+        infer_table_structure=True,
+    )
+
+    (table,) = [e for e in elements if isinstance(e, Table)]
+    assert table.text == " ".join(" ".join(row) for row in rows)
+    (table_chunk,) = [c for c in chunk_by_title(elements) if isinstance(c, Table)]
+    assert table_chunk.text == table.text
+
+
+@pytest.mark.parametrize(
+    ("links", "expected_text"),
+    [
+        ([], "Item 2022 2021 Revenue 100 90 Costs 40 35"),
+        (
+            [
+                {
+                    "bbox": (10, 30, 40, 40),
+                    "text": "Revenue",
+                    "url": "https://x.io",
+                    "start_index": 5,
+                }
+            ],
+            "Item Revenue Costs 2022 100 40 2021 90 35",
+        ),
+    ],
+)
+def test_document_to_element_list_reorders_table_text_only_without_links(links, expected_text):
+    table = LayoutElement.from_coords(
+        0, 0, 200, 100, text="Item Revenue Costs 2022 100 40 2021 90 35", type="Table"
+    )
+    table.text_as_html = (
+        "<table><tr><td>Item</td><td>2022</td><td>2021</td></tr>"
+        "<tr><td>Revenue</td><td>100</td><td>90</td></tr>"
+        "<tr><td>Costs</td><td>40</td><td>35</td></tr></table>"
+    )
+    page = PageLayout(number=1, image=MockImage())
+    page.elements_array = layout.LayoutElements.from_list([table])
+
+    (element,) = pdf.document_to_element_list(
+        DocumentLayout.from_pages([page]), layouts_links=[links]
+    )
+
+    assert element.text == expected_text
+    assert len(element.metadata.links) == len(links)
+    for link in element.metadata.links:
+        start = link["start_index"]
+        assert element.text[start : start + len(link["text"])] == link["text"]
+
+
 # As of pdfminer 221105, this pdf throws an error and requires a workaround
 # See #2059
 def test_partition_pdf_with_bad_color_profile():
@@ -1579,6 +2186,149 @@ def test_partition_pdf_with_fast_finds_headers_footers():
     elements = pdf.partition_pdf(filename, strategy="fast")
     assert isinstance(elements[0], Header)
     assert isinstance(elements[-1], Footer)
+    assert [element.text for element in elements] == [
+        "I Am A Header",
+        "Title",
+        "Here is a lovely sentences.",
+        "I Am A Footer",
+    ]
+
+
+def test_partition_pdf_with_fast_reuses_docs_for_text_repeated_on_later_pages(tmp_path):
+    path = tmp_path / "repeated.pdf"
+    writer = PdfWriter()
+    for _ in range(3):
+        writer.append(example_doc_path("pdf/header-test-doc.pdf"))
+    writer.write(path)
+
+    for cached in (
+        tokenize.word_tokenize,
+        tokenize.pos_tag,
+        tokenize._tokenize_for_cache,
+        tokenize._process_cached,
+    ):
+        cached.cache_clear()
+    nlp = tokenize._get_nlp()
+    piped = []
+
+    def recording_pipe(texts, **kwargs):
+        piped.append(list(texts))
+        return type(nlp).pipe(nlp, piped[-1], **kwargs)
+
+    with (
+        mock.patch.object(nlp, "pipe", recording_pipe),
+        mock.patch.object(tokenize, "_run_pipeline", side_effect=AssertionError("not batched")),
+    ):
+        elements = pdf.partition_pdf(str(path), strategy="fast")
+
+    assert piped == [["Title", "Here is a lovely sentences."]]
+    page_types = [Header, Title, NarrativeText, Footer]
+    assert [type(e) for e in elements] == page_types * 3
+
+
+def _pdf_with_content(content: str, *annotations: DictionaryObject) -> io.BytesIO:
+    """One-page PDF with the given content stream, where `/F1` is Helvetica."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=612, height=792)
+    font = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+        }
+    )
+    page[NameObject("/Resources")] = DictionaryObject(
+        {NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})}
+    )
+    stream = DecodedStreamObject()
+    stream.set_data(content.encode())
+    page[NameObject("/Contents")] = writer._add_object(stream)
+    for annotation in annotations:
+        writer.add_annotation(page_number=0, annotation=annotation)
+    file = io.BytesIO()
+    writer.write(file)
+    file.seek(0)
+    return file
+
+
+def _pdf_with_text_blocks(*texts: str) -> io.BytesIO:
+    """One-page PDF with each text in its own block, clear of the header and footer areas."""
+    return _pdf_with_content(
+        "\n".join(
+            f"BT /F1 12 Tf 72 {600 - 80 * i} Td ({text}) Tj ET" for i, text in enumerate(texts)
+        )
+    )
+
+
+def test_partition_pdf_with_fast_keeps_links_separate_for_overlapping_text_boxes():
+    """A link under a large stamp lies inside both text boxes, which share its annotation."""
+    url = "https://example.com/report"
+    file = _pdf_with_content(
+        "BT /F1 12 Tf 200 420 Td (Please read the full report today.) Tj ET\n"
+        "BT /F1 90 Tf 72 400 Td (OLD DRAFT) Tj ET",
+        # -- covers "full report" --
+        Link(rect=(285, 419, 339, 428), url=url),
+    )
+
+    elements = pdf.partition_pdf(file=file, strategy="fast")
+
+    assert {e.text: e.metadata.links for e in elements} == {
+        "Please read the full report today.": [
+            {"text": "full report", "url": url, "start_index": 16}
+        ],
+        "OLD DRAFT": [{"text": "DRAFT", "url": url, "start_index": 4}],
+    }
+
+
+def test_partition_pdf_with_fast_keeps_symbolic_text_out_of_the_nlp_batch():
+    file = _pdf_with_text_blocks("The total is shown below.", "$ 1,234.00 / 5.2%", "$ 99.50")
+
+    batches = []
+
+    def recording_batch_process_texts(texts):
+        batches.append(list(texts))
+        return tokenize.batch_process_texts(batches[-1])
+
+    with mock.patch.object(pdf, "batch_process_texts", recording_batch_process_texts):
+        elements = pdf.partition_pdf(file=file, strategy="fast")
+
+    assert batches == [["The total is shown below."]]
+    assert [(type(e), e.text) for e in elements] == [
+        (NarrativeText, "The total is shown below."),
+        (Text, "$ 1,234.00 / 5.2%"),
+        (Text, "$ 99.50"),
+    ]
+
+
+def test_partition_pdf_with_fast_ignores_an_invalid_title_threshold_when_no_title_check_runs(
+    monkeypatch,
+):
+    monkeypatch.setenv("UNSTRUCTURED_TITLE_NON_ALPHA_THRESHOLD", "not a number")
+    file = _pdf_with_text_blocks("The total is shown below.", "This is the second paragraph.")
+
+    elements = pdf.partition_pdf(file=file, strategy="fast")
+
+    assert [type(e) for e in elements] == [NarrativeText, NarrativeText]
+
+
+def test_partition_pdf_with_fast_batches_only_nlp_candidates(monkeypatch):
+    filename = example_doc_path("pdf/header-test-doc.pdf")
+    real_batch_process_texts = pdf.batch_process_texts
+    text_batches = []
+
+    @contextlib.contextmanager
+    def recording_batch_process_texts(texts):
+        texts = tuple(texts)
+        text_batches.append(texts)
+        with real_batch_process_texts(texts):
+            yield
+
+    monkeypatch.setattr(tokenize, "BATCH_SIZE", 1)
+    monkeypatch.setattr(pdf, "batch_process_texts", recording_batch_process_texts)
+
+    elements = pdf.partition_pdf(filename, strategy="fast")
+
+    assert text_batches == [("Title",), ("Here is a lovely sentences.",)]
     assert [element.text for element in elements] == [
         "I Am A Header",
         "Title",
@@ -2485,7 +3235,9 @@ def test_partition_pdf_fast_extracts_text_from_vector_heavy_pdf():
 
 
 def test_partition_pdf_fast_rejects_pdf_over_decoding_limits(monkeypatch):
-    monkeypatch.setattr(pdf, "pdf_complexity", lambda **kwargs: pdf.PdfComplexity.EXCEEDS_LIMITS)
+    monkeypatch.setattr(
+        pdf, "_scan_pdf_complexity", lambda **kwargs: (pdf.PdfComplexity.EXCEEDS_LIMITS, None)
+    )
 
     with pytest.raises(UnprocessableEntityError, match="decoding limits"):
         pdf.partition_pdf(
@@ -2505,17 +3257,274 @@ def test_partition_pdf_fast_rejects_pdf_over_decoding_limits(monkeypatch):
 def test_partition_pdf_skips_text_extraction_for_complex_pdf(
     monkeypatch, complexity, strategy, partitioner
 ):
-    monkeypatch.setattr(pdf, "pdf_complexity", lambda **kwargs: complexity)
-    extractable_elements = mock.Mock(return_value=[])
-    monkeypatch.setattr(pdf, "extractable_elements", extractable_elements)
+    monkeypatch.setattr(pdf, "_scan_pdf_complexity", lambda **kwargs: (complexity, None))
+    open_pages = mock.Mock(return_value=[])
+    monkeypatch.setattr(pdf, "open_pdfminer_pages_generator", open_pages)
 
     with mock.patch.object(pdf, partitioner, return_value=[Text("Hello there!")]) as mock_partition:
         pdf.partition_pdf(
             filename=example_doc_path("pdf/layout-parser-paper-fast.pdf"), strategy=strategy
         )
 
-    extractable_elements.assert_not_called()
+    open_pages.assert_not_called()
     mock_partition.assert_called_once()
+
+
+_DRAWING = _VECTOR_HEAVY_OPS * 2  # over the default 100 KB scan threshold
+
+
+def _text_ops(text: str) -> bytes:
+    return b"BT /F1 24 Tf 72 700 Td (" + text.encode() + b") Tj ET\n"
+
+
+def _writer_with_pages(*page_contents: bytes) -> PdfWriter:
+    writer = PdfWriter()
+    font = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+        }
+    )
+    for payload in page_contents:
+        page = writer.add_blank_page(width=612, height=792)
+        page[NameObject("/Resources")] = DictionaryObject(
+            {NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})}
+        )
+        page[NameObject("/Contents")] = writer._add_object(_flate_stream(payload))
+    return writer
+
+
+def _pdf_bytes(writer: PdfWriter) -> bytes:
+    buffer = io.BytesIO()
+    writer.write(buffer)
+    return buffer.getvalue()
+
+
+@pytest.fixture
+def hi_res_text_layer(monkeypatch):
+    """Runs `hi_res` without a layout model or OCR; returns the text layer it merges, per page."""
+
+    def run(data: bytes, **kwargs) -> list[list[str]]:
+        text_layers = []
+
+        def merge(inferred_document_layout, extracted_layout, **kwargs):
+            text_layers.append([[str(t).strip() for t in page.texts] for page in extracted_layout])
+            return inferred_document_layout
+
+        no_layout = DocumentLayout.from_pages([])
+        monkeypatch.setattr(pdf, "_inference_reuses_page_images", lambda: False)
+        monkeypatch.setattr(layout, "process_data_with_model", lambda *args, **kwargs: no_layout)
+        monkeypatch.setattr(pdfminer_processing, "merge_inferred_with_extracted_layout", merge)
+        monkeypatch.setattr(ocr, "process_data_with_ocr", lambda *args, **kwargs: no_layout)
+        pdf.partition_pdf(file=io.BytesIO(data), strategy=PartitionStrategy.HI_RES, **kwargs)
+        assert len(text_layers) == 1
+        return text_layers[0]
+
+    return run
+
+
+@pytest.fixture
+def pages_read_by_pdfminer(monkeypatch):
+    """Object numbers of the pages PDFMiner interprets while the test runs."""
+    object_numbers = []
+    process_page = CustomPDFPageInterpreter.process_page
+
+    def recording_process_page(self, page):
+        object_numbers.append(page.pageid)
+        process_page(self, page)
+
+    monkeypatch.setattr(CustomPDFPageInterpreter, "process_page", recording_process_page)
+    return object_numbers
+
+
+@pytest.mark.parametrize("drawing_index", [0, 1, 2], ids=["first", "middle", "last"])
+def test_partition_pdf_hi_res_keeps_the_text_layer_beside_a_vector_heavy_page(
+    hi_res_text_layer, pages_read_by_pdfminer, drawing_index
+):
+    contents = [_text_ops(f"Page {i}") for i in range(3)]
+    contents[drawing_index] += _DRAWING
+    writer = _writer_with_pages(*contents)
+    expected = [["Page 0"], ["Page 1"], ["Page 2"]]
+    expected[drawing_index] = []
+
+    assert hi_res_text_layer(_pdf_bytes(writer)) == expected
+    drawing = writer.pages[drawing_index].indirect_reference.idnum
+    assert drawing not in pages_read_by_pdfminer
+
+
+def test_partition_pdf_hi_res_ignores_the_text_layer_when_only_a_vector_heavy_page_has_text(
+    hi_res_text_layer,
+):
+    """As for any other PDF, `hi_res` uses the text layer only if some page it can read has text."""
+    writer = _writer_with_pages(_text_ops("Drawing") + _DRAWING, b"0 0 m 1 1 l S")
+
+    assert hi_res_text_layer(_pdf_bytes(writer)) == []
+
+
+def _over_entry_limit(writer: PdfWriter) -> ArrayObject:
+    empty = writer._add_object(_flate_stream(b""))
+    return ArrayObject([empty] * (pdf.DEFAULT_MAX_CONTENT_STREAM_ARRAY_ENTRIES + 1))
+
+
+@pytest.mark.parametrize(
+    "last_page_contents",
+    [
+        pytest.param(_over_entry_limit, id="over-limit"),
+        pytest.param(lambda writer: _flate_stream(b"", "/UnknownBogusFilter"), id="undecodable"),
+        pytest.param(lambda writer: _flate_stream(_DRAWING), id="vector-heavy"),
+    ],
+)
+def test_partition_pdf_hi_res_does_not_open_pdfminer_when_no_page_is_known_to_be_safe(
+    hi_res_text_layer, monkeypatch, last_page_contents
+):
+    writer = _writer_with_pages(_DRAWING, b"")
+    writer.pages[1][NameObject("/Contents")] = writer._add_object(last_page_contents(writer))
+    open_pages = mock.Mock(return_value=[])
+    monkeypatch.setattr(pdf, "open_pdfminer_pages_generator", open_pages)
+    monkeypatch.setattr(pdfminer_processing, "open_pdfminer_pages_generator", open_pages)
+
+    assert hi_res_text_layer(_pdf_bytes(writer)) == []
+    open_pages.assert_not_called()
+
+
+@pytest.mark.parametrize("damage", ["repeated-page", "page-without-type"])
+def test_partition_pdf_hi_res_never_reads_a_vector_heavy_page_that_pdfminer_numbers_differently(
+    hi_res_text_layer, pages_read_by_pdfminer, damage
+):
+    """pypdf lists the first page of these files where PDFMiner does not, so the drawing is page 3
+    to one and page 2 to the other."""
+    writer = _writer_with_pages(_text_ops("One"), _text_ops("Two"), _DRAWING, _text_ops("Four"))
+    drawing = writer.pages[2].indirect_reference.idnum
+    if damage == "repeated-page":
+        kids = writer.root_object["/Pages"]["/Kids"]
+        kids[1] = kids[0]
+    else:
+        del writer.pages[0]["/Type"]
+    data = _pdf_bytes(writer)
+    pypdf_pages = [p.indirect_reference.idnum for p in PdfReader(io.BytesIO(data)).pages]
+    pdfminer_pages = [p.pageid for p in PDFPage.get_pages(io.BytesIO(data))]
+    assert (pypdf_pages.index(drawing), pdfminer_pages.index(drawing)) == (2, 1)
+
+    assert hi_res_text_layer(data) == []
+    assert drawing not in pages_read_by_pdfminer
+
+
+def test_partition_pdf_auto_still_uses_ocr_for_a_pdf_with_one_vector_heavy_page(
+    pages_read_by_pdfminer,
+):
+    data = _pdf_bytes(_writer_with_pages(_text_ops("One"), _DRAWING))
+
+    with mock.patch.object(pdf, "_partition_pdf_or_image_with_ocr", return_value=[]) as mock_ocr:
+        pdf.partition_pdf(file=io.BytesIO(data), strategy=PartitionStrategy.AUTO)
+
+    mock_ocr.assert_called_once()
+    assert pages_read_by_pdfminer == []
+
+
+class _StubPage(dict):
+    def __init__(self, contents, object_number: int | None = 1):
+        super().__init__({"/Contents": contents})
+        if object_number is not None:
+            self.indirect_reference = SimpleNamespace(idnum=object_number)
+
+
+class _RaisingStream:
+    def get_data(self):
+        raise NotImplementedError("unsupported filter")
+
+
+class _UnresolvableContents:
+    def get_object(self):
+        raise ValueError("broken reference")
+
+
+def _scan_stub_pages(pages, **kwargs):
+    reader = mock.Mock(pages=pages)
+    with mock.patch.object(pdf, "PdfReader", return_value=reader):
+        return pdf._scan_pdf_complexity(file=b"x" * 20, **{**_LIMIT_KWARGS, **kwargs})
+
+
+def test_scan_pdf_complexity_reports_every_vector_heavy_page():
+    pages = [
+        _StubPage(_StubStream(data), object_number=10 + i)
+        for i, data in enumerate([_VECTOR_HEAVY_OPS, b"Tj", _VECTOR_HEAVY_OPS, b"Tj"])
+    ]
+
+    assert _scan_stub_pages(pages, max_total_stream_bytes=1_000_000) == (
+        pdf.PdfComplexity.VECTOR_HEAVY,
+        PagesToSkip(indexes=frozenset({0, 2}), page_object_numbers=(10, 11, 12, 13)),
+    )
+
+
+@pytest.mark.parametrize(
+    "unchecked_page",
+    [
+        pytest.param(lambda: _StubPage(_RaisingStream()), id="undecodable-stream"),
+        pytest.param(
+            lambda: _StubPage(ArrayObject([_StubStream(b""), _RaisingStream()])),
+            id="undecodable-stream-in-array",
+        ),
+        pytest.param(lambda: _StubPage(ArrayObject([NullObject()])), id="not-a-stream-in-array"),
+        pytest.param(lambda: _StubPage(NullObject()), id="not-a-stream"),
+        pytest.param(lambda: _StubPage(_UnresolvableContents()), id="unresolvable-contents"),
+        pytest.param(lambda: _StubPage(_StubStream(b""), object_number=None), id="inline-page"),
+    ],
+)
+@pytest.mark.parametrize("vector_heavy_first", [True, False])
+def test_scan_pdf_complexity_offers_no_pages_to_read_if_one_was_not_checked(
+    unchecked_page, vector_heavy_first
+):
+    readable_page = _StubPage(_StubStream(b"Tj"))
+    pages = [_StubPage(_StubStream(_VECTOR_HEAVY_OPS)), readable_page, unchecked_page()]
+
+    assert _scan_stub_pages(pages if vector_heavy_first else pages[::-1]) == (
+        pdf.PdfComplexity.VECTOR_HEAVY,
+        None,
+    )
+
+
+def test_scan_pdf_complexity_does_not_trust_the_page_count_or_an_interrupted_scan():
+    """A PDF can declare any number of pages, so nothing may be sized by it. pypdf raises when it
+    runs out of actual pages, which must not discard the vector-heavy page it already found."""
+
+    class MiscountedPages:
+        length_reads = 0
+
+        def __len__(self):
+            self.length_reads += 1
+            return 3
+
+        def __iter__(self):
+            yield _StubPage(_StubStream(_VECTOR_HEAVY_OPS))
+            yield _StubPage(_StubStream(b"Tj"))
+            raise IndexError("page tree is shorter than /Count")
+
+    pages = MiscountedPages()
+
+    assert _scan_stub_pages(pages) == (pdf.PdfComplexity.VECTOR_HEAVY, None)
+    assert pages.length_reads == 1  # only to see whether the PDF has any pages
+
+
+@pytest.mark.parametrize("vector_heavy_first", [True, False])
+def test_scan_pdf_complexity_stops_at_the_first_page_over_the_entry_limit(vector_heavy_first):
+    """Every page has its own oversized array, so going on would load one after another."""
+    resolved = []
+
+    class IndirectContents:
+        def __init__(self, name, contents):
+            self.name, self.contents = name, contents
+
+        def get_object(self):
+            resolved.append(self.name)
+            return self.contents
+
+    oversized = [_StubPage(IndirectContents(i, ArrayObject([NullObject()] * 11))) for i in range(5)]
+    drawing = _StubPage(IndirectContents("drawing", _StubStream(_VECTOR_HEAVY_OPS)))
+    pages = [drawing, *oversized] if vector_heavy_first else [*oversized, drawing]
+
+    assert _scan_stub_pages(pages) == (pdf.PdfComplexity.EXCEEDS_LIMITS, None)
+    assert resolved == (["drawing", 0] if vector_heavy_first else [0])
 
 
 def test_document_to_element_list_omits_coord_system_when_coord_points_absent():
@@ -2650,6 +3659,7 @@ def test_partition_pdf_with_password(file_mode, strategy):
 
 
 def test_partition_pdf_with_specified_ocr_agents(mock_ocr_get_instance, mocker):
+    mocker.patch.object(strategies, "dependency_exists", return_value=True)
     pdf.partition_pdf(
         filename=example_doc_path("pdf/layout-parser-paper-with-table.pdf"),
         strategy=PartitionStrategy.HI_RES,
@@ -2666,6 +3676,23 @@ def test_partition_pdf_with_specified_ocr_agents(mock_ocr_get_instance, mocker):
     assert mock_ocr_get_instance.call_args_list[1][1] == {
         "language": "en",
         "ocr_agent_module": OCR_AGENT_PADDLE,
+    }
+
+
+def test_partition_pdf_hi_res_selects_minicpm_ocr_agent(mocker):
+    mock_get_instance = mocker.patch.object(
+        ocr.OCRAgent, "get_instance", return_value=mocker.MagicMock()
+    )
+
+    pdf.partition_pdf(
+        filename=example_doc_path("pdf/layout-parser-paper-with-table.pdf"),
+        strategy=PartitionStrategy.HI_RES,
+        ocr_agent=OCR_AGENT_MINICPM,
+    )
+
+    assert mock_get_instance.call_args_list[0][1] == {
+        "language": "eng",
+        "ocr_agent_module": OCR_AGENT_MINICPM,
     }
 
 
@@ -2924,3 +3951,303 @@ def test_partition_pdf_hi_res_matches_a_failed_full_pass_when_a_later_page_fails
         elements = pdf.partition_pdf(filename=filename, strategy=PartitionStrategy.HI_RES)
 
     assert [e.to_dict() for e in elements] == [e.to_dict() for e in expected]
+
+
+@pytest.mark.parametrize(
+    ("configured", "expected_agent", "language"),
+    [(OCR_AGENT_PADDLE, OCR_AGENT_PADDLE, "en"), ("", OCR_AGENT_TESSERACT, "eng")],
+)
+@pytest.mark.parametrize("reuses_page_images", [False, True])
+def test_partition_pdf_hi_res_defaults_to_env_ocr_agent(
+    monkeypatch,
+    mock_ocr_get_instance,
+    mocker,
+    tmp_path,
+    reuses_page_images,
+    configured,
+    expected_agent,
+    language,
+):
+    import numpy as np
+    from PIL import Image
+    from unstructured_inference.inference.layout import DocumentLayout, PageLayout
+    from unstructured_inference.inference.layoutelement import LayoutElements
+    from unstructured_inference.models import tables
+
+    from unstructured.documents.elements import ElementType
+    from unstructured.partition.pdf_image import ocr as pdf_ocr
+    from unstructured.partition.pdf_image import pdf_image_utils
+
+    monkeypatch.setenv("OCR_AGENT", configured)
+    monkeypatch.setattr(pdf, "_inference_reuses_page_images", lambda: reuses_page_images)
+    monkeypatch.setattr(
+        strategies,
+        "dependency_exists",
+        lambda dep: (
+            dep
+            in {
+                "unstructured_inference",
+                "paddle",
+                "unstructured_paddleocr",
+                "unstructured_pytesseract",
+            }
+        ),
+    )
+
+    img_path = tmp_path / "page1.png"
+    Image.new("RGB", (100, 100)).save(img_path)
+
+    page = mock.MagicMock(spec=PageLayout)
+    page.elements_array = LayoutElements(
+        element_coords=np.array([[0.0, 0.0, 50.0, 50.0]]),
+        texts=np.array(["sample"]),
+        element_class_ids=np.array([0]),
+        element_class_id_map={0: ElementType.NARRATIVE_TEXT},
+    )
+    page.image_metadata = {"width": 100, "height": 100, "format": "PNG"}
+    doc_layout = mock.MagicMock(spec=DocumentLayout)
+    doc_layout.pages = [page]
+
+    mocker.patch(
+        "unstructured_inference.inference.layout.process_file_with_model",
+        return_value=doc_layout,
+    )
+    mocker.patch(
+        "unstructured.partition.pdf_image.pdfminer_processing.process_file_with_pdfminer",
+        return_value=([], []),
+    )
+    mocker.patch(
+        "unstructured.partition.pdf_image.pdfminer_processing.merge_inferred_with_extracted_layout",
+        return_value=doc_layout,
+    )
+    mocker.patch.object(pdf_image_utils, "convert_pdf_to_image", return_value=[str(img_path)])
+    mocker.patch.object(pdf_ocr, "convert_pdf_to_image", return_value=[str(img_path)])
+    mocker.patch.object(tables, "load_agent")
+    mocker.patch.object(tables, "tables_agent", mock.MagicMock())
+
+    pdf.partition_pdf(
+        filename=example_doc_path("pdf/layout-parser-paper-fast.pdf"),
+        strategy=PartitionStrategy.HI_RES,
+        infer_table_structure=True,
+    )
+
+    assert mock_ocr_get_instance.call_args_list == [
+        mocker.call(ocr_agent_module=expected_agent, language=language),
+        mocker.call(ocr_agent_module=expected_agent, language=language),
+    ]
+
+
+@pytest.mark.parametrize("table", [False, True])
+def test_hi_res_rejects_invalid_agent_before_layout_inference(monkeypatch, mocker, table):
+    monkeypatch.setenv("OCR_AGENT", "not_a_qualified_name")
+    infer = mocker.patch.object(layout, "process_file_with_model", side_effect=AssertionError)
+
+    with pytest.raises(ValueError, match="whitelisted module"):
+        pdf.partition_pdf_or_image(
+            filename=example_doc_path("img/layout-parser-paper-fast.jpg"),
+            is_image=True,
+            strategy=PartitionStrategy.HI_RES,
+            ocr_agent=OCR_AGENT_TESSERACT if table else None,
+            infer_table_structure=table,
+        )
+    infer.assert_not_called()
+
+
+# -- progress reporting (#2351) ---------------------------------------------------------------
+
+
+def test_partition_pdf_fast_reports_text_progress_per_page():
+    from unstructured.partition.utils.progress import STAGE_TEXT, PartitionProgress
+
+    filename = example_doc_path("pdf/layout-parser-paper-fast.pdf")
+    events: list[PartitionProgress] = []
+
+    elements = pdf.partition_pdf(
+        filename=filename, strategy=PartitionStrategy.FAST, progress_callback=events.append
+    )
+
+    page_count = len({el.metadata.page_number for el in elements})
+    assert len(events) == page_count
+    assert {event.stage for event in events} == {STAGE_TEXT}
+    assert [event.pages_done for event in events] == list(range(1, page_count + 1))
+    assert {event.total_pages for event in events} == {page_count}
+
+
+def test_partition_pdf_fast_reports_text_progress_from_file_object():
+    from unstructured.partition.utils.progress import STAGE_TEXT
+
+    filename = example_doc_path("pdf/layout-parser-paper-fast.pdf")
+    events = []
+
+    with open(filename, "rb") as f:
+        pdf.partition_pdf(file=f, strategy=PartitionStrategy.FAST, progress_callback=events.append)
+
+    assert events
+    assert events[-1].stage == STAGE_TEXT
+    assert events[-1].pages_done == events[-1].total_pages == len(events)
+
+
+def test_partition_pdf_does_not_count_pages_unless_progress_is_requested():
+    filename = example_doc_path("pdf/layout-parser-paper-fast.pdf")
+
+    with mock.patch.object(pdf, "_count_pdf_pages_for_progress") as count_pages:
+        pdf.partition_pdf(filename=filename, strategy=PartitionStrategy.FAST)
+
+    count_pages.assert_not_called()
+
+
+def test_partition_pdf_progress_survives_an_unreadable_page_count():
+    from unstructured.partition.utils.progress import STAGE_TEXT
+
+    filename = example_doc_path("pdf/layout-parser-paper-fast.pdf")
+    events = []
+
+    with mock.patch.object(pdf, "_get_pdf_page_number", side_effect=RuntimeError("no count")):
+        pdf.partition_pdf(
+            filename=filename, strategy=PartitionStrategy.FAST, progress_callback=events.append
+        )
+
+    assert events
+    assert {(event.stage, event.total_pages) for event in events} == {(STAGE_TEXT, None)}
+
+
+def test_partition_pdf_hi_res_forwards_progress_arguments_to_ocr():
+    filename = example_doc_path("pdf/DA-1p.pdf")
+    callback = mock.MagicMock()
+
+    with mock.patch.object(ocr, "process_file_with_ocr", mock.MagicMock()) as mock_process:
+        pdf.partition_pdf(
+            filename=filename,
+            strategy=PartitionStrategy.HI_RES,
+            progress_callback=callback,
+            show_progress=True,
+        )
+
+    assert mock_process.call_args[1]["progress_callback"] is callback
+    assert mock_process.call_args[1]["show_progress"] is True
+
+
+def test_partition_pdf_hi_res_progress_is_off_by_default():
+    filename = example_doc_path("pdf/DA-1p.pdf")
+
+    with mock.patch.object(ocr, "process_file_with_ocr", mock.MagicMock()) as mock_process:
+        pdf.partition_pdf(filename=filename, strategy=PartitionStrategy.HI_RES)
+
+    assert mock_process.call_args[1]["progress_callback"] is None
+    assert mock_process.call_args[1]["show_progress"] is False
+
+
+def test_partition_pdf_ocr_only_reports_ocr_progress_per_page():
+    from unstructured.partition.pdf_image import pdf_image_utils
+    from unstructured.partition.utils.progress import STAGE_OCR
+
+    filename = example_doc_path("pdf/layout-parser-paper-fast.pdf")
+    events = []
+    fake_pages = [Image.new("RGB", (10, 10)) for _ in range(2)]
+
+    with (
+        mock.patch.object(pdf_image_utils, "convert_pdf_to_images", return_value=iter(fake_pages)),
+        mock.patch.object(pdf, "_partition_pdf_or_image_with_ocr_from_image", return_value=[]),
+    ):
+        pdf.partition_pdf(
+            filename=filename,
+            strategy=PartitionStrategy.OCR_ONLY,
+            progress_callback=events.append,
+        )
+
+    assert [(event.stage, event.pages_done, event.total_pages) for event in events] == [
+        (STAGE_OCR, 1, 2),
+        (STAGE_OCR, 2, 2),
+    ]
+
+
+def test_partition_image_ocr_only_reports_one_ocr_page():
+    from unstructured.partition.image import partition_image
+    from unstructured.partition.utils.progress import STAGE_OCR
+
+    filename = example_doc_path("img/layout-parser-paper-fast.jpg")
+    events = []
+
+    with mock.patch.object(pdf, "_partition_pdf_or_image_with_ocr_from_image", return_value=[]):
+        partition_image(
+            filename=filename,
+            strategy=PartitionStrategy.OCR_ONLY,
+            progress_callback=events.append,
+        )
+
+    assert [(event.stage, event.pages_done, event.total_pages) for event in events] == [
+        (STAGE_OCR, 1, 1)
+    ]
+
+
+def test_partition_pdf_show_progress_draws_a_bar_per_stage():
+    filename = example_doc_path("pdf/layout-parser-paper-fast.pdf")
+    bar = mock.MagicMock()
+
+    with mock.patch("tqdm.auto.tqdm", return_value=bar) as tqdm_cls:
+        elements = pdf.partition_pdf(
+            filename=filename, strategy=PartitionStrategy.FAST, show_progress=True
+        )
+
+    page_count = len({el.metadata.page_number for el in elements})
+    tqdm_cls.assert_called_once()
+    assert tqdm_cls.call_args.kwargs["total"] == page_count
+    assert bar.update.call_count == page_count
+    bar.close.assert_called_once_with()
+
+
+@pytest.mark.parametrize("strategy", [PartitionStrategy.FAST, PartitionStrategy.AUTO])
+@pytest.mark.parametrize("failure_page", [2, 3])
+def test_progress_callback_failure_preserves_all_extracted_text(strategy, failure_page, tmp_path):
+    source = example_doc_path("pdf/layout-parser-paper-fast.pdf")
+    filename = tmp_path / "three-pages.pdf"
+    writer = PdfWriter()
+    writer.append(source)
+    writer.add_page(PdfReader(source).pages[0])
+    writer.write(filename)
+    expected = pdf.partition_pdf(filename=filename, strategy=strategy)
+    seen = []
+
+    def callback(event):
+        seen.append(event.pages_done)
+        if event.pages_done == failure_page:
+            raise RuntimeError("reporting sink full")
+
+    actual = pdf.partition_pdf(filename=filename, strategy=strategy, progress_callback=callback)
+    assert [element.text for element in actual] == [element.text for element in expected]
+    assert len(seen) == failure_page
+
+
+@pytest.mark.parametrize("operation", ["update", "close"])
+@pytest.mark.parametrize("strategy", [PartitionStrategy.FAST, PartitionStrategy.AUTO])
+def test_progress_bar_failure_preserves_all_extracted_text(operation, strategy):
+    filename = example_doc_path("pdf/layout-parser-paper-fast.pdf")
+    expected = pdf.partition_pdf(filename=filename, strategy=strategy)
+    bar = mock.MagicMock()
+    getattr(bar, operation).side_effect = RuntimeError("reporting sink full")
+    with mock.patch("tqdm.auto.tqdm", return_value=bar):
+        actual = pdf.partition_pdf(filename=filename, strategy=strategy, show_progress=True)
+    assert [element.text for element in actual] == [element.text for element in expected]
+
+
+@pytest.mark.parametrize("failure_page", [2, 3])
+def test_ocr_progress_failure_does_not_abort_remaining_pages(failure_page):
+    from unstructured.partition.pdf_image import pdf_image_utils
+
+    filename = example_doc_path("pdf/layout-parser-paper-fast.pdf")
+    pages = [Image.new("RGB", (10, 10)) for _ in range(3)]
+
+    def callback(event):
+        if event.pages_done == failure_page:
+            raise RuntimeError("reporting sink full")
+
+    with (
+        mock.patch.object(pdf_image_utils, "convert_pdf_to_images", return_value=iter(pages)),
+        mock.patch.object(
+            pdf, "_partition_pdf_or_image_with_ocr_from_image", return_value=[]
+        ) as process,
+    ):
+        pdf.partition_pdf(
+            filename=filename, strategy=PartitionStrategy.OCR_ONLY, progress_callback=callback
+        )
+    assert process.call_count == 3

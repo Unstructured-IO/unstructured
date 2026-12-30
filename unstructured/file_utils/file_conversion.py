@@ -4,11 +4,41 @@ import os
 import re
 import shutil
 import tempfile
-from typing import IO
+from contextlib import contextmanager
+from pathlib import Path
+from typing import IO, Iterator
 
 from unstructured.errors import UnprocessableEntityError
 from unstructured.partition.common.common import exactly_one
 from unstructured.utils import requires_dependencies
+
+# -- a link whose text is only a "↩", with or without the variation selector pandoc adds to it --
+_RETURN_ARROW_LINK_RE = re.compile("<a\\s[^<>]*>\u21a9\ufe0e?</a>")
+
+ORG_TO_HTML_TEMPLATE = Path(__file__).with_name("org_to_html.template")
+
+
+@contextmanager
+def _pandoc_template_args(source_format: str, target_format: str) -> Iterator[list[str]]:
+    """Pandoc arguments that keep the title, author, date and abstract of an Org file.
+
+    Pandoc reads those as document metadata, and only writes metadata when a template asks for it.
+    """
+    if (source_format, target_format) != ("org", "html"):
+        yield []
+        return
+
+    # -- Pandoc fetches a template path that starts with "//" or "\\" (such as a Windows network
+    # -- share) as a URL, so it gets a temporary copy instead of the path in the install folder. It
+    # -- also percent-decodes the path, and older versions (such as 2.19) end it at "#" or "?", so
+    # -- those are escaped --
+    template_dir = tempfile.mkdtemp()
+    try:
+        template_path = shutil.copy(str(ORG_TO_HTML_TEMPLATE), template_dir)
+        template_path = template_path.replace("%", "%25").replace("#", "%23").replace("?", "%3F")
+        yield [f"--template={template_path}"]
+    finally:
+        shutil.rmtree(template_dir, ignore_errors=True)
 
 
 @requires_dependencies(["pypandoc"])
@@ -17,9 +47,10 @@ def convert_file_to_text(filename: str, source_format: str, target_format: str) 
     import pypandoc
 
     try:
-        text: str = pypandoc.convert_file(
-            filename, target_format, format=source_format, sandbox=True
-        )
+        with _pandoc_template_args(source_format, target_format) as extra_args:
+            text: str = pypandoc.convert_file(
+                filename, target_format, format=source_format, extra_args=extra_args, sandbox=True
+            )
     except FileNotFoundError as err:
         msg = (
             f"Error converting the file to text. Ensure you have the pandoc package installed on"
@@ -63,7 +94,8 @@ def convert_file_to_html_text_using_pandoc(
 ) -> str:
     """Converts a document to HTML raw text.
 
-    Enables the doucment to be processed using `partition_html()`.
+    Enables the doucment to be processed using `partition_html()`. The links pandoc adds to get back
+    from a footnote to its reference are left out, because their "↩︎" is not text of the document.
     """
     exactly_one(filename=filename, file=file)
 
@@ -72,11 +104,15 @@ def convert_file_to_html_text_using_pandoc(
             tmp_file_path = os.path.join(temp_dir_path, f"tmp_file.{source_format}")
             with open(tmp_file_path, "wb") as tmp_file:
                 shutil.copyfileobj(file, tmp_file, length=1024 * 1024)
-            return convert_file_to_text(
+            html_text = convert_file_to_text(
                 filename=tmp_file_path, source_format=source_format, target_format="html"
             )
+    else:
+        assert filename is not None
+        html_text = convert_file_to_text(
+            filename=filename, source_format=source_format, target_format="html"
+        )
 
-    assert filename is not None
-    return convert_file_to_text(
-        filename=filename, source_format=source_format, target_format="html"
+    return _RETURN_ARROW_LINK_RE.sub(
+        lambda link: "" if 'class="footnote-back"' in link[0] else link[0], html_text
     )
