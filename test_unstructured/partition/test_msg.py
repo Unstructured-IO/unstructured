@@ -456,6 +456,30 @@ def test_partition_msg_reads_a_message_whose_boundary_parameter_says_encrypted(t
     )
 
 
+@pytest.mark.parametrize(
+    "content_type",
+    ["multipart/mixed; x*", "text/html; charset*", "text/plain; x*=\x00''a"],
+    ids=["truncated-parameter", "truncated-charset", "null-in-parameter"],
+)
+def test_partition_msg_reads_a_message_whose_content_type_parameter_is_malformed(
+    content_type: str, request: FixtureRequest
+):
+    # -- a Content-Type value is the sender's to write, and the standard library's structured
+    # -- header parser raises on each of these: IndexError on a parameter name cut off at its
+    # -- `*`, ValueError on a NUL inside one. The encryption guard runs for every message, so
+    # -- one such value failed the whole partition of a message that reads fine --
+    property_mock(request, Message, "message_headers", return_value={"Content-Type": content_type})
+
+    elements = partition_msg(example_doc_path("fake-email.msg"))
+
+    assert [e.text for e in elements] == [
+        "This is a test email to use for unit tests.",
+        "Important points:",
+        "Roses are red",
+        "Violets are blue",
+    ]
+
+
 def test_add_chunking_strategy_by_title_on_partition_msg():
     filename = example_doc_path("fake-email.msg")
 
@@ -773,6 +797,36 @@ class DescribeMsgPartitionerOptions:
         msg_path = tmp_path / "commented-content-type.msg"
         msg_path.write_bytes(commented)
         opts_args["file_path"] = str(msg_path)
+        opts = MsgPartitionerOptions(**opts_args)
+
+        assert opts.is_encrypted is True
+
+    @pytest.mark.parametrize(
+        "content_type",
+        [
+            '\r\n multipart/encrypted; protocol="application/pgp-encrypted"',
+            'multipart/encrypted protocol="application/pgp-encrypted"',
+            '"multipart/encrypted"; protocol="application/pgp-encrypted"',
+            "multipart/encrypted/x",
+            'multipart/encrypted (PGP)\r\n ; protocol="application/pgp-encrypted"',
+        ],
+        ids=[
+            "folded-after-the-colon",
+            "no-semicolon",
+            "quoted-media-type",
+            "trailing-text",
+            "folded-before-the-semicolon",
+        ],
+    )
+    def and_it_recognizes_an_encrypted_msg_a_strict_parser_reads_as_text_plain(
+        self, content_type: str, opts_args: dict[str, Any], Message_message_headers_: Mock
+    ):
+        # -- each of these is a `multipart/encrypted` message that the standard library's
+        # -- structured parser gives up on, returning the `text/plain` default and letting the
+        # -- ciphertext through. Reading the media type at the head of the value recognizes
+        # -- every one of them --
+        Message_message_headers_.return_value = {"Content-Type": content_type}
+        opts_args["file_path"] = example_doc_path("fake-email.msg")
         opts = MsgPartitionerOptions(**opts_args)
 
         assert opts.is_encrypted is True

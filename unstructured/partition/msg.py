@@ -3,7 +3,6 @@ from __future__ import annotations
 import io
 import os
 import re
-from email.headerregistry import HeaderRegistry
 from functools import cached_property
 from typing import IO, Any, Iterator, Optional
 
@@ -26,9 +25,10 @@ from unstructured.partition.text import partition_text
 from unstructured.telemetry import partition_runtime_telemetry
 from unstructured.utils import is_temp_file_path
 
-# -- parses a Content-Type value the way RFC 5322 reads one, comments and all, where
-# -- `Message.get_content_type()` reads it as text and counts slashes --
-_HEADER_REGISTRY = HeaderRegistry()
+# -- the media type at the head of a Content-Type value, read without its parameters. The
+# -- type and subtype are each taken up to the first delimiter, so a quoted type, a value with
+# -- no `;` before its parameters, and a folded one all give the same two tokens --
+_MEDIA_TYPE = re.compile(r'[\s"]*([^\s/;"]+)\s*/\s*([^\s/;"]+)')
 
 
 @partition_runtime_telemetry("msg")
@@ -113,6 +113,33 @@ def _split_addresses(addresses: str) -> list[str]:
     return parts
 
 
+def _without_comments(value: str) -> str:
+    """A header value with its parenthesized comments removed, each leaving a space behind.
+
+    A comment is the sender's to write and says nothing about the content, so one around the
+    media type, like `(PGP) multipart/encrypted`, must not hide it and one after the media
+    type, like `multipart/mixed (UNENCRYPTED)`, must not be read as part of it. A backslash
+    escapes the next character inside a comment and comments can nest, as in `_split_addresses`.
+    An unterminated comment runs to the end of the value.
+    """
+    chars: list[str] = []
+    depth = 0
+    escaped = False
+    for ch in value:
+        if escaped:
+            escaped = False
+        elif ch == "\\" and depth:
+            escaped = True
+        elif ch == "(":
+            depth += 1
+            chars.append(" ")
+        elif ch == ")" and depth:
+            depth -= 1
+        elif not depth:
+            chars.append(ch)
+    return "".join(chars)
+
+
 class MsgPartitionerOptions:
     """Encapsulates partitioning option validation, computation, and application of defaults."""
 
@@ -195,8 +222,8 @@ class MsgPartitionerOptions:
         # -- `boundary="encrypted-boundary"` and a comment like `multipart/mixed (UNENCRYPTED)`
         # -- are the sender's to write and describe nothing, so the value is parsed into its
         # -- media type rather than searched --
-        content_type = _HEADER_REGISTRY("Content-Type", headers.get("content-type", ""))
-        return "encrypted" in content_type.content_type
+        media_type = _MEDIA_TYPE.match(_without_comments(headers.get("content-type", "")))
+        return bool(media_type) and "encrypted" in f"{media_type[1]}/{media_type[2]}".lower()
 
     @cached_property
     def metadata_file_path(self) -> str | None:
