@@ -285,3 +285,35 @@ def test_note_keeps_ruby_base_and_uncached_checkbox(kind):
     document.save(stream)
     elements = partition_docx(file=stream, languages=["eng"])
     assert "Base☒" in [element.text for element in elements]
+
+
+@pytest.mark.parametrize("kind", ["footnote", "endnote"])
+def test_note_preprocessing_matches_body(kind):
+    document = docx.Document()
+    paragraph = document.add_paragraph("Body paragraph.")
+    add_reference(paragraph, kind, 1)
+    paragraph.runs[-1].font.strike = True
+    add_reference(paragraph, kind, 2)
+    part = add_notes(document, kind)
+    struck = b"<w:r><w:rPr><w:strike/></w:rPr><w:t>Removed</w:t></w:r>"
+    part._blob = (
+        part.blob.replace(b"<w:r><w:t>Evidence", struck + b"<w:r><w:t>Evidence")
+        .replace(
+            b"<w:tr>",
+            b"<w:tr><w:trPr><w:del/></w:trPr><w:tc><w:p/></w:tc></w:tr><w:tr>",
+        )
+        .replace(
+            b"<w:tbl>",
+            b'<w:p><w:fldSimple w:instr="HYPERLINK &quot;https://example.test/field&quot;">'
+            b"<w:r><w:t>Field link</w:t></w:r></w:fldSimple></w:p><w:tbl>",
+        )
+    )
+    stream = BytesIO()
+    document.save(stream)
+    elements = partition_docx(file=stream, languages=["eng"], skip_strikethrough=True)
+    assert not any("Removed" in e.text or f"First {kind}" in e.text for e in elements)
+    link = next(e for e in elements if e.text == "Field link")
+    assert link.metadata.link_urls == ["https://example.test/field"]
+    table = next(e for e in elements if "Evidence" in e.text)
+    assert "Removed" not in table.metadata.text_as_html
+    assert table.metadata.text_as_html.count("<tr") == 1
