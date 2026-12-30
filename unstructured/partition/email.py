@@ -136,9 +136,12 @@ class _HeaderRegistry(HeaderRegistry):
         return super().__call__(name, _ENCODED_WORD_RE.sub(_relabel_encoded_word, value))
 
 
-# -- The parser gives this policy to each part of the email too. A header is parsed when it is read,
-# -- and a long one also when the attached email it belongs to is serialized. --
-_EMAIL_POLICY: Final = email.policy.default.clone(header_factory=_HeaderRegistry())
+# -- The parser gives this policy to each part of the email too. By default, serializing an attached
+# -- email parses its long headers and folds them again, which fails when a header has a character
+# -- that no charset can read. "none" writes each header as it was. --
+_EMAIL_POLICY: Final = email.policy.default.clone(
+    header_factory=_HeaderRegistry(), refold_source="none"
+)
 
 
 def _is_ascii(charset: str) -> bool:

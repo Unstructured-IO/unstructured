@@ -608,10 +608,19 @@ def test_partition_email_reads_an_encoded_attachment_name_in_the_encoding_it_is_
     ]
 
 
-def test_partition_email_reads_the_encoded_subject_of_an_attached_email_as_cp949():
-    # -- this header is too long for one line, so it is parsed and written again when the attached
-    # -- email is serialized. Python cannot write one with a character that it could not decode --
-    text = "네일샾 예약 안내 " * 4 + "끝"
+@pytest.mark.parametrize(
+    ("damaged_byte", "expected_value"),
+    [
+        (b"", "네일샾 예약 안내 " * 4 + "끝"),
+        (b"\x8c", "네일\ufffd\ufffd 예약 안내 " * 4 + "끝\ufffd"),
+    ],
+)
+def test_partition_email_reads_the_long_encoded_subject_of_an_attached_email(
+    damaged_byte: bytes, expected_value: str
+):
+    # -- by default, Python folds a header this long again when the attached email is serialized,
+    # -- and cannot do so when the header has a character that it could not decode --
+    subject = ("네일샾 예약 안내 " * 4 + "끝").encode("cp949") + damaged_byte
     eml = (
         "From: from@example.com\r\n"
         "MIME-Version: 1.0\r\n"
@@ -624,7 +633,7 @@ def test_partition_email_reads_the_encoded_subject_of_an_attached_email_as_cp949
         "Content-Type: message/rfc822\r\n"
         "Content-Disposition: attachment\r\n"
         "\r\n"
-        f"Subject: {_encoded_word(text, 'euc-kr', 'cp949')}\r\n"
+        f"Subject: =?euc-kr?B?{base64.b64encode(subject).decode()}?=\r\n"
         "\r\n"
         "Room 7\r\n"
         "--B--\r\n"
@@ -633,7 +642,7 @@ def test_partition_email_reads_the_encoded_subject_of_an_attached_email_as_cp949
     elements = partition_email(file=io.BytesIO(eml), process_attachments=True)
 
     assert [e.text for e in elements] == ["See the attached email.", "Room 7"]
-    assert elements[1].metadata.subject == text
+    assert elements[1].metadata.subject == expected_value
 
 
 @pytest.mark.parametrize(
