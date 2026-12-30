@@ -277,10 +277,16 @@ def test_it_recognizes_a_pdf_with_a_text_type_and_a_bounded_tail(suffix: bytes, 
 
     file = TrackingBytesIO(payload)
     assert detect_filetype(file=file, content_type="text/html; charset=utf-8") is FileType.PDF
-    # -- scan only the suffix and trailer in bounded chunks, plus xref-target checks --
+    # -- the first 1 KiB is the fast path; if needed, buffer the rest of the 1 MiB tail in
+    # -- forward reads of at most 64 KiB before scanning it backwards in memory. --
     trailer_reads = file.reads[file.reads.index((0, 1024 * 1024)) + 1 :]
-    assert len(trailer_reads) <= len(suffix) // 1024 + 4
-    assert all(0 < size <= 1024 for _, size in trailer_reads)
+    assert trailer_reads[0] == (len(payload) - 1024, 1024)
+    assert len(trailer_reads) <= 1 + 16 + 2 * 16
+    assert sum(size for _, size in trailer_reads) <= 2 * 1024 * 1024
+    assert all(0 < size <= 64 * 1024 for _, size in trailer_reads)
+    if len(suffix) < 512:
+        assert len(trailer_reads) <= 4
+        assert all(size <= 1024 for _, size in trailer_reads)
     assert file.tell() == 0
 
 
@@ -312,9 +318,9 @@ def test_it_bounds_pdf_trailer_inspection_for_large_header_text(many_candidates:
     file = TrackingBytesIO(payload)
     assert detect_filetype(file=file, content_type="text/plain") is FileType.TXT
     trailer_reads = file.reads[file.reads.index((0, 1024 * 1024)) + 1 :]
-    # -- 1 MiB of 1 KiB trailer reads and up to 16 XRef samples of at most 64 KiB;
+    # -- 1 MiB of trailer reads and up to 16 XRef samples of at most 64 KiB;
     # -- a candidate may use a small first read and a second, larger read. --
-    assert len(trailer_reads) <= 1024 + 2 * 16
+    assert len(trailer_reads) <= 1 + 16 + 2 * 16
     assert sum(size for _, size in trailer_reads) <= 2 * 1024 * 1024
     assert all(0 < size <= 64 * 1024 for _, size in trailer_reads)
     assert sum(offset == 9 for offset, _ in trailer_reads) == (16 if many_candidates else 0)
@@ -322,6 +328,73 @@ def test_it_bounds_pdf_trailer_inspection_for_large_header_text(many_candidates:
         offset >= len(payload) - 1024 * 1024 or offset in (9, 9 + 1024)
         for offset, _ in trailer_reads
     )
+    assert file.tell() == 0
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+def test_it_bounds_pdf_tail_seeks_even_on_compressed_streams(compressed: bool):
+    payload = ascii_pdf() + b"x" * (1024 * 1024 + 32)
+    if compressed:
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as z:
+            z.writestr("document.pdf", payload)
+        zip_file = zipfile.ZipFile(archive)
+        stream = zip_file.open("document.pdf")
+    else:
+        stream = io.BytesIO(payload)
+
+    class TrackingStream:
+        def __init__(self, stream):
+            self.stream = stream
+            self.seeks = 0
+            self.reads: list[tuple[int, int]] = []
+
+        def seek(self, offset: int, whence: int = 0) -> int:
+            self.seeks += 1
+            return self.stream.seek(offset, whence)
+
+        def read(self, size: int = -1) -> bytes:
+            self.reads.append((self.stream.tell(), size))
+            return self.stream.read(size)
+
+        def tell(self) -> int:
+            return self.stream.tell()
+
+    try:
+        # -- count caller-visible operations, not the decompression reads inside ZipExtFile.seek --
+        file = TrackingStream(stream)
+        assert detect_filetype(file=file, content_type="text/html") is FileType.PDF
+        assert file.tell() == 0
+        # -- context rewinds, at most two tail seeks and one candidate target seek; not a
+        # -- backwards seek for every 1 KiB chunk of the tail --
+        assert file.seeks <= 16
+        assert file.reads.count((0, 1024 * 1024)) == 1
+        trailer_reads = file.reads[file.reads.index((0, 1024 * 1024)) + 1 :]
+        assert sum(size for _, size in trailer_reads) <= 2 * 1024 * 1024
+        assert all(0 < size <= 64 * 1024 for _, size in trailer_reads)
+    finally:
+        stream.close()
+        if compressed:
+            zip_file.close()
+
+
+def test_it_does_not_join_a_short_tail_read_to_a_discontiguous_trailer_suffix():
+    # -- a fake target at offset 9; the actual text contains filler between the two pieces
+    # -- of the apparent trailer. A short read must not join them across the unread gap. --
+    header = b"%PDF-1.4\nxref\n0 1\n0000000000 65535 f \n"
+    prefix = header + b"x" * (1024 * 1024 + 64)
+    first_piece = b"\nstartxref\n9\n"
+    last_chunk = b"%%EOF\n" + b"x" * (1024 - len(b"%%EOF\n"))
+    payload = prefix + first_piece + b"x" * (1024 * 1024 - 1024 - len(first_piece)) + last_chunk
+
+    class ShortReadBytesIO(io.BytesIO):
+        def read(self, size: int = -1) -> bytes:
+            if self.tell() == len(prefix):
+                return super().read(len(first_piece))
+            return super().read(size)
+
+    file = ShortReadBytesIO(payload)
+    assert detect_filetype(file=file, content_type="text/plain") is FileType.TXT
     assert file.tell() == 0
 
 
@@ -371,7 +444,7 @@ def test_it_recognizes_a_small_pdf_with_a_long_suffix_in_the_cached_head(make_pd
     assert detect_filetype(file=file, content_type="text/html; charset=utf-8") is FileType.PDF
     assert file.reads.count((0, 1024 * 1024)) == 1
     trailer_reads = file.reads[file.reads.index((0, 1024 * 1024)) + 1 :]
-    assert len(trailer_reads) <= 1024 + 2 * 16
+    assert len(trailer_reads) <= 1 + 16 + 2 * 16
     assert sum(size for _, size in trailer_reads) <= 2 * 1024 * 1024
     assert all(0 < size <= 64 * 1024 for _, size in trailer_reads)
     assert file.tell() == 0
@@ -442,7 +515,7 @@ def test_it_falls_back_for_a_large_pdf_with_the_trailer_outside_both_windows(tmp
     assert detect_filetype(file=file, content_type="text/html; charset=utf-8") is FileType.PDF
     assert file.reads.count((0, 1024 * 1024)) == 1
     trailer_reads = file.reads[file.reads.index((0, 1024 * 1024)) + 1 :]
-    assert len(trailer_reads) <= 1024 + 2 * 16
+    assert len(trailer_reads) <= 1 + 16 + 2 * 16
     assert sum(size for _, size in trailer_reads) <= 2 * 1024 * 1024
     assert all(0 < size <= 64 * 1024 for _, size in trailer_reads)
     assert file.tell() == 0

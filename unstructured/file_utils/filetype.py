@@ -62,6 +62,7 @@ _JSON_DISAMBIGUATION_CHUNK_SIZE = 8192
 _JSON_DISAMBIGUATION_MAX_CHARS = 1024 * 1024
 _PDF_TRAILER_SAMPLE_BYTES = 1024
 _PDF_TRAILER_SCAN_BYTES = 1024 * 1024
+_PDF_TRAILER_READ_BYTES = 64 * 1024
 _PDF_XREF_SAMPLE_BYTES = 64 * 1024
 _PDF_XREF_MAX_CANDIDATES = 16
 # -- what a client sends for a document it knows no more specific type for --
@@ -253,28 +254,55 @@ def is_ndjson_processable(
 
 
 def _pdf_trailer_candidates(
-    read_chunk: Callable[[int, int], bytes],
+    data: bytes | bytearray | memoryview,
     scan_start: int,
-    end: int,
     overlap: bytes = b"",
 ) -> Iterator[tuple[int, int]]:
-    """Find plausible numeric XRef offsets in a bounded range, newest trailer first."""
-    while end > scan_start:
-        start = max(scan_start, end - _PDF_TRAILER_SAMPLE_BYTES)
-        chunk = read_chunk(start, end)
-        # -- overlap is contiguous only when the read fills the requested chunk --
-        window = chunk + overlap if len(chunk) == end - start else chunk
+    """Find plausible numeric XRef offsets in a buffered range, newest trailer first."""
+    end = len(data)
+    while end:
+        start = max(0, end - _PDF_TRAILER_SAMPLE_BYTES)
+        chunk = bytes(data[start:end])
+        window = chunk + overlap
         trailers = re.finditer(rb"[\r\n]startxref\s+([0-9]{1,20})\s+%%EOF", window)
         for trailer in reversed(list(trailers)):
             # -- only inspect candidates starting in this chunk, once each --
             if trailer.start() >= len(chunk):
                 continue
             offset = int(trailer[1])
-            trailer_start = start + trailer.start()
+            trailer_start = scan_start + start + trailer.start()
             if 0 < offset < trailer_start:
                 yield offset, trailer_start
         overlap = chunk
         end = start
+
+
+def _pdf_tail_candidates(file: IO[bytes], scan_start: int, end: int) -> Iterator[tuple[int, int]]:
+    """Inspect a small tail first, then buffer the remaining bounded tail in forward order."""
+    if end <= scan_start:
+        return
+    tail_start = max(scan_start, end - _PDF_TRAILER_SAMPLE_BYTES)
+    file.seek(tail_start)
+    tail = file.read(end - tail_start)
+    yield from _pdf_trailer_candidates(tail, tail_start)
+
+    remaining = tail_start - scan_start
+    if not remaining:
+        return
+    # -- repeated backwards seeks can replay decompression of a compressed file-like object.
+    # -- Read the remaining tail sequentially after one seek, keeping the same byte budget. --
+    file.seek(scan_start)
+    prefix = bytearray()
+    while remaining:
+        size = min(remaining, _PDF_TRAILER_READ_BYTES)
+        chunk = file.read(size)
+        prefix.extend(chunk)
+        remaining -= size
+        # -- a short read leaves an unknown gap; don't join it to the non-contiguous tail --
+        if len(chunk) != size:
+            break
+    overlap = tail if len(prefix) == tail_start - scan_start else b""
+    yield from _pdf_trailer_candidates(prefix, scan_start, overlap)
 
 
 class _FileTypeDetector:
@@ -398,16 +426,11 @@ class _FileTypeDetector:
                     scan_start = max(0, end - _PDF_TRAILER_SCAN_BYTES)
                     head_end = min(scan_start, len(file_head))
 
-                    def read_tail(start: int, end: int) -> bytes:
-                        file.seek(start)
-                        return file.read(end - start)
-
                     candidates = itertools.chain(
-                        _pdf_trailer_candidates(read_tail, scan_start, end),
+                        _pdf_tail_candidates(file, scan_start, end),
                         _pdf_trailer_candidates(
-                            lambda start, end: file_head[start:end],
+                            memoryview(file_head)[:head_end],
                             0,
-                            head_end,
                             file_head[head_end : head_end + _PDF_TRAILER_SAMPLE_BYTES],
                         ),
                     )
