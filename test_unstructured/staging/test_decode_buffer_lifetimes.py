@@ -91,9 +91,9 @@ def test_decode_releases_each_consumed_buffer_before_the_next_stage(monkeypatch)
     live_at_entry = {}
 
     def traced(name, stage):
-        def wrapper(value):
+        def wrapper(value, **kwargs):
             live_at_entry[name] = tracemalloc.get_traced_memory()[0] - baseline
-            return stage(value)
+            return stage(value, **kwargs)
 
         return wrapper
 

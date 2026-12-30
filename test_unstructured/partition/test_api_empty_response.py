@@ -25,7 +25,7 @@ def test_batch_partition_preserves_empty_documents(
     response = requests.Response()
     response.status_code = 200
     response._content = json.dumps(response_documents).encode()
-    post = mocker.patch("unstructured.partition.api.requests.post", return_value=response)
+    post = mocker.patch("unstructured.partition.api._APIKeySession.post", return_value=response)
     filenames = [str(tmp_path / f"document-{i}.txt") for i in range(len(expected_texts))]
 
     if use_streams:
