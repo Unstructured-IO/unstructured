@@ -1410,17 +1410,56 @@ def test_a_bounded_header_peek_applies_the_same_text_boundary_to_prefilled_input
     assert reader.read() == text
 
 
-@pytest.mark.parametrize("length", [64, 65])
+@pytest.mark.parametrize("prefill", [False, True])
+@pytest.mark.parametrize("suffix", ["", "\n", "\r"])
+@pytest.mark.parametrize("length", [33, 63, 64, 65])
 def test_multiline_header_peek_respects_the_same_budget_across_lines(
-    monkeypatch: pytest.MonkeyPatch, length: int
+    monkeypatch: pytest.MonkeyPatch, length: int, suffix: str, prefill: bool
 ):
     monkeypatch.setattr(csv_module, "_CSV_CHUNK_CHARS", 32)
     monkeypatch.setattr(csv_module, "_HEADER_PEEK_MAX_CHUNKS", 2)
-    header = 'name,name,"' + "\n" * (length - 13) + '"\n'
-    text = header + "A,B,C\n"
+    header = 'name,name,"' + "\n" * (length - 12 - len(suffix)) + '"' + suffix
+    text = header + ("A,B,C\n" if suffix == "\n" else "")
     reader = csv_module._LoneCarriageReturnReader(io.BytesIO(text.encode()), None)
+    if prefill:
+        while reader._fill():
+            pass
 
-    assert csv_module._peek_header_line(reader, ",") == (header if length <= 64 else "")
+    expected = header.replace("\r", "\n") if length <= 64 else ""
+    assert csv_module._peek_header_line(reader, ",") == expected
+    assert reader.read() == text.replace("\r", "\n")
+
+
+@pytest.mark.parametrize("over_limit", [False, True])
+def test_newline_dense_header_peek_scales_with_chunks(
+    monkeypatch: pytest.MonkeyPatch, over_limit: bool
+):
+    budget = csv_module._HEADER_PEEK_MAX_CHUNKS
+    limit = budget * csv_module._CSV_CHUNK_CHARS
+    header = '"' + "x\n" * ((limit - 6) // 2) + '",ab' + ("d" if over_limit else "") + "\n"
+    text = header + "A,B\n"
+    reader = csv_module._LoneCarriageReturnReader(io.BytesIO(text.encode()), None)
+    slices = scans = 0
+    original_slice = reader._slice
+    original_feed = csv_module._RecordWidths.feed
+
+    def count_slice(chunk: str, start: int, end: int) -> str:
+        nonlocal slices
+        slices += 1
+        return original_slice(chunk, start, end)
+
+    def count_feed(self: Any, *args: Any, **kwargs: Any) -> Any:
+        nonlocal scans
+        scans += 1
+        return original_feed(self, *args, **kwargs)
+
+    monkeypatch.setattr(reader, "_slice", count_slice)
+    monkeypatch.setattr(csv_module._RecordWidths, "feed", count_feed)
+
+    peek = csv_module._peek_header_line(reader, ",")
+    assert slices <= budget + 1
+    assert scans <= budget + 1
+    assert peek == ("" if over_limit else header)
     assert reader.read() == text
 
 

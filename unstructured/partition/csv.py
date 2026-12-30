@@ -672,8 +672,12 @@ class _LoneCarriageReturnReader(io.TextIOBase):
         def fill() -> bool:
             """`self._fill()`, counting the fills and failing the peek past its chunk budget."""
             nonlocal n_filled
+            queued = len(self._chunks)
             if not self._fill():
                 return False
+            if self._eof:
+                # An empty read may release a trailing CR from the preceding chunk.
+                return len(self._chunks) > queued
             n_filled += 1
             if max_peek_chunks is not None and n_filled > max_peek_chunks:
                 raise _TooFarToPeek
@@ -692,13 +696,12 @@ class _LoneCarriageReturnReader(io.TextIOBase):
                 end = chunk.find("\n", start) + 1 or len(chunk)
                 append_segment(line_parts, chunk, start, end)
                 if not is_blank(line_parts[-1]):
-                    # Track quote state across physical lines without rescanning the prefix.
                     record = _RecordWidths(record_delimiter) if record_delimiter else None
                     if record is not None:
                         for part in line_parts:
-                            record.feed(part)
-                    while not line_parts[-1].endswith("\n") or (
-                        record is not None and record.in_quoted_field
+                            record.feed(part, stop_at_record_end=True)
+                    while (
+                        record.record_end is None if record else not line_parts[-1].endswith("\n")
                     ):
                         if end == len(chunk):
                             idx, start = idx + 1, 0
@@ -709,10 +712,13 @@ class _LoneCarriageReturnReader(io.TextIOBase):
                             if not fill():
                                 return self._join(line_parts)
                         chunk = self._chunks[idx]
-                        end = chunk.find("\n", start) + 1 or len(chunk)
-                        append_segment(line_parts, chunk, start, end)
                         if record is not None:
-                            record.feed(line_parts[-1])
+                            # Keep quoted newlines together, even in a newline-dense field.
+                            record.feed(chunk, start=start, stop_at_record_end=True)
+                            end = record.record_end or len(chunk)
+                        else:
+                            end = chunk.find("\n", start) + 1 or len(chunk)
+                        append_segment(line_parts, chunk, start, end)
                     line = self._join(line_parts)
                     if (
                         for_sniffing
@@ -1110,22 +1116,24 @@ class _RecordWidths:
         self._in_quotes = False
         self._quote_pending = False  # -- a `"` in a quoted field, which may begin a `""` --
 
-    @property
-    def in_quoted_field(self) -> bool:
-        """Whether a line break at the end of the last chunk belongs to a quoted field."""
-        return self._in_quotes
+        self.record_end: int | None = None
 
-    def feed(self, chunk: str) -> int:
-        """Scan `chunk`; the widest record so far, the one not yet ended included."""
+    def feed(self, chunk: str, *, start: int = 0, stop_at_record_end: bool = False) -> int:
+        """Scan from `start`, optionally stopping just after the first unquoted newline.
+
+        Return the widest record so far. When stopping early, `record_end` is the
+        exclusive end offset in this chunk, or None if the record continues.
+        """
         delimiter, widest, n_delimiters = self._delimiter, self._widest, self._n_delimiters
         at_field_start, in_quotes = self._at_field_start, self._in_quotes
-        i, n = 0, len(chunk)
+        i, n = start, len(chunk)
         last_record_end = -1
-        if self._quote_pending and n:
+        self.record_end = None
+        if self._quote_pending and i < n:
             # -- the previous chunk ended with a quote inside a quoted field --
             self._quote_pending = False
-            if chunk[0] == '"':  # -- `""` is a literal quote --
-                i = 1
+            if chunk[i] == '"':  # -- `""` is a literal quote --
+                i += 1
             else:  # -- the quote closed the quoted part; the field continues --
                 in_quotes = False
 
@@ -1152,6 +1160,11 @@ class _RecordWidths:
                 i = newline + 1
                 last_record_end = i
                 self._completed_rows += 1
+                if stop_at_record_end:
+                    self.record_end = i
+                    break
+            if self.record_end is not None:
+                break
             if i < end:
                 n_delimiters += chunk.count(delimiter, i, end)
                 at_field_start = chunk[end - 1] == delimiter
@@ -1160,7 +1173,7 @@ class _RecordWidths:
                 in_quotes, at_field_start = at_field_start, False
                 i = quote + 1
 
-        self.row_count = self._completed_rows + (last_record_end != n)
+        self.row_count = self._completed_rows + (self.record_end is None and last_record_end != n)
         self._widest, self._n_delimiters = widest, n_delimiters
         self._at_field_start, self._in_quotes = at_field_start, in_quotes
         return max(widest, n_delimiters + 1)
