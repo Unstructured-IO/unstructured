@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import base64
 import csv
-import html
 import io
 import json
 import math
@@ -12,7 +11,7 @@ import zlib
 from collections import Counter
 from copy import copy, deepcopy
 from datetime import datetime
-from typing import Any, Callable, Iterable, Iterator, Optional, Sequence, cast
+from typing import Any, Iterable, Iterator, Optional, Sequence, cast
 from urllib.parse import quote
 
 from unstructured.documents.coordinates import PixelSpace
@@ -547,15 +546,17 @@ convert_to_isd = elements_to_dicts
 convert_to_dict = elements_to_dicts
 
 
+_ENTITY_AMP = re.compile(r"&(?=#|[0-9A-Za-z]+;)")
+_ALT_SPECIAL = re.compile(r"[\\`*\[\]]|(?<![^\W_])_|_(?![^\W_])")
+_DESTINATION_SPECIAL = re.compile(r"""[\x00-\x20\x7f()<>"'`]|\s|\\(?=[!-/:-@\[-`{-~\s]|$)""")
+
+
 def _emit_image_markdown(text: str, url: str) -> str:
-    """Render a literal image caption and source URL as a Markdown image."""
-    # Captions are literal text, not Markdown or already-encoded HTML entities.
-    alt_text = re.sub(r"([\\`*_\[\]])", r"\\\1", html.escape(text, quote=False))
-    alt_text = alt_text.replace("\r", "&#13;").replace("\n", "&#10;")
-    # Preserve URL delimiters and existing percent escapes, but encode characters
-    # that can end a Markdown destination or introduce whitespace into it.
-    destination = html.escape(quote(url, safe=":/?#[]@!$&'*,;=%+"), quote=False)
-    return f"![{alt_text}]({destination})"
+    """Escape Markdown delimiters without rewriting ordinary URLs or readable captions."""
+    alt = _ENTITY_AMP.sub("&amp;", _ALT_SPECIAL.sub(r"\\\g<0>", text))
+    alt = re.sub(r"<(?=[A-Za-z/!?])", "&lt;", alt).replace("\r", "&#13;").replace("\n", "&#10;")
+    destination = _DESTINATION_SPECIAL.sub(lambda m: quote(m.group(), safe=""), url.strip())
+    return f"![{alt}]({_ENTITY_AMP.sub('&amp;', destination)})"
 
 
 def element_to_md(
@@ -823,6 +824,8 @@ def _fix_metadata_field_precision(elements: Iterable[Element]) -> list[Element]:
 def _get_metadata_table_fieldnames() -> list[str]:
     metadata_fields = list(ElementMetadata.__annotations__.keys())
     metadata_fields.remove("coordinates")
+    # -- optional column, see `_get_table_fieldnames()` --
+    metadata_fields.remove("section_title")
     metadata_fields.extend(
         [
             "sender",
@@ -914,11 +917,19 @@ def flatten_dict(
 
 
 def _get_table_fieldnames(rows: list[dict[str, Any]]):
-    return list(TABLE_FIELDNAMES)
+    fieldnames = list(TABLE_FIELDNAMES)
+    # -- only present when chunking recorded it, and last so the other columns do not move --
+    if any(row["metadata"].get("section_title") for row in rows):
+        fieldnames.append("section_title")
+    return fieldnames
 
 
 def convert_to_csv(elements: Iterable[Element]) -> str:
-    """Convert `elements` to CSV format."""
+    """Convert `elements` to CSV format.
+
+    The last column is `section_title` when at least one element has a value for it. Otherwise that
+    column is left out, so two exports can have a different number of columns.
+    """
     rows: list[dict[str, Any]] = elements_to_dicts(elements)
     table_fieldnames = _get_table_fieldnames(rows)
     # NOTE(robinson) - flatten metadata and add it to the table
@@ -971,6 +982,7 @@ def get_default_pandas_dtypes() -> dict[str, Any]:
         "sent_to": object,  # Optional[list[str]]
         "subject": pd.StringDtype(),  # Optional[str]  # type: ignore
         "section": pd.StringDtype(),  # Optional[str]  # type: ignore
+        "section_title": pd.StringDtype(),  # Optional[str]  # type: ignore
         "header_footer_type": pd.StringDtype(),  # Optional[str]  # type: ignore
         "emphasized_text_contents": object,  # Optional[list[str]]
         "emphasized_text_tags": object,  # Optional[list[str]]

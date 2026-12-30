@@ -45,8 +45,10 @@ def test_image_captions_render_as_literal_alt_text(caption: str):
     [
         ("https://example.com/figure(.png", "https://example.com/figure%28.png"),
         ("https://example.com/figure).png", "https://example.com/figure%29.png"),
+        ("images/a.png?name='x'", "images/a.png?name=%27x%27"),
+        (" https://host/a.png ", "https://host/a.png"),
         ("images/figure 1.png", "images/figure%201.png"),
-        ("https://example.com/图.png", "https://example.com/%E5%9B%BE.png"),
+        ("https://example.com/图.png", "https://example.com/图.png"),
         ("https://example.com/a%20b.png?x=1#section", "https://example.com/a%20b.png?x=1#section"),
         ("https://example.com/a.png?x=&copy;", "https://example.com/a.png?x=&copy;"),
         ('images/figure"draft".png', "images/figure%22draft%22.png"),
@@ -126,3 +128,16 @@ def test_document_exports_write_the_same_safe_image_markdown(exporter, tmp_path:
     assert image["alt"] == element.text
     assert image["src"] == "images/figure%28one.png"
     assert "After the image." in BeautifulSoup(markdown(output), "html.parser").get_text()
+
+
+@pytest.mark.parametrize(
+    ("caption", "url"),
+    [
+        ("fig_1_overview", "https://example.com/a.png?x=1&y=2"),
+        ("AT&T", r"images\fig.png"),
+        ("p < 0.05", "https://bücher.example/图.png"),
+    ],
+)
+def test_readable_image_markdown_is_preserved(caption: str, url: str):
+    image = Image(caption, metadata=ElementMetadata(image_url=url))
+    assert element_to_md(image) == f"![{caption}]({url})"

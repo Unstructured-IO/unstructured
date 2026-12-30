@@ -414,6 +414,12 @@ def replace_unicode_quotes(text: str) -> str:
     text = text.replace("â\x80\x9d", "”")
     text = text.replace("â\x80\x9e", "„")
     text = text.replace("â\x80\x9f", "‟")
+    # -- likewise for footnote marks, bullets and single angle quotation marks --
+    text = text.replace("â\x80\xa0", "†")
+    text = text.replace("â\x80\xa1", "‡")
+    text = text.replace("â\x80\xa2", "•")
+    text = text.replace("â\x80\xb9", "‹")
+    text = text.replace("â\x80\xba", "›")
     text = text.replace("â\x80Ž", "")
     text = text.replace("â\x80‚", "")
     text = text.replace("â\x80‰", "")
