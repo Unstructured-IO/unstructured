@@ -238,6 +238,9 @@ def dataframe_to_text(dataframe: pd.DataFrame, *, header: bool) -> str:
         for value in row:
             raw = str(value)
             if incompatible.search(raw):
+                # Release normalized text before building the full HTML representation.
+                rows.clear()
+                cells.clear()
                 return render()
             if text := " ".join(raw.split()):
                 cells.append(text)
