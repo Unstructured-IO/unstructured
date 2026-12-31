@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import os
+import shutil
 import tempfile
 from typing import IO, Any, Optional, cast
 
 from unstructured.documents.elements import Element
 from unstructured.file_utils.model import FileType
-from unstructured.partition.common.common import exactly_one
+from unstructured.partition.common.common import exactly_one, rewind_if_spooled
 from unstructured.partition.common.metadata import get_last_modified_date
 from unstructured.partition.docx import partition_docx
 from unstructured.telemetry import partition_runtime_telemetry
@@ -53,13 +54,16 @@ def partition_odt(
 
     with tempfile.TemporaryDirectory() as target_dir:
         docx_path = _convert_odt_to_docx(target_dir, filename, file)
-        elements = partition_docx(
-            filename=docx_path,
-            metadata_filename=metadata_filename or filename,
-            metadata_file_type=FileType.ODT,
-            metadata_last_modified=metadata_last_modified or last_modified,
-            **kwargs,
-        )
+        # -- Pass the converted file as a stream so the temporary conversion path and filename do
+        # -- not leak into element or chunk `orig_elements` metadata.
+        with open(docx_path, "rb") as docx_file:
+            elements = partition_docx(
+                file=docx_file,
+                metadata_filename=metadata_filename or filename,
+                metadata_file_type=FileType.ODT,
+                metadata_last_modified=metadata_last_modified or last_modified,
+                **kwargs,
+            )
 
     return elements
 
@@ -95,7 +99,7 @@ def _convert_odt_to_docx(
     source_file_path = f"{target_dir}/document.odt" if file is not None else cast(str, filename)
     if file is not None:
         with open(source_file_path, "wb") as f:
-            f.write(file.read())
+            shutil.copyfileobj(rewind_if_spooled(file), f, length=1024 * 1024)
 
     # -- Compute the path of the resulting .docx document. We want its file-name to be preserved
     # -- if the source-document was provided as `filename`.

@@ -4,6 +4,9 @@
 
 from __future__ import annotations
 
+import pathlib
+import shutil
+import tempfile
 from typing import Any, Iterator
 
 import pytest
@@ -65,6 +68,26 @@ def test_partition_odt_from_file():
             "Header row Mon Wed Fri Color Blue Red Green Time 1pm 2pm 3pm Leader Sarah Mark Ryan"
         ),
     ]
+    assert all(e.metadata.filename is None for e in elements)
+    assert all(e.metadata.file_directory is None for e in elements)
+
+
+def test_partition_odt_from_spooled_temporary_file():
+    with (
+        open(example_doc_path("fake.odt"), "rb") as src,
+        tempfile.SpooledTemporaryFile() as spooled,
+    ):
+        spooled.write(src.read())
+        elements = partition_odt(file=spooled)
+
+    assert elements == [
+        NarrativeText("Lorem ipsum dolor sit amet."),
+        Table(
+            "Header row Mon Wed Fri Color Blue Red Green Time 1pm 2pm 3pm Leader Sarah Mark Ryan"
+        ),
+    ]
+    assert all(e.metadata.filename is None for e in elements)
+    assert all(e.metadata.file_directory is None for e in elements)
 
 
 # -- .metadata.filename --------------------------------------------------------------------------
@@ -87,6 +110,19 @@ def test_partition_odt_from_file_with_metadata_filename():
     with open(example_doc_path("fake.odt"), "rb") as f:
         elements = partition_odt(file=f, metadata_filename="test")
     assert all(e.metadata.filename == "test" for e in elements)
+    assert all(e.metadata.file_directory is None for e in elements)
+
+
+def test_partition_odt_from_bare_filename_does_not_leak_temp_file_directory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+):
+    shutil.copy(example_doc_path("fake.odt"), tmp_path / "fake.odt")
+    monkeypatch.chdir(tmp_path)
+
+    elements = partition_odt("fake.odt")
+
+    assert all(e.metadata.filename == "fake.odt" for e in elements)
+    assert all(e.metadata.file_directory is None for e in elements)
 
 
 # -- .metadata.filetype --------------------------------------------------------------------------
@@ -217,3 +253,20 @@ def test_partition_odt_chunks_elements_when_chunking_strategy_is_specified():
     assert all(isinstance(c, (CompositeElement, Table, TableChunk)) for c in chunks)
     # -- chunks from partitioning match those produced by chunking elements in separate step --
     assert chunks == chunk_elements(elements)
+    for chunk in chunks:
+        assert chunk.metadata.orig_elements
+        assert all(orig.metadata.filename is None for orig in chunk.metadata.orig_elements)
+        assert all(orig.metadata.file_directory is None for orig in chunk.metadata.orig_elements)
+
+
+def test_partition_odt_from_file_chunks_do_not_leak_temp_metadata():
+    with open(example_doc_path("simple.odt"), "rb") as f:
+        chunks = partition_odt(file=f, chunking_strategy="basic")
+
+    assert chunks
+    for chunk in chunks:
+        assert chunk.metadata.filename is None
+        assert chunk.metadata.file_directory is None
+        assert chunk.metadata.orig_elements
+        assert all(orig.metadata.filename is None for orig in chunk.metadata.orig_elements)
+        assert all(orig.metadata.file_directory is None for orig in chunk.metadata.orig_elements)
