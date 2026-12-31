@@ -550,6 +550,21 @@ def test_partition_md_ends_a_table_before_the_next_parenthesis_item(intro: str, 
     ]
 
 
+@pytest.mark.parametrize("intro", ["", "Tasks:\n"])
+@pytest.mark.parametrize("indent", ["", " ", "  ", "   ", "    "])
+def test_partition_md_keeps_numbered_cells_in_a_borderless_table(intro: str, indent: str):
+    rows = ["Step | Owner", "--- | ---", "1) Wash | Ann", "2) Cut | Bob"]
+    table = "\n".join(indent + row for row in rows)
+    elements = partition_md(text=intro + f"1) Schedule\n{table}\n2) Next", languages=[""])
+
+    assert [(e.category, e.text) for e in elements[-3:]] == [
+        ("ListItem", "Schedule"),
+        ("Table", "Step Owner 1) Wash Ann 2) Cut Bob"),
+        ("ListItem", "Next"),
+    ]
+    assert "<td>1) Wash</td><td>Ann</td>" in elements[-2].metadata.text_as_html
+
+
 def test_partition_md_recognizes_several_lists_and_tables_after_text():
     text = (
         "Fruit:\n- apple\n- pear\n\n"
