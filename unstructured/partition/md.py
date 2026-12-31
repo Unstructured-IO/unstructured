@@ -6,10 +6,11 @@ from html import escape
 from typing import IO, Any, Optional
 
 import markdown
+from markdown import util
 from markdown.blockparser import BlockParser
 from markdown.blockprocessors import BlockProcessor, ReferenceProcessor
 from markdown.extensions import Extension
-from markdown.inlinepatterns import SimpleTagInlineProcessor
+from markdown.inlinepatterns import InlineProcessor
 from markdown.preprocessors import Preprocessor
 
 from unstructured.documents.elements import Element
@@ -398,6 +399,31 @@ class _RawHtmlAutolinksExtension(Extension):
         md.preprocessors.register(_RawHtmlAutolinks(md), "raw_html_autolinks", 19)
 
 
+class _StrikethroughProcessor(InlineProcessor):
+    """Keep literal tildes in bare URLs and beside hard line breaks."""
+
+    URL_PREFIX = re.compile(r"\b(?:https?://|www\.)[^\s\x02]*\Z", re.IGNORECASE)
+
+    def handleMatch(
+        self, m: re.Match[str], data: str
+    ) -> tuple[etree.Element | None, int | None, int | None]:
+        if self.URL_PREFIX.search(data, 0, m.start()):
+            return None, None, None
+
+        # -- Earlier processors replace hard breaks with placeholders. Only
+        # -- breaks touching a delimiter count as surrounding whitespace.
+        body = m.group(2)
+        for placeholder in util.INLINE_PLACEHOLDER_RE.finditer(body):
+            if placeholder.start() == 0 or placeholder.end() == len(body):
+                node = self.md.treeprocessors["inline"].stashed_nodes.get(placeholder.group(1))
+                if isinstance(node, etree.Element) and node.tag == "br":
+                    return None, None, None
+
+        element = etree.Element("s")
+        element.text = body
+        return element, m.start(), m.end()
+
+
 class _StrikethroughExtension(Extension):
     """Reads `~~old~~` as struck-through text, as GitHub does.
 
@@ -418,7 +444,7 @@ class _StrikethroughExtension(Extension):
 
     def extendMarkdown(self, md: markdown.Markdown) -> None:
         # -- before emphasis (60), so that either can be inside the other --
-        md.inlinePatterns.register(SimpleTagInlineProcessor(self.RE, "s"), "strikethrough", 62)
+        md.inlinePatterns.register(_StrikethroughProcessor(self.RE, md), "strikethrough", 62)
 
 
 def _validate_markdown_extensions(extensions: Any) -> list[Any]:

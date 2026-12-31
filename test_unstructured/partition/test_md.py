@@ -1604,3 +1604,26 @@ def test_partition_md_keeps_words_and_numbers_whole_in_table_cells():
 def test_strikethrough_keeps_literal_markers(text: str, skip: bool):
     (element,) = partition_md(text=text, languages=[""], skip_strikethrough=skip)
     assert element.text == text
+
+
+@pytest.mark.parametrize("skip", [False, True])
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Approx ~~5 kg  \n~~ 6 kg", "Approx ~~5 kg ~~ 6 kg"),
+        ("~~  \nold~~ new", "~~ old~~ new"),
+        ("See https://example.com/~~tmp~~/x now", "See https://example.com/~~tmp~~/x now"),
+        ("www.example.org/~~tmp~~/x", "www.example.org/~~tmp~~/x"),
+    ],
+)
+def test_strikethrough_preserves_urls_and_hard_breaks(text: str, expected: str, skip: bool):
+    (element,) = partition_md(text=text, languages=[""], skip_strikethrough=skip)
+    assert element.text == expected
+
+
+@pytest.mark.parametrize("skip", [False, True])
+def test_strikethrough_can_contain_a_hard_break_after_a_url(skip: bool):
+    text = "https://example.com/~~tmp~~/x ~~two  \nlines~~ end"
+    (element,) = partition_md(text=text, languages=[""], skip_strikethrough=skip)
+    expected = "end" if skip else "two lines end"
+    assert element.text == f"https://example.com/~~tmp~~/x {expected}"
