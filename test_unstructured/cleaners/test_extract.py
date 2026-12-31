@@ -343,6 +343,10 @@ def test_extract_ordered_bullets(text, expected):
             "http://my-path/my%20image.JPG",
             (["http://my-path/my%20image.JPG"]),
         ),
+        (
+            '<img src="https://x.test/photo.webp"> <img src="https://x.test/b.WEBP?w=800">',
+            (["https://x.test/photo.webp", "https://x.test/b.WEBP?w=800"]),
+        ),
         # url with reference #
         (
             "https://my-image.jpg#ref",
@@ -352,6 +356,51 @@ def test_extract_ordered_bullets(text, expected):
 )
 def test_extract_image_urls_from_html(text, expected):
     assert extract.extract_image_urls_from_html(text=text) == expected
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://x.test/main.webpack.js",
+        "https://x.test/hero.webp.js",
+        "https://x.test/hero.webp-loader.js",
+        "https://x.test/hero.webp_v2.js",
+        "https://x.test/hero.webp/app.js",
+        "https://x.test/hero.webp!v2.js",
+        "https://x.test/hero.webp$v2.js",
+        "https://x.test/hero.webp&v2.js",
+        "https://x.test/hero.webp*v2.js",
+        "https://x.test/hero.webp,v2.js",
+        "https://x.test/hero.webp(2).js",
+        "https://x.test/hero.webp!-v2.js",
+        "https://static.webp.example.com/app.js",
+        "https://static.webp:8080/app.js",
+    ],
+)
+def test_extract_image_urls_from_html_ignores_webp_inside_a_longer_name(url):
+    assert extract.extract_image_urls_from_html(f'<script src="{url}"></script>') == []
+
+
+@pytest.mark.parametrize(
+    ("text", "url"),
+    [
+        ('<img src="https://x.test/a.webp">', "https://x.test/a.webp"),
+        ('<img src="https://x.test/a.webp?w=800">', "https://x.test/a.webp?w=800"),
+        ('<img src="https://x.test/a.webp#frag">', "https://x.test/a.webp"),
+        ('<img src="https://static.webp.test/a.webp">', "https://static.webp.test/a.webp"),
+        ("See https://x.test/a.webp.", "https://x.test/a.webp"),
+        ("Is it https://x.test/a.webp?", "https://x.test/a.webp"),
+        ("(https://x.test/a.webp), then", "https://x.test/a.webp"),
+        ("_https://x.test/a.webp_", "https://x.test/a.webp"),
+        ("What a photo: https://x.test/a.webp!", "https://x.test/a.webp"),
+        ("**https://x.test/a.webp**", "https://x.test/a.webp"),
+        ("url(https://x.test/a.webp)no-repeat", "https://x.test/a.webp"),
+        ("url(&quot;https://x.test/a.webp&quot;)", "https://x.test/a.webp"),
+        ('<img src="https://x.test/hero.webp!v2.webp">', "https://x.test/hero.webp!v2.webp"),
+    ],
+)
+def test_extract_image_urls_from_html_reads_webp_before_a_boundary(text, url):
+    assert extract.extract_image_urls_from_html(text) == [url]
 
 
 @pytest.mark.parametrize(
