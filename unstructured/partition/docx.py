@@ -495,11 +495,15 @@ class DocxPartitionerOptions:
     @cached_property
     def _document_text(self) -> str:
         """The text of each body, table and text-box paragraph, used for language detection."""
-        paragraphs = self.document.element.body.xpath(".//w:p[not(ancestor::w:txbxContent)]")
+        body = self.document.element.body
+        box_table_anchors = _box_table_anchors(body)
+        paragraphs = body.xpath(".//w:p[not(ancestor::w:txbxContent)]")
         texts = (
             _paragraph_text(Paragraph(text_p, None))  # pyright: ignore[reportArgumentType]
             for p in paragraphs
-            for text_p in _iter_with_text_box_paragraphs(p)
+            for text_p in _iter_with_text_box_paragraphs(
+                _prepared_box_table_paragraph(p) if p in box_table_anchors else p
+            )
         )
         return " ".join(text for text in texts if text.strip())
 
@@ -1081,11 +1085,7 @@ class _DocxPartitioner:
     @cached_property
     def _box_table_anchors(self) -> set[CT_P]:
         """Body paragraphs whose shapes contain tables, including tables in nested boxes."""
-        return set(
-            self._document.element.body.xpath(
-                ".//w:txbxContent[.//w:tbl]/ancestor::w:p[parent::w:body]"
-            )
-        )
+        return _box_table_anchors(self._document.element.body)
 
     def _iter_text_box_elements(
         self, paragraph: Paragraph, text_boxes: Iterable[etree._Element]
@@ -2326,13 +2326,26 @@ _BRANCH_HAS_VISIBLE_BOX = etree.XPath(
 )
 
 
+def _box_table_anchors(body: etree._Element) -> set[CT_P]:
+    """Body paragraphs whose shapes contain tables, including tables in nested boxes."""
+    return set(body.xpath(".//w:txbxContent[.//w:tbl]/ancestor::w:p[parent::w:body]"))
+
+
+def _prepared_box_table_paragraph(p: CT_P) -> CT_P:
+    """Return a detached copy of `p` with box-table alternatives resolved."""
+    prepared = copy.deepcopy(p)
+    _prepare_text_box_tables(prepared, p.nsmap)
+    return prepared
+
+
 def _prepare_text_box_tables(p: CT_P, anchor_namespaces: dict[str | None, str]) -> None:
     """Resolve alternate representations of a box table before reading its paragraphs or cells.
 
     Word and Pages can store the same box in multiple branches. Unwrap one representation so
-    paragraph text, numbering and tables all read the same XML. This includes the paragraphs
-    in a selected Fallback. Alternatives without a table in any descendant box keep the
-    paragraph walker's original Choice and Fallback rules.
+    paragraph text, numbering and tables all read the same XML. A Choice whose Requires
+    namespaces are all supported is selected even when it contains no text box, so Fallback
+    content is not exposed when the supported representation differs. Alternatives without a
+    table in any descendant box keep the paragraph walker's original Choice and Fallback rules.
     """
     # Inline shapes contribute descendant runs to their anchor. Remove revision-hidden box
     # tables here so those cell runs are invisible to both the anchor and the block walker.
@@ -2345,21 +2358,22 @@ def _prepare_text_box_tables(p: CT_P, anchor_namespaces: dict[str | None, str]) 
         enclosing_fallbacks = sum(1 for _ in alternate.iterancestors(_MC + "Fallback"))
         for branch in alternate.iterchildren(_MC + "Choice", _MC + "Fallback"):
             is_fallback = branch.tag == _MC + "Fallback"
+            if not is_fallback:
+                # A detached fragment can lose inherited prefixes used only in Requires.
+                # A local binding on the Choice still takes precedence.
+                requires = branch.get("Requires", "").split()
+                if requires and all(
+                    branch.nsmap.get(name, anchor_namespaces.get(name)) in _TABLE_CHOICE_NAMESPACES
+                    for name in requires
+                ):
+                    selected = branch
+                    break
             # A box inside a nested paragraph-only Fallback is skipped by the paragraph walker.
             if not _BRANCH_HAS_VISIBLE_BOX(branch, depth=enclosing_fallbacks + is_fallback):
                 continue
             if is_fallback:
                 selected = branch
                 continue
-            # A detached fragment can lose inherited prefixes used only in Requires.
-            # A local binding on the Choice still takes precedence.
-            requires = branch.get("Requires", "").split()
-            if requires and all(
-                branch.nsmap.get(name, anchor_namespaces.get(name)) in _TABLE_CHOICE_NAMESPACES
-                for name in requires
-            ):
-                selected = branch
-                break
             # Keep the first readable Choice if the producer has no box in its Fallback.
             if selected is None:
                 selected = branch

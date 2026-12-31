@@ -3408,7 +3408,7 @@ def test_partition_docx_excludes_deleted_and_moved_away_box_tables(tmp_path):
         (' Requires="unknown"', True, "missing", "Choice"),
         (' Requires="unknown"', True, "picture", "Choice"),
         ("", True, "missing", "Choice"),
-        (' Requires="wps"', False, "box", "Fallback"),
+        (' Requires="unknown"', False, "box", "Fallback"),
     ],
 )
 def test_partition_docx_reads_box_paragraphs_and_tables_from_one_branch(
@@ -3444,6 +3444,52 @@ def test_partition_docx_reads_box_paragraphs_and_tables_from_one_branch(
         elements[2].metadata.text_as_html
         == f"<table><tr><td>{selected} cell Inner.</td></tr></table>"
     )
+    assert (
+        DocxPartitionerOptions(
+            file_path=path,
+            file=None,
+            include_page_breaks=True,
+            infer_table_structure=True,
+        )._document_text
+        == f"Anchor. {selected} {selected} cellInner."
+    )
+
+
+@pytest.mark.parametrize(
+    ("choice_xml", "expected_text"),
+    [
+        ('<w:t xml:space="preserve"> Choice content.</w:t>', "Anchor. Choice content."),
+        ("<w:drawing/>", "Anchor."),
+    ],
+)
+def test_partition_docx_respects_supported_choice_without_box(tmp_path, choice_xml, expected_text):
+    document = docx.Document()
+    anchor = document.add_paragraph("Anchor.")
+    fallback_box = _vml_text_box_xml(
+        _box_paragraph_xml("Fallback para.") + _table_xml(_box_paragraph_xml("Fallback cell."))
+    )
+    _add_shape_run(
+        anchor,
+        '<mc:AlternateContent><mc:Choice Requires="wps">'
+        f"{choice_xml}</mc:Choice>"
+        f"<mc:Fallback>{fallback_box}</mc:Fallback></mc:AlternateContent>",
+    )
+    path = str(tmp_path / "supported-choice-no-box.docx")
+    document.save(path)
+
+    elements = partition_docx(path)
+
+    assert [e.text for e in elements] == [expected_text]
+    assert not any(isinstance(e, Table) for e in elements)
+    assert (
+        DocxPartitionerOptions(
+            file_path=path,
+            file=None,
+            include_page_breaks=True,
+            infer_table_structure=True,
+        )._document_text
+        == expected_text
+    )
 
 
 def test_partition_docx_skips_a_box_inside_an_unread_nested_fallback(tmp_path):
@@ -3452,7 +3498,7 @@ def test_partition_docx_skips_a_box_inside_an_unread_nested_fallback(tmp_path):
     table = _table_xml(_box_paragraph_xml("Visible."))
     _add_shape_run(
         document.add_paragraph(),
-        '<mc:AlternateContent><mc:Choice Requires="wps"><mc:AlternateContent>'
+        '<mc:AlternateContent><mc:Choice Requires="unknown"><mc:AlternateContent>'
         f'<mc:Choice Requires="wps"><w:drawing/></mc:Choice><mc:Fallback>{hidden}</mc:Fallback>'
         f"</mc:AlternateContent></mc:Choice><mc:Fallback>{_vml_text_box_xml(table)}</mc:Fallback>"
         "</mc:AlternateContent>",
@@ -4315,8 +4361,9 @@ def test_partition_docx_preserves_picture_context_when_reading_a_box_table(tmp_p
         choice += _drawingml_text_box_xml(
             _box_paragraph_xml("Choice caption.") + _table_xml(_box_paragraph_xml("Choice cell."))
         )
+    inner_requires = "wps" if shape == "both-boxes" else "unknown"
     alternate = (
-        f'<mc:AlternateContent><mc:Choice Requires="wps">{choice}</mc:Choice>'
+        f'<mc:AlternateContent><mc:Choice Requires="{inner_requires}">{choice}</mc:Choice>'
         f"<mc:Fallback>{box}</mc:Fallback></mc:AlternateContent>"
     )
     if shape == "nested-fallback":
