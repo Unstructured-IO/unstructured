@@ -1291,6 +1291,27 @@ def test_partition_md_preserves_backslashes_in_code_fences(text, extensions):
     assert "\\ -p 80:80 img" in " ".join(" ".join(e.text.split()) for e in elements)
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("1. Start:\n\n    ~~~bash\n    echo `date` \\\n      -n\n    ~~~", "echo date \\ -n"),
+        (
+            "> ```yaml\n> script:\n>\n> - docker build \\\n>   -t img .\n> ```",
+            "docker build \\ -t img .",
+        ),
+    ],
+)
+def test_partition_md_preserves_backslashes_after_inline_or_list_processing(text, expected):
+    elements = partition_md(text=text, languages=[""])
+    assert expected in " ".join(" ".join(e.text.split()) for e in elements)
+
+
+def test_partition_md_preserves_multiline_image_alt_text():
+    (image,) = partition_md(text="![12 Main Street\\\nSpringfield](a.png)", languages=[""])
+    assert image.category == "Image"
+    assert image.text == "12 Main Street\\\nSpringfield"
+
+
 def test_partition_md_preserves_backslash_at_end_of_paragraph():
     elements = partition_md(text="Keep it\\\n\nNext paragraph", languages=[""])
 

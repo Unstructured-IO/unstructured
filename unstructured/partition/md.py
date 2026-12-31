@@ -303,17 +303,43 @@ class _ListOrTableAfterTextExtension(Extension):
 
 class _BackslashLineBreakProcessor(markdown.inlinepatterns.InlineProcessor):
     def __init__(self, code_lines: set[str]):
-        super().__init__(r"(?<!\\)(?:\\\\)*\\\n")
+        super().__init__(r"\\\n")
         self.code_lines = code_lines
 
     def handleMatch(
         self, m: re.Match[str], data: str
     ) -> tuple[etree.Element | None, int | None, int | None]:
-        line = data[data.rfind("\n", 0, m.start()) + 1 : m.end() - 1]
-        if _bare_line(line) in self.code_lines:
+        line = _bare_line(data[data.rfind("\n", 0, m.start()) + 1 : m.start() + 1])
+        if self.code_lines and self._in_code(line):
             return None, None, None
-        # -- Only the last backslash is a line break; escape processing handles the pairs.
-        return etree.Element("br"), m.end() - 2, m.end()
+        return etree.Element("br"), m.start(), m.end()
+
+    def _in_code(self, line: str) -> bool:
+        # -- A list marker may be gone, and inline code and escapes are now placeholders.
+        # -- Match literal pieces in order rather than backtracking over placeholder contents.
+        parts = markdown.util.INLINE_PLACEHOLDER_RE.split(line)[::2]
+        if len(parts) == 1:
+            return line in self.code_lines or any(
+                source.endswith(line) and re.sub(r"^(?:[*+-]|\d{1,9}\.) +", "", source) == line
+                for source in self.code_lines
+            )
+        for source in self.code_lines:
+            if not source.endswith(parts[-1]):
+                continue
+            if not source.startswith(parts[0]):
+                source = re.sub(r"^(?:[*+-]|\d{1,9}\.) +", "", source)
+            if not source.startswith(parts[0]):
+                continue
+            start = len(parts[0])
+            for part in parts[1:-1]:
+                pos = source.find(part, start)
+                if pos == -1:
+                    break
+                start = pos + len(part)
+            else:
+                if start <= len(source) - len(parts[-1]):
+                    return True
+        return False
 
 
 class _BackslashLineBreakExtension(Extension):
@@ -328,9 +354,9 @@ class _BackslashLineBreakExtension(Extension):
         self.code_lines = code_lines
 
     def extendMarkdown(self, md: markdown.Markdown) -> None:
-        # -- after inline code (190), before escapes (180) change the source text --
+        # -- after escapes, links and images, just before ordinary line breaks (100) --
         md.inlinePatterns.register(
-            _BackslashLineBreakProcessor(self.code_lines), "backslash_linebreak", 185
+            _BackslashLineBreakProcessor(self.code_lines), "backslash_linebreak", 105
         )
 
 
