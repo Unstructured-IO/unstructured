@@ -4118,7 +4118,12 @@ class _PreChunkAccumulator:
 # ================================================================================================
 
 
-_DocumentIdentity: TypeAlias = "tuple[int | None, str | None, str | None, str | None]"
+class _DocumentIdentity(NamedTuple):
+    attachment_id: int | None
+    file_directory: str | None
+    filename: str | None
+    attached_to_filename: str | None
+    email_message_id: str | None
 
 
 def _source_document(element: Element) -> _DocumentIdentity | None:
@@ -4127,22 +4132,17 @@ def _source_document(element: Element) -> _DocumentIdentity | None:
     An attachment of an email (or MSG) message is identified by the attachment-id its partitioner
     marks each of its elements with, which differs for each attachment even when two attachments
     have the same file-name or none. Elements of the message body, or of any other document, are
-    identified by their `file_directory` and `filename`.
+    identified by their `file_directory` and `filename`. An email's Message-ID, when present,
+    also identifies its body, even when messages have the same filename or none.
 
     The attachment-id is transient: it is not an `ElementMetadata` field and does not survive
     `elements_to_dicts()` / `elements_from_dicts()` or JSON. After such a round trip an attachment
-    is identified only by its `filename` and the `attached_to_filename` of its message, so two
-    attachments of one message with the same file-name, or two without one, are the same document
-    and their text can share a chunk.
+    is identified by its `filename` and the `attached_to_filename` of its message, and, for an
+    attached email, its own Message-ID if present. Attachments with the same or missing filenames
+    and nothing else to distinguish them can still share a chunk.
 
-    An element with no filename and no attachment marker is not identified, and it continues the
-    document before it unless that was an attachment (see `is_in_next_source_document()`). So
-    documents nothing tells apart can still share a chunk, as before this boundary existed:
-    - two concatenated messages that have no attachments and were read without a filename;
-    - two files read from unnamed file objects, or two files with the same name and no directory;
-    - after `elements_to_dicts()` / `elements_from_dicts()`, an unnamed attached message of an
-      unnamed message and its parent's body, or the body of a second unnamed message and the last
-      attachment of the first.
+    Documents nothing tells apart can still share a chunk, e.g. two messages without attachments
+    or Message-IDs read from unnamed file objects, or two files with the same name and no directory.
 
     `url` is deliberately not part of the identity. It records where a document was fetched from,
     not which document an element belongs to; `partition(url=...)` sets it on every element, which
@@ -4154,13 +4154,19 @@ def _source_document(element: Element) -> _DocumentIdentity | None:
         return element.source_document
 
     metadata = element.metadata
-    identity = (
+    identity = _DocumentIdentity(
         attachment_identity(element),
         metadata.file_directory,
         metadata.filename,
         metadata.attached_to_filename,
+        metadata.email_message_id or None,
     )
-    if identity[0] is None and identity[2] is None and identity[3] is None:
+    if (
+        identity.attachment_id is None
+        and identity.filename is None
+        and identity.attached_to_filename is None
+        and identity.email_message_id is None
+    ):
         return None
     return identity
 
@@ -4173,13 +4179,10 @@ def is_in_next_source_document() -> BoundaryPredicate:
     body or another attachment. The first element never triggers.
 
     An element nothing identifies continues the current document, like a `PageBreak` that has no
-    metadata yet. When such elements come first, like the body of an email partitioned from a file
-    object without `metadata_filename`, they form an unidentified document of their own, so an
-    attachment that follows still starts a new document. Such an element after an attachment's
-    elements is not part of the attachment, every element of which is marked, so it also starts
-    an unidentified document; that is the body of the next message when the elements of two
-    messages read without a filename are concatenated. A `PageBreak` never starts a document and
-    never changes the current one, whatever its metadata.
+    metadata yet. Such elements form an unidentified document of their own at the start of the
+    stream or after an attachment or a message with a Message-ID. Every element of an attachment
+    or such a message body carries its marker, so an unmarked element cannot belong to it.
+    A `PageBreak` never starts a document or changes the current one, whatever its metadata.
     Like `is_on_next_page()`, it keeps state for a single element-stream.
     """
     no_document_yet = object()
@@ -4199,10 +4202,11 @@ def is_in_next_source_document() -> BoundaryPredicate:
             if current_document is no_document_yet:
                 current_document = None
                 return False
-            # -- an attachment's elements are all marked, so an unidentified element after one is
-            # -- not part of it; it is the body of the next message, as in
-            # -- `partition_email(file=a) + partition_email(file=b)` --
-            if isinstance(current_document, tuple) and current_document[0] is not None:
+            # -- an unnamed email without a Message-ID can follow one that has it --
+            if isinstance(current_document, _DocumentIdentity) and (
+                current_document.attachment_id is not None
+                or current_document.email_message_id is not None
+            ):
                 current_document = None
                 return True
             return False
