@@ -225,7 +225,7 @@ class _CodeLineFinder(Preprocessor):
 class _OpenItem(NamedTuple):
     marker: int
     content: int
-    ordered: bool
+    number: int | None
 
 
 class _NestedListIndenter(Preprocessor):
@@ -239,7 +239,7 @@ class _NestedListIndenter(Preprocessor):
     `code_lines` stay as they are.
     """
 
-    ITEM_RE = re.compile(r"(?:[*+-]|\d{1,9}\.)(?P<space>[ ]+)(?=[^ ])")
+    ITEM_RE = re.compile(r"(?:[*+-]|(?P<number>\d{1,9})\.)(?P<space>[ ]+)(?=[^ ])")
     # -- a line like "* * *", which is not a list in a list --
     BREAK_RE = re.compile(r"([*_-])(?:[ ]*\1){2,}[ ]*$")
 
@@ -274,14 +274,32 @@ class _NestedListIndenter(Preprocessor):
                 indented.append(line)
                 continue
 
-            boundary = self.BREAK_RE.match(text) or re.match(r"#{1,6}(?: |$)|>", text)
+            boundary = (
+                (
+                    column == 0
+                    and (
+                        text.startswith("#")
+                        or (not is_after_blank and re.fullmatch(r"[=-]+[ ]*", text))
+                    )
+                )
+                or self.BREAK_RE.match(text)
+                or re.match(r"#{1,6}(?: |$)|>", text)
+            )
             item = None if boundary else self.ITEM_RE.match(text)
+            number = int(item["number"]) if item and item["number"] is not None else None
             # -- Only a sibling of an ordered item can continue with e.g. "2.".
             # -- Otherwise a wrapped year would lose its digits to list numbering.
             if item and not is_after_blank:
                 starts_list = bool(items) or bool(_LIST_START_RE.match(line))
-                if text[0].isdigit() and not text.startswith("1. "):
-                    starts_list = any(entry.marker == column and entry.ordered for entry in items)
+                if number is not None and not text.startswith("1. "):
+                    # -- a moved paragraph followed by a nonsequential number can be a wrapped
+                    # -- sentence; do not insert a blank line that would turn it into a list item.
+                    starts_list = any(
+                        entry.marker == column
+                        and entry.number is not None
+                        and (not is_moved_text or number == entry.number + 1)
+                        for entry in items
+                    )
                 if not starts_list:
                     item = None
             if item or is_after_blank or boundary:
@@ -318,7 +336,7 @@ class _NestedListIndenter(Preprocessor):
                     # -- after more than four spaces, the item starts with indented code --
                     space = len(item["space"])
                     content = column + item.end() - (space - 1 if space > 4 else 0)
-                    items.append(_OpenItem(column, content, text[0].isdigit()))
+                    items.append(_OpenItem(column, content, number))
             is_after_blank = False
 
         return indented

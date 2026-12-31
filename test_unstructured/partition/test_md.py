@@ -1629,6 +1629,32 @@ def test_nested_indent_ends_at_an_outer_block(boundary: str):
     ]
 
 
+@pytest.mark.parametrize("heading", ["#5154", "#Added", "===", "--"])
+def test_nested_indent_ends_at_a_hash_or_setext_heading(heading: str):
+    text = f"- Fixed the crash reported in\n{heading}\n  - also covers tables\n  - and code"
+    elements = partition_md(text=text, languages=[""])
+    assert [(e.text, e.metadata.category_depth) for e in elements[-2:]] == [
+        ("also covers tables", 1),
+        ("and code", 1),
+    ]
+    assert all(e.category == "ListItem" for e in elements[-2:])
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("1. a\n\n   We met in\n2024. It was wet.", ["a", "We met in 2024. It was wet."]),
+        (
+            "- a\n  1. b\n\n     We met in\n  2024. It was wet.",
+            ["a", "b", "We met in 2024. It was wet."],
+        ),
+    ],
+)
+def test_nested_indent_keeps_wrapped_years_after_ordered_items(text: str, expected: list[str]):
+    elements = partition_md(text=text, languages=[""])
+    assert [e.text for e in elements] == expected
+
+
 def test_nested_indent_does_not_turn_a_paragraph_after_a_heading_into_code():
     elements = partition_md(text="- a\n## Head\n\n  Some intro text.", languages=[""])
     assert elements[-1].category != "CodeSnippet"
@@ -1646,13 +1672,20 @@ def test_nested_indent_distinguishes_a_list_from_the_same_line_in_code():
 
 
 @pytest.mark.parametrize(
-    ("text", "depths"),
+    ("text", "depths", "expected"),
     [
-        ("- a\n  1. b\n  2. c", [1, 2, 2]),
-        ("1. a\n\n   text\n2. b", [1, 1]),
-        ("- a\nlazy\n  - b", [1, 2]),
+        ("- a\n  1. b\n  2. c", [1, 2, 2], ["a", "b", "c"]),
+        ("1. a\n\n   text\n2. b", [1, 1], ["a", "text", "b"]),
+        ("- a\nlazy\n  - b", [1, 2], ["a lazy", "b"]),
+        ("8. a\n\n   text\n9. b", [1, 1], ["a", "text", "b"]),
+        ("1. a\n\n   text\n1. b", [1, 1], ["a", "text", "b"]),
+        ("- a\n  1. b\n\n     text\n  2. c", [1, 2, 2], ["a", "b", "text", "c"]),
+        ("1. a\n8. b", [1, 1], ["a", "b"]),
     ],
 )
-def test_nested_indent_preserves_list_continuations(text: str, depths: list[int]):
+def test_nested_indent_preserves_list_continuations(
+    text: str, depths: list[int], expected: list[str]
+):
     elements = partition_md(text=text, languages=[""])
     assert [e.metadata.category_depth for e in elements if e.category == "ListItem"] == depths
+    assert [e.text for e in elements] == expected
