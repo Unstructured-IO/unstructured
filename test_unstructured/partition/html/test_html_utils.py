@@ -1,6 +1,16 @@
 import pytest
 
-from unstructured.partition.html.transformations import remove_empty_tags_from_html_content
+from unstructured.partition.html.transformations import (
+    remove_empty_tags_from_html_content,
+    remove_headers_and_footers_from_html_content,
+)
+
+
+def test_removing_headers_and_footers_keeps_strikethrough() -> None:
+    """The standalone header and footer filter leaves other tags alone."""
+    html = "<header>Title</header><s>Previous wording</s><footer>Page 1</footer>"
+
+    assert remove_headers_and_footers_from_html_content(html) == "<s>Previous wording</s>"
 
 
 @pytest.mark.parametrize(

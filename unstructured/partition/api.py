@@ -116,8 +116,6 @@ def partition_via_api(
     # Note(austin) - the sdk takes the base url, but we have the full api_url
     # For consistency, just strip off the path when it's given
     base_url = api_url[:-19] if "/general/v0/general" in api_url else api_url
-    sdk = UnstructuredClient(api_key_auth=api_key, server_url=base_url)
-
     # -- `content_type` lives on `PartitionParameters` (a multipart form field) across the
     # -- advertised SDK range (`>=0.25.9`); `shared.Files` only gains the field in 0.26.0+, so
     # -- passing it there raises TypeError on the declared minimum SDK. Leave it unset when the
@@ -141,55 +139,64 @@ def partition_via_api(
         else {"content_type": content_type}
     )
 
-    if filename is not None:
-        with open(filename, "rb") as f:
-            files = shared.Files(
-                content=f.read(),
-                file_name=filename,
-            )
+    sdk = UnstructuredClient(api_key_auth=api_key, server_url=base_url)
+    # SDK 0.25.9 exposes the sync transport but lacks context manager methods.
+    with contextlib.ExitStack() as stack:
+        if hasattr(type(sdk), "__enter__"):
+            stack.enter_context(sdk)
+        else:
+            stack.callback(sdk.sdk_configuration.client.close)
+        # The split-PDF hook wraps the HTTP transport without forwarding close().
+        transport = getattr(sdk.sdk_configuration.client, "_transport", None)
+        inner = getattr(transport, "base_transport", None)
+        if inner is not None:
+            stack.callback(inner.close)
+        if filename is not None:
+            with open(filename, "rb") as f:
+                files = shared.Files(
+                    content=f.read(),
+                    file_name=filename,
+                )
 
-    elif file is not None:
-        if metadata_filename is None:
+        elif file is not None:
+            if metadata_filename is None:
+                raise ValueError(
+                    "If file is specified in partition_via_api, "
+                    "metadata_filename must be specified as well.",
+                )
+            content = (
+                file
+                if isinstance(file, (BufferedReader, bytes, bytearray, str))
+                else convert_to_bytes(file)
+            )
+            files = shared.Files(content=content, file_name=metadata_filename)
+
+        req = operations.PartitionRequest(
+            partition_parameters=shared.PartitionParameters(
+                files=files, **content_type_kwargs, **request_kwargs
+            )
+        )
+
+        retries_config = get_retries_config(
+            retries_connection_errors=retries_connection_errors,
+            retries_exponent=retries_exponent,
+            retries_initial_interval=retries_initial_interval,
+            retries_max_elapsed_time=retries_max_elapsed_time,
+            retries_max_interval=retries_max_interval,
+            sdk=sdk,
+        )
+
+        response = sdk.general.partition(
+            request=req,
+            retries=retries_config,
+        )
+
+        if response.status_code == 200:
+            return elements_from_json(text=response.raw_response.text)
+        else:
             raise ValueError(
-                "If file is specified in partition_via_api, "
-                "metadata_filename must be specified as well.",
+                f"Receive unexpected status code {response.status_code} from the API.",
             )
-        # The SDK validates streams as BufferedReader rather than the full binary IO interface.
-        content = (
-            file
-            if isinstance(file, (BufferedReader, bytes, bytearray, str))
-            else convert_to_bytes(file)
-        )
-        files = shared.Files(content=content, file_name=metadata_filename)
-
-    req = operations.PartitionRequest(
-        partition_parameters=shared.PartitionParameters(
-            files=files,
-            **content_type_kwargs,
-            **request_kwargs,
-        )
-    )
-
-    retries_config = get_retries_config(
-        retries_connection_errors=retries_connection_errors,
-        retries_exponent=retries_exponent,
-        retries_initial_interval=retries_initial_interval,
-        retries_max_elapsed_time=retries_max_elapsed_time,
-        retries_max_interval=retries_max_interval,
-        sdk=sdk,
-    )
-
-    response = sdk.general.partition(
-        request=req,
-        retries=retries_config,
-    )
-
-    if response.status_code == 200:
-        return elements_from_json(text=response.raw_response.text)
-    else:
-        raise ValueError(
-            f"Receive unexpected status code {response.status_code} from the API.",
-        )
 
 
 def get_retries_config(
