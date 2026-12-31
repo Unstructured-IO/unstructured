@@ -7,7 +7,7 @@ from typing import IO, Any, Optional
 
 import markdown
 from markdown.blockparser import BlockParser
-from markdown.blockprocessors import BlockProcessor, ReferenceProcessor
+from markdown.blockprocessors import BlockProcessor, OListProcessor, ReferenceProcessor
 from markdown.extensions import Extension
 from markdown.preprocessors import Preprocessor
 
@@ -92,14 +92,46 @@ class _KeepFootnotesExtension(Extension):
         md.parser.blockprocessors.register(_LinkReferenceProcessor(md.parser), "reference", 15)
 
 
+class _ParenthesisListProcessor(OListProcessor):
+    """Reads a numbered list with ")" after each number, like `1) Wash`.
+
+    CommonMark and GitHub accept this as well as `1.`, but Python-Markdown only knows `1.`.
+    """
+
+    def __init__(self, parser: BlockParser):
+        super().__init__(parser)
+        self.RE = re.compile(self.RE.pattern.replace(r"\d+\.", r"\d+\)"))
+        self.CHILD_RE = re.compile(self.CHILD_RE.pattern.replace(r"\d+\.", r"\d+\)"))
+
+
+class _ParenthesisListExtension(Extension):
+    """Recognizes a numbered list that has ")" after each number, also one inside another list.
+
+    This comes before the caller's extensions, so one that replaces the list processors still has
+    the last word.
+    """
+
+    def extendMarkdown(self, md: markdown.Markdown) -> None:
+        processors = md.parser.blockprocessors
+        # -- between the ones for `1.` (40) and for bullets (30) --
+        processors.register(_ParenthesisListProcessor(md.parser), "parenthesis_olist", 35)
+        for name in ("olist", "ulist", "parenthesis_olist"):
+            # -- Where a list in an item starts. It must start at 1, so that a wrapped line of the
+            # -- item, like "2024) and later", stays part of its text.
+            indent_re = processors[name].INDENT_RE
+            processors[name].INDENT_RE = re.compile(
+                indent_re.pattern.replace(r"(\d+\.)", r"(\d+\.|1\))")
+            )
+
+
 # -- As in CommonMark, an item must have text and a numbered list must start at 1. A wrapped line
 # -- that starts with a number, like "2024. It was", is then still part of its paragraph.
-_LIST_START_RE = re.compile(r"[ ]{0,3}(?:[*+-]|1\.)[ ][*+ -]*[^*+ \n-]")
+_LIST_START_RE = re.compile(r"[ ]{0,3}(?:[*+-]|1[.)])[ ][*+ -]*[^*+ \n-]")
 # -- what a list of plain text consists of --
 _LIST_TAGS = {"ul", "ol", "li"}
 # -- an item like "- [docs]: https://example.com", which defines a link and leaves no text. A
 # -- footnote like "[^1]: Unaudited" stays in the text, so it is not one --
-_DEFINITION_RE = re.compile(r"^[ >*+\-\d.]*\[(?!\^)[^\[\]]*\]:", re.MULTILINE)
+_DEFINITION_RE = re.compile(r"^[ >*+\-\d.)]*\[(?!\^)[^\[\]]*\]:", re.MULTILINE)
 
 
 def _bare_line(line: str) -> str:
@@ -275,7 +307,9 @@ class _ListOrTableAfterTextProcessor(BlockProcessor):
 
     def _list_or_table_processor(self, parent: etree.Element, block: str) -> BlockProcessor | None:
         """The processor for the list or table that `block` starts with, if it does."""
-        names = ("ulist", "olist") if _LIST_START_RE.match(block) else ("table",)
+        names = (
+            ("ulist", "olist", "parenthesis_olist") if _LIST_START_RE.match(block) else ("table",)
+        )
         processors = self.parser.blockprocessors
         for name in names:
             # -- a caller's `extensions` can leave out tables or replace the list processors --
@@ -509,6 +543,7 @@ def partition_md(
         text,
         extensions=[
             _KeepFootnotesExtension(),
+            _ParenthesisListExtension(),
             *extensions,
             _ListOrTableAfterTextExtension(),
             _RawHtmlAutolinksExtension(),
