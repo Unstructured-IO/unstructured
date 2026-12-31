@@ -2276,6 +2276,202 @@ def test_partition_docx_counts_a_numbered_paragraph_inside_a_table(tmp_path):
     assert [e.text for e in elements if isinstance(e, ListItem)] == ["1. a", "3. c"]
 
 
+def _cell_xml(*paragraphs: str | tuple[str, int, int], properties: str = "") -> str:
+    """XML of a `w:tc`: an item is the text of a paragraph, its `(text, num_id, ilvl)`, or XML."""
+
+    def content_xml(item: str | tuple[str, int, int]) -> str:
+        if isinstance(item, str):
+            return item if item.startswith("<") else f"<w:p>{_r(item)}</w:p>"
+        text, num_id, ilvl = item
+        num_pr = f'<w:numPr><w:ilvl w:val="{ilvl}"/><w:numId w:val="{num_id}"/></w:numPr>'
+        return f"<w:p><w:pPr>{num_pr}</w:pPr>{_r(text) if text else ''}</w:p>"
+
+    return f"<w:tc><w:tcPr>{properties}</w:tcPr>{''.join(map(content_xml, paragraphs))}</w:tc>"
+
+
+def _rows_xml(*rows: list[str]) -> str:
+    """XML of a `w:tbl` with the `w:tc` elements in each of `rows`."""
+    return f"<w:tbl {_W_NS}>{''.join(f'<w:tr>{chr(10).join(row)}</w:tr>' for row in rows)}</w:tbl>"
+
+
+def _numbered_docx_with_table(tmp_path: pathlib.Path, table_xml: str) -> str:
+    """Path of a DOCX with a list item "before", the table, and a list item "after" it."""
+    path = _numbered_docx(tmp_path, [("before", 1, 0), ("after", 1, 0)])
+    document = docx.Document(path)
+    document.paragraphs[0]._p.addnext(parse_xml(table_xml))
+    document.save(path)
+    return path
+
+
+@pytest.mark.parametrize(
+    ("table_xml", "expected_text", "expected_html", "expected_after"),
+    [
+        pytest.param(
+            _rows_xml(
+                [_cell_xml("No."), _cell_xml("Step")],
+                [_cell_xml(("", 1, 0)), _cell_xml("Open the valve")],
+                [_cell_xml(("", 1, 0)), _cell_xml("Check the pump")],
+            ),
+            "No. Step 2. Open the valve 3. Check the pump",
+            "<tr><td>No.</td><td>Step</td></tr>"
+            "<tr><td>2.</td><td>Open the valve</td></tr>"
+            "<tr><td>3.</td><td>Check the pump</td></tr>",
+            "4. after",
+            id="column-of-row-numbers",
+        ),
+        pytest.param(
+            _rows_xml(
+                [_cell_xml(("Term", 1, 0)), _cell_xml("Annex A")],
+                [_cell_xml(("Two years", 1, 1), ("From May", 1, 1)), _cell_xml(("Rent", 1, 0))],
+                [_cell_xml(("Monthly", 1, 1)), _cell_xml("")],
+            ),
+            "2. Term Annex A a) Two years b) From May 3. Rent a) Monthly",
+            "<tr><td>2. Term</td><td>Annex A</td></tr>"
+            "<tr><td>a) Two years b) From May</td><td>3. Rent</td></tr>"
+            "<tr><td>a) Monthly</td><td/></tr>",
+            "4. after",
+            id="nested-levels-that-restart",
+        ),
+        pytest.param(
+            _rows_xml([_cell_xml(("Restarted", 3, 0)), _cell_xml(("Next", 3, 0))]),
+            "5. Restarted 6. Next",
+            "<tr><td>5. Restarted</td><td>6. Next</td></tr>",
+            "7. after",
+            id="start-override",
+        ),
+        pytest.param(
+            _rows_xml(
+                [
+                    _cell_xml(("Wide", 1, 0), properties='<w:gridSpan w:val="2"/>'),
+                    _cell_xml(("Tall", 1, 0), properties='<w:vMerge w:val="restart"/>'),
+                ],
+                [
+                    _cell_xml("a"),
+                    _cell_xml(("b", 1, 0)),
+                    # -- Word doesn't show what is in a cell that continues the one above it --
+                    _cell_xml(("", 1, 0), properties="<w:vMerge/>"),
+                ],
+            ),
+            "2. Wide 3. Tall a 4. b",
+            '<tr><td colspan="2">2. Wide</td><td rowspan="2">3. Tall</td></tr>'
+            "<tr><td>a</td><td>4. b</td></tr>",
+            "5. after",
+            id="merged-cells",
+        ),
+        pytest.param(
+            _rows_xml(
+                [
+                    _cell_xml(
+                        ("Outer", 1, 0),
+                        _rows_xml([_cell_xml(("Inner", 1, 1)), _cell_xml(("", 1, 1))]),
+                        ("Last", 1, 0),
+                    )
+                ]
+            ),
+            "2. Outer a) Inner b) 3. Last",
+            "<tr><td>2. Outer a) Inner b) 3. Last</td></tr>",
+            "4. after",
+            id="nested-table",
+        ),
+        pytest.param(
+            _rows_xml([_cell_xml(("Milk", 2, 0), ("Bread", 2, 0)), _cell_xml("Shop")]),
+            "Milk Bread Shop",
+            "<tr><td>Milk Bread</td><td>Shop</td></tr>",
+            "2. after",
+            id="bullets-stay-unlabeled",
+        ),
+        pytest.param(
+            _rows_xml(
+                [
+                    _cell_xml('<w:p><w:pPr><w:pStyle w:val="NumberedStyle"/></w:pPr></w:p>'),
+                    _cell_xml(
+                        '<w:p><w:pPr><w:pStyle w:val="NumberedStyle"/></w:pPr>'
+                        "<w:r><w:tab/><w:t> Indented </w:t></w:r></w:p>"
+                    ),
+                ]
+            ),
+            "2. 3. Indented",
+            "<tr><td>2.</td><td>3. Indented</td></tr>",
+            "4. after",
+            id="numbered-by-style",
+        ),
+        # -- like an empty numbered paragraph in the body, which gives no element --
+        pytest.param(
+            _rows_xml([_cell_xml(("One", 1, 0), ("", 1, 0), ("Three", 1, 0), ("", 1, 0))]),
+            "2. One 4. Three",
+            "<tr><td>2. One 4. Three</td></tr>",
+            "6. after",
+            id="empty-paragraph-beside-text",
+        ),
+    ],
+)
+def test_partition_docx_shows_the_automatic_numbers_in_a_table(
+    table_xml: str,
+    expected_text: str,
+    expected_html: str,
+    expected_after: str,
+    tmp_path: pathlib.Path,
+):
+    path = _numbered_docx_with_table(tmp_path, table_xml)
+
+    before, table, after = partition_docx(path)
+
+    assert before.text == "1. before"
+    assert isinstance(table, Table)
+    assert table.text == expected_text
+    assert table.metadata.text_as_html == f"<table>{expected_html}</table>"
+    assert after.text == expected_after
+
+
+def test_partition_docx_puts_the_number_before_the_text_of_the_paragraph_in_a_table_cell(tmp_path):
+    """Not before the text of a text box anchored in it, nor on a second paragraph of the cell."""
+    numbered = (
+        '<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>'
+        f"{_r('Pump')}<w:r>{_text_box_xml(_box_paragraph_xml('In the box'))}</w:r></w:p>"
+    )
+    table_xml = _rows_xml([_cell_xml(numbered, "Plain")]).replace("<w:tbl ", f"<w:tbl {_SHAPE_NS} ")
+    path = _numbered_docx_with_table(tmp_path, table_xml.replace(f" {_W_NS}", "", 1))
+
+    table = partition_docx(path)[1]
+
+    assert table.text == "2. Pump In the box Plain"
+    assert table.metadata.text_as_html == (
+        "<table><tr><td>2. Pump In the box Plain</td></tr></table>"
+    )
+
+
+def test_partition_docx_does_not_number_the_text_of_a_header(tmp_path):
+    path = _numbered_docx(tmp_path, [("body", 1, 0)])
+    document = docx.Document(path)
+    header = document.sections[0].header
+    header.paragraphs[0].text = "line"
+    _add_direct_num_pr(header.paragraphs[0])
+    header.paragraphs[0]._p.addnext(parse_xml(_rows_xml([_cell_xml(("cell", 1, 0))])))
+    document.save(path)
+
+    elements = partition_docx(path)
+
+    assert [e.text for e in elements] == ["line\ncell", "1. body"]
+
+
+def test_partition_docx_keeps_the_automatic_numbers_with_their_rows_when_chunking(tmp_path):
+    steps = ["Open the valve", "Check the pump", "Close the valve"]
+    rows = [[_cell_xml(("", 1, 0)), _cell_xml(step)] for step in steps]
+    path = _numbered_docx_with_table(tmp_path, _rows_xml(*rows))
+    table = partition_docx(path)[1]
+
+    chunks = chunk_by_title([table], max_characters=50)
+
+    assert [(c.text, c.metadata.text_as_html) for c in chunks] == [
+        (
+            "2. Open the valve 3. Check the pump",
+            "<table><tr><td>2.</td><td>Open the valve</td></tr>"
+            "<tr><td>3.</td><td>Check the pump</td></tr></table>",
+        ),
+        ("4. Close the valve", "<table><tr><td>4.</td><td>Close the valve</td></tr></table>"),
+    ]
+
+
 def test_partition_docx_shifts_link_offsets_past_the_generated_label(tmp_path):
     path = _numbered_docx(tmp_path, [("", 1, 0)])
     document = docx.Document(path)
