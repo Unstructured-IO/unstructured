@@ -22,8 +22,10 @@ def image_or_pdf_to_dataframe(filename: str) -> pd.DataFrame:
         page = next(convert_pdf_to_images(filename), None)
         if page is None:
             raise IndexError("PDF contains no pages")
-        with page:
+        try:
             image = page.convert("RGB")
+        finally:
+            page.close()
     else:
         image = Image.open(filename).convert("RGB")
 

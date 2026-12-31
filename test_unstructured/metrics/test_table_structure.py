@@ -27,29 +27,102 @@ def test_image_or_pdf_to_dataframe(filename):
     assert ["Blind", "5", "1", "4", "34.5%, n=1", "1199 sec, n=1"] in df.values
 
 
-def test_table_evaluation_renders_only_the_first_pdf_page():
+@pytest.mark.parametrize(("mode", "color"), [("L", 42), ("RGB", (42, 42, 42))])
+def test_table_evaluation_renders_only_the_first_pdf_page_and_closes_source(mode, color):
     from unstructured.metrics import table_structure
     from unstructured.partition.pdf_image import pdf_image_utils
 
+    source = Image.new(mode, (2, 2), color)
+    tokens = []
+
+    def get_table_tokens(image, ocr_agent):
+        close.assert_called_once_with()
+        with pytest.raises(ValueError, match="Operation on closed image"):
+            source.getpixel((0, 0))
+        assert image is not source
+        assert image.mode == "RGB"
+        assert image.getpixel((0, 0)) == (42, 42, 42)
+        return tokens
+
     with (
+        mock.patch.object(source, "close", wraps=source.close) as close,
         mock.patch.object(
             pdf_image_utils.pdf2image, "pdfinfo_from_path", return_value={"Pages": 3}
         ),
-        mock.patch.object(
-            pdf_image_utils, "render_pdf_to_image", return_value=[Image.new("L", (2, 2), 42)]
-        ) as render,
+        mock.patch.object(pdf_image_utils, "render_pdf_to_image", return_value=[source]) as render,
         mock.patch("unstructured_inference.models.tables.load_agent"),
         mock.patch("unstructured_inference.models.tables.tables_agent") as tables_agent,
         mock.patch.object(table_structure.OCRAgent, "get_agent"),
-        mock.patch.object(table_structure, "get_table_tokens", return_value=[]),
+        mock.patch.object(
+            table_structure, "get_table_tokens", side_effect=get_table_tokens
+        ) as get_tokens,
     ):
         image_or_pdf_to_dataframe("table.pdf")
 
     render.assert_called_once()
     assert render.call_args.kwargs["first_page"] == render.call_args.kwargs["last_page"] == 1
-    image = tables_agent.run_prediction.call_args.args[0]
-    assert image.mode == "RGB"
+    get_tokens.assert_called_once()
+    image = get_tokens.call_args.args[0]
+    tables_agent.run_prediction.assert_called_once_with(
+        image, ocr_tokens=tokens, result_format="dataframe"
+    )
+    assert tables_agent.run_prediction.call_args.args[0] is image
     assert image.getpixel((0, 0)) == (42, 42, 42)
+
+
+def test_table_evaluation_closes_source_when_conversion_fails():
+    from unstructured.metrics import table_structure
+    from unstructured.partition.pdf_image import pdf_image_utils
+
+    source = Image.new("L", (2, 2), 42)
+    error = RuntimeError("conversion failed")
+    with (
+        mock.patch.object(source, "convert", side_effect=error),
+        mock.patch.object(source, "close", wraps=source.close) as close,
+        mock.patch.object(
+            pdf_image_utils.pdf2image, "pdfinfo_from_path", return_value={"Pages": 3}
+        ),
+        mock.patch.object(pdf_image_utils, "render_pdf_to_image", return_value=[source]) as render,
+        mock.patch("unstructured_inference.models.tables.load_agent"),
+        mock.patch("unstructured_inference.models.tables.tables_agent") as tables_agent,
+        mock.patch.object(table_structure.OCRAgent, "get_agent") as get_agent,
+        mock.patch.object(table_structure, "get_table_tokens") as get_tokens,
+    ):
+        with pytest.raises(RuntimeError, match="conversion failed") as exc_info:
+            image_or_pdf_to_dataframe("table.pdf")
+
+    assert exc_info.value is error
+    close.assert_called_once_with()
+    with pytest.raises(ValueError, match="Operation on closed image"):
+        source.getpixel((0, 0))
+    render.assert_called_once()
+    assert render.call_args.kwargs["first_page"] == render.call_args.kwargs["last_page"] == 1
+    get_agent.assert_not_called()
+    get_tokens.assert_not_called()
+    tables_agent.run_prediction.assert_not_called()
+
+
+def test_table_evaluation_empty_pdf_keeps_index_error():
+    from unstructured.metrics import table_structure
+    from unstructured.partition.pdf_image import pdf_image_utils
+
+    with (
+        mock.patch.object(
+            pdf_image_utils.pdf2image, "pdfinfo_from_path", return_value={"Pages": 0}
+        ),
+        mock.patch.object(pdf_image_utils, "render_pdf_to_image") as render,
+        mock.patch("unstructured_inference.models.tables.load_agent"),
+        mock.patch("unstructured_inference.models.tables.tables_agent") as tables_agent,
+        mock.patch.object(table_structure.OCRAgent, "get_agent") as get_agent,
+        mock.patch.object(table_structure, "get_table_tokens") as get_tokens,
+    ):
+        with pytest.raises(IndexError, match="PDF contains no pages"):
+            image_or_pdf_to_dataframe("table.pdf")
+
+    render.assert_not_called()
+    get_agent.assert_not_called()
+    get_tokens.assert_not_called()
+    tables_agent.run_prediction.assert_not_called()
 
 
 def test_eval_table_transformer_for_file():
