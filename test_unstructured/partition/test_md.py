@@ -445,6 +445,22 @@ def test_partition_md_keeps_a_wrapped_year_in_a_parenthesis_list(intro: str):
     ]
 
 
+@pytest.mark.parametrize("intro", ["", "Menu:\n"])
+def test_partition_md_keeps_a_wrapped_year_in_a_nested_parenthesis_list(intro: str):
+    text = (
+        intro + "1) Food\n   1) The hotel (finished in\n"
+        "      2024) has nine floors.\n   2) Next\n2) Drink"
+    )
+    elements = partition_md(text=text, languages=[""])
+
+    assert [(e.text, e.metadata.category_depth) for e in elements if e.category == "ListItem"] == [
+        ("Food", 1),
+        ("The hotel (finished in 2024) has nine floors.", 2),
+        ("Next", 2),
+        ("Drink", 1),
+    ]
+
+
 def test_partition_md_recognizes_a_numbered_list_with_parentheses_after_a_line_of_text():
     intro, *items = partition_md(text="Steps:\n1) Wash\n2) Eat", languages=[""])
 

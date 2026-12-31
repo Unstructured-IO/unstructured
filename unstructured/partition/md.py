@@ -109,11 +109,20 @@ class _ParenthesisListProcessor(OListProcessor):
         # -- nested indentation there so only "1)" can start a list within the item.
         lines = block.split("\n")
         content_indent = 0
+        nested_indent = 0
         for i, line in enumerate(lines):
+            # -- Shift the whole nested item, not just its marker. The nested processor
+            # -- removes one tab before measuring the indentation of wrapped lines.
+            if nested_indent and line.startswith(" " * nested_indent):
+                lines[i] = " " * (self.tab_length - nested_indent) + line
+                continue
+            nested_indent = 0
             marker = self.CHILD_RE.match(line)
             if not marker:
                 continue
             if content_indent and marker.start(1) >= content_indent and marker.group(2):
+                if marker.group(2) == "1)":
+                    nested_indent = marker.start(1)
                 lines[i] = " " * self.tab_length + line[marker.start(1) :]
             else:
                 content_indent = marker.start(3)
