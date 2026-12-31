@@ -7,6 +7,7 @@ import copy
 import heapq
 import itertools
 import math
+import re
 import uuid
 from functools import cached_property, lru_cache
 from typing import Any, Callable, DefaultDict, Iterable, Iterator, NamedTuple, Sequence, cast
@@ -1235,7 +1236,9 @@ class _Chunker:
             s, remainder = split(self._text)
         # -- Leading code indentation can fill a whole window, with or without overlap.
         # -- Keep first-chunk metadata for the first fragment actually emitted.
+        start = 0
         while not s and remainder:
+            start = len(self._text) - len(remainder)
             s, remainder = split(remainder)
         if not s:
             return
@@ -1248,13 +1251,102 @@ class _Chunker:
         metadata = self._chunk_metadata()
         if not self._opts.multipage_sections and not remainder and not self._prefix_len:
             metadata.coordinates = self._single_page_coordinates(metadata)
+        if remainder:
+            # -- the splitter discards an overlap prefix that leaves no room for source text --
+            if not self._text.startswith(s, start):
+                start = self._prefix_len
+            self._drop_links_outside_split(metadata, s, start)
         yield CompositeElement(text=s, metadata=metadata)
 
         # -- an oversized pre-chunk will have a remainder, split that up into additional chunks.
         # -- Note these get continuation_metadata which includes is_continuation=True.
         while remainder:
+            # -- a remainder is always a suffix of the text, including any overlap --
+            start = len(self._text) - len(remainder)
             s, remainder = split(remainder)
-            yield CompositeElement(text=s, metadata=self._continuation_metadata())
+            metadata = self._continuation_metadata()
+            self._drop_links_outside_split(metadata, s, start)
+            yield CompositeElement(text=s, metadata=metadata)
+
+    def _drop_links_outside_split(self, metadata: ElementMetadata, text: str, start: int) -> None:
+        """Remove from `metadata` the links that do not appear in the split `text`.
+
+        `start` is the offset of `text` in the pre-chunk text. A link crossing a split boundary is
+        kept on both sides. All links are kept when the position of the split is not certain.
+        """
+        if self._link_spans is None or not self._text.startswith(text, start):
+            return
+        end = start + len(text)
+        links = [
+            (link_text, url)
+            for link_text, url, spans in self._link_spans
+            # -- a link that could not be located might be anywhere, so it is never dropped --
+            if not spans or any(left < end and right > start for left, right in spans)
+        ]
+        metadata.link_texts = [link_text for link_text, _ in links] or None
+        metadata.link_urls = [url for _, url in links] or None
+
+    @cached_property
+    def _link_spans(self) -> list[tuple[str, str, list[tuple[int, int]]]] | None:
+        """(text, url, spans) for each link, where spans are offsets into the pre-chunk text.
+
+        A link has one span when its `link_start_indexes` value is available. Some partitioners,
+        like `partition_html()`, do not provide that; the link then has a span for each place its
+        text occurs, and none when its text is not found.
+
+        `None` when links cannot be attributed to the one text element of an oversized pre-chunk.
+        """
+        elements = [e for e in self._elements if e.text and e.text.strip()]
+        if len(elements) != 1:
+            return None
+        element = elements[0]
+        link_texts, link_urls = element.metadata.link_texts, element.metadata.link_urls
+        if not link_texts or not link_urls or len(link_texts) != len(link_urls):
+            return None
+        # -- an image without text can contribute links of its own --
+        if (
+            self._consolidated_metadata.link_texts != link_texts
+            or self._consolidated_metadata.link_urls != link_urls
+        ):
+            return None
+
+        # -- offsets apply to the element text, usable only when whitespace was not normalized --
+        starts = element.metadata.link_start_indexes
+        if (
+            not starts
+            or len(starts) != len(link_texts)
+            or self._text[self._prefix_len :] != element.text
+        ):
+            starts = [None] * len(link_texts)
+
+        occurrences: dict[str, list[tuple[int, int]]] = {}
+
+        def find_occurrences(link_text: str) -> list[tuple[int, int]]:
+            label = link_text if isinstance(element, CodeSnippet) else " ".join(link_text.split())
+            if label not in occurrences:
+                occurrences[label] = (
+                    [
+                        match.span()
+                        for match in re.finditer(re.escape(label), self._text)
+                        if match.start() >= self._prefix_len
+                    ]
+                    if label
+                    else []
+                )
+            return occurrences[label]
+
+        def spans(link_text: str | None, start: int | None) -> list[tuple[int, int]]:
+            if not link_text:
+                return []
+            if start is not None and start >= 0 and element.text.startswith(link_text, start):
+                left = self._prefix_len + start
+                return [(left, left + len(link_text))]
+            return find_occurrences(link_text)
+
+        return [
+            (link_text, url, spans(link_text, start))
+            for link_text, url, start in zip(link_texts, link_urls, starts)
+        ]
 
     def _single_page_coordinates(
         self, chunk_metadata: ElementMetadata
