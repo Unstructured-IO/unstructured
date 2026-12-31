@@ -101,6 +101,7 @@ from unstructured.documents.elements import (
     Text,
     Title,
 )
+from unstructured.partition.common.exponents import exponent_text
 from unstructured.partition.common.metadata import category_depth_from_html_tag
 from unstructured.partition.text_type import (
     is_bulleted_text,
@@ -1577,6 +1578,39 @@ def close_implied_ruby_ends(root: etree._Element) -> None:
         )
         if first is not None:
             _move_out(first, e)
+
+
+def render_exponents(root: etree._Element) -> None:
+    """Replace each `<sup>` that holds an exponent with its text, like "^5" or "^{-3}".
+
+    A `<sup>` with an `id` or a child element, such as a link, is a reference to a note.
+    """
+    for sup in list(root.iter("sup")):
+        parent = sup.getparent()
+        if parent is None or len(sup) or sup.get("id") is not None:
+            continue
+        previous = sup.getprevious()
+        if previous is None:
+            base = parent.text or ""
+        elif previous.tail:
+            base = previous.tail
+        elif (
+            isinstance(previous, Phrasing)
+            and not isinstance(previous, (LineBreak, RemovedPhrasing))
+            and previous.tag != "sup"
+        ):
+            base = "".join(previous.itertext())
+        else:
+            continue
+        exponent = exponent_text(base, sup.text or "")
+        if exponent is None:
+            continue
+        text = exponent + (sup.tail or "")
+        if previous is None:
+            parent.text = base + text
+        else:
+            previous.tail = (previous.tail or "") + text
+        parent.remove(sup)
 
 
 def _table_parts_in_ruby(root: etree._Element) -> list[etree._Element]:
