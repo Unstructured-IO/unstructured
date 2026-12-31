@@ -705,6 +705,21 @@ def test_partition_html_from_a_file_prefers_an_explicit_encoding_to_the_one_a_pa
         ("iso-8859-1", "cp1251", "Привет, как дела у вас сегодня?"),
         ("iso-8859-1", "cp1253", "Καλημέρα σας, τι κάνετε σήμερα;"),
         ("iso-8859-1", "shift_jis", "会議室の予約を確認しました。"),
+        ("iso-8859-1", "cp1250", "Zażółć gęślą jaźń – proszę wysłać zamówienie do środy."),
+        ("iso-8859-1", "cp1250", "Příliš žluťoučký kůň úpěl ďábelské ódy – děkujeme."),
+        ("iso-8859-1", "cp1250", "Děkujeme za vaši objednávku, zboží odešleme příští týden."),
+        (
+            "iso-8859-1",
+            "cp1250",
+            "Narudžbu ćemo poslati sljedeći tjedan, a račun ćete dobiti poštom.",
+        ),
+        # -- and one with a letter that is not in the page's own language --
+        (
+            "iso-8859-1",
+            "cp1250",
+            "Dziękujemy za zamówienie. Przesyłka z książką François zostanie wysłana w środę, a"
+            " płatność można uiścić później.",
+        ),
     ],
 )
 def test_partition_html_from_a_file_still_detects_the_encoding_of_other_pages(

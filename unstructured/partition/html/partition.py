@@ -83,7 +83,8 @@ def partition_html(
         A response that declares no charset is read as UTF-8 when it is valid UTF-8, otherwise in
         the encoding the page names in a <meta> tag or XML declaration when it is valid in that
         encoding, and otherwise as ISO-8859-1. A page that names ISO-8859-1 is read as
-        Windows-1252, as in a browser. An explicit encoding is decoded strictly and is never
+        Windows-1252, as in a browser. In a file, that is only when the detected encoding gives
+        letters that no one language has. An explicit encoding is decoded strictly and is never
         replaced by an automatic guess.
     skip_headers_and_footers
         If True, ignores any content that is within <header> or <footer> tags
