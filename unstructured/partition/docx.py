@@ -175,6 +175,7 @@ def partition_docx(
     languages: list[str] | None = None,
     language_fallback: Callable[[str], list[str] | None] | None = None,
     skip_strikethrough: bool = False,
+    preserve_bullets: bool = False,
     **kwargs: Any,
 ) -> list[Element]:
     """Partitions Microsoft Word Documents in .docx format into its document elements.
@@ -217,6 +218,9 @@ def partition_docx(
     skip_strikethrough
         Omit text with explicit single/double strikethrough run formatting. Defaults to False.
         Style-inherited strikethrough is not resolved. Drawings and page breaks are preserved.
+    preserve_bullets
+        If True, retain bullet characters present in the text of list items. Defaults to False.
+        Bullets defined only by Word list formatting are not added to the text.
 
     Notes
     -----
@@ -234,6 +238,7 @@ def partition_docx(
         file_path=filename,
         converted=kwargs.get("metadata_file_type") in (FileType.DOC, FileType.ODT),
         skip_strikethrough=skip_strikethrough,
+        preserve_bullets=preserve_bullets,
         include_page_breaks=include_page_breaks,
         include_image_alt_text=include_image_alt_text,
         infer_table_structure=infer_table_structure,
@@ -324,6 +329,7 @@ class DocxPartitionerOptions:
         language_fallback: Callable[[str], list[str] | None] | None = None,
         include_image_alt_text: bool = False,
         skip_strikethrough: bool = False,
+        preserve_bullets: bool = False,
     ):
         self._converted = converted
         self._file = file
@@ -331,6 +337,7 @@ class DocxPartitionerOptions:
         self._skip_strikethrough = skip_strikethrough
         self._include_page_breaks = include_page_breaks
         self.include_image_alt_text = include_image_alt_text
+        self.preserve_bullets = preserve_bullets
         self._infer_table_structure = infer_table_structure
         self._strategy = strategy
         self._languages = languages
@@ -657,10 +664,9 @@ class _DocxPartitioner:
 
         metadata = self._paragraph_metadata(paragraph)
 
-        # -- a list-item gets some special treatment, mutating the text to remove a
-        # -- bullet-character if present
+        # -- strip literal bullets by default, keeping links aligned with the remaining text --
         if self._is_list_item(paragraph):
-            clean_text = clean_bullets(text).strip()
+            clean_text = (text if self._opts.preserve_bullets else clean_bullets(text)).strip()
             if clean_text:
                 # -- measured from the end because the text can repeat the removed bullet --
                 start = len(text.rstrip()) - len(clean_text)
