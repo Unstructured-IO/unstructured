@@ -1905,15 +1905,24 @@ def _render_exponents(root: BaseOxmlElement) -> None:
             and all(e.tag in (qn("w:rPr"), qn("w:t"), qn("w:noBreakHyphen")) for e in run)
         )
 
-    runs = [e.getparent().getparent() for e in root.iter(qn("w:vertAlign"))]
-    parents = {r.getparent() for r in runs if r is not None and r.tag == qn("w:r")}
-    for parent in parents:
-        # -- the text of a link stands apart; other siblings of a run, like a bookmark, have none --
-        render_exponent_runs(
-            (e, is_superscript(e)) if e.tag == qn("w:r") else (None, False)
-            for e in parent
-            if e.tag in (qn("w:r"), qn("w:hyperlink"))
-        )
+    def iter_runs(paragraph: BaseOxmlElement) -> Iterator[tuple[BaseOxmlElement | None, bool]]:
+        for child in paragraph:
+            if child.tag == qn("w:r"):
+                yield child, is_superscript(child)
+            elif child.tag == qn("w:hyperlink"):
+                runs = [(run, is_superscript(run)) for run in child.findall(qn("w:r"))]
+                # -- a link that starts with a superscript is a reference to a note --
+                if runs and runs[0][1]:
+                    yield None, False
+                yield from runs
+
+    paragraphs = {
+        paragraph
+        for vert_align in root.iter(qn("w:vertAlign"))
+        if (paragraph := next(vert_align.iterancestors(qn("w:p")), None)) is not None
+    }
+    for paragraph in paragraphs:
+        render_exponent_runs(iter_runs(paragraph))
 
 
 def _render_breaks_between_words(root: BaseOxmlElement) -> None:

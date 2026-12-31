@@ -1581,36 +1581,83 @@ def close_implied_ruby_ends(root: etree._Element) -> None:
 
 
 def render_exponents(root: etree._Element) -> None:
-    """Replace each `<sup>` that holds an exponent with its text, like "^5" or "^{-3}".
+    """Replace each `<sup>` that holds an exponent with a `<span>` like "^5" or "^{-3}".
 
     A `<sup>` with an `id` or a child element, such as a link, is a reference to a note.
     """
     for sup in list(root.iter("sup")):
-        parent = sup.getparent()
-        if parent is None or len(sup) or sup.get("id") is not None:
+        if len(sup) or not sup.text or sup.get("id") is not None:
             continue
-        previous = sup.getprevious()
-        if previous is None:
-            base = parent.text or ""
-        elif previous.tail:
-            base = previous.tail
-        elif (
-            isinstance(previous, Phrasing)
-            and not isinstance(previous, (LineBreak, RemovedPhrasing))
-            and previous.tag != "sup"
-        ):
-            base = "".join(previous.itertext())
-        else:
-            continue
-        exponent = exponent_text(base, sup.text or "")
+        exponent = exponent_text(_inline_text_before(sup), sup.text)
         if exponent is None:
             continue
-        text = exponent + (sup.tail or "")
-        if previous is None:
-            parent.text = base + text
+        # -- a `<span>` without a style is part of the number, where a `<sup>` stands apart --
+        sup.tag = "span"
+        sup.attrib.pop("style", None)
+        sup.text = exponent
+
+
+# -- a cell, caption or option has no element-class of its own but its text stands alone --
+_STANDALONE_TEXT_TAGS = ("caption", "figcaption", "option", "td", "th")
+
+_HIDDEN_STYLE_REGEX = re.compile(
+    r"\b(?:display\s*:\s*none|visibility\s*:\s*hidden)\b", re.IGNORECASE
+)
+
+
+def _inline_text_before(sup: etree._Element) -> str:
+    """The last few characters a reader sees before `sup` on its line, across inline markup.
+
+    Enough to tell the 10 in "<span>$</span>10" or "1<b>10</b>" from a base of 10. The text ends at
+    a block, a line break or the edge of a table cell, and leaves out hidden and removed content.
+    It is empty when such content or another `<sup>` directly precedes `sup`, or when `sup` starts
+    a link or an element with an `id`, as a reference to a note does.
+    """
+
+    def is_boundary(e: etree._Element) -> bool:
+        return (
+            not cast("Flow | Phrasing", e).is_phrasing
+            or isinstance(e, LineBreak)
+            or e.tag in _STANDALONE_TEXT_TAGS
+        )
+
+    def is_unseen(e: etree._Element) -> bool:
+        return (
+            isinstance(e, RemovedPhrasing)
+            or e.get("hidden") is not None
+            or _HIDDEN_STYLE_REGEX.search(e.get("style", "")) is not None
+        )
+
+    text = ""
+    # -- walk backward from `sup`: `e` is either entered from its end or already behind us --
+    e, is_entered = sup, False
+    # -- the longest context `exponent_text()` looks at is four characters, like "5x10" --
+    while len(text) < 4:
+        previous = (e[-1] if len(e) else None) if is_entered else e.getprevious()
+        if previous is not None:
+            text = (previous.tail or "") + text
+            e, is_entered = previous, False
+            if not isinstance(e.tag, str):  # -- a comment or processing instruction --
+                continue
+            if is_boundary(e):
+                break
+            if not text and (e.tag == "sup" or is_unseen(e)):
+                break
+            is_entered = not is_unseen(e)
+        elif is_entered:
+            text = (e.text or "") + text
+            is_entered = False
         else:
-            previous.tail = (previous.tail or "") + text
-        parent.remove(sup)
+            parent = e.getparent()
+            if parent is None:
+                break
+            text = (parent.text or "") + text
+            if is_boundary(parent):
+                break
+            if not text and (parent.tag == "a" or parent.get("id") is not None):
+                break
+            e = parent
+    return text
 
 
 def _table_parts_in_ruby(root: etree._Element) -> list[etree._Element]:
