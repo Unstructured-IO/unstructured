@@ -58,6 +58,13 @@ _ESCAPES_RE: Final[re.Pattern[str]] = re.compile(r'[\\"]')
 _ENCODED_WORD_RE: Final[re.Pattern[str]] = re.compile(
     r"=\?([\w.:-]+)((?:\*[\w-]*)?\?[bq]\?[ ->@-~]+\?=)", re.ASCII | re.IGNORECASE
 )
+# -- encoded-words with only white space between them, which Python joins, and the bytes next to
+# -- them that are neither encoded nor ASCII. The email parser reads each as one of these surrogates
+_ENCODED_WORDS_RE: Final[re.Pattern[str]] = re.compile(
+    rf"(?<![\udc80-\udcff])[\udc80-\udcff]*{_ENCODED_WORD_RE.pattern}"
+    rf"(?:\s*{_ENCODED_WORD_RE.pattern}|[\udc80-\udcff])*",
+    re.ASCII | re.IGNORECASE,
+)
 _C1_CONTROL_RE: Final[re.Pattern[str]] = re.compile(r"[\x80-\x9f]")
 
 # -- how many different non-ASCII bytes a text attachment needs before its encoding is guessed. With
@@ -139,6 +146,33 @@ def _relabel_encoded_word(word: re.Match[str]) -> str:
     return word[0]
 
 
+def _has_split_character(words: str) -> bool:
+    """Whether Python reads a character that is split between two of the encoded-words `words`.
+
+    Python joins adjacent words, and then reads as UTF-8 the bytes that are not valid in the charset
+    of their word. So it reads "É" when one word ends with its first byte and the next word starts
+    with its second byte. Another label for only one of these words would lose the character.
+    """
+    parts: list[bytes] = []
+    end = 0
+    for word in _ENCODED_WORD_RE.finditer(words):
+        parts.append(words[end : word.start()].strip().encode("ascii", "surrogateescape"))
+        end = word.end()
+        try:
+            payload = email.header.decode_header(word[0])[0][0]
+        except email.errors.HeaderParseError:  # -- not valid Base64 --
+            continue
+        try:
+            text = payload.decode(word[1], "surrogateescape")
+        except (LookupError, UnicodeError):
+            text = payload.decode("ascii", "surrogateescape")
+        parts.append(text.encode("utf-8", "surrogateescape"))
+    parts.append(words[end:].encode("ascii", "surrogateescape"))
+
+    read_apart = "".join(part.decode("utf-8", "ignore") for part in parts)
+    return b"".join(parts).decode("utf-8", "ignore") != read_apart
+
+
 def _without_line_breaks(word: re.Match[str]) -> str:
     """The RFC 2047 encoded-word `word`, with a space for each CR and LF in its text."""
     try:
@@ -168,9 +202,16 @@ class _HeaderRegistry(HeaderRegistry):
         params = getattr(header, "params", None)
         parsed_text = str(header) if params is None else " ".join(params.values())
         not_decoded = {word[0] for word in _ENCODED_WORD_RE.finditer(parsed_text)}
-        corrected_value = _ENCODED_WORD_RE.sub(
-            lambda word: word[0] if word[0] in not_decoded else _relabel_encoded_word(word), value
-        )
+
+        def relabel(words: re.Match[str]) -> str:
+            if _has_split_character(words[0]):
+                return words[0]
+            return _ENCODED_WORD_RE.sub(
+                lambda word: word[0] if word[0] in not_decoded else _relabel_encoded_word(word),
+                words[0],
+            )
+
+        corrected_value = _ENCODED_WORDS_RE.sub(relabel, value)
         if corrected_value == value:
             return header
         try:

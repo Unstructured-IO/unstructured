@@ -722,6 +722,14 @@ def test_partition_email_reads_an_attached_email_with_a_malformed_header(
         (_encoded_word("“Łódź”", "utf-8", "utf-8"), "“Łódź”"),
         # -- Python reads bytes that EUC-KR lacks as UTF-8; code page 949 reads these as "횋" --
         (_encoded_word("CAFÉ", "euc-kr", "utf-8"), "CAFÉ"),
+        # -- so it reads an "É" or "€" whose bytes are in different words or partly not encoded --
+        ("=?euc-kr?Q?CAF=C3?= =?euc-kr?Q?=89S?=", "CAFÉS"),
+        ("=?euc-kr?Q?CAF=C3?=\r\n =?euc-kr?Q?=89S?=", "CAFÉS"),
+        ("=?gb2312?Q?CAF=C3?= =?gb2312?Q?=89S?=", "CAFÉS"),
+        ("=?us-ascii?Q?CAF=C3?= =?euc-kr?Q?=89S?=", "CAFÉS"),
+        ("=?x-unknown?Q?CAF=C3?= =?euc-kr?Q?=89S?=", "CAFÉS"),
+        ("=?euc-kr?Q?5=E2?= =?euc-kr?Q?=82?= =?euc-kr?Q?=ACS?=", "5€S"),
+        ("CAF\udcc3=?euc-kr?Q?=89S?=", "CAFÉS"),
         # -- no charset can read all of these --
         ("=?euc-kr?Q?=8C?=", "\ufffd"),
         ("=?iso-8859-1?Q?=81=93?=", "\x81\x93"),
@@ -735,9 +743,36 @@ def test_partition_email_reads_an_attached_email_with_a_malformed_header(
     ],
 )
 def test_partition_email_leaves_other_encoded_headers_unchanged(subject: str, expected_value: str):
-    eml = f"Subject: {subject}\r\n\r\nHello.\r\n".encode("ascii")
+    eml = f"Subject: {subject}\r\n\r\nHello.\r\n".encode("ascii", "surrogateescape")
 
     assert partition_email(file=io.BytesIO(eml))[0].metadata.subject == expected_value
+
+
+def test_partition_email_reads_a_long_mislabelled_header_split_into_several_words():
+    texts = ["네일샾 예약 ", "똠방각하 ", "펲시"]
+    words = "\r\n ".join(_encoded_word(text, "euc-kr", "cp949") for text in texts)
+    eml = f"Subject: {words}\r\n\r\nHello.\r\n".encode("ascii")
+
+    assert partition_email(file=io.BytesIO(eml))[0].metadata.subject == "네일샾 예약 똠방각하 펲시"
+
+
+def test_partition_email_reads_a_character_split_between_two_words_of_an_attachment_name():
+    eml = (
+        b"From: from@example.com\r\n"
+        b"MIME-Version: 1.0\r\n"
+        b"Content-Type: multipart/mixed; boundary=B\r\n"
+        b"\r\n"
+        b"--B\r\n"
+        b"Content-Type: text/plain\r\n"
+        b'Content-Disposition: attachment; filename="=?euc-kr?Q?CAF=C3?= =?euc-kr?Q?=89S.txt?="\r\n'
+        b"\r\n"
+        b"Room 7\r\n"
+        b"--B--\r\n"
+    )
+
+    elements = partition_email(file=io.BytesIO(eml), process_attachments=True)
+
+    assert elements[-1].metadata.filename == "CAFÉS.txt"
 
 
 @pytest.mark.parametrize(
