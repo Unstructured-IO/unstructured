@@ -31,6 +31,7 @@ from unstructured.file_utils.encoding import (
     detect_file_encoding,
     find_html_declared_encoding,
     find_xml_declared_encoding,
+    warn_inferred_encoding,
 )
 from unstructured.file_utils.model import FileType
 from unstructured.logger import logger
@@ -67,9 +68,6 @@ _BOMS: Final[tuple[bytes, ...]] = (
 # -- names of Japanese code page 932 that web browsers know. Python does not know "x-sjis", and it
 # -- knows "windows-31j" only since version 3.13 --
 _CP932_NAMES: Final[tuple[str, ...]] = ("windows-31j", "x-sjis")
-# -- bytes that EUC-JP never has. Japanese text in cp932 nearly always has some: they start every
-# -- hiragana, full-width katakana and common kanji --
-_NOT_EUC_JP_RE: Final[re.Pattern[bytes]] = re.compile(rb"[\x80-\x8d\x90-\xa0]")
 # -- bytes that cp932 text does not have: control characters and FD-FF. In UTF-16 they are half of
 # -- a character, such as "。". White space, and Ctrl-Z, which ends some old files, are left out --
 _NOT_IN_CP932_RE: Final[re.Pattern[bytes]] = re.compile(
@@ -152,28 +150,42 @@ def _is_kana_text(text: str) -> bool:
     return len(kana) * 4 >= len(text) and len(set(kana)) >= 3
 
 
-def _detected_euc_jp_or_utf_16(payload: bytes) -> str | None:
-    """The text of `payload` when it is detected as EUC-JP or UTF-16 and is unlikely to be cp932.
-
-    Detection also takes some cp932 text for UTF-16. Its result is only used when it is kana text,
-    or when `payload` has a byte that cp932 text does not have and is not kana text in cp932, as a
-    text with a damaged byte can be. Each kana has the byte 30 in UTF-16. In cp932 this byte is
-    always the digit "0", so a text such as "10、20" can look like a few kana too.
-    """
-    has_foreign_byte = _NOT_IN_CP932_RE.search(payload) is not None
-    can_be_utf_16 = has_foreign_byte or payload.count(b"\x30") * 8 >= len(payload)
-    if _NOT_EUC_JP_RE.search(payload) and not can_be_utf_16:
-        return None
+def _can_encode(text: str, encoding: str) -> bool:
+    """True when `encoding` has every character of `text`."""
     try:
-        encoding, text = detect_file_encoding(file=payload)
+        text.encode(encoding)
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
+def _detected_euc_jp_or_utf_16(payload: bytes) -> str | None:
+    """The text of `payload` when it is detected as EUC-JP, or as UTF-16 and cp932 is unlikely.
+
+    Detection also takes some cp932 text for UTF-16. Read as UTF-16, such text nearly always has a
+    rare character, one that neither cp932 nor GB 2312 has, which Japanese and Chinese text seldom
+    has. UTF-16 text in other languages has them too. It is still used when `payload` has a byte
+    that cp932 text does not have, unless it is kana text in cp932, as text with a damaged byte is.
+    """
+    try:
+        encoding, text = detect_file_encoding(file=payload, warn=False)
     except UnprocessableEntityError:
         return None
     if encoding.startswith("utf-16"):
-        is_utf_16 = _is_kana_text(text) or (
-            has_foreign_byte and not _is_kana_text(payload.decode("cp932", errors="replace"))
+        is_likely = (
+            _can_encode(text, "cp932")
+            or _can_encode(text, "gb2312")
+            or (
+                _NOT_IN_CP932_RE.search(payload) is not None
+                and not _is_kana_text(payload.decode("cp932", errors="replace"))
+            )
         )
-        return text if is_utf_16 else None
-    return text if encoding.startswith("euc-j") else None
+    else:
+        is_likely = encoding.startswith("euc-j")
+    if not is_likely:
+        return None
+    warn_inferred_encoding(encoding)
+    return text
 
 
 def _part_content(part: MIMEPart) -> str | bytes | Message:

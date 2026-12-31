@@ -4,10 +4,12 @@ import codecs
 import email
 import email.policy
 import io
+import warnings
 from email.message import EmailMessage
 
 import pytest
 
+from unstructured.file_utils.encoding import EncodingDetectionWarning
 from unstructured.partition.email import (
     EmailPartitioningContext,
     _AttachmentPartitioner,
@@ -172,6 +174,13 @@ def _python_knows(charset):
         # -- the same, where only the kana show the encoding --
         (b"", "utf-16-le", "お知らせ"),
         (b"", "utf-16-be", "お知らせ"),
+        # -- the same, with neither such a byte nor kana --
+        (b"", "utf-16-le", "請求書納品"),
+        (b"", "utf-16-be", "請求書納品"),
+        (b"", "utf-16-le", "見積書"),
+        (b"", "utf-16-be", "見積書"),
+        (b"", "utf-16-le", "公司产品"),
+        (b"", "utf-16-be", "公司产品"),
         # -- all bytes are ASCII --
         (b"", "iso2022_jp", "3月の請求書を送ります。"),
         # -- cp932 can decode these bytes too, as half-width katakana and other characters --
@@ -217,6 +226,7 @@ def test_euc_jp_text_attachment_with_a_windows_name_of_japanese_text_is_still_de
         # -- detected as UTF-16, the second one with kana in the result --
         ("について 3月".encode("cp932"), "について 3月"),
         ("10時、A0".encode("cp932"), "10時、A0"),
+        ("№12".encode("cp932"), "№12"),
         # -- the same, where the second byte of the last character is missing --
         ("ご確認ください 会議".encode("cp932")[:-1], "ご確認ください 会\ufffd"),
         # -- the same, where the second byte of "あ" has become a control character --
@@ -231,3 +241,39 @@ def test_cp932_text_that_could_be_euc_jp_or_utf_16_is_read_as_cp932(charset, pay
     elements = partition_email(file=io.BytesIO(message.as_bytes()))
 
     assert " ".join(element.text for element in elements) == text
+
+
+@pytest.mark.parametrize(
+    ("payload", "text", "used_encodings"),
+    [
+        ("請求書納品".encode("utf-16-le"), "請求書納品", ["utf-16-le"]),
+        ("請求書納品".encode("utf-16-be"), "請求書納品", ["utf-16-be"]),
+        (
+            "お世話になっております。製品の説明書です。".encode("euc_jp"),
+            "お世話になっております。製品の説明書です。",
+            ["euc-jis-2004"],
+        ),
+        # -- detected as UTF-16, but read as cp932 --
+        ("について 3月".encode("cp932"), "について 3月", []),
+        ("№12".encode("cp932"), "№12", []),
+        (
+            b"\x82\x01" + "りがとうございます。".encode("cp932"),
+            "\ufffd\x01りがとうございます。",
+            [],
+        ),
+        # -- detected as another encoding, but read as cp932 --
+        ("ｶﾌﾞｼｷｶﾞｲｼｬ ﾔﾏﾀﾞ".encode("cp932"), "ｶﾌﾞｼｷｶﾞｲｼｬ ﾔﾏﾀﾞ", []),
+    ],
+)
+def test_a_detected_encoding_is_only_warned_about_when_it_is_used(payload, text, used_encodings):
+    message = EmailMessage()
+    message.set_content(payload, maintype="text", subtype="plain", cte="base64")
+    message.set_param("charset", "x-sjis")
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        elements = partition_email(file=io.BytesIO(message.as_bytes()))
+
+    assert " ".join(element.text for element in elements) == text
+    messages = [str(w.message) for w in caught if w.category is EncodingDetectionWarning]
+    assert [m.split("'")[1] for m in messages] == used_encodings
