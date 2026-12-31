@@ -550,10 +550,27 @@ def test_partition_md_ends_a_table_before_the_next_parenthesis_item(intro: str, 
     ]
 
 
+def test_blank_line_separates_a_list_item_with_a_pipe_from_a_table():
+    elements = partition_md(
+        text="1) Schedule\n| Step | Owner |\n| --- | --- |\n1) Wash | Ann\n\n2) Use a | b",
+        languages=[""],
+    )
+
+    assert [(e.category, e.text) for e in elements[-2:]] == [
+        ("Table", "Step Owner 1) Wash Ann"),
+        ("ListItem", "Use a | b"),
+    ]
+
+
 @pytest.mark.parametrize("intro", ["", "Tasks:\n"])
 @pytest.mark.parametrize("indent", ["", " ", "  ", "   ", "    "])
-def test_partition_md_keeps_numbered_cells_in_a_borderless_table(intro: str, indent: str):
-    rows = ["Step | Owner", "--- | ---", "1) Wash | Ann", "2) Cut | Bob"]
+@pytest.mark.parametrize(
+    "header", [("Step | Owner", "--- | ---"), ("| Step | Owner |", "| --- | --- |")]
+)
+def test_partition_md_keeps_numbered_cells_in_a_table(
+    intro: str, indent: str, header: tuple[str, str]
+):
+    rows = [*header, "1) Wash | Ann", "2) Cut | Bob"]
     table = "\n".join(indent + row for row in rows)
     elements = partition_md(text=intro + f"1) Schedule\n{table}\n2) Next", languages=[""])
 

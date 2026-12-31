@@ -131,10 +131,9 @@ class _ParenthesisListProcessor(OListProcessor):
                 break
             # -- Stop the table before a sibling item, while its indentation is still intact.
             if is_table:
-                # -- Without a leading pipe, a number can be part of the first cell.
-                borderless = not line.lstrip(" ").startswith("|")
+                # -- Even a table with outer pipes on its header can omit them on body rows.
                 for j, row in enumerate(rest[2:], start=2):
-                    if borderless and "|" in row:
+                    if "|" in row:
                         continue
                     if self.RE.match(row) and len(row) - len(row.lstrip(" ")) < content_indent:
                         blocks.insert(1, "\n".join(rest[j:]))
