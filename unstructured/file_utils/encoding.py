@@ -6,6 +6,7 @@ from email.message import Message
 from html.parser import HTMLParser
 from typing import IO, TYPE_CHECKING, List, Optional, Tuple, Union
 
+import regex
 from charset_normalizer import detect, from_bytes
 
 from unstructured.errors import UnprocessableEntityError
@@ -75,6 +76,10 @@ HTML_CODEC_SUPERSETS = {
     "iso8859-9": "cp1254",
     "iso8859-11": "cp874",
 }
+
+
+# -- "µ" belongs to no alphabet in Unicode, so it is not counted --
+_NON_LATIN_LETTER_RE = regex.compile(r"[^\P{L}\p{Latin}\p{Common}]")
 
 
 def format_encoding_str(encoding: str) -> str:
@@ -304,7 +309,7 @@ def find_xml_declared_encoding(content: bytes) -> Optional[str]:
 def _decode_as_html_declares(content: bytes) -> Optional[str]:
     """Decode an HTML page with the encoding it declares for itself.
 
-    None when there is no declaration, when it names an encoding that is not in
+    None when there is no declaration, when it names an encoding that is neither ISO-8859-1 nor in
     `HTML_DECLARED_CODECS`, or when `content` is not valid in that encoding or its superset.
     """
     declared_encoding = find_html_declared_encoding(content)
@@ -314,16 +319,59 @@ def _decode_as_html_declares(content: bytes) -> Optional[str]:
         codec = codecs.lookup(format_encoding_str(declared_encoding)).name
     except (LookupError, ValueError):  # -- ValueError is for a name with a NUL character --
         return None
-    if codec not in HTML_DECLARED_CODECS:
+    if codec not in HTML_DECLARED_CODECS and codec != "iso8859-1":
         return None
 
-    for candidate in (HTML_CODEC_SUPERSETS.get(codec), codec):
+    # -- browsers read ISO-8859-1 as Windows-1252, which has curly quotes where it has controls --
+    supersets = {**HTML_CODEC_SUPERSETS, "iso8859-1": "cp1252"}
+    for candidate in (supersets.get(codec), codec):
         if candidate:
             try:
                 return content.decode(candidate)
             except UnicodeDecodeError:
                 pass
     return None
+
+
+def read_html_file(
+    filename: str = "",
+    file: Optional[Union[bytes, IO[bytes]]] = None,
+    encoding: Optional[str] = None,
+) -> str:
+    """Return the text of an HTML page in a file.
+
+    Like `read_txt_file()`, except for a page that declares ISO-8859-1. Browsers read that as
+    Windows-1252, but statistical detection can mistake a short page for Windows-1250 or code page
+    852. So the declaration is followed, unless detection finds letters of another alphabet. Then
+    the page has a wrong label, such as a Cyrillic page made with an editor's default template.
+    """
+    if encoding:
+        return read_txt_file(filename=filename, file=file, encoding=encoding)[1]
+
+    if filename:
+        with open(filename, "rb") as f:
+            content = f.read()
+    elif file is not None:
+        content = convert_to_bytes(file)
+    else:
+        raise FileNotFoundError("No filename was specified")
+
+    detected_encoding, text = read_txt_file(file=content)
+    if (
+        detected_encoding.startswith("utf")
+        or not _declares_latin_1(content)
+        or _NON_LATIN_LETTER_RE.search(text)
+    ):
+        return text
+    return _decode_as_html_declares(content) or text
+
+
+def _declares_latin_1(content: bytes) -> bool:
+    """True when an HTML page declares ISO-8859-1, by any of its names."""
+    try:
+        return codecs.lookup(find_html_declared_encoding(content) or "").name == "iso8859-1"
+    except (LookupError, ValueError):  # -- ValueError is for a name with a NUL character --
+        return False
 
 
 def read_response_text(

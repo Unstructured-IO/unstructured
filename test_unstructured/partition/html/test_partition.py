@@ -642,6 +642,92 @@ def test_partition_html_from_url_ignores_a_declaration_it_cannot_use(safe_get_: 
     assert elements[0].text == "Le café est ici."
 
 
+@pytest.mark.parametrize("source", ["filename", "file", "bytes_io"])
+@pytest.mark.parametrize(
+    ("declared", "codec", "text"),
+    [
+        # -- statistical detection says Windows-1250: "Licitaçăo – edital nş 12" --
+        ("iso-8859-1", "cp1252", "Licitação – edital nº 12"),
+        # -- and here code page 852: "SŃo ôtrŕsö itens ľ ok" --
+        ("iso-8859-1", "cp1252", "São “três” itens – ok"),
+        # -- and here ISO-8859-1, which has a control character for "—" --
+        ("iso-8859-1", "cp1252", "—Não, senhor, a razão é dos russos."),
+        # -- a page with a byte that Windows-1252 does not define is read as ISO-8859-1 --
+        ("iso-8859-1", "latin-1", "Não\x81"),
+        ("windows-1252", "cp1252", "Licitação – edital nº 12"),
+        ("windows-1251", "cp1251", "Привет, мир"),
+        ("Shift_JIS", "shift_jis", "会議室の予約"),
+    ],
+)
+def test_partition_html_from_a_file_reads_the_encoding_the_page_declares(
+    tmp_path: pathlib.Path, source: str, declared: str, codec: str, text: str
+):
+    page = f'<meta charset="{declared}"><p>{text}</p>'.encode(codec)
+    path = tmp_path / "page.html"
+    path.write_bytes(page)
+
+    if source == "filename":
+        elements = partition_html(filename=str(path))
+    elif source == "file":
+        with open(path, "rb") as f:
+            elements = partition_html(file=f)
+    else:
+        elements = partition_html(file=io.BytesIO(page))
+
+    assert [e.text for e in elements] == [text]
+
+
+@pytest.mark.parametrize("codec", ["utf-8", "utf-8-sig", "utf-16"])
+def test_partition_html_from_a_file_prefers_UTF_8_and_a_BOM_to_the_encoding_a_page_declares(
+    codec: str,
+):
+    page = '<meta charset="windows-1252"><p>São três ações</p>'.encode(codec)
+
+    elements = partition_html(file=io.BytesIO(page))
+
+    assert [e.text for e in elements] == ["São três ações"]
+
+
+def test_partition_html_from_a_file_prefers_an_explicit_encoding_to_the_one_a_page_declares():
+    page = '<meta charset="windows-1251"><p>São três ações</p>'.encode("cp1252")
+
+    elements = partition_html(file=io.BytesIO(page), encoding="cp1252")
+
+    assert [e.text for e in elements] == ["São três ações"]
+
+
+@pytest.mark.parametrize(
+    ("declared", "codec", "text"),
+    [
+        ("utf-8", "cp1252", "Le café de la gare est fermé le dimanche."),
+        ("no-such-encoding", "cp1252", "Le café de la gare est fermé le dimanche."),
+        # -- pages with a wrong label --
+        ("iso-8859-1", "cp1251", "Привет, как дела у вас сегодня?"),
+        ("iso-8859-1", "cp1253", "Καλημέρα σας, τι κάνετε σήμερα;"),
+        ("iso-8859-1", "shift_jis", "会議室の予約を確認しました。"),
+    ],
+)
+def test_partition_html_from_a_file_still_detects_the_encoding_of_other_pages(
+    declared: str, codec: str, text: str
+):
+    page = f'<meta charset="{declared}"><p>{text}</p>'.encode(codec)
+
+    elements = partition_html(file=io.BytesIO(page))
+
+    assert [e.text for e in elements] == [text]
+
+
+def test_partition_html_from_url_reads_Windows_1252_characters_in_a_page_that_declares_ISO_8859_1(
+    safe_get_: Mock,
+):
+    page = '<meta charset="iso-8859-1"><p>São “três” ações – 5 €</p>'.encode("cp1252")
+    safe_get_.return_value = http_response(page, "text/html")
+
+    elements = partition_html(url="https://example.com")
+
+    assert [e.text for e in elements] == ["São “três” ações – 5 €"]
+
+
 # ================================================================================================
 # PARSING TESTS
 # ================================================================================================
