@@ -61,6 +61,7 @@ CSS_TOKEN_RE = re.compile(
     re.DOTALL | re.IGNORECASE | re.VERBOSE,
 )
 CSS_ESCAPE_RE = re.compile(r"\\(?:([0-9a-f]{1,6})[ \t\n]?|(.))", re.IGNORECASE | re.DOTALL)
+ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 # -- The tags in which MathML and SVG can hold HTML again, and the ones that end a formula or a
 # -- drawing when they come up in it. See "integration point" in the HTML specification. --
 HTML_INTEGRATION_POINTS = {
@@ -75,6 +76,7 @@ HTML_BREAKOUT_TAGS = frozenset(
         *("strike", "sub", "sup", "table", "tt", "u", "ul", "var"),
     )
 )
+HTML_FONT_BREAKOUT_ATTRIBUTES = ("color", "face", "size")
 STRIKETHROUGH_TAGS = ("s", "strike", "del")
 
 
@@ -578,47 +580,95 @@ def remove_hidden_tags_from_html_content(html_content: str) -> str:
             attributes[name] = value
 
     soup = BeautifulSoup(html_content, "html.parser", on_duplicate_attribute=on_duplicate_attribute)
-    hidden_tags = list(
-        iter_hidden((tag, tag.parent, tag.name, tag.attrs) for tag in soup.find_all(True))
-    )
-    if not hidden_tags:
+    if not _remove_hidden_bs4_tags(soup):
         return html_content
-
-    for tag in hidden_tags:
-        # -- a nested one is already gone with the tag that contained it --
-        if not tag.decomposed:
-            tag.decompose()
     return str(soup)
 
 
-def iter_hidden(nodes: Iterable[tuple[T, Any, str, Mapping[str, Any]]]) -> Iterator[T]:
+def _remove_hidden_bs4_tags(soup: BeautifulSoup) -> bool:
+    """Remove hidden tags from `soup` in one depth-tracked pass without listing all tags."""
+    removed = False
+    pending: list[Tag] = []
+    for tag in iter_hidden(_iter_bs4_tags(soup, pending)):
+        removed = True
+        pending.append(tag)
+    return removed
+
+
+def _iter_bs4_tags(
+    soup: BeautifulSoup, to_decompose: list[Tag]
+) -> Iterator[tuple[int, Tag, str, Mapping[str, Any]]]:
+    """Yield tags in document order with their depth, decomposing hidden subtrees on exit."""
+    stack: list[tuple[int, Any, Tag | None]] = [
+        (0, soup.contents[0] if soup.contents else None, None)
+    ]
+    while stack:
+        depth, node, closing = stack[-1]
+        if node is None:
+            stack.pop()
+            if closing is not None:
+                closing.decompose()
+            continue
+        stack[-1] = (depth, node.next_sibling, closing)
+        if not isinstance(node, Tag):
+            continue
+        yield depth, node, node.name, node.attrs
+        hide = bool(to_decompose)
+        if hide:
+            to_decompose.clear()
+        if node.contents:
+            # -- decompose after walking the subtree so a breakout inside it still takes effect --
+            stack.append((depth + 1, node.contents[0], node if hide else None))
+        elif hide:
+            node.decompose()
+
+
+def iter_hidden(nodes: Iterable[tuple[int, T, str, Mapping[str, Any]]]) -> Iterator[T]:
     """The elements that are hidden by their own attributes. See `is_hidden()`.
 
     Args:
-        nodes: Every element of a document in document order, each with its parent, its lowercase
-            tag name and its attributes.
+        nodes: Every element of a document in document order, each with its depth (0 for top-level
+            elements), its lowercase tag name and its attributes.
     """
-    # -- The elements that have MathML or SVG as children, by id, with the one that it is. Holding
-    # -- the element keeps lxml from using its id again. --
-    foreign_parents: dict[int, tuple[T, str]] = {}
-    for element, parent, tag_name, attributes in nodes:
-        _, language = foreign_parents.get(id(parent), (None, ""))
-        if tag_name in HTML_BREAKOUT_TAGS:
+    # -- Active foreign language ("", "math" or "svg") for the children at each depth. Entry
+    # -- `depth` is the language inherited from the parent, so leaving a subtree releases it. --
+    languages = [""]
+    for depth, element, tag_name, attributes in nodes:
+        del languages[depth + 1 :]
+        language = languages[depth]
+        if language and _breaks_out_of_foreign_content(tag_name, attributes):
+            # -- In HTML parsing, a breakout tag closes every open foreign ancestor up to the
+            # -- nearest HTML element or integration point, so later siblings are HTML too. --
+            for i in range(depth, 0, -1):
+                if not languages[i]:
+                    break
+                languages[i] = ""
             language = ""
         elif not language and tag_name in HTML_INTEGRATION_POINTS:
             language = tag_name
 
-        if language:
-            holds_html = tag_name in HTML_INTEGRATION_POINTS[language] or (
-                tag_name == "annotation-xml"
-                and (attributes.get("encoding") or "").lower()
+        child_language = language
+        if language and (
+            tag_name in HTML_INTEGRATION_POINTS[language]
+            or (
+                language == "math"
+                and tag_name == "annotation-xml"
+                and (attributes.get("encoding") or "").translate(ASCII_LOWER)
                 in ("text/html", "application/xhtml+xml")
             )
-            if not holds_html:
-                foreign_parents[id(element)] = (element, language)
+        ):
+            child_language = ""
+        languages.append(child_language)
 
         if is_hidden(tag_name, attributes, is_foreign=bool(language)):
             yield element
+
+
+def _breaks_out_of_foreign_content(tag_name: str, attributes: Mapping[str, Any]) -> bool:
+    """True when an HTML start tag ends an enclosing MathML or SVG subtree in HTML parsing."""
+    if tag_name in HTML_BREAKOUT_TAGS:
+        return True
+    return tag_name == "font" and any(attr in attributes for attr in HTML_FONT_BREAKOUT_ATTRIBUTES)
 
 
 def is_hidden(tag_name: str, attributes: Mapping[str, Any], *, is_foreign: bool = False) -> bool:
@@ -636,7 +686,7 @@ def is_hidden(tag_name: str, attributes: Mapping[str, Any], *, is_foreign: bool 
         return display == "none"
     if "hidden" not in attributes or is_foreign:
         return False
-    return (attributes["hidden"] or "").lower() != "until-found"
+    return (attributes["hidden"] or "").translate(ASCII_LOWER) != "until-found"
 
 
 def _inline_display(style: str) -> str:
@@ -690,7 +740,7 @@ def _iter_css_declarations(style: str) -> Iterator[list[str]]:
         if kind == "word":
             # -- an escape takes up to 8 characters --
             end = min(match.end(), match.start() + 8 * CSS_MAX_LENGTH)
-            token = word = _unescape_css(style[match.start() : end]).lower()
+            token = word = _unescape_css(style[match.start() : end]).translate(ASCII_LOWER)
         else:
             token = {"space": " ", "text": '""'}.get(kind or "") or match.group()
 

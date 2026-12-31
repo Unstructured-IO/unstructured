@@ -7,7 +7,7 @@ from __future__ import annotations
 import os
 from functools import cached_property
 from itertools import islice
-from typing import IO, Any, Callable, Iterator, List, Literal, Optional, cast
+from typing import IO, Any, Callable, Iterator, List, Literal, Mapping, Optional, cast
 
 from lxml import etree
 
@@ -362,15 +362,7 @@ class _HtmlPartitioner:
         # -- keep: the MathML or the visual rendering of a KaTeX formula, or a `<main>`. The parser
         # -- makes tag names lowercase, so no tag of the page can be named "HIDDEN". --
         if self._opts.skip_hidden_content:
-            for element in iter_hidden((e, e.getparent(), e.tag, e.attrib) for e in root.iter("*")):
-                # -- `Math._latex` reads a formula from its TeX source. No page displays that, so
-                # -- hiding it does not hide the formula. --
-                if element.tag == "annotation" and [
-                    ancestor.tag for ancestor in islice(element.iterancestors(), 2)
-                ] == ["semantics", "math"]:
-                    continue
-                element.tag = "HIDDEN"
-            etree.strip_elements(root, "HIDDEN", with_tail=False)
+            _remove_hidden_elements(root)
 
         Math._normalize_katex(root)
 
@@ -415,6 +407,33 @@ class _HtmlPartitioner:
             ontology, add_img_alt_text=self._opts.add_img_alt_text
         )
         return unstructured_elements
+
+
+def _remove_hidden_elements(root: etree._Element) -> None:
+    """Remove elements hidden by their own attributes in one depth-tracked pass."""
+    for element in iter_hidden(_iter_lxml_elements(root)):
+        # -- `Math._latex` reads a formula from its TeX source. No page displays that, so
+        # -- hiding it does not hide the formula. --
+        if element.tag == "annotation" and [
+            ancestor.tag for ancestor in islice(element.iterancestors(), 2)
+        ] == ["semantics", "math"]:
+            continue
+        element.tag = "HIDDEN"
+    etree.strip_elements(root, "HIDDEN", with_tail=False)
+
+
+def _iter_lxml_elements(
+    root: etree._Element,
+) -> Iterator[tuple[int, etree._Element, str, Mapping[str, Any]]]:
+    """Yield every element in document order with its depth without keeping sibling proxies."""
+    depth = 0
+    for event, element in etree.iterwalk(root, events=("start", "end")):
+        if event == "start":
+            if isinstance(element.tag, str):
+                yield depth, element, element.tag, element.attrib
+            depth += 1
+        else:
+            depth -= 1
 
 
 def _flow_has_extractable_content(node: Flow) -> bool:

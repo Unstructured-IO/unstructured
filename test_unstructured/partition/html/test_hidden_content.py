@@ -8,10 +8,14 @@ import tracemalloc
 from typing import Any, Literal
 
 import pytest
+from bs4 import BeautifulSoup
+from lxml import etree
 
 from unstructured.partition.email import partition_email
 from unstructured.partition.html import partition_html
-from unstructured.partition.html.transformations import is_hidden
+from unstructured.partition.html.parser import create_html_parser
+from unstructured.partition.html.partition import _remove_hidden_elements
+from unstructured.partition.html.transformations import _remove_hidden_bs4_tags, is_hidden
 
 both_parsers = pytest.mark.parametrize("version", ["v1", "v2"])
 
@@ -54,6 +58,9 @@ def _text(html: str, version: Literal["v1", "v2"] = "v1", **kwargs: Any) -> str:
         'style="display:none; display:inline list-item flex"',
         'style="display:none; display:&quot;var(--shown)&quot;"',
         'style="display:none; display:block !important !important"',
+        # -- CSS keywords match ASCII case only, so non-ASCII lookalikes are not valid --
+        'style="display:none; display:bloc\u212a"',
+        r'style="display:none; display:bloc\212a"',
         # -- these two go back to the `hidden` attribute --
         'hidden style="display:revert-layer"',
         'hidden style="display:block; all:revert-layer"',
@@ -85,6 +92,7 @@ def test_skip_hidden_content_removes_elements_that_are_not_displayed(
         'style="display:none!ie"',
         'style="dis/**/play:none"',
         'style="display:&nbsp;none"',
+        'style="di\u017fplay:none"',
         # -- there is no declaration of `display` in a string, a `url()`, brackets or an escape --
         'style="font-family: &quot;;display:none;&quot;"',
         "style=\"font-family: ';display:none;'\"",
@@ -178,6 +186,79 @@ def test_is_hidden_uses_little_memory_for_a_long_style(style: str):
 
     # -- much less than the attribute itself, whatever it has; an open bracket takes one byte --
     assert peak < 1.5 * len(style)
+
+
+WIDE_FOREIGN_TREES = [
+    pytest.param(
+        '<div class="Page"><svg>'
+        + "<path/>" * 50_000
+        + '<text style="display:none">Draft.</text></svg><p>Final.</p></div>',
+        id="wide-svg",
+    ),
+    pytest.param(
+        '<div class="Page"><svg>'
+        + '<path style="display:none"/>' * 20_000
+        + '<text style="display:none">Draft.</text></svg><p>Final.</p></div>',
+        id="wide-svg-many-hidden",
+    ),
+    pytest.param(
+        '<div class="Page"><math>'
+        + "<mi/>" * 50_000
+        + '<mi style="display:none">Draft.</mi></math><p>Final.</p></div>',
+        id="wide-mathml",
+    ),
+    pytest.param(
+        '<div class="Page"><math>'
+        + '<mi style="display:none"/>' * 20_000
+        + '<mi style="display:none">Draft.</mi></math><p>Final.</p></div>',
+        id="wide-mathml-many-hidden",
+    ),
+]
+
+
+@both_parsers
+@pytest.mark.parametrize("html", WIDE_FOREIGN_TREES)
+def test_skip_hidden_content_uses_little_memory_for_wide_foreign_trees(
+    version: Literal["v1", "v2"], html: str
+):
+    """Foreign-content tracking uses depth-sized state rather than keeping every leaf node."""
+    if version == "v1":
+        root = etree.fromstring(html, create_html_parser())
+        tracemalloc.start()
+        try:
+            _remove_hidden_elements(root)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        remaining = etree.tostring(root, encoding="unicode")
+    else:
+        soup = BeautifulSoup(html, "html.parser")
+        tracemalloc.start()
+        try:
+            assert _remove_hidden_bs4_tags(soup)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        remaining = str(soup)
+
+    assert "Final." in remaining
+    assert "Draft." not in remaining
+    # -- depth-sized tracking stays well below the HTML size even for tens of thousands of leaves --
+    assert peak < len(html) // 2
+
+
+@both_parsers
+@pytest.mark.parametrize(("tag", "leaf"), [("svg", "path"), ("math", "mi")])
+def test_skip_hidden_content_partitions_a_wide_foreign_tree(
+    version: Literal["v1", "v2"], tag: str, leaf: str
+):
+    html = (
+        f"<{tag}>"
+        + f"<{leaf}/>" * 5_000
+        + f'<{leaf} style="display:none">Draft.</{leaf}></{tag}><p hidden>Hidden.</p><p>Final.</p>'
+    )
+
+    assert _text(html, version, skip_hidden_content=True).strip() == "Final."
 
 
 @both_parsers
@@ -325,12 +406,71 @@ def test_skip_hidden_content_keeps_a_formula_that_the_page_displays(
         ),
         # -- which are not the same in MathML as in SVG --
         ("<math><title><section hidden>Final.</section></title></math>", "Final."),
-        # -- and on an HTML tag that ends the formula --
+        # -- and on an HTML tag that ends the formula, plus the siblings that follow it --
         ("<math><mrow><span hidden>Draft.</span><mi>Final.</mi></mrow></math>", "Final."),
+        ("<math><mrow><span>Visible.</span><mi hidden>Draft.</mi></mrow></math>", "Visible."),
+        (
+            "<math><mrow><mrow><span>Visible.</span></mrow><mi hidden>Draft.</mi></mrow></math>",
+            "Visible.",
+        ),
+        # -- a breakout inside an integration point does not end the outer formula --
+        (
+            "<math><mtext><span>Visible.</span></mtext><mi hidden>Final.</mi></math>",
+            "Visible. Final.",
+        ),
+        # -- a new formula after a breakout enters foreign mode again --
+        (
+            "<math><mrow><span>Visible.</span><math><mi hidden>Final.</mi></math></mrow></math>",
+            "Visible.\nFinal.",
+        ),
+        # -- `<font>` only breaks out with `color`, `face` or `size` --
+        (
+            '<math><mrow><font color="red">Visible.</font><mi hidden>Draft.</mi></mrow></math>',
+            "Visible.",
+        ),
+        (
+            '<math><mrow><font face="serif">Visible.</font><mi hidden>Draft.</mi></mrow></math>',
+            "Visible.",
+        ),
+        (
+            '<math><mrow><font size="3">Visible.</font><mi hidden>Draft.</mi></mrow></math>',
+            "Visible.",
+        ),
+        (
+            '<math><mrow><font hidden color="">Draft.</font><mi hidden>Draft.</mi></mrow></math>',
+            "",
+        ),
+        (
+            "<math><mrow><font hidden>Final.</font><mi hidden>Also.</mi></mrow></math>",
+            "Final.\nAlso.",
+        ),
+        (
+            '<svg><g><font color="red">Visible.</font><text hidden>Draft.</text></g></svg>',
+            "Visible.",
+        ),
+        ("<svg><g><font hidden>Final.</font></g></svg>", "Final."),
     ],
 )
 def test_skip_hidden_content_applies_hidden_only_to_html_tags(html: str, expected: str):
     assert _text(f"<p>{html}</p>", "v2", skip_hidden_content=True).strip() == expected
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        "<math><mrow><span>Visible.</span><mi hidden>Draft.</mi></mrow></math>",
+        '<math><mrow><font color="red">Visible.</font><mi hidden>Draft.</mi></mrow></math>',
+        '<svg><g><font face="serif">Visible.</font><text hidden>Draft.</text></g></svg>',
+    ],
+)
+def test_remove_hidden_elements_carries_foreign_breakout_forward_in_v1(html: str):
+    root = etree.fromstring(f"<html><body><p>{html}</p></body></html>", create_html_parser())
+
+    _remove_hidden_elements(root)
+    remaining = etree.tostring(root, encoding="unicode")
+
+    assert "Visible." in remaining
+    assert "Draft." not in remaining
 
 
 @both_parsers
