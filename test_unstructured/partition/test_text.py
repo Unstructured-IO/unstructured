@@ -168,6 +168,19 @@ def test_partition_text_from_filename_raises_econding_error(
                 ListItem("0 \u00b0C"),
             ],
         ),
+        (
+            "Shopping list:\n\u25aa milk\n\u25aa bread\n",
+            [Title("Shopping list:"), ListItem("milk"), ListItem("bread")],
+        ),
+        (
+            "Shopping list:\n\u25aa milk\n\u25aa bread\n\nAnother paragraph is here.\n",
+            [
+                Title("Shopping list:"),
+                ListItem("milk"),
+                ListItem("bread"),
+                NarrativeText("Another paragraph is here."),
+            ],
+        ),
         # -- a paragraph whose structure is ambiguous is grouped as before --
         (
             "Allowed temperature offsets for this process:\r\n•- 5 \u00b0C\r\n• 0 \u00b0C\r\n",
@@ -589,6 +602,8 @@ def test_partition_text_keeps_signs_on_lines_wrapped_under_a_bullet():
             "Steps to follow:\n* multiply w * h first\n* done\n",
             ["Steps to follow:", "multiply w * h first", "done"],
         ),
+        ("Home \u25aa About \u25aa Contact\n", ["Home \u25aa About \u25aa Contact"]),
+        ("\u25aa Home\n\u25aa About\n", ["Home", "About"]),
         # -- NOTE: declared behavior change. A "·" between the items of one line no longer
         # -- splits it, because it can't be told from the "·" of "10 N·m"; "•" still does.
         ("List: \u00b7 milk \u00b7 eggs\n", ["List: \u00b7 milk \u00b7 eggs"]),

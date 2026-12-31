@@ -135,7 +135,7 @@ def group_bullet_paragraph(paragraph: str) -> list[str]:
 
 # -- the glyphs that start the items of a list after its lead-in line; "-", "*" and "·" are not
 #    among them because a line can also start with them as a sign, emphasis or an operator --
-_LEAD_IN_LIST_BULLETS = ("\u2022", "\u25cf", "\u25cb")
+_LEAD_IN_LIST_BULLETS = ("\u2022", "\u25cf", "\u25cb", "\u25aa")
 
 
 def _split_off_bullet_lists(paragraph: str) -> list[str]:
@@ -146,7 +146,7 @@ def _split_off_bullet_lists(paragraph: str) -> list[str]:
     from their items when the lines were short, and its items were joined into the lead-in line
     when they were long. Each part is now grouped as if a blank line separated it from the next.
 
-    Only lists whose items start with "•", "●" or "○" are split off. A list starts at such a
+    Only lists whose items start with "•", "●", "○" or "▪" are split off. A list starts at such a
     line after a line that ends with ":", and after an item only another item or the lead-in of
     the next list may follow. Any other shape keeps the paragraph whole: a paragraph that starts
     with a bullet, a line that starts with "e " (an OCR bullet) or with another bullet glyph, a
@@ -197,8 +197,9 @@ def _split_off_bullet_lists(paragraph: str) -> list[str]:
     return parts
 
 
-# -- the bullet glyphs that are also ordinary symbols inside a line: "w * h", "10 N·m", "3 ∙ 4" --
-_SYMBOL_BULLETS = ("*", "\u00b7", "\u2219")
+# -- the bullet glyphs that are also ordinary symbols inside a line: "w * h", "10 N·m", "3 ∙ 4",
+#    "Home ▪ About" --
+_SYMBOL_BULLETS = ("*", "\u00b7", "\u2219", "\u25aa")
 # -- where a line or an inline item starts: after a line boundary (as in `str.splitlines()`), and
 #    after a bullet glyph that isn't one of the symbols above --
 _LINE_OR_ITEM_START_RE = re.compile(
@@ -209,7 +210,7 @@ _NON_BULLET_CHAR_RE = re.compile(rf"(?!{BULLETS_PATTERN})\S")
 
 
 def _rejoin_lines_cut_at_a_symbol(pieces: list[str]) -> list[str]:
-    """Undo the cuts that `PARAGRAPH_PATTERN_RE` made at a "*", "·" or "∙" inside a line.
+    """Undo the cuts that `PARAGRAPH_PATTERN_RE` made at a "*", "·", "∙" or "▪" inside a line.
 
     `pieces` is the result of `PARAGRAPH_PATTERN_RE.split()`: text at the even positions and the
     delimiter between two texts at the odd ones. A symbol is inside a line when text other than
