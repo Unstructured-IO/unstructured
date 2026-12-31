@@ -70,6 +70,13 @@ _CP932_NAMES: Final[tuple[str, ...]] = ("windows-31j", "x-sjis")
 # -- bytes that EUC-JP never has. Japanese text in cp932 nearly always has some: they start every
 # -- hiragana, full-width katakana and common kanji --
 _NOT_EUC_JP_RE: Final[re.Pattern[bytes]] = re.compile(rb"[\x80-\x8d\x90-\xa0]")
+# -- bytes that cp932 text does not have: control characters and FD-FF. In UTF-16 they are half of
+# -- a character, such as "。". White space, and Ctrl-Z, which ends some old files, are left out --
+_NOT_IN_CP932_RE: Final[re.Pattern[bytes]] = re.compile(
+    rb"[\x01-\x08\x0e-\x19\x1b-\x1f\x7f\xfd-\xff]"
+)
+# -- hiragana and katakana --
+_KANA_RE: Final[re.Pattern[str]] = re.compile(r"[\u3041-\u30fe]")
 
 # -- Bytes that show that a text is UTF-8 and not Windows-1252: a BOM at the start, a curly quote,
 # -- dash, ellipsis, "€" or "™", which are mojibake such as "â€™" in Windows-1252, or a byte that
@@ -139,15 +146,34 @@ def _declared_encoding(document: bytes, subtype: str) -> str | None:
     return None
 
 
-def _is_detected_as_euc_jp(payload: bytes) -> bool:
-    """True when `detect_file_encoding()` takes `payload` for EUC-JP or one of its extensions."""
-    if _NOT_EUC_JP_RE.search(payload):
-        return False
+def _is_kana_text(text: str) -> bool:
+    """True when at least a quarter of `text` is kana, and at least three of them differ."""
+    kana = _KANA_RE.findall(text)
+    return len(kana) * 4 >= len(text) and len(set(kana)) >= 3
+
+
+def _detected_euc_jp_or_utf_16(payload: bytes) -> str | None:
+    """The text of `payload` when it is detected as EUC-JP or UTF-16 and is unlikely to be cp932.
+
+    Detection also takes some cp932 text for UTF-16. Its result is only used when it is kana text,
+    or when `payload` has a byte that cp932 text does not have and is not kana text in cp932, as a
+    text with a damaged byte can be. Each kana has the byte 30 in UTF-16. In cp932 this byte is
+    always the digit "0", so a text such as "10、20" can look like a few kana too.
+    """
+    has_foreign_byte = _NOT_IN_CP932_RE.search(payload) is not None
+    can_be_utf_16 = has_foreign_byte or payload.count(b"\x30") * 8 >= len(payload)
+    if _NOT_EUC_JP_RE.search(payload) and not can_be_utf_16:
+        return None
     try:
-        encoding, _ = detect_file_encoding(file=payload)
+        encoding, text = detect_file_encoding(file=payload)
     except UnprocessableEntityError:
-        return False
-    return encoding.startswith("euc-j")
+        return None
+    if encoding.startswith("utf-16"):
+        is_utf_16 = _is_kana_text(text) or (
+            has_foreign_byte and not _is_kana_text(payload.decode("cp932", errors="replace"))
+        )
+        return text if is_utf_16 else None
+    return text if encoding.startswith("euc-j") else None
 
 
 def _part_content(part: MIMEPart) -> str | bytes | Message:
@@ -184,7 +210,8 @@ def _part_content(part: MIMEPart) -> str | bytes | Message:
     When Python does not know the name `windows-31j` or `x-sjis`, text with this label is decoded as
     cp932, unless it is valid UTF-8, which detection prefers too. Detection often takes Japanese
     text for Korean or Chinese, or fails. It is still used for text that starts with a BOM, has a
-    NUL, as UTF-16 does, or is all ASCII, as ISO-2022-JP is, and for text that it takes for EUC-JP.
+    NUL, as most UTF-16 text does, or is all ASCII, as ISO-2022-JP is, and for text that it takes
+    for EUC-JP, or for UTF-16 when cp932 is unlikely.
     """
     charset = part.get_content_charset()
     is_text = part.get_content_maintype() == "text"
@@ -236,8 +263,8 @@ def _part_content(part: MIMEPart) -> str | bytes | Message:
             try:
                 return payload.decode("utf-8-sig")
             except UnicodeDecodeError:
-                if not _is_detected_as_euc_jp(payload):
-                    return payload.decode("cp932", errors="replace")
+                text = _detected_euc_jp_or_utf_16(payload)
+                return payload.decode("cp932", errors="replace") if text is None else text
         _, content = detect_file_encoding(file=payload)
         return content
 

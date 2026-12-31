@@ -164,6 +164,14 @@ def _python_knows(charset):
         # -- no BOM, but there is a NUL in the digits and the space --
         (b"", "utf-16-le", "3月の請求書 №12"),
         (b"", "utf-16-be", "3月の請求書 №12"),
+        # -- no BOM and no NUL in the plain text, but bytes that cp932 text does not have --
+        (b"", "utf-16-le", "請求書を送ります。"),
+        (b"", "utf-16-be", "請求書を送ります。"),
+        (b"", "utf-16-le", "東京都"),
+        (b"", "utf-16-be", "東京都"),
+        # -- the same, where only the kana show the encoding --
+        (b"", "utf-16-le", "お知らせ"),
+        (b"", "utf-16-be", "お知らせ"),
         # -- all bytes are ASCII --
         (b"", "iso2022_jp", "3月の請求書を送ります。"),
         # -- cp932 can decode these bytes too, as half-width katakana and other characters --
@@ -206,9 +214,16 @@ def test_euc_jp_text_attachment_with_a_windows_name_of_japanese_text_is_still_de
         ("ｶﾌﾞｼｷｶﾞｲｼｬ ﾔﾏﾀﾞ".encode("cp932"), "ｶﾌﾞｼｷｶﾞｲｼｬ ﾔﾏﾀﾞ"),
         # -- the second byte of "熙" is missing, and no byte that is left is one EUC-JP never has --
         ("ﾔﾏﾀﾞ 熙".encode("cp932")[:-1] + b"\n" + "ﾀﾛｳ".encode("cp932"), "ﾔﾏﾀﾞ \ufffd ﾀﾛｳ"),
+        # -- detected as UTF-16, the second one with kana in the result --
+        ("について 3月".encode("cp932"), "について 3月"),
+        ("10時、A0".encode("cp932"), "10時、A0"),
+        # -- the same, where the second byte of the last character is missing --
+        ("ご確認ください 会議".encode("cp932")[:-1], "ご確認ください 会\ufffd"),
+        # -- the same, where the second byte of "あ" has become a control character --
+        (b"\x82\x01" + "りがとうございます。".encode("cp932"), "\ufffd\x01りがとうございます。"),
     ],
 )
-def test_cp932_text_that_could_be_euc_jp_is_read_as_cp932(charset, payload, text):
+def test_cp932_text_that_could_be_euc_jp_or_utf_16_is_read_as_cp932(charset, payload, text):
     message = EmailMessage()
     message.set_content(payload, maintype="text", subtype="plain", cte="base64")
     message.set_param("charset", charset)
