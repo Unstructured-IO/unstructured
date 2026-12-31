@@ -1038,6 +1038,61 @@ def test_partition_email_keeps_the_declared_encoding_of_text_that_was_not_transc
     assert [e.text for e in elements] == ["谢谢"]
 
 
+@pytest.mark.parametrize(
+    ("subtype", "filename", "template"),
+    [
+        ("csv", "items.csv", "item,price\n{text},3\n"),
+        ("tab-separated-values", "items.tsv", "item\tprice\n{text}\t3\n"),
+        ("plain", "items.txt", "{text}"),
+    ],
+)
+def test_partition_email_prefers_the_specified_encoding_to_utf_8_if_there_is_no_mime_charset(
+    subtype: str, filename: str, template: str
+):
+    """Only the caller says that these bytes are not "лл" in UTF-8."""
+    msg = EmailMessage()
+    msg.add_attachment(
+        template.format(text="谢谢").encode("gb2312"),
+        maintype="text",
+        subtype=subtype,
+        filename=filename,
+    )
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()), encoding="gb2312")
+
+    assert len(elements) == 1
+    assert "谢谢" in elements[0].text
+    if subtype != "plain":
+        assert "<td>谢谢</td>" in (elements[0].metadata.text_as_html or "")
+
+
+@pytest.mark.parametrize(
+    ("charset", "encoding"),
+    [
+        ("utf-8", "windows-1252"),
+        # -- the curly quote in UTF-8 is not valid GB 2312 --
+        (None, "gb2312"),
+    ],
+)
+def test_partition_email_reads_utf_8_text_if_the_specified_encoding_does_not_apply(
+    charset: str | None, encoding: str
+):
+    msg = EmailMessage()
+    msg.add_attachment(
+        "item,price\nl’été,3\n".encode("utf-8"),
+        maintype="text",
+        subtype="csv",
+        filename="items.csv",
+    )
+    if charset:
+        next(msg.iter_attachments()).set_param("charset", charset)
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()), encoding=encoding)
+
+    assert len(elements) == 1
+    assert "l’été" in elements[0].text
+
+
 def test_partition_email_prefers_the_mime_charset_to_the_xml_declaration():
     msg = EmailMessage()
     msg.add_attachment(

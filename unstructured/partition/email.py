@@ -144,6 +144,15 @@ def _declares_other_encoding(document: bytes) -> bool:
     return False
 
 
+def _is_other_encoding(document: bytes, encoding: str) -> bool:
+    """Whether `encoding` can decode the document and isn't UTF-8."""
+    try:
+        document.decode(encoding)
+        return codecs.lookup(encoding).name != "utf-8"
+    except (LookupError, ValueError):
+        return False
+
+
 def _part_content(part: MIMEPart) -> str | bytes | Message:
     """Read MIME content, detecting text encoding if its charset name is unknown.
 
@@ -321,6 +330,10 @@ def partition_email(
     `chunking_strategy` can be used and will be passed along to the decorators that implement
     those functions. Further, any keyword arguments applicable to HTML will be passed along to the
     HTML partitioner when processing an HTML message body.
+
+    An `encoding` is used for text attachments whose MIME part names no charset. It is preferred to
+    UTF-8, because text in another encoding can be valid UTF-8 by chance. So a UTF-8 attachment with
+    no charset is misread if a different `encoding` that can decode it is given.
 
     HTML-only options, including `skip_headers_and_footers` and `skip_strikethrough`, do not filter
     the plain-text rendition. If HTML filtering leaves no elements, the plain-text fallback can
@@ -885,8 +898,8 @@ class _AttachmentPartitioner:
 
         It is if decoding the MIME text changed the bytes. Otherwise they are the original bytes.
         ASCII bytes can also be ISO-2022-JP or UTF-16, and a NUL is a sign of UTF-16 too. Other
-        bytes that are valid UTF-8 are read as UTF-8, unless only the document names an encoding:
-        "谢谢" in GB 2312 is also "лл" in UTF-8.
+        bytes that are valid UTF-8 are read as UTF-8, unless the MIME part names no encoding but the
+        caller or the document does: "谢谢" in GB 2312 is also "лл" in UTF-8.
         """
         if self._attachment.get_content_maintype() != "text":
             return False
@@ -898,7 +911,12 @@ class _AttachmentPartitioner:
             return True
         if payload.isascii():
             return False
-        return self._has_mime_charset or not _declares_other_encoding(payload)
+        if self._has_mime_charset:
+            return True
+        encoding = self._ctx.partitioning_kwargs.get("encoding")
+        if encoding and _is_other_encoding(payload, encoding):
+            return False
+        return not _declares_other_encoding(payload)
 
     @cached_property
     def _has_mime_charset(self) -> bool:
