@@ -1041,8 +1041,22 @@ def test_partition_email_keeps_the_declared_encoding_of_text_that_was_not_transc
 @pytest.mark.parametrize(
     ("subtype", "filename", "template"),
     [
-        ("csv", "items.csv", "item,price\n{text},3\n"),
-        ("tab-separated-values", "items.tsv", "item\tprice\n{text}\t3\n"),
+        pytest.param(
+            "csv",
+            "items.csv",
+            "item,price\n{text},3\n",
+            marks=pytest.mark.skipif(
+                not dependency_exists("pandas"), reason="requires the csv extra"
+            ),
+        ),
+        pytest.param(
+            "tab-separated-values",
+            "items.tsv",
+            "item\tprice\n{text}\t3\n",
+            marks=pytest.mark.skipif(
+                not dependency_exists("pandas"), reason="requires the tsv extra"
+            ),
+        ),
         ("plain", "items.txt", "{text}"),
     ],
 )
@@ -1066,6 +1080,7 @@ def test_partition_email_prefers_the_specified_encoding_to_utf_8_if_there_is_no_
         assert "<td>谢谢</td>" in (elements[0].metadata.text_as_html or "")
 
 
+@pytest.mark.skipif(not dependency_exists("pandas"), reason="requires the csv extra")
 @pytest.mark.parametrize(
     ("charset", "encoding"),
     [
