@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import re
 from typing import Any, Callable
 
@@ -505,6 +506,51 @@ def test_the_sentence_model_examines_each_part_of_a_long_element_about_once(
         position += len(body)
         position += len(text) - position - len(text[position:].lstrip())
     assert position == len(text)
+
+
+@pytest.mark.parametrize(
+    ("max_characters", "overlap", "n_chars"),
+    [(1_000, 200, 60_000), (12_000, 5_000, 120_000)],
+)
+def test_it_maps_each_remainder_onto_the_element_text_without_searching(
+    monkeypatch: pytest.MonkeyPatch, max_characters: int, overlap: int, n_chars: int
+):
+    # -- sentences separated by newlines: the overlap tail is joined to the rest with a space --
+    text = _varied_text(n_chars).replace(". ", ".\n")
+    examined: list[int] = []
+    sentence_ends = tokenize.sentence_ends
+
+    def spy(window: str) -> list[int]:
+        examined.append(len(window))
+        return sentence_ends(window)
+
+    monkeypatch.setattr(tokenize, "sentence_ends", spy)
+    # -- the splitter is driven directly, so the newlines reach it --
+    split = _TextSplitter(
+        ChunkingOptions(max_characters=max_characters, overlap=overlap), split_on_sentences=True
+    )
+    chunks: list[str] = []
+    offsets: list[int] = []
+    s = text
+    while s:
+        fragment, s = split(s)
+        chunks.append(fragment)
+        if s:
+            # -- the remainder is mapped, so the cached sentence ends are kept for the next call --
+            assert split._last_remainder is s
+            assert split._text is text
+            # -- and mapped correctly: an overlap tail, then the element text from `_offset` on --
+            assert s[split._unmapped :] == text[split._offset :]
+            assert split._unmapped <= overlap
+            offsets.append(split._offset)
+
+    # -- each remainder starts further into the text than the one before --
+    assert all(b > a for a, b in itertools.pairwise(offsets))
+    n_blocks = len(text) // SENTENCE_BLOCK_CHARS + 1
+    assert len(chunks) > 10
+    assert len(examined) <= n_blocks
+    assert all(len(c) <= max_characters for c in chunks)
+    assert sum(_ends_sentence(c) for c in chunks) >= len(chunks) - 1
 
 
 def test_it_looks_further_back_only_when_the_last_sentence_is_long(monkeypatch: pytest.MonkeyPatch):

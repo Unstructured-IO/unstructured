@@ -76,9 +76,6 @@ SENTENCE_BLOCK_CONTEXT_CHARS: int = 200
 SENTENCE_LOOKBACK_MAX_CHARS: int = 16_000
 """A sentence longer than this is split between words, like one that overflows the window."""
 
-_MAX_UNMAPPED_CHARS: int = 4_096
-"""Longest overlap tail that is looked for at the start of a remainder."""
-
 BoundaryPredicate: TypeAlias = Callable[[Element], bool]
 """Detects when element represents crossing a semantic boundary like section or page."""
 
@@ -3386,6 +3383,9 @@ class _TextSplitter:
         self._offset = 0
         self._unmapped = 0
         self._last_remainder: str | None = None
+        # -- length of the part of the last remainder that is an unchanged suffix of the string it
+        # -- was split from; everything before it is an overlap tail and separator --
+        self._kept_len = 0
 
     def __call__(
         self,
@@ -3407,25 +3407,23 @@ class _TextSplitter:
             self._text, self._blocks, self._offset, self._unmapped = s, {}, 0, 0
         text, blocks, offset, unmapped = self._text, self._blocks, self._offset, self._unmapped
 
+        self._kept_len = -1
         fragment, remainder = self._split(s, prefix_len, on_prefix_dropped=on_prefix_dropped)
-
-        # -- the remainder ends with the rest of `s`, possibly after an overlap tail; find where --
         self._text, self._blocks, self._last_remainder = text, blocks, None
-        consumed = len(s) - len(remainder)
-        for start in range(max(0, -consumed), min(len(remainder), _MAX_UNMAPPED_CHARS) + 1):
-            source = consumed + start
-            if (
-                remainder[start : start + 64] == s[source : source + 64]
-                and remainder[start:] == s[source:]
-            ):
-                self._offset = offset + source - unmapped
-                self._unmapped = start
-                if source < unmapped:
-                    # -- part of the remainder comes from the unmapped tail of `s` --
-                    self._offset = offset
-                    self._unmapped = start + unmapped - source
-                self._last_remainder = remainder
-                break
+        if not remainder or not 0 <= self._kept_len <= min(len(s), len(remainder)):
+            return fragment, remainder
+
+        # -- the split recorded which suffix of `s` ends the remainder, so no search is needed --
+        source = len(s) - self._kept_len
+        start = len(remainder) - self._kept_len
+        if source < unmapped:
+            # -- part of the remainder comes from the unmapped tail of `s` --
+            self._offset = offset
+            self._unmapped = start + unmapped - source
+        else:
+            self._offset = offset + source - unmapped
+            self._unmapped = start
+        self._last_remainder = remainder
         return fragment, remainder
 
     def _split(
@@ -3456,11 +3454,13 @@ class _TextSplitter:
         # -- for token counting, use the measurement abstraction for size check --
         if self._opts.use_token_counting:
             if self._fits_token_budget(s):
+                self._kept_len = 0
                 return s, ""
             return self._split_by_tokens(s)
 
         # -- character-based splitting (original logic) --
         if len(s) <= maxlen:
+            self._kept_len = 0
             return s, ""
 
         if self._split_on_sentences:
@@ -3498,7 +3498,7 @@ class _TextSplitter:
                 self._offset += mapped
                 self._unmapped = max(0, self._unmapped - prefix_len)
             return self._split(s[prefix_len:])
-        return s[:maxlen].rstrip(), s[maxlen - self._opts.overlap :].lstrip()
+        return s[:maxlen].rstrip(), self._kept(s[maxlen - self._opts.overlap :].lstrip())
 
     def _fits_token_budget(self, s: str) -> bool:
         """True when `s` fits within the configured token budget.
@@ -3607,7 +3607,7 @@ class _TextSplitter:
                     and fragment_tokens <= maxlen
                     and (overlap == 0 or fragment_tokens > overlap)
                 ):
-                    raw_remainder = s[match_end:].lstrip()
+                    raw_remainder = self._kept(s[match_end:].lstrip())
                     # -- add overlap if configured --
                     if overlap > 0:
                         # -- token-based overlap: find tail with ~overlap tokens --
@@ -3675,9 +3675,9 @@ class _TextSplitter:
         # -- A whitespace-only fragment is content here (long code indentation), not a -- #
         # -- separator, so the rest of that whitespace must stay in the remainder. -- #
         if is_whitespace_split and fragment.strip():
-            raw_remainder = s[split_pos:].lstrip()
+            raw_remainder = self._kept(s[split_pos:].lstrip())
         else:
-            raw_remainder = s[split_pos:]
+            raw_remainder = self._kept(s[split_pos:])
 
         if overlap > 0 and fragment:
             tail = self._get_token_overlap_tail(fragment, overlap)
@@ -3691,7 +3691,7 @@ class _TextSplitter:
         remainder = raw_remainder
         if len(remainder) >= len(s):
             # -- fallback to hard back-stop: consume at least one character --
-            remainder = s[max(1, split_pos) :]
+            remainder = self._kept(s[max(1, split_pos) :])
 
         return fragment, remainder
 
@@ -3703,12 +3703,22 @@ class _TextSplitter:
         No text is removed other than whitespace following the sentence.
         """
         fragment, rest = s[:end], s[end:]
+        kept = self._kept(rest.lstrip())
         tail = get_tail(fragment) if self._opts.overlap else ""
         if not tail:
-            return fragment, rest.lstrip()
+            return fragment, kept
         # -- sentences in e.g. Chinese are not separated by whitespace, so don't introduce any --
         separator = " " if rest[:1].isspace() else ""
-        return fragment, tail + separator + rest.lstrip()
+        return fragment, tail + separator + kept
+
+    def _kept(self, suffix: str) -> str:
+        """Record that `suffix`, an unchanged suffix of the string being split, ends the remainder.
+
+        Every remainder is an optional overlap tail and separator followed by such a suffix. This
+        tells `__call__()` where the remainder lies in the element text without searching for it.
+        """
+        self._kept_len = len(suffix)
+        return suffix
 
     def _char_overlap_tail(self, fragment: str) -> str:
         """Last characters of `fragment` to repeat, leaving room for a one-character separator."""
@@ -3905,7 +3915,7 @@ class _TextSplitter:
         # -- right to left
         fragment = s[:match_start].rstrip()
         # -- remainder can have leading space when match is on "\n" followed by spaces --
-        raw_remainder = s[match_end:].lstrip()
+        raw_remainder = self._kept(s[match_end:].lstrip())
 
         if overlap <= len(separator):
             return fragment, raw_remainder
