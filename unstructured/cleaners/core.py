@@ -249,6 +249,9 @@ def _split_numbered_list(first_indent: str, paragraph: str) -> list[str]:
     has the next one, with the same mark ("." or ")") and aligned on the left or on the right with
     the first, and no item starts in lowercase when the first one starts in uppercase.
 
+    A line without a list number belongs to the item before it. Prose right after the list, with no
+    blank line between them, looks the same as a wrapped line, so it stays part of the last item.
+
     `first_indent` is the indent of the first line when `paragraph` comes without it.
     """
     lines = [line for line in (first_indent + paragraph).split("\n") if line.strip()]

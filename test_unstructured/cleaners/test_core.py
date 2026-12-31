@@ -625,6 +625,16 @@ def test_split_off_bullet_lists_keeps_a_long_wrapped_list_item_whole():
                 "3. Keep the temperature of the room below -5 degrees",
             ],
         ),
+        # -- prose right after the list, with no blank line, looks like a wrapped line --
+        (
+            "1. Send the signed contract back to the client\n2. Book the meeting room\n"
+            "Thank you for your help.\n\nSee you soon.",
+            [
+                "1. Send the signed contract back to the client",
+                "2. Book the meeting room Thank you for your help.",
+                "See you soon.",
+            ],
+        ),
         # -- sub-items without a number stay with their item --
         (
             "1. Pack these things for the trip:\n   - a tent\n   a) with poles\n2. Leave early\n",
