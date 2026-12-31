@@ -710,6 +710,51 @@ def test_partition_md_keeps_code_after_a_list_as_it_is(text: str):
     assert [e.category for e in elements[-2:]] == ["ListItem", "CodeSnippet"]
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("- a\n  - b\n    - c\n- d", [("a", 1), ("b", 2), ("c", 3), ("d", 1)]),
+        ("- a\n    - b\n        - c", [("a", 1), ("b", 2), ("c", 3)]),
+        ("1. a\n   - b\n   - c\n2. d", [("a", 1), ("b", 2), ("c", 2), ("d", 1)]),
+        ("- a\n  1. b\n  2. c", [("a", 1), ("b", 2), ("c", 2)]),
+        ("- a\n\n  - b\n\n  - c\n\n- d", [("a", 1), ("b", 2), ("c", 2), ("d", 1)]),
+        ("- a\n  - b\n    goes on\n  - c", [("a", 1), ("b goes on", 2), ("c", 2)]),
+        ("- a\n\n  text\n  - b\n- c", [("a", 1), ("text", None), ("b", 2), ("c", 1)]),
+        ("text\n- a\n  - b", [("text", None), ("a", 1), ("b", 2)]),
+        # -- one space is not enough, and a line that is not in a list item stays as it is --
+        ("- a\n - b\n- c", [("a", 1), ("b", 1), ("c", 1)]),
+        ("- a\n  * * *\n- b", [("a", 1), ("b", 1)]),
+        (
+            "It rained in\n2024. It was wet.\n  - b",
+            [("It rained in 2024. It was wet.", None), ("b", 1)],
+        ),
+    ],
+)
+def test_partition_md_reads_a_list_in_a_list(text: str, expected: list[tuple[str, int | None]]):
+    elements = partition_md(text=text, languages=[""])
+    assert [(e.text, e.metadata.category_depth) for e in elements] == expected
+
+
+def test_partition_md_makes_an_item_the_parent_of_the_list_in_it():
+    fruit, apple, pear, bread = partition_md(text="- fruit\n  - apple\n  - pear\n- bread")
+
+    assert apple.metadata.parent_id == pear.metadata.parent_id == fruit.id
+    assert bread.metadata.parent_id == fruit.metadata.parent_id is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "- a\n\n      x = 1\n        y = 2",
+        "- a\n  - b\n\n        x = 1\n          y = 2",
+        "- a\n    - b\n\n            x = 1\n              y = 2",
+    ],
+)
+def test_partition_md_keeps_indented_code_in_a_list_item(text: str):
+    code = partition_md(text=text, languages=[""])[-1]
+    assert (code.category, code.text) == ("CodeSnippet", "x = 1\n  y = 2")
+
+
 def test_partition_md_recognizes_a_loose_list_right_after_a_line_of_text():
     text = "Fruit:\n- apple\n\n- pear\n\n    It is green.\n\nThis is text after the list."
 
