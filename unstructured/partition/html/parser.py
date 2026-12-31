@@ -334,6 +334,15 @@ class _ElementAccumulator:
         if not text_segments or not normalized_text:
             return
 
+        # -- text after an image or other block in a heading is a title too, but not a sign on its
+        # -- own, like the ":" in `<h2>Set up<img/>:</h2>` --
+        if (
+            ElementCls is None
+            and isinstance(self._element, Heading)
+            and any(c.isalnum() for c in normalized_text)
+        ):
+            ElementCls = Title
+
         # -- if we don't have a more specific element-class, choose one based on the text --
         if ElementCls is None:
             ElementCls = derive_element_type_from_text(normalized_text)
@@ -570,12 +579,6 @@ class Heading(Flow):
     """
 
     _ElementCls = Title
-
-    def _element_from_text_or_tail(
-        self, text: str, q: deque[Flow | Phrasing], ElementCls: type[Element] | None = None
-    ) -> Iterator[Element]:
-        """Make all text of the heading a `Title`, also after an image or other block inside it."""
-        return super()._element_from_text_or_tail(text, q, Title)
 
 
 class Summary(Heading):

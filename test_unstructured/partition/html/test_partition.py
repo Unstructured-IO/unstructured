@@ -1292,6 +1292,31 @@ def test_partition_html_keeps_text_after_an_image_or_block_in_a_heading_a_Title(
     assert body.metadata.parent_id == title.id
 
 
+@pytest.mark.parametrize(
+    ("sign", "expected"),
+    [(":", []), ("<b>:</b>", []), ("...", ["UncategorizedText: ..."])],
+)
+def test_partition_html_does_not_make_a_sign_after_an_image_in_a_heading_a_Title(
+    sign: str, expected: list[str]
+):
+    html_text = f"""
+    <h2>Set up<img src="/i.svg" alt="Icon">{sign}</h2>
+    <p>Run the installer.</p>
+    """
+
+    elements = partition_html(text=html_text)
+
+    title, *_, body = elements
+    assert [f"{e.category}: {e.text}" for e in elements] == [
+        "Title: Set up",
+        "Image: Icon",
+        *expected,
+        "NarrativeText: Run the installer.",
+    ]
+    assert body.metadata.parent_id == title.id
+    assert len(chunk_by_title(elements, combine_text_under_n_chars=0)) == 1
+
+
 def test_partition_html_recognizes_h1_to_h6_as_Title_with_category_depth():
     html_text = (
         "<p>This is narrative text, it's long, flows and has meaning</p>\n"
