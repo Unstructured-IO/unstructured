@@ -1263,6 +1263,35 @@ def test_partition_html_accommodates_tds_with_child_elements():
 # -- other element-specific behaviors ------------------------------------------------------------
 
 
+@pytest.mark.parametrize(
+    ("heading", "expected"),
+    [
+        ('<img src="/i.svg" alt="Icon">Set up', ["Image: Icon", "Title: Set up"]),
+        # -- a single letter was dropped, and a leading dash made a `ListItem` --
+        ('<img src="/i.svg" alt="Icon">A', ["Image: Icon", "Title: A"]),
+        ('<img src="/i.svg" alt="Icon">- Set up', ["Image: Icon", "Title: - Set up"]),
+        ('<div class="space"></div><a href="/a">Set up</a>', ["Title: Set up"]),
+        ('Set up<img src="/i.svg" alt="Icon">Run', ["Title: Set up", "Image: Icon", "Title: Run"]),
+    ],
+)
+def test_partition_html_keeps_text_after_an_image_or_block_in_a_heading_a_Title(
+    heading: str, expected: list[str]
+):
+    html_text = f"<h1>Guide</h1><h2>{heading}</h2><p>Run the installer.</p>"
+
+    elements = partition_html(text=html_text)
+
+    assert [f"{e.category}: {e.text}" for e in elements] == [
+        "Title: Guide",
+        *expected,
+        "NarrativeText: Run the installer.",
+    ]
+    guide, *_, title, body = elements
+    assert title.metadata.category_depth == 1
+    assert title.metadata.parent_id == guide.id
+    assert body.metadata.parent_id == title.id
+
+
 def test_partition_html_recognizes_h1_to_h6_as_Title_with_category_depth():
     html_text = (
         "<p>This is narrative text, it's long, flows and has meaning</p>\n"

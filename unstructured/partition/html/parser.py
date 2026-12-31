@@ -571,6 +571,12 @@ class Heading(Flow):
 
     _ElementCls = Title
 
+    def _element_from_text_or_tail(
+        self, text: str, q: deque[Flow | Phrasing], ElementCls: type[Element] | None = None
+    ) -> Iterator[Element]:
+        """Make all text of the heading a `Title`, also after an image or other block inside it."""
+        return super()._element_from_text_or_tail(text, q, Title)
+
 
 class Summary(Heading):
     """A `<summary>` element, the visible label of a `<details>` disclosure widget.
