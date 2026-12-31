@@ -614,6 +614,69 @@ def test_partition_text_reads_a_small_square_as_a_bullet_only_at_a_line_start(
     assert elements == expected + ([Title("End")] if ending else [])
 
 
+@pytest.mark.parametrize("ending", ["", "\n\nEnd"])
+@pytest.mark.parametrize(
+    "items", [("Python", "pip"), ("a recent version of Python", "a recent version of pip")]
+)
+@pytest.mark.parametrize(
+    ("before", "expected"),
+    [
+        # -- without whitespace after it, the square is text --
+        ("\u25aaOverview", [Title("\u25aaOverview")]),
+        ("Notes\n\u25aaOverview", [Title("Notes"), Title("\u25aaOverview")]),
+        ("\u25aa Overview", [ListItem("Overview")]),
+        ("Notes\n\u25aa Overview", [Title("Notes"), ListItem("Overview")]),
+    ],
+)
+def test_partition_text_splits_off_a_list_after_a_small_square_line(
+    before: str, expected: list[Text], items: tuple[str, str], ending: str
+):
+    text = f"{before}\nRequirements:\n\u2022 {items[0]}\n\u2022 {items[1]}{ending}"
+
+    assert partition_text(text=text) == [
+        *expected,
+        Title("Requirements:"),
+        *(ListItem(item) for item in items),
+        *([Title("End")] if ending else []),
+    ]
+
+
+@pytest.mark.parametrize("ending", ["", "\n\nEnd"])
+@pytest.mark.parametrize("lead_in", ["", "Notes\n", "Notes:\n"])
+@pytest.mark.parametrize(
+    "items",
+    [
+        ["*important* item"],
+        ["torque 10 N\u00b7m", "3 * 4", "3 \u2219 4"],
+    ],
+)
+def test_partition_text_keeps_symbols_inside_a_small_square_item(
+    items: list[str], lead_in: str, ending: str
+):
+    text = lead_in + "\n".join(f"\u25aa {item}" for item in items) + ending
+
+    assert partition_text(text=text) == [
+        *([Title(lead_in.strip())] if lead_in else []),
+        *(ListItem(item) for item in items),
+        *([Title("End")] if ending else []),
+    ]
+
+
+def test_partition_text_keeps_symbols_inside_long_small_square_items():
+    text = (
+        "\u25aa a torque of 10 N\u00b7m for each bolt\n"
+        "\u25aa the next line is\n*very* important\n"
+        "* end\n\nEnd"
+    )
+
+    assert partition_text(text=text) == [
+        ListItem("a torque of 10 N\u00b7m for each bolt"),
+        ListItem("the next line is *very* important"),
+        ListItem("end"),
+        Title("End"),
+    ]
+
+
 def test_partition_text_keeps_signs_on_lines_wrapped_under_a_bullet():
     """Continuation lines starting with a negative number keep their sign.
 

@@ -17,8 +17,10 @@ from unstructured.nlp.patterns import (
     DOUBLE_PARAGRAPH_PATTERN_RE,
     E_BULLET_PATTERN,
     LINE_BREAK_RE,
+    NON_NEWLINE_WHITESPACE,
     PARAGRAPH_PATTERN,
     PARAGRAPH_PATTERN_RE,
+    QUALIFIED_AMBIGUOUS_BULLET,
     UNAMBIGUOUS_BULLETS_PATTERN,
     UNAMBIGUOUS_BULLETS_RE,
     UNICODE_BULLETS_RE,
@@ -109,6 +111,23 @@ def clean_ligatures(text) -> str:
     return cleaned_text
 
 
+# -- the bullet glyphs that are also ordinary symbols inside a line: "w * h", "10 N·m", "3 ∙ 4" --
+_SYMBOL_BULLETS = ("*", "\u00b7", "\u2219")
+# -- like `BULLET_SPLIT_RE_0W`, but a symbol starts an item only at the start of a line and
+#    before whitespace, so that "▪ torque 10 N·m" stays whole --
+_SQUARE_LED_SPLIT_RE_0W = re.compile(
+    rf"(?:(?![{''.join(_SYMBOL_BULLETS)}])(?={UNAMBIGUOUS_BULLETS_PATTERN})"
+    rf"(?<!{UNAMBIGUOUS_BULLETS_PATTERN}))"
+    rf"|(?:(?:(?<=\n)|\A){NON_NEWLINE_WHITESPACE}"
+    rf"(?=[{''.join(_SYMBOL_BULLETS)}](?=\s|$)|{QUALIFIED_AMBIGUOUS_BULLET}))"
+)
+
+
+def _is_square_item(text: str) -> bool:
+    """True when `text` starts with "▪" as a bullet, which needs whitespace after it."""
+    return text.startswith("\u25aa") and UNICODE_BULLETS_RE.match(text) is not None
+
+
 def group_bullet_paragraph(paragraph: str) -> list[str]:
     """Join wrapped lines within each bullet and return a list of bullet items.
 
@@ -125,7 +144,8 @@ def group_bullet_paragraph(paragraph: str) -> list[str]:
     # to determine list element type.
     paragraph = E_BULLET_PATTERN.sub("·", paragraph).strip()
 
-    bullet_paras = BULLET_SPLIT_RE_0W.split(paragraph)
+    split_re = _SQUARE_LED_SPLIT_RE_0W if _is_square_item(paragraph) else BULLET_SPLIT_RE_0W
+    bullet_paras = split_re.split(paragraph)
     clean_paragraphs = []
     for bullet in bullet_paras:
         if bullet:
@@ -135,7 +155,11 @@ def group_bullet_paragraph(paragraph: str) -> list[str]:
 
 # -- the glyphs that start the items of a list after its lead-in line; "-", "*" and "·" are not
 #    among them because a line can also start with them as a sign, emphasis or an operator --
-_LEAD_IN_LIST_BULLETS = ("\u2022", "\u25cf", "\u25cb", "\u25aa")
+_LEAD_IN_LIST_BULLETS = ("\u2022", "\u25cf", "\u25cb")
+
+
+def _is_lead_in_list_item(text: str) -> bool:
+    return text.startswith(_LEAD_IN_LIST_BULLETS) or _is_square_item(text)
 
 
 def _split_off_bullet_lists(paragraph: str) -> list[str]:
@@ -152,15 +176,21 @@ def _split_off_bullet_lists(paragraph: str) -> list[str]:
     with a bullet, a line that starts with "e " (an OCR bullet) or with another bullet glyph, a
     bullet glyph inside a line ("10 N·m", "*really*", "3 · 4", "• milk • eggs"), a bullet
     line without a lead-in, or a line after an item, which can continue that item.
+
+    A "▪" line does not stop a later list from being split off: a paragraph may start with it, and
+    without a lead-in it is an ordinary line.
     """
     stripped = paragraph.strip()
-    if UNICODE_BULLETS_RE.match(stripped) or E_BULLET_PATTERN.search(stripped):
+    starts_with_square = _is_square_item(stripped)
+    if E_BULLET_PATTERN.search(stripped) or (
+        UNICODE_BULLETS_RE.match(stripped) and not starts_with_square
+    ):
         return [paragraph]
 
     lines = paragraph.split("\n")
     for line in lines:
         text = line.strip()
-        is_item = text.startswith(_LEAD_IN_LIST_BULLETS)
+        is_item = _is_lead_in_list_item(text)
         body = text[1:] if is_item else text
         # -- the bullet splitters downstream also cut at a glyph inside a line, such as the "·"
         #    in "10 N·m" or the "*" of "*really*", so such a paragraph is grouped as before --
@@ -173,11 +203,13 @@ def _split_off_bullet_lists(paragraph: str) -> list[str]:
 
     parts: list[str] = []
     start = 0
-    in_list = False
+    in_list = starts_with_square
     for idx, line in enumerate(lines):
         text = line.strip()
-        if text.startswith(_LEAD_IN_LIST_BULLETS):
+        if _is_lead_in_list_item(text):
             if not (in_list or lines[idx - 1].strip().endswith(":")):
+                if _is_square_item(text):
+                    continue
                 return [paragraph]
             if not in_list:
                 parts.append("\n".join(lines[start:idx]))
@@ -188,7 +220,7 @@ def _split_off_bullet_lists(paragraph: str) -> list[str]:
         if not (
             text.endswith(":")
             and idx + 1 < len(lines)
-            and lines[idx + 1].strip().startswith(_LEAD_IN_LIST_BULLETS)
+            and _is_lead_in_list_item(lines[idx + 1].strip())
         ):
             return [paragraph]
         parts.append("\n".join(lines[start:idx]))
@@ -197,15 +229,14 @@ def _split_off_bullet_lists(paragraph: str) -> list[str]:
     return parts
 
 
-# -- the bullet glyphs that are also ordinary symbols inside a line: "w * h", "10 N·m", "3 ∙ 4" --
-_SYMBOL_BULLETS = ("*", "\u00b7", "\u2219")
 # -- where a line or an inline item starts: after a line boundary (as in `str.splitlines()`), and
 #    after a bullet glyph that isn't one of the symbols above --
 _LINE_OR_ITEM_START_RE = re.compile(
     r"[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]"
     rf"|(?![{''.join(_SYMBOL_BULLETS)}])(?:{UNAMBIGUOUS_BULLETS_PATTERN})"
 )
-_NON_BULLET_CHAR_RE = re.compile(rf"(?!{BULLETS_PATTERN})\S")
+# -- "▪" counts as text here, so the "*" after it in "▪ *important* item" is inside the line --
+_NON_BULLET_CHAR_RE = re.compile(rf"\u25aa|(?!{BULLETS_PATTERN})\S")
 
 
 def _rejoin_lines_cut_at_a_symbol(pieces: list[str]) -> list[str]:
