@@ -927,8 +927,12 @@ _NUMBER_CELL = re.compile(
 # -- a comma with no space after it that is not between two digits --
 _SEPARATING_COMMA = re.compile(r",(?![\s\d])|(?<!\d),(?!\s)")
 _LETTER_OR_SPACE = re.compile(r"[^\W\d_]|\s")
-_COMMA_NOT_IN_A_NUMBER = re.compile(r"(?<!\d),|,(?!\d)")
-_COMMA_IN_A_NUMBER = re.compile(r"(?<=\d),(?=\d)")
+# -- a short label such as "qty" or "Unit price (EUR)", or a quoted cell, which the sample masks --
+_NAME_CELL = re.compile(r"""[^\W\d_][\w .\-/()%#&']{0,39}|"x\"""")
+# -- one number with an optional currency before it and unit after it, such as "$1,234" or "2 kg" --
+_VALUE_CELL = re.compile(
+    r"(?:[A-Z]{3} ?|[$€£¥₹] ?)?[+-]?\d+(?:[.,]\d+)*(?: ?[^\W\d_]{1,4}| ?[%°])?"
+)
 # -- a sample is about 64 KB, but its first line is kept whole however long it is --
 _NUMBER_CHECK_MAX_CHARS = 128 * 1024
 
@@ -980,32 +984,48 @@ def _delimiter_beside_numbers(sample: str) -> str | None:
 def _delimiter_below_title(sample: str, is_complete: bool) -> str | None:
     """The delimiter of a table that has a title line such as "Sales report" above it.
 
-    Such a first line holds no delimiter, so the lines below it decide. The test is strict, to
-    keep a one-column file as one column. At least two lines follow and each holds the delimiter
-    equally often, at least twice. A comma also has to stand somewhere other than between two
-    digits, as in a header "name,qty,price", and never before a space, as it does in prose: commas
-    that are all between digits can belong to values, as in "1,50 bis 2,50" or "Q1: 1,234,567", so
-    a table of bare numbers stays one column. One ";", "|" or tab per line is enough where the
-    lines hold decimal commas and no other comma, as in "1,5;2,50". Unless `is_complete`, the
-    sample can end partway through its last line, which is then not looked at.
+    Such a first line holds no delimiter, so the lines below it decide, and only where every one
+    of them reads as a row of the same table. They number at least two and split into as many
+    fields, with no space after a "," or ";" as prose has. Then either:
+
+    - the first row is a header of three or more plain names, as in "name,qty,price", or
+    - the delimiter is not a comma, and each column holds only values such as "1,5 EUR" or only
+      plain names, with at least one column of values, as in "Stift;1,5;2,50".
+
+    A table of bare numbers split by commas cannot be told from grouped numbers, so it stays one
+    column. Unless `is_complete`, the sample can end partway through its last line, which is then
+    not looked at.
     """
     text = _normalize_line_endings(_delimiter_sample(sample))
     lines = text.split("\n") if is_complete else text.split("\n")[:-1]
     lines = [line for line in lines if line.strip()][1:]
     if len(lines) < 2:
         return None
-    has_other_comma = any(_COMMA_NOT_IN_A_NUMBER.search(line) for line in lines)
-    has_number_comma = any(_COMMA_IN_A_NUMBER.search(line) for line in lines)
-    for delimiter in _SNIFFED_DELIMITERS.replace(",", ""):
-        counts = {line.count(delimiter) for line in lines}
-        if len(counts) != 1 or not (count := counts.pop()):
+    # -- the comma comes last: it can be part of a value in a table split by another delimiter --
+    for delimiter in (*_SNIFFED_DELIMITERS.replace(",", ""), ","):
+        rows = [line.split(delimiter) for line in lines]
+        if len(rows[0]) < 2 or any(len(row) != len(rows[0]) for row in rows):
             continue
-        if count >= 2 or (has_number_comma and not has_other_comma):
+        if delimiter in ",;" and any(cell[:1] == " " for row in rows for cell in row):
+            continue
+        if len(rows[0]) >= 3 and all(_is_name(cell) for cell in rows[0]):
             return delimiter
-    counts = {line.count(",") for line in lines}
-    if len(counts) != 1 or counts.pop() < 2 or not has_other_comma:
-        return None
-    return None if any(", " in line for line in lines) else ","
+        if delimiter == ",":
+            continue
+        columns = [
+            (all(map(_is_value, column)), all(map(_is_name, column))) for column in zip(*rows)
+        ]
+        if all(values or names for values, names in columns) and any(v for v, _ in columns):
+            return delimiter
+    return None
+
+
+def _is_name(cell: str) -> bool:
+    return bool(_NAME_CELL.fullmatch(cell.strip()))
+
+
+def _is_value(cell: str) -> bool:
+    return bool(_VALUE_CELL.fullmatch(cell.strip()))
 
 
 def _sniff_delimiter(first_line: str) -> str:
