@@ -1245,6 +1245,26 @@ docker run -dt --name unstructured downloads.unstructured.io/unstructured-io/uns
     assert elements_instance == elements_fenced
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("12 Main Street\\\nSpringfield", "12 Main Street Springfield"),
+        ("12 Main Street\\\r\nSpringfield", "12 Main Street Springfield"),
+        ("- 12 Main Street\\\n  Springfield", "12 Main Street Springfield"),
+        ("**12 Main Street**\\\n*Springfield*", "12 Main Street Springfield"),
+        # -- an escaped backslash, inline code and a backslash inside a line are not line breaks --
+        ("The folder is C:\\\\\nand not D:", "The folder is C:\\ and not D:"),
+        ("Run `make \\\nall` first.", "Run make \\ all first."),
+        ("The folder is C:\\Temp now.", "The folder is C:\\Temp now."),
+    ],
+)
+def test_partition_md_reads_a_backslash_at_the_end_of_a_line_as_a_line_break(
+    text: str, expected: str
+):
+    (element,) = partition_md(text=text)
+    assert element.text == expected
+
+
 def test_partition_md_extensions_not_list_raises():
     with pytest.raises(ValueError, match="'extensions' must be a list"):
         partition_md(text="# Hi", extensions=("tables",))  # type: ignore[arg-type]

@@ -297,6 +297,22 @@ class _ListOrTableAfterTextExtension(Extension):
         )
 
 
+class _BackslashLineBreakExtension(Extension):
+    """Reads a backslash at the end of a line as a line break, as CommonMark and GitHub do.
+
+    Python-Markdown only knows two spaces at the end of the line, so it left the backslash in the
+    text.
+    """
+
+    def extendMarkdown(self, md: markdown.Markdown) -> None:
+        # -- before the one for two spaces (100); an escaped backslash (180) is gone by then --
+        md.inlinePatterns.register(
+            markdown.inlinepatterns.SubstituteTagInlineProcessor(r"\\\n", "br"),
+            "backslash_linebreak",
+            105,
+        )
+
+
 class _RawHtmlAutolinks(Preprocessor):
     """Render autolinks in raw Markdown blocks that bypass inline parsing."""
 
@@ -510,6 +526,7 @@ def partition_md(
         extensions=[
             _KeepFootnotesExtension(),
             *extensions,
+            _BackslashLineBreakExtension(),
             _ListOrTableAfterTextExtension(),
             _RawHtmlAutolinksExtension(),
         ],
