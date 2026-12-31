@@ -78,7 +78,9 @@ BULLETS_PATTERN = "|".join(UNICODE_BULLETS)
 # They stay in UNICODE_BULLETS so `clean_bullets`, `is_bulleted_text` and
 # `_is_empty_bullet` still recognise a leading "- item", via the qualified alternation in
 # UNICODE_BULLETS_RE.
-AMBIGUOUS_BULLETS: Final[List[str]] = ["-", "\u2013"]
+#
+# `▪` (U+25AA) follows the same two rules: it also separates text, as in "Home ▪ About".
+AMBIGUOUS_BULLETS: Final[List[str]] = ["-", "\u2013", "\u25aa"]
 UNAMBIGUOUS_BULLETS_PATTERN = "|".join(b for b in UNICODE_BULLETS if b not in AMBIGUOUS_BULLETS)
 AMBIGUOUS_BULLETS_PATTERN = "|".join(AMBIGUOUS_BULLETS)
 # An ambiguous glyph is a bullet only when whitespace (or the end of the text) follows it.

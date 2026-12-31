@@ -197,9 +197,8 @@ def _split_off_bullet_lists(paragraph: str) -> list[str]:
     return parts
 
 
-# -- the bullet glyphs that are also ordinary symbols inside a line: "w * h", "10 N·m", "3 ∙ 4",
-#    "Home ▪ About" --
-_SYMBOL_BULLETS = ("*", "\u00b7", "\u2219", "\u25aa")
+# -- the bullet glyphs that are also ordinary symbols inside a line: "w * h", "10 N·m", "3 ∙ 4" --
+_SYMBOL_BULLETS = ("*", "\u00b7", "\u2219")
 # -- where a line or an inline item starts: after a line boundary (as in `str.splitlines()`), and
 #    after a bullet glyph that isn't one of the symbols above --
 _LINE_OR_ITEM_START_RE = re.compile(
@@ -210,7 +209,7 @@ _NON_BULLET_CHAR_RE = re.compile(rf"(?!{BULLETS_PATTERN})\S")
 
 
 def _rejoin_lines_cut_at_a_symbol(pieces: list[str]) -> list[str]:
-    """Undo the cuts that `PARAGRAPH_PATTERN_RE` made at a "*", "·", "∙" or "▪" inside a line.
+    """Undo the cuts that `PARAGRAPH_PATTERN_RE` made at a "*", "·" or "∙" inside a line.
 
     `pieces` is the result of `PARAGRAPH_PATTERN_RE.split()`: text at the even positions and the
     delimiter between two texts at the odd ones. A symbol is inside a line when text other than
