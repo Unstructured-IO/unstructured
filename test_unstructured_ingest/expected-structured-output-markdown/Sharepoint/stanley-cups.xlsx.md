@@ -1,5 +1,5 @@
 # Stanley Cups
-<table border="1" class="dataframe">
+<table class="dataframe">
   <tbody>
     <tr>
       <td>Team</td>
@@ -24,7 +24,7 @@
   </tbody>
 </table>
 # Stanley Cups Since 67
-<table border="1" class="dataframe">
+<table class="dataframe">
   <tbody>
     <tr>
       <td>Team</td>
