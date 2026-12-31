@@ -2,6 +2,7 @@ import pytest
 from bs4 import BeautifulSoup
 
 from unstructured.documents.ontology import Paragraph
+from unstructured.partition.html.partition import partition_html
 from unstructured.partition.html.transformations import (
     RECURSION_LIMIT,
     ontology_to_unstructured_elements,
@@ -127,3 +128,27 @@ def test_legacy_unmarked_collapsed_html_preserves_plain_text():
         0
     ].metadata.text_as_html = '<span class="UncategorizedText">&lt;b&gt;Hi&lt;/b&gt;</span>'
     assert unstructured_elements_to_ontology(elements).to_text() == "Hi"
+
+
+@pytest.mark.parametrize(
+    ("fragment", "expected"),
+    [
+        ("<script><!-- track(); //--></script>", ""),
+        ("<style><!-- p.a{color:red} --></style>", ""),
+        ('<script type="text/template"><div class="row">{{name}}</div></script>', "{{name}}"),
+    ],
+)
+def test_v2_interprets_standalone_script_and_style_contents_as_markup(fragment: str, expected: str):
+    elements = partition_html(
+        text=(
+            '<html><body class="Document"><p>Before</p>'
+            f"{fragment}<p>After &lt;tag&gt;</p></body></html>"
+        ),
+        html_parser_version="v2",
+    )
+
+    assert [element.text for element in elements] == ["Before", expected, "After <tag>"]
+    rendered = elements[1].metadata.text_as_html
+    assert "data-unstructured-plain-text" not in rendered
+    raw_content = fragment.partition(">")[2].rpartition("</")[0]
+    assert BeautifulSoup(rendered, "html.parser").get_text() == raw_content

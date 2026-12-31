@@ -593,6 +593,9 @@ def parse_html_to_ontology_element(
         additional_attributes=escaped_attrs,
     )
     output_element._text_is_html = serialized and stored_plain is None
+    # BeautifulSoup keeps raw markup in script and style nodes, unlike ordinary text.
+    if soup.name in ("script", "style"):
+        output_element._text_is_html = True
     if serialized and isinstance(stored_plain, str):
         output_element._plain_text = (text, stored_plain)
     elif has_tag_children and not should_unwrap_html:
