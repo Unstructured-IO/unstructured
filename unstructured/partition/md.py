@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 import xml.etree.ElementTree as etree
 from html import escape
-from typing import IO, Any, Optional
+from typing import IO, Any, NamedTuple, Optional
 
 import markdown
 from markdown.blockparser import BlockParser
@@ -137,6 +137,11 @@ class _CodeLineFinder(Preprocessor):
 
     def run(self, lines: list[str]) -> list[str]:
         self.code_lines.clear()
+        self.code_lines.update(_bare_line(lines[i]) for i in self.code_indices(lines))
+        return lines
+
+    def code_indices(self, lines: list[str]) -> set[int]:
+        indices: set[int] = set()
         # -- what the line is in, outermost first: 0 for a blockquote, otherwise the number of
         # -- columns a list item is indented by --
         containers: list[int] = []
@@ -144,7 +149,7 @@ class _CodeLineFinder(Preprocessor):
         end_re: re.Pattern[str] | None = None
         is_after_blank = False
 
-        for line in lines:
+        for i, line in enumerate(lines):
             if not line and is_after_blank:
                 # -- only the first of several blank lines can end a blockquote --
                 continue
@@ -159,13 +164,13 @@ class _CodeLineFinder(Preprocessor):
                 start = self._add_containers(line, start, containers)
                 end_re = self._find_end(line, start)
                 if end_re is not None:
-                    self.code_lines.add(_bare_line(line))
+                    indices.add(i)
                 continue
-            self.code_lines.add(_bare_line(line))
+            indices.add(i)
             if end_re.match(line, start):
                 end_re = None
 
-        return lines
+        return indices
 
     def _match_containers(self, line: str, containers: list[int]) -> tuple[int, int]:
         """How many of `containers` the line is still in, and where the rest of the line starts."""
@@ -217,6 +222,12 @@ class _CodeLineFinder(Preprocessor):
         return None if end_re.match(line, start) else end_re
 
 
+class _OpenItem(NamedTuple):
+    marker: int
+    content: int
+    ordered: bool
+
+
 class _NestedListIndenter(Preprocessor):
     """Indents what is inside a list item by four spaces for each list it is in.
 
@@ -232,13 +243,15 @@ class _NestedListIndenter(Preprocessor):
     # -- a line like "* * *", which is not a list in a list --
     BREAK_RE = re.compile(r"([*_-])(?:[ ]*\1){2,}[ ]*$")
 
-    def __init__(self, md: markdown.Markdown, code_lines: set[str]):
+    def __init__(self, md: markdown.Markdown, finder: _CodeLineFinder):
         super().__init__(md)
-        self.code_lines = code_lines
+        self.finder = finder
 
     def run(self, lines: list[str]) -> list[str]:
-        # -- the column where the text of each open list item starts, outermost first --
-        items: list[int] = []
+        # -- Fences and HTML may have been replaced since the first pass. Match
+        # -- by position here, so identical text outside a fence can still nest.
+        code_indices = self.finder.code_indices(lines)
+        items: list[_OpenItem] = []
         is_after_blank = True
         # -- how far to move the lines of the indented code block that the line is in --
         code_shift: int | None = None
@@ -249,10 +262,10 @@ class _NestedListIndenter(Preprocessor):
         block_indent = 0
         indented: list[str] = []
 
-        for line in lines:
+        for i, line in enumerate(lines):
             text = line.lstrip(" ")
             column = len(line) - len(text)
-            if not text or _bare_line(line) in self.code_lines:
+            if not text or i in code_indices:
                 if text and column < 4 * len(items):
                     # -- Python-Markdown reads this line outside of the list, which ends the list --
                     items.clear()
@@ -261,17 +274,26 @@ class _NestedListIndenter(Preprocessor):
                 indented.append(line)
                 continue
 
-            item = None if self.BREAK_RE.match(text) else self.ITEM_RE.match(text)
-            if not items and not is_after_blank and not _LIST_START_RE.match(line):
-                # -- a line like "2024. It was" in a paragraph does not start a list --
-                item = None
-            # -- a line of text right after another one goes on with its paragraph --
-            if item or is_after_blank:
-                while items and column < items[-1]:
+            boundary = self.BREAK_RE.match(text) or re.match(r"#{1,6}(?: |$)|>", text)
+            item = None if boundary else self.ITEM_RE.match(text)
+            # -- Only a sibling of an ordered item can continue with e.g. "2.".
+            # -- Otherwise a wrapped year would lose its digits to list numbering.
+            if item and not is_after_blank:
+                starts_list = bool(items) or bool(_LIST_START_RE.match(line))
+                if text[0].isdigit() and not text.startswith("1. "):
+                    starts_list = any(entry.marker == column and entry.ordered for entry in items)
+                if not starts_list:
+                    item = None
+            if item or is_after_blank or boundary:
+                while items and column < items[-1].content:
                     items.pop()
 
             needed = 4 * len(items)
-            if items and column >= items[-1] + 4 and (is_after_blank or code_shift is not None):
+            if (
+                items
+                and column >= items[-1].content + 4
+                and (is_after_blank or code_shift is not None)
+            ):
                 if code_shift is None:
                     code_shift = max(0, needed + 4 - column)
                 indented.append(" " * code_shift + line)
@@ -285,17 +307,18 @@ class _NestedListIndenter(Preprocessor):
                 # -- a line that goes on with a paragraph is moved only when its paragraph is --
                 is_moved = (
                     bool(items)
-                    and items[-1] <= column < needed
+                    and items[-1].content <= column < needed
                     and (item is not None or is_after_blank or is_moved)
                 )
                 is_moved_text = is_moved and item is None and (is_after_blank or is_moved_text)
                 if is_after_blank:
                     block_indent = needed if is_moved else 0
                 indented.append(" " * (needed - column) + line if is_moved else line)
-                if item and column < (items[-1] if items else 0) + 4:
+                if item and column < (items[-1].content if items else 0) + 4:
                     # -- after more than four spaces, the item starts with indented code --
                     space = len(item["space"])
-                    items.append(column + item.end() - (space - 1 if space > 4 else 0))
+                    content = column + item.end() - (space - 1 if space > 4 else 0)
+                    items.append(_OpenItem(column, content, text[0].isdigit()))
             is_after_blank = False
 
         return indented
@@ -374,9 +397,10 @@ class _ListOrTableAfterTextExtension(Extension):
     def extendMarkdown(self, md: markdown.Markdown) -> None:
         code_lines: set[str] = set()
         # -- after line endings and tabs are normalized (30), before `fenced_code` (25) --
-        md.preprocessors.register(_CodeLineFinder(md, code_lines), "code_line_finder", 26)
+        finder = _CodeLineFinder(md, code_lines)
+        md.preprocessors.register(finder, "code_line_finder", 26)
         # -- after `fenced_code` (25) and raw HTML (20) took their lines out of the document --
-        md.preprocessors.register(_NestedListIndenter(md, code_lines), "nested_list_indenter", 15)
+        md.preprocessors.register(_NestedListIndenter(md, finder), "nested_list_indenter", 15)
         # -- just before the paragraph processor (10) --
         md.parser.blockprocessors.register(
             _ListOrTableAfterTextProcessor(md.parser, code_lines), "list_or_table_after_text", 12

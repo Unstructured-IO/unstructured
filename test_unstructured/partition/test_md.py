@@ -1609,3 +1609,50 @@ def test_partition_md_keeps_words_and_numbers_whole_in_table_cells():
     assert table.text == "Item Price Desk, oak 20,00"
     assert table.metadata.text_as_html is not None
     assert "<td>Desk, oak</td><td>20,00</td>" in table.metadata.text_as_html
+
+
+@pytest.mark.parametrize("indent", ["", "  "])
+def test_nested_indent_keeps_wrapped_years(indent: str):
+    text = f"- a\n\n  We met in\n{indent}2024. It was wet."
+    elements = partition_md(text=text, languages=[""])
+    assert [e.text for e in elements] == ["a", "We met in 2024. It was wet."]
+
+
+@pytest.mark.parametrize("boundary", ["### Added", "***", "> q"])
+def test_nested_indent_ends_at_an_outer_block(boundary: str):
+    text = f"- Fixed a crash.\n{boundary}\n  - A new flag.\n  - A new option."
+    elements = partition_md(text=text, languages=[""])
+    assert [(e.text, e.metadata.category_depth) for e in elements if e.category == "ListItem"] == [
+        ("Fixed a crash.", 1),
+        ("A new flag.", 1),
+        ("A new option.", 1),
+    ]
+
+
+def test_nested_indent_does_not_turn_a_paragraph_after_a_heading_into_code():
+    elements = partition_md(text="- a\n## Head\n\n  Some intro text.", languages=[""])
+    assert elements[-1].category != "CodeSnippet"
+    assert elements[-1].text == "Some intro text."
+
+
+def test_nested_indent_distinguishes_a_list_from_the_same_line_in_code():
+    elements = partition_md(text="~~~\n- b\n~~~\n\n- x\n  - y\n  - b\n  - z", languages=[""])
+    assert [(e.text, e.metadata.category_depth) for e in elements if e.category == "ListItem"] == [
+        ("x", 1),
+        ("y", 2),
+        ("b", 2),
+        ("z", 2),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("text", "depths"),
+    [
+        ("- a\n  1. b\n  2. c", [1, 2, 2]),
+        ("1. a\n\n   text\n2. b", [1, 1]),
+        ("- a\nlazy\n  - b", [1, 2]),
+    ],
+)
+def test_nested_indent_preserves_list_continuations(text: str, depths: list[int]):
+    elements = partition_md(text=text, languages=[""])
+    assert [e.metadata.category_depth for e in elements if e.category == "ListItem"] == depths
