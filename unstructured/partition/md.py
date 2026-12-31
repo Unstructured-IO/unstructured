@@ -405,8 +405,16 @@ class _StrikethroughExtension(Extension):
     unless the caller asks for `skip_strikethrough`.
     """
 
-    # -- as on GitHub, there is no space inside the markers and no third "~" next to them --
-    RE = r"(?<![~\\])(~~)(?![\s~])((?:[^~]|~(?!~))+)(?<!\s)~~(?!~)"
+    # -- A delimiter between punctuation and a word can open but not close;
+    # -- between a word and punctuation it can close but not open. Consume
+    # -- escaped characters together so an escaped tilde cannot close a span.
+    RE = (
+        r"(?<![~\\])(?:(?<![^\W_])|(?=~~[^\W_]))"
+        r"(~~)(?![\s~])"
+        r"((?:\\.|[^~\\]|~(?!~))+)"
+        r"(?<!\s)~~(?!~)"
+        r"(?:(?<=[^\W_]~~)|(?![^\W_]))"
+    )
 
     def extendMarkdown(self, md: markdown.Markdown) -> None:
         # -- before emphasis (60), so that either can be inside the other --

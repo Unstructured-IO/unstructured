@@ -1595,3 +1595,12 @@ def test_partition_md_keeps_words_and_numbers_whole_in_table_cells():
     assert table.text == "Item Price Desk, oak 20,00"
     assert table.metadata.text_as_html is not None
     assert "<td>Desk, oak</td><td>20,00</td>" in table.metadata.text_as_html
+
+
+@pytest.mark.parametrize("skip", [False, True])
+@pytest.mark.parametrize(
+    "text", ["Sizes (~~5) vs (~~6) kg", "Allow ~~5-~~10 minutes.", r"~~old\~~"]
+)
+def test_strikethrough_keeps_literal_markers(text: str, skip: bool):
+    (element,) = partition_md(text=text, languages=[""], skip_strikethrough=skip)
+    assert element.text == text
