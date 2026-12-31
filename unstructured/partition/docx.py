@@ -2638,8 +2638,9 @@ class _ListLabels:
             # -- Word also puts an invisible U+200C beside each letter, left out here --
             letters = _ARABIC_LETTERS[num_fmt]
             return letters[(value - 1) % 28] * ((value - 1) // 28 + 1)
-        if num_fmt in _KOREAN_LETTERS and 0 < value <= 14:
-            return _KOREAN_LETTERS[num_fmt][value - 1]
+        if num_fmt in _KOREAN_LETTERS and value > 0:
+            # -- after the 14th letter the standard repeats letters, but Word starts over --
+            return _KOREAN_LETTERS[num_fmt][(value - 1) % 14]
         if num_fmt in ("lowerRoman", "upperRoman") and 0 < value < 4000:
             roman = ""
             for numeral, size in _ROMAN_NUMERALS:
