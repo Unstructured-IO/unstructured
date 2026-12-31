@@ -184,7 +184,7 @@ MAPI_ID_PATTERN = r"[0-9]*\.[0-9]*\.[0-9]*\.[0-9]*;"
 
 # Date, time, timezone example: Fri, 26 Mar 2021 11:04:09 +1200
 EMAIL_DATETIMETZ_PATTERN = (
-    r"[A-Za-z]{3},\s\d{1,2}\s[A-Za-z]{3}\s\d{4}\s\d{2}:\d{2}:\d{2}\s[+-]\d{4}"
+    r"[A-Za-z]{3},(?:[ \t]+|\s)\d{1,2}\s[A-Za-z]{3}\s\d{4}\s\d{2}:\d{2}:\d{2}\s[+-]\d{4}"
 )
 EMAIL_DATETIMETZ_PATTERN_RE = re.compile(EMAIL_DATETIMETZ_PATTERN)
 

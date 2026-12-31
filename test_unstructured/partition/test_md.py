@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import pathlib
+import re
 import time
 from email.message import EmailMessage
 from typing import Any
@@ -9,7 +10,8 @@ from unittest.mock import PropertyMock, patch
 
 import markdown
 import pytest
-from markdown.blockprocessors import UListProcessor
+from markdown import Markdown
+from markdown.blockprocessors import BlockProcessor, ReferenceProcessor, UListProcessor
 from markdown.extensions import Extension
 from markdown.extensions.fenced_code import FencedCodeExtension
 from oxmsg.attachment import Attachment
@@ -1262,6 +1264,244 @@ def test_partition_md_tables_only_differs_from_default_for_code_fence():
     tables_only_els = partition_md(text=text, extensions=["tables"])
     assert default_el.category == ElementType.CODE_SNIPPET
     assert any(e.category == ElementType.TITLE for e in tables_only_els)
+
+
+# -- footnotes -----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        "Unaudited",
+        "Excludes the sale of the Pune office.",
+    ],
+)
+def test_partition_md_keeps_a_footnote_and_its_marker(note: str):
+    """A footnote of one word or URL was read as a link definition, so its text was lost."""
+    elements = partition_md(text=f"Revenue grew 12%[^1] this year.\n\n[^1]: {note}\n")
+
+    assert [e.text for e in elements] == ["Revenue grew 12%[^1] this year.", f"[^1]: {note}"]
+    assert all(e.metadata.link_urls is None for e in elements)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://example.com/annual-report.pdf",
+        "https://example.com/pkg/__init__.py",
+        "https://example.com/_static_/report.pdf",
+        "https://example.com/search?q=a*b*c&page=2",
+    ],
+)
+def test_partition_md_keeps_the_url_of_a_footnote_exactly_and_as_a_link(url: str):
+    elements = partition_md(text=f"Revenue grew 12%[^1] this year.\n\n[^1]: {url}\n")
+
+    assert [e.text for e in elements] == ["Revenue grew 12%[^1] this year.", f"[^1]: {url}"]
+    assert elements[0].metadata.link_urls is None
+    assert elements[1].metadata.link_urls == [url]
+
+
+@pytest.mark.parametrize("title", ["(accessed 2024)", '"Annual report"', "'Annual report'"])
+def test_partition_md_keeps_the_url_of_a_footnote_followed_by_a_title(title: str):
+    url = "https://example.com/pkg/__init__.py"
+
+    elements = partition_md(text=f"See the code[^1].\n\n[^1]: {url} {title}\n")
+
+    assert [e.text for e in elements] == ["See the code[^1].", f"[^1]: {url} {title}"]
+    assert elements[1].metadata.link_urls == [url]
+
+
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        # -- Python-Markdown leaves the backslash before a quote in the text --
+        (r'"The \"init\" module"', r'"The \"init\" module"'),
+        (r"'It\'s the module'", r"'It\'s the module'"),
+        (r"(see init\(\))", "(see init())"),
+    ],
+)
+def test_partition_md_keeps_the_url_of_a_footnote_with_escapes_in_its_title(
+    title: str, expected: str
+):
+    url = "https://example.com/pkg/__init__.py"
+
+    elements = partition_md(text=f"See the code[^1].\n\n[^1]: {url} {title}\n")
+
+    assert elements[1].text == f"[^1]: {url} {expected}"
+    assert elements[1].metadata.link_urls == [url]
+
+
+def test_partition_md_does_not_change_a_url_footnote_in_a_code_block():
+    text = "Write it like this:\n\n    [^1]: https://example.com/a\n"
+
+    assert partition_md(text=text)[-1].text == "[^1]: https://example.com/a"
+
+
+def test_partition_md_reads_footnotes_without_a_blank_line_between_them_as_one_element():
+    text = "Up[^1] and down[^2].\n\n[^1]: Unaudited\n[^2]: https://example.com/__q3__\n"
+
+    elements = partition_md(text=text)
+
+    assert [e.text for e in elements] == [
+        "Up[^1] and down[^2].",
+        "[^1]: Unaudited [^2]: https://example.com/__q3__",
+    ]
+    assert elements[1].metadata.link_urls == ["https://example.com/__q3__"]
+
+
+def test_partition_md_still_resolves_a_link_definition_next_to_a_footnote():
+    text = "See [the report][q3] and the note[^src].\n\n[^src]: Unaudited\n[q3]: https://example.com/q3\n"
+
+    elements = partition_md(text=text)
+
+    assert [e.text for e in elements] == [
+        "See the report and the note[^src].",
+        "[^src]: Unaudited",
+    ]
+    assert elements[0].metadata.link_urls == ["https://example.com/q3"]
+
+
+def test_partition_md_does_not_use_a_footnote_as_a_link_definition():
+    """A label that starts with "^" is a footnote, so `[report][^src]` is not a link to it."""
+    text = "See [report][^src].\n\n[^src]: https://example.com/report\n"
+
+    elements = partition_md(text=text)
+
+    assert [e.text for e in elements] == [
+        "See [report][^src].",
+        "[^src]: https://example.com/report",
+    ]
+    assert elements[0].metadata.link_urls is None
+    assert elements[1].metadata.link_urls == ["https://example.com/report"]
+
+
+@pytest.mark.parametrize("note", ["Unaudited", "https://example.com/__q3__", "Unaudited figures"])
+def test_partition_md_keeps_a_table_that_a_footnote_follows_directly(note: str):
+    text = f"Table 1: revenue\n| Region | Rev |\n|---|---|\n| EU | 5 |\n[^1]: {note}\n"
+
+    elements = partition_md(text=text)
+
+    assert elements[0].text == "Table 1: revenue"
+    assert elements[1].category == ElementType.TABLE
+    assert elements[1].text == f"Region Rev EU 5 [^1]: {note}"
+    assert "<td>EU</td>" in elements[1].metadata.text_as_html
+
+
+@pytest.mark.parametrize("note", ["Unaudited", "https://example.com/__q3__", "Unaudited figures"])
+def test_partition_md_keeps_a_list_that_a_footnote_follows_directly(note: str):
+    elements = partition_md(text=f"Drivers:\n- price\n- volume\n[^1]: {note}\n")
+
+    assert [e.text for e in elements] == ["Drivers:", "price", f"volume [^1]: {note}"]
+    assert [e.category for e in elements[1:]] == [ElementType.LIST_ITEM] * 2
+
+
+@pytest.mark.parametrize("note", ["Unaudited", "https://example.com/__q3__"])
+def test_partition_md_ends_a_table_at_a_short_footnote(note: str):
+    table = "| Region | Rev |\n|---|---|\n| EU | 5 |\n"
+    text = f"Table 1\n{table}[^1]: {note}\nTable 2\n{table}[^2]: {note}\nSales grew in Europe.\n"
+
+    elements = partition_md(text=text)
+
+    assert [e.text for e in elements] == [
+        "Table 1",
+        f"Region Rev EU 5 [^1]: {note}",
+        "Table 2",
+        f"Region Rev EU 5 [^2]: {note}",
+        "Sales grew in Europe.",
+    ]
+    assert [e.category == ElementType.TABLE for e in elements] == [False, True, False, True, False]
+
+
+def test_partition_md_ends_a_list_at_a_short_footnote():
+    text = "Steps:\n1. price\n2. volume\n[^1]: Unaudited\nNext:\n1. expansion\n"
+
+    elements = partition_md(text=text)
+
+    assert [e.text for e in elements] == [
+        "Steps:",
+        "price",
+        "volume [^1]: Unaudited",
+        "Next:",
+        "expansion",
+    ]
+
+
+def test_partition_md_ends_a_table_at_a_short_footnote_before_a_longer_one():
+    table = "| Region | Rev |\n|---|---|\n| EU | 5 |\n"
+    notes = "[^1]: Unaudited\n[^2]: Estimate\n[^3]: Excludes the Pune office.\n"
+
+    with_sentence = partition_md(text=f"Table 1\n{table}{notes}Sales grew in Europe.\n")
+    with_table = partition_md(text=f"Table 1\n{table}{notes}Table 2\n{table}")
+
+    assert [e.text for e in with_sentence] == [
+        "Table 1",
+        "Region Rev EU 5 [^1]: Unaudited [^2]: Estimate",
+        "[^3]: Excludes the Pune office. Sales grew in Europe.",
+    ]
+    assert [e.text for e in with_table] == [
+        "Table 1",
+        "Region Rev EU 5 [^1]: Unaudited [^2]: Estimate",
+        "[^3]: Excludes the Pune office. Table 2",
+        "Region Rev EU 5",
+    ]
+
+
+def test_partition_md_ends_a_list_at_a_short_footnote_before_a_longer_one():
+    text = (
+        "Steps:\n1. price\n2. volume\n"
+        "[^1]: Unaudited\n[^2]: Excludes the Pune office.\nNext:\n1. expansion\n"
+    )
+
+    elements = partition_md(text=text)
+
+    assert [e.text for e in elements] == [
+        "Steps:",
+        "price",
+        "volume [^1]: Unaudited",
+        "[^2]: Excludes the Pune office. Next:",
+        "expansion",
+    ]
+
+
+def test_partition_md_footnotes_extension_still_applies_when_requested():
+    text = "Revenue grew[^1].\n\n[^1]: Unaudited\n"
+
+    elements = partition_md(text=text, extensions=["footnotes"])
+
+    assert elements[0].metadata.link_urls == ["#fn:1"]
+    assert elements[1].category == ElementType.LIST_ITEM
+    assert elements[1].text.startswith("Unaudited")
+
+
+def test_partition_md_keeps_a_reference_processor_from_a_caller_supplied_extension():
+    class NoReferences(BlockProcessor):
+        def test(self, parent: Any, block: str) -> bool:
+            return False
+
+    class NoReferencesExtension(Extension):
+        def extendMarkdown(self, md: Markdown) -> None:
+            md.parser.blockprocessors.register(NoReferences(md.parser), "reference", 15)
+
+    elements = partition_md(text="[q3]: Unaudited\n", extensions=[NoReferencesExtension()])
+
+    assert [e.text for e in elements] == ["[q3]: Unaudited"]
+
+
+def test_partition_md_keeps_a_configured_reference_processor_from_a_caller_supplied_extension():
+    class BraceReferencesExtension(Extension):
+        """Reads link definitions like `{id}: url`, at a priority of its own."""
+
+        def extendMarkdown(self, md: Markdown) -> None:
+            processor = ReferenceProcessor(md.parser)
+            processor.RE = re.compile(r"^{([^{}]*)}:[ ]*([^\s]+)()()()()$", re.MULTILINE)
+            md.parser.blockprocessors.register(processor, "reference", 18)
+
+    text = "See [the report][q3].\n\n{q3}: https://example.com/q3\n"
+
+    elements = partition_md(text=text, extensions=[BraceReferencesExtension()])
+
+    assert [e.text for e in elements] == ["See the report."]
+    assert elements[0].metadata.link_urls == ["https://example.com/q3"]
 
 
 # -- encoding -------------------------------------------------------------------------------------
