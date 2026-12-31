@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Mapping, Sequence, Type
+from typing import Any, Iterable, Iterator, Mapping, Sequence, Type, TypeVar
 
 from bs4 import BeautifulSoup, Comment, Tag
 
@@ -17,6 +17,8 @@ from unstructured.partition.common.metadata import (
     HEADING_TAGS,
     category_depth_from_html_tag,
 )
+
+T = TypeVar("T")
 
 RECURSION_LIMIT = 50
 # -- the values of any CSS property, and of `all`, which sets them all --
@@ -39,24 +41,40 @@ CSS_DISPLAY_ROLES = {
 }
 CSS_DISPLAY_COMBINATIONS = ("fo", "io", "lo", "fl", "flo")
 # -- a function whose result is not known here, so a value that has one does not count as hidden --
-CSS_SUBSTITUTION_RE = re.compile(r"(?<![\w-])(var|env|attr|if|--[\w-]+)\(")
-# -- the parts of a `style` attribute in which a semicolon does not end a declaration, then any
-# -- other character. A string also ends at a line break, and what is not closed runs to the end.
-# -- Each part matches however it ends, also with a lone backslash, and never backtracks. Otherwise
-# -- the text after it would be read again from every `url(`, which is slow in a long attribute. --
+CSS_SUBSTITUTION_RE = re.compile(r"var|env|attr|if|--.+")
+# -- More than the longest word, name or value above has, once its escapes are resolved. What is
+# -- longer is cut, because it cannot be one of them. --
+CSS_MAX_LENGTH = 40
+# -- The parts of a `style` attribute. A comment counts as white space. A string also ends at a line
+# -- break, and what is not closed runs to the end. Each part matches however it ends, also with a
+# -- lone backslash, and never backtracks. Otherwise the text after it would be read again from
+# -- every `url(`, which is slow in a long attribute. --
 CSS_TOKEN_RE = re.compile(
-    r"""(?P<comment>/\*(?:[^*]|\*(?!/))*+(?:\*/|\Z))
+    r"""(?P<space>(?:[ \t\n]|/\*(?:[^*]|\*(?!/))*+(?:\*/|\Z))++)
     |(?P<text>
         "(?:[^"\\\n]|\\.)*+(?:"|(?=\n)|\\?\Z)
         |'(?:[^'\\\n]|\\.)*+(?:'|(?=\n)|\\?\Z)
-        |(?<![\w-])url\([ \t\n]*+(?!["'])(?:[^)\\]|\\.)*+(?:\)|\\?\Z)
+        |url\([ \t\n]*+(?!["'])(?:[^)\\]|\\.)*+(?:\)|\\?\Z)
     )
-    |\\.
+    |(?P<word>(?:[\w-]|\\(?:[0-9a-f]{1,6}[ \t\n]?|[^0-9a-f\n]))++)
     |.""",
     re.DOTALL | re.IGNORECASE | re.VERBOSE,
 )
-CSS_ESCAPE_RE = re.compile(r"\\(?:([0-9a-f]{1,6})[ \t\n]?|([^\n]))", re.IGNORECASE)
-CSS_WHITESPACE = " \t\n"
+CSS_ESCAPE_RE = re.compile(r"\\(?:([0-9a-f]{1,6})[ \t\n]?|(.))", re.IGNORECASE | re.DOTALL)
+# -- The tags in which MathML and SVG can hold HTML again, and the ones that end a formula or a
+# -- drawing when they come up in it. See "integration point" in the HTML specification. --
+HTML_INTEGRATION_POINTS = {
+    "math": frozenset(("mi", "mo", "mn", "ms", "mtext")),
+    "svg": frozenset(("foreignobject", "desc", "title")),
+}
+HTML_BREAKOUT_TAGS = frozenset(
+    (
+        *("b", "big", "blockquote", "body", "br", "center", "code", "dd", "div", "dl", "dt", "em"),
+        *("embed", "h1", "h2", "h3", "h4", "h5", "h6", "head", "hr", "i", "img", "li", "listing"),
+        *("menu", "meta", "nobr", "ol", "p", "pre", "ruby", "s", "small", "span", "strong"),
+        *("strike", "sub", "sup", "table", "tt", "u", "ul", "var"),
+    )
+)
 STRIKETHROUGH_TAGS = ("s", "strike", "del")
 
 
@@ -552,9 +570,17 @@ def remove_tags_from_html_content(
 
 def remove_hidden_tags_from_html_content(html_content: str) -> str:
     """Remove the tags that are not displayed, with their contents."""
-    # -- a browser ignores an attribute that the tag already has --
-    soup = BeautifulSoup(html_content, "html.parser", on_duplicate_attribute="ignore")
-    hidden_tags = soup.find_all(lambda tag: is_hidden(tag.name, tag.attrs))
+
+    def on_duplicate_attribute(attributes: dict[str, Any], name: str, value: str) -> None:
+        # -- A browser keeps the first one, which decides what is hidden. For the rest, such as the
+        # -- `class` of a page, keep the last one like the other passes over this HTML. --
+        if name not in ("style", "hidden"):
+            attributes[name] = value
+
+    soup = BeautifulSoup(html_content, "html.parser", on_duplicate_attribute=on_duplicate_attribute)
+    hidden_tags = list(
+        iter_hidden((tag, tag.parent, tag.name, tag.attrs) for tag in soup.find_all(True))
+    )
     if not hidden_tags:
         return html_content
 
@@ -565,20 +591,50 @@ def remove_hidden_tags_from_html_content(html_content: str) -> str:
     return str(soup)
 
 
-def is_hidden(tag_name: str, attributes: Mapping[str, Any]) -> bool:
+def iter_hidden(nodes: Iterable[tuple[T, Any, str, Mapping[str, Any]]]) -> Iterator[T]:
+    """The elements that are hidden by their own attributes. See `is_hidden()`.
+
+    Args:
+        nodes: Every element of a document in document order, each with its parent, its lowercase
+            tag name and its attributes.
+    """
+    # -- The elements that have MathML or SVG as children, by id, with the one that it is. Holding
+    # -- the element keeps lxml from using its id again. --
+    foreign_parents: dict[int, tuple[T, str]] = {}
+    for element, parent, tag_name, attributes in nodes:
+        _, language = foreign_parents.get(id(parent), (None, ""))
+        if tag_name in HTML_BREAKOUT_TAGS:
+            language = ""
+        elif not language and tag_name in HTML_INTEGRATION_POINTS:
+            language = tag_name
+
+        if language:
+            holds_html = tag_name in HTML_INTEGRATION_POINTS[language] or (
+                tag_name == "annotation-xml"
+                and (attributes.get("encoding") or "").lower()
+                in ("text/html", "application/xhtml+xml")
+            )
+            if not holds_html:
+                foreign_parents[id(element)] = (element, language)
+
+        if is_hidden(tag_name, attributes, is_foreign=bool(language)):
+            yield element
+
+
+def is_hidden(tag_name: str, attributes: Mapping[str, Any], *, is_foreign: bool = False) -> bool:
     """True when a tag's own attributes keep it, and everything in it, from being displayed.
 
     That is an inline `display: none`, or the `hidden` attribute without an inline `display` that
     overrides it. `<html>` and `<body>` never count, because a page that hides one of them shows it
     again with a script. Neither does `hidden="until-found"`, which is for text that the reader can
-    open or search for, like that of a closed `<details>`.
+    open or search for, like that of a closed `<details>`. `hidden` is an HTML attribute, without
+    effect on the MathML and SVG tags of a formula or a drawing (`is_foreign`).
     """
     if tag_name in ("html", "body"):
         return False
     if display := _inline_display(attributes.get("style") or ""):
         return display == "none"
-    # -- `hidden` is an HTML attribute, without effect on a formula or a drawing --
-    if "hidden" not in attributes or tag_name in ("math", "svg"):
+    if "hidden" not in attributes or is_foreign:
         return False
     return (attributes["hidden"] or "").lower() != "until-found"
 
@@ -586,14 +642,14 @@ def is_hidden(tag_name: str, attributes: Mapping[str, Any]) -> bool:
 def _inline_display(style: str) -> str:
     """The value of `display` in a `style` attribute, or an empty string when it has none."""
     display, is_important = "", False
-    for name, *rest in _css_declarations(style):
+    for name, *rest in _iter_css_declarations(style):
         if name not in ("display", "all") or not rest:
             continue
         value, *priority = rest
         # -- a browser ignores a declaration that is not valid --
         is_valid = (
             value in CSS_WIDE_VALUES
-            or CSS_SUBSTITUTION_RE.search(value)
+            or value == "var()"
             or (name == "display" and _is_css_display(value))
         )
         if not is_valid or priority not in ([], ["important"]):
@@ -611,45 +667,65 @@ def _is_css_display(value: str) -> bool:
     words = value.split(" ")
     if len(words) == 1:
         return CSS_DISPLAY_RE.fullmatch(value) is not None
+    if len(words) > 3:
+        return False
     roles = sorted(CSS_DISPLAY_ROLES.get(word, "?") for word in words)
     return "".join(roles) in CSS_DISPLAY_COMBINATIONS
 
 
-def _css_declarations(style: str) -> list[list[str]]:
-    """Split a `style` attribute into declarations, each into its name, value and priority.
+def _iter_css_declarations(style: str) -> Iterator[list[str]]:
+    """The declarations of a `style` attribute, each as its name, its value and its priority.
 
-    A `;`, `:` or `!` only counts outside a string, a comment, a `url()`, an escape and a pair of
-    brackets. The contents of strings and `url()` are left out.
+    They are lowercase, with one space between words. A `;`, `:` or `!` only counts outside a
+    string, a comment, a `url()`, an escape and a pair of brackets, whose contents are left out. A
+    value that has a CSS function like `var()` anywhere is just "var()".
+
+    The attribute can be long and written to do harm, so only one short declaration is kept at a
+    time.
     """
-    declarations: list[list[list[str]]] = [[[]]]
-    closers: list[str] = []
-    for match in CSS_TOKEN_RE.finditer(re.sub(r"\r\n?|\f", "\n", style)):
-        token, parts = match.group(), declarations[-1]
-        if not closers:
+    parts, closers, word = [""], bytearray(), ""
+    style = style.replace("\r\n", "\n").replace("\r", "\n").replace("\f", "\n")
+    for match in CSS_TOKEN_RE.finditer(style):
+        kind, previous_word, word = match.lastgroup, word, ""
+        if kind == "word":
+            # -- an escape takes up to 8 characters --
+            end = min(match.end(), match.start() + 8 * CSS_MAX_LENGTH)
+            token = word = _unescape_css(style[match.start() : end]).lower()
+        else:
+            token = {"space": " ", "text": '""'}.get(kind or "") or match.group()
+
+        if token == "(" and CSS_SUBSTITUTION_RE.fullmatch(previous_word):
+            parts[-1] = "var()"
+        elif not closers:
             if token == ";":
-                declarations.append([[]])
+                yield [part.strip(" ") for part in parts]
+                parts = [""]
                 continue
             if token == (":" if len(parts) == 1 else "!"):
-                parts.append([])
+                # -- a fourth part already makes it not valid --
+                if len(parts) < 4:
+                    parts.append("")
                 continue
+            if parts[-1] != "var()" and len(parts[-1]) < CSS_MAX_LENGTH:
+                parts[-1] += token
+
         if token in ("(", "[", "{"):
-            closers.append({"(": ")", "[": "]", "{": "}"}[token])
-        elif closers and token == closers[-1]:
+            closers.append(ord({"(": ")", "[": "]", "{": "}"}[token]))
+        elif closers and token == chr(closers[-1]):
             closers.pop()
-        # -- a comment separates the words around it --
-        parts[-1].append(" " if match["comment"] else '""' if match["text"] else token)
-    return [[_css_words("".join(part)) for part in parts] for parts in declarations]
+    yield [part.strip(" ") for part in parts]
 
 
-def _css_words(text: str) -> str:
-    """Lowercase words separated by one space, with CSS escapes like `n\\6f ne` resolved."""
+def _unescape_css(word: str) -> str:
+    """A CSS word with escapes like `n\\6f ne` resolved."""
 
     def unescape(match: re.Match[str]) -> str:
         code = int(match[1], 16) if match[1] else ord(match[2])
-        # -- an escaped space does not separate words --
-        return chr(code) if 0x20 < code <= 0x10FFFF else "\ufffd"
+        char = chr(code) if 0 < code <= 0x10FFFF else ""
+        # -- an escaped space or bracket is a character like any other, and in no known word --
+        return char if re.fullmatch(r"[\w-]", char) else "\ufffd"
 
-    return re.sub(r"[ \t\n]+", " ", CSS_ESCAPE_RE.sub(unescape, text.strip(CSS_WHITESPACE))).lower()
+    return CSS_ESCAPE_RE.sub(unescape, word)
 
 
 def remove_empty_divs_from_html_content(html_content: str) -> str:

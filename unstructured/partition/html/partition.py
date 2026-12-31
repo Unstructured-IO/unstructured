@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 from functools import cached_property
+from itertools import islice
 from typing import IO, Any, Callable, Iterator, List, Literal, Optional, cast
 
 from lxml import etree
@@ -25,7 +26,7 @@ from unstructured.partition.html.parser import (
 )
 from unstructured.partition.html.transformations import (
     STRIKETHROUGH_TAGS,
-    is_hidden,
+    iter_hidden,
     ontology_to_unstructured_elements,
     parse_html_to_ontology,
     remove_tags_from_html_content,
@@ -361,9 +362,14 @@ class _HtmlPartitioner:
         # -- keep: the MathML or the visual rendering of a KaTeX formula, or a `<main>`. The parser
         # -- makes tag names lowercase, so no tag of the page can be named "HIDDEN". --
         if self._opts.skip_hidden_content:
-            for element in root.iter("*"):
-                if is_hidden(element.tag, element.attrib):
-                    element.tag = "HIDDEN"
+            for element in iter_hidden((e, e.getparent(), e.tag, e.attrib) for e in root.iter("*")):
+                # -- `Math._latex` reads a formula from its TeX source. No page displays that, so
+                # -- hiding it does not hide the formula. --
+                if element.tag == "annotation" and [
+                    ancestor.tag for ancestor in islice(element.iterancestors(), 2)
+                ] == ["semantics", "math"]:
+                    continue
+                element.tag = "HIDDEN"
             etree.strip_elements(root, "HIDDEN", with_tail=False)
 
         Math._normalize_katex(root)

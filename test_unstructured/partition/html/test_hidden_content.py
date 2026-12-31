@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import io
 import time
+import tracemalloc
 from typing import Any, Literal
 
 import pytest
 
 from unstructured.partition.email import partition_email
 from unstructured.partition.html import partition_html
+from unstructured.partition.html.transformations import is_hidden
 
 both_parsers = pytest.mark.parametrize("version", ["v1", "v2"])
 
@@ -146,6 +148,38 @@ def test_skip_hidden_content_reads_a_long_style_that_is_not_closed_once(
     assert time.perf_counter() - start < 5
 
 
+LONG_STYLES = [
+    pytest.param("x:;" * 100_000 + "display:none", id="many-declarations"),
+    pytest.param("display:none;display:" + "a " * 150_000, id="many-words"),
+    pytest.param("display:none;display:" + "a" * 300_000, id="long-word"),
+    pytest.param("display:none;" + "a" * 300_000, id="long-name"),
+    pytest.param("display:none" + "!" * 300_000 + ";display:none", id="many-priorities"),
+    pytest.param("display:none;display:" + "(" * 300_000, id="many-brackets"),
+    pytest.param("display:none;display:" + r"\61 " * 75_000, id="many-escapes"),
+]
+
+
+@both_parsers
+@pytest.mark.parametrize("style", LONG_STYLES)
+def test_skip_hidden_content_reads_a_long_style(version: Literal["v1", "v2"], style: str):
+    html = f'<p style="{style}">Draft.</p><p>Final.</p>'
+
+    assert _text(html, version, skip_hidden_content=True) == "Final."
+
+
+@pytest.mark.parametrize("style", LONG_STYLES)
+def test_is_hidden_uses_little_memory_for_a_long_style(style: str):
+    tracemalloc.start()
+    try:
+        assert is_hidden("p", {"style": style})
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    # -- much less than the attribute itself, whatever it has; an open bracket takes one byte --
+    assert peak < 1.5 * len(style)
+
+
 @both_parsers
 def test_hidden_content_is_kept_by_default(version: Literal["v1", "v2"]):
     html = '<p style="display:none">Closed tab.</p><p hidden>Draft.</p><p>Open tab.</p>'
@@ -258,13 +292,80 @@ def test_skip_hidden_content_keeps_the_first_repeated_attribute_with_other_optio
         assert "Draft." not in text
 
 
-def test_skip_hidden_content_keeps_a_formula_because_hidden_is_an_html_attribute():
+@pytest.mark.parametrize(
+    ("math_attributes", "annotation_attributes"),
+    [("hidden", ""), ("", "hidden"), ("", 'style="display:none"')],
+)
+def test_skip_hidden_content_keeps_a_formula_that_the_page_displays(
+    math_attributes: str, annotation_attributes: str
+):
     html = (
-        "<p>Area: <math hidden><semantics><mrow><mi>x</mi></mrow>"
-        '<annotation encoding="application/x-tex">y^2</annotation></semantics></math></p>'
+        f"<p>Area: <math {math_attributes}><semantics><mrow><mi>x</mi></mrow>"
+        f'<annotation {annotation_attributes} encoding="application/x-tex">y^2</annotation>'
+        "</semantics></math></p>"
     )
 
     assert _text(html, skip_hidden_content=True) == "Area: y^2"
+
+
+@pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        # -- `hidden` has no effect on a tag of MathML or SVG, and `display` has --
+        ("<math><mrow hidden><mi>Final.</mi></mrow></math>", "Final."),
+        ("<svg><text hidden>Final.</text></svg>", "Final."),
+        ('<math><mi>Final.</mi><mi style="display:none">Draft.</mi></math>', "Final."),
+        # -- it has on the HTML that these can hold --
+        ("<math><mtext><span hidden>Draft.</span>Final.</mtext></math>", "Final."),
+        ("<svg><foreignObject><b hidden>Draft.</b>Final.</foreignObject></svg>", "Final."),
+        (
+            '<math><annotation-xml encoding="text/html"><section hidden>Draft.</section>Final.'
+            "</annotation-xml></math>",
+            "Final.",
+        ),
+        # -- which are not the same in MathML as in SVG --
+        ("<math><title><section hidden>Final.</section></title></math>", "Final."),
+        # -- and on an HTML tag that ends the formula --
+        ("<math><mrow><span hidden>Draft.</span><mi>Final.</mi></mrow></math>", "Final."),
+    ],
+)
+def test_skip_hidden_content_applies_hidden_only_to_html_tags(html: str, expected: str):
+    assert _text(f"<p>{html}</p>", "v2", skip_hidden_content=True).strip() == expected
+
+
+@both_parsers
+@pytest.mark.parametrize("attributes", ["hidden", 'style="display:none"'])
+def test_skip_hidden_content_removes_an_annotation_outside_a_formula(
+    version: Literal["v1", "v2"], attributes: str
+):
+    html = f"<p><annotation {attributes}>Draft.</annotation>Final.</p>"
+
+    assert _text(html, version, skip_hidden_content=True).strip() == "Final."
+
+
+def test_skip_hidden_content_removes_an_undisplayed_annotation_in_v2():
+    """This parser does not read the formula from it."""
+    html = (
+        "<p>Area: <math><semantics><mi>x</mi>"
+        '<annotation style="display:none">Draft.</annotation></semantics></math></p>'
+    )
+
+    assert "Draft." not in _text(html, "v2", skip_hidden_content=True)
+
+
+@pytest.mark.parametrize("options", [{}, {"skip_strikethrough": True}])
+@pytest.mark.parametrize("other", ["", "<p hidden>Draft.</p>"])
+def test_skip_hidden_content_finds_a_page_that_repeats_its_class(
+    options: dict[str, bool], other: str
+):
+    """The page is found by its last class, whether or not something in it is hidden."""
+    html = f'<div class="Other" class="Page"><p>Final.</p>{other}</div>'
+
+    elements = partition_html(
+        text=html, html_parser_version="v2", skip_hidden_content=True, **options
+    )
+
+    assert [e.text for e in elements if e.text] == ["Final."]
 
 
 def test_skip_hidden_content_removes_the_only_page_in_v2():
