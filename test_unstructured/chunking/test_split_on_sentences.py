@@ -8,7 +8,14 @@ from typing import Any, Callable
 import pytest
 
 from test_unstructured.unit_utils import Mock
-from unstructured.chunking.base import SENTENCE_LOOKBACK_MAX_CHARS, ChunkingOptions, _TextSplitter
+from unstructured.chunking.base import (
+    SENTENCE_BLOCK_CHARS,
+    SENTENCE_BLOCK_CONTEXT_CHARS,
+    SENTENCE_LOOKAHEAD_CHARS,
+    SENTENCE_LOOKBACK_MAX_CHARS,
+    ChunkingOptions,
+    _TextSplitter,
+)
 from unstructured.chunking.basic import chunk_elements, iter_chunk_elements
 from unstructured.chunking.by_page import chunk_by_page, iter_chunk_by_page
 from unstructured.chunking.dispatch import chunk
@@ -412,7 +419,92 @@ def test_the_text_examined_for_a_split_does_not_grow_with_the_text_that_follows(
     fragment, _ = split(f"{PROSE} " * 1_000)
 
     assert _ends_sentence(fragment)
-    assert sum(examined) < 1_000
+    assert examined == [SENTENCE_BLOCK_CHARS + SENTENCE_LOOKAHEAD_CHARS]
+
+
+VARIED_SENTENCES = [
+    *SENTENCES,
+    "Revenue in the U.K. fell by approx. 2% in Q3.",
+    "The plan has three steps: 1. collect the data, 2. clean it, 3. report.",
+    "Section 5. covers payment, and Invoice No. 4471. is due in Jan. 2027.",
+    "Why did it happen?",
+    "This sentence is long because it keeps going with words that carry no punctuation at all "
+    "for a good while before it finally comes to an end.",
+    "Wow!",
+]
+
+
+def _varied_text(n_chars: int) -> str:
+    sentences: list[str] = []
+    i = 0
+    while sum(len(t) + 1 for t in sentences) < n_chars:
+        sentences.append(VARIED_SENTENCES[i % len(VARIED_SENTENCES)])
+        i += 1
+    return " ".join(sentences)
+
+
+@pytest.mark.parametrize(
+    ("limits", "overlap"),
+    [
+        ({"max_characters": 25}, 0),
+        ({"max_characters": 25}, 6),
+        ({"max_characters": 500}, 0),
+        ({"max_characters": 500}, 40),
+        ({"max_tokens": 8, "tokenizer": "cl100k_base"}, 0),
+        ({"max_tokens": 120, "tokenizer": "cl100k_base"}, 10),
+    ],
+)
+def test_the_sentence_model_examines_each_part_of_a_long_element_about_once(
+    monkeypatch: pytest.MonkeyPatch, limits: dict[str, Any], overlap: int
+):
+    if "tokenizer" in limits:
+        tiktoken = pytest.importorskip("tiktoken")
+        encoder = tiktoken.get_encoding("cl100k_base")
+
+        def size(text: str) -> int:
+            return len(encoder.encode(text))
+
+        limit = limits["max_tokens"]
+    else:
+        size, limit = len, limits["max_characters"]
+    text = _varied_text(30_000)
+    examined: list[int] = []
+    sentence_ends = tokenize.sentence_ends
+
+    def spy(window: str) -> list[int]:
+        examined.append(len(window))
+        return sentence_ends(window)
+
+    monkeypatch.setattr(tokenize, "sentence_ends", spy)
+
+    chunks = _texts(
+        chunk_elements([Text(text)], overlap=overlap, split_on_sentences=True, **limits)
+    )
+
+    # -- the model is run once per block, never once per chunk --
+    n_blocks = len(text) // SENTENCE_BLOCK_CHARS + 1
+    assert len(chunks) > n_blocks
+    assert len(examined) <= n_blocks
+    per_block = SENTENCE_BLOCK_CHARS + SENTENCE_BLOCK_CONTEXT_CHARS + SENTENCE_LOOKAHEAD_CHARS
+    assert sum(examined) <= n_blocks * per_block
+    # -- size limits hold and the chunks move forward through the text, losing nothing --
+    assert all(size(c) <= limit for c in chunks)
+    position = 0
+    for piece in chunks:
+        if overlap and position:
+            # -- skip the overlap repeated from the previous chunk --
+            body_start = next(
+                (i for i in range(len(piece) + 1) if text.startswith(piece[i:].lstrip(), position)),
+                None,
+            )
+            assert body_start is not None
+            body = piece[body_start:].lstrip()
+        else:
+            body = piece
+        assert text.startswith(body, position)
+        position += len(body)
+        position += len(text) - position - len(text[position:].lstrip())
+    assert position == len(text)
 
 
 def test_it_looks_further_back_only_when_the_last_sentence_is_long(monkeypatch: pytest.MonkeyPatch):
