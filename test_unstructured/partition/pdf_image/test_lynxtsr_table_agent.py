@@ -21,7 +21,8 @@ from unstructured_inference.inference.layout import PageLayout
 from unstructured_inference.inference.layoutelement import LayoutElements
 from unstructured_inference.models import tables
 
-from unstructured.documents.elements import ElementType
+from unstructured.chunking.basic import chunk_elements
+from unstructured.documents.elements import ElementMetadata, ElementType, Table
 from unstructured.partition.pdf_image import lynxtsr_table_agent, ocr
 from unstructured.partition.pdf_image.lynxtsr_table_agent import (
     LynxTSRTableAgent,
@@ -146,6 +147,36 @@ def _grid(rows, *merged):
 )
 def test_header_rows_are_told_from_the_merged_cells(cells, expected):
     assert _count_header_rows(cells) == expected
+
+
+@pytest.mark.parametrize(
+    ("chunking_args", "first_row_is_repeated"),
+    [({}, True), ({"repeat_table_headers": False}, False)],
+)
+def test_chunks_of_a_table_without_a_header(fake_lynxtsr, chunking_args, first_row_is_repeated):
+    """The first row of data is marked as a header, so chunking repeats it by default."""
+    names = ["Filter", "Belt", "Pump", "Hose", "Valve", "Clamp", "Gasket", "Motor", "Fan", "Shaft"]
+    rows = [(name, str(310 + i)) for i, name in enumerate(names)]
+    boxes = [(100 * c, 20 * r, 100 * c + 100, 20 * r + 20) for r in range(10) for c in range(2)]
+    fake_lynxtsr.TableReader.return_value.read.return_value = _Table(
+        [_Cell(i // 2, i % 2, 1, 1, box) for i, box in enumerate(boxes)]
+    )
+    words = [
+        (text, (x0 + 10, y0 + 4, x0 + 60, y0 + 16))
+        for text, (x0, y0, _, _) in zip([text for row in rows for text in row], boxes)
+    ]
+    cells = LynxTSRTableAgent().predict(Image.new("RGB", (200, 200)), ocr_tokens=_tokens(words))
+    table = Table(
+        " ".join(text for text, _ in words),
+        metadata=ElementMetadata(text_as_html=tables.cells_to_html(cells)),
+    )
+
+    chunks = chunk_elements([table], max_characters=50, **chunking_args)
+
+    assert len(chunks) > 1
+    assert chunks[0].text.startswith("Filter 310")
+    assert all(("Filter 310" in chunk.text) is first_row_is_repeated for chunk in chunks[1:])
+    assert all(any(name in chunk.text for chunk in chunks) for name in names)
 
 
 def test_predict_keeps_the_grid_when_there_is_no_text(fake_lynxtsr):

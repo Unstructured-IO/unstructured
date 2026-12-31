@@ -84,7 +84,9 @@ class ENVConfig:
     def TABLE_STRUCTURE_MODEL(self) -> str:
         """model that finds the rows, columns and merged cells of a table in the `hi_res` strategy
 
-        `table-transformer` is the default; `lynxtsr` needs the `unstructured[lynxtsr]` extra
+        `table-transformer` is the default; `lynxtsr` needs the `unstructured[lynxtsr]` extra.
+        `lynxtsr` marks the first row as a header also in a table without one, and chunking then
+        repeats that row unless `repeat_table_headers=False` is passed.
         """
         return self._get_string("TABLE_STRUCTURE_MODEL", TABLE_STRUCTURE_MODEL_TATR)
 

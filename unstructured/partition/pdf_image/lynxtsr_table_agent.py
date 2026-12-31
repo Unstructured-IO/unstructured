@@ -19,7 +19,9 @@ class LynxTSRTableAgent:
     reads the text, and each token goes to a cell by the same overlap rule.
 
     LynxTSR does not predict which rows are headers, so they are told from the merged cells: see
-    `_count_header_rows`.
+    `_count_header_rows`. In a table without a header, the first row of data is marked as one. When
+    such a table is split into chunks, `repeat_table_headers=True` (the default) repeats that row in
+    every later chunk. Pass `repeat_table_headers=False` to keep it in the first chunk only.
 
     The model is two ONNX files, `eyes_splitter.onnx` (44 MB) and `head.onnx` (4 MB), trained and
     published by the author of LynxTSR under Apache-2.0, like the package:
