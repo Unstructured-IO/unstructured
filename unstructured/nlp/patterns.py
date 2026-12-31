@@ -100,9 +100,12 @@ NON_NEWLINE_WHITESPACE = r"[^\S\n\r]*"
 # Indentation is deliberately NOT consumed here -- that would make `.match()` strip a
 # leading "  - item" while leaving "  \u25cf item" alone, an asymmetry between glyph
 # classes. BULLET_SPLIT_RE_0W below handles indentation for the splitting path.
+#
+# No bullet glyph may follow the bullet, so "•- 5 °C" is left alone. `▪` may: it is text there.
+_GLYPHS_NOT_AFTER_A_BULLET = "|".join(b for b in UNICODE_BULLETS if b != "\u25aa")
 UNICODE_BULLETS_RE = re.compile(
     f"(?:(?:{UNAMBIGUOUS_BULLETS_PATTERN})|(?:(?:(?<=\\n)|\\A){QUALIFIED_AMBIGUOUS_BULLET}))"
-    f"(?!{BULLETS_PATTERN})",
+    f"(?!{_GLYPHS_NOT_AFTER_A_BULLET})",
 )
 # zero-width positive lookahead so bullet characters will not be removed when using
 # .split(). Retained for backwards compatibility; prefer BULLET_SPLIT_RE_0W, which does

@@ -570,6 +570,20 @@ def test_partition_text_does_not_mistake_signs_for_bullets(
             [ListItem("Home \u25aa About"), ListItem("Contact")],
         ),
         ("\u2022 a\n  \u25aa b\n  \u25aa c", [ListItem("a"), ListItem("b"), ListItem("c")]),
+        # -- right after another bullet it is the text of that item --
+        ("\u2022\u25aa item", [ListItem("\u25aa item")]),
+        (
+            "\u2022\u25aa milk\n\u2022\u25aa bread",
+            [ListItem("\u25aa milk"), ListItem("\u25aa bread")],
+        ),
+        (
+            "\u2022\u25aa two bottles of fresh whole milk\n"
+            "\u2022\u25aa one large loaf of rye bread",
+            [
+                ListItem("\u25aa two bottles of fresh whole milk"),
+                ListItem("\u25aa one large loaf of rye bread"),
+            ],
+        ),
         (
             "Ingredients\n\u25aa milk\n\u25aa bread",
             [Title("Ingredients"), ListItem("milk"), ListItem("bread")],

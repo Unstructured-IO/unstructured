@@ -29,6 +29,8 @@ def test_clean_non_ascii_chars(text, expected):
     [
         ("● An excellent point!", "An excellent point!"),
         ("▪ An excellent point!", "An excellent point!"),
+        ("•▪ item", "▪ item"),
+        ("•- 5 °C", "•- 5 °C"),
         ("● An excellent point! ●●●", "An excellent point! ●●●"),
         ("An excellent point!", "An excellent point!"),
         ("Morse code! ●●●", "Morse code! ●●●"),
