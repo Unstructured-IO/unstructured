@@ -502,7 +502,8 @@ class DocxPartitionerOptions:
             _paragraph_text(Paragraph(text_p, None))  # pyright: ignore[reportArgumentType]
             for p in paragraphs
             for text_p in _iter_with_text_box_paragraphs(
-                _prepared_box_table_paragraph(p) if p in box_table_anchors else p
+                _prepared_box_table_paragraph(p) if p in box_table_anchors else p,
+                include_box_tables=p in box_table_anchors,
             )
         )
         return " ".join(text for text in texts if text.strip())
@@ -2221,6 +2222,8 @@ def _iter_table_paragraphs(tbl: CT_Tbl) -> Iterator[CT_P]:
     """Generate each cell paragraph in `tbl` (including nested tables) and its text boxes."""
     for tr in tbl.iterchildren(qn("w:tr")):
         for tc in tr.iterchildren(qn("w:tc")):
+            if tc.vMerge == "continue":
+                continue
             for block in tc.iterchildren(qn("w:p"), qn("w:tbl")):
                 if isinstance(block, CT_Tbl):
                     yield from _iter_table_paragraphs(block)
@@ -2229,7 +2232,7 @@ def _iter_table_paragraphs(tbl: CT_Tbl) -> Iterator[CT_P]:
 
 
 def _iter_paragraph_texts(p: CT_P) -> Iterator[str]:
-    """Generate the text of `p`, then that of each paragraph and table cell in its text boxes.
+    """Generate the text of `p`, then that of each paragraph in its text boxes.
 
     It is the text of `_paragraph_text()`, with a space added where the text of an inline shape
     would otherwise join the word before or after it.
@@ -2246,19 +2249,19 @@ def _iter_paragraph_texts(p: CT_P) -> Iterator[str]:
         yield text
 
 
-def _iter_with_text_box_paragraphs(p: CT_P) -> Iterator[CT_P]:
-    """Generate `p`, then each paragraph and table-cell paragraph in its text boxes, in order."""
+def _iter_with_text_box_paragraphs(p: CT_P, *, include_box_tables: bool = False) -> Iterator[CT_P]:
+    """Generate `p`, then each paragraph (and optionally box-table cell) in its text boxes."""
     yield p
     for text_box in _text_boxes(p):
         for block in text_box.iterchildren(qn("w:p"), qn("w:tbl")):
             if isinstance(block, CT_Tbl):
-                if not any(
+                if include_box_tables and not any(
                     ancestor.tag in (_W + "del", _W + "moveFrom")
                     for ancestor in block.iterancestors()
                 ):
                     yield from _iter_table_paragraphs(block)
                 continue
-            yield from _iter_with_text_box_paragraphs(block)
+            yield from _iter_with_text_box_paragraphs(block, include_box_tables=include_box_tables)
 
 
 def _text_boxes(p: CT_P) -> list[etree._Element]:
@@ -2326,7 +2329,7 @@ _BRANCH_HAS_VISIBLE_BOX = etree.XPath(
 )
 
 
-def _box_table_anchors(body: etree._Element) -> set[CT_P]:
+def _box_table_anchors(body: BaseOxmlElement) -> set[CT_P]:
     """Body paragraphs whose shapes contain tables, including tables in nested boxes."""
     return set(body.xpath(".//w:txbxContent[.//w:tbl]/ancestor::w:p[parent::w:body]"))
 

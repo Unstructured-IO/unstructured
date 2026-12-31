@@ -3030,6 +3030,34 @@ def test_document_text_reads_box_table_cells_and_cell_shapes_once(
     )
 
 
+def test_box_table_in_body_table_cell_is_not_leaked_into_cell_or_document_text(
+    tmp_path: pathlib.Path,
+):
+    document = docx.Document()
+    cell_p = document.add_table(rows=1, cols=1).cell(0, 0).paragraphs[0]
+    cell_p.text = "OuterCell"
+    box_content = _box_paragraph_xml("BoxNote") + _table_xml(_box_paragraph_xml("HiddenBoxCell"))
+    _add_shape_run(cell_p, _drawingml_text_box_xml(box_content))
+    path = str(tmp_path / "box-table-in-body-cell.docx")
+    document.save(path)
+
+    elements = partition_docx(path)
+
+    assert len(elements) == 1
+    assert isinstance(elements[0], Table)
+    assert elements[0].text == "OuterCell BoxNote"
+    assert elements[0].metadata.text_as_html == "<table><tr><td>OuterCell BoxNote</td></tr></table>"
+    assert (
+        DocxPartitionerOptions(
+            file_path=path,
+            file=None,
+            include_page_breaks=True,
+            infer_table_structure=True,
+        )._document_text
+        == "OuterCell BoxNote"
+    )
+
+
 # ------------------------------------------------------------------------------------------------
 
 
