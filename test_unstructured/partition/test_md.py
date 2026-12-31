@@ -482,6 +482,35 @@ def test_partition_md_keeps_a_wrapped_line_that_starts_with_a_number_and_a_paren
     assert element.text == "The hotel (finished in 2024) has nine floors."
 
 
+@pytest.mark.parametrize("intro", ["", "Summary:\n"])
+@pytest.mark.parametrize("number", ["1", "2"])
+def test_partition_md_preserves_a_table_after_a_parenthesis_list(intro: str, number: str):
+    text = intro + f"{number}) Results\n| Metric | Value |\n| --- | --- |\n| A | 1 |"
+    *before, table = partition_md(text=text, languages=[""])
+
+    assert before[-1].text.endswith("Results")
+    assert table.category == "Table"
+    assert table.metadata.text_as_html == (
+        "<table><thead><tr><th>Metric</th><th>Value</th></tr></thead>"
+        "<tbody><tr><td>A</td><td>1</td></tr></tbody></table>"
+    )
+
+
+@pytest.mark.parametrize("intro", ["", "Steps:\n"])
+@pytest.mark.parametrize(("indent", "depth"), [("", 1), ("   ", 2), ("    ", 2)])
+def test_partition_md_preserves_a_dot_list_after_a_parenthesis_item(
+    intro: str, indent: str, depth: int
+):
+    text = intro + f"1) Setup\n{indent}1. Install\n{indent}2. Run"
+    elements = partition_md(text=text, languages=[""])
+
+    assert [(e.text, e.metadata.category_depth) for e in elements if e.category == "ListItem"] == [
+        ("Setup", 1),
+        ("Install", depth),
+        ("Run", depth),
+    ]
+
+
 def test_partition_md_recognizes_several_lists_and_tables_after_text():
     text = (
         "Fruit:\n- apple\n- pear\n\n"

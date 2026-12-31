@@ -103,6 +103,24 @@ class _ParenthesisListProcessor(OListProcessor):
         self.RE = re.compile(self.RE.pattern.replace(r"\d+\.", r"\d+\)"))
         self.CHILD_RE = re.compile(self.CHILD_RE.pattern.replace(r"\d+\.", r"\d+\)"))
 
+    def run(self, parent: etree.Element, blocks: list[str]) -> None:
+        # -- Leave a following table or dot list to its own processor. Indented
+        # -- children still belong to this list.
+        lines = blocks[0].split("\n")
+        processors = self.parser.blockprocessors
+        indent = len(lines[0]) - len(lines[0].lstrip(" "))
+        for i, line in enumerate(lines[1:], 1):
+            if line.startswith(" " * (indent + 1)):
+                continue
+            if ("olist" in processors and re.match(r" *1\. +", line)) or (
+                "table" in processors
+                and "|" in line
+                and processors["table"].test(parent, "\n".join(lines[i : i + 2]))
+            ):
+                blocks[:1] = ["\n".join(lines[:i]), "\n".join(lines[i:])]
+                break
+        super().run(parent, blocks)
+
     def get_items(self, block: str) -> list[str]:
         # -- Python-Markdown accepts up to three spaces before a sibling marker. In
         # -- "1) text", three spaces already line up with the text. Use the parser's
@@ -117,6 +135,12 @@ class _ParenthesisListProcessor(OListProcessor):
                 lines[i] = " " * (self.tab_length - nested_indent) + line
                 continue
             nested_indent = 0
+            if 0 < content_indent < self.tab_length and line.startswith(
+                " " * content_indent + "1. "
+            ):
+                nested_indent = content_indent
+                lines[i] = " " * (self.tab_length - nested_indent) + line
+                continue
             marker = self.CHILD_RE.match(line)
             if not marker:
                 continue
@@ -314,7 +338,8 @@ class _ListOrTableAfterTextProcessor(BlockProcessor):
         if _DEFINITION_RE.search(rest) or not processor.test(parent, rest):
             return False
         found = etree.Element("div")
-        processor.run(found, [rest])
+        remaining = [rest]
+        processor.run(found, remaining)
         # -- a list processor from a caller's `extensions` can refuse the list after all --
         if len(found) != 1:
             return False
@@ -327,7 +352,7 @@ class _ListOrTableAfterTextProcessor(BlockProcessor):
         # -- An indented block is code after a paragraph, but after a list it is part of an item.
         # -- With an empty paragraph here, the rest is read as it would be without the split.
         etree.SubElement(parent, "p").text = ""
-        del blocks[0]
+        blocks[:1] = remaining if isinstance(processor, _ParenthesisListProcessor) else []
         return True
 
     def _list_or_table_processor(self, parent: etree.Element, block: str) -> BlockProcessor | None:
