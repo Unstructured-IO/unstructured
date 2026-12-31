@@ -776,7 +776,15 @@ def test_partition_email_reads_a_character_split_between_two_words_of_an_attachm
 
 
 @pytest.mark.parametrize(
-    "text", ["=?gb2312?Q?=A8=43?=", "a.=?euc-kr?B?j2M=?=", "=?iso-8859-1?q?=80?=b"]
+    "text",
+    [
+        "=?gb2312?Q?=A8=43?=",
+        "a.=?euc-kr?B?j2M=?=",
+        "=?iso-8859-1?q?=80?=b",
+        # -- decoded, these are half of a surrogate pair, which cannot be encoded again --
+        "=?unicode-escape?Q?=5Cud800?=",
+        "=?utf-7?Q?+2AA-?=",
+    ],
 )
 def test_partition_email_leaves_a_message_id_that_looks_like_an_encoded_word_unchanged(text: str):
     eml = (
@@ -789,9 +797,12 @@ def test_partition_email_leaves_a_message_id_that_looks_like_an_encoded_word_unc
     assert metadata.subject == "–"
 
 
-def test_partition_email_leaves_other_text_that_looks_like_an_encoded_word_unchanged():
+@pytest.mark.parametrize(
+    "text",
+    ["a=?gb2312?Q?=A8=43?=b", "a=?unicode-escape?Q?=5Cud800?=b", "a=?utf-7?Q?+2AA-?=b"],
+)
+def test_partition_email_leaves_other_text_that_looks_like_an_encoded_word_unchanged(text: str):
     # -- Python does not decode an encoded-word that touches other text in a boundary or a name --
-    text = "a=?gb2312?Q?=A8=43?=b"
     eml = (
         f"From: {text} <from@example.com>\r\n"
         "MIME-Version: 1.0\r\n"
@@ -807,6 +818,21 @@ def test_partition_email_leaves_other_text_that_looks_like_an_encoded_word_uncha
 
     assert [e.text for e in elements] == ["Hello."]
     assert elements[0].metadata.sent_from == [f"{text} <from@example.com>"]
+
+
+@pytest.mark.parametrize("text", ["=?unicode-escape?Q?=5Cud800?=", "=?utf-7?Q?+2AA-?="])
+def test_partition_email_ignores_an_encoded_word_in_a_header_comment(text: str):
+    eml = (
+        "MIME-Version: 1.0\r\n"
+        f"Content-Type: multipart/mixed ({text}); boundary=B\r\n"
+        "\r\n"
+        "--B\r\n"
+        "\r\n"
+        "Hello.\r\n"
+        "--B--\r\n"
+    ).encode("ascii")
+
+    assert [e.text for e in partition_email(file=io.BytesIO(eml))] == ["Hello."]
 
 
 def test_partition_email_ignores_the_charset_label_of_an_attachment_that_is_not_text():

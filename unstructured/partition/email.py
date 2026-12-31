@@ -146,18 +146,23 @@ def _relabel_encoded_word(word: re.Match[str]) -> str:
     return word[0]
 
 
-def _has_split_character(words: str) -> bool:
+def _has_split_character(words: str, not_decoded: set[str]) -> bool:
     """Whether Python reads a character that is split between two of the encoded-words `words`.
 
     Python joins adjacent words, and then reads as UTF-8 the bytes that are not valid in the charset
     of their word. So it reads "É" when one word ends with its first byte and the next word starts
     with its second byte. Another label for only one of these words would lose the character.
+
+    Python leaves the words in `not_decoded` as they are, so they are not decoded here either.
     """
     parts: list[bytes] = []
     end = 0
     for word in _ENCODED_WORD_RE.finditer(words):
         parts.append(words[end : word.start()].strip().encode("ascii", "surrogateescape"))
         end = word.end()
+        if word[0] in not_decoded:
+            parts.append(word[0].encode("ascii"))
+            continue
         try:
             payload = email.header.decode_header(word[0])[0][0]
         except email.errors.HeaderParseError:  # -- not valid Base64 --
@@ -166,7 +171,10 @@ def _has_split_character(words: str) -> bool:
             text = payload.decode(word[1], "surrogateescape")
         except (LookupError, UnicodeError):
             text = payload.decode("ascii", "surrogateescape")
-        parts.append(text.encode("utf-8", "surrogateescape"))
+        try:
+            parts.append(text.encode("utf-8", "surrogateescape"))
+        except UnicodeEncodeError:  # -- half of a surrogate pair, so the words are kept as well --
+            return True
     parts.append(words[end:].encode("ascii", "surrogateescape"))
 
     read_apart = "".join(part.decode("utf-8", "ignore") for part in parts)
@@ -204,7 +212,7 @@ class _HeaderRegistry(HeaderRegistry):
         not_decoded = {word[0] for word in _ENCODED_WORD_RE.finditer(parsed_text)}
 
         def relabel(words: re.Match[str]) -> str:
-            if _has_split_character(words[0]):
+            if _has_split_character(words[0], not_decoded):
                 return words[0]
             return _ENCODED_WORD_RE.sub(
                 lambda word: word[0] if word[0] in not_decoded else _relabel_encoded_word(word),
