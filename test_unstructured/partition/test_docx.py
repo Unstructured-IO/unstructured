@@ -2511,7 +2511,7 @@ def test_partition_docx_renders_a_nested_label_that_refers_to_a_restarted_korean
         ),
         ("ideographDigital", {0: "〇", 1: "一", 10: "一〇", 21: "二一", 101: "一〇一"}),
         ("ideographTraditional", {0: "0", 1: "甲", 10: "癸", 11: "11"}),
-        ("ideographZodiac", {1: "子", 11: "戌", 12: "亥", 13: "13"}),
+        ("ideographZodiac", {1: "子", 11: "\u620d", 12: "亥", 13: "13"}),
         ("decimalFullWidth", {0: "\uff10", 1: "\uff11", 10: "\uff11\uff10"}),
         ("koreanDigital", {1: "일", 9: "구", 10: "일영", 20: "이영"}),
         ("koreanDigital2", {1: "一", 9: "九", 10: "一零", 20: "二零"}),

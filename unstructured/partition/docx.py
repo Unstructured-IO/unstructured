@@ -2727,10 +2727,10 @@ _EAST_ASIAN_DIGITS = {
 }
 
 # -- formats that go on with the number 11 or 13 after their last character. The eleventh zodiac
-# -- sign is 戌 as in the standard; Word writes the lookalike 戍. --
+# -- sign is 戍 (U+620D) as Word shows it, not the standard 戌 (U+620C). --
 _EAST_ASIAN_SEQUENCES = {
     "ideographTraditional": "甲乙丙丁戊己庚辛壬癸",
-    "ideographZodiac": "子丑寅卯辰巳午未申酉戌亥",
+    "ideographZodiac": "子丑寅卯辰巳午未申酉戍亥",
 }
 
 # -- formats that write a number with units: the digits 1 to 9, the units of 1, 10, 100 and so on,
