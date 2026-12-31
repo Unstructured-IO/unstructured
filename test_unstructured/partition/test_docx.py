@@ -1537,7 +1537,7 @@ def test_partition_docx_shows_every_number_of_a_legal_level_as_decimal(
 
 def test_partition_docx_labels_a_legal_level_below_one_in_a_format_it_cannot_render(tmp_path):
     numbering_xml = _single_definition_numbering(
-        _lvl_xml(0, "chineseCountingThousand", "第%1章"),
+        _lvl_xml(0, "thaiLetters", "第%1章"),
         _lvl_xml(1, "decimal", "%1.%2").replace("<w:lvlText", "<w:isLgl/><w:lvlText"),
     )
     path = _numbered_docx(
@@ -2485,8 +2485,107 @@ def test_partition_docx_renders_a_nested_label_that_refers_to_a_restarted_korean
     assert [e.text for e in elements] == ["하. 상위", "가. 상위", "가-ㅎ. 하위", "가-ㄱ. 하위"]
 
 
+@pytest.mark.parametrize(
+    ("num_fmt", "labels_by_number"),
+    [
+        (
+            "chineseCounting",
+            {0: "○", 1: "一", 10: "十", 11: "十一", 20: "二十", 21: "二十一", 99: "九十九",
+             100: "一○○", 101: "一○一", 1000: "一○○○"},
+        ),
+        (
+            "chineseCountingThousand",
+            {0: "〇", 1: "一", 10: "十", 19: "十九", 21: "二十一", 100: "一百", 101: "一百〇一",
+             110: "一百一十", 1001: "一千〇一", 1010: "一千〇一十", 10000: "一万",
+             10005: "一万〇五", 10101: "一万〇一百〇一"},
+        ),
+        (
+            "chineseLegalSimplified",
+            {0: "零", 1: "壹", 10: "壹拾", 11: "壹拾壹", 21: "贰拾壹", 101: "壹佰零壹",
+             1000: "壹仟", 10005: "壹萬零伍"},
+        ),
+        (
+            "japaneseCounting",
+            {0: "〇", 1: "一", 10: "十", 21: "二十一", 100: "百", 101: "百一", 110: "百十",
+             999: "九百九十九", 1100: "千百", 10000: "一万", 11100: "一万一千百"},
+        ),
+        ("ideographDigital", {0: "〇", 1: "一", 10: "一〇", 21: "二一", 101: "一〇一"}),
+        ("ideographTraditional", {0: "0", 1: "甲", 10: "癸", 11: "11"}),
+        ("ideographZodiac", {1: "子", 11: "戌", 12: "亥", 13: "13"}),
+        ("decimalFullWidth", {0: "\uff10", 1: "\uff11", 10: "\uff11\uff10"}),
+        ("koreanDigital", {1: "일", 9: "구", 10: "일영", 20: "이영"}),
+        ("koreanDigital2", {1: "一", 9: "九", 10: "一零", 20: "二零"}),
+        (
+            "koreanCounting",
+            {1: "일", 10: "십", 11: "십일", 21: "이십일", 100: "백", 111: "백십일", 1000: "천",
+             9999: "구천구백구십구"},
+        ),
+        (
+            "koreanLegal",
+            {1: "하나", 10: "열", 12: "열둘", 20: "스물", 21: "스물하나", 99: "아흔아홉",
+             100: "백", 101: "백일"},
+        ),
+    ],
+)  # fmt: skip
+def test_partition_docx_renders_east_asian_number_formats(
+    tmp_path, num_fmt: str, labels_by_number: dict[int, str]
+):
+    # -- each number is the start of a list of its own --
+    numbers = list(enumerate(labels_by_number))
+    numbering_xml = (
+        f"<w:numbering {_W_NS}>"
+        + "".join(
+            f'<w:abstractNum w:abstractNumId="{i}">'
+            + _lvl_xml(0, num_fmt, "%1.", start=number)
+            + "</w:abstractNum>"
+            for i, number in numbers
+        )
+        + "".join(
+            f'<w:num w:numId="{i + 1}"><w:abstractNumId w:val="{i}"/></w:num>' for i, _ in numbers
+        )
+        + "</w:numbering>"
+    )
+    path = _numbered_docx(
+        tmp_path,
+        [("item", i + 1, 0) for i, _ in numbers],
+        numbering_xml=numbering_xml,
+    )
+
+    elements = partition_docx(path)
+
+    assert [e.text for e in elements] == [f"{label}. item" for label in labels_by_number.values()]
+
+
+def test_partition_docx_renders_east_asian_numbers_inside_a_label(tmp_path):
+    numbering_xml = _single_definition_numbering(
+        _lvl_xml(0, "koreanCounting", "제%1조", start=10),
+        _lvl_xml(1, "chineseCounting", "\uff08%2\uff09"),
+    )
+    path = _numbered_docx(
+        tmp_path,
+        [("목적", 1, 0), ("정의", 1, 0), ("갑", 1, 1), ("을", 1, 1)],
+        numbering_xml=numbering_xml,
+    )
+
+    elements = partition_docx(path)
+
+    assert [e.text for e in elements] == [
+        "제십조 목적", "제십일조 정의", "\uff08一\uff09 갑", "\uff08二\uff09 을"
+    ]  # fmt: skip
+
+
+@pytest.mark.parametrize(("num_fmt", "number"), [("koreanCounting", 10000), ("koreanLegal", 0)])
+def test_partition_docx_leaves_out_a_korean_number_it_has_no_rule_for(
+    tmp_path, num_fmt: str, number: int
+):
+    numbering_xml = _single_definition_numbering(_lvl_xml(0, num_fmt, "%1.", start=number))
+    path = _numbered_docx(tmp_path, [("one", 1, 0)], numbering_xml=numbering_xml)
+
+    assert [e.text for e in partition_docx(path)] == ["one"]
+
+
 def test_partition_docx_falls_back_to_plain_text_for_a_number_format_it_cannot_render(tmp_path):
-    numbering_xml = _single_definition_numbering(_lvl_xml(0, "japaneseCounting", "%1"))
+    numbering_xml = _single_definition_numbering(_lvl_xml(0, "thaiLetters", "%1"))
     path = _numbered_docx(tmp_path, [("one", 1, 0), ("two", 1, 0)], numbering_xml=numbering_xml)
 
     elements = partition_docx(path)
