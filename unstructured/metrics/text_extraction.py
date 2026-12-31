@@ -129,31 +129,18 @@ def bag_of_words(text: str) -> Dict[str, int]:
     Removes sentence punctuation, but not punctuation within a word (ex. apostrophes).
     """
     bow: Dict[str, int] = {}
-    incorrect_word: str = ""
     words = clean_bullets(remove_sentence_punctuation(text.lower(), ["-", "'"])).split()
 
-    i = 0
-    while i < len(words):
-        if len(words[i]) > 1:
-            if words[i] in bow:
-                bow[words[i]] += 1
-            else:
-                bow[words[i]] = 1
-            i += 1
-        else:
-            j = i
-            incorrect_word = ""
-
-            while j < len(words) and len(words[j]) == 1:
-                incorrect_word += words[j]
-                j += 1
-
-            if len(incorrect_word) == 1 and words[i].isalnum():
-                if incorrect_word in bow:
-                    bow[incorrect_word] += 1
-                else:
-                    bow[incorrect_word] = 1
-            i = j
+    for i, word in enumerate(words):
+        if len(word) == 1:
+            # Skip spaced-out words without assembling a string we would discard.
+            if i > 0 and len(words[i - 1]) == 1:
+                continue
+            if i + 1 < len(words) and len(words[i + 1]) == 1:
+                continue
+            if not word.isalnum():
+                continue
+        bow[word] = bow.get(word, 0) + 1
     return bow
 
 

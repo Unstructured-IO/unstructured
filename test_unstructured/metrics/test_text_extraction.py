@@ -300,6 +300,20 @@ def test_bag_of_words(text, expected):
     assert text_extraction.bag_of_words(text) == expected
 
 
+def test_bag_of_words_skips_runs_but_counts_isolated_characters():
+    """Single characters count only when isolated, including at document boundaries."""
+    text = "a b start x middle x end " + "字 " * 4096 + "last 7"
+    assert text_extraction.bag_of_words(text) == {
+        "start": 1,
+        "x": 2,
+        "middle": 1,
+        "end": 1,
+        "last": 1,
+        "7": 1,
+    }
+    assert text_extraction.bag_of_words("a start b c") == {"a": 1, "start": 1}
+
+
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
