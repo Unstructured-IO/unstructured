@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import bz2
+import collections
 import csv
 import gzip
 import io
@@ -50,6 +51,7 @@ from unstructured.partition.auto import partition
 from unstructured.partition.csv import (
     _CsvPartitioningContext,
     _first_record_width,
+    _LoneCarriageReturnReader,
     _read_whole_lines,
     check_cell_count,
     partition_csv,
@@ -2117,3 +2119,59 @@ def test_partition_csv_finds_the_table_below_a_title_however_the_file_is_read(
 
     assert "<tr><td>name</td><td>qty</td><td>price</td></tr>" in table.metadata.text_as_html
     assert "<tr><td>ink</td><td>3</td><td>4</td></tr>" in table.metadata.text_as_html
+
+
+@pytest.mark.parametrize("end", ["\n", ""])
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [["1,5", "2,50"], ["3,0", "4,00"]],
+        [["Stift", "1,5 EUR", "2,50 EUR"], ["Tinte", "3,0 EUR", "4,00 EUR"]],
+        [["1,5 kg", "2,50 EUR"], ["3,0 kg", "4,00 EUR"]],
+    ],
+)
+def test_partition_csv_keeps_decimal_comma_cells_whole_below_a_title(
+    rows: list[list[str]], end: str
+):
+    content = "Werte\n" + "\n".join(";".join(row) for row in rows) + end
+
+    (table,) = partition_csv(file=io.BytesIO(content.encode()))
+
+    for row in rows:
+        cells = "".join(f"<td>{cell}</td>" for cell in row)
+        assert f"<tr>{cells}</tr>" in table.metadata.text_as_html
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"Weight\n1,234,567 kg\n2,345,678 kg\n",
+        b"Cost\nINR 1,234,567\nINR 2,345,678",
+        b"Area\nTotal: 1,234,567.5 m2\nTotal: 2,345,678.5 m2\n",
+    ],
+)
+def test_partition_csv_keeps_grouped_numbers_with_units_in_one_column(content: bytes):
+    (table,) = partition_csv(file=io.BytesIO(content))
+
+    assert table.metadata.text_as_html.count("<td>") == 3
+
+
+def test_csv_reader_collects_its_sample_in_linear_work_over_short_reads():
+    class _CountingDeque(collections.deque):
+        visited = 0
+
+        def __iter__(self):
+            for item in super().__iter__():
+                _CountingDeque.visited += 1
+                yield item
+
+    class _OneByteAtATime(io.BytesIO):
+        def read(self, size: int | None = -1) -> bytes:
+            return super().read(1)
+
+    content = b"Sales report\n" + b"a;b;c\n" * 2000
+    reader = _LoneCarriageReturnReader(_OneByteAtATime(content), "utf-8")
+    reader._chunks = _CountingDeque()
+
+    assert reader.sniff_delimiter() == ";"
+    assert _CountingDeque.visited <= 4 * len(content)

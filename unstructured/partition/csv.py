@@ -652,7 +652,9 @@ class _LoneCarriageReturnReader(io.TextIOBase):
             n_chunks = len(self._chunks)
             if not self._fill():
                 break
-            n_queued += sum(map(len, itertools.islice(self._chunks, n_chunks, None)))
+            # -- a fill queues at most one chunk, so only that one is counted --
+            if len(self._chunks) > n_chunks:
+                n_queued += len(self._chunks[-1])
 
         parts: list[str] = []
         start, remaining = self._offset, _CSV_CHUNK_CHARS
@@ -925,6 +927,9 @@ _NUMBER_CELL = re.compile(
 # -- a comma with no space after it that is not between two digits --
 _SEPARATING_COMMA = re.compile(r",(?![\s\d])|(?<!\d),(?!\s)")
 _LETTER_OR_SPACE = re.compile(r"[^\W\d_]|\s")
+_COMMA_NOT_IN_A_NUMBER = re.compile(r"(?<!\d),|,(?!\d)")
+# -- one grouped number, with any label, currency or unit around it that holds no comma --
+_GROUPED_NUMBER_LINE = re.compile(r"[^\d,]*\d{1,3}(?:,\d{3})+(?:\.\d+)?(?:\s*[^\d\s,][^,]*)?")
 # -- a sample is about 64 KB, but its first line is kept whole however long it is --
 _NUMBER_CHECK_MAX_CHARS = 128 * 1024
 
@@ -979,19 +984,22 @@ def _delimiter_below_title(sample: str, is_complete: bool) -> str | None:
     Such a first line holds no delimiter, so the lines below it decide. The test is strict, to
     keep a one-column file as one column: at least two lines follow, every one holds the same two
     or more of one delimiter, and no comma is followed by a space, as it is in prose. Commas do
-    not separate fields where every line is one number, such as "1,234,567", or where another
-    delimiter has numbers with a decimal comma beside it. Unless `is_complete`, the sample can
-    end partway through its last line, which is then not looked at.
+    not separate fields where every line is one grouped number, such as "1,234,567 kg". Where
+    every comma is between two digits and another delimiter is on every line equally often, even
+    once, that delimiter separates the fields and the commas belong to numbers. Unless
+    `is_complete`, the sample can end partway through its last line, which is then not looked at.
     """
     text = _normalize_line_endings(_delimiter_sample(sample))
     lines = text.split("\n") if is_complete else text.split("\n")[:-1]
     lines = [line for line in lines if line.strip()][1:]
     if len(lines) < 2:
         return None
-    delimiter = _delimiter_beside_numbers("\n".join(lines))
-    if delimiter and lines[0].count(delimiter) >= 2:
-        return delimiter
-    one_number_per_line = all(_NUMBER_CELL.fullmatch(line.strip()) for line in lines)
+    if not any(_COMMA_NOT_IN_A_NUMBER.search(line) for line in lines):
+        for delimiter in _SNIFFED_DELIMITERS.replace(",", ""):
+            counts = {line.count(delimiter) for line in lines}
+            if len(counts) == 1 and 0 not in counts:
+                return delimiter
+    one_number_per_line = all(_GROUPED_NUMBER_LINE.fullmatch(line.strip()) for line in lines)
     for delimiter in _SNIFFED_DELIMITERS:
         counts = {line.count(delimiter) for line in lines}
         if len(counts) != 1 or counts.pop() < 2:
