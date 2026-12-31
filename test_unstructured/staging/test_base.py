@@ -1226,15 +1226,14 @@ def test_create_file_from_elements_unsupported_format():
         base.create_file_from_elements(elements, output_format="pdf")
 
 
-def test_create_file_from_elements_html_group_by_page_drops_elements_without_page_number():
-    """With no_group_by_page=False, elements without page_number are skipped (body empty)."""
+def test_create_file_from_elements_html_group_by_page_keeps_elements_without_page_number():
+    """With no_group_by_page=False, elements without page_number are still in the output."""
     elements = [Title("Page"), NarrativeText("Content")]
     content = base.create_file_from_elements(elements, output_format="html", no_group_by_page=False)
     assert "<!DOCTYPE html" in content
     assert "<body>" in content
-    # Elements without metadata.page_number are not included when grouping by page
-    assert "Page" not in content
-    assert "Content" not in content
+    assert "Page" in content
+    assert "Content" in content
 
 
 @pytest.mark.parametrize(

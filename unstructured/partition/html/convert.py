@@ -590,7 +590,8 @@ def _elements_to_html_tags_by_page(
     grouped_elements = group_elements_by_page(elements)
     for g_elements in grouped_elements:
         page = g_elements[0].metadata.page_number
-        page_html = soup.new_tag(name="div", attrs={"data-page_number": page})
+        attrs = {} if page is None else {"data-page_number": page}
+        page_html = soup.new_tag(name="div", attrs=attrs)
         elements_html = _elements_to_html_tags(g_elements, exclude_binary_image_data)
         for element_html in elements_html:
             page_html.append(element_html)
@@ -601,13 +602,18 @@ def _elements_to_html_tags_by_page(
 def group_elements_by_page(
     unstructured_elements: list[Element],
 ) -> list[list[Element]]:
-    pages_dict: defaultdict[int, list[Element]] = defaultdict(list)
+    """Group elements by page, in the order in which the pages first appear.
 
+    Many documents, like HTML, Markdown, email and plain text, have no page numbers. An element
+    without one goes with the element before it. Those before the first page number, which is all of
+    them in such a document, are a group of their own.
+    """
+    pages_dict: defaultdict[int | None, list[Element]] = defaultdict(list)
+
+    page_number: int | None = None
     for element in unstructured_elements:
-        page_number = element.metadata.page_number
-        if page_number is None:
-            logger.warning(f"Page number is not set for an element {element.id}. Skipping.")
-            continue
+        if element.metadata.page_number is not None:
+            page_number = element.metadata.page_number
         pages_dict[page_number].append(element)
 
     pages_list = list(pages_dict.values())

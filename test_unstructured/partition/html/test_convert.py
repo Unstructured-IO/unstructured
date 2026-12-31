@@ -624,18 +624,52 @@ def test_elements_to_html_tags_by_page_uses_the_real_page_numbers() -> None:
     ]
 
 
-def test_group_elements_by_page(caplog: pytest.LogCaptureFixture, elements: list[Element]) -> None:
+def test_group_elements_by_page(elements: list[Element]) -> None:
     result = group_elements_by_page(elements)
-    assert len(result) == 3
-    assert len(result[0]) == 1
-    assert len(result[1]) == 3
-    assert len(result[2]) == 5
-    assert result[0][0].id == "test-element-1"
-    for i, el in enumerate(result[1], start=3):
-        assert el.id == f"test-element-{i}"
-    for i, el in enumerate(result[2], start=6):
-        assert el.id == f"test-element-{i}"
-    assert "Page number is not set for an element test-element-2. Skipping." in caplog.text
+
+    # -- element 2 has no page number, so it stays with element 1 --
+    assert [[int(e.id.removeprefix("test-element-")) for e in group] for group in result] == [
+        [1, 2],
+        [3, 4, 5],
+        [6, 7, 8, 9, 10],
+    ]
+
+
+@pytest.mark.parametrize(
+    ("page_numbers", "expected_value"),
+    [
+        # -- like HTML, Markdown, email and plain text --
+        ([None, None, None], [(None, ["0", "1", "2"])]),
+        # -- like a DOCX header and footer --
+        ([None, 1, 2, None], [(None, ["0"]), ("1", ["1"]), ("2", ["2", "3"])]),
+        ([1, None, 1, 2], [("1", ["0", "1", "2"]), ("2", ["3"])]),
+    ],
+)
+def test_elements_to_html_keeps_elements_without_a_page_number(
+    page_numbers: list[int | None], expected_value: list[tuple[str | None, list[str]]]
+) -> None:
+    elements: list[Element] = [
+        NarrativeText(str(i), metadata=ElementMetadata(page_number=n))
+        for i, n in enumerate(page_numbers)
+    ]
+
+    body = BeautifulSoup(elements_to_html(elements), HTML_PARSER).body
+
+    assert body is not None
+    pages = body.find_all("div", recursive=False)
+    assert [(p.get("data-page_number"), list(p.stripped_strings)) for p in pages] == expected_value
+
+
+def test_elements_to_html_keeps_the_text_of_a_markdown_document() -> None:
+    pytest.importorskip("markdown")
+    from unstructured.partition.md import partition_md
+
+    elements = partition_md(text="# Setup\n\nInstall the package first.\n\n- Linux\n- macOS\n")
+
+    body = BeautifulSoup(elements_to_html(elements), HTML_PARSER).body
+
+    assert body is not None
+    assert list(body.stripped_strings) == ["Setup", "Install the package first.", "Linux", "macOS"]
 
 
 def test_elements_to_html_no_group_by_page(
