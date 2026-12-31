@@ -11,6 +11,7 @@ import pathlib
 import re
 import tempfile
 import threading
+from collections import Counter
 from typing import Any, Callable, Iterator
 
 import docx
@@ -2438,6 +2439,103 @@ def test_partition_docx_puts_the_number_before_the_text_of_the_paragraph_in_a_ta
     assert table.metadata.text_as_html == (
         "<table><tr><td>2. Pump In the box Plain</td></tr></table>"
     )
+
+
+@pytest.mark.parametrize(
+    ("content_xml", "expected"),
+    [
+        pytest.param(
+            lambda: _box_paragraph_xml(
+                "", None, _text_box_xml(_table_xml(_box_paragraph_xml("Hidden")))
+            ),
+            "2.",
+            id="table-in-a-text-box",
+        ),
+        pytest.param(
+            lambda: _box_paragraph_xml(
+                "",
+                None,
+                '<mc:AlternateContent><mc:Choice Requires="wps"/><mc:Fallback>'
+                f"{_vml_text_box_xml(_box_paragraph_xml('Hidden'))}</mc:Fallback></mc:AlternateContent>",
+            ),
+            "2.",
+            id="text-box-only-in-the-fallback",
+        ),
+        pytest.param(
+            lambda: (
+                f"<w:tbl><w:tr>{_cell_xml('')}</w:tr>"
+                f"<w:tr>{_cell_xml('Hidden', properties='<w:vMerge/>')}</w:tr></w:tbl>"
+            ),
+            "2.",
+            id="continued-cell-of-a-nested-table",
+        ),
+        # -- text that is part of the output still hides the number --
+        pytest.param(
+            lambda: _box_paragraph_xml("", None, _text_box_xml(_box_paragraph_xml("Shown"))),
+            "Shown",
+            id="paragraph-in-a-text-box",
+        ),
+        pytest.param(
+            lambda: _content_control_xml(_box_paragraph_xml("Shown")),
+            "Shown",
+            id="content-control",
+        ),
+        pytest.param(
+            lambda: f"<w:tbl><w:tr>{_cell_xml('Shown')}{_cell_xml('')}</w:tr></w:tbl>",
+            "Shown",
+            id="nested-table",
+        ),
+        pytest.param(
+            lambda: _box_paragraph_xml("Shown") + _table_xml(_box_paragraph_xml("")),
+            "Shown",
+            id="paragraph-before-an-empty-nested-table",
+        ),
+    ],
+)
+def test_partition_docx_hides_the_number_of_an_empty_paragraph_only_beside_text_it_shows(
+    content_xml: Callable[[], str], expected: str, tmp_path: pathlib.Path
+):
+    cell_xml = _cell_xml(("", 1, 0), content_xml())
+    table_xml = f"<w:tbl {_SHAPE_NS}><w:tr>{cell_xml}</w:tr></w:tbl>"
+    path = _numbered_docx_with_table(tmp_path, table_xml)
+
+    _, table, after = partition_docx(path)
+
+    assert table.text == expected
+    assert table.metadata.text_as_html == f"<table><tr><td>{expected}</td></tr></table>"
+    assert after.text == "3. after"
+
+
+def test_partition_docx_reads_each_paragraph_of_nested_table_cells_a_fixed_number_of_times(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+):
+    """However deep the cells are nested, also when none of them has text."""
+    from unstructured.partition import docx as docx_module
+
+    read_text = docx_module._PARAGRAPH_TEXT_XPATH
+    n_reads: Counter[Any] = Counter()
+
+    def counting_read_text(p: Any, **kwargs: Any) -> Any:
+        n_reads[p] += 1
+        return read_text(p, **kwargs)
+
+    monkeypatch.setattr(docx_module, "_PARAGRAPH_TEXT_XPATH", counting_read_text)
+
+    def most_reads_of_a_paragraph(depth: int, n_inner: int) -> int:
+        cell_xml = _cell_xml(*[("", 1, 0)] * n_inner)
+        for _ in range(depth - 1):
+            cell_xml = _cell_xml(("", 1, 0), f"<w:tbl><w:tr>{cell_xml}</w:tr></w:tbl>")
+        path = _numbered_docx_with_table(tmp_path, _rows_xml([cell_xml]))
+        n_reads.clear()
+
+        _, table, after = partition_docx(path)
+
+        n_numbers = depth - 1 + n_inner
+        assert table.text == " ".join(f"{n}." for n in range(2, n_numbers + 2))
+        assert after.text == f"{n_numbers + 2}. after"
+        return max(n_reads.values())
+
+    assert most_reads_of_a_paragraph(12, 20) == most_reads_of_a_paragraph(2, 3)
 
 
 def test_partition_docx_does_not_number_the_text_of_a_header(tmp_path):

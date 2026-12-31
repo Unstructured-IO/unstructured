@@ -1346,22 +1346,37 @@ class _DocxPartitioner:
         label is all there is to see.
         """
         labels: dict[CT_P, str] = {}
-        for row in table.rows:
-            for tc in row._tr.tc_lst:
-                if tc.vMerge == "continue":
-                    continue
-                cell = _Cell(tc, table)
-                labels_of_empty: dict[CT_P, str] = {}
-                for block_item in cell.iter_inner_content():
-                    if not isinstance(block_item, Paragraph):
-                        labels.update(self._advance_table_numbering(block_item, list_labels))
-                    elif label := list_labels.label(block_item):
-                        is_empty = not _paragraph_text(block_item).strip()
-                        (labels_of_empty if is_empty else labels)[block_item._p] = label
-                if labels_of_empty and not any(
-                    _paragraph_text(Paragraph(p, cell)).strip() for p in tc.iter(qn("w:p"))
-                ):
-                    labels.update(labels_of_empty)
+
+        def number_cells(table: DocxTable) -> bool:
+            """Add the labels of `table` to `labels`. True when one of its cells has text.
+
+            Text is what `_iter_table_texts()` generates. A nested table reports whether it has any,
+            so no paragraph is read again for each cell around it.
+            """
+            table_has_text = False
+            for row in table.rows:
+                for tc in row._tr.tc_lst:
+                    if tc.vMerge == "continue":
+                        continue
+                    cell_has_text = False
+                    labels_of_empty: dict[CT_P, str] = {}
+                    for block_item in _Cell(tc, table).iter_inner_content():
+                        if not isinstance(block_item, Paragraph):
+                            cell_has_text = number_cells(block_item) or cell_has_text
+                            continue
+                        p, label = block_item._p, list_labels.label(block_item)
+                        if cell_has_text and not label:
+                            continue
+                        text, *text_box_texts = (t.strip() for t in _iter_paragraph_texts(p))
+                        cell_has_text = cell_has_text or bool(text) or any(text_box_texts)
+                        if label:
+                            (labels if text else labels_of_empty)[p] = label
+                    if not cell_has_text:
+                        labels.update(labels_of_empty)
+                    table_has_text = table_has_text or cell_has_text
+            return table_has_text
+
+        number_cells(table)
         return labels
 
     def _iter_table_emphasis(self, table: DocxTable) -> Iterator[dict[str, str]]:
