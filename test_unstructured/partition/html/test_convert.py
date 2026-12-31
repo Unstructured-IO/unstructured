@@ -587,7 +587,7 @@ def test_elements_to_html_tags_by_page(mocker: MockerFixture, elements: list[Ele
         side_effect=_mock_elements_to_html_tags,
     )
     mocker.patch(
-        "unstructured.partition.html.convert.group_elements_by_page",
+        "unstructured.partition.html.convert._group_all_elements_by_page",
         side_effect=_mock_group_elements_by_page,
     )
     result = _elements_to_html_tags_by_page(elements)
@@ -624,15 +624,18 @@ def test_elements_to_html_tags_by_page_uses_the_real_page_numbers() -> None:
     ]
 
 
-def test_group_elements_by_page(elements: list[Element]) -> None:
+def test_group_elements_by_page(caplog: pytest.LogCaptureFixture, elements: list[Element]) -> None:
     result = group_elements_by_page(elements)
-
-    # -- element 2 has no page number, so it stays with element 1 --
-    assert [[int(e.id.removeprefix("test-element-")) for e in group] for group in result] == [
-        [1, 2],
-        [3, 4, 5],
-        [6, 7, 8, 9, 10],
-    ]
+    assert len(result) == 3
+    assert len(result[0]) == 1
+    assert len(result[1]) == 3
+    assert len(result[2]) == 5
+    assert result[0][0].id == "test-element-1"
+    for i, el in enumerate(result[1], start=3):
+        assert el.id == f"test-element-{i}"
+    for i, el in enumerate(result[2], start=6):
+        assert el.id == f"test-element-{i}"
+    assert "Page number is not set for an element test-element-2. Skipping." in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -658,6 +661,22 @@ def test_elements_to_html_keeps_elements_without_a_page_number(
     assert body is not None
     pages = body.find_all("div", recursive=False)
     assert [(p.get("data-page_number"), list(p.stripped_strings)) for p in pages] == expected_value
+
+
+def test_elements_without_a_page_number_get_the_page_before_them_on_a_round_trip() -> None:
+    elements: list[Element] = [
+        NarrativeText("Text before the first page.", metadata=ElementMetadata()),
+        NarrativeText("Text on page four.", metadata=ElementMetadata(page_number=4)),
+        NarrativeText("Text without a page number.", metadata=ElementMetadata()),
+    ]
+
+    result = partition_html(text=elements_to_html(elements), languages=["eng"])
+
+    assert [(e.text, e.metadata.page_number) for e in result] == [
+        ("Text before the first page.", None),
+        ("Text on page four.", 4),
+        ("Text without a page number.", 4),
+    ]
 
 
 def test_elements_to_html_keeps_the_text_of_a_markdown_document() -> None:
