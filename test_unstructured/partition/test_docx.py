@@ -3058,6 +3058,159 @@ def test_box_table_in_body_table_cell_is_not_leaked_into_cell_or_document_text(
     )
 
 
+@pytest.mark.parametrize("infer_table_structure", [True, False])
+def test_inline_box_table_text_is_preserved_once_in_body_table_cell(
+    tmp_path: pathlib.Path, infer_table_structure: bool
+):
+    document = docx.Document()
+    cell_p = document.add_table(rows=1, cols=1).cell(0, 0).paragraphs[0]
+    cell_p.text = "OuterCell"
+    box_content = _box_paragraph_xml("BoxNote") + _table_xml(_box_paragraph_xml("InlineBoxCell"))
+    _add_shape_run(cell_p, _drawingml_text_box_xml(box_content, "inline"))
+    path = str(tmp_path / "inline-box-table-in-body-cell.docx")
+    document.save(path)
+
+    elements = partition_docx(path, infer_table_structure=infer_table_structure)
+
+    assert len(elements) == 1
+    assert isinstance(elements[0], Table)
+    assert elements[0].text == "OuterCell BoxNote InlineBoxCell"
+    expected_html = (
+        "<table><tr><td>OuterCell BoxNote InlineBoxCell</td></tr></table>"
+        if infer_table_structure
+        else None
+    )
+    assert elements[0].metadata.text_as_html == expected_html
+    assert (
+        DocxPartitionerOptions(
+            file_path=path,
+            file=None,
+            include_page_breaks=True,
+            infer_table_structure=infer_table_structure,
+        )._document_text
+        == "OuterCellBoxNoteInlineBoxCell"
+    )
+
+
+def test_inline_box_table_text_is_preserved_once_in_header_and_footer(tmp_path: pathlib.Path):
+    document = docx.Document()
+    header_p = document.sections[0].header.paragraphs[0]
+    header_p.text = "Hdr"
+    _add_shape_run(
+        header_p,
+        _drawingml_text_box_xml(_table_xml(_box_paragraph_xml("HdrCell")), "inline"),
+    )
+    footer_p = document.sections[0].footer.paragraphs[0]
+    footer_p.text = "Ftr"
+    _add_shape_run(
+        footer_p,
+        _drawingml_text_box_xml(_table_xml(_box_paragraph_xml("FtrCell")), "inline"),
+    )
+    document.add_paragraph("Body.")
+    path = str(tmp_path / "inline-box-table-header-footer.docx")
+    document.save(path)
+
+    elements = partition_docx(path)
+
+    assert [(type(e), e.text) for e in elements] == [
+        (Header, "Hdr HdrCell"),
+        (Text, "Body."),
+        (Footer, "Ftr FtrCell"),
+    ]
+
+
+@pytest.mark.parametrize("infer_table_structure", [True, False])
+def test_inline_box_table_text_is_preserved_once_in_nested_boxes_and_box_table_cells(
+    tmp_path: pathlib.Path, infer_table_structure: bool
+):
+    document = docx.Document()
+    # -- 1. Body table cell -> floating box -> inline box table --
+    body_cell_p = document.add_table(rows=1, cols=1).cell(0, 0).paragraphs[0]
+    body_cell_p.text = "OuterCell"
+    nested_inline = _drawingml_text_box_xml(_table_xml(_box_paragraph_xml("NestedCell")), "inline")
+    _add_shape_run(
+        body_cell_p,
+        _drawingml_text_box_xml(_box_paragraph_xml("FloatNote", shape_xml=nested_inline)),
+    )
+    # -- 2. Body anchor -> box table -> cell -> inline box table --
+    inner_inline = _drawingml_text_box_xml(_table_xml(_box_paragraph_xml("InnerBoxCell")), "inline")
+    box_table = _table_xml(_box_paragraph_xml("BoxCell", shape_xml=inner_inline))
+    _add_shape_run(document.add_paragraph("Anchor."), _drawingml_text_box_xml(box_table))
+    path = str(tmp_path / "nested-inline-box-tables.docx")
+    document.save(path)
+
+    elements = partition_docx(path, infer_table_structure=infer_table_structure)
+
+    assert [(type(e), e.text) for e in elements] == [
+        (Table, "OuterCell FloatNote NestedCell"),
+        (Text, "Anchor."),
+        (Table, "BoxCell InnerBoxCell"),
+    ]
+    if infer_table_structure:
+        assert (
+            elements[0].metadata.text_as_html
+            == "<table><tr><td>OuterCell FloatNote NestedCell</td></tr></table>"
+        )
+        assert (
+            elements[2].metadata.text_as_html
+            == "<table><tr><td>BoxCell InnerBoxCell</td></tr></table>"
+        )
+    else:
+        assert elements[0].metadata.text_as_html is None
+        assert elements[2].metadata.text_as_html is None
+    assert (
+        DocxPartitionerOptions(
+            file_path=path,
+            file=None,
+            include_page_breaks=True,
+            infer_table_structure=infer_table_structure,
+        )._document_text
+        == "OuterCell FloatNoteNestedCell Anchor. BoxCellInnerBoxCell"
+    )
+
+
+def test_inline_box_table_in_body_table_cell_respects_alternate_and_deleted_branches(
+    tmp_path: pathlib.Path,
+):
+    document = docx.Document()
+    cell_p = document.add_table(rows=1, cols=1).cell(0, 0).paragraphs[0]
+    cell_p.text = "Outer"
+    choice_box = _drawingml_text_box_xml(_table_xml(_box_paragraph_xml("ChoiceCell")), "inline")
+    fallback_box = _vml_text_box_xml(_table_xml(_box_paragraph_xml("FallbackCell")))
+    _add_shape_run(
+        cell_p,
+        '<mc:AlternateContent><mc:Choice Requires="wps">'
+        f"{choice_box}</mc:Choice><mc:Fallback>{fallback_box}</mc:Fallback></mc:AlternateContent>",
+    )
+    deleted_box = _drawingml_text_box_xml(_table_xml(_box_paragraph_xml("DeletedWhole")), "inline")
+    cell_p._p.append(parse_xml(f"<w:del {_SHAPE_NS}><w:r>{deleted_box}</w:r></w:del>"))
+    mixed_cell_p = (
+        "<w:p><w:r><w:t>KeptCell</w:t></w:r><w:del><w:r><w:t>DeletedRun</w:t></w:r></w:del></w:p>"
+    )
+    _add_shape_run(cell_p, _drawingml_text_box_xml(_table_xml(mixed_cell_p), "inline"))
+    path = str(tmp_path / "inline-box-table-alternate-deleted.docx")
+    document.save(path)
+
+    elements = partition_docx(path)
+
+    assert len(elements) == 1
+    assert isinstance(elements[0], Table)
+    assert elements[0].text == "Outer ChoiceCell KeptCell"
+    assert (
+        elements[0].metadata.text_as_html
+        == "<table><tr><td>Outer ChoiceCell KeptCell</td></tr></table>"
+    )
+    assert (
+        DocxPartitionerOptions(
+            file_path=path,
+            file=None,
+            include_page_breaks=True,
+            infer_table_structure=True,
+        )._document_text
+        == "OuterChoiceCellKeptCell"
+    )
+
+
 # ------------------------------------------------------------------------------------------------
 
 

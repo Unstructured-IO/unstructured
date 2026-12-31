@@ -1131,7 +1131,7 @@ class _DocxPartitioner:
         it, see `_paragraph_text()`, so such a run is reported in parts.
         """
         p = paragraph._p
-        items = _PARAGRAPH_TEXT_XPATH(p, depth=_text_box_depth(p))
+        items = _paragraph_text_items(p)
         contents = _iter_run_contents(p, items, *_RUN_TEXT_TAGS)
         for r, run_contents in itertools.groupby(contents, key=lambda e: e.getparent()):
             text = "".join(str(e) for e in run_contents).strip()
@@ -1396,7 +1396,7 @@ class _DocxPartitioner:
             p = paragraph._p
             offset = 0
             # -- the items that make up `_paragraph_text()`, so the offsets fit that text --
-            for e in _PARAGRAPH_TEXT_XPATH(p, depth=_text_box_depth(p)):
+            for e in _paragraph_text_items(p):
                 text = e.text
                 start_index = offset
                 offset += len(text)
@@ -1878,7 +1878,7 @@ def _render_breaks_between_words(root: BaseOxmlElement) -> None:
     for p in dict.fromkeys(p for br in breaks for p in br.xpath("ancestor::w:p")):
         is_in_body = p.getparent().tag == qn("w:body")
         # -- the items that make up the text of `p`, in order, see `_paragraph_text()` --
-        items = _PARAGRAPH_TEXT_XPATH(p, depth=_text_box_depth(p))
+        items = _paragraph_text_items(p)
         # -- the last break since the last character, when that character is part of a word --
         after_word, break_ = False, None
         page_break_in_link = None
@@ -2191,12 +2191,10 @@ def _paragraph_text(paragraph: Paragraph) -> str:
     """The text of `paragraph` that becomes element text: its runs, hyperlinks and inline runs.
 
     The runs of an inline shape in a text box that `paragraph` anchors belong instead to the
-    paragraph of the text box that holds the shape in one of its runs. Drawings (inline or
-    floating) inside text-box table cells stay part of the anchor text, since the ordinary table
-    cell serializer reads `paragraph.text` and does not extract drawings anchored in cells.
+    paragraph of the text box that holds the shape in one of its runs.
     """
     p = paragraph._p
-    items = _PARAGRAPH_TEXT_XPATH(p, depth=_text_box_depth(p))
+    items = _paragraph_text_items(p)
     return "".join(str(e) for e in _iter_run_contents(p, items, *_RUN_TEXT_TAGS))
 
 
@@ -2238,7 +2236,7 @@ def _iter_paragraph_texts(p: CT_P) -> Iterator[str]:
     would otherwise join the word before or after it.
     """
     for paragraph in _iter_with_text_box_paragraphs(p):
-        items = _PARAGRAPH_TEXT_XPATH(paragraph, depth=_text_box_depth(paragraph))
+        items = _paragraph_text_items(paragraph)
         contents = (e for e in _iter_run_contents(paragraph, items, *_RUN_TEXT_TAGS) if str(e))
         text = ""
         # -- the paragraphs of an inline shape are its own --
@@ -2268,9 +2266,23 @@ def _text_boxes(p: CT_P) -> list[etree._Element]:
     """The `w:txbxContent` element of each text box anchored in `p`, in document order.
 
     Inline DrawingML boxes containing only paragraphs contribute their runs to the text of `p`.
-    Each nested box is read with the paragraph that anchors it.
+    Inline DrawingML boxes containing tables are walked separately only when `p` can emit box
+    tables as `Table` elements (body paragraphs and their non-table boxes). Each nested box is
+    read with the paragraph that anchors it.
     """
-    return _TEXT_BOXES_XPATH(p, depth=_text_box_depth(p))
+    return _TEXT_BOXES_XPATH(p, depth=_text_box_depth(p), extract_box_tables=_emits_box_tables(p))
+
+
+def _paragraph_text_items(p: CT_P) -> list[BaseOxmlElement]:
+    """Runs and hyperlinks whose text belongs directly to `p`."""
+    return _PARAGRAPH_TEXT_XPATH(
+        p, depth=_text_box_depth(p), extract_box_tables=_emits_box_tables(p)
+    )
+
+
+def _emits_box_tables(p: CT_P) -> bool:
+    """True when tables in text boxes anchored in `p` are emitted as separate `Table` elements."""
+    return bool(_EMITS_BOX_TABLES_XPATH(p))
 
 
 def _has_numbering_outside_text_boxes(p: CT_P) -> bool:
@@ -2426,24 +2438,29 @@ _ACTIVE_BOX = (
 )
 _FLOATING_BOXES = f"{_BOXES_AT_DEPTH}[not(ancestor::{_INLINE_AT_DEPTH})]{_ACTIVE_BOX}"
 _INLINE_TABLE_BOXES = (
-    f"descendant::{_INLINE_AT_DEPTH}[{_HAS_BOX_TABLE}]/{_BOXES_AT_DEPTH}{_ACTIVE_BOX}"
+    f"descendant::{_INLINE_AT_DEPTH}[$extract_box_tables and {_HAS_BOX_TABLE}]"
+    f"/{_BOXES_AT_DEPTH}{_ACTIVE_BOX}"
 )
 _BOXES_IN_RUN = f"{_FLOATING_BOXES} | {_INLINE_TABLE_BOXES}"
 _INLINE_SHAPES = (
     "descendant::wp:inline[ancestor::w:drawing][not(ancestor::w:del | ancestor::w:moveFrom)]"
+)
+_INLINE_RUNS = (
+    "//w:r[not(ancestor::w:del | ancestor::w:moveFrom)]"
+    "[not(ancestor::mc:Fallback[ancestor::wp:inline])]"
 )
 # A run without a separately emitted box keeps the original first-inline rule. Only a run
 # sharing text with a recovered box needs to exclude alternate copies and box-owned inline text
 # (both direct box paragraphs and table cells inside the box, which now emit their own shapes).
 _PARAGRAPH_TEXT_XPATH = etree.XPath(
     "w:r | w:hyperlink"
-    f" | w:r[not({_BOXES_IN_RUN})]/{_INLINE_SHAPES}[1]//w:r"
+    f" | w:r[not({_BOXES_IN_RUN})]/{_INLINE_SHAPES}[1]{_INLINE_RUNS}"
     f" | w:r[{_BOXES_IN_RUN}]/{_INLINE_SHAPES}[in-selected-box-branch()]"
-    f"[not(count(ancestor::w:txbxContent) = $depth and {_HAS_BOX_TABLE})]"
+    f"[not($extract_box_tables and count(ancestor::w:txbxContent) = $depth and {_HAS_BOX_TABLE})]"
     "[not(ancestor::w:r/parent::w:p[parent::w:txbxContent | parent::w:tc]"
     "/ancestor::w:txbxContent[count(ancestor::w:txbxContent) = $depth]"
     "[not(ancestor::mc:Fallback)])]"
-    "[1]//w:r",
+    f"[1]{_INLINE_RUNS}",
     namespaces=_TEXT_BOX_NAMESPACES,
     extensions=_BOX_XPATH_EXTENSIONS,
 )
@@ -2452,6 +2469,9 @@ _TEXT_BOXES_XPATH = etree.XPath(
     _TEXT_BOXES, namespaces=_TEXT_BOX_NAMESPACES, extensions=_BOX_XPATH_EXTENSIONS
 )
 _TEXT_BOX_DEPTH_XPATH = etree.XPath("count(ancestor::w:txbxContent)", namespaces=nsmap)
+_EMITS_BOX_TABLES_XPATH = etree.XPath(
+    "not(ancestor::w:tc | ancestor::w:hdr | ancestor::w:ftr)", namespaces=nsmap
+)
 
 
 class _ListLabels:
