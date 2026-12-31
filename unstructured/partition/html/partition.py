@@ -12,7 +12,7 @@ from lxml import etree
 
 from unstructured.chunking import add_chunking_strategy
 from unstructured.documents.elements import Element, ElementType
-from unstructured.file_utils.encoding import read_html_file, read_response_text
+from unstructured.file_utils.encoding import read_response_text, read_txt_file
 from unstructured.file_utils.model import FileType
 from unstructured.logger import logger
 from unstructured.partition.common.metadata import apply_metadata, get_last_modified_date
@@ -83,8 +83,7 @@ def partition_html(
         A response that declares no charset is read as UTF-8 when it is valid UTF-8, otherwise in
         the encoding the page names in a <meta> tag or XML declaration when it is valid in that
         encoding, and otherwise as ISO-8859-1. A page that names ISO-8859-1 is read as
-        Windows-1252, as in a browser. In a file, that is only when the detected encoding gives
-        letters that no one language has. An explicit encoding is decoded strictly and is never
+        Windows-1252, as in a browser. An explicit encoding is decoded strictly and is never
         replaced by an automatic guess.
     skip_headers_and_footers
         If True, ignores any content that is within <header> or <footer> tags
@@ -180,10 +179,10 @@ class HtmlPartitionerOptions:
     def html_text(self) -> str:
         """The HTML document as a string, loaded from wherever the caller specified."""
         if self._file_path:
-            return read_html_file(filename=self._file_path, encoding=self._encoding)
+            return read_txt_file(filename=self._file_path, encoding=self._encoding)[1]
 
         if self._file:
-            return read_html_file(file=self._file, encoding=self._encoding)
+            return read_txt_file(file=self._file, encoding=self._encoding)[1]
 
         if self._text:
             return str(self._text)

@@ -6,7 +6,6 @@ from email.message import Message
 from html.parser import HTMLParser
 from typing import IO, TYPE_CHECKING, List, Optional, Tuple, Union
 
-import regex
 from charset_normalizer import detect, from_bytes
 
 from unstructured.errors import UnprocessableEntityError
@@ -76,40 +75,6 @@ HTML_CODEC_SUPERSETS = {
     "iso8859-9": "cp1254",
     "iso8859-11": "cp874",
 }
-
-
-# -- "µ" belongs to no alphabet in Unicode, so it is not counted --
-_NON_LATIN_LETTER_RE = regex.compile(r"[^\P{L}\p{Latin}\p{Common}]")
-
-# -- the letters outside ASCII of languages that Windows-1252 cannot write in full --
-_NON_WESTERN_ALPHABETS = (
-    "ąćęłńóśźż",  # -- Polish --
-    "áäčďéěíĺľňóôŕřšťúůýž",  # -- Czech and Slovak --
-    "áéíóöőúüű",  # -- Hungarian --
-    "âăîșşțţ",  # -- Romanian --
-    "ćčđšž",  # -- Croatian, Bosnian, Serbian and Slovenian --
-    "çë",  # -- Albanian --
-    "âçəğıîöşûü",  # -- Turkish and Azerbaijani --
-    "ąčęėįšųūž",  # -- Lithuanian --
-    "āčēģīķļņōŗšūž",  # -- Latvian --
-    "ċġħż",  # -- Maltese --
-)
-# -- and of those it can --
-_WESTERN_ALPHABETS = (
-    "àáâãçéêíóôõúü",  # -- Portuguese --
-    "áéíñóúü",  # -- Spanish and Irish --
-    "àâæçèéêëîïôœùûüÿ",  # -- French --
-    "àèéìíîòóùú",  # -- Italian --
-    "àçèéíïòóúü",  # -- Catalan --
-    "äöüß",  # -- German --
-    "äåæèéóôöøü",  # -- Danish, Norwegian, Swedish and Finnish --
-    "áæéíðóöúýþ",  # -- Icelandic --
-    "àáèéêëíïóöúü",  # -- Dutch --
-    "äõöšüž",  # -- Estonian --
-)
-# -- a symbol where a word has a letter, as in "za¿ó³æ" for the Polish "zażółć" --
-_SYMBOL_IN_A_WORD_RE = re.compile(r"[¹²³¼½¾£¥ªº¿¡]\w|\w[¿¡£¥¼¾]")
-_C1_CONTROL_RE = re.compile(r"[\x80-\x9f]")
 
 
 def format_encoding_str(encoding: str) -> str:
@@ -353,79 +318,14 @@ def _decode_as_html_declares(content: bytes) -> Optional[str]:
         return None
 
     # -- browsers read ISO-8859-1 as Windows-1252, which has curly quotes where it has controls --
-    supersets = {**HTML_CODEC_SUPERSETS, "iso8859-1": "cp1252"}
-    for candidate in (supersets.get(codec), codec):
+    superset = "cp1252" if codec == "iso8859-1" else HTML_CODEC_SUPERSETS.get(codec)
+    for candidate in (superset, codec):
         if candidate:
             try:
                 return content.decode(candidate)
             except UnicodeDecodeError:
                 pass
     return None
-
-
-def read_html_file(
-    filename: str = "",
-    file: Optional[Union[bytes, IO[bytes]]] = None,
-    encoding: Optional[str] = None,
-) -> str:
-    """Return the text of an HTML page in a file.
-
-    Like `read_txt_file()`, except for a page that declares ISO-8859-1. Browsers read that as
-    Windows-1252, but statistical detection can mistake a short page for Windows-1250 or code page
-    852. But the label can be wrong too, as in a Polish or Cyrillic page made with an editor's
-    default template. So what was detected is kept, unless it cannot be right and Windows-1252 can.
-    """
-    if encoding:
-        return read_txt_file(filename=filename, file=file, encoding=encoding)[1]
-
-    if filename:
-        with open(filename, "rb") as f:
-            content = f.read()
-    elif file is not None:
-        content = convert_to_bytes(file)
-    else:
-        raise FileNotFoundError("No filename was specified")
-
-    detected_encoding, text = read_txt_file(file=content)
-    if (
-        detected_encoding.startswith("utf")
-        or not _declares_latin_1(content)
-        or _NON_LATIN_LETTER_RE.search(text)
-    ):
-        return text
-    declared_text = _decode_as_html_declares(content)
-    if declared_text and _is_misread_western_text(text, declared_text):
-        return declared_text
-    return text
-
-
-def _is_misread_western_text(detected_text: str, western_text: str) -> bool:
-    """True when `detected_text` cannot be right, and `western_text`, of the same page, can.
-
-    Text with C1 controls is Windows-1252 read as ISO-8859-1. Otherwise the letters decide: those of
-    "Licitaçăo nş" are in no one alphabet, while those of "Licitação nº" are all Portuguese.
-    """
-    if _C1_CONTROL_RE.search(detected_text):
-        return True
-    return (
-        not _has_letters_of_one_alphabet(detected_text, _NON_WESTERN_ALPHABETS)
-        and _has_letters_of_one_alphabet(western_text, _WESTERN_ALPHABETS)
-        and not _SYMBOL_IN_A_WORD_RE.search(western_text)
-    )
-
-
-def _has_letters_of_one_alphabet(text: str, alphabets: Tuple[str, ...]) -> bool:
-    """True when one of `alphabets` has all the letters of `text` that are not in ASCII."""
-    letters = {c for c in text.lower() if c.isalpha() and not c.isascii() and c not in "ªºµ"}
-    return any(letters.issubset(alphabet) for alphabet in alphabets)
-
-
-def _declares_latin_1(content: bytes) -> bool:
-    """True when an HTML page declares ISO-8859-1, by any of its names."""
-    try:
-        return codecs.lookup(find_html_declared_encoding(content) or "").name == "iso8859-1"
-    except (LookupError, ValueError):  # -- ValueError is for a name with a NUL character --
-        return False
 
 
 def read_response_text(
