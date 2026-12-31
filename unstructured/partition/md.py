@@ -104,21 +104,36 @@ class _ParenthesisListProcessor(OListProcessor):
         self.CHILD_RE = re.compile(self.CHILD_RE.pattern.replace(r"\d+\.", r"\d+\)"))
 
     def run(self, parent: etree.Element, blocks: list[str]) -> None:
-        # -- Leave a following table or dot list to its own processor. Indented
-        # -- children still belong to this list.
+        # -- A dot list can be nested only at or beyond the item's content column.
+        # -- Tables need their own block even when aligned with the item's text.
         lines = blocks[0].split("\n")
         processors = self.parser.blockprocessors
-        indent = len(lines[0]) - len(lines[0].lstrip(" "))
-        for i, line in enumerate(lines[1:], 1):
-            if line.startswith(" " * (indent + 1)):
+        splitter = processors["list_or_table_after_text"]
+        content_indent = 0
+        for i, line in enumerate(lines):
+            if marker := self.RE.match(line):
+                if not content_indent or len(line) - len(line.lstrip(" ")) < content_indent:
+                    content_indent = marker.start(1)
                 continue
-            if ("olist" in processors and re.match(r" *1\. +", line)) or (
+            indent = len(line) - len(line.lstrip(" "))
+            is_dot_list = (
+                "olist" in processors and indent < content_indent and line.startswith("1. ", indent)
+            )
+            is_table = (
                 "table" in processors
                 and "|" in line
                 and processors["table"].test(parent, "\n".join(lines[i : i + 2]))
-            ):
-                blocks[:1] = ["\n".join(lines[:i]), "\n".join(lines[i:])]
+            )
+            if not (is_dot_list or is_table):
+                continue
+            rest = lines[i:]
+            if not splitter.can_split(rest):
                 break
+            # -- Four spaces would turn the new block into indented code.
+            if indent >= self.tab_length:
+                rest = [row.removeprefix(" " * indent) for row in rest]
+            blocks[:1] = ["\n".join(lines[:i]), "\n".join(rest)]
+            break
         super().run(parent, blocks)
 
     def get_items(self, block: str) -> list[str]:
@@ -316,6 +331,11 @@ class _ListOrTableAfterTextProcessor(BlockProcessor):
         super().__init__(parser)
         self.code_lines = code_lines
 
+    def can_split(self, lines: list[str]) -> bool:
+        return self.code_lines.isdisjoint(map(_bare_line, lines)) and not any(
+            _DEFINITION_RE.match(line) for line in lines
+        )
+
     def test(self, parent: etree.Element, block: str) -> bool:
         # -- text in a list item or a definition is left to Python-Markdown --
         return "\n" in block and parent.tag not in ("ul", "ol", "li", "dd")
@@ -331,11 +351,11 @@ class _ListOrTableAfterTextProcessor(BlockProcessor):
             # -- this leaves the block to the next processor, which makes it a paragraph --
             return False
 
-        if not self.code_lines.isdisjoint(map(_bare_line, lines[start:])):
+        if not self.can_split(lines[start:]):
             return False
 
         rest = "\n".join(lines[start:])
-        if _DEFINITION_RE.search(rest) or not processor.test(parent, rest):
+        if not processor.test(parent, rest):
             return False
         found = etree.Element("div")
         remaining = [rest]

@@ -484,8 +484,14 @@ def test_partition_md_keeps_a_wrapped_line_that_starts_with_a_number_and_a_paren
 
 @pytest.mark.parametrize("intro", ["", "Summary:\n"])
 @pytest.mark.parametrize("number", ["1", "2"])
-def test_partition_md_preserves_a_table_after_a_parenthesis_list(intro: str, number: str):
-    text = intro + f"{number}) Results\n| Metric | Value |\n| --- | --- |\n| A | 1 |"
+@pytest.mark.parametrize("indent", ["", " ", "  ", "   ", "    "])
+def test_partition_md_preserves_a_table_after_a_parenthesis_list(
+    intro: str, number: str, indent: str
+):
+    table_text = "\n".join(
+        indent + row for row in ["| Metric | Value |", "| --- | --- |", "| A | 1 |"]
+    )
+    text = intro + f"{number}) Results\n{table_text}"
     *before, table = partition_md(text=text, languages=[""])
 
     assert before[-1].text.endswith("Results")
@@ -497,7 +503,9 @@ def test_partition_md_preserves_a_table_after_a_parenthesis_list(intro: str, num
 
 
 @pytest.mark.parametrize("intro", ["", "Steps:\n"])
-@pytest.mark.parametrize(("indent", "depth"), [("", 1), ("   ", 2), ("    ", 2)])
+@pytest.mark.parametrize(
+    ("indent", "depth"), [("", 1), (" ", 1), ("  ", 1), ("   ", 2), ("    ", 2)]
+)
 def test_partition_md_preserves_a_dot_list_after_a_parenthesis_item(
     intro: str, indent: str, depth: int
 ):
@@ -509,6 +517,14 @@ def test_partition_md_preserves_a_dot_list_after_a_parenthesis_item(
         ("Install", depth),
         ("Run", depth),
     ]
+
+
+@pytest.mark.parametrize("body", ["1. [docs]: https://example.com", "~~~\n1. step\n~~~"])
+def test_parenthesis_list_does_not_split_definitions_or_code(body: str):
+    elements = partition_md(text="1) See\n" + body, extensions=["tables"], languages=[""])
+
+    assert "1. " in " ".join(e.text for e in elements)
+    assert len([e for e in elements if e.category == "ListItem"]) == 1
 
 
 def test_partition_md_recognizes_several_lists_and_tables_after_text():
