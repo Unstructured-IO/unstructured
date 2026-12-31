@@ -324,6 +324,25 @@ def test_skip_hidden_content_keeps_the_mathml_when_the_visual_formula_is_hidden(
     assert _text(html, skip_hidden_content=True) == "Area: y^2"
 
 
+def test_a_formula_in_a_ruby_reading_is_omitted_whole_by_default():
+    """The visual formula goes before the ruby parts close, or a block in it would be kept."""
+    html = (
+        '<ruby>Base<rt><span class="katex"><span class="katex-mathml"><math><semantics>'
+        '<mi>r</mi><annotation encoding="application/x-tex">r</annotation></semantics></math>'
+        '</span><span class="katex-html" aria-hidden="true">r<div>Block.</div></span></span></rt>'
+        "</ruby> text."
+    )
+
+    assert _text(html) == "Base text."
+
+
+def test_skip_hidden_content_keeps_the_text_after_a_hidden_ruby_reading():
+    """The end tag of the `<rt>` is omitted, so lxml nests the next base text inside it."""
+    html = "<p><ruby>One<rt hidden>1<rb>Two<rt>2</ruby> three.</p>"
+
+    assert _text(html, skip_hidden_content=True) == _text(html) == "OneTwo three."
+
+
 def test_skip_hidden_content_does_not_choose_a_hidden_main():
     html = "<html><body><main hidden><p>Loading.</p></main><main><p>Ready.</p></main></body></html>"
 
