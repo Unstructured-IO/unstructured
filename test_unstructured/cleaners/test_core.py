@@ -455,6 +455,10 @@ the fox met a friendly bear."""
             "Shopping list:\n• fresh milk and cheese from the farm market\n• bread",
             "Shopping list:\n\n• fresh milk and cheese from the farm market \n\n• bread",
         ),
+        (
+            "注意事項：\n• Always turn off the power first\n• Wear gloves",
+            "注意事項：\n\n• Always turn off the power first \n\n• Wear gloves",
+        ),
         # -- a spaced sign after the bullet stays part of the item --
         (
             "Allowed temperature offsets for this process:\n• - 5 \u00b0C\n• 0 \u00b0C",

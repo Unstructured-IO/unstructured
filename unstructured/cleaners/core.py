@@ -136,6 +136,7 @@ def group_bullet_paragraph(paragraph: str) -> list[str]:
 # -- the glyphs that start the items of a list after its lead-in line; "-", "*" and "·" are not
 #    among them because a line can also start with them as a sign, emphasis or an operator --
 _LEAD_IN_LIST_BULLETS = ("\u2022", "\u25cf", "\u25cb")
+_LEAD_IN_COLONS = (":", "\uff1a")
 
 
 def _split_off_bullet_lists(paragraph: str) -> list[str]:
@@ -147,8 +148,8 @@ def _split_off_bullet_lists(paragraph: str) -> list[str]:
     when they were long. Each part is now grouped as if a blank line separated it from the next.
 
     Only lists whose items start with "•", "●" or "○" are split off. A list starts at such a
-    line after a line that ends with ":", and after an item only another item or the lead-in of
-    the next list may follow. Any other shape keeps the paragraph whole: a paragraph that starts
+    line after a line ending with an ASCII or fullwidth colon. After an item only another item or
+    the lead-in of the next list may follow. Other shapes stay whole: a paragraph that starts
     with a bullet, a line that starts with "e " (an OCR bullet) or with another bullet glyph, a
     bullet glyph inside a line ("10 N·m", "*really*", "3 · 4", "• milk • eggs"), a bullet
     line without a lead-in, or a line after an item, which can continue that item.
@@ -177,7 +178,7 @@ def _split_off_bullet_lists(paragraph: str) -> list[str]:
     for idx, line in enumerate(lines):
         text = line.strip()
         if text.startswith(_LEAD_IN_LIST_BULLETS):
-            if not (in_list or lines[idx - 1].strip().endswith(":")):
+            if not (in_list or lines[idx - 1].strip().endswith(_LEAD_IN_COLONS)):
                 return [paragraph]
             if not in_list:
                 parts.append("\n".join(lines[start:idx]))
@@ -186,7 +187,7 @@ def _split_off_bullet_lists(paragraph: str) -> list[str]:
         if not in_list or not text:
             continue
         if not (
-            text.endswith(":")
+            text.endswith(_LEAD_IN_COLONS)
             and idx + 1 < len(lines)
             and lines[idx + 1].strip().startswith(_LEAD_IN_LIST_BULLETS)
         ):
