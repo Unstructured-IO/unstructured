@@ -7,7 +7,7 @@ from typing import IO, Any, Optional
 
 import markdown
 from markdown.blockparser import BlockParser
-from markdown.blockprocessors import BlockProcessor
+from markdown.blockprocessors import BlockProcessor, ReferenceProcessor
 from markdown.extensions import Extension
 from markdown.preprocessors import Preprocessor
 
@@ -32,13 +32,74 @@ DETECTION_ORIGIN: str = "md"
 _DEFAULT_MARKDOWN_EXTENSIONS: list[str] = ["tables", "fenced_code"]
 
 
+class _LinkReferenceProcessor(ReferenceProcessor):
+    """Reads link definitions like `[id]: url`, but not footnotes like `[^1]: url`.
+
+    Python-Markdown reads a footnote whose text is a single word or URL as a link definition, which
+    removes that text from the document and turns each `[^1]` marker into a link.
+
+    A footnote that is only an http(s) URL, or one followed by a title like `"Report"` or `(2024)`,
+    has the URL wrapped in "<>", so that it is read as a link and the "_" or "*" in it are not read
+    as emphasis.
+
+    Such a footnote still ends its block, as a link definition does, so what follows it on the next
+    line does not join the table, list or paragraph above. Several of them in a row stay together.
+    """
+
+    RE = re.compile(
+        ReferenceProcessor.RE.pattern.replace(r"\[", r"\[(?!\^)", 1), ReferenceProcessor.RE.flags
+    )
+    URL_FOOTNOTE_RE = re.compile(
+        r"^([ ]{0,3}\[\^[^\[\]]+\]:[ ]*(?:\n[ ]*)?)(https?://[^\s<>]+)"
+        # -- like Python-Markdown, this lets a title contain the characters that enclose it --
+        r"(?=(?:[ ]+(?:\".*\"|'.*'|\(.*\)))?[ ]*$)",
+        re.IGNORECASE | re.MULTILINE,
+    )
+
+    def run(self, parent: etree.Element, blocks: list[str]) -> bool:
+        # -- without a footnote, cost the same as a stock ReferenceProcessor --
+        if "[^" not in blocks[0]:
+            return super().run(parent, blocks)
+        blocks[0] = block = self.URL_FOOTNOTE_RE.sub(r"\1<\2>", blocks[0])
+        for match in ReferenceProcessor.RE.finditer(block):
+            if not match[1].startswith("^"):
+                continue
+            start = match.end()
+            while block.startswith("\n", start):
+                start += 1
+            # -- only another one-word or URL footnote stays in this block --
+            after = ReferenceProcessor.RE.match(block, start)
+            if after is not None and after[1].startswith("^"):
+                continue
+            if block[start:].strip():
+                blocks[0:1] = [block[: match.end()].rstrip("\n"), block[start:]]
+            break
+        return super().run(parent, blocks)
+
+
+class _KeepFootnotesExtension(Extension):
+    """Leaves footnotes in the text as written, whatever their length.
+
+    The `footnotes` extension of Python-Markdown is not used by default because it renders a marker
+    as a bare superscript number, so the text of "grew 12%[^1]" would become "grew 12%1". It still
+    applies when a caller asks for it because its block processor runs before this one.
+
+    This comes before the caller's extensions, so one that registers or removes the "reference"
+    processor still has the last word.
+    """
+
+    def extendMarkdown(self, md: markdown.Markdown) -> None:
+        md.parser.blockprocessors.register(_LinkReferenceProcessor(md.parser), "reference", 15)
+
+
 # -- As in CommonMark, an item must have text and a numbered list must start at 1. A wrapped line
 # -- that starts with a number, like "2024. It was", is then still part of its paragraph.
 _LIST_START_RE = re.compile(r"[ ]{0,3}(?:[*+-]|1\.)[ ][*+ -]*[^*+ \n-]")
 # -- what a list of plain text consists of --
 _LIST_TAGS = {"ul", "ol", "li"}
-# -- an item like "- [docs]: https://example.com", which defines a link and leaves no text --
-_DEFINITION_RE = re.compile(r"^[ >*+\-\d.]*\[[^\[\]]*\]:", re.MULTILINE)
+# -- an item like "- [docs]: https://example.com", which defines a link and leaves no text. A
+# -- footnote like "[^1]: Unaudited" stays in the text, so it is not one --
+_DEFINITION_RE = re.compile(r"^[ >*+\-\d.]*\[(?!\^)[^\[\]]*\]:", re.MULTILINE)
 
 
 def _bare_line(line: str) -> str:
@@ -446,7 +507,12 @@ def partition_md(
 
     html = markdown.markdown(
         text,
-        extensions=[*extensions, _ListOrTableAfterTextExtension(), _RawHtmlAutolinksExtension()],
+        extensions=[
+            _KeepFootnotesExtension(),
+            *extensions,
+            _ListOrTableAfterTextExtension(),
+            _RawHtmlAutolinksExtension(),
+        ],
     )
 
     html_kwargs: dict[str, Any] = {
