@@ -50,10 +50,8 @@ class TableAlignment:
 
     @staticmethod
     def _zip_to_dataframe(table_data: List[Dict[str, Any]]) -> pd.DataFrame:
-        df = pd.DataFrame(table_data, columns=["row_index", "col_index", "content"])
-        df = df.set_index("row_index")
-        df["col_index"] = df["col_index"].astype(str)
-        return df
+        """Only cell text belongs in the token comparison. Coordinates are scored separately."""
+        return pd.DataFrame(table_data, columns=["content"])
 
     @staticmethod
     def get_element_level_alignment(
