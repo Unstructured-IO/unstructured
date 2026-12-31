@@ -1007,6 +1007,51 @@ def test_partition_email_applies_the_specified_encoding_to_text_that_was_not_tra
     assert [e.text for e in elements] == [text]
 
 
+@pytest.mark.parametrize(
+    ("subtype", "filename", "encoding"),
+    [
+        ("xml", "note.xml", None),
+        ("plain", "note.xml", None),
+        ("xml", "note.xml", "gb2312"),
+        ("html", "note.html", "gb2312"),
+    ],
+)
+def test_partition_email_keeps_the_declared_encoding_of_text_that_was_not_transcoded(
+    subtype: str, filename: str, encoding: str | None
+):
+    """With no MIME charset, only the document says that these bytes are not "лл" in UTF-8."""
+    template = (
+        '<html><head><meta charset="gb2312"></head><body><p>{text}</p></body></html>'
+        if subtype == "html"
+        else '<?xml version="1.0" encoding="gb2312"?><note>{text}</note>'
+    )
+    msg = EmailMessage()
+    msg.add_attachment(
+        template.format(text="谢谢").encode("gb2312"),
+        maintype="text",
+        subtype=subtype,
+        filename=filename,
+    )
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()), encoding=encoding)
+
+    assert [e.text for e in elements] == ["谢谢"]
+
+
+def test_partition_email_prefers_the_mime_charset_to_the_xml_declaration():
+    msg = EmailMessage()
+    msg.add_attachment(
+        '<?xml version="1.0" encoding="iso-8859-1"?><note>Café</note>',
+        subtype="xml",
+        charset="utf-8",
+        filename="note.xml",
+    )
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()))
+
+    assert [e.text for e in elements] == ["Café"]
+
+
 @pytest.mark.parametrize("body", ["See the attached file.", "Voir le fichier joint, déjà signé."])
 @pytest.mark.parametrize(
     ("content", "maintype", "subtype", "filename", "expected"),

@@ -131,6 +131,19 @@ def _declared_encoding(document: bytes, subtype: str) -> str | None:
     return None
 
 
+def _declares_other_encoding(document: bytes) -> bool:
+    """Whether an XML or HTML document declares an encoding that can decode it and isn't UTF-8."""
+    for encoding in (find_xml_declared_encoding(document), find_html_declared_encoding(document)):
+        try:
+            # -- a declaration that is readable as ASCII is not in UTF-16 or UTF-32 --
+            if encoding and not codecs.lookup(encoding).name.startswith(("ascii", "utf")):
+                document.decode(encoding)
+                return True
+        except (LookupError, ValueError):
+            pass
+    return False
+
+
 def _part_content(part: MIMEPart) -> str | bytes | Message:
     """Read MIME content, detecting text encoding if its charset name is unknown.
 
@@ -870,9 +883,10 @@ class _AttachmentPartitioner:
     def _is_utf_8_text(self) -> bool:
         """Whether this attachment is text and `_file_bytes` is certain to be UTF-8.
 
-        It is if the MIME text had bytes that are not ASCII or if decoding it changed the bytes.
-        Otherwise they are the original ASCII bytes, which can also be ISO-2022-JP or UTF-16. A NUL
-        is a sign of UTF-16 too.
+        It is if decoding the MIME text changed the bytes. Otherwise they are the original bytes.
+        ASCII bytes can also be ISO-2022-JP or UTF-16, and a NUL is a sign of UTF-16 too. Other
+        bytes that are valid UTF-8 are read as UTF-8, unless only the document names an encoding:
+        "谢谢" in GB 2312 is also "лл" in UTF-8.
         """
         if self._attachment.get_content_maintype() != "text":
             return False
@@ -880,7 +894,20 @@ class _AttachmentPartitioner:
         payload = self._attachment.get_payload(decode=True)
         if not isinstance(content, str) or not isinstance(payload, bytes) or "\0" in content:
             return False
-        return not payload.isascii() or content.encode("utf-8") != payload
+        if content.encode("utf-8") != payload:
+            return True
+        if payload.isascii():
+            return False
+        return self._has_mime_charset or not _declares_other_encoding(payload)
+
+    @cached_property
+    def _has_mime_charset(self) -> bool:
+        """Whether the MIME part names an encoding that Python knows, other than US-ASCII."""
+        try:
+            charset = self._attachment.get_content_charset("us-ascii")
+            return codecs.lookup(charset).name != "ascii"
+        except LookupError:
+            return False
 
     def _detect_file_type(self, file_bytes: bytes) -> FileType:
         """The file-type `partition()` detects for these UTF-8 bytes and the attachment's name."""
