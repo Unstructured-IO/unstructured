@@ -412,6 +412,11 @@ def test_partition_md_recognizes_a_table_right_after_a_line_of_text(table: str):
         ("1) Wash\n2) Cut\n3) Eat", [("Wash", 1), ("Cut", 1), ("Eat", 1)]),
         ("1) Wash\n\n2) Cut", [("Wash", 1), ("Cut", 1)]),
         ("1) Wash\n   twice\n2) Cut", [("Wash twice", 1), ("Cut", 1)]),
+        ("   1) Wash\n   2) Cut", [("Wash", 1), ("Cut", 1)]),
+        (
+            "1) Food\n   1) Wash\n   2) Cut\n2) Drink",
+            [("Food", 1), ("Wash", 2), ("Cut", 2), ("Drink", 1)],
+        ),
         ("1) Wash\n    - the pan\n2) Cut", [("Wash", 1), ("the pan", 2), ("Cut", 1)]),
         (
             "- Food\n    1) Wash\n    2) Cut\n- Drink",
@@ -427,6 +432,17 @@ def test_partition_md_recognizes_a_numbered_list_with_parentheses(
 
     assert {e.category for e in elements} == {"ListItem"}
     assert [(e.text, e.metadata.category_depth) for e in elements] == expected
+
+
+@pytest.mark.parametrize("intro", ["", "Hotels:\n"])
+def test_partition_md_keeps_a_wrapped_year_in_a_parenthesis_list(intro: str):
+    text = intro + "1) The hotel (finished in\n   2024) has nine floors.\n2) Next"
+    elements = partition_md(text=text, languages=[""])
+
+    assert [e.text for e in elements if e.category == "ListItem"] == [
+        "The hotel (finished in 2024) has nine floors.",
+        "Next",
+    ]
 
 
 def test_partition_md_recognizes_a_numbered_list_with_parentheses_after_a_line_of_text():

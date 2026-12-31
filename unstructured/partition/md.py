@@ -103,6 +103,22 @@ class _ParenthesisListProcessor(OListProcessor):
         self.RE = re.compile(self.RE.pattern.replace(r"\d+\.", r"\d+\)"))
         self.CHILD_RE = re.compile(self.CHILD_RE.pattern.replace(r"\d+\.", r"\d+\)"))
 
+    def get_items(self, block: str) -> list[str]:
+        # -- Python-Markdown accepts up to three spaces before a sibling marker. In
+        # -- "1) text", three spaces already line up with the text. Use the parser's
+        # -- nested indentation there so only "1)" can start a list within the item.
+        lines = block.split("\n")
+        content_indent = 0
+        for i, line in enumerate(lines):
+            marker = self.CHILD_RE.match(line)
+            if not marker:
+                continue
+            if content_indent and marker.start(1) >= content_indent and marker.group(2):
+                lines[i] = " " * self.tab_length + line[marker.start(1) :]
+            else:
+                content_indent = marker.start(3)
+        return super().get_items("\n".join(lines))
+
 
 class _ParenthesisListExtension(Extension):
     """Recognizes a numbered list that has ")" after each number, also one inside another list.
