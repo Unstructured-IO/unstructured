@@ -102,16 +102,27 @@ def _relabel_encoded_word(word: re.Match[str]) -> str:
     are and when each is used. UTF-8 is tried for Korean labels too, because Python already reads
     "É" in UTF-8 correctly in such a word. A word keeps its label when it can be read as labelled,
     without control characters, and when the other charsets cannot read all of it either.
+
+    A UTF-8 BOM at the start shows that a word is UTF-8, whatever its label. The BOM is left out.
     """
     charset, encoded_text = word.groups()
-    superset = _windows_superset(charset)
-    if superset is None:
-        return word[0]
     try:
         payload = email.header.decode_header(word[0])[0][0]
     except email.errors.HeaderParseError:  # -- not valid Base64 --
         return word[0]
 
+    # -- Python cannot read some addresses that have an empty word, so a BOM alone is kept --
+    text = payload.removeprefix(codecs.BOM_UTF8)
+    if text != payload and text.strip():
+        try:
+            text.decode("utf-8")
+            return f"=?utf-8?B?{base64.b64encode(text).decode()}?="
+        except UnicodeDecodeError:
+            pass
+
+    superset = _windows_superset(charset)
+    if superset is None:
+        return word[0]
     try:
         if not _C1_CONTROL_RE.search(payload.decode(charset)):
             return word[0]
@@ -160,7 +171,13 @@ class _HeaderRegistry(HeaderRegistry):
         corrected_value = _ENCODED_WORD_RE.sub(
             lambda word: word[0] if word[0] in not_decoded else _relabel_encoded_word(word), value
         )
-        return header if corrected_value == value else super().__call__(name, corrected_value)
+        if corrected_value == value:
+            return header
+        try:
+            return super().__call__(name, corrected_value)
+        except ValueError:  # -- a corrected label can uncover an encoded line break --
+            corrected_value = _ENCODED_WORD_RE.sub(_without_line_breaks, corrected_value)
+            return super().__call__(name, corrected_value)
 
 
 class _EmailPolicy(email.policy.EmailPolicy):

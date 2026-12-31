@@ -546,6 +546,11 @@ _MISLABELLED_HEADER_TEXTS = [
     ("gb2312", "utf-8", "版本中abc"),
     ("iso-8859-1", "cp1252", "Price – “€5”"),
     ("iso-8859-1", "utf-8", "It’s a café"),
+    # -- a UTF-8 BOM shows the encoding whatever the label is, and is not part of the text --
+    ("iso-8859-1", "utf-8-sig", "café"),
+    ("windows-1252", "utf-8-sig", "café"),
+    ("shift_jis", "utf-8-sig", "日本語"),
+    ("utf-8", "utf-8-sig", "café"),
 ]
 
 
@@ -668,6 +673,14 @@ def test_partition_email_reads_the_long_encoded_subject_of_an_attached_email(
             "sent_from",
             ["샾 <shop@example.com>"],
         ),
+        # -- the same, where the line break is only read once the BOM has shown the encoding --
+        (
+            b"From: "
+            + _encoded_word("김\n철수", "utf-16", "utf-8-sig").encode()
+            + b" <kim@example.com>",
+            "sent_from",
+            ["김 철수 <kim@example.com>"],
+        ),
     ],
 )
 @pytest.mark.parametrize("content_type", ["message/rfc822", "multipart/signed"])
@@ -712,6 +725,9 @@ def test_partition_email_reads_an_attached_email_with_a_malformed_header(
         # -- no charset can read all of these --
         ("=?euc-kr?Q?=8C?=", "\ufffd"),
         ("=?iso-8859-1?Q?=81=93?=", "\x81\x93"),
+        # -- a UTF-8 BOM before bytes that are not UTF-8, and a BOM alone --
+        ("=?iso-8859-1?Q?=EF=BB=BFcaf=E9?=", "ï»¿café"),
+        ("=?utf-8?Q?=EF=BB=BF?=", "\ufeff"),
         # -- not valid encoded-words --
         ("=?euc-kr?B?j?=", "j"),
         ("=?euc-kr\0?Q?=8Cc?=", "=?euc-kr\0?Q?=8Cc?="),
