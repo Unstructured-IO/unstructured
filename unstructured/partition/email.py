@@ -827,9 +827,13 @@ class _AttachmentPartitioner:
 
         if isinstance(content, str):
             if self._is_utf_8_text:
-                # -- With an explicit encoding some partitioners, e.g. the one for JSON, fail on a
-                # -- byte-order mark. --
-                content = content.removeprefix("\ufeff")
+                if content.startswith("\ufeff"):
+                    # -- With an explicit encoding the partitioners for JSON and NDJSON fail on a
+                    # -- byte-order mark. Other files keep it, because without it some would be
+                    # -- detected as another type, e.g. a log that starts with lines of JSON. --
+                    file_type = self._detect_file_type(content.encode("utf-8"))
+                    if file_type in (FileType.JSON, FileType.NDJSON):
+                        content = content.removeprefix("\ufeff")
                 if not self._ctx.partitioning_kwargs.get("xml_keep_tags") and (
                     self._attachment.get_content_subtype() == "xml"
                     or (self._attachment_file_name or "").lower().endswith(".xml")
@@ -837,7 +841,7 @@ class _AttachmentPartitioner:
                     # -- Some libxml2 versions resume using the declaration after the first 32 KiB,
                     # -- even when the parser was given an explicit encoding. --
                     content = re.sub(
-                        r"""\A(<\?xml\s[^?]*?\bencoding\s*=\s*["'])[A-Za-z][\w.-]*(?=["'])""",
+                        r"""\A(\ufeff?<\?xml\s[^?]*?\bencoding\s*=\s*["'])[A-Za-z][\w.-]*(?=["'])""",
                         r"\1UTF-8",
                         content,
                         count=1,
@@ -860,12 +864,7 @@ class _AttachmentPartitioner:
     @cached_property
     def _is_email(self) -> bool:
         """Whether this text attachment is an email, e.g. an `.eml` file sent as `text/plain`."""
-        file_type = detect_filetype(
-            file=io.BytesIO(self._file_bytes),
-            encoding="utf-8",
-            metadata_file_path=self._attachment_file_name,
-        )
-        return file_type == FileType.EML
+        return self._detect_file_type(self._file_bytes) == FileType.EML
 
     @cached_property
     def _is_utf_8_text(self) -> bool:
@@ -882,6 +881,14 @@ class _AttachmentPartitioner:
         if not isinstance(content, str) or not isinstance(payload, bytes) or "\0" in content:
             return False
         return not payload.isascii() or content.encode("utf-8") != payload
+
+    def _detect_file_type(self, file_bytes: bytes) -> FileType:
+        """The file-type `partition()` detects for these UTF-8 bytes and the attachment's name."""
+        return detect_filetype(
+            file=io.BytesIO(file_bytes),
+            encoding="utf-8",
+            metadata_file_path=self._attachment_file_name,
+        )
 
     @cached_property
     def _undeclared_text(self) -> tuple[bytes, str | None] | None:

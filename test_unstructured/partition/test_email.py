@@ -1070,6 +1070,52 @@ def test_partition_email_reads_a_json_attachment_that_starts_with_a_byte_order_m
     assert [e.text for e in elements] == ["See the attached file.", "Agenda"]
 
 
+@pytest.mark.parametrize("filename", ["app.log", None])
+def test_partition_email_reads_a_log_that_starts_with_a_byte_order_mark_as_text(
+    filename: str | None,
+):
+    """Without the mark, its first lines look like NDJSON, which it isn't."""
+    log = (
+        '{"level": "info", "msg": "start"}\n'
+        '{"level": "info", "msg": "run"}\n'
+        "Traceback (most recent call last):\n"
+    )
+    msg = EmailMessage()
+    msg.set_content("See the attached file.")
+    msg.add_attachment(
+        f"\ufeff{log}".encode("utf-8"), maintype="text", subtype="plain", filename=filename
+    )
+    next(msg.iter_attachments()).set_param("charset", "utf-8")
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()))
+
+    assert [e.text for e in elements] == [
+        "See the attached file.",
+        " ".join(log.split("\n")).strip(),
+    ]
+
+
+def test_partition_email_reads_an_xml_attachment_that_starts_with_a_byte_order_mark():
+    """The mark must not hide the XML declaration, which still has the original encoding."""
+    msg = EmailMessage()
+    msg.set_content("See the attached file.")
+    msg.add_attachment(
+        # -- place the item beyond the XML parser's first 32 KiB read --
+        (
+            '\ufeff<?xml version="1.0" encoding="utf-16"?>'
+            f"<invoice>{' ' * 40_000}<item>Café</item></invoice>"
+        ).encode("utf-16-le"),
+        maintype="text",
+        subtype="xml",
+        filename="invoice.xml",
+    )
+    next(msg.iter_attachments()).set_param("charset", "utf-16-le")
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()))
+
+    assert [e.text for e in elements] == ["See the attached file.", "Café"]
+
+
 def test_partition_email_keeps_the_message_if_a_utf_16_xml_attachment_is_not_valid_utf_8():
     """Its few accented letters are damaged, but the XML must not be parsed as UTF-8 and fail."""
     msg = EmailMessage()
