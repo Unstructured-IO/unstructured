@@ -928,8 +928,7 @@ _NUMBER_CELL = re.compile(
 _SEPARATING_COMMA = re.compile(r",(?![\s\d])|(?<!\d),(?!\s)")
 _LETTER_OR_SPACE = re.compile(r"[^\W\d_]|\s")
 _COMMA_NOT_IN_A_NUMBER = re.compile(r"(?<!\d),|,(?!\d)")
-# -- one grouped number, with any label, currency or unit around it that holds no comma --
-_GROUPED_NUMBER_LINE = re.compile(r"[^\d,]*\d{1,3}(?:,\d{3})+(?:\.\d+)?(?:\s*[^\d\s,][^,]*)?")
+_COMMA_IN_A_NUMBER = re.compile(r"(?<=\d),(?=\d)")
 # -- a sample is about 64 KB, but its first line is kept whole however long it is --
 _NUMBER_CHECK_MAX_CHARS = 128 * 1024
 
@@ -982,32 +981,31 @@ def _delimiter_below_title(sample: str, is_complete: bool) -> str | None:
     """The delimiter of a table that has a title line such as "Sales report" above it.
 
     Such a first line holds no delimiter, so the lines below it decide. The test is strict, to
-    keep a one-column file as one column: at least two lines follow, every one holds the same two
-    or more of one delimiter, and no comma is followed by a space, as it is in prose. Commas do
-    not separate fields where every line is one grouped number, such as "1,234,567 kg". Where
-    every comma is between two digits and another delimiter is on every line equally often, even
-    once, that delimiter separates the fields and the commas belong to numbers. Unless
-    `is_complete`, the sample can end partway through its last line, which is then not looked at.
+    keep a one-column file as one column. At least two lines follow and each holds the delimiter
+    equally often, at least twice. A comma also has to stand somewhere other than between two
+    digits, as in a header "name,qty,price", and never before a space, as it does in prose: commas
+    that are all between digits can belong to values, as in "1,50 bis 2,50" or "Q1: 1,234,567", so
+    a table of bare numbers stays one column. One ";", "|" or tab per line is enough where the
+    lines hold decimal commas and no other comma, as in "1,5;2,50". Unless `is_complete`, the
+    sample can end partway through its last line, which is then not looked at.
     """
     text = _normalize_line_endings(_delimiter_sample(sample))
     lines = text.split("\n") if is_complete else text.split("\n")[:-1]
     lines = [line for line in lines if line.strip()][1:]
     if len(lines) < 2:
         return None
-    if not any(_COMMA_NOT_IN_A_NUMBER.search(line) for line in lines):
-        for delimiter in _SNIFFED_DELIMITERS.replace(",", ""):
-            counts = {line.count(delimiter) for line in lines}
-            if len(counts) == 1 and 0 not in counts:
-                return delimiter
-    one_number_per_line = all(_GROUPED_NUMBER_LINE.fullmatch(line.strip()) for line in lines)
-    for delimiter in _SNIFFED_DELIMITERS:
+    has_other_comma = any(_COMMA_NOT_IN_A_NUMBER.search(line) for line in lines)
+    has_number_comma = any(_COMMA_IN_A_NUMBER.search(line) for line in lines)
+    for delimiter in _SNIFFED_DELIMITERS.replace(",", ""):
         counts = {line.count(delimiter) for line in lines}
-        if len(counts) != 1 or counts.pop() < 2:
+        if len(counts) != 1 or not (count := counts.pop()):
             continue
-        if delimiter == "," and (one_number_per_line or any(", " in line for line in lines)):
-            continue
-        return delimiter
-    return None
+        if count >= 2 or (has_number_comma and not has_other_comma):
+            return delimiter
+    counts = {line.count(",") for line in lines}
+    if len(counts) != 1 or counts.pop() < 2 or not has_other_comma:
+        return None
+    return None if any(", " in line for line in lines) else ","
 
 
 def _sniff_delimiter(first_line: str) -> str:

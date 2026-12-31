@@ -2175,3 +2175,34 @@ def test_csv_reader_collects_its_sample_in_linear_work_over_short_reads():
 
     assert reader.sniff_delimiter() == ";"
     assert _CountingDeque.visited <= 4 * len(content)
+
+
+@pytest.mark.parametrize("end", ["\n", ""])
+@pytest.mark.parametrize(
+    "content",
+    [
+        "Notes\nCall Bob; he is out\nShip it; it is late",
+        "Notes\nred | green\nblue | black",
+        "Preise\n1,50 bis 2,50\n3,00 bis 4,00",
+        "Revenue\n2024 Q1: 1,234,567\n2024 Q2: 2,345,678",
+        # -- the trade-off: bare numbers under a title cannot be told from grouped numbers --
+        "Totals\n1,234,567\n2,345,678",
+        "Scores\n10,200,300\n40,500,600",
+    ],
+)
+def test_partition_csv_does_not_split_values_below_a_title(content: str, end: str):
+    (table,) = partition_csv(file=io.BytesIO((content + end).encode()))
+
+    assert table.metadata.text_as_html.count("<td>") == 3
+
+
+@pytest.mark.parametrize("delimiter", [",", ";", "|"])
+def test_partition_csv_splits_columns_of_a_long_table_below_a_title(delimiter: str):
+    rows = [["name", "qty", "price"]] + [["pen", "1", "2"]] * 200
+    content = "Sales report\n" + "".join(delimiter.join(row) + "\n" for row in rows)
+
+    (table,) = partition_csv(file=io.BytesIO(content.encode()))
+
+    html = table.metadata.text_as_html
+    assert html.count("<tr><td>pen</td><td>1</td><td>2</td></tr>") == len(rows) - 1
+    assert "<tr><td>name</td><td>qty</td><td>price</td></tr>" in html
