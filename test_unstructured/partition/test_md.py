@@ -1254,6 +1254,7 @@ docker run -dt --name unstructured downloads.unstructured.io/unstructured-io/uns
         ("**12 Main Street**\\\n*Springfield*", "12 Main Street Springfield"),
         # -- an escaped backslash, inline code and a backslash inside a line are not line breaks --
         ("The folder is C:\\\\\nand not D:", "The folder is C:\\ and not D:"),
+        ("The folder is C:" + "\\" * 3 + "\nand not D:", "The folder is C:\\ and not D:"),
         ("Run `make \\\nall` first.", "Run make \\ all first."),
         ("The folder is C:\\Temp now.", "The folder is C:\\Temp now."),
     ],
@@ -1263,6 +1264,37 @@ def test_partition_md_reads_a_backslash_at_the_end_of_a_line_as_a_line_break(
 ):
     (element,) = partition_md(text=text)
     assert element.text == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "extensions"),
+    [
+        ("1. Start:\n\n    ~~~bash\n    docker run \\\n      -p 80:80 img\n    ~~~", None),
+        (
+            "1. Start:\n\n    ```bash\n    docker run \\\n      -p 80:80 img\n"
+            "\n    echo done\n    ```",
+            None,
+        ),
+        ("> ```bash\n> docker run \\\n>   -p 80:80 img\n>\n> echo done\n> ```", None),
+        ('```bash title="run.sh"\ndocker run \\\n  -p 80:80 img\n\necho done\n```', None),
+        ("~~~bash\ndocker run \\\n  -p 80:80 img", None),
+        ("~~~bash\ndocker run \\\n  -p 80:80 img\n~~~", ["tables"]),
+        ("```bash\ndocker run \\\n  -p 80:80 img\n\n echo done\n```", ["tables"]),
+        ("1. Start:\n\n    ~~~bash\n    docker run \\* \\\n      -p 80:80 img\n    ~~~", None),
+        ("```bash\ndocker run \\\n  -p 80:80 img\n```", None),
+    ],
+)
+def test_partition_md_preserves_backslashes_in_code_fences(text, extensions):
+    kwargs = {} if extensions is None else {"extensions": extensions}
+    elements = partition_md(text=text, languages=[""], **kwargs)
+
+    assert "\\ -p 80:80 img" in " ".join(" ".join(e.text.split()) for e in elements)
+
+
+def test_partition_md_preserves_backslash_at_end_of_paragraph():
+    elements = partition_md(text="Keep it\\\n\nNext paragraph", languages=[""])
+
+    assert elements[0].text == "Keep it\\"
 
 
 def test_partition_md_extensions_not_list_raises():

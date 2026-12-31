@@ -287,14 +287,33 @@ class _ListOrTableAfterTextProcessor(BlockProcessor):
 class _ListOrTableAfterTextExtension(Extension):
     """Recognizes a list or a table that has no blank line before it."""
 
+    def __init__(self, code_lines: set[str]):
+        super().__init__()
+        self.code_lines = code_lines
+
     def extendMarkdown(self, md: markdown.Markdown) -> None:
-        code_lines: set[str] = set()
+        code_lines = self.code_lines
         # -- after line endings and tabs are normalized (30), before `fenced_code` (25) --
         md.preprocessors.register(_CodeLineFinder(md, code_lines), "code_line_finder", 26)
         # -- just before the paragraph processor (10) --
         md.parser.blockprocessors.register(
             _ListOrTableAfterTextProcessor(md.parser, code_lines), "list_or_table_after_text", 12
         )
+
+
+class _BackslashLineBreakProcessor(markdown.inlinepatterns.InlineProcessor):
+    def __init__(self, code_lines: set[str]):
+        super().__init__(r"(?<!\\)(?:\\\\)*\\\n")
+        self.code_lines = code_lines
+
+    def handleMatch(
+        self, m: re.Match[str], data: str
+    ) -> tuple[etree.Element | None, int | None, int | None]:
+        line = data[data.rfind("\n", 0, m.start()) + 1 : m.end() - 1]
+        if _bare_line(line) in self.code_lines:
+            return None, None, None
+        # -- Only the last backslash is a line break; escape processing handles the pairs.
+        return etree.Element("br"), m.end() - 2, m.end()
 
 
 class _BackslashLineBreakExtension(Extension):
@@ -304,12 +323,14 @@ class _BackslashLineBreakExtension(Extension):
     text.
     """
 
+    def __init__(self, code_lines: set[str]):
+        super().__init__()
+        self.code_lines = code_lines
+
     def extendMarkdown(self, md: markdown.Markdown) -> None:
-        # -- before the one for two spaces (100); an escaped backslash (180) is gone by then --
+        # -- after inline code (190), before escapes (180) change the source text --
         md.inlinePatterns.register(
-            markdown.inlinepatterns.SubstituteTagInlineProcessor(r"\\\n", "br"),
-            "backslash_linebreak",
-            105,
+            _BackslashLineBreakProcessor(self.code_lines), "backslash_linebreak", 185
         )
 
 
@@ -521,13 +542,14 @@ def partition_md(
         kwargs.pop("extensions", _DEFAULT_MARKDOWN_EXTENSIONS)
     )
 
+    code_lines: set[str] = set()
     html = markdown.markdown(
         text,
         extensions=[
             _KeepFootnotesExtension(),
             *extensions,
-            _BackslashLineBreakExtension(),
-            _ListOrTableAfterTextExtension(),
+            _BackslashLineBreakExtension(code_lines),
+            _ListOrTableAfterTextExtension(code_lines),
             _RawHtmlAutolinksExtension(),
         ],
     )
