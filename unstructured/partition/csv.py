@@ -637,15 +637,33 @@ class _LoneCarriageReturnReader(io.TextIOBase):
         sample = self.peek_first_non_blank_line(for_sniffing=True)
         sample = _normalize_line_endings(sample)
         may_be_title = sample and not any(char in sample for char in _SNIFFED_DELIMITERS)
-        if may_be_title and (delimiter := _delimiter_below_title(self._peek_first_chunk())):
+        if may_be_title and (delimiter := _delimiter_below_title(*self._peek_sample())):
             return delimiter
         return _sniff_delimiter(sample)
 
-    def _peek_first_chunk(self) -> str:
-        """The next chunk of decoded text, without consuming it."""
-        if not self._chunks and not self._fill():
-            return ""
-        return self._chunks[0][self._offset :]
+    def _peek_sample(self) -> tuple[str, bool]:
+        """Up to `_CSV_CHUNK_CHARS` of the text ahead, and whether that is all of it.
+
+        Nothing is consumed. The sample is filled across reads, so a stream that returns a little
+        at a time gives the same sample as one that returns everything at once.
+        """
+        n_queued = sum(map(len, self._chunks)) - self._offset
+        while n_queued <= _CSV_CHUNK_CHARS:
+            n_chunks = len(self._chunks)
+            if not self._fill():
+                break
+            n_queued += sum(map(len, itertools.islice(self._chunks, n_chunks, None)))
+
+        parts: list[str] = []
+        start, remaining = self._offset, _CSV_CHUNK_CHARS
+        for chunk in self._chunks:
+            end = min(len(chunk), start + remaining)
+            parts.append(self._slice(chunk, start, end))
+            remaining -= end - start
+            start = 0
+            if not remaining:
+                break
+        return self._join(parts), self._eof and n_queued <= _CSV_CHUNK_CHARS
 
     def peek_first_non_blank_line(
         self,
@@ -955,23 +973,30 @@ def _delimiter_beside_numbers(sample: str) -> str | None:
     return None
 
 
-def _delimiter_below_title(sample: str) -> str | None:
+def _delimiter_below_title(sample: str, is_complete: bool) -> str | None:
     """The delimiter of a table that has a title line such as "Sales report" above it.
 
     Such a first line holds no delimiter, so the lines below it decide. The test is strict, to
     keep a one-column file as one column: at least two lines follow, every one holds the same two
-    or more of one delimiter, and no comma is followed by a space, as it is in prose. A last line
-    that the sample may have cut short is not looked at.
+    or more of one delimiter, and no comma is followed by a space, as it is in prose. Commas do
+    not separate fields where every line is one number, such as "1,234,567", or where another
+    delimiter has numbers with a decimal comma beside it. Unless `is_complete`, the sample can
+    end partway through its last line, which is then not looked at.
     """
     text = _normalize_line_endings(_delimiter_sample(sample))
-    lines = [line for line in text.split("\n")[:-1] if line.strip()][1:]
+    lines = text.split("\n") if is_complete else text.split("\n")[:-1]
+    lines = [line for line in lines if line.strip()][1:]
     if len(lines) < 2:
         return None
+    delimiter = _delimiter_beside_numbers("\n".join(lines))
+    if delimiter and lines[0].count(delimiter) >= 2:
+        return delimiter
+    one_number_per_line = all(_NUMBER_CELL.fullmatch(line.strip()) for line in lines)
     for delimiter in _SNIFFED_DELIMITERS:
         counts = {line.count(delimiter) for line in lines}
         if len(counts) != 1 or counts.pop() < 2:
             continue
-        if delimiter == "," and any(", " in line for line in lines):
+        if delimiter == "," and (one_number_per_line or any(", " in line for line in lines)):
             continue
         return delimiter
     return None

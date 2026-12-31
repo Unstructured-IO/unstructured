@@ -2080,3 +2080,40 @@ def test_partition_csv_keeps_one_column_when_the_lines_below_are_not_a_table(con
     (table,) = partition_csv(file=io.BytesIO(content))
 
     assert table.metadata.text_as_html.count("<td>") == 3
+
+
+@pytest.mark.parametrize(
+    "content",
+    [b"Population\n1,234,567\n2,345,678\n", b"Total\n$1,234,567\n$2,345,678"],
+)
+def test_partition_csv_keeps_grouped_numbers_below_a_title_in_one_column(content: bytes):
+    (table,) = partition_csv(file=io.BytesIO(content))
+
+    assert table.metadata.text_as_html.count("<td>") == 3
+
+
+@pytest.mark.parametrize("end", ["\n", ""])
+def test_partition_csv_keeps_decimal_commas_below_a_title(end: str):
+    content = "Bericht\nStift;1,5;2,50\nTinte;3,0;4,00" + end
+
+    (table,) = partition_csv(file=io.BytesIO(content.encode()))
+
+    assert "<tr><td>Stift</td><td>1,5</td><td>2,50</td></tr>" in table.metadata.text_as_html
+    assert "<tr><td>Tinte</td><td>3,0</td><td>4,00</td></tr>" in table.metadata.text_as_html
+
+
+@pytest.mark.parametrize("end", ["\n", ""])
+@pytest.mark.parametrize("bytes_per_read", [1, 7, None])
+def test_partition_csv_finds_the_table_below_a_title_however_the_file_is_read(
+    end: str, bytes_per_read: int | None
+):
+    class _ShortReads(io.BytesIO):
+        def read(self, size: int | None = -1) -> bytes:
+            return super().read(bytes_per_read or size)
+
+    content = b"Sales report\nname;qty;price\npen;1;2\nink;3;4" + end.encode()
+
+    (table,) = partition_csv(file=_ShortReads(content))
+
+    assert "<tr><td>name</td><td>qty</td><td>price</td></tr>" in table.metadata.text_as_html
+    assert "<tr><td>ink</td><td>3</td><td>4</td></tr>" in table.metadata.text_as_html
