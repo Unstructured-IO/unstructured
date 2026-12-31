@@ -302,6 +302,49 @@ def test_a_sentence_with_too_many_tokens_is_split_between_words(word_token_count
     assert " ".join(chunks) == text
 
 
+@pytest.mark.parametrize("max_tokens", [20, 32])
+@pytest.mark.parametrize("overlap", [0, 4])
+def test_it_respects_sentences_and_token_limits_with_a_real_tokenizer(
+    max_tokens: int, overlap: int
+):
+    tiktoken = pytest.importorskip("tiktoken")
+    encoder = tiktoken.get_encoding("cl100k_base")
+
+    chunks = _texts(
+        chunk_elements(
+            [NarrativeText(PROSE)],
+            max_tokens=max_tokens,
+            tokenizer="cl100k_base",
+            overlap=overlap,
+            split_on_sentences=True,
+        )
+    )
+
+    assert len(chunks) > 1
+    assert all(len(encoder.encode(c)) <= max_tokens for c in chunks)
+    # -- each chunk ends with a whole sentence and the split moves forward every time --
+    sentences = [*SENTENCES, 'The board said "we expect it to."']
+    sentence_ends = sorted(PROSE.index(s) + len(s) for s in sentences)
+    ends = [PROSE.index(c) + len(c) for c in chunks]
+    assert set(ends) <= set(sentence_ends)
+    assert ends == sorted(set(ends))
+    assert ends[-1] == len(PROSE)
+    # -- no text is skipped, and only the overlap is repeated --
+    starts = [PROSE.index(c) for c in chunks]
+    assert starts[0] == 0
+    for end, start in zip(ends, starts[1:]):
+        if overlap:
+            assert start < end
+            # -- trimming the leading space of the overlap can add a token --
+            assert len(encoder.encode(PROSE[start:end])) <= overlap + 1
+        else:
+            assert start == end + 1
+    # -- the next sentence is left out only when it doesn't fit --
+    for start, end in zip(starts, ends[:-1]):
+        next_end = sentence_ends[sentence_ends.index(end) + 1]
+        assert len(encoder.encode(PROSE[start:next_end])) > max_tokens
+
+
 # -- content the option doesn't apply to ---------------------------------------------------------
 
 
