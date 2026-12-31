@@ -167,9 +167,9 @@ def _python_knows(charset):
         # -- all bytes are ASCII --
         (b"", "iso2022_jp", "3月の請求書を送ります。"),
         # -- cp932 can decode these bytes too, as half-width katakana and other characters --
-        (b"", "euc_jp", "お世話になっております。請求書を送ります。ご確認ください。" * 4),
+        (b"", "euc_jp", "お世話になっております。製品の説明書です。"),
         # -- cp932 cannot decode these bytes --
-        (b"", "euc_jp", "お世話になっております。東京都の請求書を送ります。ご確認ください。" * 4),
+        (b"", "euc_jp", "お世話になっております。東京都の製品の説明書です。"),
     ],
 )
 def test_text_in_another_encoding_with_a_windows_name_of_japanese_text_is_still_detected(
@@ -187,7 +187,7 @@ def test_text_in_another_encoding_with_a_windows_name_of_japanese_text_is_still_
 
 
 def test_euc_jp_text_attachment_with_a_windows_name_of_japanese_text_is_still_detected():
-    text = "お世話になっております。請求書を送ります。ご確認ください。" * 4
+    text = "お世話になっております。製品の説明書です。"
     attachment = EmailMessage()
     attachment.set_content(text.encode("euc_jp"), maintype="text", subtype="plain")
     attachment.set_param("charset", "x-sjis")
