@@ -334,11 +334,12 @@ class _ElementAccumulator:
         if not text_segments or not normalized_text:
             return
 
-        # -- text after an image or other block in a heading is a title too, but not a sign on its
-        # -- own, like the ":" in `<h2>Set up<img/>:</h2>` --
+        # -- the first text in a heading is its title, also when an image or an empty block comes
+        # -- before it, unless it is only a sign, like ":" --
         if (
             ElementCls is None
             and isinstance(self._element, Heading)
+            and not self._element.has_text
             and any(c.isalnum() for c in normalized_text)
         ):
             ElementCls = Title
@@ -579,6 +580,19 @@ class Heading(Flow):
     """
 
     _ElementCls = Title
+
+    # -- True once this heading has generated an element other than an image --
+    has_text = False
+
+    def iter_elements(self) -> Iterator[Element]:
+        """Generate the elements in this heading and note when its first text has been seen.
+
+        Text after that, like a badge or a "Cancel reply" link, is not a title, because it would
+        become the parent of the content that follows the heading.
+        """
+        for element in super().iter_elements():
+            self.has_text = self.has_text or not isinstance(element, Image)
+            yield element
 
 
 class Summary(Heading):

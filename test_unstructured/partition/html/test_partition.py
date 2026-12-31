@@ -1271,7 +1271,6 @@ def test_partition_html_accommodates_tds_with_child_elements():
         ('<img src="/i.svg" alt="Icon">A', ["Image: Icon", "Title: A"]),
         ('<img src="/i.svg" alt="Icon">- Set up', ["Image: Icon", "Title: - Set up"]),
         ('<div class="space"></div><a href="/a">Set up</a>', ["Title: Set up"]),
-        ('Set up<img src="/i.svg" alt="Icon">Run', ["Title: Set up", "Image: Icon", "Title: Run"]),
     ],
 )
 def test_partition_html_keeps_text_after_an_image_or_block_in_a_heading_a_Title(
@@ -1290,6 +1289,44 @@ def test_partition_html_keeps_text_after_an_image_or_block_in_a_heading_a_Title(
     assert title.metadata.category_depth == 1
     assert title.metadata.parent_id == guide.id
     assert body.metadata.parent_id == title.id
+
+
+@pytest.mark.parametrize(
+    ("heading", "expected"),
+    [
+        (
+            'Pricing<img src="/b.svg" alt="badge">New',
+            ["Title: Pricing", "Image: badge", "UncategorizedText: New"],
+        ),
+        (
+            '<img src="/i.svg" alt="Icon">Pricing<img src="/b.svg" alt="badge">New',
+            ["Image: Icon", "Title: Pricing", "Image: badge", "UncategorizedText: New"],
+        ),
+        # -- the title can be in a block of its own, as in the comment form of some websites --
+        (
+            '<div><h3>Pricing</h3></div> <small><a href="#">Cancel reply</a></small>',
+            ["Title: Pricing", "UncategorizedText: Cancel reply"],
+        ),
+    ],
+)
+def test_partition_html_does_not_make_text_after_the_title_in_a_heading_a_Title(
+    heading: str, expected: list[str]
+):
+    html_text = f"<h1>Guide</h1><h2>{heading}</h2><p>Plans and prices.</p>"
+
+    elements = partition_html(text=html_text)
+
+    assert [f"{e.category}: {e.text}" for e in elements] == [
+        "Title: Guide",
+        *expected,
+        "UncategorizedText: Plans and prices.",
+    ]
+    title_idx = [e.text for e in elements].index("Pricing")
+    assert elements[-1].metadata.parent_id == elements[title_idx].id
+    # -- the title and the content of its section stay in one chunk --
+    chunks = chunk_by_title(elements, combine_text_under_n_chars=0)
+    assert len(chunks) == 2
+    assert chunks[1].text.split("\n\n") == [e.text for e in elements[title_idx:]]
 
 
 @pytest.mark.parametrize(
