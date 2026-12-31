@@ -1793,9 +1793,7 @@ def _read_complex_field(begin: etree._Element) -> tuple[str, list[etree._Element
     return None
 
 
-def _link_field_result(
-    part: StoryPart, instruction: str, result: list[etree._Element]
-) -> None:
+def _link_field_result(part: StoryPart, instruction: str, result: list[etree._Element]) -> None:
     """Enclose `result` in a `w:hyperlink` when `instruction` is a link to an external address."""
     target = _parse_hyperlink_instruction(instruction)
     if target is None or not result:
@@ -2304,9 +2302,14 @@ def _remove_struck_text(root: Any) -> None:
             line_break = child.tag == qn("w:br") and child.get(qn("w:type"), "textWrapping") == (
                 "textWrapping"
             )
-            if child.tag in text_tags or line_break or child.tag in (
-                qn("w:footnoteReference"),
-                qn("w:endnoteReference"),
+            if (
+                child.tag in text_tags
+                or line_break
+                or child.tag
+                in (
+                    qn("w:footnoteReference"),
+                    qn("w:endnoteReference"),
+                )
             ):
                 run.remove(child)
 

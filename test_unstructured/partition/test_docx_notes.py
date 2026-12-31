@@ -325,8 +325,8 @@ def test_notes_render_equations_and_numbered_paragraphs(kind):
     add_reference(document.add_paragraph("Body"), kind, 2)
     part = add_notes(document, kind)
     number = b'<w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="5"/></w:numPr></w:pPr>'
-    equation = f'<m:oMath {nsdecls("m")}><m:r><m:t>x</m:t></m:r></m:oMath>'.encode()
-    display = f'<m:oMathPara {nsdecls("m")}>'.encode() + equation + b"</m:oMathPara>"
+    equation = f"<m:oMath {nsdecls('m')}><m:r><m:t>x</m:t></m:r></m:oMath>".encode()
+    display = f"<m:oMathPara {nsdecls('m')}>".encode() + equation + b"</m:oMathPara>"
     paragraph = b"<w:p>" + number + b"<w:r><w:t>Step</w:t></w:r></w:p>"
     part._blob = part.blob.replace(
         b"<w:tbl>",
