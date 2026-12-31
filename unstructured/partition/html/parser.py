@@ -1654,6 +1654,8 @@ def _title_button(heading: etree._Element) -> etree._Element | None:
             if (e.tail or "").strip():
                 return None
             if e.tag == "button":
+                if _is_deeply_nested(e):
+                    return None
                 # -- a button without a label, like one that only has an image, is a control --
                 if not _has_label(e):
                     continue
@@ -1662,8 +1664,10 @@ def _title_button(heading: etree._Element) -> etree._Element | None:
                 if title_button is not None or e.find(".//button") is not None:
                     return None
                 title_button = e
-            # -- an image is only known to be decoration when its `alt` is there and empty --
-            elif e.tag == "svg" or (e.tag == "img" and e.get("alt") == ""):
+            # -- a picture is only known to be decoration when it is marked as that --
+            elif (e.tag == "img" and e.get("alt") == "") or (
+                e.tag == "svg" and e.get("aria-hidden") == "true"
+            ):
                 continue
             elif isinstance(
                 e, (Heading, ImageBlock, Math, RemovedBlock, RemovedPhrasing, TableBlock)
@@ -1672,6 +1676,17 @@ def _title_button(heading: etree._Element) -> etree._Element | None:
             else:
                 wrappers.append(e)
     return title_button
+
+
+def _is_deeply_nested(button: etree._Element) -> bool:
+    """True when there are more than 20 levels of elements in `button`.
+
+    A label isn't nested like that, and reading the button could reach Python's recursion limit.
+    """
+    level = list(button)
+    for _ in range(20):
+        level = [child for e in level for child in e]
+    return bool(level)
 
 
 def _has_label(button: etree._Element) -> bool:

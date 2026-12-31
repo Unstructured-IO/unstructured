@@ -184,6 +184,20 @@ def test_partition_html_keeps_body_content_when_main_has_only_nav():
     assert [element.text for element in elements] == ["Body text beside a nav-only main."]
 
 
+def test_partition_html_keeps_body_content_when_main_has_only_an_accordion_title():
+    html = (
+        "<html><body><main><h2><button>How long is the warranty?</button></h2></main>"
+        "<p>Body text beside a title-only main.</p></body></html>"
+    )
+
+    elements = partition_html(text=html)
+
+    assert [element.text for element in elements] == [
+        "How long is the warranty?",
+        "Body text beside a title-only main.",
+    ]
+
+
 def test_partition_html_still_prefers_a_main_that_has_content():
     html = (
         "<html><body><main><p>Inside the main region.</p></main>"
@@ -3750,7 +3764,11 @@ def test_partition_html_extracts_the_title_of_an_accordion_section_from_its_butt
         ("<p>Install it. <button>Copy</button></p>", ["Install it."]),
         ("<button>Submit</button>", []),
         # -- space and icons around the button are not text --
-        ("<h2>&nbsp;<svg><title>Open</title></svg><button>Install</button></h2>", ["Install"]),
+        (
+            '<h2>&nbsp;<svg aria-hidden="true"><title>Open</title></svg>'
+            "<button>Install</button></h2>",
+            ["Install"],
+        ),
         ("<h2><span><button><span>Install</span></button></span></h2>", ["Install"]),
         (
             "<details><summary><h2><button>Install</button></h2></summary></details>",
@@ -3769,8 +3787,9 @@ def test_partition_html_extracts_the_title_of_an_accordion_section_from_its_butt
             '<h2><button><img src="open.png" alt="Open">Install</button></h2>',
             ["Open", "Install"],
         ),
-        # -- a button beside a picture or a form field is a control; only an empty `alt` says that
-        # -- an image is decoration --
+        # -- a button beside a picture or a form field is a control, unless the picture is marked as
+        # -- decoration --
+        ("<h2><a><svg><title>Guide</title></svg></a><button>Menu</button></h2>", []),
         ('<h2><img src="logo.png" alt="Guide"><button>Copy link</button></h2>', ["Guide"]),
         ('<h2><a><img src="logo.png" alt="Guide"></a><button>Menu</button></h2>', ["Guide"]),
         ('<h2><img src="logo.png"><button>Copy link</button></h2>', [""]),
@@ -3784,6 +3803,25 @@ def test_partition_html_only_reads_a_button_that_is_a_whole_heading(
     html: str, expected_texts: list[str]
 ):
     assert [e.text for e in partition_html(text=html)] == expected_texts
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "<main><p>Install it.</p></main>{}",
+        "<main>{}<p>Install it.</p></main>",
+        "{}<p>Install it.</p>",
+    ],
+)
+@pytest.mark.parametrize("label", ["", "Install"])
+def test_partition_html_skips_a_button_that_is_nested_too_deep_to_read(
+    monkeypatch, template: str, label: str
+):
+    monkeypatch.setenv("UNSTRUCTURED_HTML_HUGE_TREE", "1")
+    nested = f"{'<span>' * 1_000}Deep{'</span>' * 1_000}"
+    html = template.format(f"<h2><button>{label}{nested}</button></h2>")
+
+    assert [e.text for e in partition_html(text=html)] == ["Install it."]
 
 
 @pytest.mark.parametrize(

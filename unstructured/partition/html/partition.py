@@ -282,6 +282,9 @@ class _HtmlPartitioner:
             # -- `_main` walks a `<main>` to see whether it yields anything, so a recursion
             # -- error during that walk has to get the same nesting-depth note as the parse. --
             root = self._main
+            # -- after `_main` has made its choice, so a `<main>` that only yields such a title
+            # -- doesn't hide the rest of the body --
+            unwrap_title_buttons(root)
             yield from root.iter_elements()
         except RecursionError as exc:
             exc.add_note(
@@ -346,9 +349,6 @@ class _HtmlPartitioner:
         # -- remove <header> and <footer> tags if the caller doesn't want their contents --
         if self._opts.skip_headers_and_footers:
             etree.strip_elements(root, ["header", "footer"], with_tail=False)
-
-        # -- after the removals above, so a `<script>` in a heading doesn't count as its text --
-        unwrap_title_buttons(root)
 
         # -- jump to the core content if the document indicates where it is --
         if (main := root.find(".//main")) is not None and _flow_has_extractable_content(
