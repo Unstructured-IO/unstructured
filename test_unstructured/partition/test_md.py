@@ -1216,6 +1216,37 @@ def test_partition_fenced_code():
     assert elements[4].text == expected_xml
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("The price is ~~20~~ 15 euros.", "The price is 20 15 euros."),
+        ("~~Buy milk~~", "Buy milk"),
+        ("~~See the **old** plan~~", "See the old plan"),
+        ("See the **~~old~~ new** plan", "See the old new plan"),
+        ("~~two\nlines~~", "two lines"),
+        ("- ~~Buy milk~~", "Buy milk"),
+        # -- these are not struck through on GitHub either --
+        ("from ~~ 5 to ~~ 6 euros", "from ~~ 5 to ~~ 6 euros"),
+        ("about ~~5 euros", "about ~~5 euros"),
+        ("a ~~~b~~~ c", "a ~~~b~~~ c"),
+        ("Write `~~old~~` for that.", "Write ~~old~~ for that."),
+    ],
+)
+def test_partition_md_reads_strikethrough(text: str, expected: str):
+    (element,) = partition_md(text=text)
+    assert element.text == expected
+
+
+def test_partition_md_reads_strikethrough_in_a_table_cell():
+    (table,) = partition_md(text="| Item | Price |\n|---|---|\n| Desk | ~~20~~ 15 |\n")
+    assert table.text == "Item Price Desk 20 15"
+
+
+def test_partition_md_can_skip_strikethrough():
+    (element,) = partition_md(text="The price is ~~20~~ 15 euros.", skip_strikethrough=True)
+    assert element.text == "The price is 15 euros."
+
+
 def test_partition_md_custom_extensions_parameter():
     """User can override markdown extensions via `extensions` kwarg (fixes #4006)."""
     text = """```bash

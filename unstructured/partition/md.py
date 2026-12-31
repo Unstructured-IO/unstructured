@@ -9,6 +9,7 @@ import markdown
 from markdown.blockparser import BlockParser
 from markdown.blockprocessors import BlockProcessor, ReferenceProcessor
 from markdown.extensions import Extension
+from markdown.inlinepatterns import SimpleTagInlineProcessor
 from markdown.preprocessors import Preprocessor
 
 from unstructured.documents.elements import Element
@@ -397,6 +398,21 @@ class _RawHtmlAutolinksExtension(Extension):
         md.preprocessors.register(_RawHtmlAutolinks(md), "raw_html_autolinks", 19)
 
 
+class _StrikethroughExtension(Extension):
+    """Reads `~~old~~` as struck-through text, as GitHub does.
+
+    The tag is `<s>`, because `partition_html()` leaves out the text of a `<del>`. The text stays
+    unless the caller asks for `skip_strikethrough`.
+    """
+
+    # -- as on GitHub, there is no space inside the markers and no third "~" next to them --
+    RE = r"(?<![~\\])(~~)(?![\s~])((?:[^~]|~(?!~))+)(?<!\s)~~(?!~)"
+
+    def extendMarkdown(self, md: markdown.Markdown) -> None:
+        # -- before emphasis (60), so that either can be inside the other --
+        md.inlinePatterns.register(SimpleTagInlineProcessor(self.RE, "s"), "strikethrough", 62)
+
+
 def _validate_markdown_extensions(extensions: Any) -> list[Any]:
     """Return ``extensions`` if it is a list of strings and/or ``Extension`` instances.
 
@@ -512,6 +528,7 @@ def partition_md(
             *extensions,
             _ListOrTableAfterTextExtension(),
             _RawHtmlAutolinksExtension(),
+            _StrikethroughExtension(),
         ],
     )
 
