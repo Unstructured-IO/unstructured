@@ -17,6 +17,7 @@ from unstructured.nlp.patterns import (
     DOUBLE_PARAGRAPH_PATTERN_RE,
     E_BULLET_PATTERN,
     E_LIST_ITEM_PATTERN,
+    E_LIST_PHRASE_PATTERN,
     E_WORD_PATTERN,
     LINE_BREAK_RE,
     PARAGRAPH_PATTERN,
@@ -118,36 +119,64 @@ def _restore_e_list_bullets(paragraphs: list[str]) -> list[str]:
     some of its items. An "e" before a capital letter is such a bullet in two cases, whatever the
     rest of the text says:
 
-    - Its paragraph starts with one, and has another item or is next to a paragraph that starts with
-      an item. An item starts with a real bullet or with an "e" like that.
-    - It is in an item with a real bullet that has two or more lines like that.
+    - It is before the first real bullet of a paragraph that starts with one, and the paragraph has
+      another item or is next to a paragraph that starts with an item. An item starts with a real
+      bullet or with an "e" like that.
+    - It is in an item with a real bullet that has two or more lines like that, or a single one that
+      `_is_e_list_item()` accepts.
 
-    A single line like that after a real bullet is not touched, since it can continue the item:
+    Any other line like that after a real bullet is not touched, since it can continue the item:
     "e" is also a word, as in "• Reunião com Ana\\ne Maria". Nor is an "e" before a small letter.
     """
     paragraphs = [paragraph for paragraph in paragraphs if paragraph.strip()]
     item_counts = [0]
     for paragraph in paragraphs:
-        lines = [line.strip() for line in paragraph.strip().split("\n")]
-        is_item = [bool(UNICODE_BULLETS_RE.match(x) or E_LIST_ITEM_PATTERN.match(x)) for x in lines]
+        is_item = [_starts_list_item(line) for line in paragraph.strip().split("\n")]
         item_counts.append(sum(is_item) if is_item[0] else 0)
     item_counts.append(0)
 
     restored: list[str] = []
     for i, paragraph in enumerate(paragraphs, start=1):
-        stripped = paragraph.strip()
-        if E_LIST_ITEM_PATTERN.match(stripped):
-            if sum(item_counts[i - 1 : i + 2]) > 1:
-                paragraph = E_LIST_ITEM_PATTERN.sub("·", stripped)
-        elif item_counts[i]:
-            paragraph = "".join(
-                E_LIST_ITEM_PATTERN.sub("·", item)
-                if len(E_LIST_ITEM_PATTERN.findall(item)) > 1
-                else item
-                for item in BULLET_SPLIT_RE_0W.split(stripped)
-            )
+        if item_counts[i]:
+            paragraph = paragraph.strip()
+            items = BULLET_SPLIT_RE_0W.split(paragraph)
+            lines = paragraph.split("\n")
+            width = max(len(line.rstrip()) for line in lines)
+            is_wrapped = item_counts[i] < len(lines)
+            for j, item in enumerate(items):
+                if E_LIST_ITEM_PATTERN.match(item):
+                    is_misread = sum(item_counts[i - 1 : i + 2]) > 1
+                else:
+                    n_lines = len(E_LIST_ITEM_PATTERN.findall(item))
+                    is_misread = n_lines > 1 or (
+                        n_lines == 1 and _is_e_list_item(item, width, is_wrapped)
+                    )
+                if is_misread:
+                    items[j] = E_LIST_ITEM_PATTERN.sub("·", item)
+            paragraph = "".join(items)
         restored.append(paragraph)
     return restored
+
+
+def _starts_list_item(line: str) -> bool:
+    """True if `line` starts with a real bullet or with an "e" before a capital letter."""
+    line = line.strip()
+    return bool(UNICODE_BULLETS_RE.match(line) or E_LIST_ITEM_PATTERN.match(line))
+
+
+def _is_e_list_item(item: str, width: int, is_wrapped: bool) -> bool:
+    """True if the only "e" line of `item`, which has a real bullet, is an item of its own.
+
+    It has to be a phrase, as in "e Contas a pagar", since a name alone can continue the item. The
+    line breaks of its paragraph also have to show that it is not a wrapped line: either no item
+    there is wrapped (`is_wrapped`), or the line before is so short that the "e" would have fitted
+    in it. `width` is the length of the longest line of the paragraph.
+    """
+    phrase = E_LIST_PHRASE_PATTERN.search(item)
+    if not phrase:
+        return False
+    line_before = item[: phrase.start()].rstrip().split("\n")[-1]
+    return not is_wrapped or len(line_before) + len(" e") <= width
 
 
 def _has_e_bullets(text: str) -> bool:

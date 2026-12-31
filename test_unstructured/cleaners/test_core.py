@@ -717,6 +717,26 @@ def _grouped(text: str) -> list[str]:
             f"{_E_WORDS}\n\n• Estoque\n{_E_LIST}\n• Reunião com Ana\ne Maria",
             [_E_WORDS, "• Estoque", *_E_LIST_ITEMS, "• Reunião com Ana e Maria"],
         ),
+        # -- a single one is, after a real bullet, and no item is wrapped --
+        (
+            f"{_E_WORDS}\n\n• Planejamento do ano\ne Contas a pagar\n• Estoque\n\n{_E_WORDS}",
+            [_E_WORDS, "• Planejamento do ano", "· Contas a pagar", "• Estoque", _E_WORDS],
+        ),
+        # -- the same in a list with a wrapped item: the "e" would have fitted in the line before --
+        (
+            f"{_E_WORDS}\n\n• Planejamento\ne Contas a pagar\n• Controle de estoque\ne custos",
+            [_E_WORDS, "• Planejamento", "· Contas a pagar", "• Controle de estoque e custos"],
+        ),
+        # -- the first bullet is misread, and a later item with a real one is wrapped --
+        (
+            f"{_E_WORDS}\n\ne Planejamento do ano\n• Reunião com Ana\ne Maria",
+            [_E_WORDS, "· Planejamento do ano", "• Reunião com Ana e Maria"],
+        ),
+        # -- the first bullet is misread, and so is one after a real one --
+        (
+            f"{_E_WORDS}\n\ne Planejamento do ano\n• Estoque\ne Contas a pagar",
+            [_E_WORDS, "· Planejamento do ano", "• Estoque", "· Contas a pagar"],
+        ),
     ],
 )
 def test_group_broken_paragraphs_finds_a_list_of_misread_bullets_among_words_e(
@@ -738,6 +758,10 @@ def test_group_broken_paragraphs_finds_a_list_of_misread_bullets_among_words_e(
         "- Planejamento financeiro do ano\ne controle de custos",
         # -- a wrapped item, with the word before a name --
         "• Reunião com Ana\ne Maria",
+        # -- a name of more than one word --
+        "• Reunião com Ana\ne Maria da Silva",
+        # -- a name with more text after it, where the "e" did not fit in the line before --
+        "• Reunião de planejamento com Ana\ne Maria sobre as metas do setor\npara o ano inteiro",
     ],
 )
 def test_group_broken_paragraphs_keeps_the_word_e_at_the_start_of_lines(text: str):
