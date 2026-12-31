@@ -129,6 +129,13 @@ class _ParenthesisListProcessor(OListProcessor):
             rest = lines[i:]
             if not splitter.can_split(rest):
                 break
+            # -- Stop the table before a sibling item, while its indentation is still intact.
+            if is_table:
+                for j, row in enumerate(rest[2:], start=2):
+                    if self.RE.match(row) and len(row) - len(row.lstrip(" ")) < content_indent:
+                        blocks.insert(1, "\n".join(rest[j:]))
+                        rest = rest[:j]
+                        break
             # -- Four spaces would turn the new block into indented code.
             if indent >= self.tab_length:
                 rest = [row.removeprefix(" " * indent) for row in rest]
@@ -332,8 +339,8 @@ class _ListOrTableAfterTextProcessor(BlockProcessor):
         self.code_lines = code_lines
 
     def can_split(self, lines: list[str]) -> bool:
-        return self.code_lines.isdisjoint(map(_bare_line, lines)) and not any(
-            _DEFINITION_RE.match(line) for line in lines
+        return self.code_lines.isdisjoint(map(_bare_line, lines)) and not _DEFINITION_RE.search(
+            "\n".join(lines)
         )
 
     def test(self, parent: etree.Element, block: str) -> bool:

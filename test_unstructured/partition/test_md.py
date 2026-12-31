@@ -527,6 +527,29 @@ def test_parenthesis_list_does_not_split_definitions_or_code(body: str):
     assert len([e for e in elements if e.category == "ListItem"]) == 1
 
 
+@pytest.mark.parametrize("prefix", ["See\n- ", "See\n1. ", "1) See\n1. "])
+def test_partition_md_keeps_a_wrapped_link_definition_in_an_apparent_list(prefix: str):
+    elements = partition_md(
+        text=prefix + "[the user\n  guide]: https://example.com", languages=[""]
+    )
+
+    assert len(elements) == 1
+    assert "[the user guide]: https://example.com" in elements[0].text
+
+
+@pytest.mark.parametrize("intro", ["", "Summary:\n"])
+@pytest.mark.parametrize("indent", ["   ", "    "])
+def test_partition_md_ends_a_table_before_the_next_parenthesis_item(intro: str, indent: str):
+    table = "\n".join(indent + row for row in ["| A | B |", "| - | - |", "| 1 | 2 |"])
+    elements = partition_md(text=intro + f"1) Results\n{table}\n2) Next\n", languages=[""])
+
+    assert [(e.category, e.text) for e in elements[-3:]] == [
+        ("ListItem", "Results"),
+        ("Table", "A B 1 2"),
+        ("ListItem", "Next"),
+    ]
+
+
 def test_partition_md_recognizes_several_lists_and_tables_after_text():
     text = (
         "Fruit:\n- apple\n- pear\n\n"
