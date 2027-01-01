@@ -430,6 +430,40 @@ def test_a_leading_page_break_without_metadata_does_not_form_a_document(
 
 
 @pytest.mark.parametrize("chunker", CHUNKERS)
+@pytest.mark.parametrize("metadata_filename", [None, "message.eml"])
+def test_chunking_keeps_email_bodies_apart_by_message_id(
+    chunker: Callable[..., list[Element]], metadata_filename: str | None
+):
+    """A shared filename or subject does not mean two emails came from the same sender."""
+
+    def body(sender: str, text: str, message_id: str | None) -> list[Element]:
+        message = EmailMessage()
+        message["From"] = sender
+        message["Subject"] = "Proposal"
+        if message_id:
+            message["Message-ID"] = f"<{message_id}>"
+        message.set_content(text)
+        return partition_email(
+            file=io.BytesIO(message.as_bytes()), metadata_filename=metadata_filename
+        )
+
+    first = "I support the proposal.\n\nPlease record my vote."
+    elements = (
+        body("ann@example.com", first, "one@example.com")
+        + body("lee@example.com", "I oppose the proposal.", "two@example.com")
+        + body("sam@example.com", "I need more time.", None)
+    )
+
+    chunks = chunker(elements, overlap=10, overlap_all=True)
+
+    assert [(c.text, c.metadata.email_message_id, c.metadata.sent_from) for c in chunks] == [
+        (first, "one@example.com", ["ann@example.com"]),
+        ("I oppose the proposal.", "two@example.com", ["lee@example.com"]),
+        ("I need more time.", None, ["sam@example.com"]),
+    ]
+
+
+@pytest.mark.parametrize("chunker", CHUNKERS)
 @pytest.mark.parametrize("attachment_name", ["salaries.txt", None])
 def test_chunking_keeps_two_concatenated_messages_read_without_a_filename_apart(
     chunker: Callable[..., list[Element]], attachment_name: str | None
