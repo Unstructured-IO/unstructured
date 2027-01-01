@@ -76,12 +76,42 @@ _UNDEFINED_IN_WINDOWS_1252: Final[dict[int, int]] = {
 }
 
 
+# -- The characters that cp932 adds to Shift_JIS, such as "①", by their two bytes. One whose second
+# -- byte is ASCII is left out: the first byte is more likely damaged, or a Windows-1252 letter such
+# -- as the "í" of "día", and the ASCII character would be lost. 87 is the exception, because "①" to
+# -- "⑳", "Ⅰ" to "Ⅹ" and "㍻" are written that way, and it is not a letter in Windows-1252. --
+_CP932_EXTENSIONS: Final[dict[bytes, str]] = {
+    pair: char
+    for lead in b"\x87\xed\xee\xfa\xfb\xfc"
+    for pair in (bytes([lead, trail]) for trail in range(0x40 if lead == 0x87 else 0x80, 0xFD))
+    if len(char := pair.decode("cp932", errors="replace")) == 1
+}
+
+
+def _read_cp932_extension(error: UnicodeError) -> tuple[str, int]:
+    """Decoding error handler for Shift_JIS that reads the characters in `_CP932_EXTENSIONS`.
+
+    Any other byte that Shift_JIS cannot read becomes U+FFFD, as with "replace", and the byte after
+    it is kept. That includes F0-F9, which start a user-defined character in cp932.
+    """
+    if not isinstance(error, UnicodeDecodeError):
+        raise error
+    char = _CP932_EXTENSIONS.get(error.object[error.start : error.start + 2])
+    return (char, error.start + 2) if char else ("\ufffd", error.end)
+
+
+codecs.register_error("unstructured.cp932_extension", _read_cp932_extension)
+
+
 def _windows_superset(charset: str) -> str | None:
     """The Windows code page that text labelled `charset` can really be written in, if any."""
     try:
-        return {"euc_kr": "cp949", "gb2312": "gbk", "iso8859-1": "cp1252"}.get(
-            codecs.lookup(charset).name
-        )
+        return {
+            "euc_kr": "cp949",
+            "gb2312": "gbk",
+            "iso8859-1": "cp1252",
+            "shift_jis": "cp932",
+        }.get(codecs.lookup(charset).name)
     except LookupError:
         return None
 
@@ -146,6 +176,10 @@ def _part_content(part: MIMEPart) -> str | bytes | Message:
     lacks, such as "镕". The last step is not GB 18030, which can read a damaged character and the
     digits after it as one character.
 
+    Japanese text labelled `shift_jis` is decoded in the same three steps. The last one is
+    Shift_JIS again, with most of the characters that only cp932 has, the Windows version of
+    Shift_JIS, such as "①", "㈱" and "髙".
+
     Text labelled `iso-8859-1` is decoded as Windows-1252, as web browsers do. They differ only in
     the bytes 0x80-0x9F, which are control characters in ISO-8859-1 and characters such as "€" in
     Windows-1252. The five bytes that Windows-1252 does not define stay control characters. It is
@@ -179,11 +213,13 @@ def _part_content(part: MIMEPart) -> str | bytes | Message:
                 return payload.decode(charset)
             except UnicodeDecodeError:
                 pass
-            if superset == "gbk":
+            if superset in ("gbk", "cp932"):
                 try:
                     return payload.decode("utf-8-sig")
                 except UnicodeDecodeError:
                     pass
+            if superset == "cp932":
+                return payload.decode(charset, errors="unstructured.cp932_extension")
             return payload.decode(superset, errors="replace")
     if is_text and _is_ascii(charset or "us-ascii"):
         payload = part.get_payload(decode=True)
