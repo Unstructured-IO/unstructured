@@ -694,14 +694,12 @@ def test_partition_tsv_reads_a_repeated_header_label_as_written(tmp_path: Path):
 
 
 def test_partition_tsv_keeps_a_multiline_quoted_header_cell_whole(tmp_path: Path):
-    # -- the first line alone is not the whole header record, so the labels are left as read
-    # -- and no text of the header cell that spans lines is lost --
     file_path = tmp_path / "multiline-header.tsv"
     file_path.write_text('name\tname\t"address\nline"\n1\t2\t3\n')
 
     element = partition_tsv(str(file_path), include_header=True)[0]
 
-    assert element.text == "name name.1 address line\n\n1 2 3"
+    assert element.text == "name name address line\n\n1 2 3"
 
 
 def test_partition_tsv_keeps_an_empty_header_record_off_the_data_rows(tmp_path: Path):
