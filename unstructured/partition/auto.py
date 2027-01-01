@@ -351,6 +351,7 @@ def file_and_type_from_url(
         headers=headers,
         ssl_verify=ssl_verify,
         request_timeout=request_timeout,
+        encoding=encoding,
     )
     return file, filetype
 
@@ -361,6 +362,7 @@ def _file_type_and_encoding_from_url(
     headers: dict[str, str],
     ssl_verify: bool,
     request_timeout: Optional[int],
+    encoding: Optional[str] = None,
 ) -> tuple[io.BytesIO, FileType, Optional[str]]:
     """The content of the document at `url`, its file-type, and the encoding to read it in.
 
