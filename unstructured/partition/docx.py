@@ -2449,17 +2449,22 @@ _INLINE_RUNS = (
     "//w:r[not(ancestor::w:del | ancestor::w:moveFrom)]"
     "[not(ancestor::mc:Fallback[ancestor::wp:inline])]"
 )
+_IN_BOX_TABLE_CELL = (
+    "ancestor::w:tc[ancestor::w:txbxContent"
+    "[count(ancestor::w:txbxContent) = $depth][not(ancestor::mc:Fallback)]]"
+)
 # A run without a separately emitted box keeps the original first-inline rule. Only a run
 # sharing text with a recovered box needs to exclude alternate copies and box-owned inline text
-# (both direct box paragraphs and table cells inside the box, which now emit their own shapes).
+# (direct box paragraphs always, and box-table cells only when box tables are emitted).
 _PARAGRAPH_TEXT_XPATH = etree.XPath(
     "w:r | w:hyperlink"
     f" | w:r[not({_BOXES_IN_RUN})]/{_INLINE_SHAPES}[1]{_INLINE_RUNS}"
     f" | w:r[{_BOXES_IN_RUN}]/{_INLINE_SHAPES}[in-selected-box-branch()]"
     f"[not($extract_box_tables and count(ancestor::w:txbxContent) = $depth and {_HAS_BOX_TABLE})]"
-    "[not(ancestor::w:r/parent::w:p[parent::w:txbxContent | parent::w:tc]"
+    "[not(ancestor::w:r/parent::w:p[parent::w:txbxContent]"
     "/ancestor::w:txbxContent[count(ancestor::w:txbxContent) = $depth]"
-    "[not(ancestor::mc:Fallback)])]"
+    f"[not(ancestor::mc:Fallback)] and not({_IN_BOX_TABLE_CELL}))]"
+    f"[not($extract_box_tables and {_IN_BOX_TABLE_CELL})]"
     f"[1]{_INLINE_RUNS}",
     namespaces=_TEXT_BOX_NAMESPACES,
     extensions=_BOX_XPATH_EXTENSIONS,

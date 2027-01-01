@@ -3211,6 +3211,118 @@ def test_inline_box_table_in_body_table_cell_respects_alternate_and_deleted_bran
     )
 
 
+@pytest.mark.parametrize("infer_table_structure", [True, False])
+def test_inline_shape_inside_floating_box_table_in_body_cell_is_preserved_once(
+    tmp_path: pathlib.Path, infer_table_structure: bool
+):
+    document = docx.Document()
+    cell_p = document.add_table(rows=1, cols=1).cell(0, 0).paragraphs[0]
+    cell_p.text = "OuterCell"
+    inline_shape = _drawingml_text_box_xml(_box_paragraph_xml("CellInline"), "inline")
+    float_box_content = _box_paragraph_xml("BoxNote") + _table_xml(
+        _box_paragraph_xml("HiddenFloatCell", shape_xml=inline_shape)
+    )
+    _add_shape_run(cell_p, _drawingml_text_box_xml(float_box_content))
+    path = str(tmp_path / "inline-in-floating-box-table-body-cell.docx")
+    document.save(path)
+
+    elements = partition_docx(path, infer_table_structure=infer_table_structure)
+
+    assert len(elements) == 1
+    assert isinstance(elements[0], Table)
+    assert elements[0].text == "OuterCell CellInline BoxNote"
+    expected_html = (
+        "<table><tr><td>OuterCell CellInline BoxNote</td></tr></table>"
+        if infer_table_structure
+        else None
+    )
+    assert elements[0].metadata.text_as_html == expected_html
+    assert (
+        DocxPartitionerOptions(
+            file_path=path,
+            file=None,
+            include_page_breaks=True,
+            infer_table_structure=infer_table_structure,
+        )._document_text
+        == "OuterCellCellInline BoxNote"
+    )
+
+
+def test_inline_shape_inside_floating_box_table_in_header_and_footer_is_preserved_once(
+    tmp_path: pathlib.Path,
+):
+    document = docx.Document()
+    header_p = document.sections[0].header.paragraphs[0]
+    header_p.text = "Hdr"
+    hdr_inline = _drawingml_text_box_xml(_box_paragraph_xml("HdrInline"), "inline")
+    _add_shape_run(
+        header_p,
+        _drawingml_text_box_xml(
+            _box_paragraph_xml("HdrNote")
+            + _table_xml(_box_paragraph_xml("HiddenHdrCell", shape_xml=hdr_inline))
+        ),
+    )
+    footer_p = document.sections[0].footer.paragraphs[0]
+    footer_p.text = "Ftr"
+    ftr_inline = _drawingml_text_box_xml(_box_paragraph_xml("FtrInline"), "inline")
+    _add_shape_run(
+        footer_p,
+        _drawingml_text_box_xml(
+            _box_paragraph_xml("FtrNote")
+            + _table_xml(_box_paragraph_xml("HiddenFtrCell", shape_xml=ftr_inline))
+        ),
+    )
+    document.add_paragraph("Body.")
+    path = str(tmp_path / "inline-in-floating-box-table-header-footer.docx")
+    document.save(path)
+
+    elements = partition_docx(path)
+
+    assert [(type(e), e.text) for e in elements] == [
+        (Header, "Hdr HdrInline\nHdrNote"),
+        (Text, "Body."),
+        (Footer, "Ftr FtrInline\nFtrNote"),
+    ]
+
+
+@pytest.mark.parametrize("infer_table_structure", [True, False])
+def test_inline_shape_inside_floating_box_table_in_nested_box_table_cell_is_preserved_once(
+    tmp_path: pathlib.Path, infer_table_structure: bool
+):
+    document = docx.Document()
+    nested_inline = _drawingml_text_box_xml(_box_paragraph_xml("NestedInline"), "inline")
+    inner_float_box = _drawingml_text_box_xml(
+        _box_paragraph_xml("InnerNote")
+        + _table_xml(_box_paragraph_xml("HiddenNestedCell", shape_xml=nested_inline))
+    )
+    outer_box_table = _table_xml(_box_paragraph_xml("BoxCell", shape_xml=inner_float_box))
+    _add_shape_run(document.add_paragraph("Anchor."), _drawingml_text_box_xml(outer_box_table))
+    path = str(tmp_path / "inline-in-floating-box-table-nested-box-cell.docx")
+    document.save(path)
+
+    elements = partition_docx(path, infer_table_structure=infer_table_structure)
+
+    assert [(type(e), e.text) for e in elements] == [
+        (Text, "Anchor."),
+        (Table, "BoxCell NestedInline InnerNote"),
+    ]
+    expected_html = (
+        "<table><tr><td>BoxCell NestedInline InnerNote</td></tr></table>"
+        if infer_table_structure
+        else None
+    )
+    assert elements[1].metadata.text_as_html == expected_html
+    assert (
+        DocxPartitionerOptions(
+            file_path=path,
+            file=None,
+            include_page_breaks=True,
+            infer_table_structure=infer_table_structure,
+        )._document_text
+        == "Anchor. BoxCellNestedInline InnerNote"
+    )
+
+
 # ------------------------------------------------------------------------------------------------
 
 
