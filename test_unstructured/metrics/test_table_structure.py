@@ -612,6 +612,34 @@ def test_table_eval_processor_when_no_match_with_pred():
     assert result.element_col_level_content_acc == 0
 
 
+def test_table_eval_processor_scores_a_long_numeric_table_with_one_wrong_digit():
+    rows = [
+        [f"{(row * 7919 + col * 104729) % 90000 + 10000}" for col in range(5)] for row in range(8)
+    ]
+    ground_truth = [
+        {
+            "type": "Table",
+            "text": [
+                {"id": f"{x}-{y}", "x": x, "y": y, "w": 1, "h": 1, "content": content}
+                for y, row in enumerate(rows)
+                for x, content in enumerate(row)
+            ],
+        }
+    ]
+    rows[0][0] = "9" + rows[0][0][1:]
+    html_rows = "".join(f"<tr>{''.join(f'<td>{cell}</td>' for cell in row)}</tr>" for row in rows)
+    prediction = [
+        {"type": "Table", "metadata": {"text_as_html": f"<table>{html_rows}</table>"}},
+    ]
+
+    result = TableEvalProcessor(prediction, ground_truth).process_file()
+
+    assert result.table_detection_recall == 1.0
+    assert result.table_level_acc > 0.95
+    assert result.element_row_level_index_acc == 1.0
+    assert result.element_col_level_index_acc == 1.0
+
+
 def test_table_eval_processor_when_no_tables():
     prediction = [{}]
 

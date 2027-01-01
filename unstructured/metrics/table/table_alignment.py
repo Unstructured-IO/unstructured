@@ -1,9 +1,40 @@
 import difflib
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 import pandas as pd
 from unstructured_inference.models.eval import compare_contents_as_df
+
+
+def text_similarity(text: str, other: str) -> float:
+    """Ratio of matching characters, between 0 and 1.
+
+    By default `SequenceMatcher` ignores the frequent characters of a text of 200 characters or
+    more. In a table of numbers those are all the characters, so one wrong digit would bring the
+    ratio of two nearly equal tables close to 0. `autojunk=False` turns that off.
+    """
+    return difflib.SequenceMatcher(None, text, other, autojunk=False).ratio()
+
+
+def _get_closest_match(text: str, candidates: List[str], cutoff: float) -> Optional[str]:
+    """The candidate most similar to `text`, or None when none reaches `cutoff`.
+
+    Same result as `difflib.get_close_matches(..., n=1)`, which can't turn `autojunk` off.
+    """
+    matcher = difflib.SequenceMatcher(autojunk=False)
+    matcher.set_seq2(text)
+    best_ratio, best_match = cutoff, None
+    for candidate in set(candidates):
+        matcher.set_seq1(candidate)
+        # -- the quick ratios are upper bounds, they spare most of the slow comparisons --
+        if matcher.real_quick_ratio() < best_ratio or matcher.quick_ratio() < best_ratio:
+            continue
+        ratio = matcher.ratio()
+        if ratio > best_ratio or (
+            ratio == best_ratio and (best_match is None or candidate > best_match)
+        ):
+            best_ratio, best_match = ratio, candidate
+    return best_match
 
 
 class TableAlignment:
@@ -44,8 +75,8 @@ class TableAlignment:
         matched_indices = []
         for td in predicted_table_data:
             reference = TableAlignment.get_content_in_tables([td])[0]
-            matches = difflib.get_close_matches(reference, ground_truth_texts, cutoff=0.1, n=1)
-            matched_indices.append(ground_truth_texts.index(matches[0]) if matches else -1)
+            match = _get_closest_match(reference, ground_truth_texts, cutoff=0.1)
+            matched_indices.append(-1 if match is None else ground_truth_texts.index(match))
         return matched_indices
 
     @staticmethod
@@ -111,22 +142,17 @@ class TableAlignment:
                 row_index = td_ele["row_index"]
                 col_idx = td_ele["col_index"]
 
-                matches = difflib.get_close_matches(
-                    content,
-                    ground_truth_td_contents_list,
-                    cutoff=cutoff,
-                    n=1,
-                )
+                match = _get_closest_match(content, ground_truth_td_contents_list, cutoff=cutoff)
                 # BUG FIX: the previous matched_idx will only output the first matched index if
                 # the match has duplicates in the
                 # ground_truth_td_contents_list, the current fix will output its correspondence idx
                 # once matching is exhausted, it will go back search again the same fashion
                 matching_indices = []
-                if matches != []:
+                if match is not None:
                     b_indices = [
                         i
                         for i, b_string in enumerate(ground_truth_td_contents_list)
-                        if b_string == matches[0] and i not in used_indices
+                        if b_string == match and i not in used_indices
                     ]
                     if not b_indices:
                         # If all indices are used, reset used_indices and use the first index
@@ -134,7 +160,7 @@ class TableAlignment:
                         b_indices = [
                             i
                             for i, b_string in enumerate(ground_truth_td_contents_list)
-                            if b_string == matches[0] and i not in used_indices
+                            if b_string == match and i not in used_indices
                         ]
                     matching_index = b_indices[0]
                     matching_indices.append(matching_index)
