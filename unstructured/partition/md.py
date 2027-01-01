@@ -278,6 +278,8 @@ class _NestedListIndenter(Preprocessor):
                 continue
             text = line.lstrip(" ")
             column = len(line) - len(text)
+            # A moved item, like a moved paragraph, can absorb an outer block.
+            after_shift = not is_after_blank and (block_indent > 0 or is_moved_text)
             # A table consumes every row up to the blank, even a row starting with "- ".
             if (
                 "|" in line
@@ -300,7 +302,7 @@ class _NestedListIndenter(Preprocessor):
                 if last_unbordered > i + 1:
                     sample += "\nx"
                 if processors["table"].test(etree.Element("div"), sample):
-                    if is_moved_text and column == 0:
+                    if after_shift and column == 0:
                         indented.append("")
                     table_end = rows_end
                     items.clear()
@@ -354,9 +356,13 @@ class _NestedListIndenter(Preprocessor):
                 or is_rule
                 or re.match(r"#{1,6}(?: |$)|>", text)
             )
-            # A moved paragraph would otherwise pull the next outer block into
-            # its item. Setext underlines and lazy continuations stay attached.
-            if is_moved_text and column == 0 and re.match(r"#{1,6}(?: |$)|>", text):
+            # Python-Markdown accepts hash headings without a space. A solid
+            # dash underline belongs to the preceding text, unlike a spaced rule.
+            if (
+                after_shift
+                and column == 0
+                and (text.startswith(("#", ">")) or (is_rule and not re.fullmatch(r"-+[ ]*", text)))
+            ):
                 indented.append("")
                 is_after_blank = True
             if boundary:

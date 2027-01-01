@@ -1970,12 +1970,33 @@ def test_nested_indent_recognizes_real_list_after_table():
     assert child.metadata.parent_id == parent.id
 
 
+@pytest.mark.parametrize("start", ["para", "- b", "1. b"])
 @pytest.mark.parametrize(
-    "tail", ["# Next section\nbody text", "> Quote text", "| a | b |\n|---|---|\n| 1 | 2 |"]
+    "tail",
+    [
+        "# Next\nbody",
+        "#5154 notes\nbody",
+        "***\nbody",
+        "___\nbody",
+        "- - -\nbody",
+        "> Quote text",
+        "| a | b |\n|---|---|\n| 1 | 2 |",
+    ],
 )
-def test_shifted_paragraph_ends_before_outer_block(tail: str):
+def test_shifted_block_ends_before_outer_block(start: str, tail: str):
+    from unstructured.partition import md
+
+    # Heading metadata can hide an incorrectly nested heading in the intermediate HTML.
+    def render(separator: str):
+        return markdown.markdown(
+            f"- a\n\n  {start}{separator}{tail}",
+            extensions=["tables", md._ListOrTableAfterTextExtension()],
+        )
+
+    assert render("\n") == render("\n\n")
+
     def structure(separator: str):
-        elements = partition_md(text=f"- a\n\n  para{separator}{tail}", languages=[""])
+        elements = partition_md(text=f"- a\n\n  {start}{separator}{tail}", languages=[""])
         parents = {e.id: e.text for e in elements}
         return [(e.category, e.text, parents.get(e.metadata.parent_id)) for e in elements]
 
