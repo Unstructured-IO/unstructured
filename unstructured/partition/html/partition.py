@@ -6,7 +6,8 @@ from __future__ import annotations
 
 import os
 from functools import cached_property
-from typing import IO, Any, Callable, Iterator, List, Literal, Optional, cast
+from itertools import islice
+from typing import IO, Any, Callable, Iterator, List, Literal, Mapping, Optional, cast
 
 from lxml import etree
 
@@ -25,6 +26,7 @@ from unstructured.partition.html.parser import (
 )
 from unstructured.partition.html.transformations import (
     STRIKETHROUGH_TAGS,
+    iter_hidden,
     ontology_to_unstructured_elements,
     parse_html_to_ontology,
     remove_tags_from_html_content,
@@ -48,6 +50,7 @@ def partition_html(
     ssl_verify: bool = True,
     skip_headers_and_footers: bool = False,
     skip_strikethrough: bool = False,
+    skip_hidden_content: bool = False,
     detection_origin: Optional[str] = None,
     html_parser_version: Literal["v1", "v2"] = "v1",
     image_alt_mode: Optional[Literal["to_text"]] = "to_text",
@@ -90,6 +93,17 @@ def partition_html(
         If True, omit the contents of <s>, <strike> and <del> tags before extracting text
         and metadata. CSS styles are not evaluated. Defaults to False. The v1 parser always
         omits <del> content.
+    skip_hidden_content
+        If True, omit elements that the page does not display: those with an inline
+        `display: none` style or the `hidden` attribute. They can hold text meant for the reader,
+        such as a closed tab, and also outdated drafts, email preview text or instructions written
+        for an LLM. `hidden="until-found"` is kept, because the reader can open that text or
+        search for it. Stylesheets are not evaluated, so an element that one of them hides is kept,
+        and one that it shows again is omitted. An element whose `display` has a CSS function such
+        as `var()` is kept too, because its result is not known. Other ways to hide text, such as
+        `visibility`, `opacity` or its color, are not evaluated either, so this is not a complete
+        defense against prompt injection. An unclosed hidden tag can take the text after it along,
+        up to the end of the element that contains it. Defaults to False.
 
     html_parser_version (Literal['v1', 'v2']):
         The version of the HTML parser to use. The default is 'v1'. For 'v2' the parser will
@@ -123,6 +137,7 @@ def partition_html(
         ssl_verify=ssl_verify,
         skip_headers_and_footers=skip_headers_and_footers,
         skip_strikethrough=skip_strikethrough,
+        skip_hidden_content=skip_hidden_content,
         detection_origin=detection_origin,
         html_parser_version=html_parser_version,
         image_alt_mode=image_alt_mode,
@@ -149,6 +164,7 @@ class HtmlPartitionerOptions:
         skip_headers_and_footers: bool,
         detection_origin: str | None,
         skip_strikethrough: bool = False,
+        skip_hidden_content: bool = False,
         html_parser_version: Literal["v1", "v2"] = "v1",
         image_alt_mode: Optional[Literal["to_text"]] = "to_text",
         extract_image_block_types: Optional[list[str]] = None,
@@ -163,6 +179,7 @@ class HtmlPartitionerOptions:
         self._ssl_verify = ssl_verify
         self._skip_headers_and_footers = skip_headers_and_footers
         self._skip_strikethrough = skip_strikethrough
+        self._skip_hidden_content = skip_hidden_content
         self._detection_origin = detection_origin
         self._html_parser_version = html_parser_version
         self._image_alt_mode = image_alt_mode
@@ -218,6 +235,11 @@ class HtmlPartitionerOptions:
     def skip_strikethrough(self) -> bool:
         """Whether to omit content explicitly marked as struck through."""
         return self._skip_strikethrough
+
+    @cached_property
+    def skip_hidden_content(self) -> bool:
+        """Whether to omit elements that the page does not display."""
+        return self._skip_hidden_content
 
     @cached_property
     def html_parser_version(self) -> Literal["v1", "v2"]:
@@ -298,7 +320,11 @@ class _HtmlPartitioner:
         # -- lxml implicitly closes <s> and <strike> at a <p>, leaving struck paragraphs
         # -- outside the tag. Remove the subtrees before lxml can move their contents. --
         if self._opts.skip_strikethrough:
-            html_text = remove_tags_from_html_content(html_text, STRIKETHROUGH_TAGS)
+            html_text = remove_tags_from_html_content(
+                html_text,
+                STRIKETHROUGH_TAGS,
+                keep_first_attribute=self._opts.skip_hidden_content,
+            )
 
         huge_tree = os.environ.get("UNSTRUCTURED_HTML_HUGE_TREE", "").lower() in (
             "1",
@@ -329,6 +355,14 @@ class _HtmlPartitioner:
             if not huge_tree:
                 message += " For trusted inputs only, you can set UNSTRUCTURED_HTML_HUGE_TREE=1."
             logger.warning(message)
+
+        # -- remove what the page does not display before anything below chooses which content to
+        # -- keep: the MathML or the visual rendering of a KaTeX formula, or a `<main>`. The parser
+        # -- makes tag names lowercase, so no tag of the page can be named "HIDDEN". Close the ruby
+        # -- parts first, so that a hidden `<rt>` does not take the text after it along. --
+        if self._opts.skip_hidden_content:
+            close_implied_ruby_ends(root)
+            _remove_hidden_elements(root)
 
         Math._normalize_katex(root)
         close_implied_ruby_ends(root)
@@ -368,11 +402,39 @@ class _HtmlPartitioner:
             html_text,
             skip_headers_and_footers=self._opts.skip_headers_and_footers,
             skip_strikethrough=self._opts.skip_strikethrough,
+            skip_hidden_content=self._opts.skip_hidden_content,
         )
         unstructured_elements = ontology_to_unstructured_elements(
             ontology, add_img_alt_text=self._opts.add_img_alt_text
         )
         return unstructured_elements
+
+
+def _remove_hidden_elements(root: etree._Element) -> None:
+    """Remove elements hidden by their own attributes in one depth-tracked pass."""
+    for element in iter_hidden(_iter_lxml_elements(root)):
+        # -- `Math._latex` reads a formula from its TeX source. No page displays that, so
+        # -- hiding it does not hide the formula. --
+        if element.tag == "annotation" and [
+            ancestor.tag for ancestor in islice(element.iterancestors(), 2)
+        ] == ["semantics", "math"]:
+            continue
+        element.tag = "HIDDEN"
+    etree.strip_elements(root, "HIDDEN", with_tail=False)
+
+
+def _iter_lxml_elements(
+    root: etree._Element,
+) -> Iterator[tuple[int, etree._Element, str, Mapping[str, Any]]]:
+    """Yield every element in document order with its depth without keeping sibling proxies."""
+    depth = 0
+    for event, element in etree.iterwalk(root, events=("start", "end")):
+        if event == "start":
+            if isinstance(element.tag, str):
+                yield depth, element, element.tag, element.attrib
+            depth += 1
+        else:
+            depth -= 1
 
 
 def _flow_has_extractable_content(node: Flow) -> bool:

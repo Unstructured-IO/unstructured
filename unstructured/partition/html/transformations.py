@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from typing import Sequence, Type
+import re
+from typing import Any, Iterable, Iterator, Mapping, Sequence, Type, TypeVar
 
 from bs4 import BeautifulSoup, Comment, Tag
 
@@ -17,7 +18,65 @@ from unstructured.partition.common.metadata import (
     category_depth_from_html_tag,
 )
 
+T = TypeVar("T")
+
 RECURSION_LIMIT = 50
+# -- the values of any CSS property, and of `all`, which sets them all --
+CSS_WIDE_VALUES = frozenset(
+    ("inherit", "initial", "unset", "revert", "revert-layer", "revert-rule")
+)
+# -- the one-word values of the CSS `display` property that a current browser accepts --
+CSS_DISPLAY_RE = re.compile(
+    r"none|contents|block|flow(-root)?|list-item|math|(inline-)?(table|flex|grid(-lanes)?)"
+    r"|inline(-block)?|ruby(-(base|text)(-container)?)?|-webkit-(inline-)?(box|flex)"
+    r"|table-(caption|cell|(column|row)(-group)?|(footer|header)-group)"
+)
+# -- The words that the longer values combine, in any order, by the role they have: (o)uter display,
+# -- (f)low, other (i)nner display and (l)ist item. So `inline flow-root list-item` is "flo". --
+CSS_DISPLAY_ROLES = {
+    **dict.fromkeys(("block", "inline"), "o"),
+    **dict.fromkeys(("flow", "flow-root"), "f"),
+    **dict.fromkeys(("table", "flex", "grid", "grid-lanes", "ruby", "math"), "i"),
+    "list-item": "l",
+}
+CSS_DISPLAY_COMBINATIONS = ("fo", "io", "lo", "fl", "flo")
+# -- a function whose result is not known here, so a value that has one does not count as hidden --
+CSS_SUBSTITUTION_RE = re.compile(r"var|env|attr|if|--.+")
+# -- More than the longest word, name or value above has, once its escapes are resolved. What is
+# -- longer is cut, because it cannot be one of them. --
+CSS_MAX_LENGTH = 40
+# -- The parts of a `style` attribute. A comment counts as white space. A string also ends at a line
+# -- break, and what is not closed runs to the end. Each part matches however it ends, also with a
+# -- lone backslash, and never backtracks. Otherwise the text after it would be read again from
+# -- every `url(`, which is slow in a long attribute. --
+CSS_TOKEN_RE = re.compile(
+    r"""(?P<space>(?:[ \t\n]|/\*(?:[^*]|\*(?!/))*+(?:\*/|\Z))++)
+    |(?P<text>
+        "(?:[^"\\\n]|\\.)*+(?:"|(?=\n)|\\?\Z)
+        |'(?:[^'\\\n]|\\.)*+(?:'|(?=\n)|\\?\Z)
+        |url\([ \t\n]*+(?!["'])(?:[^)\\]|\\.)*+(?:\)|\\?\Z)
+    )
+    |(?P<word>(?:[\w-]|\\(?:[0-9a-f]{1,6}[ \t\n]?|[^0-9a-f\n]))++)
+    |.""",
+    re.DOTALL | re.IGNORECASE | re.VERBOSE,
+)
+CSS_ESCAPE_RE = re.compile(r"\\(?:([0-9a-f]{1,6})[ \t\n]?|(.))", re.IGNORECASE | re.DOTALL)
+ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+# -- The tags in which MathML and SVG can hold HTML again, and the ones that end a formula or a
+# -- drawing when they come up in it. See "integration point" in the HTML specification. --
+HTML_INTEGRATION_POINTS = {
+    "math": frozenset(("mi", "mo", "mn", "ms", "mtext")),
+    "svg": frozenset(("foreignobject", "desc", "title")),
+}
+HTML_BREAKOUT_TAGS = frozenset(
+    (
+        *("b", "big", "blockquote", "body", "br", "center", "code", "dd", "div", "dl", "dt", "em"),
+        *("embed", "h1", "h2", "h3", "h4", "h5", "h6", "head", "hr", "i", "img", "li", "listing"),
+        *("menu", "meta", "nobr", "ol", "p", "pre", "ruby", "s", "small", "span", "strong"),
+        *("strike", "sub", "sup", "table", "tt", "u", "ul", "var"),
+    )
+)
+HTML_FONT_BREAKOUT_ATTRIBUTES = ("color", "face", "size")
 STRIKETHROUGH_TAGS = ("s", "strike", "del")
 
 
@@ -408,7 +467,11 @@ def unstructured_elements_to_ontology(
 
 
 def parse_html_to_ontology(
-    html_code: str, *, skip_headers_and_footers: bool = False, skip_strikethrough: bool = False
+    html_code: str,
+    *,
+    skip_headers_and_footers: bool = False,
+    skip_strikethrough: bool = False,
+    skip_hidden_content: bool = False,
 ) -> ontology.OntologyElement:
     """
     Parses the given HTML code and converts it into an Element object.
@@ -421,6 +484,8 @@ def parse_html_to_ontology(
             their contents, before parsing. Defaults to False.
         skip_strikethrough (bool): Whether to remove `<s>`, `<strike>` and `<del>` tags and their
             contents before parsing. Defaults to False.
+        skip_hidden_content (bool): Whether to remove tags that are not displayed, with their
+            contents, before parsing. See `is_hidden()`. Defaults to False.
     Returns:
         OntologyElement: The parsed Element object, or an empty Document when a skipped tag
             contained the only page root.
@@ -434,6 +499,9 @@ def parse_html_to_ontology(
         skipped_tags.extend(["header", "footer"])
     if skip_strikethrough:
         skipped_tags.extend(STRIKETHROUGH_TAGS)
+    # -- this goes first because the others keep the last one of a repeated `style` attribute --
+    if skip_hidden_content:
+        html_code = remove_hidden_tags_from_html_content(html_code)
     if skipped_tags:
         html_code = remove_tags_from_html_content(html_code, skipped_tags)
     html_code = remove_empty_divs_from_html_content(html_code)
@@ -443,7 +511,9 @@ def parse_html_to_ontology(
 
     if not document:
         # -- the page was inside a skipped tag, so nothing is left to parse --
-        if skipped_tags and _find_page_root(BeautifulSoup(original_html_code, "html.parser")):
+        if (skipped_tags or skip_hidden_content) and _find_page_root(
+            BeautifulSoup(original_html_code, "html.parser")
+        ):
             return ontology.Document(
                 additional_attributes={"id": ontology.OntologyElement.generate_unique_id()}
             )
@@ -470,9 +540,19 @@ def remove_headers_and_footers_from_html_content(html_content: str) -> str:
     return remove_tags_from_html_content(html_content, ["header", "footer"])
 
 
-def remove_tags_from_html_content(html_content: str, tags: Sequence[str]) -> str:
-    """Remove selected subtrees before their text and HTML are folded into other elements."""
-    soup = BeautifulSoup(html_content, "html.parser")
+def remove_tags_from_html_content(
+    html_content: str, tags: Sequence[str], *, keep_first_attribute: bool = False
+) -> str:
+    """Remove selected subtrees before their text and HTML are folded into other elements.
+
+    When a tag repeats an attribute, the last one is kept. `keep_first_attribute` keeps the first
+    one, as a browser does, which `is_hidden()` needs when it reads the result.
+    """
+    soup = BeautifulSoup(
+        html_content,
+        "html.parser",
+        on_duplicate_attribute="ignore" if keep_first_attribute else None,
+    )
     matches = soup.find_all(tags)
     if not matches:
         return html_content
@@ -488,6 +568,214 @@ def remove_tags_from_html_content(html_content: str, tags: Sequence[str]) -> str
         if parent and parent.name == "a" and not parent.find() and not parent.get_text(strip=True):
             parent.decompose()
     return str(soup)
+
+
+def remove_hidden_tags_from_html_content(html_content: str) -> str:
+    """Remove the tags that are not displayed, with their contents."""
+
+    def on_duplicate_attribute(attributes: dict[str, Any], name: str, value: str) -> None:
+        # -- A browser keeps the first one, which decides what is hidden. For the rest, such as the
+        # -- `class` of a page, keep the last one like the other passes over this HTML. --
+        if name not in ("style", "hidden"):
+            attributes[name] = value
+
+    soup = BeautifulSoup(html_content, "html.parser", on_duplicate_attribute=on_duplicate_attribute)
+    if not _remove_hidden_bs4_tags(soup):
+        return html_content
+    return str(soup)
+
+
+def _remove_hidden_bs4_tags(soup: BeautifulSoup) -> bool:
+    """Remove hidden tags from `soup` in one depth-tracked pass without listing all tags."""
+    removed = False
+    pending: list[Tag] = []
+    for tag in iter_hidden(_iter_bs4_tags(soup, pending)):
+        removed = True
+        pending.append(tag)
+    return removed
+
+
+def _iter_bs4_tags(
+    soup: BeautifulSoup, to_decompose: list[Tag]
+) -> Iterator[tuple[int, Tag, str, Mapping[str, Any]]]:
+    """Yield tags in document order with their depth, decomposing hidden subtrees on exit."""
+    stack: list[tuple[int, Any, Tag | None]] = [
+        (0, soup.contents[0] if soup.contents else None, None)
+    ]
+    while stack:
+        depth, node, closing = stack[-1]
+        if node is None:
+            stack.pop()
+            if closing is not None:
+                closing.decompose()
+            continue
+        stack[-1] = (depth, node.next_sibling, closing)
+        if not isinstance(node, Tag):
+            continue
+        yield depth, node, node.name, node.attrs
+        hide = bool(to_decompose)
+        if hide:
+            to_decompose.clear()
+        if node.contents:
+            # -- decompose after walking the subtree so a breakout inside it still takes effect --
+            stack.append((depth + 1, node.contents[0], node if hide else None))
+        elif hide:
+            node.decompose()
+
+
+def iter_hidden(nodes: Iterable[tuple[int, T, str, Mapping[str, Any]]]) -> Iterator[T]:
+    """The elements that are hidden by their own attributes. See `is_hidden()`.
+
+    Args:
+        nodes: Every element of a document in document order, each with its depth (0 for top-level
+            elements), its lowercase tag name and its attributes.
+    """
+    # -- Active foreign language ("", "math" or "svg") for the children at each depth. Entry
+    # -- `depth` is the language inherited from the parent, so leaving a subtree releases it. --
+    languages = [""]
+    for depth, element, tag_name, attributes in nodes:
+        del languages[depth + 1 :]
+        language = languages[depth]
+        if language and _breaks_out_of_foreign_content(tag_name, attributes):
+            # -- In HTML parsing, a breakout tag closes every open foreign ancestor up to the
+            # -- nearest HTML element or integration point, so later siblings are HTML too. --
+            for i in range(depth, 0, -1):
+                if not languages[i]:
+                    break
+                languages[i] = ""
+            language = ""
+        elif not language and tag_name in HTML_INTEGRATION_POINTS:
+            language = tag_name
+
+        child_language = language
+        if language and (
+            tag_name in HTML_INTEGRATION_POINTS[language]
+            or (
+                language == "math"
+                and tag_name == "annotation-xml"
+                and (attributes.get("encoding") or "").translate(ASCII_LOWER)
+                in ("text/html", "application/xhtml+xml")
+            )
+        ):
+            child_language = ""
+        languages.append(child_language)
+
+        if is_hidden(tag_name, attributes, is_foreign=bool(language)):
+            yield element
+
+
+def _breaks_out_of_foreign_content(tag_name: str, attributes: Mapping[str, Any]) -> bool:
+    """True when an HTML start tag ends an enclosing MathML or SVG subtree in HTML parsing."""
+    if tag_name in HTML_BREAKOUT_TAGS:
+        return True
+    return tag_name == "font" and any(attr in attributes for attr in HTML_FONT_BREAKOUT_ATTRIBUTES)
+
+
+def is_hidden(tag_name: str, attributes: Mapping[str, Any], *, is_foreign: bool = False) -> bool:
+    """True when a tag's own attributes keep it, and everything in it, from being displayed.
+
+    That is an inline `display: none`, or the `hidden` attribute without an inline `display` that
+    overrides it. `<html>` and `<body>` never count, because a page that hides one of them shows it
+    again with a script. Neither does `hidden="until-found"`, which is for text that the reader can
+    open or search for, like that of a closed `<details>`. `hidden` is an HTML attribute, without
+    effect on the MathML and SVG tags of a formula or a drawing (`is_foreign`).
+    """
+    if tag_name in ("html", "body"):
+        return False
+    if display := _inline_display(attributes.get("style") or ""):
+        return display == "none"
+    if "hidden" not in attributes or is_foreign:
+        return False
+    return (attributes["hidden"] or "").translate(ASCII_LOWER) != "until-found"
+
+
+def _inline_display(style: str) -> str:
+    """The value of `display` in a `style` attribute, or an empty string when it has none."""
+    display, is_important = "", False
+    for name, *rest in _iter_css_declarations(style):
+        if name not in ("display", "all") or not rest:
+            continue
+        value, *priority = rest
+        # -- a browser ignores a declaration that is not valid --
+        is_valid = (
+            value in CSS_WIDE_VALUES
+            or value == "var()"
+            or (name == "display" and _is_css_display(value))
+        )
+        if not is_valid or priority not in ([], ["important"]):
+            continue
+        # -- the last one wins, unless only an earlier one is `!important` --
+        if priority or not is_important:
+            # -- These two go back to what the `hidden` attribute says. `revert` does not: browsers
+            # -- apply that attribute as a style of the author, and `revert` undoes those too. --
+            display = "" if value in ("revert-layer", "revert-rule") else value
+            is_important = bool(priority)
+    return display
+
+
+def _is_css_display(value: str) -> bool:
+    words = value.split(" ")
+    if len(words) == 1:
+        return CSS_DISPLAY_RE.fullmatch(value) is not None
+    if len(words) > 3:
+        return False
+    roles = sorted(CSS_DISPLAY_ROLES.get(word, "?") for word in words)
+    return "".join(roles) in CSS_DISPLAY_COMBINATIONS
+
+
+def _iter_css_declarations(style: str) -> Iterator[list[str]]:
+    """The declarations of a `style` attribute, each as its name, its value and its priority.
+
+    They are lowercase, with one space between words. A `;`, `:` or `!` only counts outside a
+    string, a comment, a `url()`, an escape and a pair of brackets, whose contents are left out. A
+    value that has a CSS function like `var()` anywhere is just "var()".
+
+    The attribute can be long and written to do harm, so only one short declaration is kept at a
+    time.
+    """
+    parts, closers, word = [""], bytearray(), ""
+    style = style.replace("\r\n", "\n").replace("\r", "\n").replace("\f", "\n")
+    for match in CSS_TOKEN_RE.finditer(style):
+        kind, previous_word, word = match.lastgroup, word, ""
+        if kind == "word":
+            # -- an escape takes up to 8 characters --
+            end = min(match.end(), match.start() + 8 * CSS_MAX_LENGTH)
+            token = word = _unescape_css(style[match.start() : end]).translate(ASCII_LOWER)
+        else:
+            token = {"space": " ", "text": '""'}.get(kind or "") or match.group()
+
+        if token == "(" and CSS_SUBSTITUTION_RE.fullmatch(previous_word):
+            parts[-1] = "var()"
+        elif not closers:
+            if token == ";":
+                yield [part.strip(" ") for part in parts]
+                parts = [""]
+                continue
+            if token == (":" if len(parts) == 1 else "!"):
+                # -- a fourth part already makes it not valid --
+                if len(parts) < 4:
+                    parts.append("")
+                continue
+            if parts[-1] != "var()" and len(parts[-1]) < CSS_MAX_LENGTH:
+                parts[-1] += token
+
+        if token in ("(", "[", "{"):
+            closers.append(ord({"(": ")", "[": "]", "{": "}"}[token]))
+        elif closers and token == chr(closers[-1]):
+            closers.pop()
+    yield [part.strip(" ") for part in parts]
+
+
+def _unescape_css(word: str) -> str:
+    """A CSS word with escapes like `n\\6f ne` resolved."""
+
+    def unescape(match: re.Match[str]) -> str:
+        code = int(match[1], 16) if match[1] else ord(match[2])
+        char = chr(code) if 0 < code <= 0x10FFFF else ""
+        # -- an escaped space or bracket is a character like any other, and in no known word --
+        return char if re.fullmatch(r"[\w-]", char) else "\ufffd"
+
+    return CSS_ESCAPE_RE.sub(unescape, word)
 
 
 def remove_empty_divs_from_html_content(html_content: str) -> str:
