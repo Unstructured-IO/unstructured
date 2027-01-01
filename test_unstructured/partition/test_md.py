@@ -1887,3 +1887,44 @@ def test_nested_indent_returns_to_outer_list_after_loose_siblings():
 def test_nested_indent_keeps_six_space_code_after_a_blank():
     a, code = partition_md(text="- a\n\n      - b\n      - c", languages=[""])
     assert (code.category, code.text, code.metadata.parent_id) == ("CodeSnippet", "- b\n- c", a.id)
+
+
+@pytest.mark.parametrize(
+    ("line", "category", "expected"),
+    [
+        ("lazy", "UncategorizedText", "para lazy"),
+        ("    hanging continuation", "NarrativeText", "para hanging continuation"),
+    ],
+)
+def test_nested_indent_separates_item_after_wrapped_paragraph(
+    line: str, category: str, expected: str
+):
+    elements = partition_md(text=f"- a\n\n  para\n{line}\n  - b", languages=[""])
+    assert [(e.category, e.text, e.metadata.category_depth) for e in elements] == [
+        ("ListItem", "a", 1),
+        (category, expected, None),
+        ("ListItem", "b", 2),
+    ]
+    parent, paragraph, child = elements
+    assert paragraph.metadata.parent_id == child.metadata.parent_id == parent.id
+
+
+def test_nested_indent_keeps_indented_heading_in_quote():
+    elements = partition_md(text="> Note\n  ## H\n- a\n\n  more about a", languages=[""])
+    assert [(e.category, e.text) for e in elements] == [
+        ("UncategorizedText", "Note ## H"),
+        ("ListItem", "a"),
+        ("UncategorizedText", "more about a"),
+    ]
+    assert elements[-1].metadata.parent_id is None
+
+
+def test_nested_indent_column_zero_heading_starts_new_section():
+    elements = partition_md(text="> Note\n## H\n- a\n\n  more about a", languages=[""])
+    assert [(e.category, e.text) for e in elements] == [
+        ("UncategorizedText", "Note"),
+        ("Title", "H"),
+        ("ListItem", "a"),
+        ("UncategorizedText", "more about a"),
+    ]
+    assert elements[-1].metadata.parent_id == elements[-2].id

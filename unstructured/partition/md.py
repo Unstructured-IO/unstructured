@@ -301,7 +301,8 @@ class _NestedListIndenter(Preprocessor):
             )
             if boundary:
                 refused_list = False
-                if not text.startswith(">"):
+                # -- Python-Markdown only recognizes hash headings at column zero.
+                if is_rule or (column == 0 and not text.startswith(">")):
                     in_quote = False
             # -- Without a blank line, Python-Markdown keeps a lazy continuation in the
             # -- blockquote. It cannot parent the next block outside the quote.
@@ -381,7 +382,12 @@ class _NestedListIndenter(Preprocessor):
                     and items[-1].content <= column < needed
                     and (item is not None or is_after_blank or is_moved)
                 )
-                is_moved_text = is_moved and item is None and (is_after_blank or is_moved_text)
+                # -- A lazy or already-indented continuation is still part of the paragraph
+                # -- that moved. Separate its next item even if the last line did not move.
+                if item or boundary:
+                    is_moved_text = False
+                elif is_after_blank:
+                    is_moved_text = is_moved
                 if is_after_blank:
                     block_indent = needed if is_moved or is_sibling else 0
                 if is_moved:
