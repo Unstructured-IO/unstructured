@@ -1776,6 +1776,15 @@ class DescribeAnchor:
             ('<a href="http://abc.com"></a>', "", []),
             # -- but it produces a text-segment for the tail if there is one --
             ('<a href="http://abc.com"></a> long tail ', "", [TextSegment(" long tail ", {})]),
+            # -- skips the marker of a heading permalink, but not its tail --
+            ('<a class="headerlink" href="#intro" title="Link to this heading">¶</a>', "", []),
+            ('<a class="headerlink" href="#intro">#</a> tail', "", [TextSegment(" tail", {})]),
+            # -- a link with that class to another page is not a permalink --
+            (
+                '<a class="headerlink" href="intro.html">Intro</a>',
+                "",
+                [TextSegment("Intro", {"link_texts": ["Intro"], "link_urls": ["intro.html"]})],
+            ),
             # -- produces text-segment but no annotation for anchor.text when it is whitespace --
             ('<a href="http://abc.com">  </a>', "", [TextSegment("  ", {})]),
             # -- produces text-segment and annotation for anchor text. Note `link_texts:`
