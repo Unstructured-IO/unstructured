@@ -1,3 +1,4 @@
+import re
 from typing import Dict, Optional, Tuple
 
 from rapidfuzz.distance import Levenshtein
@@ -52,6 +53,10 @@ _SINGLE_QUOTE_CODEPOINTS = (
 _TRANSLATION_TABLE = str.maketrans(
     dict.fromkeys(_DOUBLE_QUOTE_CODEPOINTS, '"') | dict.fromkeys(_SINGLE_QUOTE_CODEPOINTS, "'")
 )
+
+# A typographic apostrophe inside a word, e.g. in "don’t". At the edge of a word the same characters
+# are quotation marks.
+_APOSTROPHE_IN_WORD_RE = re.compile(r"(?<=\w)[\u2018\u2019\u201b\uff07](?=\w)")
 
 
 def calculate_accuracy(
@@ -126,10 +131,12 @@ def bag_of_words(text: str) -> Dict[str, int]:
 
     Takes "clean, concatenated text" (CCT) from a document as input.
 
-    Removes sentence punctuation, but not punctuation within a word (ex. apostrophes).
+    Removes sentence punctuation, but not punctuation within a word (ex. apostrophes). Curly and
+    straight apostrophes within a word count as the same character.
     """
     bow: Dict[str, int] = {}
     incorrect_word: str = ""
+    text = _APOSTROPHE_IN_WORD_RE.sub("'", text)
     words = clean_bullets(remove_sentence_punctuation(text.lower(), ["-", "'"])).split()
 
     i = 0
