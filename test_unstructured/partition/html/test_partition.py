@@ -2540,6 +2540,7 @@ def test_partition_html_grabs_links_in_a_table():
     assert table == Table("From the archive Report File 2025 Download 2026 Download")
     assert table.metadata.link_texts == ["archive", "Download", "Download"]
     assert table.metadata.link_urls == ["/archive", "/2025.pdf", "/2026.pdf"]
+    assert table.metadata.link_start_indexes == [9, 34, 48]
     assert "href" not in (table.metadata.text_as_html or "")
 
 
@@ -2566,6 +2567,32 @@ def test_partition_html_records_the_links_of_a_table_cell_like_those_of_a_paragr
     assert isinstance(table, Table)
     assert table.metadata.link_texts == link_texts
     assert table.metadata.link_urls == link_urls
+
+
+@pytest.mark.parametrize(
+    ("html_text", "link_start_indexes"),
+    [
+        # -- the same text before the link is not the link --
+        ('<tr><td>view <b>x</b> <a href="/a">view</a></td></tr>', [7]),
+        # -- an empty cell adds nothing to the text, an empty row after the first text a space --
+        ('<tr><td>a</td><td></td></tr><tr></tr><tr><td><a href="/a">b</a></td></tr>', [3]),
+        # -- empty rows before the first text are stripped from the text --
+        ('<tr></tr><tr></tr><tr><td>a</td><td> <a href="/a"> b</a></td></tr>', [2]),
+        # -- the caption comes first in the text --
+        ('<tr><td><a href="/a">a</a></td></tr><caption><a href="/b">bc</a></caption>', [0, 3]),
+        # -- a space is added between two numbers, and is not part of the link --
+        ('<tr><td>1,234<a href="/a">1</a></td></tr>', [6]),
+    ],
+)
+def test_partition_html_records_where_the_links_of_a_table_start(
+    html_text: str, link_start_indexes: list[int]
+):
+    (table,) = partition_html(text=f"<table>{html_text}</table>")
+
+    metadata = table.metadata
+    assert metadata.link_start_indexes == link_start_indexes
+    for start, link_text in zip(link_start_indexes, metadata.link_texts or [], strict=True):
+        assert table.text[start:].startswith(link_text)
 
 
 def test_partition_html_links():

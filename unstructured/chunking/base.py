@@ -1194,12 +1194,14 @@ def _iter_pre_chunk_outputs(
 
 
 def _payload_size(element: Element) -> int:
-    """Characters of text, HTML and image data `element` adds to `.metadata.orig_elements`."""
+    """Characters of text, HTML, images and links `element` adds to `.metadata.orig_elements`."""
     metadata = element.metadata
     return (
         len(element.text or "")
         + len(metadata.text_as_html or "")
         + len(metadata.image_base64 or "")
+        + sum(map(len, metadata.link_texts or ()))
+        + sum(map(len, metadata.link_urls or ()))
     )
 
 
@@ -1709,16 +1711,11 @@ class _TableChunker:
         )
         if omit_orig_elements:
             _warn_orig_elements_omitted(size)
-        # -- without offsets we can't tell which chunk contains which link, so none reports any
-        omit_links = len(first_pairs) > 1 and not self._table.metadata.link_start_indexes
 
         for chunk_index, (text, html) in enumerate(itertools.chain(first_pairs, text_html_pairs)):
             metadata = self._metadata
             if omit_orig_elements:
                 metadata.orig_elements = None
-            if omit_links:
-                metadata.link_texts = None
-                metadata.link_urls = None
             if html is not None:
                 metadata.text_as_html = html
             else:

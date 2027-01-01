@@ -6,6 +6,7 @@ shared by all chunking strategies and no extra rules like perserve section or pa
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import pytest
@@ -281,19 +282,49 @@ def test_it_chunks_the_table_text_when_the_table_html_has_no_text():
     assert [chunk.text for chunk in chunks] == ["Quarterly revenue by region"]
 
 
-def test_it_reports_table_links_without_offsets_only_when_the_table_is_not_split():
+def test_it_keeps_the_links_of_a_split_html_table_when_orig_elements_are_left_out():
     rows = "".join(f'<tr><td>row {i}</td><td><a href="/{i}">view</a></td></tr>' for i in range(20))
     (table,) = partition_html(text=f"<table>{rows}</table>")
-    urls = [f"/{i}" for i in range(20)]
 
-    (whole,) = chunk_elements([table], max_characters=2000)
-    chunks = chunk_elements([table], max_characters=200)
+    chunks = chunk_elements([table], max_characters=200, include_orig_elements=False)
 
-    assert whole.metadata.link_urls == urls
     assert len(chunks) > 1
-    assert all(c.metadata.link_texts is None and c.metadata.link_urls is None for c in chunks)
-    assert chunks[0].metadata.orig_elements == [table]
-    assert table.metadata.link_urls == urls
+    for chunk in chunks:
+        row_numbers = re.findall(r"row (\d+)", chunk.text)
+        assert {f"/{n}" for n in row_numbers} <= set(chunk.metadata.link_urls or [])
+
+
+def test_it_keeps_the_links_of_a_split_table_that_has_no_link_offsets():
+    table = Table(
+        "first second third",
+        metadata=ElementMetadata(link_texts=["first", "third"], link_urls=["/1", "/3"]),
+    )
+
+    chunks = chunk_elements([table], max_characters=7, include_orig_elements=False)
+
+    assert [chunk.text for chunk in chunks] == ["first", "second", "third"]
+    assert all(chunk.metadata.link_urls == ["/1", "/3"] for chunk in chunks)
+
+
+@pytest.mark.parametrize(
+    ("url_length", "expect_orig_elements"),
+    # -- the limit of 1,000,000 characters applies to the table, here ten links and little text --
+    [(20, True), (120_000, False)],
+)
+def test_it_counts_link_urls_when_deciding_whether_to_repeat_a_split_table_in_orig_elements(
+    url_length: int, expect_orig_elements: bool
+):
+    rows = "".join(
+        f'<tr><td>row {i}</td><td><a href="/{i}?{"q" * url_length}">view</a></td></tr>'
+        for i in range(10)
+    )
+    (table,) = partition_html(text=f"<table>{rows}</table>")
+
+    chunks = chunk_elements([table], max_characters=100)
+
+    assert len(chunks) > 1
+    expected = [table] if expect_orig_elements else None
+    assert all(chunk.metadata.orig_elements == expected for chunk in chunks)
 
 
 def test_skip_table_chunking_passes_oversized_table_through_unchanged():

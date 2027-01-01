@@ -841,6 +841,20 @@ class ImageBlock(Flow):
         )
 
 
+class _LinkEdge(NamedTuple):
+    """Start of a link to `url` among the text nodes of a table cell, or its end when None."""
+
+    url: str | None
+
+
+class _TableLink(NamedTuple):
+    """A link in a table. `start` is the position of its first character in the text around it."""
+
+    start: int
+    text: str
+    url: str
+
+
 class TableBlock(Flow):
     """Custom element-class for `<table>` element."""
 
@@ -872,10 +886,9 @@ class TableBlock(Flow):
         # -- a cell within a table within a cell too.)
 
         html_parts = ["<table>"]
-        caption_texts: list[str] = []
-        row_texts: list[str] = []
-        link_texts: list[str] = []
-        link_urls: list[str] = []
+        # -- each caption, row and cell is its text and the links in it --
+        captions: list[tuple[str, list[_TableLink]]] = []
+        rows: list[tuple[str, list[_TableLink]]] = []
 
         def stands_apart(child: etree._Element) -> bool:
             """True when the text of `child` is never part of a word of the text beside it.
@@ -905,7 +918,7 @@ class TableBlock(Flow):
                 before[-1].isdigit() or before[-1] in "%)"
             )
 
-        def text_nodes(node: etree._Element, in_math: bool = False) -> Iterator[str]:
+        def text_nodes(node: etree._Element, in_math: bool = False) -> Iterator[str | _LinkEdge]:
             """Text of `node` in document order, like `.itertext()`, plus each image's `alt`.
 
             An image in a cell, such as a check mark with `alt="Yes"`, is often all the cell
@@ -916,7 +929,7 @@ class TableBlock(Flow):
             A " " is also generated on each side of an element that stands apart, and of every
             element of MathML or KaTeX, where position rather than whitespace separates symbols.
 
-            A link that has text is added to `link_texts` and `link_urls` along the way.
+            A `_LinkEdge` is generated on each side of an `<a>` that has a URL.
             """
             if node.text:
                 yield node.text
@@ -945,55 +958,76 @@ class TableBlock(Flow):
                 elif is_element:
                     # -- comments and processing instructions contribute no text, as with
                     # -- `.itertext()`, but their tail still does
-                    child_nodes = text_nodes(child, is_math)
-                    if child.tag == "a" and (url := child.get("href")):
-                        child_nodes = list(child_nodes)
-                        if link_text := _normalize_text(join_text_nodes(child_nodes)):
-                            link_texts.append(link_text)
-                            link_urls.append(url)
-                    yield from child_nodes
+                    url = child.get("href") if child.tag == "a" else None
+                    if url:
+                        yield _LinkEdge(url)
+                    yield from text_nodes(child, is_math)
+                    if url:
+                        yield _LinkEdge(None)
                 if is_apart:
                     yield " "
                 if child.tail:
                     yield child.tail
 
-        def join_text_nodes(node_texts: Iterable[str]) -> str:
-            """Join text nodes into the text a browser would show for them.
+        def sanitized_text_and_html(
+            node: etree._Element, attrs: str = ""
+        ) -> tuple[str, str, list[_TableLink]]:
+            """Text of a cell or caption, the tag wrapping that escaped text, and the links in it.
 
-            Whitespace at the edge of a text node, often HTML formatting, becomes one space and none
-            is added between nodes that have none, like a browser. Whitespace inside a node, such as
-            a line break, is kept.
+            `attrs` contains the validated span attributes for a cell.
             """
+            # -- a cell can contain other elements like spans etc. so we can't count on the
+            # -- text being directly below the cell. `text_nodes()` gets all of it recursively.
+            # -- Whitespace at the edge of a text node, often HTML formatting, becomes one space
+            # -- and none is added between nodes that have none, like a browser. Whitespace inside
+            # -- a node, such as a line break, is kept.
             parts: list[str] = []
+            links: list[_TableLink] = []
+            open_links: list[tuple[str, int, int]] = []
+            length = 0
             space_pending = False
-            for node_text in node_texts:
-                if stripped := node_text.strip():
+            for node_text in text_nodes(node):
+                if isinstance(node_text, _LinkEdge):
+                    if node_text.url:
+                        open_links.append((node_text.url, len(parts), length))
+                        continue
+                    url, first_part, start = open_links.pop()
+                    link_parts = parts[first_part:]
+                    if link_parts:
+                        # -- a space that separates the link from the text before it isn't in it --
+                        start += link_parts[0] == " "
+                        links.append(_TableLink(start, _normalize_text("".join(link_parts)), url))
+                elif stripped := node_text.strip():
                     if parts and (
                         space_pending
                         or node_text[0].isspace()
                         or are_separate_numbers(parts[-1], stripped)
                     ):
                         parts.append(" ")
+                        length += 1
                     parts.append(stripped)
+                    length += len(stripped)
                     space_pending = node_text[-1].isspace()
                 else:
                     space_pending = True
-            return "".join(parts)
-
-        def sanitized_text_and_html(node: etree._Element, attrs: str = "") -> tuple[str, str]:
-            """Text of a cell or caption, and the tag wrapping that escaped text.
-
-            `attrs` contains the validated span attributes for a cell.
-            """
-            # -- a cell can contain other elements like spans etc. so we can't count on the
-            # -- text being directly below the cell. `text_nodes()` gets all of it recursively.
-            text = join_text_nodes(text_nodes(node))
+            text = "".join(parts)
 
             # -- Reconstruct the recognized tag, validated attributes, and escaped text.
             escaped_text = html.escape(text)
             body = " ".join("<br/>".join(escaped_text.split("\n")).split())
             tag = f"{node.tag}{attrs}"
-            return text, f"<{tag}>{body}</{node.tag}>" if body else f"<{tag}/>"
+            return text, f"<{tag}>{body}</{node.tag}>" if body else f"<{tag}/>", links
+
+        def join_items(
+            items: list[tuple[str, list[_TableLink]]],
+        ) -> tuple[str, list[_TableLink]]:
+            """Join the texts of `items` with a space, and move their links to match."""
+            links: list[_TableLink] = []
+            offset = 0
+            for text, item_links in items:
+                links.extend(link._replace(start=offset + link.start) for link in item_links)
+                offset += len(text) + 1
+            return " ".join(text for text, _ in items), links
 
         span_pattern = re.compile(r"^[ \t\n\f\r]*\+?([0-9]+)")
 
@@ -1020,26 +1054,27 @@ class TableBlock(Flow):
         def append_row(tr: etree._Element) -> None:
             """Append the text and sanitized HTML for one recognized table row."""
             cell_htmls: list[str] = []
-            cell_texts: list[str] = []
+            cells: list[tuple[str, list[_TableLink]]] = []
 
             for cell in tr:
                 if cell.tag not in ("th", "td"):
                     continue
 
-                cell_text, cell_html = sanitized_text_and_html(cell, span_attrs(cell))
-                cell_texts.append(cell_text)
+                cell_text, cell_html, cell_links = sanitized_text_and_html(cell, span_attrs(cell))
+                if cell_text:
+                    cells.append((cell_text, cell_links))
                 cell_htmls.append(cell_html)
 
             # -- Retain empty rows in both plain text and HTML so rowspans spanning across
             # -- an empty `<tr>` keep subsequent rows aligned.
-            row_texts.append(" ".join(t for t in cell_texts if t))
+            rows.append(join_items(cells))
             html_parts.extend(("<tr>", "".join(cell_htmls), "</tr>"))
 
         for child in self:
             if child.tag == "caption":
-                caption_text, caption_html = sanitized_text_and_html(child)
+                caption_text, caption_html, caption_links = sanitized_text_and_html(child)
                 if caption_text:
-                    caption_texts.append(caption_text)
+                    captions.append((caption_text, caption_links))
                     html_parts.append(caption_html)
             elif child.tag == "tr":
                 append_row(child)
@@ -1051,17 +1086,20 @@ class TableBlock(Flow):
                 html_parts.append(f"</{child.tag}>")
 
         # -- a caption alone does not make a table worth emitting --
-        if " ".join(row_texts).strip() == "":
+        if not any(text for text, _ in rows):
             return
 
-        table_text = " ".join(caption_texts + row_texts).strip()
+        table_text, links = join_items(captions + rows)
+        # -- leading empty rows leave spaces that are stripped from the text --
+        indent = len(table_text) - len(table_text.lstrip())
 
         html_parts.append("</table>")
         yield Table(
-            table_text,
+            table_text.strip(),
             metadata=ElementMetadata(
-                link_texts=link_texts or None,
-                link_urls=link_urls or None,
+                link_start_indexes=[link.start - indent for link in links] or None,
+                link_texts=[link.text for link in links] or None,
+                link_urls=[link.url for link in links] or None,
                 text_as_html="".join(html_parts),
                 page_number=self._page_number,
             ),
