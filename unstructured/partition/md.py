@@ -255,7 +255,9 @@ class _NestedListIndenter(Preprocessor):
         is_after_blank = True
         previous_was_item = False
         previous_was_boundary = False
+        in_quote = False
         refused_list = False
+        block_end = last_code = -1
         # -- how far to move the lines of the indented code block that the line is in --
         code_shift: int | None = None
         is_moved = False
@@ -268,6 +270,11 @@ class _NestedListIndenter(Preprocessor):
         for i, line in enumerate(lines):
             text = line.lstrip(" ")
             column = len(line) - len(text)
+            # -- A quoted fence also starts a quote, even though we leave its lines alone.
+            if self.finder.QUOTE_RE.match(line):
+                in_quote = True
+            elif not text:
+                in_quote = False
             if not text or i in code_indices:
                 if text and column < 4 * len(items):
                     # -- Python-Markdown reads this line outside of the list, which ends the list --
@@ -292,7 +299,13 @@ class _NestedListIndenter(Preprocessor):
                 or is_rule
                 or re.match(r"#{1,6}(?: |$)|>", text)
             )
-            item = None if boundary else self.ITEM_RE.match(text)
+            if boundary:
+                refused_list = False
+                if not text.startswith(">"):
+                    in_quote = False
+            # -- Without a blank line, Python-Markdown keeps a lazy continuation in the
+            # -- blockquote. It cannot parent the next block outside the quote.
+            item = None if boundary or in_quote else self.ITEM_RE.match(text)
             number = int(item["number"]) if item and item["number"] is not None else None
             # -- Only a sibling of an ordered item can continue with e.g. "2.".
             # -- Otherwise a wrapped year would lose its digits to list numbering.
@@ -307,17 +320,23 @@ class _NestedListIndenter(Preprocessor):
                         and (not is_moved_text or number == entry.number + 1)
                         for entry in items
                     )
-                if not items and not previous_was_boundary and starts_list:
-                    # -- The after-text splitter refuses a list with any code line in the block.
-                    # -- Do not open items for a refused split, or their continuation becomes code.
-                    if not refused_list:
-                        for j in range(i, len(lines)):
-                            if not lines[j].strip():
-                                break
-                            if _bare_line(lines[j]) in self.finder.code_lines:
-                                refused_list = True
-                                break
-                    starts_list = starts_list and not refused_list
+                if (
+                    not items
+                    and not previous_was_boundary
+                    and starts_list
+                    and self.finder.code_lines
+                ):
+                    # -- The after-text splitter refuses a suffix containing a code line.
+                    # -- Cache the last such line up to the next blank, even across headings.
+                    if i >= block_end:
+                        block_end = i
+                        while block_end < len(lines) and lines[block_end].strip():
+                            if _bare_line(lines[block_end]) in self.finder.code_lines:
+                                last_code = block_end
+                            block_end += 1
+                    # -- Once refused, subsequent markers in the same paragraph stay text.
+                    refused_list = refused_list or i <= last_code
+                    starts_list = not refused_list
                 if not starts_list:
                     item = None
             if item or is_after_blank or boundary:
@@ -375,8 +394,6 @@ class _NestedListIndenter(Preprocessor):
             is_after_blank = False
             previous_was_item = item is not None
             previous_was_boundary = bool(boundary)
-            if boundary:
-                refused_list = False
 
         return indented
 

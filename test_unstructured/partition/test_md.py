@@ -1790,3 +1790,45 @@ def test_nested_indent_keeps_genuine_sibling_that_appears_in_fence():
     paragraph = next(e for e in elements if e.text == "more about b")
     assert paragraph.category == "UncategorizedText"
     assert paragraph.metadata.parent_id == b.id
+
+
+@pytest.mark.parametrize("quote", ["> Note", "> Note\ncontinued", "> ~~~\n> sample\n> ~~~"])
+@pytest.mark.parametrize("separated", [False, True])
+@pytest.mark.parametrize(
+    ("tail", "category", "content"),
+    [("more about a", "UncategorizedText", "more about a"), ("- b", "ListItem", "b")],
+)
+def test_nested_indent_after_blockquote(
+    quote: str, separated: bool, tail: str, category: str, content: str
+):
+    separator = "\n\n" if separated else "\n"
+    elements = partition_md(text=f"{quote}{separator}- a\n\n  {tail}", languages=[""])
+    item, following = elements[-2:]
+
+    assert (item.category, item.text, item.metadata.category_depth) == ("ListItem", "a", 1)
+    assert item.metadata.parent_id is None
+    assert (following.category, following.text) == (category, content)
+    assert following.metadata.parent_id == (item.id if separated else None)
+    if category == "ListItem":
+        assert following.metadata.category_depth == (2 if separated else 1)
+    else:
+        assert following.metadata.category_depth is None
+
+
+def test_nested_indent_heading_ends_blockquote():
+    elements = partition_md(text="> Note\n# Heading\n- a\n\n  - b", languages=[""])
+    parent, child = elements[-2:]
+    assert child.metadata.category_depth == 2
+    assert child.metadata.parent_id == parent.id
+
+
+def test_nested_indent_scans_each_block_once(mocker: MockFixture):
+    from unstructured.partition import md
+
+    parser = Markdown()
+    finder = md._CodeLineFinder(parser, {"unrelated code"})
+    lines = ["# Heading", "Notes:", "- a"] * 50
+    scan = mocker.spy(md, "_bare_line")
+    md._NestedListIndenter(parser, finder).run(lines)
+
+    assert scan.call_count <= len(lines)
