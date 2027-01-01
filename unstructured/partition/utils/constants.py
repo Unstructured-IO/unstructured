@@ -44,6 +44,10 @@ OCR_AGENT_MODULES_WHITELIST = os.getenv(
     "unstructured.partition.utils.ocr_models.minicpm_ocr",
 ).split(",")
 
+# Table structure models for the `hi_res` strategy
+TABLE_STRUCTURE_MODEL_TATR = "table-transformer"
+TABLE_STRUCTURE_MODEL_LYNXTSR = "lynxtsr"
+
 # Speech-to-text agent (used by partition_audio)
 STT_AGENT_WHISPER = (
     "unstructured.partition.utils.speech_to_text.whisper_stt.SpeechToTextAgentWhisper"

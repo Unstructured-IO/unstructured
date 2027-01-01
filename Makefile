@@ -59,6 +59,11 @@ test-langdetect-rs:
 		test_${PACKAGE_NAME}/partition/html/test_partition.py \
 		test_${PACKAGE_NAME}/partition/test_xml.py
 
+.PHONY: test-lynxtsr-model
+test-lynxtsr-model:
+	CI=$(CI) TEST_LYNXTSR_MODEL=true uv run --no-sync pytest \
+		test_unstructured/partition/pdf_image/test_lynxtsr_model.py
+
 .PHONY: test-extra-csv
 test-extra-csv:
 	CI=$(CI) uv run --no-sync pytest -n auto \
