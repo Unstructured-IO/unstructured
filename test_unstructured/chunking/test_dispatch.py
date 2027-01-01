@@ -9,17 +9,37 @@ from typing import Any, Iterable, Optional
 import pytest
 
 from unstructured.chunking import add_chunking_strategy, register_chunking_strategy
+from unstructured.chunking.basic import chunk_elements
 from unstructured.chunking.dispatch import _ChunkerSpec, chunk, reconstruct_table_from_chunks
 from unstructured.documents.elements import (
     CompositeElement,
     Element,
     ElementMetadata,
+    Table,
     TableChunk,
     Text,
 )
 
 
 class Describe_reconstruct_table_from_chunks:
+    @pytest.mark.parametrize("missing_html", [None, ""])
+    def it_reconstructs_chunked_table_text_when_a_continuation_loses_its_html(
+        self, missing_html: Optional[str]
+    ):
+        values = ["a" * 50, "b" * 50, "c" * 50]
+        rows = "".join(f"<tr><td>{value}</td></tr>" for value in values)
+        html = f"<table><thead><tr><th>ID</th></tr></thead><tbody>{rows}</tbody></table>"
+        source = Table("ID " + " ".join(values), metadata=ElementMetadata(text_as_html=html))
+        chunks = chunk_elements([source], max_characters=60, repeat_table_headers=True)
+        assert [part.text for part in chunks] == [f"ID {value}" for value in values]
+        chunks[1].metadata.text_as_html = missing_html
+
+        (table,) = reconstruct_table_from_chunks(chunks)
+
+        assert table.text == source.text
+        assert table.metadata.text_as_html is None
+        assert chunks[1].metadata.text_as_html == missing_html
+
     @pytest.mark.parametrize(
         ("middle_text", "carried_rows", "expected_middle"),
         [
