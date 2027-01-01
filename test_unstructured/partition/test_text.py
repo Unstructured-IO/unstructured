@@ -639,6 +639,26 @@ def test_partition_text_keeps_a_symbol_inside_a_short_line_of_a_file(tmp_path, s
     assert [e.text for e in elements] == ["Area", "w * h", "10 N\u00b7m"]
 
 
+@pytest.mark.parametrize("sep", ["\n", "\r\n"])
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Intro\n\n**Bold heading**\n\nEnd", ["Intro", "**Bold heading**", "End"]),
+        ("Intro\n**Note** x\n", ["Intro", "**Note** x"]),
+        ("Привет\n\n**Важное замечание**\n\nКонец", ["Привет", "**Важное замечание**", "Конец"]),
+        (
+            "Steps:\n- **first** step\n- **second** step\n",
+            ["Steps:", "**first** step", "**second** step"],
+        ),
+    ],
+)
+def test_partition_text_keeps_a_run_of_symbols_that_text_follows_directly(
+    text: str, expected: list[str], sep: str
+):
+    """`**` right before a word is not a bullet, the same as in a text without blank lines."""
+    assert [e.text for e in partition_text(text=text.replace("\n", sep))] == expected
+
+
 def test_partition_text_keeps_short_unrelated_lines_separate():
     """The Apache-License case the comment in `group_broken_paragraphs` cites."""
     text = "Apache License\nVersion 2.0, January 2004\nhttp://www.apache.org/licenses/\n\nEnd"

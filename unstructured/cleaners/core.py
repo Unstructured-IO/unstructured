@@ -216,13 +216,21 @@ def _rejoin_lines_cut_at_a_symbol(pieces: list[str]) -> list[str]:
     bullet glyphs stands before it in the same line or inline item. Every other cut stays: at a line
     break, at another bullet glyph, and at a symbol that starts a line or an item, also in a run of
     them such as "* * *".
+
+    The cut at the last symbol of a run is undone too when text follows it directly, as in
+    "**Note**". A run is not a bullet: `UNICODE_BULLETS_RE` does not match a bullet glyph that
+    another one follows.
     """
     # -- fragments are joined once at the end, so a line with many symbols takes linear time --
     rejoined: list[list[str]] = []
     follows_text = False
+    previous_text = ""
     for delimiter, text in zip(["", *pieces[1::2]], pieces[::2]):
         *earlier, last = _LINE_OR_ITEM_START_RE.split(text)
-        if not (follows_text and delimiter in _SYMBOL_BULLETS):
+        # -- the delimiter is the last symbol of a run, and no whitespace separates it from text --
+        follows_run = previous_text.endswith(_SYMBOL_BULLETS) and bool(text[:1].strip())
+        previous_text = text
+        if not ((follows_text or follows_run) and delimiter in _SYMBOL_BULLETS):
             rejoined += [[delimiter], [text]]
             follows_text = False
         elif earlier and not earlier[0].strip():
