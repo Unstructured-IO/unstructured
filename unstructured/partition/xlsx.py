@@ -3,17 +3,24 @@
 from __future__ import annotations
 
 import datetime as dt
+import heapq
 import io
 import math
+import posixpath
 import re
 import struct
+import sys
 import warnings
 import zipfile
+import zlib
+from array import array
 from collections import defaultdict
 from contextlib import contextmanager
 from functools import cached_property
 from itertools import zip_longest
-from typing import IO, Any, Iterator, Optional
+from operator import itemgetter
+from typing import IO, Any, Callable, Iterator, Optional, Sequence
+from xml.parsers import expat
 
 import numpy as np
 import openpyxl
@@ -23,6 +30,9 @@ from lxml import etree
 from msoffcrypto import OfficeFile
 from msoffcrypto.exceptions import FileFormatError
 from openpyxl.cell.cell import TYPE_ERROR
+from openpyxl.drawing.spreadsheet_drawing import SpreadsheetDrawing
+from openpyxl.packaging.relationship import get_rels_path
+from openpyxl.xml.functions import fromstring
 from pandas.io.excel._openpyxl import OpenpyxlReader
 from pandas.io.excel._xlrd import XlrdReader
 from pandas.io.formats.format import DataFrameFormatter
@@ -44,6 +54,7 @@ from unstructured.documents.elements import (
 )
 from unstructured.errors import UnprocessableEntityError
 from unstructured.file_utils.model import FileType
+from unstructured.logger import logger
 from unstructured.partition.common.metadata import apply_metadata, get_last_modified_date
 from unstructured.partition.text_type import (
     is_bulleted_text,
@@ -75,6 +86,7 @@ def partition_xlsx(
     infer_table_structure: bool = True,
     starting_page_number: int = 1,
     include_cell_errors: bool = False,
+    include_drawing_text: bool = True,
     **kwargs: Any,
 ) -> list[Element]:
     """Partitions Microsoft Excel Documents in .xlsx format into its document elements.
@@ -103,6 +115,13 @@ def partition_xlsx(
     include_cell_errors
         If True, preserve XLSX error values such as #DIV/0! and #N/A as visible text. By default
         retain the reader's missing-cell treatment. This option does not calculate formulas.
+    include_drawing_text
+        If True, include the text of the text boxes and shapes on each XLSX worksheet. The text
+        comes after the block of cells that its drawing starts beside or below, as `Text`, or
+        `ListItem` for a paragraph with its own bullet or number. Hidden shapes are read, like
+        hidden cells. Charts, SmartArt, equations and cell comments are not read, and XLS workbooks
+        give no drawing text. A warning tells when a broken drawing is skipped, or when text is cut
+        off because the drawings of the workbook have more than 5 MB of XML or 10,000 paragraphs.
 
     Notes
     -----
@@ -130,31 +149,56 @@ def partition_xlsx(
         for_display=True,
         preserve_error_cells=opts._include_cell_errors,
     ) as reader:
+        drawing_reader = _DrawingReader(reader) if include_drawing_text else None
         for page_number, sheet_name in enumerate(reader.sheet_names, start=starting_page_number):
             if not include_hidden_sheets and reader.is_sheet_hidden(sheet_name):
                 continue
-            # The exhausted generator releases the frame and subtable views before the next
-            # parse. Keeping them in this loop would retain the previous sheet during that read.
-            elements.extend(
+            # The exhausted generator releases the frame and subtable views before the drawings of
+            # this sheet are read and the next sheet is parsed. Keeping them in this loop would
+            # retain them during those reads.
+            cells = list(
                 _partition_sheet(
                     reader.parse(sheet_name, header=opts.header_row_idx),
                     sheet_name,
                     page_number,
                     opts,
+                    reader.worksheet_rows,
                 )
             )
+            drawings = (
+                (
+                    row,
+                    element_type(text=text, metadata=_get_metadata(sheet_name, page_number, opts)),
+                )
+                for row, element_type, text in (
+                    drawing_reader.read(sheet_name) if drawing_reader else []
+                )
+            )
+            # -- in reading order, where a note beside a table comes after that table --
+            merged = heapq.merge(cells, drawings, key=itemgetter(0))
+            elements.extend(element for _, element in merged)
+        if drawing_reader:
+            drawing_reader.log_missing_text()
 
     return elements
 
 
 def _partition_sheet(
-    sheet: pd.DataFrame, sheet_name: str, page_number: int, opts: _XlsxPartitionerOptions
-) -> Iterator[Element]:
-    """Partition one worksheet without retaining its frame while the next sheet is read."""
+    sheet: pd.DataFrame,
+    sheet_name: str,
+    page_number: int,
+    opts: _XlsxPartitionerOptions,
+    worksheet_rows: Sequence[int],
+) -> Iterator[tuple[int, Element]]:
+    """Partition one worksheet without retaining its frame while the next sheet is read.
+
+    Each element comes with the worksheet row it starts in, counted from 0.
+    """
     # Header-only sheets have no populated data cells for component detection.
     check_header = opts.find_subtable and opts.include_header
     header_only = check_header and sheet.empty and len(sheet.columns) > 0
     header_columns: set[int] = set()
+    header_row = worksheet_rows[0] if worksheet_rows else 0
     if check_header:
         header_columns = {
             i
@@ -168,23 +212,34 @@ def _partition_sheet(
             sheet = sheet.iloc[:, first:]
         elif first == len(sheet.columns) - 1 and sheet.iloc[:, :first].isna().all(axis=None):
             # Single-column components emit text rows with no table to render the heading.
-            yield Text(
+            heading = Text(
                 text=str(sheet.columns[first]),
                 metadata=_get_metadata(sheet_name, page_number, opts),
             )
+            yield header_row, heading
     if not opts.find_subtable or header_only:
         text, html = _render_table(sheet, opts)
         if not text or (header_only and not text.strip()):
             return
         metadata = _get_metadata(sheet_name, page_number, opts)
         metadata.text_as_html = html
-        yield Table(text=text, metadata=metadata)
+        yield 0, Table(text=text, metadata=metadata)
         return
 
     components = _ConnectedComponents.from_worksheet_df(sheet)
-    for component in components:
+    for component_idx, component in enumerate(components):
         subtable = component.subtable_with_headers(header_columns)
         subtable_parser = _SubtableParser(subtable)
+        # -- the data-frame lacks the header row and most empty rows. A subtable has no empty rows,
+        # -- so its rows are adjacent in the worksheet too.
+        row = worksheet_rows[component.min_x + (1 if opts.include_header else 0)]
+        # -- the first table shows the header row when one of its own columns has a heading, so the
+        # -- block starts there, even with empty rows or text rows above the table --
+        shows_header = (
+            component_idx == 0
+            and subtable_parser.core_table is not None
+            and not header_columns.isdisjoint(component.columns_with_headers(header_columns))
+        )
 
         # -- The data rows of a block without a core-table are emitted as text. Render its headings
         # -- first if it adds a heading that no table on the sheet shows. --
@@ -197,13 +252,15 @@ def _partition_sheet(
             text, html = _render_table(subtable.iloc[:0], opts)
             metadata = _get_metadata(sheet_name, page_number, opts)
             metadata.text_as_html = html
-            yield Table(text=text, metadata=metadata)
+            # -- only the block directly below the header row adds a heading, so this is first --
+            yield header_row, Table(text=text, metadata=metadata)
 
         # -- emit each leading single-cell row as its own `Text`-subtype element --
         for content in subtable_parser.iter_leading_single_cell_rows_texts():
             element = _create_element(str(content))
             element.metadata = _get_metadata(sheet_name, page_number, opts)
-            yield element
+            yield header_row if shows_header else row, element
+            row += 1
 
         core_table = subtable_parser.core_table
         if core_table is not None:
@@ -211,13 +268,15 @@ def _partition_sheet(
             element = Table(text=text)
             element.metadata = _get_metadata(sheet_name, page_number, opts)
             element.metadata.text_as_html = html
-            yield element
+            yield header_row if shows_header else row, element
+            row += len(core_table)
 
         # -- no core-table is emitted if it's empty (all rows are single-cell rows) --
         for content in subtable_parser.iter_trailing_single_cell_rows_texts():
             element = _create_element(str(content))
             element.metadata = _get_metadata(sheet_name, page_number, opts)
-            yield element
+            yield row, element
+            row += 1
 
 
 class _TableRowRenderer(HTMLFormatter):
@@ -332,6 +391,11 @@ class ExcelWorkbookReader:
     def sheet_names(self) -> list[str]:
         """Worksheet titles in workbook order."""
         return self._reader.sheet_names
+
+    @property
+    def worksheet_rows(self) -> Sequence[int]:
+        """The worksheet row, from 0, of each row of the last worksheet read, header included."""
+        return getattr(self._reader, "kept_rows", range(sys.maxsize))
 
     def parse(self, sheet_name: str, *, header: int | None = None) -> pd.DataFrame:
         """Read one worksheet, optionally preserving individual cell values for table output."""
@@ -907,6 +971,8 @@ class _RowCompactingOpenpyxlReader(OpenpyxlReader):
         self._preserve_error_cells = preserve_error_cells
         # -- many cells share a number format, so each one is parsed once per workbook --
         self._date_only_by_format: dict[str, bool] = {}
+        # -- the worksheet row of each row kept from the last worksheet --
+        self.kept_rows: Sequence[int] = range(sys.maxsize)
 
     def _convert_cell(self, cell: Any) -> Any:
         if self._preserve_error_cells and cell.value is not None and cell.data_type == TYPE_ERROR:
@@ -943,9 +1009,10 @@ class _RowCompactingOpenpyxlReader(OpenpyxlReader):
             sheet.reset_dimensions()
 
         data: list[list[Any]] = []
+        kept_rows = self.kept_rows = array("L")
         last_row_with_data = -1
         empty_rows_in_run, empty_rows_to_keep = 0, _LEADING_EMPTY_ROWS_KEPT
-        for row in sheet.rows:
+        for row_idx, row in enumerate(sheet.rows):
             converted_row = [self._convert_cell(cell) for cell in row]
             # -- trim trailing empty cells, as Pandas does --
             while converted_row and converted_row[-1] == "":
@@ -958,6 +1025,7 @@ class _RowCompactingOpenpyxlReader(OpenpyxlReader):
             else:
                 empty_rows_in_run += 1
             data.append(converted_row)
+            kept_rows.append(row_idx)
 
         # -- trim trailing empty rows and pad the rest to the widest row, as Pandas does --
         data = data[: last_row_with_data + 1]
@@ -1044,6 +1112,293 @@ def _iter_worksheet_shapes(
             yield sheet_idx, worksheet.title, n_rows, n_cols
     finally:
         workbook.close()
+
+
+# -- limits for all drawings of a workbook together. Opening a drawing costs bytes too, because a
+# -- workbook can refer to any number of empty or missing ones, or to one of them any number of
+# -- times. --
+_MAX_DRAWING_BYTES = 5_000_000
+_MAX_DRAWING_PARAGRAPHS = 10_000
+_MAX_DRAWING_DEPTH = 256
+_DRAWING_OPEN_BYTES = 1_000
+_DRAWING_CHUNK_BYTES = 16_384
+
+# -- what a broken drawing can raise. Anything else reaches the caller, like the time limit of a job
+# -- when its error is a TimeoutError or derives directly from Exception. --
+_UNREADABLE_DRAWING_ERRORS = (
+    expat.ExpatError,
+    zipfile.BadZipFile,
+    zlib.error,
+    struct.error,
+    ArithmeticError,
+    EOFError,
+    LookupError,
+    OSError,
+    RuntimeError,
+    SyntaxError,  # -- from both XML parsers that openpyxl can use --
+    ValueError,
+)
+
+_BELOW_ALL_CELLS = (sys.maxsize, 0)
+
+
+class _DrawingReader:
+    """Reads the text of the text boxes and shapes on the worksheets of an XLSX workbook.
+
+    `_read_paragraphs` is the only place that opens a drawing. It takes the cost of each step from
+    the limit before that step, so a step that fails or gives no text is limited too. The XML and
+    its parser are released when it returns.
+    """
+
+    def __init__(self, reader: ExcelWorkbookReader):
+        self._book = reader._reader.book
+        self._bytes_left = _MAX_DRAWING_BYTES
+        self._paragraphs_left = _MAX_DRAWING_PARAGRAPHS
+        self._is_cut_off = False
+        self._cut_off_at = ""
+        self._n_unreadable = 0
+        self._first_unreadable: tuple[str, str, str] | None = None
+
+    def read(self, sheet_name: str) -> list[tuple[int, type[Text], str]]:
+        """The worksheet row, from 0, the element type and the text of each paragraph, in order."""
+        if self._is_cut_off:
+            return []
+        paragraphs: list[tuple[tuple[int, int], type[Text], str]] = []
+        paths_read: set[str] = set()
+        for folder, target in self._read_or_skip(
+            "relationships", sheet_name, self._drawing_targets, sheet_name
+        ):
+            paragraphs += self._read_or_skip(
+                target, sheet_name, self._read_paragraphs, folder, target, paths_read
+            )
+            if self._is_cut_off:
+                self._cut_off_at = sheet_name
+                break
+        paragraphs.sort(key=itemgetter(0))
+        return [(row, element_type, text) for (row, _), element_type, text in paragraphs]
+
+    def log_missing_text(self) -> None:
+        """Warn once for the whole workbook. The names and the error can be of any length."""
+        if self._first_unreadable:
+            logger.warning(
+                "Skipped %d unreadable drawing(s). First %.200r on worksheet %.100r: %.200s",
+                self._n_unreadable,
+                *self._first_unreadable,
+            )
+        if self._is_cut_off:
+            logger.warning(
+                "The drawings of this workbook reach the limit for reading them. Their text is cut"
+                " off from worksheet %.100r on.",
+                self._cut_off_at,
+            )
+
+    def _read_or_skip(
+        self, part: str, sheet_name: str, read: Callable[..., list[Any]], *args: Any
+    ) -> list[Any]:
+        """All that is read for the drawings passes here, so it can't take the cells with it."""
+        try:
+            return read(*args)
+        except TimeoutError:
+            raise
+        except _UNREADABLE_DRAWING_ERRORS as e:
+            self._n_unreadable += 1
+            self._first_unreadable = self._first_unreadable or (part, sheet_name, repr(e))
+            return []
+
+    def _drawing_targets(self, sheet_name: str) -> list[tuple[str, str]]:
+        """The folder of the worksheet and the target as written, for each drawing it refers to."""
+        if isinstance(self._book, xlrd.book.Book):
+            return []
+        archive = self._book._archive
+        sheet_path = self._book[sheet_name]._worksheet_path
+        rels_path = get_rels_path(sheet_path)
+        if rels_path not in archive.NameToInfo:
+            return []
+        # -- openpyxl has already read these relationships, but each hyperlink is one of them and
+        # -- its objects for them are slow. Its own parser accepts what it has accepted before. --
+        rels = fromstring(archive.read(rels_path))
+        folder = "/" + posixpath.dirname(sheet_path)
+        targets: list[tuple[str, str]] = []
+        bytes_left = self._bytes_left
+        for rel in rels:
+            if (
+                # -- lxml passes these too, and looks for attributes in their text --
+                isinstance(rel, etree._ProcessingInstruction)
+                or rel.get("Type") != SpreadsheetDrawing._rel_type
+                or rel.get("TargetMode") == "External"
+            ):
+                continue
+            target = rel.get("Target", "")
+            targets.append((folder, target))
+            # -- the first one beyond the limit is where the reading stops --
+            if bytes_left <= 0:
+                break
+            bytes_left -= self._opening_cost(folder, target)
+        return targets
+
+    @staticmethod
+    def _opening_cost(folder: str, target: str) -> int:
+        """In bytes. The two names can be of any length too."""
+        return max(_DRAWING_OPEN_BYTES, len(folder) + len(target))
+
+    def _read_paragraphs(
+        self, folder: str, target: str, paths_read: set[str]
+    ) -> list[tuple[tuple[int, int], type[Text], str]]:
+        """The row and column, element type and text of each paragraph in the drawing at `target`.
+
+        When a limit is reached, these are the paragraphs that end before it. There are none when
+        the worksheet refers to the same drawing again.
+        """
+        if self._bytes_left <= 0:
+            self._is_cut_off = True
+            return []
+        self._bytes_left -= self._opening_cost(folder, target)
+        # -- a target is relative to the folder of the worksheet, or starts with "/" --
+        path = posixpath.normpath(posixpath.join(folder, target)).lstrip("/")
+        if path in paths_read:
+            return []
+        paths_read.add(path)
+        archive = self._book._archive
+        info = archive.getinfo(path)
+        # -- the only two that the Office format allows, and `zipfile` reads them in small pieces --
+        if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            raise ValueError("unsupported compression")
+        drawing = _DrawingText(self._paragraphs_left)
+        parser = drawing.new_parser()
+        bytes_left = self._bytes_left
+        n_xml_bytes = 0
+        with archive.open(info) as file:
+            is_at_end = False
+            while not (is_at_end or self._is_cut_off):
+                # -- one byte over the limit tells whether there is more to read --
+                size = min(_DRAWING_CHUNK_BYTES, max(self._bytes_left, 0) + 1)
+                n_xml_bytes += size
+                try:
+                    chunk = file.read(size)
+                    n_xml_bytes += len(chunk) - size
+                finally:
+                    # -- compressed data can be larger than the XML that comes out of it --
+                    n_compressed_bytes = info.compress_size - file._compress_left
+                    self._bytes_left = bytes_left - max(n_xml_bytes, n_compressed_bytes)
+                is_at_end = not chunk
+                parser.Parse(chunk, is_at_end)
+                self._is_cut_off = self._bytes_left < 0 or drawing.is_full
+        self._paragraphs_left -= len(drawing.paragraphs)
+        return drawing.paragraphs
+
+
+# -- the elements on the way to the text of a shape, each with the children to read. `Choice` is the
+# -- only part of `AlternateContent` here, because the fallback for a slicer or newer chart is a box
+# -- saying it cannot be shown. --
+_ANCHORS = ("twoCellAnchor", "oneCellAnchor", "absoluteAnchor")
+_SHAPES = (*_ANCHORS, "AlternateContent", "grpSp", "sp")
+_BULLETS = ("buChar", "buAutoNum", "buBlip")
+_CHILDREN_TO_READ = {
+    "drawing": _SHAPES,
+    **dict.fromkeys(_ANCHORS, ("from", *_SHAPES)),
+    "from": ("row", "col"),
+    "AlternateContent": ("Choice",),
+    "Choice": _SHAPES,
+    "grpSp": _SHAPES,
+    "sp": ("txBody",),
+    "txBody": ("p",),
+    "p": ("pPr", "r", "fld", "br"),
+    "pPr": _BULLETS,
+    "r": ("t",),
+    "fld": ("t",),
+}
+
+
+class _DrawingText:
+    """Collects the paragraphs of one drawing while its XML arrives, without keeping the XML.
+
+    A paragraph is added at its end tag, so a part of one is never taken for the whole.
+    """
+
+    def __init__(self, max_paragraphs: int):
+        self.paragraphs: list[tuple[tuple[int, int], type[Text], str]] = []
+        self.is_full = False
+        self._max_paragraphs = max_paragraphs
+        self._path: list[str] = []
+        self._skipped_depth = 0
+        self._position = _BELOW_ALL_CELLS
+        self._from: dict[str, str] = {}
+        self._element_type: type[Text] = Text
+        # -- the pieces of the current text, joined once because there can be a million of them --
+        self._text: list[str] = []
+
+    def new_parser(self) -> Any:
+        """An XML parser that passes what it reads to this object.
+
+        Expat is used because lxml keeps each new tag name for as long as the process runs. The
+        parser is not kept here, because the two would then refer to each other and stay in memory.
+        """
+        # -- without a dictionary that keeps each name, and one of the attributes of each tag --
+        parser = expat.ParserCreate(None, None, None)
+        parser.ordered_attributes = True
+        parser.buffer_text = True
+        parser.XmlDeclHandler = self._on_xml_declaration
+        parser.StartDoctypeDeclHandler = self._on_doctype
+        parser.StartElementHandler = self._on_start
+        parser.EndElementHandler = self._on_end
+        parser.CharacterDataHandler = self._on_text
+        return parser
+
+    def _on_xml_declaration(self, _: str, encoding: str | None, __: int) -> None:
+        # -- the only two that the Office format allows. Python keeps each name it doesn't know. --
+        if encoding and encoding.upper() not in ("UTF-8", "UTF-16"):
+            raise ValueError("unsupported encoding")
+
+    def _on_doctype(self, *_: Any) -> None:
+        raise ValueError("a drawing cannot have a document type")
+
+    def _on_start(self, tag: str, _: list[str]) -> None:
+        if len(self._path) + self._skipped_depth >= _MAX_DRAWING_DEPTH:
+            raise ValueError("the elements of the drawing are nested too deep")
+        name = tag.rpartition(":")[2] if self._path else "drawing"
+        if self._skipped_depth or (
+            self._path and name not in _CHILDREN_TO_READ.get(self._path[-1], ())
+        ):
+            self._skipped_depth += 1
+            return
+        self._path.append(name)
+        if name in _ANCHORS:
+            self._position = _BELOW_ALL_CELLS
+        elif name == "from":
+            self._from = {}
+        elif name in ("row", "col"):
+            self._text = []
+        elif name == "p":
+            self._element_type, self._text = Text, []
+        elif name == "br":
+            self._text.append("\n")
+        elif name in _BULLETS:
+            self._element_type = ListItem
+
+    def _on_text(self, text: str) -> None:
+        if not self._skipped_depth and self._path[-1] in ("t", "row", "col"):
+            self._text.append(text)
+
+    def _on_end(self, _: str) -> None:
+        if self._skipped_depth:
+            self._skipped_depth -= 1
+            return
+        name = self._path.pop()
+        if name in ("row", "col"):
+            self._from[name] = "".join(self._text)
+        elif name == "from":
+            try:
+                self._position = int(self._from["row"]), int(self._from["col"])
+            except (KeyError, ValueError):
+                self._position = _BELOW_ALL_CELLS
+        elif name == "Choice":
+            # -- the first choice is the one to read --
+            self._path[-1] = "read"
+        elif name == "p" and (text := "".join(self._text).strip()):
+            if len(self.paragraphs) < self._max_paragraphs:
+                self.paragraphs.append((self._position, self._element_type, text))
+            else:
+                self.is_full = True
 
 
 def _create_element(text: str) -> Element:
