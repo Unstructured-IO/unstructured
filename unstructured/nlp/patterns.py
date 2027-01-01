@@ -236,11 +236,11 @@ IMAGE_URL_PATTERN = (
     r"(?:[a-z0-9$_@.&+!*\\(\\),%-])+"
     r"(?::\d+)?"  # optional port
     r"(?:/[a-z0-9$_@.&+!*\\(\\),%~-]*)*"
-    # "webp" has to end the path. It does not in "main.webpack.js", "hero.webp.js",
-    # "hero.webp!v2.js" or "static.webp.example.com", while a "." can end the sentence, a ")"
-    # can close "url(...)" and a "," can separate the next URL
-    r"\.(?:jpg|jpeg|png|gif|bmp|heic"
-    r"|webp(?!(?:(?!,https?://)[.:_$&!*(,-])*[a-z0-9%/~@+]))"
+    # The image extension has to end the path. It does not in "main.webpack.js",
+    # "hero.png.js", "hero.webp!v2.js" or "static.png.example.com", while a "." can end the
+    # sentence, a ")" can close "url(...)" and a "," can separate the next URL
+    r"\.(?:jpg|jpeg|png|gif|bmp|heic|webp)"
+    r"(?!(?:(?!,https?://)[.:_$&!*(,-])*[a-z0-9%/~@+])"
     # optional query string, such as the signature of a signed URL. Brackets are kept only in
     # pairs, and it does not end in punctuation, which belongs to the surrounding text
     rf"(?:\?(?:{_IMAGE_QUERY_CHAR}|\({_IMAGE_QUERY_CHAR}*\)|\[{_IMAGE_QUERY_CHAR}*\])*"

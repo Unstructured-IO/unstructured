@@ -382,6 +382,23 @@ def test_extract_image_urls_from_html_ignores_webp_inside_a_longer_name(url):
 
 
 @pytest.mark.parametrize(
+    "url",
+    [
+        "https://x.test/hero.png.js",
+        "https://x.test/archive.jpg.tar.gz",
+        "https://x.test/hero.jpeg-loader.js",
+        "https://x.test/anim.gif_v2.mp4",
+        "https://x.test/icon.bmp!v2.js",
+        "https://x.test/photo.heic/download",
+        "https://static.png.example.com/app.js",
+        "https://static.jpg:8080/app.js",
+    ],
+)
+def test_extract_image_urls_from_html_ignores_other_extensions_inside_a_longer_name(url):
+    assert extract.extract_image_urls_from_html(f'<script src="{url}"></script>') == []
+
+
+@pytest.mark.parametrize(
     ("text", "url"),
     [
         ('<img src="https://x.test/a.webp">', "https://x.test/a.webp"),
@@ -401,6 +418,23 @@ def test_extract_image_urls_from_html_ignores_webp_inside_a_longer_name(url):
 )
 def test_extract_image_urls_from_html_reads_webp_before_a_boundary(text, url):
     assert extract.extract_image_urls_from_html(text) == [url]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ('<img src="https://static.png.test/a.png">', ["https://static.png.test/a.png"]),
+        ("See https://x.test/a.png.", ["https://x.test/a.png"]),
+        ("url(https://x.test/a.jpg)no-repeat", ["https://x.test/a.jpg"]),
+        ('<img src="https://x.test/hero.png!v2.png">', ["https://x.test/hero.png!v2.png"]),
+        (
+            "https://x.test/a.jpg,https://y.test/b.png",
+            ["https://x.test/a.jpg", "https://y.test/b.png"],
+        ),
+    ],
+)
+def test_extract_image_urls_from_html_reads_other_extensions_before_a_boundary(text, expected):
+    assert extract.extract_image_urls_from_html(text) == expected
 
 
 @pytest.mark.parametrize(
