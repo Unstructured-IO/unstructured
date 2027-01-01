@@ -27,7 +27,12 @@ from unstructured.documents.elements import ElementType, Title
 from unstructured.partition.auto import partition
 from unstructured.partition.email import partition_email
 from unstructured.partition.html import partition_html
-from unstructured.partition.md import _RawHtmlAutolinks, partition_md
+from unstructured.partition.md import (
+    _ListOrTableAfterTextExtension,
+    _MarkdownInHtmlBlocksExtension,
+    _RawHtmlAutolinks,
+    partition_md,
+)
 from unstructured.partition.msg import partition_msg
 from unstructured.partition.utils.constants import UNSTRUCTURED_INCLUDE_DEBUG_METADATA
 
@@ -1644,6 +1649,96 @@ def test_partition_md_reads_markdown_in_nested_html_containers():
 )
 def test_partition_md_leaves_other_raw_html_as_it_is(text: str, expected_texts: list[str]):
     assert [e.text for e in partition_md(text=text, languages=[""])] == expected_texts
+
+
+@pytest.mark.parametrize(
+    ("html", "expected_text", "expected_urls"),
+    [
+        ("<p>Ask <a@b.com> today</p>", "Ask a@b.com today", ["mailto:a@b.com"]),
+        (
+            "<details>\n\n<p>Ask <a@b.com> today</p>\n\n</details>",
+            "Ask a@b.com today",
+            ["mailto:a@b.com"],
+        ),
+        # -- the Markdown around the HTML keeps its own links --
+        (
+            "[docs](<https://a.com/b>)\n\n<p>Ask <a@b.com></p>",
+            "docs Ask a@b.com",
+            ["https://a.com/b", "mailto:a@b.com"],
+        ),
+    ],
+)
+def test_partition_md_recovers_autolinks_in_html_in_a_container(
+    html: str, expected_text: str, expected_urls: list[str]
+):
+    elements = partition_md(text=f"<div>\n\n{html}\n\n</div>", languages=[""])
+
+    assert " ".join(e.text for e in elements) == expected_text
+    assert [url for e in elements for url in e.metadata.link_urls or []] == expected_urls
+
+
+def test_partition_md_recovers_an_autolink_in_a_table_in_a_container():
+    text = "<div>\n\n<table><tr><td>See <https://a.com/b></td></tr></table>\n\n</div>"
+    html = markdown.markdown(
+        text,
+        extensions=["tables", _ListOrTableAfterTextExtension(), _MarkdownInHtmlBlocksExtension()],
+    )
+
+    # -- a `Table` has no link metadata, so the link is checked in the HTML --
+    assert '<td>See <a href="https://a.com/b">https://a.com/b</a></td>' in html
+    (table,) = partition_md(text=text, languages=[""])
+    assert (type(table).__name__, table.text) == ("Table", "See https://a.com/b")
+
+
+@pytest.mark.parametrize(
+    "html",
+    ["<p>Run <code>x <a@b.com></code></p>", '<p><a href="https://a.com">Ask <a@b.com></a></p>'],
+)
+def test_partition_md_protects_code_and_links_in_html_in_a_container(html: str):
+    text = f"<div>\n\n{html}\n\n</div>"
+
+    assert html in markdown.markdown(
+        text, extensions=[_ListOrTableAfterTextExtension(), _MarkdownInHtmlBlocksExtension()]
+    )
+
+
+@pytest.mark.parametrize(
+    ("code", "first", "last"),
+    [
+        ("``` python title=foo\n{}\n```", "``` python title=foo", "```"),
+        ("  ```html\n{}\n  ```", "```html", "```"),
+        ("~~~ html linenos\n{}\n~~~~", "~~~ html linenos", "~~~~"),
+    ],
+)
+def test_partition_md_leaves_a_container_in_a_code_fence_as_it_is(code: str, first: str, last: str):
+    text = code.format("<div>\n\n# Code\n\n</div>") + "\n\n<div>\n\n# Title\n\n</div>"
+
+    assert _types_and_texts(text) == [
+        ("Text", first),
+        ("Text", "# Code"),
+        ("Text", last),
+        ("Title", "Title"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        # -- `fenced_code` pairs the end of the first fence with the end of the second --
+        '```js title="a.js"\na\n```\n\ntext\n\n```bash\nls\n```',
+        "1. ```bash\n   a\n   ```\n\n```bash\nls\n```",
+        # -- these fences end where the indented code, blockquote or list item ends --
+        "Start with:\n\n    ```python\n\nthen go on.",
+        "> ```\n> code\n\nafter",
+        "- ```\n  code\n\nafter",
+        # -- the same container as an example --
+        "```html\n<div>\n\n# Title\n\n</div>\n```",
+    ],
+)
+def test_partition_md_reads_markdown_in_a_container_after_a_code_fence(before: str):
+    elements = _types_and_texts(f"{before}\n\n<div>\n\n# Title\n\n</div>")
+
+    assert elements[-1] == ("Title", "Title")
 
 
 def test_partition_md_keeps_the_text_of_deeply_nested_html_containers():
