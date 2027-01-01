@@ -12,6 +12,7 @@ from collections import Counter
 from copy import copy, deepcopy
 from datetime import datetime
 from typing import Any, Iterable, Iterator, Optional, Sequence, cast
+from urllib.parse import quote
 
 from unstructured.documents.coordinates import PixelSpace
 from unstructured.documents.elements import (
@@ -545,6 +546,19 @@ convert_to_isd = elements_to_dicts
 convert_to_dict = elements_to_dicts
 
 
+_ENTITY_AMP = re.compile(r"&(?=#|[0-9A-Za-z]+;)")
+_ALT_SPECIAL = re.compile(r"[\\`*\[\]]|(?<![^\W_])_|_(?![^\W_])")
+_DESTINATION_SPECIAL = re.compile(r"""[\x00-\x20\x7f()<>"'`]|\s|\\(?=[!-/:-@\[-`{-~\s]|$)""")
+
+
+def _emit_image_markdown(text: str, url: str) -> str:
+    """Escape Markdown delimiters without rewriting ordinary URLs or readable captions."""
+    alt = _ENTITY_AMP.sub("&amp;", _ALT_SPECIAL.sub(r"\\\g<0>", text))
+    alt = re.sub(r"<(?=[A-Za-z/!?])", "&lt;", alt).replace("\r", "&#13;").replace("\n", "&#10;")
+    destination = _DESTINATION_SPECIAL.sub(lambda m: quote(m.group(), safe=""), url.strip())
+    return f"![{alt}]({_ENTITY_AMP.sub('&amp;', destination)})"
+
+
 def element_to_md(
     element: Element,
     exclude_binary_image_data: bool = False,
@@ -568,13 +582,15 @@ def element_to_md(
             and metadata.image_mime_type is None
             and not exclude_binary_image_data
         ):
-            return f"![{text}](data:image/*;base64,{metadata.image_base64})"
+            return _emit_image_markdown(text, f"data:image/*;base64,{metadata.image_base64}")
         case Image(metadata=metadata, text=text) if (
             metadata.image_base64 is not None and not exclude_binary_image_data
         ):
-            return f"![{text}](data:{metadata.image_mime_type};base64,{metadata.image_base64})"
+            return _emit_image_markdown(
+                text, f"data:{metadata.image_mime_type};base64,{metadata.image_base64}"
+            )
         case Image(metadata=metadata, text=text) if metadata.image_url is not None:
-            return f"![{text}]({metadata.image_url})"
+            return _emit_image_markdown(text, metadata.image_url)
         case _:
             return element.text
 
