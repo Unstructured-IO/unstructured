@@ -1245,6 +1245,127 @@ docker run -dt --name unstructured downloads.unstructured.io/unstructured-io/uns
     assert elements_instance == elements_fenced
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("12 Main Street\\\nSpringfield", "12 Main Street Springfield"),
+        ("12 Main Street\\\r\nSpringfield", "12 Main Street Springfield"),
+        ("- 12 Main Street\\\n  Springfield", "12 Main Street Springfield"),
+        ("**12 Main Street**\\\n*Springfield*", "12 Main Street Springfield"),
+        # -- an escaped backslash, inline code and a backslash inside a line are not line breaks --
+        ("The folder is C:\\\\\nand not D:", "The folder is C:\\ and not D:"),
+        ("The folder is C:" + "\\" * 3 + "\nand not D:", "The folder is C:\\ and not D:"),
+        ("Run `make \\\nall` first.", "Run make \\ all first."),
+        ("The folder is C:\\Temp now.", "The folder is C:\\Temp now."),
+    ],
+)
+def test_partition_md_reads_a_backslash_at_the_end_of_a_line_as_a_line_break(
+    text: str, expected: str
+):
+    (element,) = partition_md(text=text)
+    assert element.text == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "extensions"),
+    [
+        ("1. Start:\n\n    ~~~bash\n    docker run \\\n      -p 80:80 img\n    ~~~", None),
+        (
+            "1. Start:\n\n    ```bash\n    docker run \\\n      -p 80:80 img\n"
+            "\n    echo done\n    ```",
+            None,
+        ),
+        ("> ```bash\n> docker run \\\n>   -p 80:80 img\n>\n> echo done\n> ```", None),
+        ('```bash title="run.sh"\ndocker run \\\n  -p 80:80 img\n\necho done\n```', None),
+        ("~~~bash\ndocker run \\\n  -p 80:80 img", None),
+        ("~~~bash\ndocker run \\\n  -p 80:80 img\n~~~", ["tables"]),
+        ("```bash\ndocker run \\\n  -p 80:80 img\n\n echo done\n```", ["tables"]),
+        ("1. Start:\n\n    ~~~bash\n    docker run \\* \\\n      -p 80:80 img\n    ~~~", None),
+        ("```bash\ndocker run \\\n  -p 80:80 img\n```", None),
+    ],
+)
+def test_partition_md_preserves_backslashes_in_code_fences(text, extensions):
+    kwargs = {} if extensions is None else {"extensions": extensions}
+    elements = partition_md(text=text, languages=[""], **kwargs)
+
+    assert "\\ -p 80:80 img" in " ".join(" ".join(e.text.split()) for e in elements)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("1. Start:\n\n    ~~~bash\n    echo `date` \\\n      -n\n    ~~~", "echo date \\ -n"),
+        (
+            "> ```yaml\n> script:\n>\n> - docker build \\\n>   -t img .\n> ```",
+            "docker build \\ -t img .",
+        ),
+    ],
+)
+def test_partition_md_preserves_backslashes_after_inline_or_list_processing(text, expected):
+    elements = partition_md(text=text, languages=[""])
+    assert expected in " ".join(" ".join(e.text.split()) for e in elements)
+
+
+def test_partition_md_preserves_multiline_image_alt_text():
+    (image,) = partition_md(text="![12 Main Street\\\nSpringfield](a.png)", languages=[""])
+    assert image.category == "Image"
+    assert image.text == "12 Main Street\\\nSpringfield"
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "1. Start:\n\n    ```bash\n    TAG=`git describe`\n"
+            "    docker build -t app:`date +%F` \\\n      .\n\n    echo done\n    ```",
+            "docker build -t app:date +%F` \\ .",
+        ),
+        ("> ```yaml\n> script:\n>\n> - - cmd \\\n>     arg\n> ```", "cmd \\ arg"),
+    ],
+)
+def test_partition_md_keeps_continuations_in_multiline_fences(source: str, expected: str):
+    elements = partition_md(text=source, languages=[""])
+    assert expected in " ".join(" ".join(e.text.split()) for e in elements)
+
+
+@pytest.mark.parametrize(
+    "first",
+    ["[Website](https://a.example)", "`Website`", "<https://a.example>", "![Website](a.png)"],
+)
+def test_partition_md_break_after_inline_markup_is_independent_of_code(first: str):
+    text = first + "\\\n[Docs](https://b.example)"
+    code = "\n\n```bash\ndocker run \\\n  -p 80:80 img\n```"
+    plain = partition_md(text=text, languages=[""])
+    *elements, snippet = partition_md(text=text + code, languages=[""])
+    assert [e.text for e in elements] == [e.text for e in plain]
+    assert all("\\" not in e.text for e in elements)
+    assert snippet.category == "CodeSnippet"
+    assert "docker run \\" in snippet.text
+
+
+@pytest.mark.parametrize("quote", ['"', "'"])
+def test_partition_md_preserves_backslash_newline_in_inline_html_href(quote: str):
+    url = "https://example.com/a\\\nb"
+    (element,) = partition_md(text=f"See <a href={quote}{url}{quote}>link</a>", languages=[""])
+
+    assert element.text == "See link"
+    assert element.metadata.link_urls == [url]
+
+
+def test_partition_md_reads_backslash_breaks_beside_inline_html():
+    url = "https://example.com/a\\\nb"
+    (element,) = partition_md(text=f'See\\\n<a href="{url}">link</a>\\\nnow', languages=[""])
+
+    assert element.text == "See link now"
+    assert element.metadata.link_urls == [url]
+
+
+def test_partition_md_preserves_backslash_at_end_of_paragraph():
+    elements = partition_md(text="Keep it\\\n\nNext paragraph", languages=[""])
+
+    assert elements[0].text == "Keep it\\"
+
+
 def test_partition_md_extensions_not_list_raises():
     with pytest.raises(ValueError, match="'extensions' must be a list"):
         partition_md(text="# Hi", extensions=("tables",))  # type: ignore[arg-type]

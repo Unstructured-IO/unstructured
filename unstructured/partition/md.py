@@ -287,14 +287,77 @@ class _ListOrTableAfterTextProcessor(BlockProcessor):
 class _ListOrTableAfterTextExtension(Extension):
     """Recognizes a list or a table that has no blank line before it."""
 
+    def __init__(self, code_lines: set[str]):
+        super().__init__()
+        self.code_lines = code_lines
+
     def extendMarkdown(self, md: markdown.Markdown) -> None:
-        code_lines: set[str] = set()
+        code_lines = self.code_lines
         # -- after line endings and tabs are normalized (30), before `fenced_code` (25) --
         md.preprocessors.register(_CodeLineFinder(md, code_lines), "code_line_finder", 26)
         # -- just before the paragraph processor (10) --
         md.parser.blockprocessors.register(
             _ListOrTableAfterTextProcessor(md.parser, code_lines), "list_or_table_after_text", 12
         )
+
+
+_CODE_BACKSLASH = markdown.util.STX + "code-backslash" + markdown.util.ETX
+
+
+class _KeepCodeBackslashes(markdown.treeprocessors.Treeprocessor):
+    """Protect continuations before inline parsing replaces links or joins code spans."""
+
+    def __init__(self, md: markdown.Markdown, code_lines: set[str]):
+        super().__init__(md)
+        self.code_lines = code_lines
+
+    def run(self, root: etree.Element) -> None:
+        code = {line for line in self.code_lines if line.endswith("\\")}
+        if not code:
+            return
+        # -- The block parser can already have consumed several nested list markers.
+        code |= {re.sub(r"^(?:(?:[*+-]|\d{1,9}\.) +)+", "", line) for line in code}
+        for element in root.iter():
+            for attr in ("text", "tail"):
+                value = getattr(element, attr)
+                if (
+                    not value
+                    or isinstance(value, markdown.util.AtomicString)
+                    or "\\\n" not in value
+                ):
+                    continue
+                lines = value.split("\n")
+                for i, line in enumerate(lines[:-1]):
+                    if _bare_line(line) in code and (len(line) - len(line.rstrip("\\"))) % 2:
+                        lines[i] = line[:-1] + _CODE_BACKSLASH
+                setattr(element, attr, "\n".join(lines))
+
+
+class _RestoreCodeBackslashes(markdown.postprocessors.Postprocessor):
+    def run(self, text: str) -> str:
+        return text.replace(_CODE_BACKSLASH, "\\")
+
+
+class _BackslashLineBreakExtension(Extension):
+    """Reads a backslash at the end of a line as a line break, as CommonMark and GitHub do.
+
+    Python-Markdown only knows two spaces at the end of the line, so it left the backslash in the
+    text.
+    """
+
+    def __init__(self, code_lines: set[str]):
+        super().__init__()
+        self.code_lines = code_lines
+
+    def extendMarkdown(self, md: markdown.Markdown) -> None:
+        # -- before inline parsing (20), then restore after raw HTML (30) --
+        md.treeprocessors.register(
+            _KeepCodeBackslashes(md, self.code_lines), "keep_code_backslashes", 25
+        )
+        md.postprocessors.register(_RestoreCodeBackslashes(md), "restore_code_backslashes", 5)
+        # -- after inline HTML (90) so breaks inside tag attributes stay literal --
+        br = markdown.inlinepatterns.SubstituteTagInlineProcessor(r"\\\n", "br")
+        md.inlinePatterns.register(br, "backslash_linebreak", 85)
 
 
 class _RawHtmlAutolinks(Preprocessor):
@@ -505,12 +568,14 @@ def partition_md(
         kwargs.pop("extensions", _DEFAULT_MARKDOWN_EXTENSIONS)
     )
 
+    code_lines: set[str] = set()
     html = markdown.markdown(
         text,
         extensions=[
             _KeepFootnotesExtension(),
             *extensions,
-            _ListOrTableAfterTextExtension(),
+            _BackslashLineBreakExtension(code_lines),
+            _ListOrTableAfterTextExtension(code_lines),
             _RawHtmlAutolinksExtension(),
         ],
     )
