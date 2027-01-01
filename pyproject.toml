@@ -36,7 +36,6 @@ dependencies = [
     "installer>=0.7.0, <1.0.0",
     "numba>=0.60.0, <1.0.0",
     "numpy>=1.26.0, <3.0.0",
-    "psutil>=7.2.2, <8.0.0",
     "python-iso639>=2026.1.31, <2027.0.0",
     "python-magic>=0.4.27, <1.0.0",
     "python-oxmsg>=0.0.2, <1.0.0",
