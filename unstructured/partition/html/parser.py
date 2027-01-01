@@ -929,6 +929,9 @@ class TableBlock(Flow):
                 if child.tag == "img":
                     if alt := child.get("alt"):
                         yield alt
+                elif isinstance(child, Anchor) and child.is_permalink:
+                    # -- like the "¶" after a caption in Sphinx docs --
+                    pass
                 elif child.tag == "select" and (
                     selected := [o for o in child.iter("option") if o.get("selected") is not None]
                 ):
@@ -1300,6 +1303,16 @@ class Anchor(Phrasing):
     Provides link annotations.
     """
 
+    @property
+    def is_permalink(self) -> bool:
+        """True when this link only points at the heading, term or caption it appears in.
+
+        Sphinx and Python-Markdown (MkDocs) add `<a class="headerlink" href="#...">` with a marker
+        like "¶" or "#" to each of these. It usually shows on hover only and isn't document text.
+        """
+        classes = (self.get("class") or "").split()
+        return "headerlink" in classes and (self.get("href") or "").startswith("#")
+
     def iter_text_segments(self, enclosing_emphasis: str = "") -> Iterator[TextSegment | Element]:
         """Generate text segments for contents and tail of this element, when they exist.
 
@@ -1309,7 +1322,13 @@ class Anchor(Phrasing):
         When an anchor contains a nested block element, there can be multiple phrases and/or
         elements. Link annotation is only added to the first phrase or element. Otherwise the link
         annotation would span multiple document-elements.
+
+        The contents of a heading permalink are skipped.
         """
+        if self.is_permalink:
+            yield from self._iter_tail_segment(enclosing_emphasis)
+            return
+
         q: deque[Phrase | Element] = deque(self._iter_phrases_and_elements(enclosing_emphasis))
 
         # -- the first non-whitespace phrase or element gets the link annotation --
