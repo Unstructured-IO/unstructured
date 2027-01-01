@@ -2276,8 +2276,18 @@ def test_partition_docx_counts_a_numbered_paragraph_inside_a_table(tmp_path):
     assert [e.text for e in elements if isinstance(e, ListItem)] == ["1. a", "3. c"]
 
 
-def test_partition_docx_shifts_link_offsets_past_the_generated_label(tmp_path):
-    path = _numbered_docx(tmp_path, [("", 1, 0)])
+@pytest.mark.parametrize(
+    ("before", "preserve_bullets", "expected_text"),
+    [
+        ("", False, "1. example"),
+        ("\u2022 ", False, "1. example"),
+        ("\u2022 ", True, "1. \u2022 example"),
+    ],
+)
+def test_partition_docx_shifts_link_offsets_past_the_generated_label(
+    tmp_path, before, preserve_bullets, expected_text
+):
+    path = _numbered_docx(tmp_path, [(before, 1, 0)])
     document = docx.Document(path)
     url_id = document.part.relate_to(
         "https://example.com/",
@@ -2292,10 +2302,10 @@ def test_partition_docx_shifts_link_offsets_past_the_generated_label(tmp_path):
     )
     document.save(path)
 
-    (element,) = partition_docx(path)
+    (element,) = partition_docx(path, preserve_bullets=preserve_bullets)
 
     (link,) = element.metadata.links
-    assert element.text == "1. example"
+    assert element.text == expected_text
     assert element.text[link["start_index"] :][: len(link["text"])] == "example"
 
 
@@ -2350,7 +2360,24 @@ def test_partition_docx_fits_links_to_the_text_left_after_removing_a_bullet(
         assert element.text[start_index:].startswith(text)
 
 
-def test_partition_docx_drops_the_link_metadata_of_a_link_on_only_the_removed_bullet(tmp_path):
+def test_partition_docx_preserves_only_literal_bullets_when_requested(tmp_path):
+    """A typed bullet can be the entire item, while a style alone adds no text."""
+    path = str(tmp_path / "bullets.docx")
+    document = docx.Document()
+    document.add_paragraph("\u2022  First  ")
+    document.add_paragraph("Second", style="List Bullet")
+    document.add_paragraph("\u2022", style="List Bullet")
+    document.save(path)
+
+    assert [e.text for e in partition_docx(path)] == ["First", "Second"]
+    elements = partition_docx(path, preserve_bullets=True)
+
+    assert all(isinstance(e, ListItem) for e in elements)
+    assert [e.text for e in elements] == ["\u2022  First", "Second", "\u2022"]
+
+
+def test_partition_docx_keeps_a_link_on_only_the_bullet_when_preserving_bullets(tmp_path):
+    """A hyperlink survives only if some of its anchor text remains in the item."""
     path = str(tmp_path / "bullet-only-link.docx")
     document = docx.Document()
     paragraph = document.add_paragraph(style="List Bullet")
@@ -2374,6 +2401,15 @@ def test_partition_docx_drops_the_link_metadata_of_a_link_on_only_the_removed_bu
     assert element.metadata.links is None
     assert element.metadata.link_texts is None
     assert element.metadata.link_urls is None
+
+    (element,) = partition_docx(path, preserve_bullets=True)
+
+    assert element.text == "\u2022 guide"
+    assert element.metadata.links == [
+        {"text": "\u2022", "url": "https://example.com/", "start_index": 0}
+    ]
+    assert element.metadata.link_texts == ["\u2022"]
+    assert element.metadata.link_urls == ["https://example.com/"]
 
 
 def test_partition_docx_ignores_a_list_level_outside_the_range_word_defines(tmp_path):
