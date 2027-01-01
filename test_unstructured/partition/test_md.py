@@ -1312,6 +1312,37 @@ def test_partition_md_preserves_multiline_image_alt_text():
     assert image.text == "12 Main Street\\\nSpringfield"
 
 
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "1. Start:\n\n    ```bash\n    TAG=`git describe`\n"
+            "    docker build -t app:`date +%F` \\\n      .\n\n    echo done\n    ```",
+            "docker build -t app:date +%F` \\ .",
+        ),
+        ("> ```yaml\n> script:\n>\n> - - cmd \\\n>     arg\n> ```", "cmd \\ arg"),
+    ],
+)
+def test_partition_md_keeps_continuations_in_multiline_fences(source: str, expected: str):
+    elements = partition_md(text=source, languages=[""])
+    assert expected in " ".join(" ".join(e.text.split()) for e in elements)
+
+
+@pytest.mark.parametrize(
+    "first",
+    ["[Website](https://a.example)", "`Website`", "<https://a.example>", "![Website](a.png)"],
+)
+def test_partition_md_break_after_inline_markup_is_independent_of_code(first: str):
+    text = first + "\\\n[Docs](https://b.example)"
+    code = "\n\n```bash\ndocker run \\\n  -p 80:80 img\n```"
+    plain = partition_md(text=text, languages=[""])
+    *elements, snippet = partition_md(text=text + code, languages=[""])
+    assert [e.text for e in elements] == [e.text for e in plain]
+    assert all("\\" not in e.text for e in elements)
+    assert snippet.category == "CodeSnippet"
+    assert "docker run \\" in snippet.text
+
+
 def test_partition_md_preserves_backslash_at_end_of_paragraph():
     elements = partition_md(text="Keep it\\\n\nNext paragraph", languages=[""])
 
