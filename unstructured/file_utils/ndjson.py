@@ -6,7 +6,7 @@ streaming json content that would otherwise not be possible using raw JSON files
 import json
 import re
 from functools import partial
-from typing import IO, Any, Callable
+from typing import IO, Any, Callable, Iterable
 
 # NOTE(tanishqbaweja): the line breaks `str.splitlines()` splits on, except U+0085, U+2028 and
 # U+2029. JSON allows those three unescaped inside a string, so splitting on them could cut a
@@ -15,14 +15,14 @@ from typing import IO, Any, Callable
 _LINE_BREAK = re.compile(r"\r\n|[\n\r\x0b\x0c\x1c\x1d\x1e]")
 
 
-def dumps(obj: list[dict[str, Any]], **kwargs) -> str:
+def dumps(obj: Iterable[dict[str, Any]], **kwargs) -> str:
     """
-    Converts the list of dictionaries into newline-delimited JSON.
+    Converts an iterable of dictionaries into newline-delimited JSON.
 
     Indentation is disabled to keep each record on one line.
 
     Args:
-        obj (list[dict[str, Any]]): List of dictionaries to convert
+        obj (Iterable[dict[str, Any]]): Dictionaries to convert
         **kwargs: Additional keyword arguments to pass to json.dumps
 
     Returns:
