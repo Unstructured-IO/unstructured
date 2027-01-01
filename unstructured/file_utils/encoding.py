@@ -111,11 +111,23 @@ def _decode(byte_data: bytes, encoding: str, final: bool) -> str:
     return codecs.getincrementaldecoder(encoding)().decode(byte_data, final=False)
 
 
+def warn_inferred_encoding(encoding: str) -> None:
+    """Emit EncodingDetectionWarning, for the caller of the function that calls this one."""
+    warnings.warn(
+        f"The file encoding was inferred as '{encoding}'. Automatic detection may be "
+        "ambiguous and can produce incorrect text. Pass encoding= to specify the "
+        "source encoding.",
+        EncodingDetectionWarning,
+        stacklevel=3,
+    )
+
+
 def detect_file_encoding(
     filename: str = "",
     file: Optional[Union[bytes, IO[bytes]]] = None,
     *,
     final: bool = True,
+    warn: bool = True,
 ) -> Tuple[str, str]:
     """Decode bytes using a Unicode BOM, strict UTF-8, or best-effort character-set detection.
 
@@ -127,6 +139,8 @@ def detect_file_encoding(
     Pass `final=False` when the bytes are only a prefix of a longer document. A multi-byte
     sequence cut off at the end of the prefix is then left out instead of failing the decode.
     Every other undecodable byte still fails.
+
+    Pass `warn=False` when the result may not be used, and call `warn_inferred_encoding()` if it is.
     """
     if filename:
         with open(filename, "rb") as f:
@@ -191,14 +205,8 @@ def detect_file_encoding(
             "Specify the source encoding with encoding=, or check the file contents."
         ) from None
 
-    if bom_encoding is None and canonical_encoding not in {"ascii", "utf-8", "utf-8-sig"}:
-        warnings.warn(
-            f"The file encoding was inferred as '{encoding}'. Automatic detection may be "
-            "ambiguous and can produce incorrect text. Pass encoding= to specify the "
-            "source encoding.",
-            EncodingDetectionWarning,
-            stacklevel=2,
-        )
+    if warn and bom_encoding is None and canonical_encoding not in {"ascii", "utf-8", "utf-8-sig"}:
+        warn_inferred_encoding(encoding)
 
     formatted_encoding = format_encoding_str(encoding)
 

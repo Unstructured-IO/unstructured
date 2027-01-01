@@ -24,12 +24,14 @@ from typing import IO, Any, Final, Iterator, cast
 from dateutil import parser
 
 from unstructured.documents.elements import Element, ElementMetadata
+from unstructured.errors import UnprocessableEntityError
 from unstructured.file_utils.encoding import (
     HTML_CODEC_SUPERSETS,
     HTML_DECLARED_CODECS,
     detect_file_encoding,
     find_html_declared_encoding,
     find_xml_declared_encoding,
+    warn_inferred_encoding,
 )
 from unstructured.file_utils.model import FileType
 from unstructured.logger import logger
@@ -62,6 +64,18 @@ _BOMS: Final[tuple[bytes, ...]] = (
     codecs.BOM_UTF32_LE,
     codecs.BOM_UTF32_BE,
 )
+
+# -- names of Japanese code page 932 that web browsers know. Python does not know "x-sjis", and it
+# -- knows "windows-31j" only since version 3.13 --
+_CP932_NAMES: Final[tuple[str, ...]] = ("windows-31j", "x-sjis")
+# -- bytes that cp932 text does not have: control characters and FD-FF. In UTF-16 they are half of
+# -- a character, such as "。". White space, and Ctrl-Z, which ends some old files, are left out --
+_NOT_IN_CP932_RE: Final[re.Pattern[bytes]] = re.compile(
+    rb"[\x01-\x08\x0e-\x19\x1b-\x1f\x7f\xfd-\xff]"
+)
+# -- hiragana and katakana --
+_KANA_RE: Final[re.Pattern[str]] = re.compile(r"[\u3041-\u30fe]")
+
 # -- Bytes that show that a text is UTF-8 and not Windows-1252: a BOM at the start, a curly quote,
 # -- dash, ellipsis, "€" or "™", which are mojibake such as "â€™" in Windows-1252, or a byte that
 # -- Windows-1252 does not define, as in "Á" or "č".
@@ -130,6 +144,50 @@ def _declared_encoding(document: bytes, subtype: str) -> str | None:
     return None
 
 
+def _is_kana_text(text: str) -> bool:
+    """True when at least a quarter of `text` is kana, and at least three of them differ."""
+    kana = _KANA_RE.findall(text)
+    return len(kana) * 4 >= len(text) and len(set(kana)) >= 3
+
+
+def _can_encode(text: str, encoding: str) -> bool:
+    """True when `encoding` has every character of `text`."""
+    try:
+        text.encode(encoding)
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
+def _detected_euc_jp_or_utf_16(payload: bytes) -> str | None:
+    """The text of `payload` when it is detected as EUC-JP, or as UTF-16 and cp932 is unlikely.
+
+    Detection also takes some cp932 text for UTF-16. Read as UTF-16, such text nearly always has a
+    rare character, one that neither cp932 nor GB 2312 has, which Japanese and Chinese text seldom
+    has. UTF-16 text in other languages has them too. It is still used when `payload` has a byte
+    that cp932 text does not have, unless it is kana text in cp932, as text with a damaged byte is.
+    """
+    try:
+        encoding, text = detect_file_encoding(file=payload, warn=False)
+    except UnprocessableEntityError:
+        return None
+    if encoding.startswith("utf-16"):
+        is_likely = (
+            _can_encode(text, "cp932")
+            or _can_encode(text, "gb2312")
+            or (
+                _NOT_IN_CP932_RE.search(payload) is not None
+                and not _is_kana_text(payload.decode("cp932", errors="replace"))
+            )
+        )
+    else:
+        is_likely = encoding.startswith("euc-j")
+    if not is_likely:
+        return None
+    warn_inferred_encoding(encoding)
+    return text
+
+
 def _part_content(part: MIMEPart) -> str | bytes | Message:
     """Read MIME content, detecting text encoding if its charset name is unknown.
 
@@ -160,6 +218,12 @@ def _part_content(part: MIMEPart) -> str | bytes | Message:
     in it with U+FFFD. Mail programs do leave out the charset of UTF-8 text, of a CSV attachment in
     particular, so such text is read as UTF-8, of which US-ASCII is a subset, when it is valid
     UTF-8. Other encodings cannot be told apart reliably, so their bytes are still replaced.
+
+    When Python does not know the name `windows-31j` or `x-sjis`, text with this label is decoded as
+    cp932, unless it is valid UTF-8, which detection prefers too. Detection often takes Japanese
+    text for Korean or Chinese, or fails. It is still used for text that starts with a BOM, has a
+    NUL, as most UTF-16 text does, or is all ASCII, as ISO-2022-JP is, and for text that it takes
+    for EUC-JP, or for UTF-16 when cp932 is unlikely.
     """
     charset = part.get_content_charset()
     is_text = part.get_content_maintype() == "text"
@@ -202,6 +266,17 @@ def _part_content(part: MIMEPart) -> str | bytes | Message:
         payload = part.get_payload(decode=True)
         if not isinstance(payload, bytes):
             raise
+        if (
+            charset in _CP932_NAMES
+            and not payload.startswith(_BOMS)
+            and b"\x00" not in payload
+            and not payload.isascii()
+        ):
+            try:
+                return payload.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                text = _detected_euc_jp_or_utf_16(payload)
+                return payload.decode("cp932", errors="replace") if text is None else text
         _, content = detect_file_encoding(file=payload)
         return content
 
