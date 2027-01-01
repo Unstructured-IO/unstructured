@@ -1445,7 +1445,12 @@ def test_auto_partition_from_url_routes_timeout_to_HTTP_request(request: Fixture
         partition(url="http://eie.io", request_timeout=326)
 
     file_and_type_from_url_.assert_called_once_with(
-        url="http://eie.io", content_type=None, headers={}, ssl_verify=True, request_timeout=326
+        url="http://eie.io",
+        content_type=None,
+        headers={},
+        ssl_verify=True,
+        request_timeout=326,
+        encoding=None,
     )
 
 

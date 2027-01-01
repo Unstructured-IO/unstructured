@@ -1013,6 +1013,7 @@ def test_file_and_type_from_url_prefers_the_callers_encoding():
     from unstructured.partition.auto import file_and_type_from_url
 
     response = SimpleNamespace(
+        ok=True,
         content=b"caf\u00e9,1\n",
         headers={"Content-Type": "text/csv; charset=utf-8"},
         encoding="utf-8",
@@ -1032,6 +1033,7 @@ def test_file_and_type_from_url_falls_back_to_the_response_charset():
     from unstructured.partition.auto import file_and_type_from_url
 
     response = SimpleNamespace(
+        ok=True,
         content=b"a,b\n",
         headers={"Content-Type": "text/csv; charset=utf-16"},
         encoding="utf-16",
