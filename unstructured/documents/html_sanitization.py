@@ -222,13 +222,17 @@ _SCHEME_RE = re.compile(r"^([a-zA-Z][a-zA-Z0-9+.\-]*):")
 
 _REQUIRED_BLANK_TARGET_REL_VALUES: frozenset[str] = frozenset({"noopener", "noreferrer"})
 
-# -- Match an anchor start tag and detect `target="_blank"` / an existing `rel`
-# -- so we can add reverse-tabnabbing protection to new-tab links only. nh3's
-# -- output is well-formed (attribute values are escaped, so `>` never appears
-# -- inside one), which makes matching whole start tags with a regex safe. --
-_ANCHOR_START_TAG_RE = re.compile(r"<a\b[^>]*>", flags=re.IGNORECASE)
-_BLANK_TARGET_RE = re.compile(r"""\btarget\s*=\s*["']?_blank\b""", flags=re.IGNORECASE)
-_REL_ATTRIBUTE_RE = re.compile(r"""\brel\s*=""", flags=re.IGNORECASE)
+# nh3 emits double-quoted values. Quotes in names are data, and a quoted value
+# is consumed as a unit even if it contains characters that resemble markup.
+_HTML_SPACE = r"[\t\n\f\r ]"
+_NH3_ATTRIBUTE = r"""[^\t\n\f\r />=]++(?:="[^"]*+")?"""
+_NH3_START_TAG_RE = re.compile(
+    rf"<(?P<tag>[a-zA-Z][a-zA-Z0-9:-]*)(?P<attrs>(?:{_HTML_SPACE}+{_NH3_ATTRIBUTE})*+)"
+    rf"{_HTML_SPACE}*>"
+)
+_NH3_ATTRIBUTE_RE = re.compile(
+    rf"""{_HTML_SPACE}+(?P<name>[^\t\n\f\r />=]++)(?:="(?P<value>[^"]*+)")?"""
+)
 
 _CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", flags=re.DOTALL)
 _CSS_UNSAFE_VALUE_RE = re.compile(
@@ -321,12 +325,12 @@ def _is_allowed_attribute_for_tag(name: str, tag_name: str | None) -> bool:
 
 
 def _link_rel_with_required_values(value: object | None) -> str:
-    existing_values = str(value or "").split()
+    existing_values = re.findall(r"[^\t\n\f\r ]+", str(value or ""))
     existing_lowered = {rel.lower() for rel in existing_values}
     missing_values = [
         rel for rel in sorted(_REQUIRED_BLANK_TARGET_REL_VALUES) if rel not in existing_lowered
     ]
-    return " ".join([*existing_values, *missing_values]).strip()
+    return " ".join([*existing_values, *missing_values])
 
 
 def sanitize_style_attribute(value: object) -> str:
@@ -559,7 +563,7 @@ def _nh3_attribute_filter(tag: str, attribute: str, value: str) -> str | None:
     return value
 
 
-def _add_rel_to_blank_target_links(html_fragment: str) -> str:
+def _add_rel_to_blank_target_links(cleaned: str) -> str:
     """Add reverse-tabnabbing ``rel`` tokens to ``target="_blank"`` anchors only.
 
     nh3's ``link_rel`` would stamp ``rel`` onto *every* link, stripping the
@@ -568,14 +572,37 @@ def _add_rel_to_blank_target_links(html_fragment: str) -> str:
     actually open a new browsing context and leave same-tab links untouched.
     """
 
-    def add_rel(match: re.Match[str]) -> str:
-        tag = match.group(0)
-        if not _BLANK_TARGET_RE.search(tag) or _REL_ATTRIBUTE_RE.search(tag):
-            return tag
-        rel = " ".join(sorted(_REQUIRED_BLANK_TARGET_REL_VALUES))
-        return f'{tag[:-1].rstrip()} rel="{rel}">'
+    def add_rel(tag: re.Match[str]) -> str:
+        original = tag[0]
+        if tag["tag"] != "a":
+            return original
 
-    return _ANCHOR_START_TAG_RE.sub(add_rel, html_fragment)
+        attributes = {
+            attr["name"]: attr for attr in _NH3_ATTRIBUTE_RE.finditer(cleaned, *tag.span("attrs"))
+        }
+        target = attributes.get("target")
+        if target is None or html.unescape(target["value"] or "").lower() != "_blank":
+            return original
+
+        rel = attributes.get("rel")
+        if rel is None:
+            return f'{original[:-1]} rel="{_link_rel_with_required_values(None)}">'
+
+        value = rel["value"] or ""
+        present = set(re.findall(r"[^\t\n\f\r ]+", html.unescape(value).lower()))
+        missing = " ".join(sorted(_REQUIRED_BLANK_TARGET_REL_VALUES - present))
+        if not missing:
+            return original
+        if rel["value"] is None:
+            end = rel.end() - tag.start()
+            return f'{original[:end]}="{missing}"{original[end:]}'
+        end = rel.end("value") - tag.start()
+        separator = " " if value else ""
+        return f"{original[:end]}{separator}{missing}{original[end:]}"
+
+    # Consume every start tag so an anchor inside another tag's attribute
+    # value cannot be mistaken for an element. Only fixed tokens are inserted.
+    return _NH3_START_TAG_RE.sub(add_rel, cleaned)
 
 
 def sanitize_html_fragment(html_fragment: str) -> str:
