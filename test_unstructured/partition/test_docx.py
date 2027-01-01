@@ -2483,6 +2483,7 @@ def test_partition_docx_renders_korean_letter_number_formats(
             16,
             ["\u0914.", "\u0905\u0902.", "\u0905\u0903.", "\u0905\u0905."],
         ),
+        ("hindiConsonants", 304, ["\u0914" * 17 + ".", "\u0905.", "\u0906.", "\u0907."]),
         ("hindiNumbers", 1, ["\u0967.", "\u0968.", "\u0969.", "\u096a."]),
         ("hindiNumbers", 9, ["\u096f.", "\u0967\u0966.", "\u0967\u0967.", "\u0967\u0968."]),
     ],
