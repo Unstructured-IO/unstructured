@@ -5,6 +5,8 @@
 from __future__ import annotations
 
 import pathlib
+import shutil
+import tempfile
 from typing import Any, Iterator
 
 import pytest
@@ -112,6 +114,7 @@ def test_partition_doc_from_file_gets_filename_None():
 
     assert len(elements) > 0
     assert all(e.metadata.filename is None for e in elements)
+    assert all(e.metadata.file_directory is None for e in elements)
 
 
 def test_partition_doc_from_filename_prefers_metadata_filename():
@@ -119,6 +122,7 @@ def test_partition_doc_from_filename_prefers_metadata_filename():
 
     assert len(elements) > 0
     assert all(element.metadata.filename == "test" for element in elements)
+    assert all(element.metadata.file_directory is None for element in elements)
 
 
 def test_partition_doc_from_file_prefers_metadata_filename():
@@ -126,6 +130,42 @@ def test_partition_doc_from_file_prefers_metadata_filename():
         elements = partition_doc(file=f, metadata_filename="test")
 
     assert all(e.metadata.filename == "test" for e in elements)
+    assert all(e.metadata.file_directory is None for e in elements)
+
+
+def test_partition_doc_does_not_leak_temp_directory_or_fail_on_spooled_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+):
+    def fake_convert(input_filename: str, output_directory: str, **kwargs: Any) -> None:
+        base = pathlib.Path(input_filename).stem
+        shutil.copy(
+            example_doc_path("simple.docx"), pathlib.Path(output_directory) / f"{base}.docx"
+        )
+
+    monkeypatch.setattr("unstructured.partition.doc.convert_office_doc", fake_convert)
+
+    with (
+        open(example_doc_path("simple.doc"), "rb") as src,
+        tempfile.SpooledTemporaryFile() as spooled,
+    ):
+        spooled.write(src.read())
+        chunks = partition_doc(
+            file=spooled, metadata_filename="report.doc", chunking_strategy="basic"
+        )
+
+    assert chunks
+    for chunk in chunks:
+        assert chunk.metadata.filename == "report.doc"
+        assert chunk.metadata.file_directory is None
+        assert chunk.metadata.orig_elements
+        assert all(orig.metadata.filename is None for orig in chunk.metadata.orig_elements)
+        assert all(orig.metadata.file_directory is None for orig in chunk.metadata.orig_elements)
+
+    shutil.copy(example_doc_path("simple.doc"), tmp_path / "simple.doc")
+    monkeypatch.chdir(tmp_path)
+    bare_elements = partition_doc("simple.doc")
+    assert all(e.metadata.filename == "simple.doc" for e in bare_elements)
+    assert all(e.metadata.file_directory is None for e in bare_elements)
 
 
 # -- .metadata.filetype --------------------------------------------------------------------------

@@ -1,12 +1,17 @@
 from __future__ import annotations
 
 import os
+import shutil
 import tempfile
 from typing import IO, Any, Optional
 
 from unstructured.documents.elements import Element
 from unstructured.file_utils.model import FileType
-from unstructured.partition.common.common import convert_office_doc, exactly_one
+from unstructured.partition.common.common import (
+    convert_office_doc,
+    exactly_one,
+    rewind_if_spooled,
+)
 from unstructured.partition.common.metadata import get_last_modified_date
 from unstructured.partition.docx import partition_docx
 from unstructured.telemetry import partition_runtime_telemetry
@@ -69,7 +74,7 @@ def partition_doc(
         # -- process can access it (CLI executes in different memory-space).
         if file is not None:
             with open(source_file_path, "wb") as f:
-                f.write(file.read())
+                shutil.copyfileobj(rewind_if_spooled(file), f, length=1024 * 1024)
 
         # -- convert the .doc file to .docx. The resulting file takes the same base-name as the
         # -- source file and is written to `target_dir`.
@@ -85,21 +90,15 @@ def partition_doc(
         base_filename, _ = os.path.splitext(filename_no_path)
         target_file_path = os.path.join(target_dir, f"{base_filename}.docx")
 
-        # -- and partition it. Note that `kwargs` is not passed which is a sketchy way to partially
-        # -- disable post-partitioning processing (what the decorators do) so for example the
-        # -- resulting elements are not double-chunked.
-        elements = partition_docx(
-            filename=target_file_path,
-            metadata_filename=metadata_filename or filename,
-            metadata_file_type=FileType.DOC,
-            metadata_last_modified=metadata_last_modified or last_modified,
-            **kwargs,
-        )
-
-    # -- Remove temporary document.docx path from metadata when necessary. Note `metadata_filename`
-    # -- defaults to `None` but that's better than a meaningless temporary filename.
-    if file:
-        for element in elements:
-            element.metadata.filename = metadata_filename
+        # -- Pass the converted file as a stream so the temporary conversion directory and
+        # -- filename do not leak into element or chunk `orig_elements` metadata.
+        with open(target_file_path, "rb") as docx_file:
+            elements = partition_docx(
+                file=docx_file,
+                metadata_filename=metadata_filename or filename,
+                metadata_file_type=FileType.DOC,
+                metadata_last_modified=metadata_last_modified or last_modified,
+                **kwargs,
+            )
 
     return elements

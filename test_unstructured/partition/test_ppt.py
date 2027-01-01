@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import pathlib
+import shutil
 import tempfile
+from typing import Any
 
 import pytest
 from pytest_mock import MockFixture
@@ -81,6 +83,7 @@ def test_partition_ppt_from_file_gets_filename_None():
 
     assert len(elements) > 0
     assert all(e.metadata.filename is None for e in elements)
+    assert all(e.metadata.file_directory is None for e in elements)
 
 
 def test_partition_ppt_from_filename_prefers_metadata_filename():
@@ -88,6 +91,7 @@ def test_partition_ppt_from_filename_prefers_metadata_filename():
 
     assert len(elements) > 0
     assert all(element.metadata.filename == "test" for element in elements)
+    assert all(element.metadata.file_directory is None for element in elements)
 
 
 def test_partition_ppt_from_file_prefers_metadata_filename():
@@ -95,6 +99,43 @@ def test_partition_ppt_from_file_prefers_metadata_filename():
         elements = partition_ppt(file=f, metadata_filename="test")
 
     assert all(e.metadata.filename == "test" for e in elements)
+    assert all(e.metadata.file_directory is None for e in elements)
+
+
+def test_partition_ppt_does_not_leak_temp_directory_or_fail_on_spooled_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+):
+    def fake_convert(input_filename: str, output_directory: str, **kwargs: Any) -> None:
+        base = pathlib.Path(input_filename).stem
+        shutil.copy(
+            example_doc_path("fake-power-point.pptx"),
+            pathlib.Path(output_directory) / f"{base}.pptx",
+        )
+
+    monkeypatch.setattr("unstructured.partition.ppt.convert_office_doc", fake_convert)
+
+    with (
+        open(example_doc_path("fake-power-point.ppt"), "rb") as src,
+        tempfile.SpooledTemporaryFile() as spooled,
+    ):
+        spooled.write(src.read())
+        chunks = partition_ppt(
+            file=spooled, metadata_filename="deck.ppt", chunking_strategy="by_title"
+        )
+
+    assert chunks
+    for chunk in chunks:
+        assert chunk.metadata.filename == "deck.ppt"
+        assert chunk.metadata.file_directory is None
+        assert chunk.metadata.orig_elements
+        assert all(orig.metadata.filename is None for orig in chunk.metadata.orig_elements)
+        assert all(orig.metadata.file_directory is None for orig in chunk.metadata.orig_elements)
+
+    shutil.copy(example_doc_path("fake-power-point.ppt"), tmp_path / "fake-power-point.ppt")
+    monkeypatch.chdir(tmp_path)
+    bare_elements = partition_ppt("fake-power-point.ppt")
+    assert all(e.metadata.filename == "fake-power-point.ppt" for e in bare_elements)
+    assert all(e.metadata.file_directory is None for e in bare_elements)
 
 
 # -- .metadata.last_modified ---------------------------------------------------------------------
