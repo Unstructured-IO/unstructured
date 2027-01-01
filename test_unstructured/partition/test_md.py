@@ -2065,3 +2065,35 @@ def test_shifted_paragraph_table_work_is_linear(mocker: MockFixture, size: int):
     check = mocker.spy(parser.parser.blockprocessors["table"], "test")
     assert md._NestedListIndenter(parser, finder).run(lines) == lines
     assert sum(call.args[1].count("\n") + 1 for call in check.call_args_list) <= 6 * len(lines)
+
+
+@pytest.mark.parametrize("marker", ["-", "1."])
+@pytest.mark.parametrize("blank_lines", [1, 2, 3])
+@pytest.mark.parametrize("extra_indent", [0, 2])
+@pytest.mark.parametrize("nested", [False, True])
+def test_nested_indent_keeps_fence_shift_across_blanks(
+    marker: str, blank_lines: int, extra_indent: int, nested: bool
+):
+    indent = " " * (len(marker) + 1)
+    tail_indent = indent if nested else ""
+    next_marker = "2." if marker == "1." and not nested else marker
+    gap = "\n" * (blank_lines + 1)
+    text = (
+        f"{marker} a\n\n{indent}```yaml\n{indent}key:{gap}"
+        f"{indent}{' ' * extra_indent}nested: 1\n{indent}```\n"
+        f"{tail_indent}{next_marker} b\n{tail_indent}{indent}{marker} c"
+    )
+    a, opening, closing, b, c = partition_md(text=text, languages=[""])
+    assert [
+        (e.category, e.text, e.metadata.category_depth) for e in (a, opening, closing, b, c)
+    ] == [
+        ("ListItem", "a", 1),
+        ("UncategorizedText", "```yaml key:", None),
+        ("NarrativeText", "nested: 1 ```", None),
+        ("ListItem", "b", 2 if nested else 1),
+        ("ListItem", "c", 3 if nested else 2),
+    ]
+    assert a.metadata.parent_id is None
+    assert opening.metadata.parent_id == closing.metadata.parent_id == a.id
+    assert b.metadata.parent_id == (a.id if nested else None)
+    assert c.metadata.parent_id == b.id

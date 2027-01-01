@@ -153,6 +153,10 @@ class _CodeLineFinder(Preprocessor):
         for i, line in enumerate(lines):
             if not line and is_after_blank:
                 # -- only the first of several blank lines can end a blockquote --
+                # -- keep all blank lines in an open protected block so its indentation is
+                # -- preserved across the entire block --
+                if end_re is not None:
+                    indices.add(i)
                 continue
             is_after_blank = not line
 
