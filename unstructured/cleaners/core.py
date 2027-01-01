@@ -125,7 +125,7 @@ def group_bullet_paragraph(paragraph: str) -> list[str]:
     # to determine list element type.
     paragraph = E_BULLET_PATTERN.sub("·", paragraph).strip()
 
-    bullet_paras = BULLET_SPLIT_RE_0W.split(paragraph)
+    bullet_paras = _rejoin_items_cut_at_a_symbol(BULLET_SPLIT_RE_0W.split(paragraph))
     clean_paragraphs = []
     for bullet in bullet_paras:
         if bullet:
@@ -199,13 +199,44 @@ def _split_off_bullet_lists(paragraph: str) -> list[str]:
 
 # -- the bullet glyphs that are also ordinary symbols inside a line: "w * h", "10 N·m", "3 ∙ 4" --
 _SYMBOL_BULLETS = ("*", "\u00b7", "\u2219")
-# -- where a line or an inline item starts: after a line boundary (as in `str.splitlines()`), and
-#    after a bullet glyph that isn't one of the symbols above --
+# -- a line boundary, as in `str.splitlines()` --
+_LINE_BOUNDARY_RE = re.compile(r"[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]")
+# -- where a line or an inline item starts: after a line boundary, and after a bullet glyph that
+#    isn't one of the symbols above --
 _LINE_OR_ITEM_START_RE = re.compile(
-    r"[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]"
+    rf"{_LINE_BOUNDARY_RE.pattern}"
     rf"|(?![{''.join(_SYMBOL_BULLETS)}])(?:{UNAMBIGUOUS_BULLETS_PATTERN})"
 )
 _NON_BULLET_CHAR_RE = re.compile(rf"(?!{BULLETS_PATTERN})\S")
+# -- one or more symbols right before a word: the "*" of "*really*", the "**" of "**Due:**" --
+_SYMBOLS_BEFORE_WORD_RE = re.compile(rf"[{''.join(_SYMBOL_BULLETS)}]+{_NON_BULLET_CHAR_RE.pattern}")
+
+
+def _rejoin_items_cut_at_a_symbol(pieces: list[str]) -> list[str]:
+    """Undo the cuts that `BULLET_SPLIT_RE_0W` made at a "*", "·" or "∙" inside a bullet item.
+
+    `pieces` is the result of `BULLET_SPLIT_RE_0W.split()`. A symbol is inside an item when text
+    stands before it in the same line ("- w * h", "- 10 N·m"), or when it stands right before a word
+    and follows the bullet of that line ("- *Owner:* Alice"). Every other cut stays: at a symbol
+    that starts a line, also in a run of them such as "* * *", and at any other bullet glyph.
+    """
+    # -- fragments are joined once at the end, so an item with many symbols takes linear time --
+    rejoined: list[list[str]] = []
+    follows_text = follows_bullet = False
+    for piece in pieces:
+        if piece.startswith(_SYMBOL_BULLETS) and (
+            follows_text or (follows_bullet and _SYMBOLS_BEFORE_WORD_RE.match(piece))
+        ):
+            rejoined[-1].append(piece)
+        else:
+            rejoined.append([piece])
+            follows_text = follows_bullet = False
+        *earlier, last = _LINE_BOUNDARY_RE.split(piece)
+        if earlier:
+            follows_text = follows_bullet = False
+        follows_text = follows_text or bool(_NON_BULLET_CHAR_RE.search(last))
+        follows_bullet = follows_bullet or bool(last.strip())
+    return ["".join(fragments) for fragments in rejoined]
 
 
 def _rejoin_lines_cut_at_a_symbol(pieces: list[str]) -> list[str]:

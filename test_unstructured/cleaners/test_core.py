@@ -669,6 +669,62 @@ def test_group_bullet_paragraph_splits_indented_dash_bullets():
     ]
 
 
+@pytest.mark.parametrize("sep", ["\n", "\r\n"])
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("- set it to 10 N\u00b7m\n- check it", ["- set it to 10 N\u00b7m", "- check it"]),
+        (
+            "• el col\u00b7legi\n• la il\u00b7lusi\u00f3",
+            ["• el col\u00b7legi", "• la il\u00b7lusi\u00f3"],
+        ),
+        ("- keep *.log and *.txt\n- done", ["- keep *.log and *.txt", "- done"]),
+        ("- this is *really* safe\n- done", ["- this is *really* safe", "- done"]),
+        ("- 3 \u2219 4 = 12\n- done", ["- 3 \u2219 4 = 12", "- done"]),
+        # -- the item's own bullet is the same symbol --
+        ("* w * h\n* 2 * 3", ["* w * h", "* 2 * 3"]),
+        ("\u00b7 10 N\u00b7m\n\u00b7 3 \u00b7 4", ["\u00b7 10 N\u00b7m", "\u00b7 3 \u00b7 4"]),
+        # -- in a wrapped line, and at the end of a line --
+        ("- the area\nis w * h\n- done", ["- the area is w * h", "- done"]),
+        ("- Total *\n- Tax", ["- Total *", "- Tax"]),
+        # -- emphasis right after the bullet --
+        ("- *Owner:* Alice\n- **Due:** Friday", ["- *Owner:* Alice", "- **Due:** Friday"]),
+        ("* *Owner:* Alice\n* done", ["* *Owner:* Alice", "* done"]),
+        # -- an unambiguous bullet still splits the line, and only there --
+        ("• 2 * 3 • *new* eggs", ["• 2 * 3", "• *new* eggs"]),
+    ],
+)
+def test_group_bullet_paragraph_keeps_a_symbol_inside_an_item(
+    text: str, expected: list[str], sep: str
+):
+    """`*`, `·` and `∙` start an item at the start of a line; inside one they are content."""
+    items = core.group_bullet_paragraph(text.replace("\n", sep))
+
+    assert [item.strip() for item in items] == expected
+
+
+@pytest.mark.parametrize("glyph", ["*", "\u00b7", "\u2219"])
+@pytest.mark.parametrize("sep", ["\n", "\r\n"])
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("* first\n* second", ["* first", "* second"]),
+        ("- first\n  * nested\n\t* nested", ["- first", "* nested", "* nested"]),
+        ("- first\f* second", ["- first", "* second"]),
+        # -- a line of symbols only --
+        ("* * *", ["*", "*", "*"]),
+        # -- after another bullet, a symbol that a space follows starts the item --
+        ("- * first\n• * second", ["-", "* first", "•", "* second"]),
+    ],
+)
+def test_group_bullet_paragraph_still_splits_at_a_symbol_that_starts_a_line(
+    text: str, expected: list[str], sep: str, glyph: str
+):
+    items = core.group_bullet_paragraph(text.replace("*", glyph).replace("\n", sep))
+
+    assert [item.strip() for item in items] == [item.replace("*", glyph) for item in expected]
+
+
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
