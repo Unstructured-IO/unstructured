@@ -1,3 +1,4 @@
+import builtins
 import os
 
 import pytest
@@ -139,5 +140,26 @@ def test_stage_for_label_box(
             assert element_config["data"].endswith(f"{element_config['externalId']}.txt")
 
             output_filepath = os.path.join(output_directory, f"{element_config['externalId']}.txt")
-            with open(output_filepath) as data_file:
+            with open(output_filepath, encoding="utf-8") as data_file:
                 assert data_file.read().strip() == element.text.strip()
+
+
+def test_stage_for_label_box_writes_utf8_text(tmp_path, url_prefix, monkeypatch):
+    real_open = builtins.open
+    text = "Café — 日本語 🚀"
+
+    def ascii_default_open(file, mode="r", *args, **kwargs):
+        if "b" not in mode and kwargs.get("encoding") is None and len(args) < 2:
+            kwargs["encoding"] = "ascii"
+        return real_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", ascii_default_open)
+    config = label_box.stage_for_label_box(
+        [NarrativeText(text=text)],
+        str(tmp_path),
+        url_prefix,
+        external_ids=["utf8-doc"],
+    )
+
+    output_filepath = tmp_path / f"{config[0]['externalId']}.txt"
+    assert output_filepath.read_text(encoding="utf-8") == text
