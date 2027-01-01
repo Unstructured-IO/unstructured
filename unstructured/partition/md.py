@@ -354,12 +354,15 @@ class _NestedListIndenter(Preprocessor):
                 or is_rule
                 or re.match(r"#{1,6}(?: |$)|>", text)
             )
-            # Python-Markdown accepts hash headings without a space. A solid
-            # dash underline belongs to the preceding text, unlike a spaced rule.
+            # Python-Markdown recognizes a setext underline only on the second line
+            # of a block. After a longer paragraph, solid dashes start an outer rule.
+            is_shifted_setext = (
+                after_shift and is_underline and len(indented) >= 2 and not indented[-2].strip()
+            )
             if (
                 after_shift
                 and column == 0
-                and (text.startswith(("#", ">")) or (is_rule and not re.fullmatch(r"-+[ ]*", text)))
+                and (text.startswith(("#", ">")) or (is_rule and not is_shifted_setext))
             ):
                 indented.append("")
                 is_after_blank = True
@@ -473,13 +476,9 @@ class _NestedListIndenter(Preprocessor):
             previous_was_item = item is not None
             previous_was_boundary = bool(boundary)
 
-            # Setext underlines belong to the first line of the shifted block.
-            # Separate the following outer text, not the underline itself.
+            # Keep the underline attached, but separate the following outer text.
             if (
-                after_shift
-                and is_underline
-                and len(indented) >= 3
-                and not indented[-3].strip()
+                is_shifted_setext
                 and i + 1 < len(lines)
                 and lines[i + 1].strip()
                 and not lines[i + 1].startswith("    ")

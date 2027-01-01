@@ -1984,6 +1984,15 @@ def test_nested_indent_recognizes_real_list_after_table():
     ],
 )
 def test_shifted_block_ends_before_outer_block(start: str, tail: str):
+    _assert_outer_block(start, tail)
+
+
+@pytest.mark.parametrize("start", ["line one", "- line one"])
+def test_shifted_multiline_block_ends_before_dash_rule(start: str):
+    _assert_outer_block(f"{start}\n  line two", "---\nbody")
+
+
+def _assert_outer_block(start: str, tail: str):
     from unstructured.partition import md
 
     # Heading metadata can hide an incorrectly nested heading in the intermediate HTML.
