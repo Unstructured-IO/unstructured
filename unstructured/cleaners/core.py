@@ -8,6 +8,7 @@ from typing import Optional, Tuple
 
 import numpy as np
 
+from unstructured.cleaners.extract import extract_ordered_bullets
 from unstructured.file_utils.encoding import (
     format_encoding_str,
 )
@@ -52,30 +53,18 @@ def clean_bullets(text: str) -> str:
     return cleaned_text.strip()
 
 
-def clean_ordered_bullets(text) -> str:
-    """Cleans the start of bulleted text sections up to three “sub-section”
-    bullets accounting numeric and alphanumeric types.
+def clean_ordered_bullets(text: str) -> str:
+    """Remove a leading ordered bullet recognized by `extract_ordered_bullets`.
 
     Example
     -------
     1.1 This is a very important point -> This is a very important point
     a.b This is a very important point -> This is a very important point
     """
-    text_sp = text.split()
-    if not text_sp:
-        return text
-    text_cl = " ".join(text_sp[1:])
-    if any(["." not in text_sp[0], ".." in text_sp[0]]):
+    if extract_ordered_bullets(text)[0] is None:
         return text
 
-    bullet = re.split(pattern=r"[\.]", string=text_sp[0])
-    if not bullet[-1]:
-        del bullet[-1]
-
-    if len(bullet[0]) > 2:
-        return text
-
-    return text_cl
+    return " ".join(text.split()[1:])
 
 
 def clean_ligatures(text) -> str:
