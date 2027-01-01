@@ -44,6 +44,7 @@ from unstructured.errors import UnprocessableEntityError
 from unstructured.partition.xlsx import (
     _ConnectedComponent,
     _ConnectedComponents,
+    _DisplayXlrdReader,
     _iter_worksheet_shapes,
     _RowCompactingOpenpyxlReader,
     _SubtableParser,
@@ -616,14 +617,70 @@ def test_partition_xlsx_reads_a_duration_in_an_xls_file_as_in_an_xlsx_file(
     assert xls_table.metadata.text_as_html == xlsx_table.metadata.text_as_html
 
 
-def test_partition_xlsx_keeps_a_number_too_large_for_a_duration_in_an_xls_file(duration_xls: bytes):
-    week, too_large = struct.pack("<d", 40.25 / 24), struct.pack("<d", 1e12)
-    assert duration_xls.count(week) == 1
+def test_partition_xlsx_reads_an_xls_file_when_pandas_passes_no_engine_kwargs(
+    monkeypatch: pytest.MonkeyPatch, duration_xls: bytes
+):
+    # -- Pandas 2.0 calls `load_workbook` with the file only, later versions add `engine_kwargs` --
+    load_workbook = _DisplayXlrdReader.load_workbook
+    monkeypatch.setattr(
+        _DisplayXlrdReader, "load_workbook", lambda self, file, *_: load_workbook(self, file)
+    )
 
-    [table] = partition_xlsx(file=io.BytesIO(duration_xls.replace(week, too_large)))
+    [table] = partition_xlsx(file=io.BytesIO(duration_xls))
 
     assert table.text == (
-        "Period Hours\n\nMonday 8:30:00\n\nWeek 1000000000000.0\n\nMonth 6 days, 16:00:00"
+        "Period Hours\n\nMonday 8:30:00\n\nWeek 1 day, 16:15:00\n\nMonth 6 days, 16:00:00"
+    )
+
+
+@pytest.mark.parametrize(
+    ("number_format", "expected_value"),
+    [
+        ("[h]:mm", True),
+        ("[h]:mm:ss", True),
+        ("[mm]:ss", True),
+        ("[s].00", True),
+        ("[Red][h]:mm", True),
+        ("h:mm", False),
+        ("yyyy-mm-dd", False),
+        ("General", False),
+        pytest.param('0.00" [m]"', False, id="a unit in quotes"),
+        pytest.param("[h]" + "[" * 300, False, id="longer than Excel allows"),
+    ],
+)
+def test_is_duration_format(number_format: str, expected_value: bool):
+    assert xlsx_module._is_duration_format(number_format) is expected_value
+
+
+def test_partition_xlsx_keeps_a_number_with_a_unit_in_an_xls_file(duration_xls: bytes):
+    duration, hours = b"[h]:mm", b'0"[h]"'
+    assert duration_xls.count(duration) == 1
+
+    [table] = partition_xlsx(file=io.BytesIO(duration_xls.replace(duration, hours)))
+
+    numbers = [value for _, value in _DURATION_ROWS[1:]]
+    assert table.text == (
+        f"Period Hours\n\nMonday {numbers[0]}\n\nWeek {numbers[1]}\n\nMonth {numbers[2]}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("number", "expected_text"),
+    [
+        pytest.param(1e12, "Week 1000000000000.0", id="too large"),
+        pytest.param(float("nan"), "Week", id="not a number"),
+    ],
+)
+def test_partition_xlsx_reads_a_number_that_cannot_be_a_duration_in_an_xls_file(
+    duration_xls: bytes, number: float, expected_text: str
+):
+    week = struct.pack("<d", 40.25 / 24)
+    assert duration_xls.count(week) == 1
+
+    [table] = partition_xlsx(file=io.BytesIO(duration_xls.replace(week, struct.pack("<d", number))))
+
+    assert table.text == (
+        f"Period Hours\n\nMonday 8:30:00\n\n{expected_text}\n\nMonth 6 days, 16:00:00"
     )
 
 

@@ -23,7 +23,7 @@ from lxml import etree
 from msoffcrypto import OfficeFile
 from msoffcrypto.exceptions import FileFormatError
 from openpyxl.cell.cell import TYPE_ERROR
-from openpyxl.styles.numbers import is_timedelta_format
+from openpyxl.styles.numbers import is_date_format, is_timedelta_format
 from openpyxl.utils.datetime import from_excel
 from pandas.io.excel._openpyxl import OpenpyxlReader
 from pandas.io.excel._xlrd import XlrdReader
@@ -321,6 +321,19 @@ def _is_date_only_format(number_format: str) -> bool:
         return False
     codes = _FORMAT_LITERAL_RE.sub("", number_format).partition(";")[0].lower()
     return any(c in codes for c in "dy") and not any(c in codes for c in "hs")
+
+
+def _is_duration_format(number_format: str) -> bool:
+    """Whether openpyxl reads a number with this Excel number format as a duration.
+
+    `is_timedelta_format` alone also accepts a quoted unit, like the meters in '0.00" [m]"'. A
+    format longer than Excel allows is not parsed.
+    """
+    return (
+        len(number_format) <= _NUMBER_FORMAT_MAX_CHARS
+        and is_date_format(number_format)
+        and is_timedelta_format(number_format)
+    )
 
 
 class ExcelWorkbookReader:
@@ -879,15 +892,24 @@ class _DisplayXlrdReader(XlrdReader):
     `timedelta`, before headers or data are parsed.
     """
 
-    def load_workbook(self, filepath_or_buffer: Any, engine_kwargs: Any) -> Any:
+    def load_workbook(self, filepath_or_buffer: Any, engine_kwargs: Any = None) -> Any:
         # -- xlrd types a numeric cell by its number format, and a duration gets the same type as a
         # -- date. Pandas then reads 40:15 as 1900-01-01 16:15. Give durations their own type before
         # -- the worksheets are loaded. Loading all formats with `formatting_info` instead would add
         # -- a cell for every blank one that is formatted, past the `XLSX_MAX_CELLS` check.
-        book = super().load_workbook(filepath_or_buffer, {**engine_kwargs, "on_demand": True})
+        # -- A file from Excel 4 or older keeps the date, because xlrd ignores `on_demand` for it.
+        # -- Call xlrd directly, because Pandas 2.0 has no `engine_kwargs` to pass `on_demand` in.
+        book = xlrd.open_workbook(
+            file_contents=filepath_or_buffer.read(), **{**(engine_kwargs or {}), "on_demand": True}
+        )
+        duration_format_keys = {
+            key
+            for key, number_format in book.format_map.items()
+            # -- xlrd has no text for some built-in formats --
+            if number_format.format_str and _is_duration_format(number_format.format_str)
+        }
         for xf in book.xf_list:
-            number_format = book.format_map.get(xf.format_key)
-            if number_format is not None and is_timedelta_format(number_format.format_str):
+            if xf.format_key in duration_format_keys:
                 book._xf_index_to_xl_type_map[xf.xf_index] = _XL_CELL_DURATION
         return book
 
