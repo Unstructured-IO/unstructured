@@ -9,6 +9,7 @@ import markdown
 from markdown.blockparser import BlockParser
 from markdown.blockprocessors import BlockProcessor, ReferenceProcessor
 from markdown.extensions import Extension
+from markdown.extensions.tables import TableProcessor
 from markdown.preprocessors import Preprocessor
 
 from unstructured.documents.elements import Element
@@ -267,7 +268,8 @@ class _NestedListIndenter(Preprocessor):
         block_indent = 0
         indented: list[str] = []
 
-        table_end = 0
+        table_end = rows_end = 0
+        last_unbordered = -1
         protected_shift = 0
         processors = self.md.parser.blockprocessors
         for i, line in enumerate(lines):
@@ -283,13 +285,24 @@ class _NestedListIndenter(Preprocessor):
                 and i + 1 < len(lines)
                 and i not in code_indices
                 and "table" in processors
-                and processors["table"].test(etree.Element("div"), line + "\n" + lines[i + 1])
+                and lines[i + 1].strip()
             ):
-                end = i + 2
-                while end < len(lines) and lines[end].strip():
-                    end += 1
-                if processors["table"].test(etree.Element("div"), "\n".join(lines[i:end])):
-                    table_end = end
+                # Only single-column tables require a pipe border on every body row.
+                # Scan the block once and represent any offending suffix by one plain
+                # row, rather than joining the whole suffix for every possible header.
+                if i >= rows_end:
+                    rows_end = i
+                    while rows_end < len(lines) and (row := lines[rows_end].strip(" ")):
+                        if not row.startswith("|") and not TableProcessor.RE_END_BORDER.search(row):
+                            last_unbordered = rows_end
+                        rows_end += 1
+                sample = line + "\n" + lines[i + 1]
+                if last_unbordered > i + 1:
+                    sample += "\nx"
+                if processors["table"].test(etree.Element("div"), sample):
+                    if is_moved_text and column == 0:
+                        indented.append("")
+                    table_end = rows_end
                     items.clear()
                     code_shift = None
                     indented.append(line)
@@ -341,6 +354,11 @@ class _NestedListIndenter(Preprocessor):
                 or is_rule
                 or re.match(r"#{1,6}(?: |$)|>", text)
             )
+            # A moved paragraph would otherwise pull the next outer block into
+            # its item. Setext underlines and lazy continuations stay attached.
+            if is_moved_text and column == 0 and re.match(r"#{1,6}(?: |$)|>", text):
+                indented.append("")
+                is_after_blank = True
             if boundary:
                 refused_list = False
                 # -- Python-Markdown only recognizes hash headings at column zero.

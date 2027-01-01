@@ -1968,3 +1968,37 @@ def test_nested_indent_recognizes_real_list_after_table():
     assert table.category == "Table"
     assert (parent.text, child.text, child.metadata.category_depth) == ("x", "more", 2)
     assert child.metadata.parent_id == parent.id
+
+
+@pytest.mark.parametrize(
+    "tail", ["# Next section\nbody text", "> Quote text", "| a | b |\n|---|---|\n| 1 | 2 |"]
+)
+def test_shifted_paragraph_ends_before_outer_block(tail: str):
+    def structure(separator: str):
+        elements = partition_md(text=f"- a\n\n  para{separator}{tail}", languages=[""])
+        parents = {e.id: e.text for e in elements}
+        return [(e.category, e.text, parents.get(e.metadata.parent_id)) for e in elements]
+
+    assert structure("\n") == structure("\n\n")
+
+
+@pytest.mark.parametrize("tail", ["lazy", "===", "---"])
+def test_shifted_paragraph_keeps_continuation(tail: str):
+    from unstructured.partition import md
+
+    parser = Markdown()
+    finder = md._CodeLineFinder(parser, set())
+    lines = ["- a", "", "  para", tail]
+    assert md._NestedListIndenter(parser, finder).run(lines) == ["- a", "", "    para", tail]
+
+
+@pytest.mark.parametrize("size", [32, 128])
+def test_shifted_paragraph_table_work_is_linear(mocker: MockFixture, size: int):
+    from unstructured.partition import md
+
+    parser = Markdown(extensions=["tables"])
+    finder = md._CodeLineFinder(parser, set())
+    lines = ["| a |", "|-|"] * size + ["plain text"]
+    check = mocker.spy(parser.parser.blockprocessors["table"], "test")
+    assert md._NestedListIndenter(parser, finder).run(lines) == lines
+    assert sum(call.args[1].count("\n") + 1 for call in check.call_args_list) <= 6 * len(lines)
