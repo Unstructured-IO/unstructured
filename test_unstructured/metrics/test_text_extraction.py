@@ -294,6 +294,10 @@ def test_calculate_edit_distance_with_various_whitespace_2():
                 "easy-peasy": 1,
             },
         ),
+        (
+            "I don’t know ‘the dog’, it’s new.",
+            {"i": 1, "don't": 1, "know": 1, "the": 1, "dog": 1, "it's": 1, "new": 1},
+        ),
     ],
 )
 def test_bag_of_words(text, expected):
@@ -467,6 +471,11 @@ def test_standardize_quotes_every_codepoint(codepoint, expected):
             "no",
             "Is it possible to have more than everything missing?",
             1,
+        ),
+        (
+            "I don't know, it's John's.",
+            "I don’t know, it’s John’s.",
+            0,
         ),
     ],
 )
