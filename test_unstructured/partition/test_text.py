@@ -662,6 +662,40 @@ def test_partition_text_keeps_symbols_inside_a_small_square_item(
     ]
 
 
+@pytest.mark.parametrize("ending", ["", "\n\nEnd"])
+@pytest.mark.parametrize("glyph", ["*", "\u00b7", "\u2219"])
+@pytest.mark.parametrize("space", ["", " "])
+@pytest.mark.parametrize(
+    "items",
+    [
+        ("a", "item", "other"),
+        ("a torque of 10 N\u00b7m", "3 * 4 is twelve", "an *important* item"),
+        ("two bottles of fresh whole milk", "one large loaf of rye bread", "a dozen brown eggs"),
+    ],
+)
+def test_partition_text_splits_symbol_bullets_after_a_small_square_item(
+    items: tuple[str, str, str], space: str, glyph: str, ending: str
+):
+    first, second, third = items
+    text = f"\u25aa {first}\n{glyph}{space}{second}\n  {glyph}{space}{third}{ending}"
+
+    assert partition_text(text=text) == [
+        *(ListItem(item) for item in items),
+        *([Title("End")] if ending else []),
+    ]
+
+
+@pytest.mark.parametrize("emphasis", ["*very* important", "**very** important", "*very\nmuch* so"])
+def test_partition_text_keeps_emphasis_that_starts_a_line_in_a_small_square_item(emphasis: str):
+    text = f"\u25aa the next line is\n{emphasis}\n*end\n\nEnd"
+
+    assert partition_text(text=text) == [
+        ListItem("the next line is " + emphasis.replace("\n", " ")),
+        ListItem("end"),
+        Title("End"),
+    ]
+
+
 def test_partition_text_keeps_symbols_inside_long_small_square_items():
     text = (
         "\u25aa a torque of 10 N\u00b7m for each bolt\n"

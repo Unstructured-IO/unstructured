@@ -113,13 +113,15 @@ def clean_ligatures(text) -> str:
 
 # -- the bullet glyphs that are also ordinary symbols inside a line: "w * h", "10 N·m", "3 ∙ 4" --
 _SYMBOL_BULLETS = ("*", "\u00b7", "\u2219")
-# -- like `BULLET_SPLIT_RE_0W`, but a symbol starts an item only at the start of a line and
-#    before whitespace, so that "▪ torque 10 N·m" stays whole --
+# -- "*very*" or "**very**": a "*" that starts a line opens emphasis here, not an item --
+_EMPHASIS = r"\*{1,3}[^\s*](?:[^*]*[^\s*])?\*(?!\w)"
+# -- like `BULLET_SPLIT_RE_0W`, but a symbol starts an item only at the start of a line, so that
+#    "▪ torque 10 N·m" stays whole; as with other bullets, no space has to follow it --
 _SQUARE_LED_SPLIT_RE_0W = re.compile(
     rf"(?:(?![{''.join(_SYMBOL_BULLETS)}])(?={UNAMBIGUOUS_BULLETS_PATTERN})"
     rf"(?<!{UNAMBIGUOUS_BULLETS_PATTERN}))"
     rf"|(?:(?:(?<=\n)|\A){NON_NEWLINE_WHITESPACE}"
-    rf"(?=[{''.join(_SYMBOL_BULLETS)}](?=\s|$)|{QUALIFIED_AMBIGUOUS_BULLET}))"
+    rf"(?=(?!{_EMPHASIS})[{''.join(_SYMBOL_BULLETS)}]|{QUALIFIED_AMBIGUOUS_BULLET}))"
 )
 
 
