@@ -651,6 +651,7 @@ class CustomPDFPageAggregator(PDFPageAggregator):
     """
 
     auto_detect_vertical = False
+    inline_forms = False
 
     def begin_page(self, page: PDFPage, ctm: Matrix) -> None:
         """Keep PDFMiner's page geometry and apply grouping before layout analysis."""
@@ -666,22 +667,20 @@ class CustomPDFPageAggregator(PDFPageAggregator):
         figure.set_bbox(apply_matrix_rect(figure.matrix, corners))
 
     def end_figure(self, name: str) -> None:
-        """Group rotated runs in place because PDFMiner skips layout analysis inside forms."""
+        """With `inline_forms`, put what the form draws on the page itself, in drawing order.
+
+        PDFMiner keeps it in a figure and skips layout analysis there, so the characters would get
+        no spaces, lines or paragraphs. Painting a form paints its content on the page.
+        """
+        if not self.inline_forms:
+            super().end_figure(name)
+            return
         figure = self.cur_item
-        if self.laparams is not None and getattr(figure, "has_vertical", False):
-            items: list[LTComponent] = []
-            for direction, run in groupby(figure, _vertical_direction):
-                if not direction:
-                    items.extend(run)
-                    continue
-                for line in _group_vertical_lines(self.laparams, run):
-                    if direction > 0 and line.word_margin:
-                        _add_upward_spaces(line)
-                    if items and isinstance(items[-1], LTTextLineVertical):
-                        LTContainer.add(items[-1], LTAnno(" "))
-                    items.append(line)
-            figure._objs = items
-        super().end_figure(name)
+        self.cur_item = self._stack.pop()
+        for item in figure:
+            self.cur_item.add(item)
+        if getattr(figure, "has_vertical", False):
+            self.cur_item.has_vertical = True
 
 
 class PDFMinerConfig(BaseModel):
@@ -697,7 +696,10 @@ def _get_laparams(pdfminer_config: Optional[PDFMinerConfig] = None) -> LAParams:
 
 
 def init_pdfminer(
-    pdfminer_config: Optional[PDFMinerConfig] = None, *, auto_detect_vertical: bool = False
+    pdfminer_config: Optional[PDFMinerConfig] = None,
+    *,
+    auto_detect_vertical: bool = False,
+    inline_forms: bool = False,
 ):
     """Create a PDFMiner device and interpreter, respecting explicit layout parameters."""
     rsrcmgr = CustomPDFResourceManager()
@@ -706,6 +708,7 @@ def init_pdfminer(
     device.auto_detect_vertical = auto_detect_vertical and (
         pdfminer_config is None or pdfminer_config.detect_vertical is None
     )
+    device.inline_forms = inline_forms
     interpreter = CustomPDFPageInterpreter(rsrcmgr, device)
 
     return device, interpreter
@@ -804,20 +807,12 @@ def drop_offpage_text_lines(
     replacements: dict[int, List[LTItem]] = {}
     if not all(overlaps_page(char, page_layout) for char in chars):
         laparams = _get_laparams(pdfminer_config)
-        for vertical, run in groupby(item, lambda child: isinstance(child, LTTextLineVertical)):
-            if vertical:
-                continue
-            run_chars = [child for child in run if isinstance(child, LTChar)]
-            if not run_chars:
-                continue
-            for line in item.group_objects(laparams, run_chars):
-                if not overlaps_page(line, page_layout):
-                    line_chars = [char for char in line if isinstance(char, LTChar)]
-                    replacements.update({id(char): [] for char in line_chars})
-                    replacements[id(line_chars[0])] = [LTAnno(" ")]
+        for line in item.group_objects(laparams, chars):
+            if not overlaps_page(line, page_layout):
+                line_chars = [char for char in line if isinstance(char, LTChar)]
+                replacements.update({id(char): [] for char in line_chars})
+                replacements[id(line_chars[0])] = [LTAnno(" ")]
     for child in item:
-        if isinstance(child, LTTextLineVertical) and not overlaps_page(child, page_layout):
-            replacements[id(child)] = [LTAnno(" ")]
         if isinstance(child, LTFigure):
             visible_child = drop_offpage_text_lines(child, page_layout, pdfminer_config)
             if visible_child is not child:
@@ -1011,8 +1006,11 @@ def open_pdfminer_pages_generator(
     skip_pages: Optional[PagesToSkip] = None,
     *,
     auto_detect_vertical: bool = False,
+    inline_forms: bool = False,
 ):
     """Open PDF pages using PDFMiner, handling and repairing invalid dictionary constructs.
+
+    With `inline_forms`, text in a Form XObject is laid out together with the text on the page.
 
     A page in `skip_pages` is yielded with an empty layout of its size and no annotations, and
     nothing it refers to is read. Raises if the pages are not the ones `skip_pages` was made for.
@@ -1023,7 +1021,9 @@ def open_pdfminer_pages_generator(
     from unstructured.partition.pdf_image.pypdf_utils import get_page_data
 
     device, interpreter = init_pdfminer(
-        pdfminer_config=pdfminer_config, auto_detect_vertical=auto_detect_vertical
+        pdfminer_config=pdfminer_config,
+        auto_detect_vertical=auto_detect_vertical,
+        inline_forms=inline_forms,
     )
     with tempfile.TemporaryDirectory() as tmp_dir_path:
         tmp_file_path = os.path.join(tmp_dir_path, "tmp_file")
