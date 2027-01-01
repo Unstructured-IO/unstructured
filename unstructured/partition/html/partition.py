@@ -22,6 +22,7 @@ from unstructured.partition.html.parser import (
     close_implied_ruby_ends,
     create_html_parser,
     iter_elements_with_list_item_depths,
+    render_exponents,
 )
 from unstructured.partition.html.transformations import (
     STRIKETHROUGH_TAGS,
@@ -332,6 +333,7 @@ class _HtmlPartitioner:
 
         Math._normalize_katex(root)
         close_implied_ruby_ends(root)
+        render_exponents(root)
 
         # -- remove a variety of HTML element types like <script> and <style> that we prefer not
         # -- to encounter while parsing. `<rt>` is a reading aid like furigana for ruby base text

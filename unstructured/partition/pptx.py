@@ -53,6 +53,7 @@ from unstructured.documents.elements import (
 from unstructured.file_utils.model import FileType
 from unstructured.logger import logger
 from unstructured.partition.common.common import rewind_if_spooled
+from unstructured.partition.common.exponents import render_exponent_runs
 from unstructured.partition.common.metadata import apply_metadata, get_last_modified_date
 from unstructured.partition.text_type import (
     is_email_address,
@@ -507,6 +508,20 @@ def _unwrap_alternate_content(shape_tree: Any, smart_art: Container[Any]) -> Non
             shape_tree.remove(child)
 
 
+def _render_exponents(root: Any) -> None:
+    """Write a superscript run that is an exponent as text, so "10" and "5" don't become "105"."""
+
+    def is_superscript(run: Any) -> bool:
+        # -- the baseline is a percentage, "30000" or "30%", and negative for a subscript --
+        baseline = run.rPr.get("baseline", "") if run.rPr is not None else ""
+        return re.fullmatch(r"\+?0*[1-9][\d.]*%?", baseline) is not None
+
+    for paragraph in root.iter(qn("a:p")):
+        render_exponent_runs(
+            (e, is_superscript(e)) if e.tag == qn("a:r") else (None, False) for e in paragraph
+        )
+
+
 def _has_content(shape_tree: Any, smart_art: Container[Any]) -> bool:
     """True when a shape in `shape_tree` has text, a chart or SmartArt with text."""
     return _has_text_or_chart(shape_tree) or any(
@@ -681,6 +696,7 @@ class _PptxPartitioner:
 
             self._read_smart_art(slide)
             _unwrap_alternate_content(slide.shapes._spTree, self._smart_art)
+            _render_exponents(slide.shapes._spTree)
             title_shape, shapes = self._order_shapes(slide)
 
             for shape in shapes:
@@ -827,6 +843,7 @@ class _PptxPartitioner:
         # -- not all notes slides have a text-frame (it's created on first use) --
         if not notes_text_frame:
             return
+        _render_exponents(notes_text_frame._txBody)
         notes_text = _break_lines(notes_text_frame.text).strip()
 
         # -- not all notes text-frams contain text (if it's all deleted the text-frame remains) --
@@ -980,6 +997,7 @@ class _PptxPartitioner:
         """
         remaining = copy(self._smart_art_budget)
         for paragraph, level in _iter_smart_art_paragraphs(data_part):
+            _render_exponents(paragraph._p)
             text = _break_lines(paragraph.text)
             if not text.strip():
                 continue

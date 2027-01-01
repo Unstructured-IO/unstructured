@@ -61,6 +61,7 @@ from unstructured.documents.elements import (
 )
 from unstructured.file_utils.model import FileType
 from unstructured.partition.common.common import rewind_if_spooled
+from unstructured.partition.common.exponents import render_exponent_runs
 from unstructured.partition.common.lang import detect_languages
 from unstructured.partition.common.metadata import apply_metadata, get_last_modified_date
 from unstructured.partition.text_type import (
@@ -356,8 +357,8 @@ class DocxPartitionerOptions:
         first; see `_unwrap_nested_content()`. A link stored as a field becomes a regular hyperlink;
         see `_link_hyperlink_fields()`. A table row deleted with track changes on is removed; see
         `_remove_deleted_rows()`. An equation is replaced with its text; see
-        `_render_equations()`. A page or column break between words becomes a line break; see
-        `_render_breaks_between_words()`.
+        `_render_equations()`. An exponent gets a caret; see `_render_exponents()`. A page or column
+        break between words becomes a line break; see `_render_breaks_between_words()`.
         """
         document = _load_docx_document(self._docx_file)
         for part in document.part.package.iter_parts():
@@ -370,6 +371,7 @@ class DocxPartitionerOptions:
                     _remove_struck_text(part.element)
                 _unwrap_ruby_base(part.element)
                 _render_equations(part.element)
+                _render_exponents(part.element)
                 _render_breaks_between_words(part.element)
         return document
 
@@ -1889,6 +1891,38 @@ def _render_equations(root: BaseOxmlElement) -> None:
         run = OxmlElement("w:r")
         run.text = "\n".join(_latex(equation) for equation in equations)
         parent.replace(math, run)
+
+
+def _render_exponents(root: BaseOxmlElement) -> None:
+    """Write a superscript run that is an exponent as text, so "10" and "5" don't become "105"."""
+
+    def is_superscript(run: BaseOxmlElement) -> bool:
+        """True for a superscript run with only text, which can be replaced without a loss."""
+        vert_align = run.find(f"{qn('w:rPr')}/{qn('w:vertAlign')}")
+        return (
+            vert_align is not None
+            and vert_align.get(qn("w:val")) == "superscript"
+            and all(e.tag in (qn("w:rPr"), qn("w:t"), qn("w:noBreakHyphen")) for e in run)
+        )
+
+    def iter_runs(paragraph: BaseOxmlElement) -> Iterator[tuple[BaseOxmlElement | None, bool]]:
+        for child in paragraph:
+            if child.tag == qn("w:r"):
+                yield child, is_superscript(child)
+            elif child.tag == qn("w:hyperlink"):
+                runs = [(run, is_superscript(run)) for run in child.findall(qn("w:r"))]
+                # -- a link that starts with a superscript is a reference to a note --
+                if runs and runs[0][1]:
+                    yield None, False
+                yield from runs
+
+    paragraphs = {
+        paragraph
+        for vert_align in root.iter(qn("w:vertAlign"))
+        if (paragraph := next(vert_align.iterancestors(qn("w:p")), None)) is not None
+    }
+    for paragraph in paragraphs:
+        render_exponent_runs(iter_runs(paragraph))
 
 
 def _render_breaks_between_words(root: BaseOxmlElement) -> None:
