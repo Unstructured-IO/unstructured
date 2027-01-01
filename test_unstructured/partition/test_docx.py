@@ -3323,6 +3323,198 @@ def test_inline_shape_inside_floating_box_table_in_nested_box_table_cell_is_pres
     )
 
 
+def _inline_box_with_nested_alternate(nested_alternate_xml: str, label: str = "Box") -> str:
+    """Paragraph-only inline DrawingML text box whose paragraph embeds `nested_alternate_xml`."""
+    return _drawingml_text_box_xml(
+        _box_paragraph_xml(label, shape_xml=nested_alternate_xml), "inline"
+    )
+
+
+def _nested_alternate_case(case: str) -> tuple[str, str]:
+    if case == "fallback_only":
+        return (
+            '<mc:AlternateContent><mc:Choice Requires="wps"><w:drawing/></mc:Choice>'
+            f"<mc:Fallback>{_vml_text_box_xml(_box_paragraph_xml('Legacy'))}</mc:Fallback>"
+            "</mc:AlternateContent>",
+            "Legacy",
+        )
+    assert case == "choice_and_fallback"
+    return (
+        '<mc:AlternateContent><mc:Choice Requires="wps">'
+        f"{_drawingml_text_box_xml(_box_paragraph_xml('Modern'))}</mc:Choice>"
+        f"<mc:Fallback>{_vml_text_box_xml(_box_paragraph_xml('Modern'))}</mc:Fallback>"
+        "</mc:AlternateContent>",
+        "Modern",
+    )
+
+
+@pytest.mark.parametrize("case", ["fallback_only", "choice_and_fallback"])
+def test_paragraph_only_inline_shape_nested_alternate_in_body_header_footer(
+    tmp_path: pathlib.Path, case: str
+):
+    nested_alternate_xml, expected_nested = _nested_alternate_case(case)
+    document = docx.Document()
+    header_p = document.sections[0].header.paragraphs[0]
+    header_p.text = "Hdr"
+    _add_shape_run(header_p, _inline_box_with_nested_alternate(nested_alternate_xml, "HBox"))
+    body_p = document.add_paragraph("Body ")
+    _add_shape_run(body_p, _inline_box_with_nested_alternate(nested_alternate_xml, "BBox "))
+    footer_p = document.sections[0].footer.paragraphs[0]
+    footer_p.text = "Ftr"
+    _add_shape_run(footer_p, _inline_box_with_nested_alternate(nested_alternate_xml, "FBox"))
+    path = str(tmp_path / "inline-nested-alternate-body-hdr-ftr.docx")
+    document.save(path)
+
+    elements = partition_docx(path)
+
+    assert [(type(e), e.text) for e in elements] == [
+        (Header, f"Hdr HBox {expected_nested}"),
+        (Text, f"Body BBox {expected_nested}"),
+        (Footer, f"Ftr FBox {expected_nested}"),
+    ]
+    assert (
+        DocxPartitionerOptions(
+            file_path=path,
+            file=None,
+            include_page_breaks=True,
+            infer_table_structure=True,
+        )._document_text
+        == f"Body BBox {expected_nested}"
+    )
+
+
+@pytest.mark.parametrize("infer_table_structure", [True, False])
+@pytest.mark.parametrize("case", ["fallback_only", "choice_and_fallback"])
+def test_paragraph_only_inline_shape_nested_alternate_in_table_cell(
+    tmp_path: pathlib.Path,
+    infer_table_structure: bool,
+    case: str,
+):
+    nested_alternate_xml, expected_nested = _nested_alternate_case(case)
+    document = docx.Document()
+    cell_p = document.add_table(rows=1, cols=1).cell(0, 0).paragraphs[0]
+    cell_p.text = "Cell"
+    _add_shape_run(cell_p, _inline_box_with_nested_alternate(nested_alternate_xml, "CBox"))
+    path = str(tmp_path / "inline-nested-alternate-cell.docx")
+    document.save(path)
+
+    elements = partition_docx(path, infer_table_structure=infer_table_structure)
+
+    assert len(elements) == 1
+    assert isinstance(elements[0], Table)
+    assert elements[0].text == f"Cell CBox {expected_nested}"
+    expected_html = (
+        f"<table><tr><td>Cell CBox {expected_nested}</td></tr></table>"
+        if infer_table_structure
+        else None
+    )
+    assert elements[0].metadata.text_as_html == expected_html
+    assert (
+        DocxPartitionerOptions(
+            file_path=path,
+            file=None,
+            include_page_breaks=True,
+            infer_table_structure=infer_table_structure,
+        )._document_text
+        == f"CellCBox{expected_nested}"
+    )
+
+
+@pytest.mark.parametrize("removed_tag", ["del", "moveFrom"])
+def test_paragraph_only_inline_shape_alternate_handles_deleted_choices_and_nested_alternates(
+    tmp_path: pathlib.Path, removed_tag: str
+):
+    document = docx.Document()
+
+    # 1. Deleted Choice falls back to live VML Fallback.
+    deleted_choice = (
+        f'<mc:AlternateContent><mc:Choice Requires="wps"><w:{removed_tag}>'
+        f"{_drawingml_text_box_xml(_box_paragraph_xml('Deleted'))}</w:{removed_tag}></mc:Choice>"
+        f"<mc:Fallback>{_vml_text_box_xml(_box_paragraph_xml('FallbackAfterDel'))}</mc:Fallback>"
+        "</mc:AlternateContent>"
+    )
+    p1 = document.add_paragraph("P1 ")
+    _add_shape_run(p1, _inline_box_with_nested_alternate(deleted_choice, "B1 "))
+
+    # 2. Deleted first Choice selects second live Choice without duplicating Fallback.
+    deleted_first_choice = (
+        f'<mc:AlternateContent><mc:Choice Requires="wpg"><w:{removed_tag}>'
+        f"{_drawingml_text_box_xml(_box_paragraph_xml('Deleted'))}</w:{removed_tag}></mc:Choice>"
+        f'<mc:Choice Requires="wps">{_drawingml_text_box_xml(_box_paragraph_xml("SecondChoice"))}'
+        "</mc:Choice>"
+        f"<mc:Fallback>{_vml_text_box_xml(_box_paragraph_xml('UnusedFallback'))}</mc:Fallback>"
+        "</mc:AlternateContent>"
+    )
+    p2 = document.add_paragraph("P2 ")
+    _add_shape_run(p2, _inline_box_with_nested_alternate(deleted_first_choice, "B2 "))
+
+    # 3. Nested Choice+Fallback inside an outer Fallback selects only the inner Choice.
+    inner_pair = (
+        '<mc:AlternateContent><mc:Choice Requires="wps">'
+        f"{_drawingml_text_box_xml(_box_paragraph_xml('InnerModern'))}</mc:Choice>"
+        f"<mc:Fallback>{_vml_text_box_xml(_box_paragraph_xml('InnerModern'))}</mc:Fallback>"
+        "</mc:AlternateContent>"
+    )
+    nested_in_fallback = (
+        '<mc:AlternateContent><mc:Choice Requires="wps"><w:drawing/></mc:Choice>'
+        "<mc:Fallback>"
+        f"{_vml_text_box_xml(_box_paragraph_xml('OuterFB ', shape_xml=inner_pair))}"
+        "</mc:Fallback></mc:AlternateContent>"
+    )
+    p3 = document.add_paragraph("P3 ")
+    _add_shape_run(p3, _inline_box_with_nested_alternate(nested_in_fallback, "B3 "))
+
+    # 4. Outer Choice whose nested AlternateContent resolves via inner Fallback does not also emit
+    #    the outer Fallback.
+    inner_fallback_only = (
+        '<mc:AlternateContent><mc:Choice Requires="wps"><w:drawing/></mc:Choice>'
+        f"<mc:Fallback>{_vml_text_box_xml(_box_paragraph_xml('InnerLegacy'))}</mc:Fallback>"
+        "</mc:AlternateContent>"
+    )
+    nested_in_choice = (
+        f'<mc:AlternateContent><mc:Choice Requires="wpg">{inner_fallback_only}</mc:Choice>'
+        f"<mc:Fallback>{_vml_text_box_xml(_box_paragraph_xml('OuterLegacy'))}</mc:Fallback>"
+        "</mc:AlternateContent>"
+    )
+    p4 = document.add_paragraph("P4 ")
+    _add_shape_run(p4, _inline_box_with_nested_alternate(nested_in_choice, "B4 "))
+
+    # 5. Outer Choice whose nested AlternateContent only has a deleted Choice falls back to outer
+    #    Fallback.
+    inner_deleted_only = (
+        f'<mc:AlternateContent><mc:Choice Requires="wps"><w:{removed_tag}>'
+        f"{_drawingml_text_box_xml(_box_paragraph_xml('Gone'))}</w:{removed_tag}></mc:Choice>"
+        "</mc:AlternateContent>"
+    )
+    nested_deleted_in_choice = (
+        f'<mc:AlternateContent><mc:Choice Requires="wpg">{inner_deleted_only}</mc:Choice>'
+        f"<mc:Fallback>{_vml_text_box_xml(_box_paragraph_xml('RecoveredOuter'))}</mc:Fallback>"
+        "</mc:AlternateContent>"
+    )
+    p5 = document.add_paragraph("P5 ")
+    _add_shape_run(p5, _inline_box_with_nested_alternate(nested_deleted_in_choice, "B5 "))
+
+    path = str(tmp_path / f"inline-deleted-and-nested-alternates-{removed_tag}.docx")
+    document.save(path)
+
+    elements = partition_docx(path)
+
+    expected = [
+        "P1 B1 FallbackAfterDel",
+        "P2 B2 SecondChoice",
+        "P3 B3 OuterFB InnerModern",
+        "P4 B4 InnerLegacy",
+        "P5 B5 RecoveredOuter",
+    ]
+    assert [e.text for e in elements] == expected
+    assert DocxPartitionerOptions(
+        file_path=path,
+        file=None,
+        include_page_breaks=True,
+        infer_table_structure=True,
+    )._document_text == " ".join(expected)
+
+
 # ------------------------------------------------------------------------------------------------
 
 

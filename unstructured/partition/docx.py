@@ -2398,22 +2398,38 @@ def _prepare_text_box_tables(p: CT_P, anchor_namespaces: dict[str | None, str]) 
             alternate.getparent().remove(alternate)
 
 
-_CHOICE_HAS_TEXT_BOX = etree.XPath(
-    "boolean(.//w:txbxContent[not(ancestor::mc:Fallback)])", namespaces=_TEXT_BOX_NAMESPACES
-)
+_WP = "{" + nsmap["wp"] + "}"
+_DELETED_TAGS = frozenset({_W + "del", _W + "moveFrom"})
+_ALTERNATE_BRANCH_TAGS = (_MC + "Choice", _MC + "Fallback")
+
+
+def _branch_has_direct_box(branch: etree._Element) -> bool:
+    """True when `branch` has a non-deleted `w:txbxContent` outside nested `mc:Fallback`."""
+    stack = list(branch)
+    while stack:
+        elem = stack.pop()
+        tag = elem.tag
+        if tag in _DELETED_TAGS or tag == _MC + "Fallback":
+            continue
+        if tag == _W + "txbxContent":
+            return True
+        stack.extend(elem)
+    return False
 
 
 def _in_selected_box_branch(context: Any) -> bool:
     """Select the first box-bearing choice once per AlternateContent in this XPath evaluation."""
-    for branch in context.context_node.iterancestors(_MC + "Choice", _MC + "Fallback"):
+    for branch in context.context_node.iterancestors(*_ALTERNATE_BRANCH_TAGS):
         alternate = branch.getparent()
+        if alternate is None or alternate.tag != _MC + "AlternateContent":
+            continue
         cache = context.eval_context
         if alternate not in cache:
             cache[alternate] = next(
                 (
                     choice
                     for choice in alternate.iterchildren(_MC + "Choice")
-                    if _CHOICE_HAS_TEXT_BOX(choice)
+                    if _branch_has_direct_box(choice)
                 ),
                 None,
             )
@@ -2423,7 +2439,96 @@ def _in_selected_box_branch(context: Any) -> bool:
     return True
 
 
-_BOX_XPATH_EXTENSIONS = {(None, "in-selected-box-branch"): _in_selected_box_branch}
+def _select_inline_alternate_branch(
+    alternate: etree._Element,
+    cache: dict[Any, Any],
+) -> etree._Element | None:
+    """Select one active branch of an `mc:AlternateContent` inside an inline shape.
+
+    Prefers the first `mc:Choice` that supplies a usable (non-deleted) text box. When no
+    `mc:Choice` supplies one, selects `mc:Fallback` if it supplies a usable box, then falls back
+    to the first `mc:Choice` with visible run text before `mc:Fallback`.
+    """
+    key = ("inline", alternate)
+    if key in cache:
+        return cache[key]
+
+    choices = list(alternate.iterchildren(_MC + "Choice"))
+    fallback = alternate.find(_MC + "Fallback")
+
+    def branch_has_usable_box(branch: etree._Element) -> bool:
+        stack = list(branch)
+        while stack:
+            elem = stack.pop()
+            tag = elem.tag
+            if tag in _DELETED_TAGS:
+                continue
+            if tag == _W + "txbxContent":
+                return True
+            if tag == _MC + "AlternateContent":
+                nested = _select_inline_alternate_branch(elem, cache)
+                if nested is not None:
+                    stack.append(nested)
+                continue
+            stack.extend(elem)
+        return False
+
+    def branch_has_visible_run(branch: etree._Element) -> bool:
+        stack = list(branch)
+        while stack:
+            elem = stack.pop()
+            tag = elem.tag
+            if tag in _DELETED_TAGS:
+                continue
+            if tag == _W + "r" and any(child.tag in _RUN_TEXT_TAGS for child in elem):
+                return True
+            if tag == _MC + "AlternateContent":
+                nested = _select_inline_alternate_branch(elem, cache)
+                if nested is not None:
+                    stack.append(nested)
+                continue
+            stack.extend(elem)
+        return False
+
+    selected = next((c for c in choices if branch_has_usable_box(c)), None)
+    if selected is None and fallback is not None and branch_has_usable_box(fallback):
+        selected = fallback
+    if selected is None:
+        selected = next((c for c in choices if branch_has_visible_run(c)), None)
+    if selected is None:
+        selected = fallback
+
+    cache[key] = selected
+    return selected
+
+
+def _in_selected_inline_branch(context: Any) -> bool:
+    """True when an inline run lies in the selected branch of every enclosing inline alternate."""
+    branches: list[etree._Element] = []
+    branches_in_inline: list[etree._Element] | None = None
+    for ancestor in context.context_node.iterancestors():
+        tag = ancestor.tag
+        if tag in _ALTERNATE_BRANCH_TAGS:
+            branches.append(ancestor)
+        elif tag == _WP + "inline":
+            branches_in_inline = list(branches)
+    if not branches_in_inline:
+        return True
+    cache = context.eval_context
+    for branch in branches_in_inline:
+        alternate = branch.getparent()
+        if alternate is None or alternate.tag != _MC + "AlternateContent":
+            continue
+        selected = _select_inline_alternate_branch(alternate, cache)
+        if selected is not None and branch is not selected:
+            return False
+    return True
+
+
+_BOX_XPATH_EXTENSIONS = {
+    (None, "in-selected-box-branch"): _in_selected_box_branch,
+    (None, "in-selected-inline-branch"): _in_selected_inline_branch,
+}
 _NUMBERING_XPATH = etree.XPath(
     ".//w:numPr[*][in-selected-box-branch()]", namespaces=nsmap, extensions=_BOX_XPATH_EXTENSIONS
 )
@@ -2445,10 +2550,7 @@ _BOXES_IN_RUN = f"{_FLOATING_BOXES} | {_INLINE_TABLE_BOXES}"
 _INLINE_SHAPES = (
     "descendant::wp:inline[ancestor::w:drawing][not(ancestor::w:del | ancestor::w:moveFrom)]"
 )
-_INLINE_RUNS = (
-    "//w:r[not(ancestor::w:del | ancestor::w:moveFrom)]"
-    "[not(ancestor::mc:Fallback[ancestor::wp:inline])]"
-)
+_INLINE_RUNS = "//w:r[not(ancestor::w:del | ancestor::w:moveFrom)][in-selected-inline-branch()]"
 _IN_BOX_TABLE_CELL = (
     "ancestor::w:tc[ancestor::w:txbxContent"
     "[count(ancestor::w:txbxContent) = $depth][not(ancestor::mc:Fallback)]]"
