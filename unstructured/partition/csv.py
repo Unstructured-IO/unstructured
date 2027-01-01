@@ -74,14 +74,20 @@ def partition_csv(
         Whether True or False, the "text" field is always present in any Table element
         and is the text content of the table (no structure).
     delimiter
-        The character that separates fields, such as "," or "\\t". If omitted, it is detected
-        from the file. Pass it when detection cannot tell, such as for a table with a title line
-        above it.
+        The ASCII character that separates fields, such as "," or "\\t". If omitted, it is
+        detected from the file. Pass it when detection cannot tell, such as for a table with a
+        title line above it. It takes precedence over a leading "sep=" line, which is still left
+        out of the table.
     """
     exactly_one(filename=filename, file=file)
-    if delimiter is not None and (len(delimiter) != 1 or delimiter in '\r\n"'):
+    # -- Pandas reads a non-ASCII separator with its Python engine, whose blank-line rules differ
+    # -- from the ones the cell count assumes for a given delimiter --
+    if delimiter is not None and (
+        len(delimiter) != 1 or not delimiter.isascii() or delimiter in '\r\n"'
+    ):
         raise ValueError(
-            f"`delimiter` must be one character other than a quote or line break, got {delimiter!r}"
+            "`delimiter` must be one ASCII character other than a quote or line break,"
+            f" got {delimiter!r}"
         )
 
     ctx = _CsvPartitioningContext.load(file_path=filename, file=file, include_header=include_header)
