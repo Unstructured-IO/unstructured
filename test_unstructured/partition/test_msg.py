@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -380,6 +381,105 @@ def test_partition_msg_with_pgp_encrypted_message(caplog: LogCaptureFixture):
     assert "Encrypted email detected" in caplog.text
 
 
+def _write_msg_with_an_encrypted_boundary(tmp_path: Path) -> Path:
+    """A readable `multipart/mixed` message whose boundary parameter contains "encrypted".
+
+    The transport headers live in the MSG property stream as UTF-16LE, so swapping the
+    boundary for one of the same length leaves the rest of the file untouched.
+    """
+    original = "0000000000005d654405f082adb7"
+    boundary = "encrypted0005d654405f082adb7"
+    assert len(boundary) == len(original)
+    data = Path(example_doc_path("fake-email-attachment.msg")).read_bytes()
+    patched = data.replace(original.encode("utf-16-le"), boundary.encode("utf-16-le"))
+    assert patched != data
+    msg_path = tmp_path / "encrypted-boundary.msg"
+    msg_path.write_bytes(patched)
+    return msg_path
+
+
+def _write_msg_whose_content_type_comment_says_unencrypted(tmp_path: Path) -> Path:
+    """A readable `multipart/mixed` message carrying the comment `(UNENCRYPTED)`.
+
+    The boundary is shortened by the length of the comment so the header value keeps its
+    size; nothing reads it, since the body and attachments come from the MSG streams.
+    """
+    original = 'multipart/mixed; boundary="0000000000005d654405f082adb7"'
+    commented = 'multipart/mixed (UNENCRYPTED); boundary="654405f082adb7"'
+    assert len(commented) == len(original)
+    data = Path(example_doc_path("fake-email-attachment.msg")).read_bytes()
+    patched = data.replace(original.encode("utf-16-le"), commented.encode("utf-16-le"))
+    assert patched != data
+    msg_path = tmp_path / "unencrypted-comment.msg"
+    msg_path.write_bytes(patched)
+    return msg_path
+
+
+def test_partition_msg_reads_a_message_whose_content_type_comment_says_unencrypted(
+    tmp_path: Path,
+):
+    msg_path = _write_msg_whose_content_type_comment_says_unencrypted(tmp_path)
+
+    elements = partition_msg(str(msg_path), process_attachments=True)
+
+    assert [e.text for e in elements] == [
+        "Hello!",
+        "Here's the attachments!",
+        "It includes:",
+        "Lots of whitespace",
+        "Little to no content",
+        "and is a quick read",
+        "Best,",
+        "Mallori",
+        "Hey this is a fake attachment!",
+    ]
+
+
+def test_partition_msg_reads_a_message_whose_boundary_parameter_says_encrypted(tmp_path: Path):
+    msg_path = _write_msg_with_an_encrypted_boundary(tmp_path)
+
+    elements = partition_msg(str(msg_path), process_attachments=True)
+
+    assert [e.text for e in elements] == [
+        "Hello!",
+        "Here's the attachments!",
+        "It includes:",
+        "Lots of whitespace",
+        "Little to no content",
+        "and is a quick read",
+        "Best,",
+        "Mallori",
+        "Hey this is a fake attachment!",
+    ]
+    assert [e.metadata.filename for e in elements] == (
+        [msg_path.name] * 8 + ["fake-attachment.txt"]
+    )
+
+
+@pytest.mark.parametrize(
+    "content_type",
+    ["multipart/mixed; x*", "text/html; charset*", "text/plain; x*=\x00''a"],
+    ids=["truncated-parameter", "truncated-charset", "null-in-parameter"],
+)
+def test_partition_msg_reads_a_message_whose_content_type_parameter_is_malformed(
+    content_type: str, request: FixtureRequest
+):
+    # -- a Content-Type value is the sender's to write, and the standard library's structured
+    # -- header parser raises on each of these: IndexError on a parameter name cut off at its
+    # -- `*`, ValueError on a NUL inside one. The encryption guard runs for every message, so
+    # -- one such value failed the whole partition of a message that reads fine --
+    property_mock(request, Message, "message_headers", return_value={"Content-Type": content_type})
+
+    elements = partition_msg(example_doc_path("fake-email.msg"))
+
+    assert [e.text for e in elements] == [
+        "This is a test email to use for unit tests.",
+        "Important points:",
+        "Roses are red",
+        "Violets are blue",
+    ]
+
+
 def test_add_chunking_strategy_by_title_on_partition_msg():
     filename = example_doc_path("fake-email.msg")
 
@@ -654,6 +754,104 @@ class DescribeMsgPartitionerOptions:
         opts = MsgPartitionerOptions(**opts_args)
 
         assert opts.is_encrypted is expected_value
+
+    def and_it_recognizes_an_encrypted_msg_whose_header_name_is_lowercase(
+        self, tmp_path: Path, opts_args: dict[str, Any]
+    ):
+        # -- a header name is case-insensitive, so `content-type:` names the same header as
+        # -- `Content-Type:`. Missing it partitions the ciphertext into elements instead of
+        # -- warning and returning nothing.
+        # -- the transport headers are stored as UTF-16LE in the MSG property stream, so the
+        # -- replacement keeps the file byte-for-byte the same apart from the header name --
+        lowered = (
+            Path(example_doc_path("fake-encrypted.msg"))
+            .read_bytes()
+            .replace("Content-Type".encode("utf-16-le"), "content-type".encode("utf-16-le"))
+        )
+        msg_path = tmp_path / "lowercase-content-type.msg"
+        msg_path.write_bytes(lowered)
+        opts_args["file_path"] = str(msg_path)
+        opts = MsgPartitionerOptions(**opts_args)
+
+        assert opts.is_encrypted is True
+
+    def and_it_recognizes_an_encrypted_msg_whose_media_type_carries_a_comment(
+        self, tmp_path: Path, opts_args: dict[str, Any]
+    ):
+        # -- a comment is allowed anywhere a Content-Type takes whitespace, and the slash in
+        # -- `(PGP/MIME)` gives the value a second one. `Message.get_content_type()` counts
+        # -- slashes on the raw text and falls back to `text/plain` when there is more than
+        # -- one, which skipped the guard and partitioned the ciphertext --
+        commented = (
+            Path(example_doc_path("fake-encrypted.msg"))
+            .read_bytes()
+            .replace(
+                'multipart/encrypted; protocol="application/pgp-encrypted"; boundary="foo"'.encode(
+                    "utf-16-le"
+                ),
+                'multipart/encrypted (PGP/MIME); protocol="application/pgp"; boundary="fo"'.encode(
+                    "utf-16-le"
+                ),
+            )
+        )
+        msg_path = tmp_path / "commented-content-type.msg"
+        msg_path.write_bytes(commented)
+        opts_args["file_path"] = str(msg_path)
+        opts = MsgPartitionerOptions(**opts_args)
+
+        assert opts.is_encrypted is True
+
+    @pytest.mark.parametrize(
+        "content_type",
+        [
+            '\r\n multipart/encrypted; protocol="application/pgp-encrypted"',
+            'multipart/encrypted protocol="application/pgp-encrypted"',
+            '"multipart/encrypted"; protocol="application/pgp-encrypted"',
+            "multipart/encrypted/x",
+            'multipart/encrypted (PGP)\r\n ; protocol="application/pgp-encrypted"',
+        ],
+        ids=[
+            "folded-after-the-colon",
+            "no-semicolon",
+            "quoted-media-type",
+            "trailing-text",
+            "folded-before-the-semicolon",
+        ],
+    )
+    def and_it_recognizes_an_encrypted_msg_a_strict_parser_reads_as_text_plain(
+        self, content_type: str, opts_args: dict[str, Any], Message_message_headers_: Mock
+    ):
+        # -- each of these is a `multipart/encrypted` message that the standard library's
+        # -- structured parser gives up on, returning the `text/plain` default and letting the
+        # -- ciphertext through. Reading the media type at the head of the value recognizes
+        # -- every one of them --
+        Message_message_headers_.return_value = {"Content-Type": content_type}
+        opts_args["file_path"] = example_doc_path("fake-email.msg")
+        opts = MsgPartitionerOptions(**opts_args)
+
+        assert opts.is_encrypted is True
+
+    def but_not_when_only_a_content_type_comment_mentions_encryption(
+        self, tmp_path: Path, opts_args: dict[str, Any]
+    ):
+        # -- `multipart/mixed (UNENCRYPTED)` says the message is readable, and the comment is
+        # -- lowered into the value `get_content_type()` returns, where it matched --
+        msg_path = _write_msg_whose_content_type_comment_says_unencrypted(tmp_path)
+        opts_args["file_path"] = str(msg_path)
+        opts = MsgPartitionerOptions(**opts_args)
+
+        assert opts.is_encrypted is False
+
+    def but_not_when_only_a_content_type_parameter_mentions_encryption(
+        self, tmp_path: Path, opts_args: dict[str, Any]
+    ):
+        # -- a boundary is chosen by the sender and says nothing about the content, so
+        # -- `multipart/mixed; boundary="encrypted..."` is an ordinary readable message --
+        msg_path = _write_msg_with_an_encrypted_boundary(tmp_path)
+        opts_args["file_path"] = str(msg_path)
+        opts = MsgPartitionerOptions(**opts_args)
+
+        assert opts.is_encrypted is False
 
     # -- .metadata_file_path ---------------------
 
