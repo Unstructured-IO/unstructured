@@ -22,6 +22,7 @@ from unstructured.partition.html.parser import (
     close_implied_ruby_ends,
     create_html_parser,
     iter_elements_with_list_item_depths,
+    unwrap_title_buttons,
 )
 from unstructured.partition.html.transformations import (
     STRIKETHROUGH_TAGS,
@@ -281,6 +282,9 @@ class _HtmlPartitioner:
             # -- `_main` walks a `<main>` to see whether it yields anything, so a recursion
             # -- error during that walk has to get the same nesting-depth note as the parse. --
             root = self._main
+            # -- after `_main` has made its choice, so a `<main>` that only yields such a title
+            # -- doesn't hide the rest of the body --
+            unwrap_title_buttons(root)
             yield from root.iter_elements()
         except RecursionError as exc:
             exc.add_note(

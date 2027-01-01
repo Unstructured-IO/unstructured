@@ -1617,6 +1617,88 @@ def _move_out(first: etree._Element, e: etree._Element) -> None:
 
 
 # ------------------------------------------------------------------------------------------------
+# TITLE-BUTTON NORMALIZER
+# ------------------------------------------------------------------------------------------------
+
+
+def unwrap_title_buttons(root: etree._Element) -> None:
+    """Turn each `<button>` that holds the title of a heading into a `<span>`, so it is read.
+
+    The parser skips a button because its label is usually a control of the page, like "Copy" or
+    "Submit". The exception is an accordion, where the title of each section is a button inside a
+    heading, like `<h3><button>Section title</button></h3>`.
+
+    This looks at each heading once, before the document is read. Every other button is then skipped
+    without a look at the elements around it.
+    """
+    for heading in root.iter("h1", "h2", "h3", "h4", "h5", "h6"):
+        if (button := _title_button(heading)) is not None:
+            # -- it gets the element-class of a `<span>` when the document is read --
+            button.tag = "span"
+
+
+def _title_button(heading: etree._Element) -> etree._Element | None:
+    """The `<button>` that holds the title of `heading`, if there is one.
+
+    That is the only button with a label, in a heading that has nothing else in it but icons. When
+    there is anything else, like text, a picture or a form field, the button is a control beside it.
+    """
+    title_button: etree._Element | None = None
+    # -- a list rather than recursion, so the depth of the wrappers adds no work for each button --
+    wrappers = [heading]
+    while wrappers:
+        wrapper = wrappers.pop()
+        if (wrapper.text or "").strip():
+            return None
+        for e in wrapper:
+            if (e.tail or "").strip():
+                return None
+            if e.tag == "button":
+                if _is_deeply_nested(e):
+                    return None
+                # -- a button without a label, like one that only has an image, is a control --
+                if not _has_label(e):
+                    continue
+                # -- buttons can't be nested; one inside this one follows it, without an end tag
+                # -- between them --
+                if title_button is not None or e.find(".//button") is not None:
+                    return None
+                title_button = e
+            # -- a picture is only known to be decoration when it is marked as that --
+            elif (e.tag == "img" and e.get("alt") == "") or (
+                e.tag == "svg" and e.get("aria-hidden") == "true"
+            ):
+                continue
+            elif isinstance(
+                e, (Heading, ImageBlock, Math, RemovedBlock, RemovedPhrasing, TableBlock)
+            ):
+                return None
+            else:
+                wrappers.append(e)
+    return title_button
+
+
+def _is_deeply_nested(button: etree._Element) -> bool:
+    """True when there are more than 20 levels of elements in `button`.
+
+    A label isn't nested like that, and reading the button could reach Python's recursion limit.
+    """
+    level = list(button)
+    for _ in range(20):
+        level = [child for e in level for child in e]
+    return bool(level)
+
+
+def _has_label(button: etree._Element) -> bool:
+    """True when `button` has text the parser would read, other than a symbol like "+"."""
+    return any(
+        re.search(r"\w", x.text) is not None
+        for x in Phrasing.iter_text_segments(cast(Phrasing, button))
+        if not isinstance(x, Image)
+    )
+
+
+# ------------------------------------------------------------------------------------------------
 # TEXT-ELEMENT CLASSIFIER
 # ------------------------------------------------------------------------------------------------
 

@@ -9,6 +9,8 @@ import os
 import pathlib
 import tempfile
 import threading
+import time
+import timeit
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any, Optional
 
@@ -180,6 +182,20 @@ def test_partition_html_keeps_body_content_when_main_has_only_nav():
     elements = partition_html(text=html)
 
     assert [element.text for element in elements] == ["Body text beside a nav-only main."]
+
+
+def test_partition_html_keeps_body_content_when_main_has_only_an_accordion_title():
+    html = (
+        "<html><body><main><h2><button>How long is the warranty?</button></h2></main>"
+        "<p>Body text beside a title-only main.</p></body></html>"
+    )
+
+    elements = partition_html(text=html)
+
+    assert [element.text for element in elements] == [
+        "How long is the warranty?",
+        "Body text beside a title-only main.",
+    ]
 
 
 def test_partition_html_still_prefers_a_main_that_has_content():
@@ -3701,6 +3717,137 @@ def test_partition_html_extracts_a_sphinx_style_api_reference():
 
 
 # -- disclosure widgets (`<details>`/`<summary>`) -------------------------------------------------
+
+
+def test_partition_html_extracts_the_title_of_an_accordion_section_from_its_button():
+    # -- the markup of Bootstrap, USWDS, and the W3C accordion pattern --
+    elements = partition_html(
+        text="""
+        <h1>Support</h1>
+        <div class="accordion">
+          <h2 class="accordion-header">
+            <button class="accordion-button" type="button" aria-expanded="true">
+              Which <b>Bluetooth</b> profiles are required?
+              <svg><title>Collapse</title></svg>
+            </button>
+          </h2>
+          <div class="accordion-body">
+            <p>The hands-free profile is required for phone calls.</p>
+          </div>
+          <h2 class="accordion-header">
+            <button class="accordion-button" type="button">How long is the warranty?</button>
+          </h2>
+          <div class="accordion-body">
+            <p>The warranty lasts for two years after the purchase.</p>
+          </div>
+        </div>
+        """
+    )
+
+    support, bluetooth, bluetooth_answer, warranty, warranty_answer = elements
+    assert [(e.category, e.text) for e in (support, bluetooth, warranty)] == [
+        ("Title", "Support"),
+        ("Title", "Which Bluetooth profiles are required?"),
+        ("Title", "How long is the warranty?"),
+    ]
+    assert bluetooth.metadata.parent_id == warranty.metadata.parent_id == support.id
+    assert bluetooth_answer.metadata.parent_id == bluetooth.id
+    assert warranty_answer.metadata.parent_id == warranty.id
+
+
+@pytest.mark.parametrize(
+    ("html", "expected_texts"),
+    [
+        ("<h2>Install <button>Copy link</button></h2>", ["Install"]),
+        ("<h2><button>Copy link</button> Install</h2>", ["Install"]),
+        ("<h2><button>Previous</button><button>Next</button></h2>", []),
+        ("<p>Install it. <button>Copy</button></p>", ["Install it."]),
+        ("<button>Submit</button>", []),
+        # -- space and icons around the button are not text --
+        (
+            '<h2>&nbsp;<svg aria-hidden="true"><title>Open</title></svg>'
+            "<button>Install</button></h2>",
+            ["Install"],
+        ),
+        ("<h2><span><button><span>Install</span></button></span></h2>", ["Install"]),
+        (
+            "<details><summary><h2><button>Install</button></h2></summary></details>",
+            ["Install"],
+        ),
+        # -- a button without a label is a control, also when it has text that is not displayed --
+        ('<h2><button><img src="open.png" alt="Open"></button></h2>', []),
+        ('<h2><button><canvas>Open</canvas><img src="open.png" alt="Open"></button></h2>', []),
+        ("<h2><button>&#9776;</button></h2>", []),
+        (
+            '<h2><button><img src="open.png" alt="Open"></button><button>Install</button></h2>',
+            ["Install"],
+        ),
+        # -- an icon beside the label is read like any other image in a heading --
+        (
+            '<h2><button><img src="open.png" alt="Open">Install</button></h2>',
+            ["Open", "Install"],
+        ),
+        # -- a button beside a picture or a form field is a control, unless the picture is marked as
+        # -- decoration --
+        ("<h2><a><svg><title>Guide</title></svg></a><button>Menu</button></h2>", []),
+        ('<h2><img src="logo.png" alt="Guide"><button>Copy link</button></h2>', ["Guide"]),
+        ('<h2><a><img src="logo.png" alt="Guide"></a><button>Menu</button></h2>', ["Guide"]),
+        ('<h2><img src="logo.png"><button>Copy link</button></h2>', [""]),
+        ('<h2><img src="line.png" alt=""><button>Install</button></h2>', ["", "Install"]),
+        ('<h2><input type="search"><button>Search</button></h2>', []),
+        # -- without end tags the second button is parsed as part of the first --
+        ("<h2><button>Previous<button>Next</h2>", []),
+    ],
+)
+def test_partition_html_only_reads_a_button_that_is_a_whole_heading(
+    html: str, expected_texts: list[str]
+):
+    assert [e.text for e in partition_html(text=html)] == expected_texts
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "<main><p>Install it.</p></main>{}",
+        "<main>{}<p>Install it.</p></main>",
+        "{}<p>Install it.</p>",
+    ],
+)
+@pytest.mark.parametrize("label", ["", "Install"])
+def test_partition_html_skips_a_button_that_is_nested_too_deep_to_read(
+    monkeypatch, template: str, label: str
+):
+    monkeypatch.setenv("UNSTRUCTURED_HTML_HUGE_TREE", "1")
+    nested = f"{'<span>' * 1_000}Deep{'</span>' * 1_000}"
+    html = template.format(f"<h2><button>{label}{nested}</button></h2>")
+
+    assert [e.text for e in partition_html(text=html)] == ["Install it."]
+
+
+@pytest.mark.parametrize(
+    ("opening", "closing"),
+    [
+        ("<h2>", "</h2>"),
+        ("<details><summary><h2>", "</h2></summary></details>"),
+        # -- outside a heading --
+        ("<div>", "</div>"),
+    ],
+)
+def test_partition_html_skips_a_button_as_fast_as_other_controls(opening: str, closing: str):
+    def seconds_to_partition(tag: str) -> float:
+        controls = f"<{tag}>Next</{tag}>" * 4_000
+        html = f"{opening}{'<span>' * 200}{controls}{'</span>' * 200}{closing}"
+        # -- CPU time, so other work on the machine doesn't count --
+        return min(
+            timeit.repeat(
+                lambda: partition_html(text=html), number=1, repeat=5, timer=time.process_time
+            )
+        )
+
+    # -- A `<label>` is always skipped, so its time only grows with the number of labels. If each
+    # -- button cost a search of its heading, or of the elements it is nested in, this page would
+    # -- take at least three times as long as the one with labels.
+    assert seconds_to_partition("button") < 2 * seconds_to_partition("label")
 
 
 def test_partition_html_extracts_details_and_summary_content():
