@@ -13,7 +13,9 @@ import pytest
 from markdown import Markdown
 from markdown.blockprocessors import BlockProcessor, ReferenceProcessor, UListProcessor
 from markdown.extensions import Extension
-from markdown.extensions.fenced_code import FencedCodeExtension
+from markdown.extensions.fenced_code import FencedBlockPreprocessor, FencedCodeExtension
+from markdown.postprocessors import Postprocessor
+from markdown.preprocessors import Preprocessor
 from oxmsg.attachment import Attachment
 from pytest_mock import MockFixture
 
@@ -27,7 +29,13 @@ from unstructured.documents.elements import ElementType, Title
 from unstructured.partition.auto import partition
 from unstructured.partition.email import partition_email
 from unstructured.partition.html import partition_html
-from unstructured.partition.md import _RawHtmlAutolinks, partition_md
+from unstructured.partition.md import (
+    _bare_line,
+    _CodeLineFinder,
+    _ListOrTableAfterTextExtension,
+    _RawHtmlAutolinks,
+    partition_md,
+)
 from unstructured.partition.msg import partition_msg
 from unstructured.partition.utils.constants import UNSTRUCTURED_INCLUDE_DEBUG_METADATA
 
@@ -531,7 +539,7 @@ def test_partition_md_does_not_look_for_lists_or_tables_in_a_fence_left_in_place
         for e in elements
         if e.category in ("ListItem", "Table") and e.text not in ("Apply this change:", "Config:")
     ] == []
-    assert " ".join(code.split()) in " ".join(e.text for e in elements)
+    assert " ".join(code.split()) in " ".join(" ".join(e.text for e in elements).split())
 
 
 @pytest.mark.parametrize("extension", ["tables", "codehilite"])
@@ -550,13 +558,12 @@ def test_partition_md_recognizes_a_list_after_a_fence_with_an_unknown_info_strin
 
 @pytest.mark.parametrize("extension", ["tables", "codehilite"])
 def test_partition_md_does_not_look_for_a_list_after_a_fence_with_a_longer_end(extension: str):
-    """The `fenced_code` extension pairs the start of the first fence with the start of the next."""
     text = "```\ncode\n````\n\nThen:\n\n```\nfiles\n- a\n- b\n```"
 
     elements = partition_md(text=text, extensions=["fenced_code", extension], languages=[""])
 
-    assert [e.category for e in elements if e.category == "ListItem"] == []
-    assert "files - a - b" in elements[-1].text
+    assert [e.text for e in elements] == ["code", "Then:", "files\n- a\n- b"]
+    assert [elements[0].category, elements[2].category] == [ElementType.CODE_SNIPPET] * 2
 
 
 @pytest.mark.parametrize(
@@ -623,10 +630,8 @@ def test_partition_md_does_not_look_for_a_fence_in_raw_html(html: str):
         "> ```\n> > a\n> > - b\n> ```",
         "<!--\n```\n-->\n- - -\nText",
         "> <!--\n> Fruit:\n> - apple\n> -->",
-        "```{.yaml} {.wide}\na:\n- b\n```",
         "Steps:\n1. Add this:\n   ```yaml\n   services:\n   - web\n   ```\n2. Run it",
         "* * *\n  ```js title='a.js'\n/*\n- b\n\n*/\n```",
-        "```{.yaml} {.wide}\na: 1\n```\n\nThen:\n\n```\nfiles\n- a\n- b\n```",
         # -- a list with a line that is also in code or in raw HTML --
         "<!--\n- apple\n-->\n\nFruit:\n- apple\n- pear",
         "- Config:\n\n   ```yaml\n   parts:\n   - web\n   ```\n\nParts:\n- web\n- db",
@@ -648,10 +653,8 @@ def test_partition_md_does_not_look_for_a_fence_in_raw_html(html: str):
         "blockquote",
         "fence-in-a-comment",
         "list-in-a-comment",
-        "unknown-attributes",
         "list-with-a-list-in-its-code",
         "after-a-thematic-break",
-        "unknown-attributes-then-a-fence",
         "item-also-in-a-comment",
         "item-also-in-a-fence-left-in-place",
         "item-also-in-a-fence",
@@ -1214,6 +1217,559 @@ def test_partition_fenced_code():
     assert elements[3].text == expected_xml
 
     assert elements[4].text == expected_xml
+
+
+@pytest.mark.parametrize("fence", ["```", "~~~~"])
+@pytest.mark.parametrize(
+    "info",
+    [
+        'python title="app.py"',
+        "js {1,3}",
+        "python:app.py",
+        "diff js",
+        'python linenums="1"',
+        "sh $ x",
+    ],
+)
+def test_partition_md_reads_a_code_fence_with_text_after_the_language(fence: str, info: str):
+    text = (
+        f"# Install\n\n{fence}{info}\ndef f():\n    # one\n    return 1\n{fence}\n\n"
+        f"## Run it\n\nStart the server.\n\n{fence}bash\nnpm start\n{fence}\n"
+    )
+
+    elements = partition_md(text=text)
+
+    assert [(e.category, e.text) for e in elements] == [
+        (ElementType.TITLE, "Install"),
+        (ElementType.CODE_SNIPPET, "def f():\n    # one\n    return 1"),
+        (ElementType.TITLE, "Run it"),
+        (ElementType.NARRATIVE_TEXT, "Start the server."),
+        (ElementType.CODE_SNIPPET, "npm start"),
+    ]
+
+
+def test_partition_md_keeps_a_fence_shown_inside_a_code_block_as_written():
+    text = '````md title="a.md"\n```py title="b.py"\nx = 1\n```\n````\n'
+
+    elements = partition_md(text=text)
+
+    assert [(e.category, e.text) for e in elements] == [
+        (ElementType.CODE_SNIPPET, '```py title="b.py"\nx = 1\n```')
+    ]
+
+
+@pytest.mark.parametrize("closing_fence", ["  ```", "````", " `````  "])
+def test_partition_md_closes_a_code_fence_with_an_indented_or_longer_one(closing_fence: str):
+    text = (
+        f'```py title="a.py"\nx = 1\n{closing_fence}\n\n'
+        "## Next\n\nStart the server.\n\n```bash\nnpm start\n```\n"
+    )
+
+    elements = partition_md(text=text)
+
+    assert [(e.category, e.text) for e in elements] == [
+        (ElementType.CODE_SNIPPET, "x = 1"),
+        (ElementType.TITLE, "Next"),
+        (ElementType.NARRATIVE_TEXT, "Start the server."),
+        (ElementType.CODE_SNIPPET, "npm start"),
+    ]
+
+
+def test_partition_md_closes_a_plain_code_fence_with_an_indented_one_before_a_later_block():
+    """The later block's closing fence is rewritten, so it must not close the first block."""
+    text = '```bash\nnpm i\n  ```\n\n## Next\n\nStart the server.\n\n```js title="a.js"\nx\n  ```\n'
+
+    elements = partition_md(text=text)
+
+    assert [(e.category, e.text) for e in elements] == [
+        (ElementType.CODE_SNIPPET, "npm i"),
+        (ElementType.TITLE, "Next"),
+        (ElementType.NARRATIVE_TEXT, "Start the server."),
+        (ElementType.CODE_SNIPPET, "x"),
+    ]
+
+
+def test_partition_md_keeps_a_fence_inside_a_block_closed_by_an_indented_one_as_written():
+    text = '```python\n```js title="inner.js"\nx = 1\n  ```\n'
+
+    elements = partition_md(text=text)
+
+    assert [(e.category, e.text) for e in elements] == [
+        (ElementType.CODE_SNIPPET, '```js title="inner.js"\nx = 1')
+    ]
+
+
+def test_partition_md_does_not_open_a_block_at_the_closing_fence_of_an_indented_one():
+    text = (
+        "  ```bash\nnpm i\n```\n\n## Next\n\nStart the server.\n\n  ```\n  npm start\n  ```\n\n"
+        '## Last\n\nStop the server.\n\n```sh title="stop.sh"\nnpm stop\n```\n'
+    )
+
+    elements = partition_md(text=text)
+
+    # -- the indented blocks stay text, see #5033 --
+    assert [(e.category, e.text) for e in elements] == [
+        (ElementType.UNCATEGORIZED_TEXT, "bash npm i"),
+        (ElementType.TITLE, "Next"),
+        (ElementType.NARRATIVE_TEXT, "Start the server."),
+        (ElementType.NARRATIVE_TEXT, "npm start"),
+        (ElementType.TITLE, "Last"),
+        (ElementType.NARRATIVE_TEXT, "Stop the server."),
+        (ElementType.CODE_SNIPPET, "npm stop"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "stray",
+    [
+        "  ```bash\nnpm i\n```",
+        "  ````md\n```js\nx = 1\n```\n````",
+        "<!--\n```bash\nnpm i\n-->",
+        "<pre>\n```bash\nnpm i\n</pre>",
+        # -- the second line would end the block if only the first one were left alone --
+        "<!--\n~~~\n```\n-->",
+    ],
+)
+@pytest.mark.parametrize("n_strays", [1, 2])
+def test_partition_md_does_not_pair_a_stray_fence_with_a_block_after_a_rewritten_one(
+    stray: str, n_strays: int
+):
+    blocks = (
+        '\n\n## Configure\n\n```yaml title="config.yml"\nport: 80\n```\n\n'
+        "## Run\n\nStart the server.\n\n```bash\nnpm start\n```\n\n"
+    )
+
+    elements = partition_md(text=(stray + blocks) * n_strays)
+
+    expected = [
+        (ElementType.TITLE, "Configure"),
+        (ElementType.CODE_SNIPPET, "port: 80"),
+        (ElementType.TITLE, "Run"),
+        (ElementType.NARRATIVE_TEXT, "Start the server."),
+        (ElementType.CODE_SNIPPET, "npm start"),
+    ]
+    actual = [(e.category, e.text) for e in elements]
+    assert actual[-5:] == expected
+    assert [e for e in actual if e in expected] == expected * n_strays
+
+
+def test_partition_md_keeps_a_fence_in_a_details_element_with_a_blank_line_in_its_code():
+    """The code goes on after the blank line, although the raw HTML ends there."""
+    text = (
+        "<details>\n```bash\nnpm i\n\nnpm t\n```\n</details>\n\n"
+        "## Run\n\nStart the server.\n\n```bash\nnpm start\n```\n"
+    )
+
+    elements = partition_md(text=text)
+
+    assert [(e.category, e.text) for e in elements] == [
+        (ElementType.CODE_SNIPPET, "npm i\n\nnpm t"),
+        (ElementType.TITLE, "Run"),
+        (ElementType.NARRATIVE_TEXT, "Start the server."),
+        (ElementType.CODE_SNIPPET, "npm start"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("start", "first_code"),
+    [
+        # -- the comment ends at the arrow, so the closing fence looks like an opening one --
+        ("<!--\n```mermaid\ngraph TD\nA --> B\n```\n-->", []),
+        ("<?php\necho 1;\n\n```php\n$x ?> $y\n```\n?>", []),
+        # -- the comment ends in the code, and the closing fence is in the `<div>` after it --
+        (
+            '<!--\n```html\n<!-- header -->\n<div class="x">\n</div>\n```\n-->',
+            [],
+        ),
+        # -- a title does not make the block any less complete --
+        ('<!--\n```py title="old.py"\nx = 1\n```\n-->\n\n```\ny = 2\n```', ["y = 2"]),
+        (
+            '```yaml title="a.yml"\nport: 80\n```\n\n'
+            '<details>\n```py title="old.py"\nx = 1\n```\n</details>',
+            ["port: 80"],
+        ),
+        # -- a block before the unclear one, whose closing fence `fenced_code` could pair with it --
+        (
+            '```yaml title="a.yml"\nport: 80\n```\n\nText.\n\n'
+            "<details>\n```bash\nnpm i\n\nnpm t\n```\n</details>",
+            ["port: 80", "npm i\n\nnpm t"],
+        ),
+    ],
+)
+def test_partition_md_does_not_read_text_as_code_after_a_block_with_an_unclear_end(
+    start: str, first_code: list[str]
+):
+    text = f"{start}\n\n## Next\n\nSome prose.\n\n```bash\nnpm start\n```\n"
+
+    elements = partition_md(text=text)
+
+    assert [(e.category, e.text) for e in elements][-3:] == [
+        (ElementType.TITLE, "Next"),
+        (ElementType.UNCATEGORIZED_TEXT, "Some prose."),
+        (ElementType.CODE_SNIPPET, "npm start"),
+    ]
+    assert [e.text for e in elements if e.category == ElementType.CODE_SNIPPET] == [
+        *first_code,
+        "npm start",
+    ]
+
+
+def test_partition_md_does_not_pair_a_stray_fence_with_a_plain_block():
+    text = "  ```bash\nnpm i\n```\n\nSome prose.\n\n```\nnpm start\n```\n"
+
+    elements = partition_md(text=text)
+
+    assert [(e.category, e.text) for e in elements][-2:] == [
+        (ElementType.UNCATEGORIZED_TEXT, "Some prose."),
+        (ElementType.CODE_SNIPPET, "npm start"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("info", "expected"), [("", ["npm i\n\nnpm t"]), (' title="install.sh"', [])]
+)
+def test_partition_md_leaves_the_list_after_a_details_element_with_code_in_place(
+    info: str, expected: list[str]
+):
+    text = (
+        f"<details>\n```bash{info}\nnpm i\n\nnpm t\n```\n</details>\n\n"
+        "1. Install it:\n\n   ```sh\n   npm i\n   ```\n\n## Next\n"
+    )
+
+    elements = partition_md(text=text)
+
+    assert [e.text for e in elements if e.category == ElementType.CODE_SNIPPET] == expected
+    assert (elements[-1].category, elements[-1].text) == (ElementType.TITLE, "Next")
+
+
+@pytest.mark.parametrize(
+    "raw_html",
+    [
+        # -- a title, so that `fenced_code` does not read the block at all --
+        '<details>\n```bash title="a.sh"\nnpm i\n\nnpm t\n```\n</details>',
+        # -- a comment that never ends --
+        "<!--\n```\nnpm i",
+    ],
+)
+def test_fence_preprocessor_leaves_the_document_as_it_is_from_a_line_outside_of_a_block(
+    raw_html: str,
+):
+    """Without this, the closing fence of the first block pairs with the one in the raw HTML.
+
+    If only the first block was changed, that one would pair with a later fence instead.
+    """
+    text = (
+        f'```yaml title="a.yml"\nport: 80\n```\n\nText.\n\n{raw_html}\n\n## Next\n\n```\nx\n```\n'
+    )
+
+    md = markdown.Markdown(extensions=["fenced_code", _ListOrTableAfterTextExtension()])
+    unchanged = markdown.Markdown(extensions=["fenced_code"])
+
+    assert md.convert(text) == unchanged.convert(text)
+
+
+@pytest.mark.parametrize("start", ["<?php", "<![CDATA[", "<!DOCTYPE html"])
+def test_code_line_finder_does_not_read_the_rest_as_raw_html_when_it_never_ends(start: str):
+    """Some versions of Python read the rest as raw HTML, so this doesn't look at the elements."""
+    code_lines: set[str] = set()
+    finder = _CodeLineFinder(markdown.Markdown(), code_lines)
+
+    finder.run([start, "echo 1;", "", "Fruit:", "- apple", "- pear"])
+    assert code_lines == set()
+
+    finder.run([start, "echo 1;", "", "Fruit:", "]]> ?>", "- pear"])
+    assert code_lines == {_bare_line(start), "echo 1;", "", "Fruit:", "]]> ?"}
+
+
+@pytest.mark.parametrize(("start", "end"), [("<!--", "-->"), ("<pre>", "</pre>")])
+@pytest.mark.parametrize(
+    "block", ["````\nindependent\n````", '```py title="a.py"\nindependent\n```']
+)
+def test_partition_md_does_not_open_a_block_in_raw_html(start: str, end: str, block: str):
+    text = f"{start}\n```bash\n{end}\n\n## Visible\n\nStart the server.\n\n{block}\n"
+
+    elements = partition_md(text=text)
+
+    assert [(e.category, e.text) for e in elements[-3:]] == [
+        (ElementType.TITLE, "Visible"),
+        (ElementType.NARRATIVE_TEXT, "Start the server."),
+        (ElementType.CODE_SNIPPET, "independent"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [
+        ("<![CDATA[", "]]>"),
+        ("<?php", "?>"),
+        ("<!DOCTYPE html", ">"),
+        ("   <![CDATA[ a > b", "c ]]> d"),
+        ("<?php $a->b();", "$c ?> d"),
+    ],
+)
+@pytest.mark.parametrize("info", ["", 'py title="a.py"'])
+def test_partition_md_does_not_read_a_code_fence_in_other_raw_html(start: str, end: str, info: str):
+    """`info` is for the block after the raw HTML. The one in it has a title."""
+    raw_html = f'{start}\n```py title="raw.py"\nraw = 1\n  ```\n{end}'
+    text = f"{raw_html}\n\n## Next\n\nStart the server.\n\n```{info}\nx = 1\n```\n"
+    raw_html_seen: list[str] = []
+
+    class RawHtmlExtension(Extension):
+        def extendMarkdown(self, md: markdown.Markdown) -> None:
+            class RawHtmlPostprocessor(Postprocessor):
+                def run(self, text: str) -> str:
+                    raw_html_seen.extend(md.htmlStash.rawHtmlBlocks)
+                    return text
+
+            md.postprocessors.register(RawHtmlPostprocessor(md), "raw_html_seen", 0)
+
+    elements = partition_md(text=text, extensions=["fenced_code", RawHtmlExtension()])
+
+    assert [(e.category, e.text) for e in elements[-3:]] == [
+        (ElementType.TITLE, "Next"),
+        (ElementType.NARRATIVE_TEXT, "Start the server."),
+        (ElementType.CODE_SNIPPET, "x = 1"),
+    ]
+    assert [e for e in elements if e.category == ElementType.CODE_SNIPPET] == [elements[-1]]
+    assert any('```py title="raw.py"\nraw = 1\n  ```' in block for block in raw_html_seen)
+
+
+def test_partition_md_does_not_make_many_short_blocks_longer_because_of_other_fences(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Every fence length up to 300 is in the first block, which none of the others depend on."""
+    fences = "\n".join("`" * n for n in range(3, 301))
+    block = '```py title="a.py"\nx = 1\n```\n\n'
+    text = f"~~~\n{fences}\n~~~\n\n{block * 500}"
+    lengths: list[int] = []
+    run = FencedBlockPreprocessor.run
+
+    def run_and_record_length(self: FencedBlockPreprocessor, lines: list[str]) -> list[str]:
+        lengths.append(len("\n".join(lines)))
+        return run(self, lines)
+
+    monkeypatch.setattr(FencedBlockPreprocessor, "run", run_and_record_length)
+
+    elements = partition_md(text=text)
+
+    assert [e.text for e in elements] == [fences] + ["x = 1"] * 500
+    # -- the last call is for the whole document, after the blocks are stored --
+    assert len(lengths) == 501
+    assert lengths[-1] <= len(text)
+
+
+@pytest.mark.parametrize("priority", [25, 25.5, 27])
+@pytest.mark.parametrize(
+    ("opening", "closing"),
+    [
+        ("```py", "```"),
+        ('```py title="a.py"', "```"),
+        ("```py", "````"),
+        ("```py", "  ```"),
+    ],
+)
+def test_partition_md_runs_another_preprocessor_on_every_code_block_before_storing_it(
+    opening: str, closing: str, priority: float
+):
+    """The other preprocessor also adds a line before the block, which moves all lines after it."""
+    n_runs = 0
+
+    class SecretPreprocessor(Preprocessor):
+        def run(self, lines: list[str]) -> list[str]:
+            nonlocal n_runs
+            n_runs += 1
+            return ["Intro.", "", *(line.replace("SECRET", "xxx") for line in lines)]
+
+    class SecretExtension(Extension):
+        def extendMarkdown(self, md: markdown.Markdown) -> None:
+            md.preprocessors.register(SecretPreprocessor(md), "secret", priority)
+
+    elements = partition_md(
+        text=f"Use SECRET.\n\n{opening}\nkey = SECRET\n{closing}\n\nThen start the server.\n",
+        # -- with the same priority, the one that is registered first runs first --
+        extensions=[SecretExtension(), "fenced_code"],
+    )
+
+    assert n_runs == 1
+    assert [(e.category, e.text) for e in elements] == [
+        (ElementType.UNCATEGORIZED_TEXT, "Intro."),
+        (ElementType.UNCATEGORIZED_TEXT, "Use xxx."),
+        (ElementType.CODE_SNIPPET, "key = xxx"),
+        (ElementType.NARRATIVE_TEXT, "Then start the server."),
+    ]
+
+
+def test_partition_md_runs_a_preprocessor_named_fence_from_another_extension():
+    class FencePreprocessor(Preprocessor):
+        def run(self, lines: list[str]) -> list[str]:
+            return [line.replace("NAME", "app") for line in lines]
+
+    class FenceExtension(Extension):
+        def extendMarkdown(self, md: markdown.Markdown) -> None:
+            md.preprocessors.register(FencePreprocessor(md), "fence", 28)
+
+    elements = partition_md(
+        text='Run NAME.\n\n```py title="a.py"\nimport NAME\n```\n',
+        extensions=["fenced_code", FenceExtension()],
+    )
+
+    assert [(e.category, e.text) for e in elements] == [
+        (ElementType.NARRATIVE_TEXT, "Run app."),
+        (ElementType.CODE_SNIPPET, "import app"),
+    ]
+
+
+def test_partition_md_closes_a_markdown_example_at_an_indented_fence_in_it():
+    """As in CommonMark, an example with a fence in it needs a longer fence around it."""
+    example = "1. Install it:\n\n   ```sh\n   npm i\n   ```\n\n2. Run it."
+    after = "\n\n## Next\n\nStart the server.\n\n```\nx = 1\n```\n"
+
+    short = partition_md(text=f'```md title="a.md"\n{example}\n```{after}')
+    long = partition_md(text=f'````md title="a.md"\n{example}\n````{after}')
+
+    assert [(e.category, e.text) for e in short] == [
+        (ElementType.CODE_SNIPPET, "1. Install it:\n\n   ```sh\n   npm i"),
+        (ElementType.LIST_ITEM, "Run it."),
+        # -- the example's own closing fence now starts a block --
+        (ElementType.CODE_SNIPPET, "## Next\n\nStart the server.\n"),
+        (ElementType.UNCATEGORIZED_TEXT, "x = 1 ```"),
+    ]
+    assert [(e.category, e.text) for e in long] == [
+        (ElementType.CODE_SNIPPET, example),
+        (ElementType.TITLE, "Next"),
+        (ElementType.NARRATIVE_TEXT, "Start the server."),
+        (ElementType.CODE_SNIPPET, "x = 1"),
+    ]
+
+
+def test_partition_md_reads_a_code_fence_with_text_after_its_braces():
+    text = (
+        "```{.yaml} {1,3}\na:\n- b\n```\n\n## Next\n\nStart the server.\n\n```\nfiles\n- c\n```\n"
+    )
+
+    elements = partition_md(text=text)
+
+    assert [(e.category, e.text) for e in elements] == [
+        (ElementType.CODE_SNIPPET, "a:\n- b"),
+        (ElementType.TITLE, "Next"),
+        (ElementType.NARRATIVE_TEXT, "Start the server."),
+        (ElementType.CODE_SNIPPET, "files\n- c"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "line", ["```{{ name }}``` renders {{ name }}", "```{ name }``` renders { name }"]
+)
+def test_partition_md_keeps_a_line_that_starts_with_inline_code_and_ends_in_a_brace(line: str):
+    text = f"{line}\n\n## Install\n\nSome prose.\n\n```bash\nnpm i\n```\n"
+
+    elements = partition_md(text=text)
+
+    assert [e.text for e in elements] == [
+        line.replace("```", ""),
+        "Install",
+        "Some prose.",
+        "npm i",
+    ]
+    assert elements[-1].category == ElementType.CODE_SNIPPET
+
+
+@pytest.mark.parametrize(
+    ("example", "code"),
+    [
+        ("````bash\nnpm i\n````", "npm i"),
+        # -- the code of a list item is read as text --
+        ("- Install it:\n\n  ```bash\n  npm i\n  ```", "bash npm i"),
+    ],
+)
+def test_partition_md_keeps_a_line_that_starts_with_inline_code_and_has_its_only_brace_at_the_end(
+    example: str, code: str
+):
+    line = "```{``` starts a block, and it ends at the matching }"
+    text = f"{line}\n\n## Install\n\nSome prose.\n\n{example}\n"
+
+    elements = partition_md(text=text)
+
+    assert [e.text for e in elements][:3] == [line.replace("```", ""), "Install", "Some prose."]
+    assert elements[-1].text == code
+
+
+@pytest.mark.parametrize(
+    "example", ["````bash\nnpm start\n````", "- Start it:\n\n  ```bash\n  npm start\n  ```"]
+)
+def test_partition_md_reads_a_code_fence_with_an_unquoted_backtick_in_its_braces(example: str):
+    text = f"```{{.py title=`a`}}\nx = 1\n```\n\n## Next\n\nSome prose.\n\n{example}\n"
+
+    elements = partition_md(text=text)
+
+    assert [(e.category, e.text) for e in elements][:3] == [
+        (ElementType.CODE_SNIPPET, "x = 1"),
+        (ElementType.TITLE, "Next"),
+        (ElementType.UNCATEGORIZED_TEXT, "Some prose."),
+    ]
+
+
+def test_partition_md_leaves_a_fence_in_raw_html_as_written_when_it_can_not_pair_with_another():
+    text = '<pre>\n```js title="a.js"\nx = 1\n```\n</pre>\n\nSome prose.\n'
+
+    html = markdown.markdown(text, extensions=["fenced_code", _ListOrTableAfterTextExtension()])
+
+    assert html.startswith('<pre>\n```js title="a.js"\nx = 1\n```\n</pre>')
+
+
+def test_partition_md_keeps_a_fence_inside_a_block_with_backticks_in_its_attributes():
+    text = '````{.md title="`a`"}\n```py title="b.py"\nx = 1\n```\n````\n'
+
+    elements = partition_md(text=text)
+
+    assert [(e.category, e.text) for e in elements] == [
+        (ElementType.CODE_SNIPPET, '```py title="b.py"\nx = 1\n```')
+    ]
+
+
+@pytest.mark.parametrize("base", [Preprocessor, FencedBlockPreprocessor])
+def test_partition_md_passes_the_whole_info_string_to_another_fence_extension(
+    base: type[Preprocessor],
+):
+    """`pymdownx.superfences` registers its own `fenced_code_block`, which reads `title`."""
+    seen: list[str] = []
+
+    class OtherPreprocessor(base):
+        def __init__(self, md: markdown.Markdown):
+            Preprocessor.__init__(self, md)
+
+        def run(self, lines: list[str]) -> list[str]:
+            seen.extend(lines)
+            return lines
+
+    class OtherExtension(Extension):
+        def extendMarkdown(self, md: markdown.Markdown) -> None:
+            md.preprocessors.register(OtherPreprocessor(md), "fenced_code_block", 25)
+
+    partition_md(text='```py title="app.py"\nx = 1\n```\n', extensions=[OtherExtension()])
+
+    assert '```py title="app.py"' in seen
+
+
+@pytest.mark.parametrize(
+    ("text", "extensions"),
+    [
+        # -- code inside a line is not a fence, although it starts with three backticks --
+        ("```npm run build``` builds it.\n\n```\nx = 1\n```\n", ["fenced_code"]),
+        # -- nor is a fence that is never closed --
+        ('```py title="a.py"\nx = 1\n', ["fenced_code"]),
+        # -- no fence is read as code without `fenced_code` --
+        ('```py title="a.py"\nx = 1\n```\n', ["tables"]),
+    ],
+)
+def test_partition_md_leaves_other_lines_that_start_with_backticks_unchanged(
+    text: str, extensions: list[str]
+):
+    elements = partition_md(text=text, extensions=extensions)
+
+    assert [e.text for e in elements] == [
+        e.text for e in partition_html(text=markdown.markdown(text, extensions=extensions))
+    ]
 
 
 def test_partition_md_custom_extensions_parameter():
