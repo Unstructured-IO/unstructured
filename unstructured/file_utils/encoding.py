@@ -304,7 +304,7 @@ def find_xml_declared_encoding(content: bytes) -> Optional[str]:
 def _decode_as_html_declares(content: bytes) -> Optional[str]:
     """Decode an HTML page with the encoding it declares for itself.
 
-    None when there is no declaration, when it names an encoding that is not in
+    None when there is no declaration, when it names an encoding that is neither ISO-8859-1 nor in
     `HTML_DECLARED_CODECS`, or when `content` is not valid in that encoding or its superset.
     """
     declared_encoding = find_html_declared_encoding(content)
@@ -314,10 +314,12 @@ def _decode_as_html_declares(content: bytes) -> Optional[str]:
         codec = codecs.lookup(format_encoding_str(declared_encoding)).name
     except (LookupError, ValueError):  # -- ValueError is for a name with a NUL character --
         return None
-    if codec not in HTML_DECLARED_CODECS:
+    if codec not in HTML_DECLARED_CODECS and codec != "iso8859-1":
         return None
 
-    for candidate in (HTML_CODEC_SUPERSETS.get(codec), codec):
+    # -- browsers read ISO-8859-1 as Windows-1252, which has curly quotes where it has controls --
+    superset = "cp1252" if codec == "iso8859-1" else HTML_CODEC_SUPERSETS.get(codec)
+    for candidate in (superset, codec):
         if candidate:
             try:
                 return content.decode(candidate)

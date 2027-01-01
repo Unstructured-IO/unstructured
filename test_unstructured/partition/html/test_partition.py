@@ -642,6 +642,51 @@ def test_partition_html_from_url_ignores_a_declaration_it_cannot_use(safe_get_: 
     assert elements[0].text == "Le café est ici."
 
 
+@pytest.mark.parametrize(
+    ("page", "expected"),
+    [
+        ("São “três” ações – 5 €".encode("cp1252"), "São “três” ações – 5 €"),
+        ("Le café – l’été… für François".encode("cp1252"), "Le café – l’été… für François"),
+        # -- only the controls change, even when the label is wrong --
+        ("Zażółć\x96François".encode("iso8859-2"), "Za¿ó³æ–François"),
+        # -- a page with a byte that Windows-1252 does not define is read as ISO-8859-1 --
+        ("São\x81três".encode("latin-1"), "São\x81três"),
+    ],
+)
+def test_partition_html_from_url_reads_a_page_that_declares_ISO_8859_1_as_Windows_1252(
+    safe_get_: Mock, page: bytes, expected: str
+):
+    content = b'<meta charset="iso-8859-1"><p>' + page + b"</p>"
+    safe_get_.return_value = http_response(content, "text/html")
+
+    elements = partition_html(url="https://example.com")
+
+    assert [e.text for e in elements] == [expected]
+
+
+@pytest.mark.parametrize(
+    ("detected", "text"),
+    [
+        ("iso8859-2", "Zażółć gęślą jaźń\x96"),
+        ("iso8859-2", "Győző, Căţel és François\x96"),
+        ("cp1250", "Dziękujemy, François – Győző – Căţel"),
+    ],
+)
+def test_partition_html_from_a_file_keeps_the_detected_text_of_a_page_that_declares_ISO_8859_1(
+    monkeypatch: pytest.MonkeyPatch, detected: str, text: str
+):
+    content = f'<meta charset="iso-8859-1"><p>{text}</p>'.encode(detected)
+    # -- fix the detected encoding, which for text this short is a guess --
+    monkeypatch.setattr(
+        "unstructured.file_utils.encoding.detect_file_encoding",
+        lambda *args, **kwargs: (detected, content.decode(detected)),
+    )
+
+    elements = partition_html(file=io.BytesIO(content))
+
+    assert [e.text for e in elements] == [text]
+
+
 # ================================================================================================
 # PARSING TESTS
 # ================================================================================================
