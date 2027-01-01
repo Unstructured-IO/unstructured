@@ -420,7 +420,11 @@ class _FileTypeDetector:
             return None
 
         if mime_type.endswith("xml"):
-            return FileType.HTML if extension in (".html", ".htm") else FileType.XML
+            is_html = (
+                FileType.from_mime_type(mime_type) is FileType.HTML
+                or FileType.from_extension(extension) is FileType.HTML
+            )
+            return FileType.HTML if is_html else FileType.XML
 
         # -- libmagic reports JSON content as application/json, which the text differentiator
         # -- never sees; a ".txt" source is not reclassified by its content here either --
