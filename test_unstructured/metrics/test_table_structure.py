@@ -409,6 +409,31 @@ def test_table_eval_processor_non_str_values_in_table():
     assert result.element_col_level_content_acc == 1.0
 
 
+@pytest.mark.parametrize(
+    ("reference", "predicted", "expected"),
+    [
+        (["0", "0"], ["0", "0"], 1.0),
+        (["0", ""], ["1", ""], 0.0),
+        (["0", "0"], ["1", "1"], 0.33),  # Only the space between tokens matches.
+    ],
+)
+def test_table_content_scores_exclude_column_numbers(
+    reference: list[str], predicted: list[str], expected: float
+) -> None:
+    """Column numbers 0 and 1 must not make a table of ones match a table of zeros."""
+    cells = [
+        {"x": x, "y": 0, "w": 1, "h": 1, "content": value} for x, value in enumerate(reference)
+    ]
+    html = f"<table><tr><td>{predicted[0]}</td><td>{predicted[1]}</td></tr></table>"
+    prediction = [{"type": "Table", "metadata": {"text_as_html": html}}]
+
+    result = TableEvalProcessor(prediction, [{"type": "Table", "text": cells}]).process_file()
+
+    assert result.table_detection_f1 == 1.0
+    assert result.element_row_level_content_acc == expected
+    assert result.element_col_level_content_acc == expected
+
+
 def test_table_eval_processor_merged_cells():
     prediction = [
         {
