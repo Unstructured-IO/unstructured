@@ -7,6 +7,7 @@ from __future__ import annotations
 import base64
 import io
 import re
+import struct
 import sys
 import tempfile
 import zlib
@@ -559,6 +560,71 @@ def test_partition_xlsx_reads_xls_whose_workbook_stream_ends_in_padding():
         ("Table", "Fruit Count\n\nApple 3\n\nPear 7")
     ]
     assert elements[0].metadata.page_name == "Fruit"
+
+
+_DURATION_ROWS = [
+    ("Period", "Hours"),
+    ("Monday", 8.5 / 24),
+    ("Week", 40.25 / 24),
+    ("Month", 160 / 24),
+]
+
+
+@pytest.fixture()
+def duration_xls() -> bytes:
+    # Generate with xlwt, which is only needed when updating this BIFF fixture:
+    # book = xlwt.Workbook()
+    # sheet = book.add_sheet("Hours")
+    # for r, (label, value) in enumerate(_DURATION_ROWS):
+    #     sheet.write(r, 0, label)
+    #     sheet.write(r, 1, value, xlwt.easyxf(num_format_str="[h]:mm"))
+    # book.save(stream); encode stream.getvalue() with zlib and base64.
+    return zlib.decompress(
+        base64.b64decode(
+            "eNrtWE1oE0EU/mY32yaxSdOYCI1QQsGqtRfxIkK7VdB6aYmCVPyhpmahJTaRtR7qxWrNURA8KV4K9aBC"
+            "1Ys/6EFvHoSKooIgJHr0JCiItFnfvOxiWiM0oIWW+cK8efPmfTMvO387+2qupTh9P1HCEvRAR9kJoKHK"
+            "JigFvEIEVO84UvVyPyVHYVUh4KeBbDDwJPSyUY6hHO8SNNzzPScJfKJ0DKcxkM9ZyRXEHo4hLWQM3SQF"
+            "bpAljFaOKsryJMv1LO+y51OWvWy5zLKbfIviCObMgc6d7iw+rLVzXRiy3YfM+cCW7YjjhZzF56+Iiq+B"
+            "3fZo+tQqq2jzNWEGNKB9Vs6yZXkdbsqxPTpyfNfYWBExKszgu5MEvnkr+llS2VfWLkD2H4vtjX+x+2kA"
+            "l9qvaj5gEs4JXiAFhBD3yRoD+/Nn7TPzNJ8NLvK6Tln2aD5DBa4kQ38+l0lPEGPQsrIGl8dHgnKT500h"
+            "smhTCPFiaSKZQTPrLbxkIhTZ/K2vr/uHU+YQWyb5IKgcF5tkhHBwQTKIHOYaDpJ9O1luY3mRW93IeoJl"
+            "jEKnvCMVd5V9U+xziWs7qJ8djDfm5ip9C+mFLwcetRU+m1tJn+0rnYvNvjen0U7HV4b48jeFLtElrl+T"
+            "eGx6uXC3lo8sW//YZvxaxI3dcc/EZiwgyGoLy0pJPh3h+osa/oL9ZYs6PRMZTxR3bku8MyVHq8HRmKO7"
+            "HI05hyTe/mSOXoOjM8fncvSqfhK9PVoUD2SjtGH+RhAKCgoKCgoKCgprGMJ9Edfd13L3riDvjvxdZ4FS"
+            "WX0mWbM4iDz9xuliuRc5ym1M1DV/NsAQXltimRzve6HEIPVuI4thjiNb9/yl65qo/j/LJkb+3RKqt/9y"
+            "PXH+5/5/ATwS4qY="
+        )
+    )
+
+
+def test_partition_xlsx_reads_a_duration_in_an_xls_file_as_in_an_xlsx_file(
+    tmp_path: Path, duration_xls: bytes
+):
+    workbook = openpyxl.Workbook()
+    for row_idx, (label, value) in enumerate(_DURATION_ROWS, start=1):
+        workbook.active.cell(row_idx, 1, label)
+        workbook.active.cell(row_idx, 2, value).number_format = "[h]:mm"
+    workbook.save(tmp_path / "hours.xlsx")
+
+    [xlsx_table] = partition_xlsx(tmp_path / "hours.xlsx")
+    [xls_table] = partition_xlsx(file=io.BytesIO(duration_xls))
+
+    assert xls_table.text == (
+        "Period Hours\n\nMonday 8:30:00\n\nWeek 1 day, 16:15:00\n\nMonth 6 days, 16:00:00"
+    )
+    assert xls_table.text == xlsx_table.text
+    assert xls_table.metadata.text_as_html == xlsx_table.metadata.text_as_html
+
+
+def test_partition_xlsx_keeps_a_number_too_large_for_a_duration_in_an_xls_file(duration_xls: bytes):
+    week, too_large = struct.pack("<d", 40.25 / 24), struct.pack("<d", 1e12)
+    assert duration_xls.count(week) == 1
+
+    [table] = partition_xlsx(file=io.BytesIO(duration_xls.replace(week, too_large)))
+
+    assert table.text == (
+        "Period Hours\n\nMonday 8:30:00\n\nWeek 1000000000000.0\n\nMonth 6 days, 16:00:00"
+    )
 
 
 # -- .metadata.last_modified ---------------------------------------------------------------------
