@@ -98,16 +98,20 @@ def partition_csv(
         # -- an empty file holds no table --
         return []
 
-    html_table = HtmlTable.from_html_text(dataframe_to_html(dataframe, header=include_header))
+    if infer_table_structure:
+        html_table = HtmlTable.from_html_text(dataframe_to_html(dataframe, header=include_header))
+        text, text_as_html = html_table.text, html_table.html
+    else:
+        text, text_as_html = dataframe_to_text(dataframe, header=include_header), None
 
     metadata = ElementMetadata(
         filename=filename,
         last_modified=ctx.last_modified,
-        text_as_html=html_table.html if infer_table_structure else None,
+        text_as_html=text_as_html,
     )
 
     # -- a CSV file becomes a single `Table` element --
-    return [Table(text=html_table.text, metadata=metadata, detection_origin=DETECTION_ORIGIN)]
+    return [Table(text=text, metadata=metadata, detection_origin=DETECTION_ORIGIN)]
 
 
 @contextlib.contextmanager
@@ -205,6 +209,44 @@ def read_delimited_table(
         shutil.copyfileobj(file, contents, length=_CSV_CHUNK_CHARS)
         codec = detect_file_encoding(file=contents.getvalue())[0]
     return read(codec)
+
+
+def dataframe_to_text(dataframe: pd.DataFrame, *, header: bool) -> str:
+    """Normalized table text without rendering and reparsing the body as HTML.
+
+    Render just the header when requested to retain Pandas' header-label formatting. Frames with
+    missing values retain the existing renderer's formatting. Otherwise body whitespace is
+    collapsed. XML-incompatible characters in headers or cells use the installed HTML renderer.
+    """
+
+    def render() -> str:
+        return HtmlTable.from_html_text(dataframe_to_html(dataframe, header=header)).text
+
+    incompatible = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+    if dataframe.isna().any(axis=None):
+        return render()
+
+    rows: list[str] = []
+    if header:
+        if any(incompatible.search(str(label)) for label in dataframe.columns):
+            return render()
+        header_html = dataframe_to_html(dataframe.iloc[:0], header=True)
+        if heading := HtmlTable.from_html_text(header_html).text:
+            rows.append(heading)
+    for row in dataframe.itertuples(index=False, name=None):
+        cells: list[str] = []
+        for value in row:
+            raw = str(value)
+            if incompatible.search(raw):
+                # Release normalized text before building the full HTML representation.
+                rows.clear()
+                cells.clear()
+                return render()
+            if text := " ".join(raw.split()):
+                cells.append(text)
+        if cells:
+            rows.append(" ".join(cells))
+    return "\n\n".join(rows)
 
 
 def read_delimited_text(
