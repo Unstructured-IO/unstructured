@@ -2485,7 +2485,18 @@ def test_partition_docx_renders_korean_letter_number_formats(
         ),
         ("hindiConsonants", 304, ["\u0914" * 17 + ".", "\u0905.", "\u0906.", "\u0907."]),
         ("hindiNumbers", 1, ["\u0967.", "\u0968.", "\u0969.", "\u096a."]),
+        ("hindiNumbers", 5, ["\u096b.", "\u096c.", "\u096d.", "\u096e."]),
         ("hindiNumbers", 9, ["\u096f.", "\u0967\u0966.", "\u0967\u0967.", "\u0967\u0968."]),
+        (
+            "hindiNumbers",
+            99,
+            [
+                "\u096f\u096f.",
+                "\u0967\u0966\u0966.",
+                "\u0967\u0966\u0967.",
+                "\u0967\u0966\u0968.",
+            ],
+        ),
     ],
 )
 def test_partition_docx_renders_hindi_number_formats(
@@ -2501,6 +2512,48 @@ def test_partition_docx_renders_hindi_number_formats(
     assert [e.text for e in elements] == [
         f"{label} मद {n}" for n, label in enumerate(expected_labels)
     ]
+
+
+@pytest.mark.parametrize(
+    ("num_fmt", "letters"),
+    [
+        (
+            "hindiVowels",
+            "\u0915 \u0916 \u0917 \u0918 \u0919 \u091a \u091b \u091c "
+            "\u091d \u091e \u091f \u0920 \u0921 \u0922 \u0923 \u0924 "
+            "\u0925 \u0926 \u0927 \u0928 \u0929 \u092a \u092b \u092c "
+            "\u092d \u092e \u092f \u0930 \u0931 \u0932 \u0933 \u0934 "
+            "\u0935 \u0936 \u0937 \u0938 \u0939",
+        ),
+        (
+            "hindiConsonants",
+            "\u0905 \u0906 \u0907 \u0908 \u0909 \u090a \u090b \u090c "
+            "\u090d \u090e \u090f \u0910 \u0911 \u0912 \u0913 \u0914 "
+            "\u0905\u0902 \u0905\u0903",
+        ),
+    ],
+)
+def test_partition_docx_renders_every_hindi_letter_in_order(tmp_path, num_fmt: str, letters: str):
+    # -- the complete sequences, as Word shows them --
+    expected_labels = letters.split()
+    numbering_xml = _single_definition_numbering(_lvl_xml(0, num_fmt, "%1."))
+    path = _numbered_docx(
+        tmp_path, [("item", 1, 0)] * len(expected_labels), numbering_xml=numbering_xml
+    )
+
+    elements = partition_docx(path)
+
+    assert [e.text for e in elements] == [f"{label}. item" for label in expected_labels]
+
+
+def test_partition_docx_leaves_out_a_hindi_letter_label_for_zero(tmp_path):
+    # -- there is no letter for 0, so only the next item gets a label --
+    numbering_xml = _single_definition_numbering(_lvl_xml(0, "hindiVowels", "%1.", start=0))
+    path = _numbered_docx(tmp_path, [("item", 1, 0), ("item", 1, 0)], numbering_xml=numbering_xml)
+
+    elements = partition_docx(path)
+
+    assert [e.text for e in elements] == ["item", "\u0915. item"]
 
 
 def test_partition_docx_renders_hindi_numbers_inside_a_nested_label(tmp_path):
