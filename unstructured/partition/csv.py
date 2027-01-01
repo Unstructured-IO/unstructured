@@ -990,11 +990,13 @@ def _delimiter_below_title(sample: str, is_complete: bool) -> str | None:
 
     - the first row is a header of three or more plain names, as in "name,qty,price", or
     - the delimiter is not a comma, and each column holds only values such as "1,5 EUR" or only
-      plain names, with at least one column of values, as in "Stift;1,5;2,50".
+      plain names, with at least one column of values, as in "Stift;1,5;2,50". With only two
+      columns a value has to hold a comma, as in "1,5;2,50", so that "1;2" stays one column.
 
     A table of bare numbers split by commas cannot be told from grouped numbers, so it stays one
-    column. Unless `is_complete`, the sample can end partway through its last line, which is then
-    not looked at.
+    column. Quoted cells are masked in the sample and count as names, so this rule does not split
+    quoted decimals; a table of them relies on the whole-file sniff. Unless `is_complete`, the
+    sample can end partway through its last line, which is then not looked at.
     """
     text = _normalize_line_endings(_delimiter_sample(sample))
     lines = text.split("\n") if is_complete else text.split("\n")[:-1]
@@ -1015,7 +1017,15 @@ def _delimiter_below_title(sample: str, is_complete: bool) -> str | None:
         columns = [
             (all(map(_is_value, column)), all(map(_is_name, column))) for column in zip(*rows)
         ]
-        if all(values or names for values, names in columns) and any(v for v, _ in columns):
+        if not all(values or names for values, names in columns):
+            continue
+        value_columns = [column for column, (values, _) in zip(zip(*rows), columns) if values]
+        # -- one separator per line needs a decimal comma as evidence, or "1;2" would split --
+        if len(rows[0]) == 2 and not any(
+            "," in cell for column in value_columns for cell in column
+        ):
+            continue
+        if value_columns:
             return delimiter
     return None
 

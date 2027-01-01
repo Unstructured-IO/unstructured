@@ -2219,3 +2219,23 @@ def test_partition_csv_labels_the_columns_from_a_title_line_when_including_the_h
 
     assert table.text.startswith("Sales report Unnamed: 1 Unnamed: 2")
     assert "name qty price" in table.text
+
+
+@pytest.mark.parametrize("end", ["\n", ""])
+@pytest.mark.parametrize("delimiter", [";", "|", "\t"])
+def test_partition_csv_keeps_one_column_of_pairs_below_a_title(delimiter: str, end: str):
+    content = f"Versions\n1{delimiter}2\n3{delimiter}4{end}"
+
+    (table,) = partition_csv(file=io.BytesIO(content.encode()))
+
+    assert table.metadata.text_as_html.count("<td>") == 3
+
+
+def test_partition_csv_splits_quoted_decimals_below_a_title():
+    # -- the whole-file sniff decides this one: the title rule sees the quoted cells masked --
+    content = b'Werte\n"1,5";"2,50"\n"3,0";"4,00"\n'
+
+    (table,) = partition_csv(file=io.BytesIO(content))
+
+    assert "<tr><td>1,5</td><td>2,50</td></tr>" in table.metadata.text_as_html
+    assert "<tr><td>3,0</td><td>4,00</td></tr>" in table.metadata.text_as_html
