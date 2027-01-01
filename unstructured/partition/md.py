@@ -354,15 +354,20 @@ class _NestedListIndenter(Preprocessor):
                 or is_rule
                 or re.match(r"#{1,6}(?: |$)|>", text)
             )
-            # Python-Markdown recognizes a setext underline only on the second line
-            # of a block. After a longer paragraph, solid dashes start an outer rule.
-            is_shifted_setext = (
-                after_shift and is_underline and len(indented) >= 2 and not indented[-2].strip()
+            # A blank inserted before a nested item separates it for Python-Markdown,
+            # but does not make it the first line of a heading in the source.
+            after_inserted_blank = (
+                is_underline and i >= 2 and lines[i - 2].strip() != "" and not indented[-2].strip()
             )
+            is_shifted_setext = after_shift and is_underline and i >= 2 and not lines[i - 2].strip()
             if (
                 after_shift
                 and column == 0
-                and (text.startswith(("#", ">")) or (is_rule and not is_shifted_setext))
+                and (
+                    text.startswith(("#", ">"))
+                    or (is_rule and not is_shifted_setext)
+                    or after_inserted_blank
+                )
             ):
                 indented.append("")
                 is_after_blank = True

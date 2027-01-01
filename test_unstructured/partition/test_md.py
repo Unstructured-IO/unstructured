@@ -2031,6 +2031,20 @@ def test_shifted_setext_heading_ends_before_outer_text(start: str, underline: st
     assert body.metadata.parent_id == title.id
 
 
+@pytest.mark.parametrize("start", ["  para", "      code"])
+@pytest.mark.parametrize(("underline", "expected"), [("---", "body"), ("===", "=== body")])
+def test_inserted_separator_does_not_turn_a_nested_item_into_a_heading(
+    start: str, underline: str, expected: str
+):
+    text = f"- a\n\n{start}\n  - b\n{underline}\nbody"
+    parent, previous, child, following = partition_md(text=text, languages=[""])
+    assert previous.metadata.parent_id == parent.id
+    assert (child.category, child.text, child.metadata.category_depth) == ("ListItem", "b", 2)
+    assert child.metadata.parent_id == parent.id
+    assert (following.category, following.text) == ("UncategorizedText", expected)
+    assert following.metadata.parent_id is None
+
+
 @pytest.mark.parametrize("tail", ["lazy", "===", "---"])
 def test_shifted_paragraph_keeps_continuation(tail: str):
     from unstructured.partition import md
