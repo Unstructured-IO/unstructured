@@ -1,10 +1,8 @@
 from __future__ import annotations
 
 import contextlib
-import shutil
-import tempfile
 from functools import partial
-from typing import IO, Any, Iterator, Optional, cast
+from typing import IO, Any, Iterator, Optional
 
 from unstructured.chunking import add_chunking_strategy
 from unstructured.common.html_table import HtmlTable
@@ -15,7 +13,12 @@ from unstructured.partition.common.common import (
     rewind_if_spooled,
 )
 from unstructured.partition.common.metadata import apply_metadata, get_last_modified_date
-from unstructured.partition.csv import dataframe_to_html, open_file_path, read_delimited_table
+from unstructured.partition.csv import (
+    _spooled_copy,
+    dataframe_to_html,
+    open_file_path,
+    read_delimited_table,
+)
 from unstructured.telemetry import partition_runtime_telemetry
 
 DETECTION_ORIGIN: str = "tsv"
@@ -44,7 +47,8 @@ def partition_tsv(
         its address as `url` to `partition()`.
     file
         A file-like object using "rb" mode --> open(filename, "rb"). Exactly one of `filename`
-        and `file` must be provided.
+        and `file` must be provided. For a non-seekable stream, a read that returns `None`
+        raises `ValueError` and a read that raises `BlockingIOError` propagates it.
     encoding
         An explicit encoding is used to decode the file. If omitted, detection is best-effort.
         Malformed UTF-8 may decode as a legacy encoding with a warning. Pass `encoding="utf-8"`
@@ -115,10 +119,6 @@ def _rereadable(file: IO[bytes]) -> Iterator[IO[bytes]]:
     if seekable:
         yield file
         return
-    with tempfile.SpooledTemporaryFile(max_size=_SPOOL_MAX_MEMORY_BYTES) as copy:
-        shutil.copyfileobj(file, copy)
+    with _spooled_copy(file) as copy:
         copy.seek(0)
-        yield cast(IO[bytes], copy)
-
-
-_SPOOL_MAX_MEMORY_BYTES = 64 * 1024 * 1024
+        yield copy
