@@ -917,6 +917,366 @@ def test_partition_email_reads_a_declared_encoding_as_its_superset_only_in_HTML_
     assert [e.text for e in elements if e.metadata.filename == f"notes.{subtype}"] == [expected]
 
 
+@pytest.mark.parametrize(
+    ("subtype", "charset"), [("xml", "iso-8859-1"), ("xml", "utf-16"), ("plain", "windows-1252")]
+)
+def test_partition_email_respects_the_charset_of_an_xml_attachment(subtype: str, charset: str):
+    """A MIME charset and a matching XML declaration must not decode the attachment twice."""
+    msg = EmailMessage()
+    msg.set_content("* Invoice attached")
+    # -- place the item beyond the XML parser's first 32 KiB read --
+    xml = (
+        f'<?xml version="1.0" encoding="{charset}"?>'
+        f"<invoice>{' ' * 40_000}<item>* Café</item></invoice>"
+    )
+    msg.add_attachment(
+        xml.encode(charset), maintype="text", subtype=subtype, filename="invoice.xml"
+    )
+    next(msg.iter_attachments()).set_param("charset", charset)
+    msg.add_attachment("* Receipt", filename="note.txt")
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()))
+
+    assert [e.text for e in elements] == ["Invoice attached", "Café", "Receipt"]
+
+    with_tags = partition_email(file=io.BytesIO(msg.as_bytes()), xml_keep_tags=True)
+    assert with_tags[1].text == xml
+
+
+def test_partition_email_does_not_apply_the_source_encoding_to_transcoded_text():
+    """The source encoding describes the attachment before MIME decoding."""
+    msg = EmailMessage()
+    msg.add_attachment("* Café", charset="windows-1252", filename="items.txt")
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()), encoding="windows-1252")
+
+    assert [e.text for e in elements] == ["Café"]
+
+
+@pytest.mark.parametrize(
+    ("subtype", "filename", "template", "charset"),
+    [
+        ("plain", "notes.txt", "{text}", "iso-2022-jp"),
+        ("plain", "notes.txt", "{text}", "utf-16-le"),
+        (
+            "html",
+            "notes.html",
+            '<html><head><meta charset="iso-2022-jp"></head><body><p>{text}</p></body></html>',
+            "iso-2022-jp",
+        ),
+        (
+            "xml",
+            "notes.xml",
+            '<?xml version="1.0" encoding="iso-2022-jp"?><note>{text}</note>',
+            "iso-2022-jp",
+        ),
+        (
+            "xml",
+            "notes.xml",
+            '<?xml version="1.0" encoding="utf-16"?><note>{text}</note>',
+            "utf-16-le",
+        ),
+    ],
+    ids=["iso-2022-jp-txt", "utf-16-txt", "iso-2022-jp-html", "iso-2022-jp-xml", "utf-16-xml"],
+)
+def test_partition_email_detects_the_encoding_of_text_that_is_valid_utf_8_by_chance(
+    subtype: str, filename: str, template: str, charset: str
+):
+    """With no MIME charset, ISO-2022-JP and UTF-16 bytes are attached as they are."""
+    text = "The meeting is moved to Friday." if charset == "utf-16-le" else "会議は金曜日です。"
+    msg = EmailMessage()
+    msg.set_content("See the attached file.")
+    msg.add_attachment(
+        template.format(text=text).encode(charset),
+        maintype="text",
+        subtype=subtype,
+        filename=filename,
+    )
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()))
+
+    assert [e.text for e in elements] == ["See the attached file.", text]
+
+
+@pytest.mark.parametrize(
+    ("text", "encoding"),
+    [
+        ("会議は金曜日です。", "iso-2022-jp"),
+        ("The meeting is moved to Friday.", "utf-16-le"),
+    ],
+)
+def test_partition_email_applies_the_specified_encoding_to_text_that_was_not_transcoded(
+    text: str, encoding: str
+):
+    msg = EmailMessage()
+    msg.add_attachment(
+        text.encode(encoding), maintype="text", subtype="plain", filename="notes.txt"
+    )
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()), encoding=encoding)
+
+    assert [e.text for e in elements] == [text]
+
+
+@pytest.mark.parametrize(
+    ("subtype", "filename", "encoding"),
+    [
+        ("xml", "note.xml", None),
+        ("plain", "note.xml", None),
+        ("xml", "note.xml", "gb2312"),
+        ("html", "note.html", "gb2312"),
+    ],
+)
+def test_partition_email_keeps_the_declared_encoding_of_text_that_was_not_transcoded(
+    subtype: str, filename: str, encoding: str | None
+):
+    """With no MIME charset, only the document says that these bytes are not "лл" in UTF-8."""
+    template = (
+        '<html><head><meta charset="gb2312"></head><body><p>{text}</p></body></html>'
+        if subtype == "html"
+        else '<?xml version="1.0" encoding="gb2312"?><note>{text}</note>'
+    )
+    msg = EmailMessage()
+    msg.add_attachment(
+        template.format(text="谢谢").encode("gb2312"),
+        maintype="text",
+        subtype=subtype,
+        filename=filename,
+    )
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()), encoding=encoding)
+
+    assert [e.text for e in elements] == ["谢谢"]
+
+
+@pytest.mark.parametrize(
+    ("subtype", "filename", "template"),
+    [
+        pytest.param(
+            "csv",
+            "items.csv",
+            "item,price\n{text},3\n",
+            marks=pytest.mark.skipif(
+                not dependency_exists("pandas"), reason="requires the csv extra"
+            ),
+        ),
+        pytest.param(
+            "tab-separated-values",
+            "items.tsv",
+            "item\tprice\n{text}\t3\n",
+            marks=pytest.mark.skipif(
+                not dependency_exists("pandas"), reason="requires the tsv extra"
+            ),
+        ),
+        ("plain", "items.txt", "{text}"),
+    ],
+)
+def test_partition_email_prefers_the_specified_encoding_to_utf_8_if_there_is_no_mime_charset(
+    subtype: str, filename: str, template: str
+):
+    """Only the caller says that these bytes are not "лл" in UTF-8."""
+    msg = EmailMessage()
+    msg.add_attachment(
+        template.format(text="谢谢").encode("gb2312"),
+        maintype="text",
+        subtype=subtype,
+        filename=filename,
+    )
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()), encoding="gb2312")
+
+    assert len(elements) == 1
+    assert "谢谢" in elements[0].text
+    if subtype != "plain":
+        assert "<td>谢谢</td>" in (elements[0].metadata.text_as_html or "")
+
+
+@pytest.mark.skipif(not dependency_exists("pandas"), reason="requires the csv extra")
+@pytest.mark.parametrize(
+    ("charset", "encoding"),
+    [
+        ("utf-8", "windows-1252"),
+        # -- the curly quote in UTF-8 is not valid GB 2312 --
+        (None, "gb2312"),
+    ],
+)
+def test_partition_email_reads_utf_8_text_if_the_specified_encoding_does_not_apply(
+    charset: str | None, encoding: str
+):
+    msg = EmailMessage()
+    msg.add_attachment(
+        "item,price\nl’été,3\n".encode("utf-8"),
+        maintype="text",
+        subtype="csv",
+        filename="items.csv",
+    )
+    if charset:
+        next(msg.iter_attachments()).set_param("charset", charset)
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()), encoding=encoding)
+
+    assert len(elements) == 1
+    assert "l’été" in elements[0].text
+
+
+def test_partition_email_prefers_the_mime_charset_to_the_xml_declaration():
+    msg = EmailMessage()
+    msg.add_attachment(
+        '<?xml version="1.0" encoding="iso-8859-1"?><note>Café</note>',
+        subtype="xml",
+        charset="utf-8",
+        filename="note.xml",
+    )
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()))
+
+    assert [e.text for e in elements] == ["Café"]
+
+
+@pytest.mark.parametrize("body", ["See the attached file.", "Voir le fichier joint, déjà signé."])
+@pytest.mark.parametrize(
+    ("content", "maintype", "subtype", "filename", "expected"),
+    [
+        (
+            '<?xml version="1.0" encoding="iso-8859-1"?><item>Café crème</item>'.encode("latin-1"),
+            "application",
+            "xml",
+            "item.xml",
+            "Café crème",
+        ),
+        (
+            "Встреча перенесена на пятницу.".encode("windows-1251"),
+            "text",
+            "plain",
+            "notes.txt",
+            "Встреча перенесена на пятницу.",
+        ),
+    ],
+    ids=["xml", "txt"],
+)
+def test_partition_email_reads_the_attachments_of_an_email_attached_as_text(
+    content: bytes, maintype: str, subtype: str, filename: str, expected: str, body: str
+):
+    """The encoding of a forwarded `.eml` file must not be applied to its own attachments."""
+    forwarded = EmailMessage()
+    forwarded["Subject"] = "Forwarded"
+    forwarded.set_content(body, cte="8bit")
+    forwarded.add_attachment(content, maintype=maintype, subtype=subtype, filename=filename)
+    msg = EmailMessage()
+    msg.set_content("See the forwarded email.")
+    msg.add_attachment(
+        forwarded.as_bytes(), maintype="text", subtype="plain", filename="forwarded.eml"
+    )
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()))
+
+    assert [e.text for e in elements] == ["See the forwarded email.", body, expected]
+
+
+@pytest.mark.parametrize("charset", ["utf-8", "utf-16-le"])
+@pytest.mark.parametrize(
+    ("filename", "content"),
+    [
+        ("data.json", '[{"type": "Title", "text": "Agenda"}]'),
+        ("data.ndjson", '{"type": "Title", "text": "Agenda"}'),
+    ],
+)
+def test_partition_email_reads_a_json_attachment_that_starts_with_a_byte_order_mark(
+    filename: str, content: str, charset: str
+):
+    msg = EmailMessage()
+    msg.set_content("See the attached file.")
+    msg.add_attachment(
+        f"\ufeff{content}".encode(charset), maintype="text", subtype="plain", filename=filename
+    )
+    next(msg.iter_attachments()).set_param("charset", charset)
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()))
+
+    assert [e.text for e in elements] == ["See the attached file.", "Agenda"]
+
+
+@pytest.mark.parametrize("filename", ["app.log", None])
+def test_partition_email_reads_a_log_that_starts_with_a_byte_order_mark_as_text(
+    filename: str | None,
+):
+    """Without the mark, its first lines look like NDJSON, which it isn't."""
+    log = (
+        '{"level": "info", "msg": "start"}\n'
+        '{"level": "info", "msg": "run"}\n'
+        "Traceback (most recent call last):\n"
+    )
+    msg = EmailMessage()
+    msg.set_content("See the attached file.")
+    msg.add_attachment(
+        f"\ufeff{log}".encode("utf-8"), maintype="text", subtype="plain", filename=filename
+    )
+    next(msg.iter_attachments()).set_param("charset", "utf-8")
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()))
+
+    assert [e.text for e in elements] == [
+        "See the attached file.",
+        " ".join(log.split("\n")).strip(),
+    ]
+
+
+def test_partition_email_reads_an_xml_attachment_that_starts_with_a_byte_order_mark():
+    """The mark must not hide the XML declaration, which still has the original encoding."""
+    msg = EmailMessage()
+    msg.set_content("See the attached file.")
+    msg.add_attachment(
+        # -- place the item beyond the XML parser's first 32 KiB read --
+        (
+            '\ufeff<?xml version="1.0" encoding="utf-16"?>'
+            f"<invoice>{' ' * 40_000}<item>Café</item></invoice>"
+        ).encode("utf-16-le"),
+        maintype="text",
+        subtype="xml",
+        filename="invoice.xml",
+    )
+    next(msg.iter_attachments()).set_param("charset", "utf-16-le")
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()))
+
+    assert [e.text for e in elements] == ["See the attached file.", "Café"]
+
+
+def test_partition_email_keeps_the_message_if_a_utf_16_xml_attachment_is_not_valid_utf_8():
+    """Its few accented letters are damaged, but the XML must not be parsed as UTF-8 and fail."""
+    msg = EmailMessage()
+    msg.set_content("See the attached file.")
+    msg.add_attachment(
+        '<?xml version="1.0" encoding="utf-16"?><note>Déjà signé hier</note>'.encode("utf-16-le"),
+        maintype="text",
+        subtype="xml",
+        filename="note.xml",
+    )
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()))
+
+    assert elements[0].text == "See the attached file."
+    assert elements[1].text.endswith("hier")
+
+
+def test_partition_email_passes_the_specified_encoding_to_an_email_attached_as_text():
+    forwarded = EmailMessage()
+    forwarded["Subject"] = "Forwarded"
+    forwarded.set_content("Voir le fichier joint, déjà signé.", cte="8bit")
+    # -- too short for its encoding to be guessed --
+    forwarded.add_attachment(
+        "Да, могу.".encode("windows-1251"), maintype="text", subtype="plain", filename="reply.txt"
+    )
+    msg = EmailMessage()
+    msg.add_attachment(
+        forwarded.as_bytes(), maintype="text", subtype="plain", filename="forwarded.eml"
+    )
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()), encoding="windows-1251")
+
+    assert [e.text for e in elements] == ["Voir le fichier joint, déjà signé.", "Да, могу."]
+
+
 def test_partition_email_does_not_retry_an_attachment_after_a_memory_error(
     monkeypatch: pytest.MonkeyPatch,
 ):
