@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import bz2
-import collections
 import csv
 import gzip
 import io
@@ -51,7 +50,6 @@ from unstructured.partition.auto import partition
 from unstructured.partition.csv import (
     _CsvPartitioningContext,
     _first_record_width,
-    _LoneCarriageReturnReader,
     _read_whole_lines,
     check_cell_count,
     partition_csv,
@@ -2058,184 +2056,31 @@ def test_partition_csv_skips_only_the_first_of_two_sep_lines():
     assert table.text == "sep=, x\n\n1 2"
 
 
-@pytest.mark.parametrize("delimiter", [",", ";", "|"])
-@pytest.mark.parametrize("gap", ["\n", "\n\n"])
-def test_partition_csv_splits_columns_below_a_title_line(delimiter: str, gap: str):
-    rows = [["name", "qty", "price"], ["pen", "1", "2"], ["ink", "3", "4"]]
-    content = "Sales report" + gap + "".join(delimiter.join(row) + "\n" for row in rows)
+@pytest.mark.parametrize("delimiter", [",", ";", "\t", "|"])
+def test_partition_csv_splits_rows_below_a_title_on_the_given_delimiter(delimiter: str):
+    text = f"Sales report\nname{delimiter}qty\npen{delimiter}2\n"
 
-    (table,) = partition_csv(file=io.BytesIO(content.encode()))
+    [table] = partition_csv(file=io.BytesIO(text.encode()), delimiter=delimiter)
 
-    assert "<tr><td>name</td><td>qty</td><td>price</td></tr>" in table.metadata.text_as_html
-    assert "<tr><td>ink</td><td>3</td><td>4</td></tr>" in table.metadata.text_as_html
-
-
-@pytest.mark.parametrize(
-    "content",
-    [
-        b"Notes\nfirst, second, and third\nred, green, and blue\n",
-        b"Name\nDoe,Jane\nRoe,Rich\n",
-        b"Title\na,b,c\nplain line\n",
-    ],
-)
-def test_partition_csv_keeps_one_column_when_the_lines_below_are_not_a_table(content: bytes):
-    (table,) = partition_csv(file=io.BytesIO(content))
-
-    assert table.metadata.text_as_html.count("<td>") == 3
+    assert table.metadata.text_as_html == (
+        "<table>"
+        "<tr><td>Sales report</td><td/></tr>"
+        "<tr><td>name</td><td>qty</td></tr>"
+        "<tr><td>pen</td><td>2</td></tr>"
+        "</table>"
+    )
 
 
-@pytest.mark.parametrize(
-    "content",
-    [b"Population\n1,234,567\n2,345,678\n", b"Total\n$1,234,567\n$2,345,678"],
-)
-def test_partition_csv_keeps_grouped_numbers_below_a_title_in_one_column(content: bytes):
-    (table,) = partition_csv(file=io.BytesIO(content))
+def test_partition_passes_delimiter_to_partition_csv(tmp_path):
+    path = tmp_path / "report.csv"
+    path.write_text("Sales report\nStift;1,5\n")
 
-    assert table.metadata.text_as_html.count("<td>") == 3
+    [table] = partition(filename=str(path), delimiter=";")
 
-
-@pytest.mark.parametrize("end", ["\n", ""])
-def test_partition_csv_keeps_decimal_commas_below_a_title(end: str):
-    content = "Bericht\nStift;1,5;2,50\nTinte;3,0;4,00" + end
-
-    (table,) = partition_csv(file=io.BytesIO(content.encode()))
-
-    assert "<tr><td>Stift</td><td>1,5</td><td>2,50</td></tr>" in table.metadata.text_as_html
-    assert "<tr><td>Tinte</td><td>3,0</td><td>4,00</td></tr>" in table.metadata.text_as_html
+    assert table.text == "Sales report\n\nStift 1,5"
 
 
-@pytest.mark.parametrize("end", ["\n", ""])
-@pytest.mark.parametrize("bytes_per_read", [1, 7, None])
-def test_partition_csv_finds_the_table_below_a_title_however_the_file_is_read(
-    end: str, bytes_per_read: int | None
-):
-    class _ShortReads(io.BytesIO):
-        def read(self, size: int | None = -1) -> bytes:
-            return super().read(bytes_per_read or size)
-
-    content = b"Sales report\nname;qty;price\npen;1;2\nink;3;4" + end.encode()
-
-    (table,) = partition_csv(file=_ShortReads(content))
-
-    assert "<tr><td>name</td><td>qty</td><td>price</td></tr>" in table.metadata.text_as_html
-    assert "<tr><td>ink</td><td>3</td><td>4</td></tr>" in table.metadata.text_as_html
-
-
-@pytest.mark.parametrize("end", ["\n", ""])
-@pytest.mark.parametrize(
-    "rows",
-    [
-        [["1,5", "2,50"], ["3,0", "4,00"]],
-        [["Stift", "1,5 EUR", "2,50 EUR"], ["Tinte", "3,0 EUR", "4,00 EUR"]],
-        [["1,5 kg", "2,50 EUR"], ["3,0 kg", "4,00 EUR"]],
-    ],
-)
-def test_partition_csv_keeps_decimal_comma_cells_whole_below_a_title(
-    rows: list[list[str]], end: str
-):
-    content = "Werte\n" + "\n".join(";".join(row) for row in rows) + end
-
-    (table,) = partition_csv(file=io.BytesIO(content.encode()))
-
-    for row in rows:
-        cells = "".join(f"<td>{cell}</td>" for cell in row)
-        assert f"<tr>{cells}</tr>" in table.metadata.text_as_html
-
-
-@pytest.mark.parametrize(
-    "content",
-    [
-        b"Weight\n1,234,567 kg\n2,345,678 kg\n",
-        b"Cost\nINR 1,234,567\nINR 2,345,678",
-        b"Area\nTotal: 1,234,567.5 m2\nTotal: 2,345,678.5 m2\n",
-    ],
-)
-def test_partition_csv_keeps_grouped_numbers_with_units_in_one_column(content: bytes):
-    (table,) = partition_csv(file=io.BytesIO(content))
-
-    assert table.metadata.text_as_html.count("<td>") == 3
-
-
-def test_csv_reader_collects_its_sample_in_linear_work_over_short_reads():
-    class _CountingDeque(collections.deque):
-        visited = 0
-
-        def __iter__(self):
-            for item in super().__iter__():
-                _CountingDeque.visited += 1
-                yield item
-
-    class _OneByteAtATime(io.BytesIO):
-        def read(self, size: int | None = -1) -> bytes:
-            return super().read(1)
-
-    content = b"Sales report\n" + b"a;b;c\n" * 2000
-    reader = _LoneCarriageReturnReader(_OneByteAtATime(content), "utf-8")
-    reader._chunks = _CountingDeque()
-
-    assert reader.sniff_delimiter() == ";"
-    assert _CountingDeque.visited <= 4 * len(content)
-
-
-@pytest.mark.parametrize("end", ["\n", ""])
-@pytest.mark.parametrize(
-    "content",
-    [
-        "Notes\nCall Bob; he is out\nShip it; it is late",
-        "Notes\nred | green\nblue | black",
-        "Preise\n1,50 bis 2,50\n3,00 bis 4,00",
-        "Revenue\n2024 Q1: 1,234,567\n2024 Q2: 2,345,678",
-        "Notes\nCall Bob; he is out\nShip it; it is late\nPaid 1,500 today; thanks",
-        "Notes\nCall Bob | he is out\nPaid 1,500 today | thanks",
-        "Preise\n1,50 bis 2,50\n3,00 bis 4,00\n5,- bis 6,50",
-        # -- the trade-off: bare numbers under a title cannot be told from grouped numbers --
-        "Totals\n1,234,567\n2,345,678",
-        "Scores\n10,200,300\n40,500,600",
-    ],
-)
-def test_partition_csv_does_not_split_values_below_a_title(content: str, end: str):
-    (table,) = partition_csv(file=io.BytesIO((content + end).encode()))
-
-    html = table.metadata.text_as_html
-    assert html.count("<td>") == html.count("<tr>") == content.count("\n") + 1
-
-
-@pytest.mark.parametrize("delimiter", [",", ";", "|"])
-def test_partition_csv_splits_columns_of_a_long_table_below_a_title(delimiter: str):
-    rows = [["name", "qty", "price"]] + [["pen", "1", "2"]] * 200
-    content = "Sales report\n" + "".join(delimiter.join(row) + "\n" for row in rows)
-
-    (table,) = partition_csv(file=io.BytesIO(content.encode()))
-
-    html = table.metadata.text_as_html
-    assert html.count("<tr><td>pen</td><td>1</td><td>2</td></tr>") == len(rows) - 1
-    assert "<tr><td>name</td><td>qty</td><td>price</td></tr>" in html
-
-
-def test_partition_csv_labels_the_columns_from_a_title_line_when_including_the_header():
-    content = b"Sales report\nname,qty,price\npen,1,2\n"
-
-    (table,) = partition_csv(file=io.BytesIO(content), include_header=True)
-
-    assert table.text.startswith("Sales report Unnamed: 1 Unnamed: 2")
-    assert "name qty price" in table.text
-
-
-@pytest.mark.parametrize("end", ["\n", ""])
-@pytest.mark.parametrize("delimiter", [";", "|", "\t"])
-def test_partition_csv_keeps_one_column_of_pairs_below_a_title(delimiter: str, end: str):
-    content = f"Versions\n1{delimiter}2\n3{delimiter}4{end}"
-
-    (table,) = partition_csv(file=io.BytesIO(content.encode()))
-
-    assert table.metadata.text_as_html.count("<td>") == 3
-
-
-def test_partition_csv_splits_quoted_decimals_below_a_title():
-    # -- the whole-file sniff decides this one: the title rule sees the quoted cells masked --
-    content = b'Werte\n"1,5";"2,50"\n"3,0";"4,00"\n'
-
-    (table,) = partition_csv(file=io.BytesIO(content))
-
-    assert "<tr><td>1,5</td><td>2,50</td></tr>" in table.metadata.text_as_html
-    assert "<tr><td>3,0</td><td>4,00</td></tr>" in table.metadata.text_as_html
+@pytest.mark.parametrize("delimiter", ["", ";;", "\n", '"'])
+def test_partition_csv_rejects_a_delimiter_that_is_not_one_separator(delimiter: str):
+    with pytest.raises(ValueError, match="`delimiter` must be one character"):
+        partition_csv(file=io.BytesIO(b"a,b\n"), delimiter=delimiter)

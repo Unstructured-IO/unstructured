@@ -43,6 +43,7 @@ def partition_csv(
     encoding: str | None = None,
     include_header: bool = False,
     infer_table_structure: bool = True,
+    delimiter: str | None = None,
     **kwargs: Any,
 ) -> list[Element]:
     """Partitions Microsoft Excel Documents in .csv format into its document elements.
@@ -72,8 +73,16 @@ def partition_csv(
         I.e., rows and cells are preserved.
         Whether True or False, the "text" field is always present in any Table element
         and is the text content of the table (no structure).
+    delimiter
+        The character that separates fields, such as "," or "\\t". If omitted, it is detected
+        from the file. Pass it when detection cannot tell, such as for a table with a title line
+        above it.
     """
     exactly_one(filename=filename, file=file)
+    if delimiter is not None and (len(delimiter) != 1 or delimiter in '\r\n"'):
+        raise ValueError(
+            f"`delimiter` must be one character other than a quote or line break, got {delimiter!r}"
+        )
 
     ctx = _CsvPartitioningContext.load(file_path=filename, file=file, include_header=include_header)
 
@@ -85,7 +94,7 @@ def partition_csv(
                 encoding = detect_delimited_text_encoding(file) or "utf-8"
         dataframe = read_delimited_table(
             ctx.open,
-            delimiter=ctx.sniff_delimiter,
+            delimiter=ctx.sniff_delimiter if delimiter is None else delimiter,
             header=ctx.header,
             encoding=encoding,
             skip_sep_line=True,
@@ -635,37 +644,7 @@ class _LoneCarriageReturnReader(io.TextIOBase):
 
     def sniff_delimiter(self) -> str:
         sample = self.peek_first_non_blank_line(for_sniffing=True)
-        sample = _normalize_line_endings(sample)
-        may_be_title = sample and not any(char in sample for char in _SNIFFED_DELIMITERS)
-        if may_be_title and (delimiter := _delimiter_below_title(*self._peek_sample())):
-            return delimiter
-        return _sniff_delimiter(sample)
-
-    def _peek_sample(self) -> tuple[str, bool]:
-        """Up to `_CSV_CHUNK_CHARS` of the text ahead, and whether that is all of it.
-
-        Nothing is consumed. The sample is filled across reads, so a stream that returns a little
-        at a time gives the same sample as one that returns everything at once.
-        """
-        n_queued = sum(map(len, self._chunks)) - self._offset
-        while n_queued <= _CSV_CHUNK_CHARS:
-            n_chunks = len(self._chunks)
-            if not self._fill():
-                break
-            # -- a fill queues at most one chunk, so only that one is counted --
-            if len(self._chunks) > n_chunks:
-                n_queued += len(self._chunks[-1])
-
-        parts: list[str] = []
-        start, remaining = self._offset, _CSV_CHUNK_CHARS
-        for chunk in self._chunks:
-            end = min(len(chunk), start + remaining)
-            parts.append(self._slice(chunk, start, end))
-            remaining -= end - start
-            start = 0
-            if not remaining:
-                break
-        return self._join(parts), self._eof and n_queued <= _CSV_CHUNK_CHARS
+        return _sniff_delimiter(_normalize_line_endings(sample))
 
     def peek_first_non_blank_line(
         self,
@@ -927,12 +906,6 @@ _NUMBER_CELL = re.compile(
 # -- a comma with no space after it that is not between two digits --
 _SEPARATING_COMMA = re.compile(r",(?![\s\d])|(?<!\d),(?!\s)")
 _LETTER_OR_SPACE = re.compile(r"[^\W\d_]|\s")
-# -- a short label such as "qty" or "Unit price (EUR)", or a quoted cell, which the sample masks --
-_NAME_CELL = re.compile(r"""[^\W\d_][\w .\-/()%#&']{0,39}|"x\"""")
-# -- one number with an optional currency before it and unit after it, such as "$1,234" or "2 kg" --
-_VALUE_CELL = re.compile(
-    r"(?:[A-Z]{3} ?|[$€£¥₹] ?)?[+-]?\d+(?:[.,]\d+)*(?: ?[^\W\d_]{1,4}| ?[%°])?"
-)
 # -- a sample is about 64 KB, but its first line is kept whole however long it is --
 _NUMBER_CHECK_MAX_CHARS = 128 * 1024
 
@@ -979,63 +952,6 @@ def _delimiter_beside_numbers(sample: str) -> str | None:
             if any("," in cell for cell in cells) and all(map(_NUMBER_CELL.fullmatch, cells)):
                 return delimiter
     return None
-
-
-def _delimiter_below_title(sample: str, is_complete: bool) -> str | None:
-    """The delimiter of a table that has a title line such as "Sales report" above it.
-
-    Such a first line holds no delimiter, so the lines below it decide, and only where every one
-    of them reads as a row of the same table. They number at least two and split into as many
-    fields, with no space after a "," or ";" as prose has. Then either:
-
-    - the first row is a header of three or more plain names, as in "name,qty,price", or
-    - the delimiter is not a comma, and each column holds only values such as "1,5 EUR" or only
-      plain names, with at least one column of values, as in "Stift;1,5;2,50". With only two
-      columns a value has to hold a comma, as in "1,5;2,50", so that "1;2" stays one column.
-
-    A table of bare numbers split by commas cannot be told from grouped numbers, so it stays one
-    column. Quoted cells are masked in the sample and count as names, so this rule does not split
-    quoted decimals; a table of them relies on the whole-file sniff. Unless `is_complete`, the
-    sample can end partway through its last line, which is then not looked at.
-    """
-    text = _normalize_line_endings(_delimiter_sample(sample))
-    lines = text.split("\n") if is_complete else text.split("\n")[:-1]
-    lines = [line for line in lines if line.strip()][1:]
-    if len(lines) < 2:
-        return None
-    # -- the comma comes last: it can be part of a value in a table split by another delimiter --
-    for delimiter in (*_SNIFFED_DELIMITERS.replace(",", ""), ","):
-        rows = [line.split(delimiter) for line in lines]
-        if len(rows[0]) < 2 or any(len(row) != len(rows[0]) for row in rows):
-            continue
-        if delimiter in ",;" and any(cell[:1] == " " for row in rows for cell in row):
-            continue
-        if len(rows[0]) >= 3 and all(_is_name(cell) for cell in rows[0]):
-            return delimiter
-        if delimiter == ",":
-            continue
-        columns = [
-            (all(map(_is_value, column)), all(map(_is_name, column))) for column in zip(*rows)
-        ]
-        if not all(values or names for values, names in columns):
-            continue
-        value_columns = [column for column, (values, _) in zip(zip(*rows), columns) if values]
-        # -- one separator per line needs a decimal comma as evidence, or "1;2" would split --
-        if len(rows[0]) == 2 and not any(
-            "," in cell for column in value_columns for cell in column
-        ):
-            continue
-        if value_columns:
-            return delimiter
-    return None
-
-
-def _is_name(cell: str) -> bool:
-    return bool(_NAME_CELL.fullmatch(cell.strip()))
-
-
-def _is_value(cell: str) -> bool:
-    return bool(_VALUE_CELL.fullmatch(cell.strip()))
 
 
 def _sniff_delimiter(first_line: str) -> str:
