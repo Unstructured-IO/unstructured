@@ -2470,6 +2470,51 @@ def test_partition_docx_renders_korean_letter_number_formats(
     ]
 
 
+@pytest.mark.parametrize(
+    ("num_fmt", "start", "expected_labels"),
+    [
+        # -- Word swaps the names: "hindiVowels" shows consonants, "hindiConsonants" vowels --
+        ("hindiVowels", 1, ["\u0915.", "\u0916.", "\u0917.", "\u0918."]),
+        ("hindiVowels", 36, ["\u0938.", "\u0939.", "\u0915\u0915.", "\u0916\u0916."]),
+        ("hindiVowels", 304, ["\u091c" * 9 + ".", "\u0915.", "\u0916.", "\u0917."]),
+        ("hindiConsonants", 1, ["\u0905.", "\u0906.", "\u0907.", "\u0908."]),
+        (
+            "hindiConsonants",
+            16,
+            ["\u0914.", "\u0905\u0902.", "\u0905\u0903.", "\u0905\u0905."],
+        ),
+        ("hindiNumbers", 1, ["\u0967.", "\u0968.", "\u0969.", "\u096a."]),
+        ("hindiNumbers", 9, ["\u096f.", "\u0967\u0966.", "\u0967\u0967.", "\u0967\u0968."]),
+    ],
+)
+def test_partition_docx_renders_hindi_number_formats(
+    tmp_path, num_fmt: str, start: int, expected_labels: list[str]
+):
+    numbering_xml = _single_definition_numbering(_lvl_xml(0, num_fmt, "%1.", start=start))
+    path = _numbered_docx(
+        tmp_path, [(f"मद {n}", 1, 0) for n in range(4)], numbering_xml=numbering_xml
+    )
+
+    elements = partition_docx(path)
+
+    assert [e.text for e in elements] == [
+        f"{label} मद {n}" for n, label in enumerate(expected_labels)
+    ]
+
+
+def test_partition_docx_renders_hindi_numbers_inside_a_nested_label(tmp_path):
+    numbering_xml = _single_definition_numbering(
+        _lvl_xml(0, "hindiNumbers", "%1."), _lvl_xml(1, "hindiVowels", "%1.%2.")
+    )
+    path = _numbered_docx(
+        tmp_path, [("धारा", 1, 0), ("खंड", 1, 1), ("खंड", 1, 1)], numbering_xml=numbering_xml
+    )
+
+    elements = partition_docx(path)
+
+    assert [e.text for e in elements] == ["१. धारा", "१.क. खंड", "१.ख. खंड"]
+
+
 def test_partition_docx_renders_a_nested_label_that_refers_to_a_restarted_korean_letter(tmp_path):
     numbering_xml = _single_definition_numbering(
         _lvl_xml(0, "ganada", "%1.", start=14), _lvl_xml(1, "chosung", "%1-%2.", start=14)

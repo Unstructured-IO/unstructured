@@ -2641,6 +2641,13 @@ class _ListLabels:
         if num_fmt in _KOREAN_LETTERS and value > 0:
             # -- after the 14th letter the standard repeats letters, but Word starts over --
             return _KOREAN_LETTERS[num_fmt][(value - 1) % 14]
+        if num_fmt in _HINDI_LETTERS and value > 0:
+            # -- Word repeats the letters after the last one, and starts over after 304 --
+            letters = _HINDI_LETTERS[num_fmt]
+            repeats, idx = divmod((value - 1) % 304, len(letters))
+            return letters[idx] * (repeats + 1)
+        if num_fmt == "hindiNumbers":
+            return "".join(_DEVANAGARI_DIGITS[int(digit)] for digit in str(value))
         if num_fmt in _EAST_ASIAN_DIGITS:
             return "".join(_EAST_ASIAN_DIGITS[num_fmt][int(digit)] for digit in str(value))
         if num_fmt in _EAST_ASIAN_SEQUENCES:
@@ -2717,6 +2724,18 @@ _KOREAN_LETTERS = {
     "ganada": "가나다라마바사아자차카타파하",
     "chosung": "ㄱㄴㄷㄹㅁㅂㅅㅇㅈㅊㅋㅌㅍㅎ",
 }
+
+# -- the letters of Hindi lists. Word swaps the two names: "hindiVowels" shows the consonants क to ह
+# -- and "hindiConsonants" the vowels अ to औ, then अं and अः. --
+_HINDI_LETTERS = {
+    "hindiVowels": tuple(chr(code) for code in range(0x0915, 0x093A)),
+    "hindiConsonants": (
+        *(chr(code) for code in range(0x0905, 0x0915)),
+        "\u0905\u0902",
+        "\u0905\u0903",
+    ),
+}
+_DEVANAGARI_DIGITS = "०१२३४५६७८९"
 
 # -- formats that write a number digit by digit, with their digits 0 to 9 --
 _EAST_ASIAN_DIGITS = {
