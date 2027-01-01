@@ -1928,3 +1928,43 @@ def test_nested_indent_column_zero_heading_starts_new_section():
         ("UncategorizedText", "more about a"),
     ]
     assert elements[-1].metadata.parent_id == elements[-2].id
+
+
+@pytest.mark.parametrize("gap", ["", "\n"])
+@pytest.mark.parametrize("indent", [2, 4])
+@pytest.mark.parametrize(
+    ("block", "content"), [("```\ncode\n```", "code"), ("<div>inside</div>", "inside")]
+)
+def test_nested_indent_preserves_block_owner(gap: str, indent: int, block: str, content: str):
+    body = "\n".join(" " * indent + line for line in block.splitlines())
+    elements = partition_md(text=f"- a\n  - b\n{gap}{body}\n{gap}  - c", languages=[""])
+    assert [(e.text, e.metadata.category_depth) for e in elements] == [
+        ("a", 1),
+        ("b", 2),
+        (content, None),
+        ("c", 2),
+    ]
+    a, b, paragraph, c = elements
+    assert b.metadata.parent_id == c.metadata.parent_id == a.id
+    assert paragraph.metadata.parent_id == (b if indent == 4 else a).id
+
+
+@pytest.mark.parametrize(
+    ("tail", "category", "content"),
+    [("more about x", "UncategorizedText", "more about x"), ("- more", "ListItem", "more")],
+)
+def test_nested_indent_ignores_markers_in_table(tail: str, category: str, content: str):
+    table, after = partition_md(
+        text=f"| a | b |\n|---|---|\n| 1 | 2 |\n- x\n\n  {tail}", languages=[""]
+    )
+    assert (table.category, table.text) == ("Table", "a b 1 2 - x")
+    assert (after.category, after.text, after.metadata.parent_id) == (category, content, None)
+
+
+def test_nested_indent_recognizes_real_list_after_table():
+    table, parent, child = partition_md(
+        text="| a | b |\n|---|---|\n| 1 | 2 |\n\n- x\n\n  - more", languages=[""]
+    )
+    assert table.category == "Table"
+    assert (parent.text, child.text, child.metadata.category_depth) == ("x", "more", 2)
+    assert child.metadata.parent_id == parent.id

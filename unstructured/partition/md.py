@@ -267,15 +267,57 @@ class _NestedListIndenter(Preprocessor):
         block_indent = 0
         indented: list[str] = []
 
+        table_end = 0
+        protected_shift = 0
+        processors = self.md.parser.blockprocessors
         for i, line in enumerate(lines):
+            if i < table_end:
+                indented.append(line)
+                continue
             text = line.lstrip(" ")
             column = len(line) - len(text)
+            # A table consumes every row up to the blank, even a row starting with "- ".
+            if (
+                "|" in line
+                and column < 4
+                and i + 1 < len(lines)
+                and i not in code_indices
+                and "table" in processors
+                and processors["table"].test(etree.Element("div"), line + "\n" + lines[i + 1])
+            ):
+                end = i + 2
+                while end < len(lines) and lines[end].strip():
+                    end += 1
+                if processors["table"].test(etree.Element("div"), "\n".join(lines[i:end])):
+                    table_end = end
+                    items.clear()
+                    code_shift = None
+                    indented.append(line)
+                    continue
+
+            # The HTML preprocessor leaves the original indentation on a separate line.
+            placeholder = markdown.util.HTML_PLACEHOLDER_RE.fullmatch(line)
+            if placeholder and items and i and lines[i - 1] and not lines[i - 1].strip():
+                indented[-1] = ""
+                column = len(lines[i - 1])
+                line = " " * column + line
+            if text and (i in code_indices or placeholder):
+                if i - 1 not in code_indices or placeholder:
+                    while items and column < items[-1].content:
+                        items.pop()
+                    protected_shift = max(0, 4 * len(items) - column)
+                    if protected_shift and not is_after_blank:
+                        indented.append("")
+                if protected_shift:
+                    line = " " * protected_shift + line
+                    column += protected_shift
+                    code_shift = None
             # -- A quoted fence also starts a quote, even though we leave its lines alone.
             if self.finder.QUOTE_RE.match(line):
                 in_quote = True
             elif not text:
                 in_quote = False
-            if not text or i in code_indices:
+            if not text or i in code_indices or placeholder:
                 if text and column < 4 * len(items):
                     # -- Python-Markdown reads this line outside of the list, which ends the list --
                     items.clear()
@@ -283,7 +325,7 @@ class _NestedListIndenter(Preprocessor):
                 previous_was_item = False
                 previous_was_boundary = bool(text)
                 refused_list = False
-                is_moved_text = False
+                is_moved_text = bool(text and protected_shift)
                 indented.append(line)
                 continue
 
