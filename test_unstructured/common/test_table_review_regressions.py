@@ -512,3 +512,48 @@ def test_v2_collapsed_cell_preserves_a_trailing_literal_and_repeats_its_header(l
         rendered = fragment_fromstring(chunk.metadata.text_as_html).text_content()
         assert literal in rendered
         assert "Pb" in rendered
+
+
+@pytest.mark.parametrize("limit", [60, 5000])
+def test_collapsed_mathml_with_image_keeps_table_html_and_headers(limit):
+    row = '<tr><td><span><math><mi>x</mi></math></span></td><td><img alt="logo"/></td></tr>'
+    header = "<tr><th>Result</th><th>Image</th></tr>"
+    html = f'<body class="Document"><table>{header}{row * 16}</table></body>'
+    (table,) = ontology_to_unstructured_elements(parse_html_to_ontology(html))
+    chunks = chunk_elements([table], max_characters=limit, repeat_table_headers=True)
+    assert (len(chunks) > 1) is (limit == 60)
+    for chunk in chunks:
+        assert chunk.metadata.text_as_html
+        rendered = fragment_fromstring(chunk.metadata.text_as_html)
+        assert rendered.xpath(".//tr")[0][0].text_content().strip() == "Result"
+        assert rendered.xpath(".//tr")[1][0].text_content().strip() == "x"
+        assert "logo" in chunk.text
+
+
+@pytest.mark.parametrize("limit", [60, 5000])
+@pytest.mark.parametrize(("literal", "saved"), [("<LOQ", "Pb"), ("x<y", "Pb x")])
+def test_saved_collapsed_cell_keeps_literals_missing_from_producer_text(limit, literal, saved):
+    value = literal.replace("<", "&lt;")
+    row = f"<tr><td><span>&lt;b&gt;Pb&lt;/b&gt; {value}</span></td></tr>"
+    html = f"<table><tr><th>Result</th></tr>{row * 20}</table>"
+    table = Table("Result" + f" {saved}" * 20, metadata=ElementMetadata(text_as_html=html))
+    chunks = chunk_elements([table], max_characters=limit, repeat_table_headers=True)
+    assert (len(chunks) > 1) is (limit == 60)
+    cells = [
+        row[0].text_content().strip()
+        for chunk in chunks
+        for row in fragment_fromstring(chunk.metadata.text_as_html).xpath(".//tr")[1:]
+    ]
+    assert cells == [f"Pb {literal}"] * 20
+
+
+def test_repeated_header_uses_same_collapsed_text_as_first_chunk():
+    header = "<tr><th><span><b>Result</b></span></th></tr>"
+    rows = "<tr><td>Lead measurement</td></tr>" * 12
+    html = f'<body class="Document"><table>{header}{rows}</table></body>'
+    (table,) = ontology_to_unstructured_elements(parse_html_to_ontology(html))
+    chunks = chunk_elements([table], max_characters=65, repeat_table_headers=True)
+    assert len(chunks) > 1
+    for chunk in chunks:
+        rendered = fragment_fromstring(chunk.metadata.text_as_html)
+        assert rendered.xpath(".//tr")[0].text_content().strip() == "Result"

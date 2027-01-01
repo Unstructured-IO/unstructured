@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import html
+import re
 from functools import cached_property
 from typing import TYPE_CHECKING, Iterator, Sequence, cast
 
@@ -52,14 +53,22 @@ def _input_value_is_text(element: HtmlElement) -> bool:
     return element.get("type", "").lower() not in ("checkbox", "radio")
 
 
-def _plain_text_from_embedded_markup(text: str) -> str:
+def _plain_text_from_embedded_markup(text: str, *, preserve_literals: bool = False) -> str:
     """Use the ontology producer's plain-text interpretation of a collapsed subtree."""
     if "<" not in text or ">" not in text:
         return text
-    parsed = BeautifulSoup(text, "html.parser")
+    # Old producers used the parser reading even when it dropped a trailing "<LOQ"
+    # or "x<y". Match that reading, but protect incomplete tags when rendering.
+    markup = re.sub(r"<(?![^<>]*>)", "&lt;", text) if preserve_literals else text
+    parsed = BeautifulSoup(markup, "html.parser")
     # A literal comparison, incomplete tag or generic type is data, not a subtree.
     elements = parsed.find_all(True)
-    if not elements or any(element.name not in tags for element in elements):
+    if not elements or any(
+        element.name not in tags
+        and element.name not in ("math", "svg")
+        and element.find_parent(["math", "svg"]) is None
+        for element in elements
+    ):
         return text
     if any(
         not element.is_empty_element and f"</{element.name}>" not in text.lower()
@@ -69,12 +78,12 @@ def _plain_text_from_embedded_markup(text: str) -> str:
     return parsed.get_text()
 
 
-def _embedded_element_text(element: HtmlElement) -> str:
+def _embedded_element_text(element: HtmlElement, *, preserve_literals: bool = False) -> str:
     """Use v2's lossless reading only within the whole-table text match."""
     text = element.text or ""
     if "<" in text and (plain := element.get("data-unstructured-plain-text")) is not None:
         return plain
-    return _plain_text_from_embedded_markup(text)
+    return _plain_text_from_embedded_markup(text, preserve_literals=preserve_literals)
 
 
 def normalize_html_cell_text(
@@ -287,10 +296,6 @@ class HtmlTable:
             template.drop_tree()
         sanitize_html_tree(table)
 
-        # -- Capture source rows before interpreting or compactifying the working tree. --
-        rows = cast("list[HtmlElement]", table.xpath("./tr | ./thead/tr | ./tbody/tr | ./tfoot/tr"))
-        source_row_htmls = tuple(etree.tostring(tr, encoding=str) for tr in rows)
-
         # -- Safe ontology HTML may contain escaped markup from a collapsed subtree, while
         # -- Table.text contains its plain text. Select that interpretation, and the image-text
         # -- policy, only when the complete table agrees with the producer's complete text.
@@ -323,13 +328,20 @@ class HtmlTable:
                         if not isinstance(element.tag, str):
                             continue
                         if element.text:
-                            element.text = _embedded_element_text(element)
+                            element.text = _embedded_element_text(element, preserve_literals=True)
                         if element.tail:
-                            element.tail = _plain_text_from_embedded_markup(element.tail)
+                            element.tail = _plain_text_from_embedded_markup(
+                                element.tail, preserve_literals=True
+                            )
                 break
             else:
                 preserve_source_text = True
                 requires_text_only = True
+
+        # Repeated headers need the same text interpretation as the first chunk, but
+        # still need the source row structure before compacting the working table.
+        rows = cast("list[HtmlElement]", table.xpath("./tr | ./thead/tr | ./tbody/tr | ./tfoot/tr"))
+        source_row_htmls = tuple(etree.tostring(tr, encoding=str) for tr in rows)
 
         # -- exclude ignored row children from working HTML as well as cell-text sizing; the
         # -- original row markup remains available in `source_row_htmls` --
