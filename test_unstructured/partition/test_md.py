@@ -1718,6 +1718,38 @@ def test_nested_indent_preserves_actual_heading():
     assert [(e.category, e.text) for e in elements] == [("ListItem", "a"), ("Title", "Head")]
 
 
+@pytest.mark.parametrize("marker", ["-", "1."])
+@pytest.mark.parametrize("rule", ["***", "---", "___"])
+@pytest.mark.parametrize(
+    ("following", "category", "content", "depth"),
+    [
+        ("- b", "ListItem", "b", 2),
+        ("1. b", "ListItem", "b", 2),
+        ("more about a", "UncategorizedText", "more about a", None),
+        ("\nmore about a", "UncategorizedText", "more about a", None),
+    ],
+)
+def test_nested_indent_keeps_content_after_a_rule(
+    marker: str, rule: str, following: str, category: str, content: str, depth: int | None
+):
+    indent = " " * (len(marker) + 1)
+    body = following.replace("\n", "\n" + indent)
+    text = f"{marker} a\n{indent}{rule}\n{indent}{body}"
+    parent, child = partition_md(text=text, languages=[""])
+
+    assert (parent.category, parent.text, parent.metadata.category_depth) == ("ListItem", "a", 1)
+    assert (child.category, child.text, child.metadata.category_depth) == (category, content, depth)
+    assert child.metadata.parent_id == parent.id
+
+
+def test_nested_indent_ends_a_rule_before_an_outer_item():
+    elements = partition_md(text="- a\n  ***\n- b", languages=[""])
+    assert [(e.category, e.text, e.metadata.category_depth) for e in elements] == [
+        ("ListItem", "a", 1),
+        ("ListItem", "b", 1),
+    ]
+
+
 def test_nested_indent_rule_between_items():
     elements = partition_md(text="- a\n  - b\n  ---\n  - c", languages=[""])
     assert [(e.category, e.text) for e in elements] == [

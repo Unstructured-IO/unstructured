@@ -280,6 +280,7 @@ class _NestedListIndenter(Preprocessor):
                 indented.append(line)
                 continue
 
+            is_rule = self.BREAK_RE.match(text) is not None
             boundary = (
                 (
                     column == 0
@@ -288,7 +289,7 @@ class _NestedListIndenter(Preprocessor):
                         or (not is_after_blank and re.fullmatch(r"[=-]+[ ]*", text))
                     )
                 )
-                or self.BREAK_RE.match(text)
+                or is_rule
                 or re.match(r"#{1,6}(?: |$)|>", text)
             )
             item = None if boundary else self.ITEM_RE.match(text)
@@ -339,6 +340,16 @@ class _NestedListIndenter(Preprocessor):
                     # -- as an item of the list above it --
                     indented.append("")
                     is_after_blank = True
+                if (
+                    is_rule
+                    and column < needed
+                    and not is_after_blank
+                    and (previous_was_item or not is_moved)
+                ):
+                    # -- Start a block inside the item so the rule and what follows move together.
+                    # -- Keep a setext underline attached to an already moved paragraph.
+                    indented.append("")
+                    is_after_blank = True
                 # -- a line that goes on with a paragraph is moved only when its paragraph is --
                 is_moved = (
                     bool(items)
@@ -349,9 +360,6 @@ class _NestedListIndenter(Preprocessor):
                 if is_after_blank:
                     block_indent = needed if is_moved else 0
                 if is_moved:
-                    if previous_was_item and self.BREAK_RE.match(text) and text.startswith("-"):
-                        # -- A moved rule directly under a list marker becomes a setext heading.
-                        indented.append("")
                     shift = needed - column
                     if text.startswith("#") and not re.match(r"#{1,6}(?: |$)", text):
                         # -- One extra space keeps literal hashes out of the heading processor,
