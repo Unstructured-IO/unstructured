@@ -669,7 +669,8 @@ def test_partition_html_on_ideas_page():
         "\nwhole new fractal buds.",
     )
     assert e.metadata.emphasized_text_contents is None
-    assert e.metadata.link_urls is None
+    assert e.metadata.link_texts == ["Someone"]
+    assert e.metadata.link_urls == ["https://twitter.com/stef/status/1617222428727586816"]
     assert e.metadata.text_as_html is not None
 
 
@@ -2520,6 +2521,51 @@ def test_partition_html_grabs_links():
     assert e == Text("A lone link!")
     assert e.metadata.link_urls == ["/loner"]
     assert e.metadata.link_texts == ["A lone link!"]
+
+
+def test_partition_html_grabs_links_in_a_table():
+    html_text = (
+        "<table>\n"
+        '  <caption>From the <a href="/archive">archive</a></caption>\n'
+        "  <thead><tr><th>Report</th><th>File</th></tr></thead>\n"
+        "  <tbody>\n"
+        '    <tr><td>2025</td><td><a href="/2025.pdf">Download</a></td></tr>\n'
+        '    <tr><td>2026</td><td><a href="/2026.pdf">Download</a></td></tr>\n'
+        "  </tbody>\n"
+        "</table>\n"
+    )
+
+    (table,) = partition_html(text=html_text)
+
+    assert table == Table("From the archive Report File 2025 Download 2026 Download")
+    assert table.metadata.link_texts == ["archive", "Download", "Download"]
+    assert table.metadata.link_urls == ["/archive", "/2025.pdf", "/2026.pdf"]
+    assert "href" not in (table.metadata.text_as_html or "")
+
+
+@pytest.mark.parametrize(
+    ("cell_html", "link_texts", "link_urls"),
+    [
+        # -- the link text has normalized whitespace and includes the text of nested markup --
+        ('see <a href="/a">the <b>annual</b>\n      report</a>.', ["the annual report"], ["/a"]),
+        ('<a href="/a"> one </a>, <a href="/b">two</a>', ["one", "two"], ["/a", "/b"]),
+        # -- the text of an image is its alt text --
+        ('<a href="/a"><img src="a.png" alt="Logo"></a>', ["Logo"], ["/a"]),
+        # -- the text of a nested table is part of the cell that contains it --
+        ('<table><tr><td><a href="/a">inner</a></td></tr></table>', ["inner"], ["/a"]),
+        # -- an anchor without a URL or without text is not a link, as in a paragraph --
+        ('<a name="a">one</a> <a href="">two</a> <a href="/a"> </a>', None, None),
+        ("no link", None, None),
+    ],
+)
+def test_partition_html_records_the_links_of_a_table_cell_like_those_of_a_paragraph(
+    cell_html: str, link_texts: list[str] | None, link_urls: list[str] | None
+):
+    (table,) = partition_html(text=f"<table><tr><td>x</td><td>{cell_html}</td></tr></table>")
+
+    assert isinstance(table, Table)
+    assert table.metadata.link_texts == link_texts
+    assert table.metadata.link_urls == link_urls
 
 
 def test_partition_html_links():

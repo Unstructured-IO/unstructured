@@ -24,6 +24,7 @@ from unstructured.documents.elements import (
     Title,
 )
 from unstructured.partition.docx import partition_docx
+from unstructured.partition.html import partition_html
 
 
 def test_it_chunks_a_document_when_basic_chunking_strategy_is_specified_on_partition_function():
@@ -278,6 +279,21 @@ def test_it_chunks_the_table_text_when_the_table_html_has_no_text():
     chunks = chunk_elements([table], max_characters=80)
 
     assert [chunk.text for chunk in chunks] == ["Quarterly revenue by region"]
+
+
+def test_it_reports_table_links_without_offsets_only_when_the_table_is_not_split():
+    rows = "".join(f'<tr><td>row {i}</td><td><a href="/{i}">view</a></td></tr>' for i in range(20))
+    (table,) = partition_html(text=f"<table>{rows}</table>")
+    urls = [f"/{i}" for i in range(20)]
+
+    (whole,) = chunk_elements([table], max_characters=2000)
+    chunks = chunk_elements([table], max_characters=200)
+
+    assert whole.metadata.link_urls == urls
+    assert len(chunks) > 1
+    assert all(c.metadata.link_texts is None and c.metadata.link_urls is None for c in chunks)
+    assert chunks[0].metadata.orig_elements == [table]
+    assert table.metadata.link_urls == urls
 
 
 def test_skip_table_chunking_passes_oversized_table_through_unchanged():

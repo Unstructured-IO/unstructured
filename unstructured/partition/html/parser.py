@@ -874,6 +874,8 @@ class TableBlock(Flow):
         html_parts = ["<table>"]
         caption_texts: list[str] = []
         row_texts: list[str] = []
+        link_texts: list[str] = []
+        link_urls: list[str] = []
 
         def stands_apart(child: etree._Element) -> bool:
             """True when the text of `child` is never part of a word of the text beside it.
@@ -913,6 +915,8 @@ class TableBlock(Flow):
 
             A " " is also generated on each side of an element that stands apart, and of every
             element of MathML or KaTeX, where position rather than whitespace separates symbols.
+
+            A link that has text is added to `link_texts` and `link_urls` along the way.
             """
             if node.text:
                 yield node.text
@@ -941,25 +945,28 @@ class TableBlock(Flow):
                 elif is_element:
                     # -- comments and processing instructions contribute no text, as with
                     # -- `.itertext()`, but their tail still does
-                    yield from text_nodes(child, is_math)
+                    child_nodes = text_nodes(child, is_math)
+                    if child.tag == "a" and (url := child.get("href")):
+                        child_nodes = list(child_nodes)
+                        if link_text := _normalize_text(join_text_nodes(child_nodes)):
+                            link_texts.append(link_text)
+                            link_urls.append(url)
+                    yield from child_nodes
                 if is_apart:
                     yield " "
                 if child.tail:
                     yield child.tail
 
-        def sanitized_text_and_html(node: etree._Element, attrs: str = "") -> tuple[str, str]:
-            """Text of a cell or caption, and the tag wrapping that escaped text.
+        def join_text_nodes(node_texts: Iterable[str]) -> str:
+            """Join text nodes into the text a browser would show for them.
 
-            `attrs` contains the validated span attributes for a cell.
+            Whitespace at the edge of a text node, often HTML formatting, becomes one space and none
+            is added between nodes that have none, like a browser. Whitespace inside a node, such as
+            a line break, is kept.
             """
-            # -- a cell can contain other elements like spans etc. so we can't count on the
-            # -- text being directly below the cell. `text_nodes()` gets all of it recursively.
-            # -- Whitespace at the edge of a text node, often HTML formatting, becomes one space
-            # -- and none is added between nodes that have none, like a browser. Whitespace inside
-            # -- a node, such as a line break, is kept.
             parts: list[str] = []
             space_pending = False
-            for node_text in text_nodes(node):
+            for node_text in node_texts:
                 if stripped := node_text.strip():
                     if parts and (
                         space_pending
@@ -971,7 +978,16 @@ class TableBlock(Flow):
                     space_pending = node_text[-1].isspace()
                 else:
                     space_pending = True
-            text = "".join(parts)
+            return "".join(parts)
+
+        def sanitized_text_and_html(node: etree._Element, attrs: str = "") -> tuple[str, str]:
+            """Text of a cell or caption, and the tag wrapping that escaped text.
+
+            `attrs` contains the validated span attributes for a cell.
+            """
+            # -- a cell can contain other elements like spans etc. so we can't count on the
+            # -- text being directly below the cell. `text_nodes()` gets all of it recursively.
+            text = join_text_nodes(text_nodes(node))
 
             # -- Reconstruct the recognized tag, validated attributes, and escaped text.
             escaped_text = html.escape(text)
@@ -1044,7 +1060,10 @@ class TableBlock(Flow):
         yield Table(
             table_text,
             metadata=ElementMetadata(
-                text_as_html="".join(html_parts), page_number=self._page_number
+                link_texts=link_texts or None,
+                link_urls=link_urls or None,
+                text_as_html="".join(html_parts),
+                page_number=self._page_number,
             ),
         )
 
