@@ -1564,3 +1564,100 @@ def test_partition_md_keeps_words_and_numbers_whole_in_table_cells():
     assert table.text == "Item Price Desk, oak 20,00"
     assert table.metadata.text_as_html is not None
     assert "<td>Desk, oak</td><td>20,00</td>" in table.metadata.text_as_html
+
+
+# -- Markdown inside raw HTML containers ----------------------------------------------------------
+
+
+def _types_and_texts(text: str, **kwargs: Any) -> list[tuple[str, str]]:
+    return [(type(e).__name__, e.text) for e in partition_md(text=text, languages=[""], **kwargs)]
+
+
+@pytest.mark.parametrize("tag", ["details", "div", "DIV"])
+def test_partition_md_reads_markdown_after_a_blank_line_in_an_html_container(tag: str):
+    text = (
+        f'<{tag} align="center">\n\n# My Project\n\nA **fast** [tool](https://x.io/docs)\n\n'
+        f"- one\n- two\n\n</{tag}>\n\n## Install\n"
+    )
+
+    elements = partition_md(text=text, languages=[""])
+
+    assert [(type(e).__name__, e.text) for e in elements] == [
+        ("Title", "My Project"),
+        ("Text", "A fast tool"),
+        ("ListItem", "one"),
+        ("ListItem", "two"),
+        ("Title", "Install"),
+    ]
+    assert elements[1].metadata.link_urls == ["https://x.io/docs"]
+
+
+def test_partition_md_reads_a_table_and_a_code_block_in_a_collapsible_section():
+    text = (
+        "<details>\n<summary>Settings</summary>\n\n| Key | Value |\n|---|---|\n| port | 80 |\n\n"
+        "```yaml\n# not a heading\nport: 80\n```\n\n</details>"
+    )
+
+    title, table, code = partition_md(text=text, languages=[""])
+
+    assert (type(title).__name__, title.text) == ("Title", "Settings")
+    assert table.metadata.text_as_html == (
+        "<table><thead><tr><th>Key</th><th>Value</th></tr></thead>"
+        "<tbody><tr><td>port</td><td>80</td></tr></tbody></table>"
+    )
+    assert (type(code).__name__, code.text) == ("CodeSnippet", "# not a heading\nport: 80")
+
+
+def test_partition_md_reads_markdown_in_nested_html_containers():
+    text = (
+        "<div>\n<h1>Name</h1>\n\n**Fast** tool\n\n<details>\n\n## Usage\n\n</details>\n\n"
+        "Last *words*\n</div> and a tail"
+    )
+
+    assert _types_and_texts(text) == [
+        ("Title", "Name"),
+        ("Text", "Fast tool"),
+        ("Title", "Usage"),
+        ("Text", "Last words"),
+        ("Text", "and a tail"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected_texts"),
+    [
+        # -- no blank line, so all of it is HTML --
+        ("<div>\nsome *literal* text\n</div>", ["some *literal* text"]),
+        # -- the table goes on after the blank line --
+        ("<div><table><tr>\n\n<td>a *b*</td></tr></table></div>", ["a *b*"]),
+        # -- HTML with the indentation of a code block --
+        ("<div>\n\n    <p>some *literal* text</p>\n\n</div>", ["some *literal* text"]),
+        ("<div>\n\nIntro\n\n    <p>a *b*</p>\n\n</div>", ["Intro", "a *b*"]),
+        # -- a fence with an info string that `fenced_code` does not recognize --
+        ("<div>\n\n```js title=a.js\n# hi\n```\n\n</div>", ["```js title=a.js # hi ```"]),
+        # -- no end tag --
+        ("<div>\n\n# Hi *there*", ["# Hi *there*"]),
+        # -- a blank line in a comment or in a tag --
+        ("<div>\n<!-- a\n\nb -->\nKept\n\n</div>\n\nAfter", ["Kept", "After"]),
+        ('<div>\n<a title="a\n\nb">Kept</a>\n\n</div>\n\nAfter', ["Kept", "After"]),
+    ],
+)
+def test_partition_md_leaves_other_raw_html_as_it_is(text: str, expected_texts: list[str]):
+    assert [e.text for e in partition_md(text=text, languages=[""])] == expected_texts
+
+
+def test_partition_md_keeps_the_text_of_deeply_nested_html_containers():
+    text = "<div>\n\n" * 50 + "some text\n\n" + "</div>\n\n" * 50
+
+    assert _types_and_texts(text) == [("Text", "some text")]
+
+
+def test_partition_md_accepts_extensions_without_raw_html():
+    class NoRawHtml(Extension):
+        def extendMarkdown(self, md: markdown.Markdown) -> None:
+            md.preprocessors.deregister("html_block")
+
+    assert _types_and_texts("# Title\n\nSome text", extensions=[NoRawHtml()]) == [
+        ("Title", "Title"),
+        ("Text", "Some text"),
+    ]

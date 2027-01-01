@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import xml.etree.ElementTree as etree
+from collections import Counter
 from html import escape
 from typing import IO, Any, Optional
 
@@ -10,6 +11,7 @@ from markdown.blockparser import BlockParser
 from markdown.blockprocessors import BlockProcessor, ReferenceProcessor
 from markdown.extensions import Extension
 from markdown.preprocessors import Preprocessor
+from markdown.util import HTML_PLACEHOLDER_RE
 
 from unstructured.documents.elements import Element
 from unstructured.file_utils.encoding import read_response_text, read_txt_file
@@ -297,6 +299,93 @@ class _ListOrTableAfterTextExtension(Extension):
         )
 
 
+class _MarkdownInHtmlBlocks(Preprocessor):
+    """Reads the Markdown between the tags of a `<div>`, `<details>` or similar container.
+
+    Python-Markdown keeps a raw HTML block as it is up to its end tag, so the "# Title" of a
+    centered README header or a table in a collapsible section would stay literal text. As in
+    CommonMark and on GitHub, the raw HTML ends at the first blank line here, and Markdown follows.
+
+    The preprocessor that extracts raw HTML runs again on what is between the tags, so raw HTML in
+    there is found the same way. This repeats for a container in a container.
+
+    A container with content that could get worse when read as Markdown is left as it is.
+    """
+
+    _START = re.compile(r"<(blockquote|center|details|div|section)(?=[\s>])", re.IGNORECASE)
+    _BLANK_LINE = re.compile(r"\n[ ]*\n")
+    _TAG = re.compile(r"<(/?)([a-z][a-z0-9]*)", re.IGNORECASE)
+    # -- Content that is left as it is, because reading it as Markdown could make it worse: HTML
+    # -- that is indented like code, and a code fence that `fenced_code` did not recognize.
+    _KEEP_RAW = re.compile(
+        r"\A(?:[ ]*\n)*[ ]{4}|^[ ]*\n[ ]{4,}<|^[ >*+\-\d.)]*(?:`{3}|~{3})", re.MULTILINE
+    )
+    # -- each level reads the text in it once more, so deeper containers are left as they are --
+    _MAX_DEPTH = 8
+
+    def run(self, lines: list[str]) -> list[str]:
+        """Replace the placeholder of each container with its tags and the Markdown in it."""
+        # -- a caller's `extensions` can leave out raw HTML --
+        return self._expand(lines, 1) if "html_block" in self.md.preprocessors else lines
+
+    def _expand(self, lines: list[str], depth: int) -> list[str]:
+        """`lines` with each container in them opened, down to the maximum depth."""
+        stash = self.md.htmlStash
+        expanded: list[str] = []
+        for line in lines:
+            placeholder = HTML_PLACEHOLDER_RE.fullmatch(line)
+            index = int(placeholder[1]) if placeholder else stash.html_counter
+            block = stash.rawHtmlBlocks[index] if index < stash.html_counter else None
+            parts = self._split(block) if isinstance(block, str) else None
+            if parts is None:
+                expanded.append(line)
+                continue
+            head, content, end_tag = parts
+            stash.rawHtmlBlocks[index] = head
+            content_lines = self.md.preprocessors["html_block"].run(content.split("\n"))
+            if depth < self._MAX_DEPTH:
+                content_lines = self._expand(content_lines, depth + 1)
+            expanded += [line, "", *content_lines, "", stash.store(end_tag), ""]
+        return expanded
+
+    def _split(self, block: str) -> tuple[str, str, str] | None:
+        """The raw HTML that starts `block`, the Markdown after it and the end tag.
+
+        `None` when `block` is not a container with Markdown in it.
+        """
+        start = self._START.match(block)
+        blank_line = self._BLANK_LINE.search(block) if start else None
+        if start is None or blank_line is None:
+            return None
+        end = block.rfind("</")
+        end_tag = block[end:].rstrip()
+        if end < blank_line.end() or end_tag.lower() != f"</{start[1].lower()}>":
+            return None
+        head, content = block[: blank_line.start()], block[blank_line.end() : end]
+        if self._KEEP_RAW.search(content) or self._has_open_block(head[start.end() :]):
+            return None
+        # -- the blank line is in a comment or a tag, and the HTML goes on after it --
+        if head.rfind("<!--") > head.rfind("-->") or head.rfind("<") > head.rfind(">"):
+            return None
+        return head, content, end_tag
+
+    def _has_open_block(self, html: str) -> bool:
+        """True when a block in `html`, like a `<table>`, goes on after it."""
+        balance: Counter[str] = Counter()
+        for slash, name in self._TAG.findall(html):
+            if self.md.is_block_level(name.lower()) and name.lower() != "hr":
+                balance[name.lower()] += -1 if slash else 1
+        return any(balance.values())
+
+
+class _MarkdownInHtmlBlocksExtension(Extension):
+    """Read the Markdown in raw HTML containers right after Python-Markdown extracts them."""
+
+    def extendMarkdown(self, md: markdown.Markdown) -> None:
+        # -- after `html_block` (20), before the autolinks in the HTML that is left (19) --
+        md.preprocessors.register(_MarkdownInHtmlBlocks(md), "markdown_in_html_blocks", 19.5)
+
+
 class _RawHtmlAutolinks(Preprocessor):
     """Render autolinks in raw Markdown blocks that bypass inline parsing."""
 
@@ -468,6 +557,9 @@ def partition_md(
 
     Email and URL autolinks in raw ``details``, ``div``, ``section``, and ``blockquote`` blocks
     are extracted as visible text and links.
+
+    As on GitHub, what follows a blank line in a raw ``details``, ``div``, ``section``, ``center``
+    or ``blockquote`` block is read as Markdown.
     """
     # -- an empty document yields no elements, like the other text-based partitioners --
     if text == "" and file is None and filename is None and url is None:
@@ -511,6 +603,7 @@ def partition_md(
             _KeepFootnotesExtension(),
             *extensions,
             _ListOrTableAfterTextExtension(),
+            _MarkdownInHtmlBlocksExtension(),
             _RawHtmlAutolinksExtension(),
         ],
     )
