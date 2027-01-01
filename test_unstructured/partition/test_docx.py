@@ -2621,6 +2621,13 @@ def test_partition_docx_from_file_path_gets_last_modified_from_filesystem(mocker
     assert elements[0].metadata.last_modified == filesystem_last_modified
 
 
+def test_partition_docx_adds_last_modified_to_headers_and_footers():
+    elements = partition_docx(example_doc_path("docx-hdrftr.docx"))
+
+    assert {type(e) for e in elements} >= {Header, Footer, Text}
+    assert {e.metadata.last_modified for e in elements} == {"2023-11-20T23:15:00+00:00"}
+
+
 def test_partition_docx_from_file_gets_last_modified_None():
     with open(example_doc_path("simple.docx"), "rb") as f:
         elements = partition_docx(file=f)

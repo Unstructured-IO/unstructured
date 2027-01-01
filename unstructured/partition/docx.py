@@ -1216,6 +1216,7 @@ class _DocxPartitioner:
                     filename=self._opts.metadata_file_path,
                     header_footer_type=header_footer_type,
                     category_depth=0,
+                    last_modified=self._opts.last_modified,
                 ),
             )
 
@@ -1245,6 +1246,7 @@ class _DocxPartitioner:
                     filename=self._opts.metadata_file_path,
                     header_footer_type=header_footer_type,
                     category_depth=0,  # -- headers are always at the root level}
+                    last_modified=self._opts.last_modified,
                 ),
             )
 
