@@ -9,12 +9,13 @@ import copy
 import html
 import re
 from functools import cached_property
+from itertools import product
 from typing import TYPE_CHECKING, Iterator, Sequence, cast
 
 from bs4 import BeautifulSoup
 from lxml import etree
 from lxml.html import fragment_fromstring
-from lxml.html.defs import block_tags, tags
+from lxml.html.defs import block_tags
 from typing_extensions import TypeAlias
 
 from unstructured.documents.html_sanitization import sanitize_html_tree
@@ -61,18 +62,13 @@ def _plain_text_from_embedded_markup(text: str, *, preserve_literals: bool = Fal
     # or "x<y". Match that reading, but protect incomplete tags when rendering.
     markup = re.sub(r"<(?![^<>]*>)", "&lt;", text) if preserve_literals else text
     parsed = BeautifulSoup(markup, "html.parser")
-    # A literal comparison, incomplete tag or generic type is data, not a subtree.
+    # The producer can collapse elements outside lxml's tag list (e.g. bdi).
+    # Require an explicit closing tag for non-void elements so List<String>
+    # stays literal. The whole-table comparison below decides whether to use this reading.
     elements = parsed.find_all(True)
+    lower = text.lower()
     if not elements or any(
-        element.name not in tags
-        and element.name not in ("math", "svg")
-        and element.find_parent(["math", "svg"]) is None
-        for element in elements
-    ):
-        return text
-    if any(
-        not element.is_empty_element and f"</{element.name}>" not in text.lower()
-        for element in elements
+        not element.is_empty_element and f"</{element.name}>" not in lower for element in elements
     ):
         return text
     return parsed.get_text()
@@ -286,12 +282,18 @@ class HtmlTable:
             for row in ignored
             for child in row
         )
-        # Match the producer before removing inert row payloads, but never emit this copy.
-        policy_table = (
-            copy.deepcopy(table)
-            if has_ignored_row_content and table.xpath(".//img[@alt]")
-            else table
-        )
+        # Prefer the sanitized tree. Some saved tables counted row-level template
+        # text in the source. Keep that reading only for matching, never for output.
+        policy_tables = [table]
+        if (
+            has_ignored_row_content
+            and table.xpath(".//tr/template")
+            and table.xpath(".//img[@alt]")
+        ):
+            legacy = copy.deepcopy(table)
+            for inert in legacy.xpath(".//script | .//style | .//template[not(parent::tr)]"):
+                inert.drop_tree()
+            policy_tables.append(legacy)
         for template in table.xpath(".//template"):
             template.drop_tree()
         sanitize_html_tree(table)
@@ -314,7 +316,7 @@ class HtmlTable:
         ):
             text = "".join(source_text.split())
             policies = ((True, False), (False, False), (True, True), (False, True))
-            for include_alt, strip_markup in policies:
+            for policy_table, (include_alt, strip_markup) in product(policy_tables, policies):
                 candidate = normalize_html_cell_text(
                     policy_table,
                     add_img_alt_text=include_alt,

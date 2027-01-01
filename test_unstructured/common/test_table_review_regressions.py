@@ -557,3 +557,51 @@ def test_repeated_header_uses_same_collapsed_text_as_first_chunk():
     for chunk in chunks:
         rendered = fragment_fromstring(chunk.metadata.text_as_html)
         assert rendered.xpath(".//tr")[0].text_content().strip() == "Result"
+
+
+@pytest.mark.parametrize("chunker", [chunk_elements, chunk_by_title])
+@pytest.mark.parametrize("limit", [90, 5000])
+def test_saved_bidi_cell_and_logo_keep_headers_and_literal_types(chunker, limit):
+    header = "<tr><th>Result</th><th>Image</th><th>Value</th></tr>"
+    row = (
+        "<tr><td>&lt;b&gt;&lt;bdi&gt;x&lt;/bdi&gt;&lt;/b&gt;</td>"
+        '<td><img alt="logo"/></td><td>&lt;LOQ List&lt;String&gt;</td></tr>'
+    )
+    html = f"<table>{header}{row * 12}</table>"
+    text = "Result Image Value" + " x logo <LOQ List<String>" * 12
+    table = Table(text, metadata=ElementMetadata(text_as_html=html))
+
+    chunks = chunker([table], max_characters=limit, repeat_table_headers=True)
+
+    assert (len(chunks) > 1) is (limit == 90)
+    assert sum(chunk.text.count("logo") for chunk in chunks) == 12
+    for chunk in chunks:
+        assert chunk.text.startswith("Result Image Value ")
+        assert chunk.metadata.text_as_html
+        rendered = fragment_fromstring(chunk.metadata.text_as_html)
+        assert rendered.xpath(".//tr")[0][0].text_content().strip() == "Result"
+        for row_element in rendered.xpath(".//tr")[1:]:
+            assert row_element[0].text_content().strip() == "x"
+            assert row_element[2].text_content().strip() == "<LOQ List<String>"
+
+
+@pytest.mark.parametrize("chunker", [chunk_elements, chunk_by_title])
+@pytest.mark.parametrize("limit", [60, 5000])
+@pytest.mark.parametrize("tag", ["template", "style"])
+def test_image_policy_ignores_inert_row_and_cell_content(chunker, limit, tag):
+    row = f'<tr><td><img alt="Yes"/><{tag}>hidden</{tag}> visible</td><script>hidden</script></tr>'
+    html = f"<table><tr><th>Flag</th></tr>{row * 12}</table>"
+    table = Table("Flag" + " Yes visible" * 12, metadata=ElementMetadata(text_as_html=html))
+
+    chunks = chunker([table], max_characters=limit, repeat_table_headers=True)
+
+    assert (len(chunks) > 1) is (limit == 60)
+    assert sum(chunk.text.count("Yes") for chunk in chunks) == 12
+    assert sum(chunk.text.count("visible") for chunk in chunks) == 12
+    for chunk in chunks:
+        assert chunk.text.startswith("Flag ")
+        assert "hidden" not in chunk.text
+        assert chunk.metadata.text_as_html
+        assert "hidden" not in chunk.metadata.text_as_html
+        rendered = fragment_fromstring(chunk.metadata.text_as_html)
+        assert rendered.xpath(".//tr")[0][0].text_content().strip() == "Flag"
