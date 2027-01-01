@@ -253,6 +253,9 @@ class _NestedListIndenter(Preprocessor):
         code_indices = self.finder.code_indices(lines)
         items: list[_OpenItem] = []
         is_after_blank = True
+        previous_was_item = False
+        previous_was_boundary = False
+        refused_list = False
         # -- how far to move the lines of the indented code block that the line is in --
         code_shift: int | None = None
         is_moved = False
@@ -270,6 +273,9 @@ class _NestedListIndenter(Preprocessor):
                     # -- Python-Markdown reads this line outside of the list, which ends the list --
                     items.clear()
                 is_after_blank = not text
+                previous_was_item = False
+                previous_was_boundary = bool(text)
+                refused_list = False
                 is_moved_text = False
                 indented.append(line)
                 continue
@@ -300,6 +306,17 @@ class _NestedListIndenter(Preprocessor):
                         and (not is_moved_text or number == entry.number + 1)
                         for entry in items
                     )
+                if not items and not previous_was_boundary and starts_list:
+                    # -- The after-text splitter refuses a list with any code line in the block.
+                    # -- Do not open items for a refused split, or their continuation becomes code.
+                    if not refused_list:
+                        for j in range(i, len(lines)):
+                            if not lines[j].strip():
+                                break
+                            if _bare_line(lines[j]) in self.finder.code_lines:
+                                refused_list = True
+                                break
+                    starts_list = starts_list and not refused_list
                 if not starts_list:
                     item = None
             if item or is_after_blank or boundary:
@@ -331,13 +348,27 @@ class _NestedListIndenter(Preprocessor):
                 is_moved_text = is_moved and item is None and (is_after_blank or is_moved_text)
                 if is_after_blank:
                     block_indent = needed if is_moved else 0
-                indented.append(" " * (needed - column) + line if is_moved else line)
+                if is_moved:
+                    if previous_was_item and self.BREAK_RE.match(text) and text.startswith("-"):
+                        # -- A moved rule directly under a list marker becomes a setext heading.
+                        indented.append("")
+                    shift = needed - column
+                    if text.startswith("#") and not re.match(r"#{1,6}(?: |$)", text):
+                        # -- One extra space keeps literal hashes out of the heading processor,
+                        # -- including within a wrapped inline-code span.
+                        shift += 1
+                    line = " " * shift + line
+                indented.append(line)
                 if item and column < (items[-1].content if items else 0) + 4:
                     # -- after more than four spaces, the item starts with indented code --
                     space = len(item["space"])
                     content = column + item.end() - (space - 1 if space > 4 else 0)
                     items.append(_OpenItem(column, content, number))
             is_after_blank = False
+            previous_was_item = item is not None
+            previous_was_boundary = bool(boundary)
+            if boundary:
+                refused_list = False
 
         return indented
 

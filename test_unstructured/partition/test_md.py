@@ -1689,3 +1689,72 @@ def test_nested_indent_preserves_list_continuations(
     elements = partition_md(text=text, languages=[""])
     assert [e.metadata.category_depth for e in elements if e.category == "ListItem"] == depths
     assert [e.text for e in elements] == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "- Fixed the parser\n\n  Thanks to everyone who reported it, see\n"
+            "  #5154 for the discussion.",
+            [
+                "Fixed the parser",
+                "Thanks to everyone who reported it, see #5154 for the discussion.",
+            ],
+        ),
+        ("- a\n\n  #5154 is fixed now.", ["a", "#5154 is fixed now."]),
+        ("- a\n\n  Run `code\n  #5154 now` please.", ["a", "Run code #5154 now please."]),
+    ],
+)
+def test_nested_indent_preserves_literal_hashes(text: str, expected: list[str]):
+    elements = partition_md(text=text, languages=[""])
+    assert [e.text for e in elements] == expected
+    assert elements[0].category == "ListItem"
+    assert elements[1].category == "NarrativeText"
+
+
+def test_nested_indent_preserves_actual_heading():
+    elements = partition_md(text="- a\n\n  ## Head", languages=[""])
+    assert [(e.category, e.text) for e in elements] == [("ListItem", "a"), ("Title", "Head")]
+
+
+def test_nested_indent_rule_between_items():
+    elements = partition_md(text="- a\n  - b\n  ---\n  - c", languages=[""])
+    assert [(e.category, e.text) for e in elements] == [
+        ("ListItem", "a"),
+        ("ListItem", "b"),
+        ("ListItem", "c"),
+    ]
+    a, b, c = elements
+    assert [e.metadata.category_depth for e in elements] == [1, 2, 2]
+    assert b.metadata.parent_id == c.metadata.parent_id == a.id
+
+
+def test_nested_indent_keeps_setext_heading():
+    elements = partition_md(text="- a\n\n  Heading\n  ---", languages=[""])
+    assert [(e.category, e.text) for e in elements] == [("ListItem", "a"), ("Title", "Heading")]
+
+
+@pytest.mark.parametrize("body", ["- b", "- b\n- c", "- c\n- b"])
+def test_nested_indent_does_not_shift_paragraph_after_unsplit_list(body: str):
+    elements = partition_md(
+        text=f"~~~\n- b\n~~~\n\nNotes:\n{body}\n\n  more about b", languages=[""]
+    )
+    assert [e.text for e in elements][-1] == "more about b"
+    assert elements[-1].category == "UncategorizedText"
+
+
+def test_nested_indent_keeps_genuine_sibling_that_appears_in_fence():
+    elements = partition_md(
+        text="~~~\n- b\n~~~\n\n- a\n  - b\n\n    more about b\n  - c", languages=[""]
+    )
+    assert [(e.text, e.metadata.category_depth) for e in elements if e.category == "ListItem"] == [
+        ("a", 1),
+        ("b", 2),
+        ("c", 2),
+    ]
+    a, b, c = [e for e in elements if e.category == "ListItem"]
+    assert b.metadata.parent_id == c.metadata.parent_id == a.id
+    paragraph = next(e for e in elements if e.text == "more about b")
+    assert paragraph.category == "UncategorizedText"
+    assert paragraph.metadata.parent_id == b.id
