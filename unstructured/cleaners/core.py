@@ -247,7 +247,8 @@ def _split_numbered_list(first_indent: str, paragraph: str) -> list[str]:
     can also wrap right before a number, so the paragraph is kept whole unless all of its numbers
     read as one list: the first line starts with 1, every other line that starts with a list number
     has the next one, with the same mark ("." or ")") and aligned on the left or on the right with
-    the first, and no item starts in lowercase when the first one starts in uppercase.
+    the first, and no item has a lowercase first letter when that of the first one is uppercase.
+    Quotes, brackets, digits and other signs before the first letter don't count.
 
     A line without a list number belongs to the item before it. Prose right after the list, with no
     blank line between them, looks the same as a wrapped line, so it stays part of the last item.
@@ -267,15 +268,15 @@ def _split_numbered_list(first_indent: str, paragraph: str) -> list[str]:
         indent, number, mark = match.groups()
         start = len(indent)
         end = start + len(number)
-        initial = line[match.end()]
+        first_letter = next((c for c in line[match.end() :] if c.isalpha()), "")
         if not items:
             first_mark, first_start, first_end = mark, start, end
-            first_is_upper = initial.isupper()
+            first_is_upper = first_letter.isupper()
         if (
             int(number) != len(items) + 1
             or mark != first_mark
             or (start != first_start and end != first_end)
-            or (first_is_upper and initial.islower())
+            or (first_is_upper and first_letter.islower())
         ):
             return [paragraph]
         items.append([line])

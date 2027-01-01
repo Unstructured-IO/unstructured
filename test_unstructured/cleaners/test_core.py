@@ -635,6 +635,16 @@ def test_split_off_bullet_lists_keeps_a_long_wrapped_list_item_whole():
                 "See you soon.",
             ],
         ),
+        # -- an item can start with a quote or a bracket, or have no letters --
+        (
+            '1. "Seller" means the party that sells the goods\n2. (B) Buyer\n3. 2024\n',
+            ['1. "Seller" means the party that sells the goods', "2. (B) Buyer", "3. 2024"],
+        ),
+        # -- Korean has no uppercase or lowercase, so "pip" later in the item says nothing --
+        (
+            "1. 먼저 Python 설치 파일을 내려받아 실행합니다\n2. 서버에서 pip 명령을 실행합니다\n",
+            ["1. 먼저 Python 설치 파일을 내려받아 실행합니다", "2. 서버에서 pip 명령을 실행합니다"],
+        ),
         # -- sub-items without a number stay with their item --
         (
             "1. Pack these things for the trip:\n   - a tent\n   a) with poles\n2. Leave early\n",
@@ -687,6 +697,8 @@ def test_group_broken_paragraphs_splits_a_numbered_list_into_its_items(
     [
         # -- a sentence that wraps before a number --
         ["1. The two parties agree on the terms in Article", "2. of the contract."],
+        ['1. "Seller" means the party named in Article', "2. of the contract."],
+        ["1. The two parties agree on the terms in Article", "2. (b) of the contract."],
         ["1. The company was founded by two people in", "2024. The office is in Rome."],
         ["1. The price of the ticket went up to", "45. The old one was", "2. Nobody liked it."],
         ["1. The two parties agree on the terms in Article", "   2. The contract is long."],
