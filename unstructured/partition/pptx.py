@@ -603,7 +603,8 @@ def partition_pptx(
         series names and raw numeric values are read from the presentation; external workbooks
         are not opened. XY/scatter and bubble data are not interpreted as category tables.
     include_off_slide_shapes
-        If True, also include text from shapes that are mostly outside the slide.
+        If True, also include text, tables, and pictures from shapes that are mostly outside
+        the slide. Picture content is extracted only when a picture partitioner is registered.
     infer_table_structure
         If True, any Table elements that are extracted will also have a metadata field
         named "text_as_html" where the table's text content is rendered into an html string.
@@ -839,8 +840,9 @@ class _PptxPartitioner:
 
     def _iter_picture_elements(self, picture: Picture) -> Iterator[Element]:
         """Generate elements derived from the image in `picture`."""
-        if self._opts.include_image_alt_text and self._shape_is_off_slide(picture):
+        if self._shape_is_off_slide(picture):
             return
+
         # -- delegate this job to the pluggable Picture partitioner --
         PicturePartitionerCls = self._opts.picture_partitioner
         yield from PicturePartitionerCls.iter_elements(picture, self._opts)
@@ -1001,6 +1003,9 @@ class _PptxPartitioner:
 
         An empty table does not produce an element.
         """
+        if self._shape_is_off_slide(graphfrm):
+            return
+
         table = graphfrm.table
         # Covered grid cells can retain their own text, even when the merge origin is empty.
         # Read every cell in row order for plain text. Only visible cells belong in the HTML.
@@ -1200,7 +1205,9 @@ class _PptxPartitioner:
             return x >= 0 and y >= 0
         return 0 <= x <= slide_width and 0 <= y <= slide_height
 
-    def _box_is_mostly_on_slide(self, left: float, top: float, width: float, height: float) -> bool:
+    def _box_is_mostly_on_slide(
+        self, left: float, top: float, width: float, height: float, *, cap_area: bool = False
+    ) -> bool:
         """True when at least half of `(left, top, width, height)` overlaps the slide."""
         slide_width = self._presentation.slide_width
         slide_height = self._presentation.slide_height
@@ -1208,20 +1215,30 @@ class _PptxPartitioner:
             return left >= 0 and top >= 0
         visible_width = max(0.0, min(left + width, slide_width) - max(left, 0.0))
         visible_height = max(0.0, min(top + height, slide_height) - max(top, 0.0))
+        if cap_area:
+            width, height = min(width, slide_width), min(height, slide_height)
         return visible_width * visible_height >= 0.5 * width * height
 
     def _shape_is_off_slide(self, shape: BaseShape) -> bool:
         # NOTE(robinson) - avoid processing shapes that are not on the actual slide
         if self._opts.include_off_slide_shapes:
             return False
-        left, top, width, height = self._shape_slide_box(shape)
+        try:
+            left, top, width, height = self._shape_slide_box(shape)
+        except (ValueError, ArithmeticError, PythonPptxError):
+            # Malformed dimensions cannot establish that a table or picture is off-slide.
+            if isinstance(shape, Picture) or shape.has_table:
+                return False
+            raise
         # -- a shape with no position is placed at the top-left of the slide, so it is on-slide --
         if left is None or top is None:
             return False
         # -- a zero-area shape is on-slide when its origin is --
         if not width or not height:
             return not self._point_is_on_slide(left, top)
-        return not self._box_is_mostly_on_slide(left, top, width, height)
+        return not self._box_is_mostly_on_slide(
+            left, top, width, height, cap_area=isinstance(shape, Picture) or shape.has_table
+        )
 
     def _shape_slide_box(
         self, shape: BaseShape
@@ -1237,13 +1254,20 @@ class _PptxPartitioner:
         positive-area shapes by their corners through each group. Falls back to the shape's own
         coordinates when any ancestor group does not provide a valid transform, or when net
         nonuniform scaling wraps a rotated leaf or rotated inner group, preserving the previous
-        behavior for those order-sensitive cases.
+        behavior for those cases. Tables and pictures retain an unknown position.
         """
         shape_left = cast("int | None", shape.left)
         shape_top = cast("int | None", shape.top)
         shape_width = cast("int | None", shape.width)
         shape_height = cast("int | None", shape.height)
         if shape_left is None or shape_top is None:
+            return shape_left, shape_top, shape_width, shape_height
+
+        if (shape_width is not None and shape_width < 0) or (
+            shape_height is not None and shape_height < 0
+        ):
+            if isinstance(shape, Picture) or shape.has_table:
+                return None, None, shape_width, shape_height
             return shape_left, shape_top, shape_width, shape_height
 
         transforms: list[_GroupTransform] = []
@@ -1255,15 +1279,13 @@ class _PptxPartitioner:
                 break
             transform = _group_transform(parent)
             if transform is None:
+                # Local coordinates cannot prove that a table or picture is off the slide.
+                if isinstance(shape, Picture) or shape.has_table:
+                    return None, None, shape_width, shape_height
                 return shape_left, shape_top, shape_width, shape_height
             transforms.append(transform)
 
         if not transforms:
-            return shape_left, shape_top, shape_width, shape_height
-
-        if (shape_width is not None and shape_width < 0) or (
-            shape_height is not None and shape_height < 0
-        ):
             return shape_left, shape_top, shape_width, shape_height
 
         is_point = (
@@ -1272,6 +1294,11 @@ class _PptxPartitioner:
         rotation = 0.0 if is_point else shape.rotation
         normalized_rotation = rotation % 360.0
         has_rotation = abs(math.sin(math.radians(rotation))) >= 1e-9
+        fallback = (
+            (None, None, shape_width, shape_height)
+            if isinstance(shape, Picture) or shape.has_table
+            else (shape_left, shape_top, shape_width, shape_height)
+        )
         acc_scale_x, acc_scale_y = 1.0, 1.0
         for transform in transforms:
             acc_scale_x *= transform.ext_cx / transform.ch_ext_cx
@@ -1281,11 +1308,11 @@ class _PptxPartitioner:
                     # -- nonuniform scaling and an inner rotation do not commute; keep the leaf's
                     # -- own box instead of one computed in an order the group transform does not
                     # -- follow --
-                    return shape_left, shape_top, shape_width, shape_height
+                    return fallback
                 has_rotation = True
                 acc_scale_x, acc_scale_y = 1.0, 1.0
         if has_rotation and not _is_uniform_scale(acc_scale_x, acc_scale_y):
-            return shape_left, shape_top, shape_width, shape_height
+            return fallback
 
         if not shape_width or not shape_height:
             if (
@@ -1439,7 +1466,7 @@ class PptxPartitionerOptions:
 
     @cached_property
     def include_off_slide_shapes(self) -> bool:
-        """When True, include text from shapes that are mostly outside the slide."""
+        """When True, include shapes that are mostly outside the slide."""
         return self._include_off_slide_shapes
 
     def increment_page_number(self) -> Iterator[PageBreak]:
