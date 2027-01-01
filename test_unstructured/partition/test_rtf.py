@@ -8,7 +8,7 @@ from pytest_mock import MockFixture
 from test_unstructured.unit_utils import assert_round_trips_through_JSON, example_doc_path
 from unstructured.chunking.title import chunk_by_title
 from unstructured.documents.elements import Table, Title
-from unstructured.partition.rtf import partition_rtf
+from unstructured.partition.rtf import _decode_rtf_text, partition_rtf
 
 
 def test_partition_rtf_from_filename():
@@ -96,6 +96,53 @@ def test_partition_rtf_reads_a_document_with_bytes_that_are_not_utf_8(
     body: bytes, expected_text: str
 ):
     assert _partition_rtf_body(body, code_page=1252, charset=204) == expected_text
+
+
+@pytest.mark.parametrize(
+    ("body", "expected_text"),
+    [
+        (rb"a\u39?' b", "a'' b"),
+        (rb"caf\u233?' b", "café' b"),
+        # -- in a Western font, which is left to pandoc --
+        (rb"\f2 'caf\'e9'", "'café'"),
+        # -- the same in a document that is not UTF-8 --
+        (b"\xe9 " + rb"a\u39?' b", "é a'' b"),
+        (b"\xe9 " + rb"caf\u233?' b", "é café' b"),
+        (b"\xe9 caf\\u233?\r' b", "é café' b"),
+        (b"\xe9 " + rb"\f1 \'ef'\'ff\'f2\'fc", "é п'ять"),
+    ],
+)
+def test_partition_rtf_reads_an_apostrophe_right_after_an_escaped_character(
+    body: bytes, expected_text: str
+):
+    # -- pandoc fails on an apostrophe right after a `\'hh` --
+    assert _partition_rtf_body(body, code_page=1252, charset=204) == expected_text
+
+
+@pytest.mark.parametrize(
+    ("body", "expected_text"),
+    [
+        # -- the character that stands in for `\uN` takes one, two, three or four bytes --
+        (r"caf\u233é and \u8217?s — Zoë", "café and ’s — Zoë"),
+        (r"\u8217’s — Zoë", "’s — Zoë"),
+        (r"\u-10179😀\u-8704😀! — Zoë", "😀! — Zoë"),
+        (r"\uc2 \u20320éé\u22909é? — Zoë", "你好 — Zoë"),
+        # -- the first byte of a two-byte character, without the second --
+        (r"\f1 \'83é — Zoë", "ƒé — Zoë"),
+    ],
+)
+def test_partition_rtf_keeps_utf_8_characters_that_are_not_escaped(body: str, expected_text: str):
+    assert _partition_rtf_body(body.encode(), code_page=1252, charset=128) == expected_text
+
+
+def test_decode_rtf_text_keeps_a_utf_8_document_valid():
+    rtf = r"{\rtf1\ansi\ansicpg932 \u233é\u8217’ \'83é\'83😀 \'83\u233é Zoë\par}".encode()
+    assert _decode_rtf_text(rtf).decode() == (r"{\rtf1\ansi\ansicpg1252 é’ ƒéƒ😀 ƒé Zoë\par}")
+
+
+def test_decode_rtf_text_returns_a_document_without_escapes_as_it_is():
+    rtf = rb"{\rtf1\ansi\ansicpg1251\uc1 {\ul Plain} text\par}"
+    assert _decode_rtf_text(rtf) is rtf
 
 
 def test_partition_rtf_does_not_add_the_name_of_a_style_to_the_text():
