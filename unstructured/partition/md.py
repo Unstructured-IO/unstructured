@@ -339,13 +339,16 @@ class _NestedListIndenter(Preprocessor):
                     starts_list = not refused_list
                 if not starts_list:
                     item = None
+            is_sibling = False
             if item or is_after_blank or boundary:
                 while items and column < items[-1].content:
-                    items.pop()
+                    previous = items.pop()
+                    is_sibling = item is not None and previous.marker == column
 
             needed = 4 * len(items)
             if (
                 items
+                and not is_sibling
                 and column >= items[-1].content + 4
                 and (is_after_blank or code_shift is not None)
             ):
@@ -353,12 +356,15 @@ class _NestedListIndenter(Preprocessor):
                     code_shift = max(0, needed + 4 - column)
                 indented.append(" " * code_shift + line)
             else:
-                code_shift = None
-                if item and not is_after_blank and (is_moved_text or needed < block_indent):
-                    # -- Python-Markdown would read the item as text of the paragraph above it or
-                    # -- as an item of the list above it --
+                if (
+                    item
+                    and not is_after_blank
+                    and (code_shift is not None or is_moved_text or needed < block_indent)
+                ):
+                    # -- Separate the item from the preceding code, paragraph or deeper list. --
                     indented.append("")
                     is_after_blank = True
+                code_shift = None
                 if (
                     is_rule
                     and column < needed
@@ -377,7 +383,7 @@ class _NestedListIndenter(Preprocessor):
                 )
                 is_moved_text = is_moved and item is None and (is_after_blank or is_moved_text)
                 if is_after_blank:
-                    block_indent = needed if is_moved else 0
+                    block_indent = needed if is_moved or is_sibling else 0
                 if is_moved:
                     shift = needed - column
                     if text.startswith("#") and not re.match(r"#{1,6}(?: |$)", text):
@@ -386,7 +392,9 @@ class _NestedListIndenter(Preprocessor):
                         shift += 1
                     line = " " * shift + line
                 indented.append(line)
-                if item and column < (items[-1].content if items else 0) + 4:
+                # -- Without a blank, a marker in the next four-column band can start a
+                # -- nested list. Remember its column so a loose sibling is not treated as code.
+                if item and column < needed + 4:
                     # -- after more than four spaces, the item starts with indented code --
                     space = len(item["space"])
                     content = column + item.end() - (space - 1 if space > 4 else 0)

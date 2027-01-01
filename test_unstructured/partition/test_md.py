@@ -1832,3 +1832,58 @@ def test_nested_indent_scans_each_block_once(mocker: MockFixture):
     md._NestedListIndenter(parser, finder).run(lines)
 
     assert scan.call_count <= len(lines)
+
+
+@pytest.mark.parametrize("gap", ["\n", "\n\n"])
+@pytest.mark.parametrize("indent", ["", "  "])
+@pytest.mark.parametrize("continuation", ["", "\n        - still code"])
+def test_nested_indent_separates_item_after_code(gap: str, indent: str, continuation: str):
+    text = f"- a\n  - b\n\n        make build{continuation}{gap}{indent}- c"
+    a, b, code, c = partition_md(text=text, languages=[""])
+
+    assert (a.category, a.text, a.metadata.category_depth, a.metadata.parent_id) == (
+        "ListItem",
+        "a",
+        1,
+        None,
+    )
+    assert (b.category, b.text, b.metadata.category_depth, b.metadata.parent_id) == (
+        "ListItem",
+        "b",
+        2,
+        a.id,
+    )
+    expected = "make build\n- still code" if continuation else "make build"
+    assert (code.category, code.text, code.metadata.parent_id) == ("CodeSnippet", expected, b.id)
+    assert (c.category, c.text, c.metadata.category_depth, c.metadata.parent_id) == (
+        "ListItem",
+        "c",
+        2 if indent else 1,
+        a.id if indent else None,
+    )
+
+
+def test_nested_indent_keeps_loose_siblings_at_six_spaces():
+    a, b, c = partition_md(text="- a\n      - b\n\n      - c", languages=[""])
+    assert [(e.category, e.text, e.metadata.category_depth) for e in (a, b, c)] == [
+        ("ListItem", "a", 1),
+        ("ListItem", "b", 2),
+        ("ListItem", "c", 2),
+    ]
+    assert b.metadata.parent_id == c.metadata.parent_id == a.id
+
+
+def test_nested_indent_returns_to_outer_list_after_loose_siblings():
+    a, b, c, d = partition_md(text="- a\n      - b\n\n      - c\n- d", languages=[""])
+    assert b.metadata.parent_id == c.metadata.parent_id == a.id
+    assert (d.category, d.text, d.metadata.category_depth, d.metadata.parent_id) == (
+        "ListItem",
+        "d",
+        1,
+        None,
+    )
+
+
+def test_nested_indent_keeps_six_space_code_after_a_blank():
+    a, code = partition_md(text="- a\n\n      - b\n      - c", languages=[""])
+    assert (code.category, code.text, code.metadata.parent_id) == ("CodeSnippet", "- b\n- c", a.id)
