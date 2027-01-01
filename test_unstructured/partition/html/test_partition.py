@@ -2548,6 +2548,25 @@ def test_partition_html_links():
     assert e.metadata.link_urls == ["/wiki/parrots", "/wiki/dogs"]
 
 
+@pytest.mark.parametrize("marker", ["¶", "#", "\uf0c1"])
+def test_partition_html_leaves_out_the_permalink_markers_of_documentation_pages(marker: str):
+    permalink = f'<a class="headerlink" href="#install" title="Link to this heading">{marker}</a>'
+
+    title, table = partition_html(
+        text=(
+            f"<h1>Install{permalink}</h1>"
+            f"<table><caption><span>Options</span>{permalink}</caption><tr><td>a</td></tr></table>"
+        )
+    )
+
+    assert title == Title("Install")
+    assert title.metadata.link_urls is None
+    assert table.text == "Options a"
+    assert table.metadata.text_as_html == (
+        "<table><caption>Options</caption><tr><td>a</td></tr></table>"
+    )
+
+
 # -- .metadata.text_as_html ----------------------------------------------------------------------
 
 
