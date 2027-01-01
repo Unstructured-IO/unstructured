@@ -1004,17 +1004,12 @@ def test_fast_keeps_upward_rotated_table_headings_in_order(cells, expected):
     assert [e.text for e in elements] == expected
 
 
-@pytest.mark.parametrize("depth", [1, 2])
-@pytest.mark.parametrize(
-    ("matrix", "expected"),
-    [("0 1 -1 0", "Order Bill"), ("0 -1 1 0", "Order Bill"), ("1 0 0 1", "OrderBBill")],
-)
-def test_fast_text_in_form(depth, matrix, expected):
-    writer = _writer_with_pages(f"q {matrix} 80 250 cm /Label Do Q".encode())
+def _form_pdf(content: bytes, depth: int, page_content: bytes = b"/Label Do") -> bytes:
+    """Create a one-page PDF that draws the supplied text operators through nested forms."""
+    writer = _writer_with_pages(page_content)
     page = writer.pages[0]
     resources = page["/Resources"]
-    # A gap before an overprinted B, followed by a line outside the page.
-    content = b"BT /F1 12 Tf 10 20 Td [(Order) -300 (B) 657 (Bill)] TJ 0 750 Td (Hidden) Tj ET"
+    content = b"BT /F1 12 Tf " + content + b" ET"
     for _ in range(depth):
         form = _flate_stream(content)
         form[NameObject("/Subtype")] = NameObject("/Form")
@@ -1023,9 +1018,92 @@ def test_fast_text_in_form(depth, matrix, expected):
         objects = DictionaryObject({NameObject("/Label"): writer._add_object(form)})
         resources = DictionaryObject({NameObject("/XObject"): objects})
         content = b"/Label Do"
-    page[NameObject("/Resources")] = resources
-    elements = pdf.partition_pdf(file=io.BytesIO(_pdf_bytes(writer)), strategy="fast")
-    assert [e.text for e in elements] == [expected]
+    page[NameObject("/Resources")] = DictionaryObject({**page["/Resources"], **resources})
+    return _pdf_bytes(writer)
+
+
+@pytest.mark.parametrize("depth", [1, 2])
+@pytest.mark.parametrize("matrix", ["0 1 -1 0", "0 -1 1 0", "1 0 0 1"])
+def test_fast_text_in_form(depth, matrix):
+    # A gap before an overprinted B, followed by a line outside the page.
+    content = b"10 20 Td [(Order) -300 (B) 657 (Bill)] TJ 0 750 Td (Hidden) Tj"
+    data = _form_pdf(content, depth, page_content=f"q {matrix} 80 250 cm /Label Do Q".encode())
+    elements = pdf.partition_pdf(file=io.BytesIO(data), strategy="fast")
+    assert [e.text for e in elements] == ["Order Bill"]
+
+
+@pytest.mark.parametrize("depth", [1, 2])
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        pytest.param(
+            b"72 700 Td (Either party may end this agreement with) Tj"
+            b" 0 -14 Td (sixty days of written notice.) Tj"
+            b" 0 -40 Td (Fees) Tj"
+            b" 0 -40 Td (The customer pays 1,200 euros each month.) Tj",
+            [
+                "Either party may end this agreement with sixty days of written notice.",
+                "Fees",
+                "The customer pays 1,200 euros each month.",
+            ],
+            id="paragraphs",
+        ),
+        pytest.param(
+            b"72 700 Td (Press ) Tj 0 1 -1 0 116 700 Tm (>) Tj"
+            b" 1 0 0 1 120 700 Tm ( to continue) Tj",
+            ["Press > to continue"],
+            id="rotated-glyph",
+        ),
+        pytest.param(
+            b"0 1 -1 0 80 600 Tm (Keep this side up) Tj 0 1 -1 0 94 600 Tm (and keep it dry) Tj",
+            ["Keep this side up and keep it dry"],
+            id="rotated-lines",
+        ),
+    ],
+)
+def test_fast_partitions_text_in_form_like_text_on_page(depth, content, expected):
+    """A form, such as a page that was stamped onto another, holds lines and paragraphs too."""
+
+    def partition(data: bytes):
+        elements = pdf.partition_pdf(file=io.BytesIO(data), strategy="fast")
+        return [(type(e), e.text, e.metadata.coordinates.points) for e in elements]
+
+    on_page = partition(_text_pdf(content))
+
+    in_form = partition(_form_pdf(content, depth))
+
+    assert [text for _, text, _ in in_form] == expected
+    assert in_form == on_page
+
+
+def test_fast_reads_columns_in_order_under_a_heading_in_a_form():
+    """The heading's box must not cover the page, or the columns are read across."""
+    left = [b"We measure our carbon", b"footprint every year and", b"publish the result."]
+    right = [b"We buy clean energy for", b"every office and every", b"data center we run."]
+    columns = b"BT /F1 12 Tf 20 TL 72 600 Td (%b) Tj T* (%b) Tj T* (%b) Tj" % tuple(left)
+    columns += b" 260 46 Td (%b) Tj T* (%b) Tj T* (%b) Tj ET /Label Do" % tuple(right)
+    heading = b"72 700 Td (Environmental Report) Tj"
+
+    elements = pdf.partition_pdf(
+        file=io.BytesIO(_form_pdf(heading, depth=1, page_content=columns)), strategy="fast"
+    )
+
+    text = " ".join(e.text for e in elements)
+    assert text == b" ".join([b"Environmental Report", *left, *right]).decode()
+
+
+@pytest.mark.parametrize("depth", [1, 2])
+def test_fast_keeps_text_in_a_form_in_its_sentence(depth):
+    sentence = (
+        b"BT /F1 12 Tf 72 700 Td (The fee is ) Tj ET /Label Do BT 136 700 Td (% of sales.) Tj ET"
+    )
+
+    elements = pdf.partition_pdf(
+        file=io.BytesIO(_form_pdf(b"129 700 Td (5) Tj", depth, page_content=sentence)),
+        strategy="fast",
+    )
+
+    assert [e.text for e in elements] == ["The fee is 5% of sales."]
 
 
 @pytest.mark.parametrize(
@@ -1119,9 +1197,9 @@ def test_fast_rotated_link_after_repeated_characters(matrix, rect):
 def test_partition_pdf_with_fast_neg_coordinates():
     filename = example_doc_path("pdf/negative-coords.pdf")
     elements = pdf.partition_pdf(filename=filename, url=None, strategy=PartitionStrategy.FAST)
-    assert len(elements) == 5
-    assert elements[0].metadata.coordinates.points[0][0] < 0
-    assert elements[0].metadata.coordinates.points[1][0] < 0
+    assert len(elements) == 20
+    # The form on this page starts off the page, but the text in it does not.
+    assert all(x >= 0 and y >= 0 for e in elements for x, y in e.metadata.coordinates.points)
 
 
 def test_partition_pdf_with_fast_groups_text():
