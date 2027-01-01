@@ -355,16 +355,18 @@ class DocxPartitionerOptions:
         Content python-docx would skip because a wrapper element encloses it is lifted into place
         first; see `_unwrap_nested_content()`. A link stored as a field becomes a regular hyperlink;
         see `_link_hyperlink_fields()`. A table row deleted with track changes on is removed; see
-        `_remove_deleted_rows()`. An equation is replaced with its text; see
-        `_render_equations()`. A page or column break between words becomes a line break; see
-        `_render_breaks_between_words()`.
+        `_remove_deleted_rows()`. An inserted symbol and an equation are replaced with their text;
+        see `_render_symbols()` and `_render_equations()`. A page or column break between words
+        becomes a line break; see `_render_breaks_between_words()`.
         """
         document = _load_docx_document(self._docx_file)
+        symbol_fonts = _declared_symbol_fonts(document)
         for part in document.part.package.iter_parts():
             if isinstance(part, (DocumentPart, HeaderPart, FooterPart)):
                 _link_hyperlink_fields(part)
                 _unwrap_nested_content(part.element)
                 _remove_deleted_rows(part.element)
+                _render_symbols(part.element, symbol_fonts)
                 _render_legacy_form_fields(part.element)
                 if self._skip_strikethrough:
                     _remove_struck_text(part.element)
@@ -1873,6 +1875,106 @@ def _unwrap_ruby_base(root: BaseOxmlElement) -> None:
         ]
         index = parent.index(ruby)
         parent[index : index + 1] = children
+
+
+# -- Unicode text for the characters of the fonts Word inserts symbols from, by character code --
+_SYMBOL_FONT_CHARS: dict[str, dict[int, str]] = {
+    "symbol": {
+        **dict(
+            enumerate(
+                " !∀#∃%&∋()∗+,−./0123456789:;<=>?"
+                "≅ΑΒΧΔΕΦΓΗΙϑΚΛΜΝΟΠΘΡΣΤΥςΩΞΨΖ[∴]⊥_"
+                "‾αβχδεφγηιϕκλμνοπθρστυϖωξψζ{|}∼",
+                start=0x20,
+            )
+        ),
+        **dict(
+            enumerate(
+                "€ϒ′≤⁄∞ƒ♣♦♥♠↔←↑→↓°±″≥×∝∂•÷≠≡≈…⏐⎯↵ℵℑℜ℘⊗⊕∅∩∪⊃⊇⊄⊂⊆∈∉∠∇®©™∏√⋅¬∧∨⇔⇐⇑⇒⇓◊⟨®©™∑⎛⎜⎝⎡⎢⎣⎧⎨⎩⎪",
+                start=0xA0,
+            )
+        ),
+        **dict(enumerate("⟩∫⌠⎮⌡⎞⎟⎠⎤⎥⎦⎫⎬⎭", start=0xF1)),
+    },
+    # -- check marks and boxes, bullets, numbers, and what AutoCorrect makes of "-->" and ":)" --
+    "wingdings": {
+        **dict(enumerate("☺😐☹", start=0x4A)),
+        0x6C: "●",
+        0x6E: "■",
+        0x6F: "☐",
+        0x78: "⌧",
+        **dict(enumerate("⓪①②③④⑤⑥⑦⑧⑨⑩⓿❶❷❸❹❺❻❼❽❾❿", start=0x80)),
+        0x9F: "•",
+        0xA7: "▪",
+        0xA8: "☐",
+        0xD8: "➢",
+        **dict(enumerate("←→↑↓↖↗↙↘⬅➔⬆⬇", start=0xDF)),
+        **dict(enumerate("⇦⇨⇧⇩⬄", start=0xEF)),
+        **dict(enumerate("✗✓☒☑", start=0xFB)),
+    },
+    "wingdings 2": {**dict(enumerate("✗✓🗵☑⮽☒", start=0x4F)), 0xA3: "☐"},
+}
+
+# -- other fonts whose codes are not Unicode, for a document that does not declare them as such --
+_SYMBOL_FONT_NAME_RE = re.compile(
+    r"wingdings|webdings|(?:(?:itc ?)?zapf ?)?dingbats|monotype sorts|marlett|mt extra"
+    r"|bookshelf symbol"
+)
+
+
+def _declared_symbol_fonts(document: Document) -> set[str]:
+    """Lower-case names of the fonts that the font table of `document` says are symbol fonts."""
+    fonts: set[str] = set()
+    for rel in document.part.rels.values():
+        if rel.is_external or rel.reltype != RT.FONT_TABLE:
+            continue
+        try:
+            font_table = docx_oxml_parser.parse_xml(rel.target_part.blob)
+        except etree.XMLSyntaxError:
+            continue
+        for font in font_table.iter(_W + "font"):
+            charset = font.find(_W + "charset")
+            # -- 2 is SYMBOL_CHARSET, written as "02" or "2" --
+            if charset is not None and charset.get(_W + "val", "").lstrip("0") == "2":
+                fonts.add(font.get(_W + "name", "").lower())
+    return fonts
+
+
+def _render_symbols(root: BaseOxmlElement, symbol_fonts: set[str]) -> None:
+    """Replace each `w:sym` with a `w:t` that holds the character it shows.
+
+    Word stores a character inserted from a symbol font as the font and a character code, which
+    python-docx skips. The code of a symbol font can be shifted into the Private Use Area by adding
+    0xF000. A symbol font character that has no entry in `_SYMBOL_FONT_CHARS` stays left out:
+    its code would read as an unrelated letter or digit. `symbol_fonts` are the ones the document
+    declares.
+
+    A symbol deleted or moved away with track changes on is still a `w:sym`, so it is left alone.
+    Otherwise it would show up in an inline text box, where all text is read.
+    """
+    for sym in list(root.iter(_W + "sym")):
+        if next(sym.iterancestors(_W + "del", _W + "moveFrom"), None) is not None:
+            continue
+        value = sym.get(_W + "char", "")
+        if not re.fullmatch(r"[0-9A-Fa-f]{4}", value):
+            continue
+        code = int(value, 16)
+        font = sym.get(_W + "font", "").lower()
+        if font in ("symbol mt", "symbolmt"):
+            font = "symbol"
+        if font in _SYMBOL_FONT_CHARS:
+            char = _SYMBOL_FONT_CHARS[font].get(code - 0xF000 if code >= 0xF000 else code)
+        elif (
+            font in symbol_fonts or _SYMBOL_FONT_NAME_RE.match(font) or not chr(code).isprintable()
+        ):
+            char = None
+        else:
+            char = chr(code)
+        if char is None:
+            continue
+        text = OxmlElement("w:t")
+        text.text = char
+        sym.getparent().replace(sym, text)
 
 
 def _render_equations(root: BaseOxmlElement) -> None:
