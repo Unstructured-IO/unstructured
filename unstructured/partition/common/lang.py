@@ -40,6 +40,14 @@ _ASCII_RE = re.compile(r"^[\x00-\x7F]+$")
 # -- a two- or three-letter language code followed by a script or region, like "en-US" or "pt_BR" --
 _LOCALE_TAG_RE = re.compile(r"([A-Za-z]{2,3})[-_]")
 
+# -- upper bound on a single language code/name (including regional qualifiers) to reject
+#    overlong invalid inputs before lookup or caching --
+_MAX_LANGUAGE_SPEC_LENGTH = 128
+
+# -- punctuation delimiters that can separate a language name/code from a qualifier
+#    (all Unicode whitespace characters are also treated as qualifier boundaries) --
+_QUALIFIER_DELIMITERS = frozenset("(-_,/;:[.|–—\uff08")
+
 # pytesseract.get_languages(config="") only shows user installed language packs,
 # so manually include the list of all currently supported Tesseract languages
 PYTESSERACT_LANG_CODES = [
@@ -170,6 +178,8 @@ PYTESSERACT_LANG_CODES = [
     "yid",
     "yor",
 ]
+
+_PYTESSERACT_LANG_CODES_SET = frozenset(PYTESSERACT_LANG_CODES)
 
 PYTESSERACT_TO_PADDLE_LANG_CODE_MAP = {
     "afr": "af",  # Afrikaans
@@ -320,7 +330,8 @@ def check_language_args(
     if languages:
         if "auto" not in languages:
             for i, lang in enumerate(languages):
-                languages[i] = TESSERACT_LANGUAGES_AND_CODES.get(lang.lower(), lang)
+                stripped = lang.strip()
+                languages[i] = TESSERACT_LANGUAGES_AND_CODES.get(stripped.lower(), stripped)
 
             str_languages = _clean_ocr_languages_arg(languages)
             if not str_languages:
@@ -353,6 +364,7 @@ def _convert_language_code_to_pytesseract_lang_code(lang: str) -> str:
     # if language is already tesseract langcode, return it immediately
     # this will catch the tesseract special cases equ and osd
     # NOTE(shreya): this may catch some cases of choosing between tesseract code variants for a lang
+    lang = lang.strip()
     if lang in PYTESSERACT_LANG_CODES:
         return lang
 
@@ -361,7 +373,7 @@ def _convert_language_code_to_pytesseract_lang_code(lang: str) -> str:
     if lang in PYTESSERACT_LANG_CODES:
         return lang
 
-    lang_iso639 = _get_iso639_language_object(lang)
+    lang_iso639 = _resolve_language_object(lang)
 
     # tesseract uses 3 digit codes (639-3, 639-2b, etc) as prefixes, with suffixes for orthography
     # use first 3 letters of tesseract codes for matching to standard codes
@@ -397,6 +409,64 @@ def _primary_language_subtag(lang: str) -> str:
     """
     match = _LOCALE_TAG_RE.match(lang)
     return match.group(1) if match else lang
+
+
+def _lookup_iso639_language(lang: str) -> Optional[iso639.Language]:
+    """Match a stripped language string via Tesseract names, locale subtags, or ISO 639."""
+    mapped = TESSERACT_LANGUAGES_AND_CODES.get(lang.lower(), lang)
+    return _cached_iso639_language_match(_primary_language_subtag(mapped))
+
+
+def _iter_qualified_bases(stripped: str) -> Iterator[str]:
+    """Yield candidate language prefixes before a qualifier boundary, longest first.
+
+    Runs in linear time with no regex backtracking and requires at least one
+    alphanumeric character in the trailing qualifier.
+    """
+    seen_qualifier_alnum = False
+    seen_bases: set[str] = set()
+    for i in range(len(stripped) - 1, 0, -1):
+        ch = stripped[i]
+        if ch.isalnum():
+            seen_qualifier_alnum = True
+            continue
+        if not seen_qualifier_alnum or not (ch.isspace() or ch in _QUALIFIER_DELIMITERS):
+            continue
+        base = stripped[:i].strip()
+        if base and base not in seen_bases:
+            seen_bases.add(base)
+            yield base
+
+
+def _resolve_language_object(lang: str) -> Optional[iso639.Language]:
+    """Resolve a user- or fallback-supplied language string to an ISO 639 Language."""
+    stripped = lang.strip()
+    if len(stripped) > _MAX_LANGUAGE_SPEC_LENGTH:
+        logger.warning(f"{stripped[:64]}... is not a valid standard language code.")
+        return None
+
+    language = _lookup_iso639_language(stripped)
+    if language is not None:
+        return language
+
+    # Preserve recognized language names and codes followed by regional/script qualifiers
+    # (e.g. "Portuguese (Brazil)", "English US", "Chinese Simplified", "English-US", "eng (US)")
+    # without matching arbitrary 2-3 letter non-major codes like "not a language".
+    for base in _iter_qualified_bases(stripped):
+        lowered = base.lower()
+        mapped = TESSERACT_LANGUAGES_AND_CODES.get(lowered, base)
+        subtag = _primary_language_subtag(mapped)
+        language = _cached_iso639_language_match(subtag)
+        if language is not None and (
+            len(subtag) > 3
+            or lowered in TESSERACT_LANGUAGES_AND_CODES
+            or subtag.lower() in _PYTESSERACT_LANG_CODES_SET
+            or language.part1 is not None
+        ):
+            return language
+
+    logger.warning(f"{stripped} is not a valid standard language code.")
+    return None
 
 
 def _get_iso639_language_object(lang: str) -> Optional[iso639.Language]:
@@ -437,7 +507,7 @@ def _validate_fallback_languages(
         if lang == "zho":
             validated.append("zho")
         else:
-            language = _get_iso639_language_object(lang[:3])
+            language = _resolve_language_object(lang)
             if language is not None:
                 validated.append(language.part3)
     return validated if validated else None
@@ -499,8 +569,7 @@ def detect_languages(
     # and the rest of the inputted languages will be ignored
     if languages and "auto" not in languages:
         for lang in languages:
-            str_lang = TESSERACT_LANGUAGES_AND_CODES.get(lang.lower(), lang)
-            language = _get_iso639_language_object(_primary_language_subtag(str_lang)[:3])
+            language = _resolve_language_object(lang)
             # different values can be the same language, like "en-US" and "en-GB"
             if language and language.part3 not in doc_languages:
                 doc_languages.append(language.part3)
@@ -532,7 +601,7 @@ def detect_languages(
             if lang_val.startswith("zh"):  # pyright: ignore
                 langdetect_langs.append("zho")
             else:
-                language = _get_iso639_language_object(lang_val[:3])  # pyright: ignore
+                language = _get_iso639_language_object(_primary_language_subtag(lang_val))
                 if language:
                     langdetect_langs.append(language.part3)
 
@@ -579,6 +648,9 @@ def apply_lang_metadata(
     def detect(text: str) -> Optional[list[str]]:
         return detect_languages(text=text, languages=languages, language_fallback=language_fallback)
 
+    is_explicit_languages = (
+        isinstance(languages, list) and len(languages) > 0 and "auto" not in languages
+    )
     detected_languages = None
     if detect_language_per_element is False:
         full_text = " ".join(str(e.text) for e in elements if hasattr(e, "text") and e.text)
@@ -589,6 +661,20 @@ def apply_lang_metadata(
             # A later correction to one element must not change its neighbors.
             e.metadata.languages = detected_languages.copy()
             yield e
+    elif (
+        detect_language_per_element is False
+        and is_explicit_languages
+        and detected_languages is not None
+    ):
+        # Explicit languages were already resolved once for the document (empty if all invalid, or
+        # multiple explicit codes); reuse them instead of re-resolving and re-warning per element.
+        for e in elements:
+            if hasattr(e, "text"):
+                text_value = str(e.text) if e.text is not None else ""
+                e.metadata.languages = detected_languages.copy() if text_value.strip() else None
+                yield e
+            else:
+                yield e
     else:
         for e in elements:
             if hasattr(e, "text"):
@@ -618,6 +704,12 @@ def _clean_ocr_languages_arg(ocr_languages: list[str] | str) -> str:
 @lru_cache(maxsize=256)
 def _cached_iso639_language_match(lang: str) -> Optional[iso639.Language]:
     try:
-        return iso639.Language.match(lang.lower())  # pyright: ignore[reportUnknownMemberType]
+        # Codes are 2-3 letters; strict_case avoids matching typos like "ge" to
+        # two-letter language names while still matching full ISO 639 names case-insensitively.
+        if len(lang) <= 3:
+            return iso639.Language.match(lang.lower())  # pyright: ignore[reportUnknownMemberType]
+        return iso639.Language.match(  # pyright: ignore[reportUnknownMemberType]
+            lang, strict_case=False
+        )
     except iso639.LanguageNotFoundError:
         return None
