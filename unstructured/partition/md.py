@@ -345,14 +345,12 @@ class _NestedListIndenter(Preprocessor):
                 continue
 
             is_rule = self.BREAK_RE.match(text) is not None
+            is_underline = (
+                column == 0 and not is_after_blank and re.fullmatch(r"[=-]+[ ]*", text) is not None
+            )
             boundary = (
-                (
-                    column == 0
-                    and (
-                        text.startswith("#")
-                        or (not is_after_blank and re.fullmatch(r"[=-]+[ ]*", text))
-                    )
-                )
+                (column == 0 and text.startswith("#"))
+                or is_underline
                 or is_rule
                 or re.match(r"#{1,6}(?: |$)|>", text)
             )
@@ -474,6 +472,20 @@ class _NestedListIndenter(Preprocessor):
             is_after_blank = False
             previous_was_item = item is not None
             previous_was_boundary = bool(boundary)
+
+            # Setext underlines belong to the first line of the shifted block.
+            # Separate the following outer text, not the underline itself.
+            if (
+                after_shift
+                and is_underline
+                and len(indented) >= 3
+                and not indented[-3].strip()
+                and i + 1 < len(lines)
+                and lines[i + 1].strip()
+                and not lines[i + 1].startswith("    ")
+            ):
+                indented.append("")
+                is_after_blank = True
 
         return indented
 

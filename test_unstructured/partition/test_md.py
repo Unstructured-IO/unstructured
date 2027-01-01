@@ -2003,6 +2003,25 @@ def test_shifted_block_ends_before_outer_block(start: str, tail: str):
     assert structure("\n") == structure("\n\n")
 
 
+@pytest.mark.parametrize("start", ["para", "- b"])
+@pytest.mark.parametrize(("underline", "tag"), [("===", "h1"), ("---", "h2")])
+def test_shifted_setext_heading_ends_before_outer_text(start: str, underline: str, tag: str):
+    from unstructured.partition import md
+
+    heading = f"- a\n\n  {start}\n{underline}"
+
+    def render(text: str):
+        return markdown.markdown(text, extensions=[md._ListOrTableAfterTextExtension()])
+
+    assert f"<{tag}>{start}</{tag}>" in render(heading)
+    text = heading + "\nbody"
+    assert render(text) == render(heading) + "\n<p>body</p>"
+    item, title, body = partition_md(text=text, languages=[""])
+    assert (item.text, title.text, body.text) == ("a", start, "body")
+    assert title.metadata.parent_id is None
+    assert body.metadata.parent_id == title.id
+
+
 @pytest.mark.parametrize("tail", ["lazy", "===", "---"])
 def test_shifted_paragraph_keeps_continuation(tail: str):
     from unstructured.partition import md
