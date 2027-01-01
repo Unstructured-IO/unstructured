@@ -1461,7 +1461,10 @@ class _Chunker:
                     yield field_name, max(values)
                 # -- concatenate lists from each element that had one, in order --
                 elif strategy is CS.LIST_CONCATENATE:
-                    yield field_name, sum(values, cast("list[Any]", []))
+                    # -- retain list-concatenation type checks without copying growing prefixes --
+                    if any(not isinstance(value, list) for value in values):
+                        raise TypeError(f"Expected a list for metadata field {field_name!r}")
+                    yield field_name, [item for value in values for item in value]
                 # -- union lists from each element, preserving order of appearance --
                 elif strategy is CS.LIST_UNIQUE:
                     # -- Python 3.7+ maintains dict insertion order --
@@ -1473,10 +1476,11 @@ class _Chunker:
                 # -- records, preserving first-seen order --
                 elif strategy is CS.DICT_LIST_UNIQUE:
                     merged: dict[str, list[Any]] = {}
+                    record_ids: dict[str, set[Any]] = {}
                     for value in values:
                         for key, records in value.items():
                             seen = merged.setdefault(key, [])
-                            seen_ids = {tuple(sorted(r.items())) for r in seen}
+                            seen_ids = record_ids.setdefault(key, set())
                             for record in records:
                                 record_id = tuple(sorted(record.items()))
                                 if record_id not in seen_ids:
