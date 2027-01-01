@@ -409,9 +409,16 @@ class _FileTypeDetector:
         In some cases refinements are necessary on the magic-derived MIME-types. This process
         includes applying those rules, most of which are accumulated through practical experience.
         """
-        mime_type = self._ctx.mime_type
         extension = self._ctx.extension
+        # -- A PEM signature looks like plain text to libmagic. Both the text differentiator
+        # -- and the extension fallback would otherwise treat it as a complete email. --
+        if extension == ".p7s" and re.match(
+            rb"\s*-----BEGIN (?:PKCS7|CMS)-----[ \t]*(?:[\r\n]|$)",
+            self._ctx.file_head.removeprefix(codecs.BOM_UTF8),
+        ):
+            return FileType.UNK
 
+        mime_type = self._ctx.mime_type
         # -- when libmagic is not installed, the `filetype` package is used instead.
         # -- `filetype.guess()` returns `None` for file-types it does not support, which
         # -- unfortunately includes all the textual file-types like CSV, EML, HTML, MD, RST, RTF,
@@ -468,8 +475,8 @@ class _FileTypeDetector:
         """Determine file-type from filename extension.
 
         Returns `None` when no filename is available or when the extension does not map to a
-        supported file-type. A ".p7s" file is an email only when it is text. The "smime.p7s" that
-        mail programs attach to a signed email holds just the signature, which is binary.
+        supported file-type. A ".p7s" file can be a saved email or just its signature. A binary
+        signature is unsupported, just like the PEM signatures ruled out before MIME detection.
         """
         if self._ctx.extension == ".p7s" and _is_der_encoded(self._ctx.file_head):
             return None
@@ -477,7 +484,7 @@ class _FileTypeDetector:
 
 
 def _is_der_encoded(file_head: bytes) -> bool:
-    """True when `file_head` starts like a DER or BER encoded signature, never true for text.
+    """True when `file_head` starts like a DER or BER encoded signature.
 
     That is a SEQUENCE tag (0x30) and then the first byte of a length over 127 bytes or of an
     indefinite one, which has its high bit set.
