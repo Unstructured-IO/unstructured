@@ -2641,6 +2641,13 @@ class _ListLabels:
         if num_fmt in _KOREAN_LETTERS and value > 0:
             # -- after the 14th letter the standard repeats letters, but Word starts over --
             return _KOREAN_LETTERS[num_fmt][(value - 1) % 14]
+        if num_fmt in _EAST_ASIAN_DIGITS:
+            return "".join(_EAST_ASIAN_DIGITS[num_fmt][int(digit)] for digit in str(value))
+        if num_fmt in _EAST_ASIAN_SEQUENCES:
+            sequence = _EAST_ASIAN_SEQUENCES[num_fmt]
+            return sequence[value - 1] if 1 <= value <= len(sequence) else str(value)
+        if num_fmt in _EAST_ASIAN_COUNTING:
+            return _east_asian_counting_number(value, num_fmt)
         if num_fmt in ("lowerRoman", "upperRoman") and 0 < value < 4000:
             roman = ""
             for numeral, size in _ROMAN_NUMERALS:
@@ -2657,6 +2664,39 @@ class _ListLabels:
         if num_fmt == "decimalEnclosedCircle":
             return chr(0x2460 + value - 1) if 1 <= value <= 20 else str(value)
         raise _UnrenderableLabel
+
+
+def _east_asian_counting_number(value: int, num_fmt: str) -> str:
+    """`value` written with units, like 二十一 for 21, as Word does for `num_fmt`."""
+    if num_fmt == "chineseCounting" and (value == 0 or value >= 100):
+        return "".join("○一二三四五六七八九"[int(digit)] for digit in str(value))
+    if num_fmt == "koreanLegal" and 0 < value < 100:
+        return _KOREAN_NATIVE_TENS[value // 10] + _KOREAN_NATIVE_ONES[value % 10]
+
+    digits, units, zero = _EAST_ASIAN_COUNTING[num_fmt]
+    if value == 0 and zero:
+        return zero
+    # -- no source shows how Word writes a Korean number from 10,000 on, or zero --
+    if value == 0 or value >= 10 ** len(units):
+        raise _UnrenderableLabel
+
+    is_chinese = num_fmt.startswith("chinese")
+    text, skipped_zero = "", False
+    for power in reversed(range(len(units))):
+        digit = value // 10**power % 10
+        if digit == 0:
+            skipped_zero = text != ""
+            continue
+        # -- Chinese writes one zero for each gap inside a number, like 一百〇一 for 101 --
+        if skipped_zero and is_chinese:
+            text += zero
+        skipped_zero = False
+        # -- Japanese and Korean leave out the 1 of 10, 100 and 1,000, but not in 一万一千 --
+        is_one_implied = digit == 1 and power in (1, 2, 3) and not (power == 3 and text)
+        text += ("" if is_one_implied and not is_chinese else digits[digit - 1]) + units[power]
+
+    # -- 10 to 19 are 十 to 十九, except in legal numbers --
+    return text[1:] if num_fmt != "chineseLegalSimplified" and text.startswith("一十") else text
 
 
 class _UnrenderableLabel(Exception):
@@ -2677,6 +2717,34 @@ _KOREAN_LETTERS = {
     "ganada": "가나다라마바사아자차카타파하",
     "chosung": "ㄱㄴㄷㄹㅁㅂㅅㅇㅈㅊㅋㅌㅍㅎ",
 }
+
+# -- formats that write a number digit by digit, with their digits 0 to 9 --
+_EAST_ASIAN_DIGITS = {
+    "decimalFullWidth": "０１２３４５６７８９",
+    "ideographDigital": "〇一二三四五六七八九",
+    "koreanDigital": "영일이삼사오육칠팔구",
+    "koreanDigital2": "零一二三四五六七八九",
+}
+
+# -- formats that go on with the number 11 or 13 after their last character. The eleventh zodiac
+# -- sign is 戍 (U+620D) as Word shows it, not the standard 戌 (U+620C). --
+_EAST_ASIAN_SEQUENCES = {
+    "ideographTraditional": "甲乙丙丁戊己庚辛壬癸",
+    "ideographZodiac": "子丑寅卯辰巳午未申酉戍亥",
+}
+
+# -- formats that write a number with units: the digits 1 to 9, the units of 1, 10, 100 and so on,
+# -- and zero --
+_EAST_ASIAN_COUNTING = {
+    "chineseCounting": ("一二三四五六七八九", ("", "十"), "○"),
+    "chineseCountingThousand": ("一二三四五六七八九", ("", "十", "百", "千", "万"), "〇"),
+    "chineseLegalSimplified": ("壹贰叁肆伍陆柒捌玖", ("", "拾", "佰", "仟", "萬"), "零"),
+    "japaneseCounting": ("一二三四五六七八九", ("", "十", "百", "千", "万"), "〇"),
+    "koreanCounting": ("일이삼사오육칠팔구", ("", "십", "백", "천"), ""),
+    "koreanLegal": ("일이삼사오육칠팔구", ("", "십", "백", "천"), ""),
+}
+_KOREAN_NATIVE_TENS = ("", "열", "스물", "서른", "마흔", "쉰", "예순", "일흔", "여든", "아흔")
+_KOREAN_NATIVE_ONES = ("", "하나", "둘", "셋", "넷", "다섯", "여섯", "일곱", "여덟", "아홉")
 
 _ROMAN_NUMERALS = (
     ("M", 1000),
