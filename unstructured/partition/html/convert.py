@@ -1,16 +1,24 @@
 import logging
 from abc import ABC
+from bisect import bisect_left
 from collections import defaultdict
+from heapq import merge
+from itertools import accumulate
 from typing import Any, Optional, Union
 
-from bs4 import BeautifulSoup, Tag
+from bs4 import BeautifulSoup, NavigableString, Tag
+from bs4.element import PageElement
 
-from unstructured.documents.elements import Element, ElementType, TableChunk
+from unstructured.documents.elements import CheckBox, Element, ElementType, TableChunk
 from unstructured.documents.html_sanitization import is_data_url, sanitize_html_fragment
 
 logger = logging.getLogger(__name__)
 
 HTML_PARSER = "html.parser"
+_TAGS_WITH_MORE_THAN_TEXT = frozenset(
+    ["table", "img", "svg", "math", "audio", "video", "input", "select", "textarea", "button"]
+)
+_ATTRIBUTES_WITH_CONTENT = frozenset(["href", "id", "title", "datetime", "aria-label"])
 HTML_TEMPLATE = """
 <!DOCTYPE html>
 <html lang="en">
@@ -55,6 +63,46 @@ class ElementHtml(ABC):
             return None
         return element_html
 
+    def _wrap_html_fragment(
+        self,
+        soup: BeautifulSoup,
+        element_html: Tag,
+        rendered_html: Tag,
+        nodes: list[PageElement],
+        content_end: int,
+    ) -> Tag:
+        """Keep all fragment nodes around the rendered root without losing its children."""
+        if not nodes:
+            return rendered_html
+        has_root_text = any(type(node) is NavigableString and node.strip() for node in nodes)
+        if sum(isinstance(node, Tag) for node in nodes) == 1 and not has_root_text:
+            return rendered_html
+        if element_html.name == "li":
+            # Keep sibling content in the item, before any nested lists.
+            pivot = nodes.index(element_html)
+            for node in reversed(nodes[:pivot]):
+                element_html.insert(0, node)
+            content_end += pivot
+            for node in nodes[pivot + 1 :]:
+                if isinstance(node, Tag) and node.name == "li":
+                    element_html.append(node)
+                else:
+                    element_html.insert(content_end, node)
+                    content_end += 1
+            return rendered_html
+        # Wrap the original tag in its rendered position, preserving type attributes and children.
+        wrapper = soup.new_tag("div")
+        element_html.wrap(wrapper)
+        before_element = True
+        for node in nodes:
+            if node is element_html:
+                before_element = False
+            elif before_element:
+                element_html.insert_before(node)
+            else:
+                wrapper.append(node)
+        return wrapper if rendered_html is element_html else rendered_html
+
     def _get_children_html(self, soup: BeautifulSoup, element_html: Tag, **kwargs: Any) -> Tag:
         wrapper = soup.new_tag(name="div")
         wrapper.append(element_html)
@@ -72,12 +120,18 @@ class ElementHtml(ABC):
         if element_html is None:
             element_html = soup.new_tag(name=self.html_tag)
             self._inject_html_element_content(element_html, **kwargs)
+        fragment = element_html.parent
+        fragment_nodes = list(fragment.contents) if isinstance(fragment, BeautifulSoup) else []
         element_html["class"] = self.element.category
         element_html["id"] = self.element.id
         self._inject_html_element_attrs(element_html)
+        content_end = len(element_html.contents)
+        rendered_html = element_html
         if self.children:  # if element has children wrap it with a 'div' tag
-            return self._get_children_html(soup, element_html, **kwargs)
-        return element_html
+            rendered_html = self._get_children_html(soup, element_html, **kwargs)
+        return self._wrap_html_fragment(
+            soup, element_html, rendered_html, fragment_nodes, content_end
+        )
 
     def set_children(self, children: list["ElementHtml"]) -> None:
         self.children = children
@@ -189,8 +243,29 @@ class InputElementHtml(ElementHtml):
 
 
 class CheckboxElementHtml(InputElementHtml):
+    def get_text_as_html(self) -> Union[Tag, None]:
+        """Reuse the first source tag only when it is an input.
+
+        A CheckBox represents one control. A non-input root is replaced with a new input without
+        changing the original ``text_as_html`` metadata or separately represented child elements.
+        """
+        element_html = super().get_text_as_html()
+        if isinstance(self.element, CheckBox) and element_html is not None:
+            # A single control must not bring along sibling nodes from its source fragment.
+            return element_html.extract() if element_html.name == "input" else None
+        return element_html
+
     def _inject_html_element_attrs(self, element_html: Tag) -> None:
         element_html["type"] = "checkbox"
+        if isinstance(self.element, CheckBox):
+            element_html["type"] = self.element.control_type
+            element_html["class"] = (
+                "RadioButton" if self.element.control_type == "radio" else "Checkbox"
+            )
+            if self.element.checked is True:
+                element_html["checked"] = "true"
+            else:
+                element_html.attrs.pop("checked", None)
 
 
 class CheckboxCheckedElementHtml(InputElementHtml):
@@ -208,6 +283,159 @@ class RadioCheckedElementHtml(InputElementHtml):
     def _inject_html_element_attrs(self, element_html: Tag) -> None:
         element_html["type"] = "radio"
         element_html["checked"] = "true"
+
+
+def _is_not_replaceable_by_text(tag: Tag) -> bool:
+    """True for a tag with content that is lost when only its text is exported."""
+    return tag.name in _TAGS_WITH_MORE_THAN_TEXT or not _ATTRIBUTES_WITH_CONTENT.isdisjoint(
+        tag.attrs
+    )
+
+
+class CompositeElementHtml(ElementHtml):
+    """Render a chunk that combines several elements.
+
+    `text_as_html` only covers the elements that have an HTML representation, usually a table. The
+    text of the other elements in the chunk is only in `element.text`.
+    """
+
+    def get_text_as_html(self) -> Union[Tag, None]:
+        fragment = BeautifulSoup(self.element.metadata.text_as_html or "", HTML_PARSER)
+        tags = [node for node in fragment.contents if isinstance(node, Tag)]
+        if not tags:
+            return None
+
+        text = _ParagraphText(self.element.text)
+        tag_texts = [_without_whitespace(tag.get_text()) for tag in tags]
+        tag_ends = list(accumulate(len(tag_text) for tag_text in tag_texts))
+
+        # -- Each chunk of an oversized element has the HTML of the whole element. Export only the
+        # -- text of the chunk then. When the text can't replace the HTML, because of a link or an
+        # -- image for example, the first chunk keeps the HTML so nothing is lost.
+        html_text = "".join(tag_texts)
+        if self.element.metadata.is_continuation or self._is_first_chunk_replaceable_by_text(
+            fragment, html_text, len(text.compact)
+        ):
+            return None
+
+        # -- the HTML has all the text, and possibly some that is missing in the text --
+        if text.compact in html_text:
+            if len(tags) == 1:
+                return tags[0].extract()
+            wrapper = fragment.new_tag(name="div")
+            wrapper.extend(tags)
+            return wrapper
+
+        wrapper = fragment.new_tag(name="div")
+        position = 0
+        i = 0
+        while i < len(tags):
+            match = text.find_paragraphs(html_text, tag_ends, i, position)
+            next_i = i + 1
+            if match is not None:
+                start, end, next_i = match
+                self._append_paragraphs(wrapper, text.between(position, start))
+                position = end
+            for tag in tags[i:next_i]:
+                wrapper.append(tag)
+            i = next_i
+        self._append_paragraphs(wrapper, text.between(position, len(text.compact)))
+
+        # -- the chunk is just the one table, no wrapper required --
+        if len(wrapper.contents) == 1:
+            return tags[0].extract()
+        return wrapper
+
+    def _is_first_chunk_replaceable_by_text(
+        self, fragment: BeautifulSoup, html_text: str, text_length: int
+    ) -> bool:
+        """True when this is the first chunk of a split element that has nothing but text.
+
+        Such a chunk can only be recognized by its `orig_elements`. `text_length` is the length of
+        the chunk's text without whitespace.
+        """
+        if fragment.find(_is_not_replaceable_by_text) is not None:
+            return False
+        orig_texts = [
+            _without_whitespace(e.text) for e in self.element.metadata.orig_elements or []
+        ]
+        return text_length < len(html_text) and any(
+            len(orig) > text_length and html_text in orig for orig in orig_texts
+        )
+
+    @staticmethod
+    def _append_paragraphs(wrapper: Tag, text: str) -> None:
+        for paragraph in text.split("\n\n"):
+            if paragraph.strip():
+                paragraph_html = Tag(name="p")
+                paragraph_html.string = paragraph.strip()
+                wrapper.append(paragraph_html)
+
+
+class _ParagraphText:
+    """Text of a chunk, indexed to find whole paragraphs in it while ignoring whitespace.
+
+    Whitespace is ignored because the text of a table separates its cells differently than its HTML
+    does. Positions are offsets in `compact`, the text without whitespace.
+    """
+
+    def __init__(self, text: str):
+        self._text = text
+        self._offsets = [i for i, char in enumerate(text) if not char.isspace()]
+        self.compact = "".join(text[i] for i in self._offsets)
+        # -- positions where a paragraph starts, which is also where the one before it ends --
+        self._starts = [
+            position
+            for position, offset in enumerate(self._offsets)
+            if position == 0 or "\n\n" in text[self._offsets[position - 1] + 1 : offset]
+        ]
+        ends = [*self._starts[1:], len(self.compact)]
+        self._ends = set(ends)
+        self._starts_by_paragraph: dict[str, list[int]] = defaultdict(list)
+        for start, end in zip(self._starts, ends):
+            self._starts_by_paragraph[self.compact[start:end]].append(start)
+        self._paragraph_lengths = {len(paragraph) for paragraph in self._starts_by_paragraph}
+
+    def between(self, start: int, end: int) -> str:
+        if start >= end:
+            return ""
+        return self._text[self._offsets[start] : self._offsets[end - 1] + 1]
+
+    def find_paragraphs(
+        self, html_text: str, tag_ends: list[int], first: int, position: int
+    ) -> Optional[tuple[int, int, int]]:
+        """Find the first paragraphs from `position` on that equal the tags from `first` on.
+
+        `html_text` is the text of all tags without whitespace and `tag_ends` has the position in it
+        where each tag ends. As few tags as possible are used. Returns the start and end of the
+        paragraphs, and the index of the tag after the last one used.
+        """
+        html_start = tag_ends[first - 1] if first else 0
+        if html_start == tag_ends[first]:
+            return None
+
+        # -- a match has to begin with a whole paragraph, so only look where one of those is --
+        candidates: list[list[int]] = []
+        for length in self._paragraph_lengths:
+            starts = self._starts_by_paragraph.get(html_text[html_start : html_start + length])
+            if starts:
+                candidates.append(starts[bisect_left(starts, position) :])
+
+        for start in merge(*candidates):
+            for i in range(first, len(tag_ends)):
+                tag_start = tag_ends[i - 1] if i else 0
+                end = start + tag_ends[i] - html_start
+                if not self.compact.startswith(
+                    html_text[tag_start : tag_ends[i]], start + tag_start - html_start
+                ):
+                    break
+                if end in self._ends:
+                    return start, end, i + 1
+        return None
+
+
+def _without_whitespace(text: str) -> str:
+    return "".join(text.split())
 
 
 LIST_ELEMENTS = [ElementType.LIST_ITEM, ElementType.LIST_ITEM_OTHER]
@@ -239,7 +467,7 @@ TYPE_TO_HTML_MAP = {
     ElementType.VALUE: InputElementHtml,
     ElementType.ABSTRACT: ElementHtml,
     ElementType.THREADING: ElementHtml,
-    ElementType.COMPOSITE_ELEMENT: ElementHtml,
+    ElementType.COMPOSITE_ELEMENT: CompositeElementHtml,
     ElementType.PICTURE: ElementHtml,
     ElementType.FIGURE: ElementHtml,
     ElementType.ADDRESS: ElementHtml,
@@ -334,9 +562,14 @@ def _break_parent_cycles(parents: dict[ElementHtml, ElementHtml | None]) -> None
 def _elements_to_html_tags(
     elements: list[Element], exclude_binary_image_data: bool = False
 ) -> list[Tag]:
-    elements_html = [
-        TYPE_TO_HTML_MAP.get(element.category, ElementHtml)(element) for element in elements
-    ]
+    elements_html: list[ElementHtml] = []
+    for element in elements:
+        renderer = (
+            CheckboxElementHtml
+            if isinstance(element, CheckBox)
+            else TYPE_TO_HTML_MAP.get(element.category, ElementHtml)
+        )
+        elements_html.append(renderer(element))
     elements_html = _elements_to_html_tags_by_parent(elements_html)
     if not elements_html:
         return []

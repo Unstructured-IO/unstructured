@@ -69,6 +69,14 @@ def _plain_text_from_embedded_markup(text: str) -> str:
     return parsed.get_text()
 
 
+def _embedded_element_text(element: HtmlElement) -> str:
+    """Use v2's lossless reading only within the whole-table text match."""
+    text = element.text or ""
+    if "<" in text and (plain := element.get("data-unstructured-plain-text")) is not None:
+        return plain
+    return _plain_text_from_embedded_markup(text)
+
+
 def normalize_html_cell_text(
     cell: HtmlElement,
     *,
@@ -98,11 +106,7 @@ def normalize_html_cell_text(
         ):
             yield f" {value} "
         if element.text:
-            yield (
-                _plain_text_from_embedded_markup(element.text)
-                if strip_embedded_markup
-                else element.text
-            )
+            yield (_embedded_element_text(element) if strip_embedded_markup else element.text)
         for child in element:
             yield from iter_text(child)
             if child.tail:
@@ -295,10 +299,10 @@ class HtmlTable:
         preserve_source_text = False
         requires_text_only = False
         has_embedded_markup = any(
-            "<" in value and _plain_text_from_embedded_markup(value) != value
+            (element.text and _embedded_element_text(element) != element.text)
+            or (element.tail and _plain_text_from_embedded_markup(element.tail) != element.tail)
             for element in table.iter()
             if isinstance(element.tag, str)
-            for value in (element.text or "", element.tail or "")
         )
         if source_text is not None and (
             table.xpath(".//img[normalize-space(@alt)]") or has_embedded_markup
@@ -319,7 +323,7 @@ class HtmlTable:
                         if not isinstance(element.tag, str):
                             continue
                         if element.text:
-                            element.text = _plain_text_from_embedded_markup(element.text)
+                            element.text = _embedded_element_text(element)
                         if element.tail:
                             element.tail = _plain_text_from_embedded_markup(element.tail)
                 break
@@ -496,10 +500,23 @@ class HtmlTable:
 
     @cached_property
     def text(self) -> str:
-        """The clean, concatenated, text for this table."""
-        table_text = " ".join(self._table.itertext())
-        # -- blank cells will introduce extra whitespace, so normalize after accumulating --
-        return " ".join(table_text.split())
+        """The clean text for this table, with rows separated by blank lines."""
+        parts: list[str] = []
+
+        def _collect(element: HtmlElement) -> None:
+            if element.text and (text := " ".join(element.text.split())):
+                parts.append(text)
+            for child in element:
+                if isinstance(child.tag, str):
+                    if child.tag in ("thead", "tbody", "tfoot"):
+                        _collect(child)
+                    elif child_text := " ".join(" ".join(child.itertext()).split()):
+                        parts.append(child_text)
+                if child.tail and (tail := " ".join(child.tail.split())):
+                    parts.append(tail)
+
+        _collect(self._table)
+        return "\n\n".join(parts)
 
 
 class HtmlRow:

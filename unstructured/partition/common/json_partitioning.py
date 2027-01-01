@@ -9,7 +9,7 @@ field is present with the right type AND `metadata` (when present) is a dict. Th
 shapes `elements_from_dicts()` (unstructured/staging/base.py) actually accepts -- the
 `TYPE_TO_TEXT_ELEMENT_MAP` types plus the CheckBox and TableChunk special cases: it parses
 `item["metadata"]` before checking `type`, requires `item["text"]` for text types (TableChunk
-included) and `item["checked"]` for CheckBox, and silently skips unrecognized types.
+included) and `item["checked"]` for CheckBox, and skips unrecognized types with a warning.
 
 `elements_from_arbitrary_value()` is the swap-point for JSON-mode structure (a future
 structure-aware walker would replace it). `pretty_json_text()` is the shared formatter used by
@@ -28,8 +28,10 @@ callers that already import it from this module.
 
 from __future__ import annotations
 
+import codecs
 import io
 import json
+import re
 from typing import IO, Any, Optional
 
 from unstructured.documents.elements import TYPE_TO_TEXT_ELEMENT_MAP, Element, Text
@@ -41,15 +43,16 @@ from unstructured.utils import loads_strict_json as loads_strict_json
 def _decode_bytes(data: bytes, encoding: Optional[str]) -> str:
     """Decode `data`, honoring an explicit `encoding` and delegating detection otherwise.
 
-        An explicit `encoding` is authoritative: it is used as-is so a caller who knows the codec
-    always gets it, and a genuine mismatch surfaces as an error rather than mojibake.
-
-        With no `encoding`, the BOM/NUL-aware shared `detect_file_encoding()` policy is used on the
-    buffered bytes (never on the live caller stream), which already prefers strict UTF-8 before
-        falling back to statistical detection.
+    Decode strictly with the requested codec before removing a UTF-8 BOM so that decoding
+    errors retain their original byte offsets. Without an explicit encoding, use the shared
+    detector on the buffered bytes.
     """
     if encoding is not None:
-        return data.decode(format_encoding_str(encoding))
+        codec = format_encoding_str(encoding)
+        text = data.decode(codec)
+        if text.startswith("\ufeff") and codecs.lookup(codec).name == "utf-8":
+            return text[1:]
+        return text
     _, decoded = detect_file_encoding(file=io.BytesIO(data))
     return decoded
 
@@ -90,7 +93,11 @@ def is_element_shaped_dict(item: Any) -> bool:
     if item_type in TYPE_TO_TEXT_ELEMENT_MAP:
         return isinstance(item.get("text"), str)
     if item_type == "CheckBox":
-        return isinstance(item.get("checked"), bool)
+        return isinstance(item.get("checked"), bool) and item.get("control_type") in (
+            None,
+            "checkbox",
+            "radio",
+        )
     if item_type == "TableChunk":
         return isinstance(item.get("text"), str)
     return False
@@ -113,14 +120,28 @@ def rehydrate_elements(values: list[dict[str, Any]]) -> list[Element]:
         ) from e
 
 
+_KEEP_ESCAPED_PATTERN = re.compile(r"[\x7f\ud800-\udfff]")
+
+
 def pretty_json_text(value: Any) -> str:
-    """The pretty-printed JSON text used for arbitrary-JSON `Text` elements."""
+    """The pretty-printed JSON text used for arbitrary-JSON `Text` elements.
+
+    Non-ASCII characters are written as themselves rather than as JSON escapes. A lone surrogate,
+    which UTF-8 cannot encode, stays escaped, and so does DEL (U+007F), so text that is all ASCII
+    is the same as `json.dumps()` writes by default.
+    """
     # NOTE(simon): sort_keys=True gives deterministic, diffable output; it alphabetizes
     # customer field order -- revisit if source-order fidelity is required.
     try:
-        return json.dumps(value, indent=2, sort_keys=True)
+        text = json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True)
     except RecursionError:
         raise ValueError("JSON value is nested too deeply to partition")
+    # NOTE(tanishqbaweja): a JSON escape can hold one half of a UTF-16 surrogate pair on its own.
+    # UTF-8 cannot encode that character, and element ids are hashed from the UTF-8 bytes of the
+    # text, so it is written back as the escape `json.dumps()` uses by default. DEL is ASCII but
+    # `json.dumps()` escapes it by default too, so it is escaped again to keep the text, and the
+    # element ids, of all-ASCII content unchanged.
+    return _KEEP_ESCAPED_PATTERN.sub(lambda match: f"\\u{ord(match.group()):04x}", text)
 
 
 def elements_from_arbitrary_value(value: Any) -> list[Element]:

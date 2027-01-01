@@ -458,3 +458,57 @@ def test_adjacent_links_do_not_hide_the_image_text_policy():
     assert len(chunks) > 1
     assert all(chunk.metadata.text_as_html for chunk in chunks)
     assert all("logo" in chunk.text for chunk in chunks)
+
+
+@pytest.mark.parametrize("limit", [90, 5000])
+@pytest.mark.parametrize(
+    "cell",
+    [
+        '<td><img alt="logo"/></td><td>&lt;LOQ x&lt;y</td>',
+        "<td><span><b>Lead</b></span></td><td>&lt;LOQ x&lt;y</td>",
+        "<td><span><b>Pb</b> &lt;LOQ x&lt;y</span></td>",
+    ],
+)
+def test_v2_measurements_survive_mixed_markup_and_image_policies(limit, cell):
+    rows = f"<tr>{cell}</tr>" * 12
+    html = f'<body class="Document"><table>{rows}</table></body>'
+    (table,) = ontology_to_unstructured_elements(parse_html_to_ontology(html))
+    chunks = chunk_elements([table], max_characters=limit)
+    assert (len(chunks) > 1) is (limit == 90)
+    for chunk in chunks:
+        assert "<LOQ" in chunk.text
+        assert "x<y" in chunk.text
+        assert chunk.metadata.text_as_html
+        rendered = fragment_fromstring(chunk.metadata.text_as_html).text_content()
+        assert "<LOQ" in rendered
+        assert "x<y" in rendered
+    assert sum(chunk.text.count("<LOQ") for chunk in chunks) == 12
+
+
+def test_v2_recovers_header_cells_from_ontology_class():
+    header = '<tr><td class="TableCellHeader">Analyte</td></tr>'
+    rows = "<tr><td>Lead measurement</td></tr>" * 12
+    html = f'<body class="Document"><table>{header}{rows}</table></body>'
+    (table,) = ontology_to_unstructured_elements(parse_html_to_ontology(html))
+    chunks = chunk_elements([table], max_characters=65, repeat_table_headers=True)
+    assert len(chunks) > 1
+    assert all(chunk.text.startswith("Analyte ") for chunk in chunks)
+    assert all(chunk.metadata.num_carried_over_header_rows == 1 for chunk in chunks[1:])
+
+
+@pytest.mark.parametrize("limit", [60, 5000])
+@pytest.mark.parametrize("literal", ["<LOQ", "x<y"])
+def test_v2_collapsed_cell_preserves_a_trailing_literal_and_repeats_its_header(limit, literal):
+    row = f"<tr><td><span><b>Pb</b> {literal.replace('<', '&lt;')}</span></td></tr>"
+    header = "<tr><th>Result</th></tr>"
+    html = f'<body class="Document"><table>{header}{row * 16}</table></body>'
+    (table,) = ontology_to_unstructured_elements(parse_html_to_ontology(html))
+    chunks = chunk_elements([table], max_characters=limit, repeat_table_headers=True)
+    assert (len(chunks) > 1) is (limit == 60)
+    assert sum(chunk.text.count(literal) for chunk in chunks) == 16
+    for chunk in chunks:
+        assert chunk.text.startswith("Result ")
+        assert chunk.metadata.text_as_html
+        rendered = fragment_fromstring(chunk.metadata.text_as_html).text_content()
+        assert literal in rendered
+        assert "Pb" in rendered

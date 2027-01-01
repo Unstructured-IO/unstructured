@@ -65,6 +65,9 @@ def add_chunking_strategy(func: Callable[_P, list[Element]]) -> Callable[_P, lis
             + "\n\t\tcombine_text_under_n_chars"
             + "\n\t\t\tCombines elements (for example a series of titles) until a section"
             + "\n\t\t\treaches a length of n characters. Only applies to 'by_title' strategy."
+            + "\n\t\tinclude_section_title"
+            + "\n\t\t\tDefault: False. Record the heading each chunk falls under in"
+            + "\n\t\t\t`metadata.section_title`. Only applies to the 'by_title' strategy."
             + "\n\t\tnew_after_n_chars"
             + "\n\t\t\tCuts off chunks once they reach a length of n characters; a soft max."
             + "\n\t\tmax_characters"
@@ -73,6 +76,9 @@ def add_chunking_strategy(func: Callable[_P, list[Element]]) -> Callable[_P, lis
             + "\n\t\trepeat_table_headers"
             + "\n\t\t\tDefault: True. Repeat detected table headers on continuation"
             + "\n\t\t\ttable chunks. Set to False to opt out."
+            + "\n\t\tskip_element_types"
+            + "\n\t\t\tKeep listed types (e.g. ['Table', 'Figure']) separate and in order."
+            + "\n\t\t\tOnly applies to the 'by_title' strategy."
             + "\n\t\tskip_table_chunking"
             + "\n\t\t\tDefault: False. When True, Table elements are passed through"
             + "\n\t\t\tunchanged without being split into TableChunk elements."
@@ -80,6 +86,9 @@ def add_chunking_strategy(func: Callable[_P, list[Element]]) -> Callable[_P, lis
             + "\n\t\t\tDefault: True. When True, Table/TableChunk elements are always"
             + "\n\t\t\tstaged in their own pre-chunk. Set to False to allow tables to"
             + "\n\t\t\tshare pre-chunks with adjacent non-table elements."
+            + "\n\t\tsplit_on_sentences"
+            + "\n\t\t\tDefault: False. When True, text too long for one chunk is split"
+            + "\n\t\t\tat the end of a sentence when possible."
         )
 
     @functools.wraps(func)

@@ -47,9 +47,12 @@ def test_literal_tokens_preserve_tables_and_blank_separators(
     )
     assert all(isinstance(element, Table) for element in elements)
     assert [element.text for element in elements] == (
-        ["Item NA Pear N/A Fig null", ("Item NA " if include_header else "") + "Plum None Kiwi NaN"]
+        [
+            "Item NA\n\nPear N/A\n\nFig null",
+            ("Item NA\n\n" if include_header else "") + "Plum None\n\nKiwi NaN",
+        ]
         if find_subtable
-        else ["Item NA Pear N/A Fig null Plum None Kiwi NaN"]
+        else ["Item NA\n\nPear N/A\n\nFig null\n\nPlum None\n\nKiwi NaN"]
     )
     if infer_table_structure:
         assert "N/A</" in elements[0].metadata.text_as_html
@@ -64,8 +67,8 @@ def test_auto_dispatch_preserves_literal_tokens(token_workbook, tmp_path):
     path = tmp_path / "tokens.xlsx"
     path.write_bytes(token_workbook)
     assert [element.text for element in partition(filename=str(path))] == [
-        "Item NA Pear N/A Fig null",
-        "Plum None Kiwi NaN",
+        "Item NA\n\nPear N/A\n\nFig null",
+        "Plum None\n\nKiwi NaN",
     ]
 
 
@@ -101,7 +104,7 @@ def test_numeric_token_column_keeps_literal_and_integer_rendering():
     stream = io.BytesIO()
     book.save(stream)
     (table,) = partition_xlsx(file=io.BytesIO(stream.getvalue()), include_header=True)
-    assert table.text == "Item Count Pear 1 Fig N/A Plum 3"
+    assert table.text == "Item Count\n\nPear 1\n\nFig N/A\n\nPlum 3"
     assert "<td>1</td>" in table.metadata.text_as_html
     assert "<td>3</td>" in table.metadata.text_as_html
 
@@ -158,6 +161,6 @@ def test_shared_xls_reader_preserves_tokens_and_blank_separator():
     assert frame.iloc[[1, 2, 4, 5], 1].tolist() == ["N/A", "NA", "None", "null"]
     assert frame.iloc[3].isna().all()
     assert [element.text for element in partition_xlsx(file=io.BytesIO(workbook))] == [
-        "Item Status Pear N/A Fig NA",
-        "Plum None Kiwi null",
+        "Item Status\n\nPear N/A\n\nFig NA",
+        "Plum None\n\nKiwi null",
     ]
