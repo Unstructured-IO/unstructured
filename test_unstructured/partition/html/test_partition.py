@@ -362,6 +362,46 @@ def test_partition_html_from_file_rb_default_encoding(filename: str):
         assert elements == EXPECTED_OUTPUT_LANGUAGE_DE
 
 
+@pytest.mark.parametrize(
+    ("reference", "expected"),
+    [
+        ("&#146;", "\u2019"),
+        ("&#x92;", "\u2019"),
+        ("&#X0092;", "\u2019"),
+        ("&#0150;", "\u2013"),
+        ("&#128;", "\u20ac"),
+        ("&#159;", "\u0178"),
+        # -- the semicolon is optional --
+        ("&#146", "\u2019"),
+        # -- longer numbers and numbers outside 128-159 are other characters --
+        ("&#1460;", "\u05b4"),
+        ("&#x920;", "\u0920"),
+        ("&#160;x", "\xa0x"),
+        # -- an escaped reference is text --
+        ("&amp;#146;", "&#146;"),
+        # -- Windows-1252 does not define 129 --
+        ("&#129;", "\x81"),
+    ],
+)
+def test_partition_html_reads_c1_character_references_as_windows_1252(
+    reference: str, expected: str
+):
+    (element,) = partition_html(text=f"<p>before{reference} after</p>")
+
+    assert element.text == f"before{expected} after".replace("\xa0", " ")
+
+
+def test_partition_html_reads_c1_character_references_in_tables_and_links():
+    table, paragraph = partition_html(
+        text='<table><tr><td>don&#146;t</td></tr></table><p><a href="/x">5&#150;10</a></p>'
+    )
+
+    assert table.text == "don\u2019t"
+    assert table.metadata.text_as_html == "<table><tr><td>don\u2019t</td></tr></table>"
+    assert paragraph.text == "5\u201310"
+    assert paragraph.metadata.link_texts == ["5\u201310"]
+
+
 def test_partition_html_processes_chinese_chracters():
     html_text = "<html><div><p>每日新闻</p></div></html>"
     elements = partition_html(text=html_text)
