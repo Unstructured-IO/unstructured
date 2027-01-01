@@ -20,7 +20,6 @@ python table_eval.py  \
     --ground_truth_file "ground_truth.pdf.json"
 """
 
-import difflib
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,7 +28,7 @@ from typing import Any, Dict, List, Optional
 import click
 import numpy as np
 
-from unstructured.metrics.table.table_alignment import TableAlignment
+from unstructured.metrics.table.table_alignment import TableAlignment, text_similarity
 from unstructured.metrics.table.table_extraction import (
     extract_and_convert_tables_from_ground_truth,
     extract_and_convert_tables_from_prediction,
@@ -73,11 +72,10 @@ def table_level_acc(predicted_table_data, ground_truth_table_data, matched_indic
         if matched_idx == -1:
             # false positive; default score 0
             continue
-        score[idx] = difflib.SequenceMatcher(
-            None,
+        score[idx] = text_similarity(
             TableAlignment.get_content_in_tables([predicted])[0],
             ground_truth_text[matched_idx],
-        ).ratio()
+        )
     return score
 
 
