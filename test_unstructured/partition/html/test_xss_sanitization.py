@@ -14,9 +14,10 @@ from __future__ import annotations
 import re
 from urllib.parse import urlparse
 
+import pytest
 from bs4 import BeautifulSoup
 
-from unstructured.documents.elements import ElementMetadata, Text
+from unstructured.documents.elements import ElementMetadata, Table, Text
 from unstructured.partition.html import partition_html
 from unstructured.partition.html.convert import elements_to_html
 
@@ -210,6 +211,36 @@ class DescribeLinkUrlInjectionViaMetadata:
             (p := urlparse(href)).scheme == "https" and p.hostname == "example.com"
             for href in hrefs
         )
+
+
+class DescribeGroupedExportIsInert:
+    """Elements without a page number are part of the grouped export, so it must sanitize them."""
+
+    @pytest.mark.parametrize("page_numbers", [(None, None), (1, None), (None, 1)])
+    def it_sanitizes_text_as_html_with_and_without_a_page_number(
+        self, page_numbers: tuple[int | None, int | None]
+    ):
+        elements = [
+            Table(
+                text=f"cell {i}",
+                metadata=ElementMetadata(
+                    page_number=page_number,
+                    text_as_html=(
+                        f'<table onclick="alert(1)"><tr><td>cell {i}<script>alert(2)</script>'
+                        '<img src="x" onerror="alert(3)"><a href="javascript:alert(4)">link</a>'
+                        "</td></tr></table>"
+                    ),
+                ),
+            )
+            for i, page_number in enumerate(page_numbers)
+        ]
+
+        out = elements_to_html(elements)
+
+        assert "cell 0" in out
+        assert "cell 1" in out
+        for payload in ("onclick", "onerror", "<script", "javascript:", "alert("):
+            assert payload not in out.lower()
 
 
 class DescribeLegitimateFormattingPreserved:

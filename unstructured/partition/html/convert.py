@@ -587,15 +587,34 @@ def _elements_to_html_tags_by_page(
 ) -> list[Tag]:
     soup = BeautifulSoup("", HTML_PARSER)
     pages_tags: list[Tag] = []
-    grouped_elements = group_elements_by_page(elements)
+    grouped_elements = _group_all_elements_by_page(elements)
     for g_elements in grouped_elements:
         page = g_elements[0].metadata.page_number
-        page_html = soup.new_tag(name="div", attrs={"data-page_number": page})
+        attrs = {} if page is None else {"data-page_number": page}
+        page_html = soup.new_tag(name="div", attrs=attrs)
         elements_html = _elements_to_html_tags(g_elements, exclude_binary_image_data)
         for element_html in elements_html:
             page_html.append(element_html)
         pages_tags.append(page_html)
     return pages_tags
+
+
+def _group_all_elements_by_page(elements: list[Element]) -> list[list[Element]]:
+    """Group elements by page like `group_elements_by_page()`, but keep those without a page number.
+
+    Many documents, like HTML, Markdown, email and plain text, have no page numbers. An element
+    without one goes with the element before it. Those before the first page number, which is all of
+    them in such a document, are a group of their own.
+    """
+    pages_dict: defaultdict[int | None, list[Element]] = defaultdict(list)
+
+    page_number: int | None = None
+    for element in elements:
+        if element.metadata.page_number is not None:
+            page_number = element.metadata.page_number
+        pages_dict[page_number].append(element)
+
+    return list(pages_dict.values())
 
 
 def group_elements_by_page(
@@ -630,6 +649,11 @@ def elements_to_html(
     directories; those fields do not capture redirects or an HTML ``<base href>``. Callers needing
     the same resource at another output location should supply absolute image URLs, or embedded
     image data when binary output is enabled. This also applies to local and mixed-source elements.
+
+    Unless ``no_group_by_page`` is True, each page is a ``<div>`` with a ``data-page_number``
+    attribute. An element without ``metadata.page_number`` is written to the page of the element
+    before it, so ``partition_html()`` gives it that page number when it reads the output. Elements
+    before the first page number are in a ``<div>`` without the attribute.
     """
     soup = BeautifulSoup(HTML_TEMPLATE, HTML_PARSER)
     if soup.body is None:

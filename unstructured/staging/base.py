@@ -656,8 +656,9 @@ def create_file_from_elements(
         exclude_binary_image_data: If True, omit base64 image data. Applies only to
             **markdown** and **html**; ignored for text. HTML also excludes ``data:`` image URL
             fallbacks. Explicit ``text_as_html`` retains its existing precedence.
-        no_group_by_page: If True (default), include all elements in output. If False,
-            group **html** by page (elements without metadata.page_number are skipped).
+        no_group_by_page: If True (default), do not group elements by page. If False,
+            group **html** by page (elements without metadata.page_number stay with the element
+            before them).
             Applies only to **html**; ignored for markdown and text. Placed before
             ``normalize_formula`` so legacy positional calls through ``exclude_binary_image_data``
             and ``no_group_by_page`` remain valid.

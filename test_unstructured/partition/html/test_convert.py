@@ -587,7 +587,7 @@ def test_elements_to_html_tags_by_page(mocker: MockerFixture, elements: list[Ele
         side_effect=_mock_elements_to_html_tags,
     )
     mocker.patch(
-        "unstructured.partition.html.convert.group_elements_by_page",
+        "unstructured.partition.html.convert._group_all_elements_by_page",
         side_effect=_mock_group_elements_by_page,
     )
     result = _elements_to_html_tags_by_page(elements)
@@ -636,6 +636,90 @@ def test_group_elements_by_page(caplog: pytest.LogCaptureFixture, elements: list
     for i, el in enumerate(result[2], start=6):
         assert el.id == f"test-element-{i}"
     assert "Page number is not set for an element test-element-2. Skipping." in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("page_numbers", "expected_value"),
+    [
+        # -- like HTML, Markdown, email and plain text --
+        ([None, None, None], [(None, ["0", "1", "2"])]),
+        # -- like a DOCX header and footer --
+        ([None, 1, 2, None], [(None, ["0"]), ("1", ["1"]), ("2", ["2", "3"])]),
+        ([1, None, 1, 2], [("1", ["0", "1", "2"]), ("2", ["3"])]),
+    ],
+)
+def test_elements_to_html_keeps_elements_without_a_page_number(
+    page_numbers: list[int | None], expected_value: list[tuple[str | None, list[str]]]
+) -> None:
+    elements: list[Element] = [
+        NarrativeText(str(i), metadata=ElementMetadata(page_number=n))
+        for i, n in enumerate(page_numbers)
+    ]
+
+    body = BeautifulSoup(elements_to_html(elements), HTML_PARSER).body
+
+    assert body is not None
+    pages = body.find_all("div", recursive=False)
+    assert [(p.get("data-page_number"), list(p.stripped_strings)) for p in pages] == expected_value
+
+
+def test_elements_without_a_page_number_get_the_page_before_them_on_a_round_trip() -> None:
+    elements: list[Element] = [
+        NarrativeText("Text before the first page.", metadata=ElementMetadata()),
+        NarrativeText("Text on page four.", metadata=ElementMetadata(page_number=4)),
+        NarrativeText("Text without a page number.", metadata=ElementMetadata()),
+    ]
+
+    result = partition_html(text=elements_to_html(elements), languages=["eng"])
+
+    assert [(e.text, e.metadata.page_number) for e in result] == [
+        ("Text before the first page.", None),
+        ("Text on page four.", 4),
+        ("Text without a page number.", 4),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("page_numbers", "expected_pages"),
+    [
+        # -- the list and its items are together, whichever of them has the page number --
+        ([1, None, None], ["1", "1", "1"]),
+        ([None, None, None], [None, None, None]),
+        # -- an item on another page than its list is still in the output, on its own page --
+        ([None, 1, None], [None, "1", "1"]),
+        ([1, 2, None], ["1", "2", "2"]),
+    ],
+)
+def test_elements_to_html_keeps_children_with_and_without_a_page_number(
+    page_numbers: list[int | None], expected_pages: list[str | None]
+) -> None:
+    parent = Title("Systems", metadata=ElementMetadata(page_number=page_numbers[0]))
+    elements: list[Element] = [parent] + [
+        NarrativeText(text, metadata=ElementMetadata(page_number=n, parent_id=parent.id))
+        for text, n in zip(["Linux", "macOS"], page_numbers[1:])
+    ]
+
+    soup = BeautifulSoup(elements_to_html(elements), HTML_PARSER)
+
+    assert soup.body is not None
+    assert list(soup.body.stripped_strings) == ["Systems", "Linux", "macOS"]
+    pages = soup.body.find_all("div", recursive=False)
+    tags = [soup.find(id=e.id) for e in elements]
+    assert all(tag is not None for tag in tags)
+    page_of_tag = [next(p for p in pages if tag in p.descendants) for tag in tags]
+    assert [p.get("data-page_number") for p in page_of_tag] == expected_pages
+
+
+def test_elements_to_html_keeps_the_text_of_a_markdown_document() -> None:
+    pytest.importorskip("markdown")
+    from unstructured.partition.md import partition_md
+
+    elements = partition_md(text="# Setup\n\nInstall the package first.\n\n- Linux\n- macOS\n")
+
+    body = BeautifulSoup(elements_to_html(elements), HTML_PARSER).body
+
+    assert body is not None
+    assert list(body.stripped_strings) == ["Setup", "Install the package first.", "Linux", "macOS"]
 
 
 def test_elements_to_html_no_group_by_page(
