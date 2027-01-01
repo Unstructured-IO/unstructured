@@ -11,7 +11,11 @@ from typing_extensions import TypeAlias
 
 from unstructured.documents.elements import DataSourceMetadata, Element
 from unstructured.file_utils.encoding import find_declared_encoding
-from unstructured.file_utils.filetype import detect_filetype, normalize_audio_content_type
+from unstructured.file_utils.filetype import (
+    TEXT_FILE_TYPES,
+    detect_filetype,
+    normalize_content_type,
+)
 from unstructured.file_utils.model import FileType
 from unstructured.logger import logger
 from unstructured.partition.common import UnsupportedFileFormatError
@@ -180,6 +184,7 @@ def partition(
     languages = check_language_args(languages or [], ocr_languages)
 
     if url is not None:
+        content_type = normalize_content_type(content_type)
         file, file_type, declared_encoding = _file_type_and_encoding_from_url(
             url=url,
             content_type=content_type,
@@ -194,7 +199,6 @@ def partition(
                 "The headers kwarg is set but the url kwarg is not. "
                 "The headers kwarg will be ignored.",
             )
-        content_type = normalize_audio_content_type(content_type)
         file_type = detect_filetype(
             file_path=filename,
             file=file,
@@ -202,6 +206,9 @@ def partition(
             content_type=content_type,
             metadata_file_path=metadata_filename,
         )
+        # -- Detection needs the original parameters for the legacy ambiguous-PDF fallback;
+        # -- metadata uses the normalized media type. --
+        content_type = normalize_content_type(content_type)
 
     set_partition_document_type(file_type)
 
@@ -230,6 +237,14 @@ def partition(
 
     partitioner_loader = _PartitionerLoader()
 
+    # -- a PDF, image or Office file that was declared as text is partitioned, and labeled, as what
+    # -- it is --
+    is_mislabeled_as_text = (
+        FileType.from_mime_type(content_type) in TEXT_FILE_TYPES
+        and file_type not in TEXT_FILE_TYPES
+        and file_type not in (FileType.UNK, FileType.EMPTY)
+    )
+
     # -- extracting this post-processing to allow multiple exit-points from function --
     def augment_metadata(elements: list[Element]) -> list[Element]:
         """Add some metadata fields to each element."""
@@ -248,7 +263,7 @@ def partition(
             # -- elements rehydrated from JSON keep the file type of their source document --
             if file_type in (FileType.JSON, FileType.NDJSON) and element.metadata.filetype:
                 continue
-            if content_type is not None:
+            if content_type is not None and not is_mislabeled_as_text:
                 out_filetype = FileType.from_mime_type(content_type)
                 element.metadata.filetype = out_filetype.mime_type if out_filetype else None
             else:

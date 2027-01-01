@@ -658,6 +658,14 @@ def test_partition_email_passes_on_the_bytes_of_a_text_attachment_that_does_not_
         ),
         # -- not recognized as text by libmagic, and no filename ("l" is a byte of "人") --
         ("plain", None, "個人情報の取り扱いについてご案内します。".encode("shift_jis"), None, "l"),
+        # -- taken for a PDF, which it is not, and no filename --
+        (
+            "plain",
+            None,
+            "%PDF-1.4 個人情報の取り扱いについてご案内します。".encode("shift_jis"),
+            None,
+            "%PDF-1.4 ",
+        ),
     ],
 )
 def test_partition_email_keeps_the_ASCII_text_of_an_attachment_it_cannot_partition_from_its_bytes(

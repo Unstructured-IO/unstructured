@@ -728,13 +728,17 @@ class _AttachmentPartitioner:
                         exc_info=True,
                     )
                     # -- Without libmagic or a filename even the recovered plain text can be
-                    # -- unrecognizable. Keep the part's type for this retry only. --
+                    # -- unrecognizable, and text that starts with "%PDF-" is taken for a PDF. Don't
+                    # -- detect the file-type of this part again. --
                     if (
                         not self._attachment_file_name
                         and self._attachment.get_content_type() == "text/plain"
                     ):
-                        elements = partition_bytes(
-                            self._file_bytes, encoding="utf-8", content_type="text/plain"
+                        elements = partition_text(
+                            file=io.BytesIO(self._file_bytes),
+                            metadata_filename=self._attachment_file_name,
+                            metadata_last_modified=self._ctx.metadata_last_modified,
+                            **{**partitioning_kwargs, "encoding": "utf-8"},
                         )
                     else:
                         elements = partition_bytes(self._file_bytes, encoding="utf-8")

@@ -32,6 +32,7 @@ import codecs
 import contextlib
 import functools
 import importlib.util
+import itertools
 import json
 import os
 import re
@@ -59,6 +60,28 @@ from unstructured.utils import get_call_args_applying_defaults, loads_strict_jso
 
 _JSON_DISAMBIGUATION_CHUNK_SIZE = 8192
 _JSON_DISAMBIGUATION_MAX_CHARS = 1024 * 1024
+_PDF_TRAILER_SAMPLE_BYTES = 1024
+_PDF_TRAILER_SCAN_BYTES = 1024 * 1024
+_PDF_TRAILER_READ_BYTES = 64 * 1024
+_PDF_XREF_SAMPLE_BYTES = 64 * 1024
+_PDF_XREF_MAX_CANDIDATES = 16
+# -- what a client sends for a document it knows no more specific type for --
+_GENERIC_MIME_TYPES = ("application/octet-stream", "text/plain")
+# -- what a PDF or image signature overrules when it is declared --
+TEXT_FILE_TYPES = (
+    FileType.CSV,
+    FileType.EML,
+    FileType.HTML,
+    FileType.JSON,
+    FileType.MD,
+    FileType.NDJSON,
+    FileType.ORG,
+    FileType.RST,
+    FileType.RTF,
+    FileType.TSV,
+    FileType.TXT,
+    FileType.XML,
+)
 
 try:
     importlib.import_module("magic")
@@ -67,16 +90,22 @@ except ImportError:
     LIBMAGIC_AVAILABLE = False  # pyright: ignore[reportConstantRedefinition]
 
 
-def normalize_audio_content_type(content_type: str | None) -> str | None:
-    """Strip codec parameters from audio uploads without overriding document detection."""
-    if not content_type:
+def normalize_content_type(content_type: str | None) -> str | None:
+    """The media type in `content_type`, in lower case and without parameters.
+
+    A caller often passes on a whole Content-Type header, such as "text/html; charset=utf-8" or
+    "audio/webm;codecs=opus". A type that is registered with its parameters is returned as is.
+
+    So is a generic type with parameters, such as "text/plain; charset=utf-8". It is not recognized
+    as a file-type then, and the type detected from the document is used.
+    """
+    if not content_type or FileType.from_mime_type(content_type) is not None:
         return content_type
     value = content_type.strip().lower()
-    if not value.startswith("audio/"):
-        return content_type
-    if ";" in value and FileType.from_mime_type(value) is not None:
+    if FileType.from_mime_type(value) is not None:
         return value
-    return value.partition(";")[0].rstrip()
+    media_type = value.partition(";")[0].rstrip()
+    return content_type if media_type in _GENERIC_MIME_TYPES else media_type
 
 
 def detect_filetype(
@@ -95,7 +124,10 @@ def detect_filetype(
     Args:
         content_type: MIME-type of document-source, when already known. Providing
           a value for this argument disables auto-detection unless it does not map
-          to a FileType member or is ambiguous, in which case it is ignored.
+          to a FileType member, is ambiguous, or is contradicted by the content of
+          a binary file, in which case it is ignored. A parameterized text type falls
+          back to content detection when the existing MIME probe recognizes a non-text
+          type, as before normalization; PDF-like text can consequently be guessed as PDF.
         encoding: Only used for textual file-types. When omitted, `utf-8` is
           assumed. Should generally be omitted except to resolve a problem with
           textual file-types like HTML.
@@ -221,6 +253,58 @@ def is_ndjson_processable(
         return False
 
 
+def _pdf_trailer_candidates(
+    data: bytes | bytearray | memoryview,
+    scan_start: int,
+    overlap: bytes = b"",
+) -> Iterator[tuple[int, int]]:
+    """Find plausible numeric XRef offsets in a buffered range, newest trailer first."""
+    end = len(data)
+    while end:
+        start = max(0, end - _PDF_TRAILER_SAMPLE_BYTES)
+        chunk = bytes(data[start:end])
+        window = chunk + overlap
+        trailers = re.finditer(rb"[\r\n]startxref\s+([0-9]{1,20})\s+%%EOF", window)
+        for trailer in reversed(list(trailers)):
+            # -- only inspect candidates starting in this chunk, once each --
+            if trailer.start() >= len(chunk):
+                continue
+            offset = int(trailer[1])
+            trailer_start = scan_start + start + trailer.start()
+            if 0 < offset < trailer_start:
+                yield offset, trailer_start
+        overlap = chunk
+        end = start
+
+
+def _pdf_tail_candidates(file: IO[bytes], scan_start: int, end: int) -> Iterator[tuple[int, int]]:
+    """Inspect a small tail first, then buffer the remaining bounded tail in forward order."""
+    if end <= scan_start:
+        return
+    tail_start = max(scan_start, end - _PDF_TRAILER_SAMPLE_BYTES)
+    file.seek(tail_start)
+    tail = file.read(end - tail_start)
+    yield from _pdf_trailer_candidates(tail, tail_start)
+
+    remaining = tail_start - scan_start
+    if not remaining:
+        return
+    # -- repeated backwards seeks can replay decompression of a compressed file-like object.
+    # -- Read the remaining tail sequentially after one seek, keeping the same byte budget. --
+    file.seek(scan_start)
+    prefix = bytearray()
+    while remaining:
+        size = min(remaining, _PDF_TRAILER_READ_BYTES)
+        chunk = file.read(size)
+        prefix.extend(chunk)
+        remaining -= size
+        # -- a short read leaves an unknown gap; don't join it to the non-contiguous tail --
+        if len(chunk) != size:
+            break
+    overlap = tail if len(prefix) == tail_start - scan_start else b""
+    yield from _pdf_trailer_candidates(prefix, scan_start, overlap)
+
+
 class _FileTypeDetector:
     """Determines file type from a variety of possible inputs."""
 
@@ -292,15 +376,103 @@ class _FileTypeDetector:
         # -- otherwise we trust the passed `content_type` as long as `FileType` recognizes it --
         file_type = FileType.from_mime_type(self._ctx.content_type)
 
-        # -- empty recordings have nothing to transcribe, even with an explicit audio type --
-        if file_type and file_type.partitioner_shortname == "audio":
-            with self._ctx.open() as file:
-                if not file.read(1):
-                    return FileType.EMPTY
+        # -- an empty file has nothing to partition, whatever type was asserted for it --
+        if file_type and not self._ctx.file_head:
+            return FileType.EMPTY
+
+        # -- a PDF or an image is never text, so the asserted text type is wrong --
+        if file_type in TEXT_FILE_TYPES:
+            if binary_file_type := self._pdf_or_image_file_type:
+                return binary_file_type
+            # -- Before normalizing parameterized text types, they fell through to content
+            # -- detection. Preserve that routing for a recognized non-text MIME type, which
+            # -- can include PDF-like prose. Bare text types, guessed text, and generic or
+            # -- unknown MIME results keep the declared type. The MIME probe is cached. --
+            if self._ctx.content_type_parameters_normalized and isinstance(
+                self._ctx.file_head, bytes
+            ):
+                guessed_file_type = FileType.from_mime_type(self._ctx.mime_type)
+                if guessed_file_type not in (None, FileType.UNK, FileType.EMPTY, *TEXT_FILE_TYPES):
+                    return None
 
         # -- except "application/octet-stream", which maps to `FileType.UNK`. Servers commonly send
         # -- it for any binary download, so it says nothing about the file-type --
         return None if file_type is FileType.UNK else file_type
+
+    @property
+    def _pdf_or_image_file_type(self) -> FileType | None:
+        """File-type of a PDF or image, by the signature it starts with, `None` for other files."""
+        file_head = self._ctx.file_head
+        # -- a file-like object that was opened in text mode --
+        if isinstance(file_head, str):
+            return None
+
+        file_type = FileType.from_mime_type(ft.guess_mime(file_head))
+        # -- "%PDF" and "BM" are all that `filetype` looks for, but a text can start with those --
+        if file_type is FileType.PDF:
+            # -- a PDF header alone can be ordinary text. Require a header line and a
+            # -- cross-reference trailer and plausible target before overriding a text type.
+            # -- This is a bounded confidence check, not full PDF validation. A trailer outside
+            # -- both the cached head and bounded tail, or an exhausted budget, cannot override.
+            if not re.match(rb"%PDF-[0-9]\.[0-9][ \t]*(?:\r\n?|\n)", file_head):
+                return None
+            with self._ctx.open() as file:
+                try:
+                    try:
+                        file.seek(0, os.SEEK_END)
+                    except OSError:
+                        # -- Some streams support rewind but not seeking from the end. --
+                        return None
+                    end = file.tell()
+                    # -- Inspect the physical tail, then any non-overlapping part of the already
+                    # -- cached head. A small PDF may end there before a very long appended suffix.
+                    # -- Both ranges share the same target-check budget; the head adds no scan I/O.
+                    scan_start = max(0, end - _PDF_TRAILER_SCAN_BYTES)
+                    head_end = min(scan_start, len(file_head))
+
+                    candidates = itertools.chain(
+                        _pdf_tail_candidates(file, scan_start, end),
+                        _pdf_trailer_candidates(
+                            memoryview(file_head)[:head_end],
+                            0,
+                            file_head[head_end : head_end + _PDF_TRAILER_SAMPLE_BYTES],
+                        ),
+                    )
+                    candidates_left = _PDF_XREF_MAX_CANDIDATES
+                    for offset, trailer_start in candidates:
+                        candidates_left -= 1
+                        file.seek(offset)
+                        xref_size = min(_PDF_XREF_SAMPLE_BYTES, trailer_start - offset)
+                        first_sample_size = min(_PDF_TRAILER_SAMPLE_BYTES, xref_size)
+                        xref = file.read(first_sample_size)
+                        # -- A numeric offset in ordinary prose is not enough. Require
+                        # -- a cross-reference table entry or an XRef stream object. --
+                        if re.match(rb"xref\s+\d+\s+\d+\s+\d{10}\s+\d{5}\s+[nf]\b", xref):
+                            return file_type
+                        if re.match(rb"\d+\s+\d+\s+obj\s*<<", xref):
+                            # -- The Type entry need not be first in the dictionary. Keep
+                            # -- the small fast path, then inspect a larger bounded sample
+                            # -- for a stream dictionary that extends beyond it. --
+                            dictionary = re.split(rb">>\s*stream(?:\r\n?|\n)", xref, maxsplit=1)
+                            if (
+                                len(dictionary) == 1
+                                and not re.search(rb"/Type\s*/XRef\b", dictionary[0])
+                                and len(xref) == first_sample_size
+                                and first_sample_size < xref_size
+                            ):
+                                xref += file.read(xref_size - first_sample_size)
+                                dictionary = re.split(rb">>\s*stream(?:\r\n?|\n)", xref, maxsplit=1)
+                            if re.search(rb"/Type\s*/XRef\b", dictionary[0]):
+                                return file_type
+                        if not candidates_left:
+                            return None
+                finally:
+                    file.seek(0)
+            return None
+        if file_type is FileType.BMP:
+            return file_type if b"\x00" in file_head[:14] else None
+
+        return file_type if file_type and file_type.partitioner_shortname == "image" else None
 
     @property
     def _disambiguate_json_file_type(self) -> FileType:
@@ -508,7 +680,13 @@ class _FileTypeDetectionContext:
         self._file_path_arg = file_path
         self._file_arg = file
         self._encoding_arg = encoding
-        self._content_type = normalize_audio_content_type(content_type)
+        self._content_type = normalize_content_type(content_type)
+        self._content_type_parameters_normalized = bool(
+            content_type
+            and ";" in content_type
+            and self._content_type
+            and ";" not in self._content_type
+        )
         self._metadata_file_path = metadata_file_path
 
     @classmethod
@@ -542,6 +720,11 @@ class _FileTypeDetectionContext:
         # -- Note `._content_type` is mutable via `.invalidate_content_type()` so this cannot be a
         # -- `@cached_property`.
         return self._content_type.lower() if self._content_type else None
+
+    @property
+    def content_type_parameters_normalized(self) -> bool:
+        """Whether normalizing the original asserted content-type removed its parameters."""
+        return self._content_type_parameters_normalized
 
     @cached_property
     def encoding(self) -> str:

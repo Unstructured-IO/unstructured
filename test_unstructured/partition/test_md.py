@@ -839,6 +839,18 @@ def test_partition_md_from_file():
     assert len(elements) > 0
 
 
+@pytest.mark.parametrize("content_type", ["text/markdown; charset=utf-8", "Text/Markdown"])
+def test_partition_reads_a_file_as_markdown_when_its_content_type_is_a_whole_header(
+    content_type: str,
+):
+    file = io.BytesIO(b"# Release notes\n\nSee the **changelog** below.\n")
+
+    elements = partition(file=file, content_type=content_type)
+
+    assert [e.text for e in elements] == ["Release notes", "See the changelog below."]
+    assert all(e.metadata.filetype == "text/markdown" for e in elements)
+
+
 def test_partition_md_from_text():
     with open(example_doc_path("README.md")) as f:
         text = f.read()

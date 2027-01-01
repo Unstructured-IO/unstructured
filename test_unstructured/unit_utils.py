@@ -6,10 +6,12 @@ import contextlib
 import copy
 import datetime as dt
 import difflib
+import io
 import json
 import pathlib
 import sys
 import types
+import wave
 from typing import Any, Iterator, List, Optional
 from unittest.mock import (
     ANY,
@@ -54,6 +56,74 @@ skip_if_parser_drops_control_characters = pytest.mark.skipif(
     fragment_fromstring("<p>a\x0bb</p>").text == "ab",
     reason="the installed lxml's HTML parser drops control characters",
 )
+
+
+def silent_wav() -> bytes:
+    """Generate a short, silent mono PCM WAV without any audio dependencies."""
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as audio:
+        audio.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+        audio.writeframes(bytes(160))
+    return buffer.getvalue()
+
+
+def long_xref_stream_pdf() -> bytes:
+    """Generate a minimal one-page PDF with /Type after a long XRef stream dictionary entry."""
+    pdf = bytearray(b"%PDF-1.5\n%\xe2\xe3\xcf\xd3\n")
+    offsets = [0]
+    for obj_num, obj in enumerate(
+        (
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 32 32] >>",
+        ),
+        start=1,
+    ):
+        offsets.append(len(pdf))
+        pdf.extend(str(obj_num).encode() + b" 0 obj\n" + obj + b"\nendobj\n")
+    xref_offset = len(pdf)
+    offsets.append(xref_offset)
+    # -- /W [1 4 2]: type, byte offset, generation number --
+    entries = b"\x00\x00\x00\x00\x00\xff\xff" + b"".join(
+        b"\x01" + offset.to_bytes(4, "big") + b"\x00\x00" for offset in offsets[1:]
+    )
+    pdf.extend(
+        b"4 0 obj\n<< /Padding (" + b"p" * 4096 + b") /Type /XRef /Size 5 /Root 1 0 R"
+        b" /W [1 4 2] /Length "
+        + str(len(entries)).encode()
+        + b" >>\nstream\n"
+        + entries
+        + b"\nendstream\nendobj\nstartxref\n"
+        + str(xref_offset).encode()
+        + b"\n%%EOF\n"
+    )
+    return bytes(pdf)
+
+
+def ascii_pdf() -> bytes:
+    """Generate a minimal one-page PDF containing only ASCII, with a classic XRef table."""
+    pdf = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for obj_num, obj in enumerate(
+        (
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 32 32] >>",
+        ),
+        start=1,
+    ):
+        offsets.append(len(pdf))
+        pdf.extend(str(obj_num).encode() + b" 0 obj\n" + obj + b"\nendobj\n")
+    xref_offset = len(pdf)
+    pdf.extend(b"xref\n0 4\n0000000000 65535 f \n")
+    for offset in offsets:
+        pdf.extend(f"{offset:010d} 00000 n \n".encode())
+    pdf.extend(
+        b"trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n"
+        + str(xref_offset).encode()
+        + b"\n%%EOF\n"
+    )
+    return bytes(pdf)
 
 
 def pdf_language_doc_path(strategy: str) -> str:

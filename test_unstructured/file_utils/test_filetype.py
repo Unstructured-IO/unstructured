@@ -20,10 +20,13 @@ from test_unstructured.unit_utils import (
     FixtureRequest,
     LogCaptureFixture,
     Mock,
+    ascii_pdf,
     example_doc_path,
     input_path,
+    long_xref_stream_pdf,
     patch,
     property_mock,
+    silent_wav,
 )
 from unstructured.errors import UnprocessableEntityError
 from unstructured.file_utils.filetype import (
@@ -163,6 +166,450 @@ def test_it_recognizes_an_asserted_audio_type_with_parameters():
     """An upload can declare its type even when there is no extension or useful signature."""
     file = io.BytesIO(bytes(44))
     assert detect_filetype(file=file, content_type='Audio/WebM; codecs="opus"') is FileType.WEBM
+
+
+@pytest.mark.parametrize(
+    ("content_type", "file_bytes", "expected_value"),
+    [
+        ("text/html; charset=utf-8", b"<p>Hello there.</p>", FileType.HTML),
+        ("text/html; charset=utf-8", b"ordinary plain prose", FileType.HTML),
+        ("application/json; charset=utf-8", b'{"a": 1}', FileType.JSON),
+        ("text/markdown;charset=UTF-8", b"# Title\n\n- item\n", FileType.MD),
+        ("Text/X-RST ; charset=utf-8", b"Title\n=====\n\n* item\n", FileType.RST),
+        ("text/tsv; charset=utf-8", b"a\tb\n1\t2\n", FileType.TSV),
+        ("application/xml; charset=utf-8", b"<a><b>Hello</b></a>", FileType.XML),
+    ],
+)
+def test_it_recognizes_an_asserted_document_type_with_parameters(
+    content_type: str, file_bytes: bytes, expected_value: FileType
+):
+    assert detect_filetype(file=io.BytesIO(file_bytes), content_type=content_type) is expected_value
+
+
+@pytest.mark.parametrize("content_type", ["text/html", "text/html; charset=utf-8", "text/plain"])
+@pytest.mark.parametrize(
+    ("file_name", "expected_value"),
+    [
+        ("pdf/DA-1p.pdf", FileType.PDF),
+        ("pdf/DA-619p.pdf", FileType.PDF),
+        ("pdf/chevron-page.pdf", FileType.PDF),
+        ("img/bmp_24.bmp", FileType.BMP),
+        ("img/DA-1p.heic", FileType.HEIC),
+        ("img/DA-1p.jpg", FileType.JPG),
+        ("img/DA-1p.png", FileType.PNG),
+        ("img/layout-parser-paper-fast.tiff", FileType.TIFF),
+        ("img/DA-1p.webp", FileType.WEBP),
+    ],
+)
+def test_it_prefers_a_PDF_or_image_signature_to_an_asserted_text_type(
+    file_name: str, expected_value: FileType, content_type: str
+):
+    with open(example_doc_path(file_name), "rb") as f:
+        assert detect_filetype(file=f, content_type=content_type) is expected_value
+
+
+@pytest.mark.parametrize(
+    ("content_type", "file_bytes", "expected_value"),
+    [
+        ("text/csv", b"BMI,Age\n21,30\n", FileType.CSV),
+        ("text/html", b"BMW sells cars.", FileType.HTML),
+        ("text/plain", b"%PDFLaTeX source\n\\documentclass{article}\n", FileType.TXT),
+        ("text/markdown", b"A PDF starts with %PDF-1.7\n", FileType.MD),
+        ("text/plain", b"%PDF-1.7 is how a PDF starts.", FileType.TXT),
+        ("text/markdown", b"%PDF-1.7\nThe PDF header is a line of text.", FileType.MD),
+        ("text/plain", b"%PDF-1.7\n%%EOF\n", FileType.TXT),
+        ("text/plain", b"%PDF-1.7\nstartxref\n0\n%%EOF\n", FileType.TXT),
+        ("text/plain", b"%PDF-1.7\nstartxref\n9\n%%EOF\n", FileType.TXT),
+        ("text/plain", b"%PDF-1.7\nxref is a keyword.\nstartxref\n9\n%%EOF\n", FileType.TXT),
+        ("text/plain", b"%PDF-1.7\nstartxref\n99999999999999999999\n%%EOF\n", FileType.TXT),
+        ("text/html", b"%PDF-1.7\n%%EOF\n" + b" " * 2048, FileType.HTML),
+        (
+            "text/plain",
+            b"%PDF-1.7\nstartxref\n42\n%%EOF\nA text example." + b" " * 2048,
+            FileType.TXT,
+        ),
+    ],
+)
+def test_it_trusts_an_asserted_text_type_when_the_text_only_resembles_a_signature(
+    content_type: str, file_bytes: bytes, expected_value: FileType
+):
+    assert detect_filetype(file=io.BytesIO(file_bytes), content_type=content_type) is expected_value
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        b"",
+        b" \t\r\n",
+        b"\x00",
+        b" " * 1022,
+        b" " * 2048,
+        b"\x00\t\r\n\f " * 2048,
+        b"\n<html>junk",
+        b"x" * 8192,
+        b"\nstartxref\n42\n%%EOF\n",
+    ],
+    ids=[
+        "none",
+        "whitespace",
+        "nul",
+        "split-eof",
+        "long-whitespace",
+        "long-mixed-padding",
+        "html-suffix",
+        "long-nonpadding",
+        "misleading-trailer",
+    ],
+)
+@pytest.mark.parametrize("pdf_path", ["pdf/DA-619p.pdf", "pdf/layout-parser-paper.pdf"])
+def test_it_recognizes_a_pdf_with_a_text_type_and_a_bounded_tail(suffix: bytes, pdf_path: str):
+    with open(example_doc_path(pdf_path), "rb") as f:
+        payload = f.read() + suffix
+    assert len(payload) > 1024 * 1024
+
+    class TrackingBytesIO(io.BytesIO):
+        def __init__(self, data: bytes):
+            super().__init__(data)
+            self.reads: list[tuple[int, int]] = []
+
+        def read(self, size: int = -1) -> bytes:
+            self.reads.append((self.tell(), size))
+            return super().read(size)
+
+    file = TrackingBytesIO(payload)
+    assert detect_filetype(file=file, content_type="text/html; charset=utf-8") is FileType.PDF
+    # -- the first 1 KiB is the fast path; if needed, buffer the rest of the 1 MiB tail in
+    # -- forward reads of at most 64 KiB before scanning it backwards in memory. --
+    trailer_reads = file.reads[file.reads.index((0, 1024 * 1024)) + 1 :]
+    assert trailer_reads[0] == (len(payload) - 1024, 1024)
+    assert len(trailer_reads) <= 1 + 16 + 2 * 16
+    assert sum(size for _, size in trailer_reads) <= 2 * 1024 * 1024
+    assert all(0 < size <= 64 * 1024 for _, size in trailer_reads)
+    if len(suffix) < 512:
+        assert len(trailer_reads) <= 4
+        assert all(size <= 1024 for _, size in trailer_reads)
+    assert file.tell() == 0
+
+
+def test_it_recognizes_a_pdf_with_a_long_xref_stream_dictionary():
+    payload = long_xref_stream_pdf()
+    assert payload.index(b"/Type /XRef") - payload.index(b"4 0 obj") > 1024
+    file = io.BytesIO(payload)
+    assert detect_filetype(file=file, content_type="text/html; charset=utf-8") is FileType.PDF
+    assert file.tell() == 0
+
+
+@pytest.mark.parametrize("many_candidates", [False, True])
+def test_it_bounds_pdf_trailer_inspection_for_large_header_text(many_candidates: bool):
+    # -- a plausible indirect-object prefix at offset 9 forces a larger target sample, but
+    # -- there is no XRef dictionary Type entry in this ordinary text. --
+    payload = b"%PDF-1.7\n9 0 obj\n<< /Padding (" + b"x" * (2 * 1024 * 1024)
+    if many_candidates:
+        payload += b"\nstartxref\n9\n%%EOF\n" * 1000
+
+    class TrackingBytesIO(io.BytesIO):
+        def __init__(self, data: bytes):
+            super().__init__(data)
+            self.reads: list[tuple[int, int]] = []
+
+        def read(self, size: int = -1) -> bytes:
+            self.reads.append((self.tell(), size))
+            return super().read(size)
+
+    file = TrackingBytesIO(payload)
+    assert detect_filetype(file=file, content_type="text/plain") is FileType.TXT
+    trailer_reads = file.reads[file.reads.index((0, 1024 * 1024)) + 1 :]
+    # -- 1 MiB of trailer reads and up to 16 XRef samples of at most 64 KiB;
+    # -- a candidate may use a small first read and a second, larger read. --
+    assert len(trailer_reads) <= 1 + 16 + 2 * 16
+    assert sum(size for _, size in trailer_reads) <= 2 * 1024 * 1024
+    assert all(0 < size <= 64 * 1024 for _, size in trailer_reads)
+    assert sum(offset == 9 for offset, _ in trailer_reads) == (16 if many_candidates else 0)
+    assert all(
+        offset >= len(payload) - 1024 * 1024 or offset in (9, 9 + 1024)
+        for offset, _ in trailer_reads
+    )
+    assert file.tell() == 0
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+def test_it_bounds_pdf_tail_seeks_even_on_compressed_streams(compressed: bool):
+    payload = ascii_pdf() + b"x" * (1024 * 1024 + 32)
+    if compressed:
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as z:
+            z.writestr("document.pdf", payload)
+        zip_file = zipfile.ZipFile(archive)
+        stream = zip_file.open("document.pdf")
+    else:
+        stream = io.BytesIO(payload)
+
+    class TrackingStream:
+        def __init__(self, stream):
+            self.stream = stream
+            self.seeks = 0
+            self.reads: list[tuple[int, int]] = []
+
+        def seek(self, offset: int, whence: int = 0) -> int:
+            self.seeks += 1
+            return self.stream.seek(offset, whence)
+
+        def read(self, size: int = -1) -> bytes:
+            self.reads.append((self.stream.tell(), size))
+            return self.stream.read(size)
+
+        def tell(self) -> int:
+            return self.stream.tell()
+
+    try:
+        # -- count caller-visible operations, not the decompression reads inside ZipExtFile.seek --
+        file = TrackingStream(stream)
+        assert detect_filetype(file=file, content_type="text/html") is FileType.PDF
+        assert file.tell() == 0
+        # -- context rewinds, at most two tail seeks and one candidate target seek; not a
+        # -- backwards seek for every 1 KiB chunk of the tail --
+        assert file.seeks <= 16
+        assert file.reads.count((0, 1024 * 1024)) == 1
+        trailer_reads = file.reads[file.reads.index((0, 1024 * 1024)) + 1 :]
+        assert sum(size for _, size in trailer_reads) <= 2 * 1024 * 1024
+        assert all(0 < size <= 64 * 1024 for _, size in trailer_reads)
+    finally:
+        stream.close()
+        if compressed:
+            zip_file.close()
+
+
+def test_it_does_not_join_a_short_tail_read_to_a_discontiguous_trailer_suffix():
+    # -- a fake target at offset 9; the actual text contains filler between the two pieces
+    # -- of the apparent trailer. A short read must not join them across the unread gap. --
+    header = b"%PDF-1.4\nxref\n0 1\n0000000000 65535 f \n"
+    prefix = header + b"x" * (1024 * 1024 + 64)
+    first_piece = b"\nstartxref\n9\n"
+    last_chunk = b"%%EOF\n" + b"x" * (1024 - len(b"%%EOF\n"))
+    payload = prefix + first_piece + b"x" * (1024 * 1024 - 1024 - len(first_piece)) + last_chunk
+
+    class ShortReadBytesIO(io.BytesIO):
+        def read(self, size: int = -1) -> bytes:
+            if self.tell() == len(prefix):
+                return super().read(len(first_piece))
+            return super().read(size)
+
+    file = ShortReadBytesIO(payload)
+    assert detect_filetype(file=file, content_type="text/plain") is FileType.TXT
+    assert file.tell() == 0
+
+
+def test_it_does_not_exceed_xref_request_budget_after_a_short_read():
+    payload = b"%PDF-1.7\n9 0 obj\n<< /Padding (" + b"x" * (128 * 1024)
+    payload += b"\nstartxref\n9\n%%EOF\n"
+
+    class ShortReadBytesIO(io.BytesIO):
+        def __init__(self, data: bytes):
+            super().__init__(data)
+            self.target_requests: list[int] = []
+
+        def read(self, size: int = -1) -> bytes:
+            # -- the stream returns fewer bytes than requested for the initial XRef sample --
+            if self.tell() == 9 and size == 1024:
+                self.target_requests.append(size)
+                return super().read(20)
+            if self.tell() == 29:
+                self.target_requests.append(size)
+            return super().read(size)
+
+    file = ShortReadBytesIO(payload)
+    assert detect_filetype(file=file, content_type="text/plain") is FileType.TXT
+    assert file.target_requests
+    assert sum(file.target_requests) <= 64 * 1024
+    assert file.tell() == 0
+
+
+@pytest.mark.parametrize("make_pdf", [ascii_pdf, long_xref_stream_pdf])
+@pytest.mark.parametrize("split_at_seam", [False, True])
+def test_it_recognizes_a_small_pdf_with_a_long_suffix_in_the_cached_head(make_pdf, split_at_seam):
+    raw = make_pdf()
+    # -- align the head/tail seam in the middle of the trailer keyword when requested --
+    suffix_size = 1024 * 1024 + (raw.index(b"startxref") + 5 - len(raw) if split_at_seam else 32)
+    payload = raw + b"x" * suffix_size
+
+    class TrackingBytesIO(io.BytesIO):
+        def __init__(self, data: bytes):
+            super().__init__(data)
+            self.reads: list[tuple[int, int]] = []
+
+        def read(self, size: int = -1) -> bytes:
+            self.reads.append((self.tell(), size))
+            return super().read(size)
+
+    file = TrackingBytesIO(payload)
+    assert detect_filetype(file=file, content_type="text/html; charset=utf-8") is FileType.PDF
+    assert file.reads.count((0, 1024 * 1024)) == 1
+    trailer_reads = file.reads[file.reads.index((0, 1024 * 1024)) + 1 :]
+    assert len(trailer_reads) <= 1 + 16 + 2 * 16
+    assert sum(size for _, size in trailer_reads) <= 2 * 1024 * 1024
+    assert all(0 < size <= 64 * 1024 for _, size in trailer_reads)
+    assert file.tell() == 0
+
+
+@pytest.mark.parametrize(
+    ("encoding", "expected"),
+    [("utf-8", FileType.PDF), ("windows-1252", FileType.PDF), ("utf-16", FileType.PDF)],
+)
+def test_it_preserves_the_fallback_only_for_pdf_like_encoded_header_text(encoding: str, expected):
+    text = "%PDF-1.7\nCafé is plain text, xref is a keyword.\nstartxref\n9\n%%EOF\n"
+    payload = (text + "x" * (1024 * 1024 + 32)).encode(encoding)
+    assert detect_filetype(file=io.BytesIO(payload), content_type="text/plain") is FileType.TXT
+    assert (
+        detect_filetype(file=io.BytesIO(payload), content_type=f"text/html; charset={encoding}")
+        is expected
+    )
+
+
+@pytest.mark.parametrize(
+    "guessed_mime", ["text/plain", "application/octet-stream", "inode/x-empty", None]
+)
+def test_it_keeps_a_normalized_text_type_without_a_known_non_text_mime(
+    ctx_mime_type_, guessed_mime
+):
+    ctx_mime_type_.return_value = guessed_mime
+    file = io.BytesIO(b"%PDF-1.7 is how a PDF starts.")
+    assert detect_filetype(file=file, content_type="text/html; charset=utf-8") is FileType.HTML
+    ctx_mime_type_.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("content_type", "expected"),
+    [
+        ("text/html; charset=utf-8", FileType.WAV),
+        ("application/json; charset=utf-8", FileType.WAV),
+        ("text/html", FileType.HTML),
+        ("text/plain; charset=utf-8", FileType.WAV),
+        ("audio/wav", FileType.WAV),
+    ],
+)
+def test_it_preserves_non_text_content_detection_for_parameterized_text(
+    content_type, expected, tmp_path
+):
+    payload = silent_wav()
+    path = tmp_path / "upload"
+    path.write_bytes(payload)
+    assert detect_filetype(file=io.BytesIO(payload), content_type=content_type) is expected
+    assert detect_filetype(file_path=str(path), content_type=content_type) is expected
+
+
+def test_it_still_recognizes_zip_based_documents_before_parameterized_text():
+    assert (
+        detect_filetype(example_doc_path("simple.docx"), content_type="text/html; charset=utf-8")
+        is FileType.DOCX
+    )
+
+
+@pytest.mark.parametrize("error_type", [OSError, io.UnsupportedOperation])
+@pytest.mark.parametrize("payload", [b"%PDF-1.7\nA text example.\n", ascii_pdf()])
+@pytest.mark.parametrize(
+    ("content_type", "expected"),
+    [
+        ("text/html", FileType.HTML),
+        ("text/plain", FileType.TXT),
+        ("text/html; charset=utf-8", FileType.PDF),
+        ("application/pdf", FileType.PDF),
+    ],
+)
+def test_it_handles_a_stream_that_cannot_seek_from_the_end(
+    error_type, payload, content_type, expected
+):
+    class NoEndSeek(io.BytesIO):
+        def seek(self, offset, whence=os.SEEK_SET):
+            if whence == os.SEEK_END:
+                raise error_type("end seek unavailable")
+            return super().seek(offset, whence)
+
+    file = NoEndSeek(payload)
+    assert detect_filetype(file=file, content_type=content_type) is expected
+    # -- An explicit PDF does not enter the confidence scan. --
+    if content_type != "application/pdf":
+        assert file.tell() == 0
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [b"%PDF-1.7 is how a PDF starts.", b"%PDF-1.7\n%%EOF\n" + b" " * 2048],
+)
+def test_it_falls_back_to_content_detection_for_ambiguous_parameterized_pdf_like_text(payload):
+    assert detect_filetype(file=io.BytesIO(payload), content_type="text/plain") is FileType.TXT
+    assert detect_filetype(file=io.BytesIO(payload), content_type="text/html") is FileType.HTML
+    assert (
+        detect_filetype(file=io.BytesIO(payload), content_type="text/html; charset=utf-8")
+        is FileType.PDF
+    )
+
+
+def test_it_shares_the_candidate_budget_between_the_tail_and_cached_head():
+    # -- one otherwise plausible PDF in the cached head, with 16 decoy targets in the tail --
+    payload = ascii_pdf() + b"x" * (1024 * 1024) + b"\nstartxref\n9\n%%EOF\n" * 16
+    assert detect_filetype(file=io.BytesIO(payload), content_type="text/html") is FileType.HTML
+    # -- one fewer candidate leaves room for the actual trailer from the cached head --
+    payload = payload[: -len(b"\nstartxref\n9\n%%EOF\n")]
+    assert detect_filetype(file=io.BytesIO(payload), content_type="text/html") is FileType.PDF
+
+
+def test_it_falls_back_for_a_large_pdf_with_the_trailer_outside_both_windows(tmp_path: Path):
+    with open(example_doc_path("pdf/layout-parser-paper.pdf"), "rb") as f:
+        raw = f.read()
+    assert len(raw) > 2 * 1024 * 1024
+    assert b"startxref" not in raw[: 1024 * 1024]
+    payload = raw + b"x" * (1024 * 1024 + 32)
+    assert detect_filetype(file=io.BytesIO(payload), content_type="application/pdf") is FileType.PDF
+    assert detect_filetype(file=io.BytesIO(payload), content_type="text/html") is FileType.HTML
+
+    class TrackingBytesIO(io.BytesIO):
+        def __init__(self, data: bytes):
+            super().__init__(data)
+            self.reads: list[tuple[int, int]] = []
+
+        def read(self, size: int = -1) -> bytes:
+            self.reads.append((self.tell(), size))
+            return super().read(size)
+
+    file = TrackingBytesIO(payload)
+    assert detect_filetype(file=file, content_type="text/html; charset=utf-8") is FileType.PDF
+    assert file.reads.count((0, 1024 * 1024)) == 1
+    trailer_reads = file.reads[file.reads.index((0, 1024 * 1024)) + 1 :]
+    assert len(trailer_reads) <= 1 + 16 + 2 * 16
+    assert sum(size for _, size in trailer_reads) <= 2 * 1024 * 1024
+    assert all(0 < size <= 64 * 1024 for _, size in trailer_reads)
+    assert file.tell() == 0
+
+    path = tmp_path / "example.pdf"
+    path.write_bytes(payload)
+    assert (
+        detect_filetype(file_path=str(path), content_type="text/html; charset=utf-8")
+        is FileType.PDF
+    )
+    assert detect_filetype(file_path=str(path), content_type="text/html") is FileType.HTML
+
+
+def test_it_trusts_a_text_type_for_a_path_containing_only_a_pdf_marker(tmp_path: Path):
+    path = tmp_path / "example.txt"
+    path.write_bytes(b"%PDF-1.7 is how a PDF starts.")
+    assert detect_filetype(file_path=str(path), content_type="text/plain") is FileType.TXT
+    assert (
+        detect_filetype(file_path=str(path), content_type="text/html; charset=utf-8")
+        is FileType.PDF
+    )
+
+
+def test_it_preserves_an_explicit_pdf_type_without_a_complete_trailer():
+    assert (
+        detect_filetype(file=io.BytesIO(b"%PDF-1.7\n"), content_type="application/pdf")
+        is FileType.PDF
+    )
+
+
+def test_it_trusts_an_asserted_text_type_of_a_file_that_is_opened_in_text_mode():
+    file = io.StringIO("%PDF-1.7 is how a PDF starts.")
+    assert detect_filetype(file=file, content_type="text/markdown") is FileType.MD
+    assert detect_filetype(file=file, content_type="text/html; charset=utf-8") is FileType.HTML
 
 
 def test_it_preserves_an_explicitly_registered_parameterized_type():
@@ -582,6 +1029,11 @@ def test_it_detects_EMPTY_from_file_path_to_empty_file():
 def test_it_detects_EMPTY_from_empty_file_like_object():
     with open(example_doc_path("empty.txt"), "rb") as f:
         assert detect_filetype(file=f) == FileType.EMPTY
+
+
+@pytest.mark.parametrize("file_type", FileType)
+def test_it_detects_EMPTY_from_an_empty_file_with_any_asserted_content_type(file_type: FileType):
+    assert detect_filetype(file=io.BytesIO(), content_type=file_type.mime_type) is FileType.EMPTY
 
 
 @pytest.mark.parametrize("max_size", [0, 1])
