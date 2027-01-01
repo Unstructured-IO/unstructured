@@ -37,7 +37,9 @@ from unstructured.common.html_table import (
     htmlify_matrix_of_cell_texts,
     htmlify_matrix_of_spanned_cell_texts,
 )
+from unstructured.documents.coordinates import PointSpace
 from unstructured.documents.elements import (
+    CoordinatesMetadata,
     Element,
     ElementMetadata,
     EmailAddress,
@@ -563,6 +565,7 @@ def partition_pptx(
     include_hidden_slides: bool = True,
     include_chart_data: bool = True,
     include_off_slide_shapes: bool = False,
+    include_coordinates: bool = False,
     infer_table_structure: bool = True,
     starting_page_number: int = 1,
     strategy: str = PartitionStrategy.FAST,
@@ -604,6 +607,10 @@ def partition_pptx(
         are not opened. XY/scatter and bubble data are not interpreted as category tables.
     include_off_slide_shapes
         If True, also include text from shapes that are mostly outside the slide.
+    include_coordinates
+        Include each shape's enclosing rectangle in points, with the slide's bottom-left as
+        origin. Paragraphs share their containing shape's bounds. Unsupported rotated/flipped
+        group transforms omit coordinates; slide notes and page breaks have no shape bounds.
     infer_table_structure
         If True, any Table elements that are extracted will also have a metadata field
         named "text_as_html" where the table's text content is rendered into an html string.
@@ -624,6 +631,7 @@ def partition_pptx(
         include_hidden_slides=include_hidden_slides,
         include_chart_data=include_chart_data,
         include_off_slide_shapes=include_off_slide_shapes,
+        include_coordinates=include_coordinates,
         infer_table_structure=infer_table_structure,
         strategy=strategy,
         starting_page_number=starting_page_number,
@@ -684,25 +692,84 @@ class _PptxPartitioner:
             title_shape, shapes = self._order_shapes(slide)
 
             for shape in shapes:
+                elements: Iterator[Element]
                 if shape.has_table:
                     assert isinstance(shape, GraphicFrame)
-                    yield from self._iter_table_element(shape)
+                    elements = self._iter_table_element(shape)
                 elif shape.has_chart:
                     assert isinstance(shape, GraphicFrame)
-                    yield from self._iter_chart_elements(shape)
+                    elements = self._iter_chart_elements(shape)
                 elif isinstance(shape, GraphicFrame):
-                    yield from self._iter_smart_art_elements(shape)
+                    elements = self._iter_smart_art_elements(shape)
                 elif shape.has_text_frame:
                     assert isinstance(shape, Shape)
                     if shape == title_shape:
-                        yield from self._iter_title_shape_element(shape)
+                        elements = self._iter_title_shape_element(shape)
                     else:
-                        yield from self._iter_shape_elements(shape)
+                        elements = self._iter_shape_elements(shape)
                 elif isinstance(shape, Picture):
-                    yield from self._iter_picture_elements(shape)
+                    elements = self._iter_picture_elements(shape)
+                else:
+                    continue
 
-                # -- otherwise ditch it, this would include connectors (lines),
-                # -- and free-form shapes (squiggly lines). Lines don't have text.
+                for element in elements:
+                    if self._opts.include_coordinates and element.metadata.coordinates is None:
+                        try:
+                            element.metadata.coordinates = self._shape_coordinates(shape)
+                        except (ValueError, ArithmeticError, PythonPptxError):
+                            # Geometry is optional. Preserve otherwise extractable content.
+                            element.metadata.coordinates = None
+                    yield element
+
+    def _shape_coordinates(self, shape: BaseShape) -> CoordinatesMetadata | None:
+        """Map the shape's corners into slide points, including nested group scaling."""
+        left, top, width, height = shape.left, shape.top, shape.width, shape.height
+        slide_width, slide_height = self._presentation.slide_width, self._presentation.slide_height
+        if (
+            left is None
+            or top is None
+            or width is None
+            or height is None
+            or slide_width is None
+            or slide_height is None
+        ):
+            return None
+        scale_x = scale_y = 1.0
+        node = shape._element
+        while (parent := node.getparent()) is not None and parent.tag == qn("p:grpSp"):
+            t = _group_transform(parent)
+            if t is None or t.rotation or t.flip_h or t.flip_v:
+                return None
+            sx, sy = t.ext_cx / t.ch_ext_cx, t.ext_cy / t.ch_ext_cy
+            left = t.off_x + (left - t.ch_off_x) * sx
+            top = t.off_y + (top - t.ch_off_y) * sy
+            width, height = width * sx, height * sy
+            scale_x, scale_y = scale_x * sx, scale_y * sy
+            node = parent
+        # A placeholder can inherit the complete transform from its layout or master.
+        source = shape
+        while source is not None and source.is_placeholder and source._element.xfrm is None:
+            source = getattr(source, "_base_placeholder", None)
+        rotation = source.rotation if source is not None else 0.0
+        if rotation % 180 and not _is_uniform_scale(scale_x, scale_y):
+            return None
+        # Apply the child's rotation in slide space, after scaling its local bounds.
+        angle = math.radians(rotation)
+        cos, sin = math.cos(angle), math.sin(angle)
+        center_x, center_y = left + width / 2, top + height / 2
+        points = [
+            (center_x + x * cos - y * sin, center_y + x * sin + y * cos)
+            for x in (-width / 2, width / 2)
+            for y in (-height / 2, height / 2)
+        ]
+        # Office coordinates are EMUs, with 12,700 EMUs per typographic point.
+        x0, x1 = min(x for x, _ in points) / 12700, max(x for x, _ in points) / 12700
+        y0 = (slide_height - min(y for _, y in points)) / 12700
+        y1 = (slide_height - max(y for _, y in points)) / 12700
+        return CoordinatesMetadata(
+            points=((x0, y0), (x0, y1), (x1, y1), (x1, y0)),
+            system=PointSpace(width=slide_width / 12700, height=slide_height / 12700),
+        )
 
     def _iter_chart_elements(self, shape: GraphicFrame) -> Iterator[Element]:
         """Read chart titles and category data from the chart's local cache."""
@@ -1388,6 +1455,7 @@ class PptxPartitionerOptions:
         include_hidden_slides: bool = True,
         include_chart_data: bool = True,
         include_off_slide_shapes: bool = False,
+        include_coordinates: bool = False,
         infer_table_structure: bool,
         strategy: str,
         starting_page_number: int = 1,
@@ -1401,6 +1469,7 @@ class PptxPartitionerOptions:
         self._include_hidden_slides = include_hidden_slides
         self._include_chart_data = include_chart_data
         self._include_off_slide_shapes = include_off_slide_shapes
+        self._include_coordinates = include_coordinates
         self._infer_table_structure = infer_table_structure
         self._strategy = strategy
         # -- options object maintains page-number state --
@@ -1431,6 +1500,11 @@ class PptxPartitionerOptions:
     def include_hidden_slides(self) -> bool:
         """When True, include slides marked hidden in the presentation."""
         return self._include_hidden_slides
+
+    @cached_property
+    def include_coordinates(self) -> bool:
+        """Whether to add point-space shape bounds to emitted elements."""
+        return self._include_coordinates
 
     @cached_property
     def include_chart_data(self) -> bool:
