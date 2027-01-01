@@ -153,6 +153,16 @@ def test_partition_text_from_filename_raises_econding_error(
             ],
         ),
         (
+            "水果：\n• 蘋果\n• 梨子\n蔬菜：\n• 胡蘿蔔\n",
+            [
+                Title("水果："),
+                ListItem("蘋果"),
+                ListItem("梨子"),
+                Title("蔬菜："),
+                ListItem("胡蘿蔔"),
+            ],
+        ),
+        (
             "We need a few things for the weekend.\nShopping list:\n• milk\n• bread\n",
             [
                 NarrativeText("We need a few things for the weekend. Shopping list:"),
