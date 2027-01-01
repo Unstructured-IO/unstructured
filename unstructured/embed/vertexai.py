@@ -1,6 +1,7 @@
 # type: ignore
 import json
 import os
+import tempfile
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, List, Optional
 
@@ -22,9 +23,24 @@ class VertexAIEmbeddingConfig(EmbeddingConfig):
     model_name: Optional[str] = Field(default="gemini-embedding-001")
 
     def register_application_credentials(self):
+        """Point `GOOGLE_APPLICATION_CREDENTIALS` at a key file that only the current user can read.
+
+        `get_client()` does not need this, only code that relies on that environment variable. The
+        file is not deleted when the process exits.
+        """
         application_credentials_path = os.path.join("/tmp", "google-vertex-app-credentials.json")
-        credentials_file = FileHandler(application_credentials_path)
-        credentials_file.write_file(json.dumps(json.loads(self.api_key.get_secret_value())))
+        # -- `mkstemp()` creates a file with mode 0600. Moving it into place, instead of writing to
+        # -- the path, also replaces a key that an older version left there for everyone to read --
+        file_descriptor, private_path = tempfile.mkstemp(
+            dir=os.path.dirname(application_credentials_path)
+        )
+        os.close(file_descriptor)
+        credentials_file = FileHandler(private_path)
+        try:
+            credentials_file.write_file(json.dumps(json.loads(self.api_key.get_secret_value())))
+            os.replace(private_path, application_credentials_path)
+        finally:
+            credentials_file.cleanup_file()
         os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = application_credentials_path
 
     @requires_dependencies(
