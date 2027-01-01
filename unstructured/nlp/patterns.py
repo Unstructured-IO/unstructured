@@ -113,6 +113,21 @@ BULLET_SPLIT_RE_0W = re.compile(
 )
 UNAMBIGUOUS_BULLETS_RE = re.compile(UNAMBIGUOUS_BULLETS_PATTERN)
 E_BULLET_PATTERN = re.compile(r"^e(?=\s)", re.MULTILINE)
+# An "e" at the start of a line, before a capital letter, as in a list of misread bullets
+# ("e Planejamento"). The word "e" comes before one only when a name follows it.
+E_LIST_ITEM_PATTERN = re.compile(r"^e(?=[^\S\n\r]+[A-ZÀ-ÖØ-Þ])", re.MULTILINE)
+# An "e" like that before a phrase ("e Contas a pagar"), not before a name alone, which can have
+# more words with a capital letter and the particles between them ("e Maria", "e Ana da Silva").
+_NAME_PARTICLES = r"(?:(?:d[aeiou]s?|dal|dei|degli|del|dell[aeo]|e)[^\S\n\r]+)"
+E_LIST_PHRASE_PATTERN = re.compile(
+    r"^e[^\S\n\r]+[A-ZÀ-ÖØ-Þ][\w'’-]*[^\S\n\r]+"
+    rf"(?:{_NAME_PARTICLES}*[A-ZÀ-ÖØ-Þ][\w'’-]*[^\S\n\r]+)*"
+    rf"(?!{_NAME_PARTICLES}+[A-ZÀ-ÖØ-Þ])[a-zß-öø-ÿ]",
+    re.MULTILINE,
+)
+# An "e" that follows other text on its line. It is a word there ("compras e vendas"), as in
+# Portuguese and Italian, where it means "and".
+E_WORD_PATTERN = re.compile(r"(?<=[\w,;)])[^\S\n\r]+e(?=\s)")
 
 # NOTE(klaijan) - Captures reference of format [1] or [i] or [a] at any point in the line.
 REFERENCE_PATTERN = r"\[(?:[\d]+|[a-z]|[ivxlcdm])\]"

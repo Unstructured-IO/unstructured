@@ -433,6 +433,86 @@ def test_partition_text_keeps_a_sentence_that_starts_with_an_email_address_narra
     ]
 
 
+def test_partition_text_keeps_the_word_e_at_the_start_of_a_line():
+    """In Portuguese "e" means "and"; it was removed as a misread bullet and split the item."""
+    text = (
+        "O relatório trata de compras e vendas da empresa.\n"
+        "\n"
+        "- Planejamento financeiro do ano\n"
+        "e controle de custos\n"
+        "- Contas a pagar\n"
+    )
+
+    elements = partition_text(text=text)
+
+    assert [e.text for e in elements] == [
+        "O relatório trata de compras e vendas da empresa.",
+        "Planejamento financeiro do ano e controle de custos",
+        "Contas a pagar",
+    ]
+
+
+def test_partition_text_finds_a_list_of_misread_bullets_in_text_with_the_word_e():
+    text = (
+        "Resumo de compras e vendas e custos.\n"
+        "\n"
+        "e Planejamento financeiro do ano inteiro\n"
+        "e Contas a pagar do mês corrente\n"
+    )
+
+    elements = partition_text(text=text)
+
+    assert [e.text for e in elements] == [
+        "Resumo de compras e vendas e custos.",
+        "Planejamento financeiro do ano inteiro",
+        "Contas a pagar do mês corrente",
+    ]
+    assert [type(e) for e in elements[1:]] == [ListItem, ListItem]
+
+
+def test_partition_text_finds_the_misread_bullets_of_a_list_that_also_has_real_ones():
+    text = (
+        "Resumo de compras e vendas e custos.\n"
+        "\n"
+        "• Planejamento financeiro do ano inteiro\n"
+        "e Contas a pagar do mês corrente\n"
+        "e Controle de estoque\n"
+    )
+
+    elements = partition_text(text=text)
+
+    assert [e.text for e in elements] == [
+        "Resumo de compras e vendas e custos.",
+        "Planejamento financeiro do ano inteiro",
+        "Contas a pagar do mês corrente",
+        "Controle de estoque",
+    ]
+    assert [type(e) for e in elements[1:]] == [ListItem, ListItem, ListItem]
+
+
+def test_partition_text_keeps_a_wrapped_name_in_a_list_whose_first_bullet_is_misread():
+    text = (
+        "Resumo de compras e vendas e custos e lucros.\n"
+        "\n"
+        "e Planejamento do ano\n"
+        "• Reunião com Ana\n"
+        "e Maria\n"
+        "• Estoque\n"
+        "e Contas a pagar\n"
+    )
+
+    elements = partition_text(text=text)
+
+    assert [e.text for e in elements] == [
+        "Resumo de compras e vendas e custos e lucros.",
+        "Planejamento do ano",
+        "Reunião com Ana e Maria",
+        "Estoque",
+        "Contas a pagar",
+    ]
+    assert [type(e) for e in elements[1:]] == [ListItem] * 4
+
+
 def test_partition_text_groups_broken_paragraphs():
     text = (
         "The big brown fox\n"

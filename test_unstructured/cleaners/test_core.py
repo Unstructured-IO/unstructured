@@ -618,6 +618,174 @@ the fox met a friendly bear."""
     ]
 
 
+def test_group_bullet_paragraph_keeps_the_word_e_of_a_wrapped_item():
+    text = "- Compras e vendas do mês\ne controle de estoque\n- Contas a pagar"
+    assert core.group_bullet_paragraph(text) == [
+        "- Compras e vendas do mês e controle de estoque ",
+        "- Contas a pagar",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # -- Portuguese: a wrapped item, whose own paragraph has no other "e" --
+        (
+            "Vendas e custos de 2025\n\n- Planejamento financeiro\ne metas do setor\n- Custos",
+            "Vendas e custos de 2025\n\n- Planejamento financeiro e metas do setor \n\n- Custos",
+        ),
+        # -- Portuguese: a paragraph that starts with the word --
+        (
+            "A empresa comprou e vendeu mais.\n\ne assim o ano terminou\ncom lucro recorde.",
+            "A empresa comprou e vendeu mais.\n\ne assim o ano terminou com lucro recorde.",
+        ),
+        # -- Italian: the word inside a line can also be at its end --
+        (
+            "Il prezzo del pane e\ndel latte resta fermo.\n\n• Entrate del primo mese\ne uscite",
+            "Il prezzo del pane e del latte resta fermo.\n\n• Entrate del primo mese e uscite",
+        ),
+        # -- English: "e" only starts lines, so it is a misread bullet --
+        (
+            "Things to buy today:\n\ne milk and\nbread\ne eggs",
+            "Things to buy today:\n\n· milk and bread \n\n· eggs",
+        ),
+        # -- one "e" inside a line is not enough to keep a list of misread bullets --
+        (
+            "e send the form by e mail\ne call the office\ne wait",
+            "· send the form by e mail \n\n· call the office \n\n· wait",
+        ),
+    ],
+)
+def test_group_broken_paragraphs_tells_the_word_e_from_a_misread_bullet(text: str, expected: str):
+    assert core.group_broken_paragraphs(text) == expected
+
+
+_E_LIST = "e Planejamento financeiro do ano inteiro\ne Contas a pagar do mês corrente"
+_E_LIST_ITEMS = [
+    "· Planejamento financeiro do ano inteiro",
+    "· Contas a pagar do mês corrente",
+]
+_E_WORDS = "Resumo de compras e vendas e custos e lucros e metas e prazos."
+
+
+def _grouped(text: str) -> list[str]:
+    return [part.strip() for part in core.group_broken_paragraphs(text).split("\n\n")]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # -- as many words "e" inside the lines as at their start --
+        (
+            f"Resumo de compras e vendas e custos.\n\n{_E_LIST}",
+            ["Resumo de compras e vendas e custos.", *_E_LIST_ITEMS],
+        ),
+        # -- more of them, on both sides of the list --
+        (f"{_E_WORDS}\n\n{_E_LIST}\n\n{_E_WORDS}", [_E_WORDS, *_E_LIST_ITEMS, _E_WORDS]),
+        # -- a blank line between the items --
+        (
+            f"{_E_WORDS}\n\ne Planejamento do ano\n\ne Contas a pagar\n\n{_E_WORDS}",
+            [_E_WORDS, "· Planejamento do ano", "· Contas a pagar", _E_WORDS],
+        ),
+        # -- an item of the list is wrapped before the word --
+        (
+            f"{_E_WORDS}\n\ne Planejamento do ano\ne metas do setor\ne Contas a pagar",
+            [_E_WORDS, "· Planejamento do ano e metas do setor", "· Contas a pagar"],
+        ),
+        # -- the list is no evidence that another "e" is a bullet --
+        (
+            f"Compras e vendas.\n\n{_E_LIST}\n\n- Controle de estoque\ne custos",
+            ["Compras e vendas.", *_E_LIST_ITEMS, "- Controle de estoque e custos"],
+        ),
+        # -- only some of the bullets are misread: the first one is not --
+        (
+            f"{_E_WORDS}\n\n• Controle de estoque\n{_E_LIST}\n\n{_E_WORDS}",
+            [_E_WORDS, "• Controle de estoque", *_E_LIST_ITEMS, _E_WORDS],
+        ),
+        # -- only the first one is --
+        (
+            f"{_E_WORDS}\n\ne Planejamento do ano\n• Contas a pagar\n• Controle de estoque",
+            [_E_WORDS, "· Planejamento do ano", "• Contas a pagar", "• Controle de estoque"],
+        ),
+        # -- one of them is, with a blank line between the items --
+        (
+            f"{_E_WORDS}\n\n• Planejamento do ano\n\ne Contas a pagar\n\n• Estoque\n\n{_E_WORDS}",
+            [_E_WORDS, "• Planejamento do ano", "· Contas a pagar", "• Estoque", _E_WORDS],
+        ),
+        # -- a wrapped item with a real bullet, after the misread ones --
+        (
+            f"{_E_WORDS}\n\n• Estoque\n{_E_LIST}\n• Reunião com Ana\ne Maria",
+            [_E_WORDS, "• Estoque", *_E_LIST_ITEMS, "• Reunião com Ana e Maria"],
+        ),
+        # -- a single one is, after a real bullet, and no item is wrapped --
+        (
+            f"{_E_WORDS}\n\n• Planejamento do ano\ne Contas a pagar\n• Estoque\n\n{_E_WORDS}",
+            [_E_WORDS, "• Planejamento do ano", "· Contas a pagar", "• Estoque", _E_WORDS],
+        ),
+        # -- the same in a list with a wrapped item: the "e" would have fitted in the line before --
+        (
+            f"{_E_WORDS}\n\n• Planejamento\ne Contas a pagar\n• Controle de estoque\ne custos",
+            [_E_WORDS, "• Planejamento", "· Contas a pagar", "• Controle de estoque e custos"],
+        ),
+        # -- the first bullet is misread, and a later item with a real one is wrapped --
+        (
+            f"{_E_WORDS}\n\ne Planejamento do ano\n• Reunião com Ana\ne Maria",
+            [_E_WORDS, "· Planejamento do ano", "• Reunião com Ana e Maria"],
+        ),
+        # -- the first bullet is misread, and so is one after a real one --
+        (
+            f"{_E_WORDS}\n\ne Planejamento do ano\n• Estoque\ne Contas a pagar",
+            [_E_WORDS, "· Planejamento do ano", "• Estoque", "· Contas a pagar"],
+        ),
+    ],
+)
+def test_group_broken_paragraphs_finds_a_list_of_misread_bullets_among_words_e(
+    text: str, expected: list[str]
+):
+    assert _grouped(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # -- consecutive lines of prose that start with the word --
+        "A empresa comprou, vendeu mais do que antes\ne cresceu durante o ano inteiro\n"
+        "e assim terminou com lucro recorde.",
+        "e assim a empresa cresceu durante o ano\ne terminou com lucro recorde.",
+        # -- the word before a name --
+        "A reunião contou com a presença de Ana\ne Maria, além de João, Pedro\ne Paulo.",
+        # -- a wrapped item --
+        "- Planejamento financeiro do ano\ne controle de custos",
+        # -- a wrapped item, with the word before a name --
+        "• Reunião com Ana\ne Maria",
+        # -- a name of more than one word --
+        "• Reunião com Ana\ne Maria da Silva",
+        # -- a name with more text after it, where the "e" did not fit in the line before --
+        "• Reunião de planejamento com Ana\ne Maria sobre as metas do setor\npara o ano inteiro",
+    ],
+)
+def test_group_broken_paragraphs_keeps_the_word_e_at_the_start_of_lines(text: str):
+    assert _grouped(f"{_E_WORDS}\n\n{text}") == [_E_WORDS, text.replace("\n", " ")]
+
+
+def test_group_broken_paragraphs_keeps_the_word_e_before_a_name_in_each_item_of_a_list():
+    text = f"{_E_WORDS}\n\n• Reunião com Ana\ne Maria\n• Almoço com João\ne Pedro"
+    assert _grouped(text) == [
+        _E_WORDS,
+        "• Reunião com Ana e Maria",
+        "• Almoço com João e Pedro",
+    ]
+
+
+@pytest.mark.parametrize("n_paragraphs", [1, 10])
+def test_group_broken_paragraphs_reads_a_list_of_misread_bullets_the_same_when_text_is_appended(
+    n_paragraphs: int,
+):
+    assert _grouped(_E_LIST) == _E_LIST_ITEMS
+    appended = [_E_WORDS] * n_paragraphs
+    assert _grouped("\n\n".join([_E_LIST, *appended])) == [*_E_LIST_ITEMS, *appended]
+
+
 def test_group_bullet_paragraph_splits_dash_bullets_at_line_start():
     text = """- The big red fox
 is walking down the lane.
