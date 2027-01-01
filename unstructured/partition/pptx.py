@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
 from collections import Counter, defaultdict
 from copy import copy, deepcopy
 from functools import cached_property
@@ -54,6 +55,7 @@ from unstructured.file_utils.model import FileType
 from unstructured.logger import logger
 from unstructured.partition.common.common import rewind_if_spooled
 from unstructured.partition.common.metadata import apply_metadata, get_last_modified_date
+from unstructured.partition.common.office_math import latex
 from unstructured.partition.text_type import (
     is_email_address,
     is_possible_narrative_text,
@@ -65,6 +67,8 @@ from unstructured.utils import is_temp_file_path
 
 DETECTION_ORIGIN = "pptx"
 _DGM = "{http://schemas.openxmlformats.org/drawingml/2006/diagram}"
+_A14 = "{http://schemas.microsoft.com/office/drawing/2010/main}"
+_M = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
 _MAX_CHART_CELLS = 100_000
 _MAX_CHART_CHARS = 12_000_000
 _MAX_CHART_POINTS = 300_000
@@ -473,6 +477,32 @@ def _apply_group_transform(x: float, y: float, transform: _GroupTransform) -> tu
     return center_x + dx, center_y + dy
 
 
+# -- The mathematical italic characters, such as U+1D44E for "a", each with its plain character.
+# -- PowerPoint stores an italic letter of an equation as one of these. In LaTeX a plain letter is
+# -- italic already. A bold or script letter is not in here because its style has a meaning. --
+_PLAIN_MATH_LETTERS = {0x210E: "h"} | {
+    code: chr(int(decomposition.removeprefix("<font> "), 16))
+    for code in (*range(0x1D434, 0x1D468), *range(0x1D6E2, 0x1D71C))
+    if (decomposition := unicodedata.decomposition(chr(code)))
+}
+
+
+def _render_equations(shape_tree: Any) -> set[Any]:
+    """Replace each equation in a paragraph with a run that holds it as LaTeX.
+
+    PowerPoint stores an equation as `a14:m` beside the runs of its paragraph. python-pptx skips it.
+
+    Returns the `a:p` elements that hold an equation and no other text.
+    """
+    equations = [e for e in shape_tree.iter(f"{_A14}m") if e.getparent().tag == qn("a:p")]
+    equation_paragraphs = {p for e in equations if not (p := e.getparent()).text.strip()}
+    for equation in equations:
+        paragraph = equation.getparent()
+        text = "\n".join(latex(e) for e in equation.iter(f"{_M}oMath"))
+        paragraph.replace(equation, paragraph.add_r(text.translate(_PLAIN_MATH_LETTERS)))
+    return equation_paragraphs
+
+
 def _unwrap_alternate_content(shape_tree: Any, smart_art: Container[Any]) -> None:
     """Replace each `mc:AlternateContent` in `shape_tree` with the shapes it stands for.
 
@@ -573,6 +603,9 @@ def partition_pptx(
     External click hyperlinks in titles, body paragraphs and table cells are retained,
     with character offsets into the emitted element text. Internal slide actions remain text.
 
+    An equation is written as LaTeX. A paragraph that holds nothing else becomes a `Text` element,
+    unless it has a bullet or is in the slide title.
+
     Each paragraph of a SmartArt graphic becomes a `ListItem`, in the order of its text pane.
     SmartArt output is limited per presentation to 100,000 paragraphs and 12 million text
     characters. Text past the limit and malformed graphics are skipped with a warning while other
@@ -645,6 +678,8 @@ class _PptxPartitioner:
         # -- for each `p:graphicFrame` on the current slide that has SmartArt with text, the
         # -- paragraphs to output, which is none when it is off the slide --
         self._smart_art: dict[Any, list[tuple[str, ElementMetadata]]] = {}
+        # -- each `a:p` on the current slide that holds an equation and no other text --
+        self._equation_paragraphs: set[Any] = set()
 
     @classmethod
     def iter_presentation_elements(cls, opts: PptxPartitionerOptions) -> Iterator[Element]:
@@ -679,6 +714,7 @@ class _PptxPartitioner:
             previous_page = self._opts.page_number
             yield from self._iter_maybe_slide_notes(slide)
 
+            self._equation_paragraphs = _render_equations(slide.shapes._spTree)
             self._read_smart_art(slide)
             _unwrap_alternate_content(slide.shapes._spTree, self._smart_art)
             title_shape, shapes = self._order_shapes(slide)
@@ -822,6 +858,8 @@ class _PptxPartitioner:
             return
 
         notes_slide = slide.notes_slide
+        _render_equations(notes_slide.shapes._spTree)
+        _unwrap_alternate_content(notes_slide.shapes._spTree, smart_art=())
         notes_text_frame = notes_slide.notes_text_frame
 
         # -- not all notes slides have a text-frame (it's created on first use) --
@@ -860,6 +898,8 @@ class _PptxPartitioner:
 
             if self._is_bulleted_paragraph(paragraph):
                 yield ListItem(text=text, metadata=metadata, detection_origin=DETECTION_ORIGIN)
+            elif paragraph._p in self._equation_paragraphs:
+                yield Text(text=text, metadata=metadata, detection_origin=DETECTION_ORIGIN)
             elif is_email_address(text):
                 yield EmailAddress(text=text, metadata=metadata, detection_origin=DETECTION_ORIGIN)
             elif is_possible_narrative_text(text):

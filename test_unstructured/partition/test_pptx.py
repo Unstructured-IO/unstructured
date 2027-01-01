@@ -2299,7 +2299,7 @@ def _wrap_in_alternate_content(shape: Any, equation: bool = True) -> None:
             parse_xml(
                 '<a14:m xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main">'
                 '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">'
-                "<m:r><m:t>E=mc^2</m:t></m:r></m:oMath></a14:m>"
+                "<m:r><m:t>E=mc²</m:t></m:r></m:oMath></a14:m>"
             )
         )
     wrapper = parse_xml(
@@ -2339,9 +2339,9 @@ def test_partition_pptx_reads_a_text_box_and_title_that_contain_an_equation(
     elements = partition_pptx(filename)
 
     assert [e.text for e in elements] == [
-        "Mass and energy",
+        "Mass and energyE=mc²",
         "This text box comes first.",
-        "Energy at rest is given by ",
+        "Energy at rest is given by E=mc²",
         "Here c is the speed of light.",
         "This text box comes last.",
     ]
@@ -2361,7 +2361,7 @@ def test_partition_pptx_reads_a_table_that_contains_an_equation(tmp_path: pathli
 
     elements = partition_pptx(filename)
 
-    assert [(type(e), e.text) for e in elements] == [(Table, "Rest energy in joules")]
+    assert [(type(e), e.text) for e in elements] == [(Table, "Rest energyE=mc² in joules")]
 
 
 @pytest.mark.parametrize("wrap_group", [True, False])
@@ -2390,7 +2390,7 @@ def test_partition_pptx_reads_alternate_content_with_group_shapes(
         _wrap_in_alternate_content(shape)
     prs.save(filename)
 
-    assert [e.text for e in partition_pptx(filename)] == ["This text box is in a group."]
+    assert [e.text for e in partition_pptx(filename)] == ["This text box is in a group.E=mc²"]
 
 
 def test_partition_pptx_uses_the_fallback_picture_of_a_shape_it_cannot_read(
@@ -3161,7 +3161,7 @@ def test_partition_pptx_skips_alternate_content_it_cannot_read(tmp_path: pathlib
     empty = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(4), Inches(1))
     text_box = slide.shapes.add_textbox(Inches(1), Inches(2), Inches(4), Inches(1))
     text_box.text_frame.text = "This text box is not wrapped."
-    _wrap_in_alternate_content(empty._element)
+    _wrap_in_alternate_content(empty._element, equation=False)
     wrapper = slide.shapes._spTree.find(qn("ve:AlternateContent"))
     wrapper.remove(wrapper.find(qn("ve:Fallback")))
     prs.save(filename)
