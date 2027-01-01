@@ -355,9 +355,9 @@ class _BackslashLineBreakExtension(Extension):
             _KeepCodeBackslashes(md, self.code_lines), "keep_code_backslashes", 25
         )
         md.postprocessors.register(_RestoreCodeBackslashes(md), "restore_code_backslashes", 5)
-        # -- after escapes, links and images, before ordinary line breaks (100) --
+        # -- after inline HTML (90) so breaks inside tag attributes stay literal --
         br = markdown.inlinepatterns.SubstituteTagInlineProcessor(r"\\\n", "br")
-        md.inlinePatterns.register(br, "backslash_linebreak", 105)
+        md.inlinePatterns.register(br, "backslash_linebreak", 85)
 
 
 class _RawHtmlAutolinks(Preprocessor):

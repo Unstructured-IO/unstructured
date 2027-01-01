@@ -1343,6 +1343,23 @@ def test_partition_md_break_after_inline_markup_is_independent_of_code(first: st
     assert "docker run \\" in snippet.text
 
 
+@pytest.mark.parametrize("quote", ['"', "'"])
+def test_partition_md_preserves_backslash_newline_in_inline_html_href(quote: str):
+    url = "https://example.com/a\\\nb"
+    (element,) = partition_md(text=f"See <a href={quote}{url}{quote}>link</a>", languages=[""])
+
+    assert element.text == "See link"
+    assert element.metadata.link_urls == [url]
+
+
+def test_partition_md_reads_backslash_breaks_beside_inline_html():
+    url = "https://example.com/a\\\nb"
+    (element,) = partition_md(text=f'See\\\n<a href="{url}">link</a>\\\nnow', languages=[""])
+
+    assert element.text == "See link now"
+    assert element.metadata.link_urls == [url]
+
+
 def test_partition_md_preserves_backslash_at_end_of_paragraph():
     elements = partition_md(text="Keep it\\\n\nNext paragraph", languages=[""])
 
