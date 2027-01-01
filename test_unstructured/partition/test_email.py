@@ -543,6 +543,8 @@ _MISLABELLED_HEADER_TEXTS = [
     ("ks_c_5601-1987", "cp949", "네일샾 예약"),
     ("euc-kr", "utf-8", "네일샾 예약"),
     ("gb2312", "gbk", "朱镕基先生"),
+    # -- the bytes of "請" are the Armenian letter "Ո" in UTF-8 --
+    ("gb2312", "gbk", "請查收"),
     ("gb2312", "utf-8", "版本中abc"),
     ("iso-8859-1", "cp1252", "Price – “€5”"),
     ("iso-8859-1", "utf-8", "It’s a café"),
@@ -722,7 +724,14 @@ def test_partition_email_reads_an_attached_email_with_a_malformed_header(
         (_encoded_word("“Łódź”", "utf-8", "utf-8"), "“Łódź”"),
         # -- Python reads bytes that EUC-KR lacks as UTF-8; code page 949 reads these as "횋" --
         (_encoded_word("CAFÉ", "euc-kr", "utf-8"), "CAFÉ"),
-        # -- so it reads an "É" or "€" whose bytes are in different words or partly not encoded --
+        # -- so it also reads a word that has text in both encodings --
+        ("=?euc-kr?Q?=C7=D1=B1=DB_CAF=C3=89?=", "한글 CAFÉ"),
+        ("=?ks_c_5601-1987?Q?CAF=C3=89_=C7=D1=B1=DB?=", "CAFÉ 한글"),
+        ("=?gb2312?Q?=BB=E1=D2=E9_CAF=C3=89?=", "会议 CAFÉ"),
+        ("=?gb2312?Q?=BB=E1=D2=E9_5=E2=82=AC?=", "会议 5€"),
+        # -- all the bytes of this one are valid UTF-8 --
+        ("=?gb2312?Q?=CD=A8=D6=AA_CAF=C3=89?=", "通知 CAFÉ"),
+        # -- and an "É" or "€" whose bytes are in different words or partly not encoded --
         ("=?euc-kr?Q?CAF=C3?= =?euc-kr?Q?=89S?=", "CAFÉS"),
         ("=?euc-kr?Q?CAF=C3?=\r\n =?euc-kr?Q?=89S?=", "CAFÉS"),
         ("=?gb2312?Q?CAF=C3?= =?gb2312?Q?=89S?=", "CAFÉS"),
@@ -746,6 +755,30 @@ def test_partition_email_leaves_other_encoded_headers_unchanged(subject: str, ex
     eml = f"Subject: {subject}\r\n\r\nHello.\r\n".encode("ascii", "surrogateescape")
 
     assert partition_email(file=io.BytesIO(eml))[0].metadata.subject == expected_value
+
+
+def test_partition_email_leaves_names_with_text_in_two_encodings_unchanged():
+    word = "=?euc-kr?Q?=C7=D1=B1=DB_CAF=C3=89?="
+    eml = (
+        f"From: {word} <from@example.com>\r\n"
+        "MIME-Version: 1.0\r\n"
+        "Content-Type: multipart/mixed; boundary=B\r\n"
+        "\r\n"
+        "--B\r\n"
+        "\r\n"
+        "See the attached file.\r\n"
+        "--B\r\n"
+        "Content-Type: text/plain\r\n"
+        f'Content-Disposition: attachment; filename="{word}.txt"\r\n'
+        "\r\n"
+        "Room 7\r\n"
+        "--B--\r\n"
+    ).encode("ascii")
+
+    elements = partition_email(file=io.BytesIO(eml), process_attachments=True)
+
+    assert elements[0].metadata.sent_from == ["한글 CAFÉ <from@example.com>"]
+    assert elements[-1].metadata.filename == "한글 CAFÉ.txt"
 
 
 def test_partition_email_reads_a_long_mislabelled_header_split_into_several_words():

@@ -65,7 +65,12 @@ _ENCODED_WORDS_RE: Final[re.Pattern[str]] = re.compile(
     rf"(?:\s*{_ENCODED_WORD_RE.pattern}|[\udc80-\udcff])*",
     re.ASCII | re.IGNORECASE,
 )
-_C1_CONTROL_RE: Final[re.Pattern[str]] = re.compile(r"[\x80-\x9f]")
+# -- what Python reads in an encoded-word that is not in the charset of its label: a C1 control, or
+# -- this character for a byte that it cannot read
+_MISREAD_RE: Final[re.Pattern[str]] = re.compile(r"[\x80-\x9f\ufffd]")
+# -- With a GB 2312 label, also a letter of a script such as Armenian, Hebrew or Arabic. That is
+# -- almost always a character that GBK adds, such as "請", whose bytes are this letter in UTF-8
+_MISREAD_GBK_RE: Final[re.Pattern[str]] = re.compile(r"[\x80-\x9f\u0480-\u07ff\ufffd]")
 
 # -- how many different non-ASCII bytes a text attachment needs before its encoding is guessed. With
 # -- fewer, a Windows-1252 "°" or "’" is often detected as a multi-byte encoding such as Big5, which
@@ -107,8 +112,8 @@ def _relabel_encoded_word(word: re.Match[str]) -> str:
 
     Mail programs label a header like a text part, so `_part_content()` tells which charsets these
     are and when each is used. UTF-8 is tried for Korean labels too, because Python already reads
-    "É" in UTF-8 correctly in such a word. A word keeps its label when it can be read as labelled,
-    without control characters, and when the other charsets cannot read all of it either.
+    "É" in UTF-8 correctly in such a word, also next to Korean text in EUC-KR. A word keeps its
+    label when Python reads all of it, and when the other charsets cannot read all of it either.
 
     A UTF-8 BOM at the start shows that a word is UTF-8, whatever its label. The BOM is left out.
     """
@@ -119,22 +124,22 @@ def _relabel_encoded_word(word: re.Match[str]) -> str:
         return word[0]
 
     # -- Python cannot read some addresses that have an empty word, so a BOM alone is kept --
-    text = payload.removeprefix(codecs.BOM_UTF8)
-    if text != payload and text.strip():
+    without_bom = payload.removeprefix(codecs.BOM_UTF8)
+    if without_bom != payload and without_bom.strip():
         try:
-            text.decode("utf-8")
-            return f"=?utf-8?B?{base64.b64encode(text).decode()}?="
+            without_bom.decode("utf-8")
+            return f"=?utf-8?B?{base64.b64encode(without_bom).decode()}?="
         except UnicodeDecodeError:
             pass
 
     superset = _windows_superset(charset)
     if superset is None:
         return word[0]
-    try:
-        if not _C1_CONTROL_RE.search(payload.decode(charset)):
-            return word[0]
-    except UnicodeDecodeError:
-        pass
+    # -- Python reads as UTF-8 the bytes that are not valid in the charset of the label --
+    text = payload.decode(charset, "surrogateescape")
+    text = text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+    if not (_MISREAD_GBK_RE if superset == "gbk" else _MISREAD_RE).search(text):
+        return word[0]
 
     can_be_utf_8 = superset != "cp1252" or _UTF_8_SIGN_RE.search(payload)
     for candidate in ("utf-8", superset) if can_be_utf_8 else (superset,):
