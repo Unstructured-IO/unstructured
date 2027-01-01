@@ -8,6 +8,8 @@ from typing import Any
 import pytest
 from oxmsg import Message
 from oxmsg.attachment import Attachment
+from oxmsg.domain.constants import PID_ATTACH_METHOD
+from oxmsg.properties import Properties
 
 from test_unstructured.unit_utils import (
     FixtureRequest,
@@ -16,6 +18,7 @@ from test_unstructured.unit_utils import (
     assert_round_trips_through_JSON,
     example_doc_path,
     function_mock,
+    method_mock,
     property_mock,
 )
 from unstructured.chunking.title import chunk_by_title
@@ -290,6 +293,95 @@ def test_partition_msg_silently_skips_attachments_it_cannot_partition(request: F
         Text("Data Scientist"),
         # -- no elements appear for the attachment(s) --
     ]
+
+
+def test_partition_msg_partitions_an_attached_message_and_its_attachments():
+    """An attached message is a storage in the MSG file, it has no bytes to partition as a file."""
+    elements = partition_msg(example_doc_path("fake-email-with-attached-message.msg"))
+
+    n_body = len(EXPECTED_MSG_OUTPUT)
+    assert elements[:n_body] == EXPECTED_MSG_OUTPUT
+    assert all(e.metadata.attached_to_filename is None for e in elements[:n_body])
+    # -- the attached message, followed by the file attached to that message --
+    assert elements[n_body:] == partition_msg(example_doc_path("fake-email-attachment.msg"))
+    message_element, file_element = elements[n_body], elements[-1]
+    assert message_element.text == "Hello!"
+    assert message_element.metadata.subject == "Fake email with attachment"
+    assert message_element.metadata.sent_from == ['"Mallori Harrell" <mallori@unstructured.io>']
+    assert message_element.metadata.filetype == "application/vnd.ms-outlook"
+    assert message_element.metadata.attached_to_filename == example_doc_path(
+        "fake-email-with-attached-message.msg"
+    )
+    assert file_element.text == "Hey this is a fake attachment!"
+    assert file_element.metadata.filename == "fake-attachment.txt"
+    assert file_element.metadata.attached_to_filename == message_element.metadata.filename
+
+
+def test_partition_msg_does_not_partition_an_attached_message_when_attachments_are_excluded():
+    elements = partition_msg(
+        example_doc_path("fake-email-with-attached-message.msg"), process_attachments=False
+    )
+
+    assert elements == EXPECTED_MSG_OUTPUT
+
+
+@pytest.mark.parametrize(
+    ("property_name", "value", "error"),
+    [
+        ("html_body", None, UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")),
+        ("subject", "Test Email", KeyError("__substg1.0_0037001F")),
+        ("recipients", (), KeyError("__properties_version1.0")),
+        ("recipients", (), TypeError("unsupported operand type(s) for &: 'str' and 'int'")),
+        ("recipients", (), OverflowError("date value out of range")),
+    ],
+)
+def test_partition_msg_skips_a_damaged_attached_message(
+    request: FixtureRequest,
+    caplog: LogCaptureFixture,
+    property_name: str,
+    value: Any,
+    error: Exception,
+):
+    # -- the outer message reads `value`, the message attached to it then raises `error` --
+    property_mock(request, Message, property_name, side_effect=[value, error])
+
+    elements = partition_msg(example_doc_path("fake-email-with-attached-message.msg"))
+
+    assert [e.text for e in elements] == [e.text for e in EXPECTED_MSG_OUTPUT]
+    assert "Skipping attachment unknown: UnsupportedFileFormatError: cannot read" in caplog.text
+
+
+def test_partition_msg_keeps_an_attached_message_with_an_out_of_range_sent_date(
+    request: FixtureRequest,
+):
+    path = example_doc_path("fake-email-with-attached-message.msg")
+    expected = [e.text for e in partition_msg(path)]
+    property_mock(
+        request, Message, "sent_date", side_effect=OverflowError("date value out of range")
+    )
+
+    assert [e.text for e in partition_msg(path)] == expected
+
+
+@pytest.mark.parametrize(
+    "error", [KeyError("__substg1.0_3705001F"), OverflowError("date value out of range")]
+)
+def test_partition_msg_partitions_an_attached_file_whose_attach_method_is_damaged(
+    request: FixtureRequest, error: Exception
+):
+    int_prop_value = Properties.int_prop_value
+
+    def raise_for_attach_method(self: Properties, pid: int) -> int | None:
+        if pid == PID_ATTACH_METHOD:
+            raise error
+        return int_prop_value(self, pid)
+
+    method_mock(request, Properties, "int_prop_value", side_effect=raise_for_attach_method)
+
+    elements = partition_msg(example_doc_path("fake-email-attachment.msg"))
+
+    assert elements[-1].text == "Hey this is a fake attachment!"
+    assert elements[-1].metadata.filename == "fake-attachment.txt"
 
 
 # -- .metadata.filename --------------------------------------------------------------------------
@@ -708,6 +800,19 @@ class DescribeMsgPartitionerOptions:
         opts = MsgPartitionerOptions(**opts_args)
 
         assert opts.metadata_last_modified == filesystem_last_modified
+
+    def and_it_uses_the_last_modified_date_from_the_source_file_when_the_sent_date_is_out_of_range(
+        self,
+        opts_args: dict[str, Any],
+        Message_sent_date_: Mock,
+        _last_modified_prop_: Mock,
+    ):
+        Message_sent_date_.side_effect = OverflowError("date value out of range")
+        _last_modified_prop_.return_value = "2024-06-03T20:12:53"
+        opts_args["file_path"] = example_doc_path("fake-email.msg")
+        opts = MsgPartitionerOptions(**opts_args)
+
+        assert opts.metadata_last_modified == "2024-06-03T20:12:53"
 
     # -- .msg ------------------------------------
 
