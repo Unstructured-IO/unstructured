@@ -16,7 +16,9 @@ from unstructured.nlp.patterns import (
     BULLETS_PATTERN,
     DOUBLE_PARAGRAPH_PATTERN_RE,
     E_BULLET_PATTERN,
+    JAPANESE_BULLETS,
     LINE_BREAK_RE,
+    LINE_START_BULLET_SPLIT_RE_0W,
     PARAGRAPH_PATTERN,
     PARAGRAPH_PATTERN_RE,
     UNAMBIGUOUS_BULLETS_PATTERN,
@@ -125,7 +127,12 @@ def group_bullet_paragraph(paragraph: str) -> list[str]:
     # to determine list element type.
     paragraph = E_BULLET_PATTERN.sub("·", paragraph).strip()
 
-    bullet_paras = BULLET_SPLIT_RE_0W.split(paragraph)
+    split_re = (
+        LINE_START_BULLET_SPLIT_RE_0W
+        if paragraph.startswith(tuple(JAPANESE_BULLETS))
+        else BULLET_SPLIT_RE_0W
+    )
+    bullet_paras = split_re.split(paragraph)
     clean_paragraphs = []
     for bullet in bullet_paras:
         if bullet:
@@ -135,7 +142,7 @@ def group_bullet_paragraph(paragraph: str) -> list[str]:
 
 # -- the glyphs that start the items of a list after its lead-in line; "-", "*" and "·" are not
 #    among them because a line can also start with them as a sign, emphasis or an operator --
-_LEAD_IN_LIST_BULLETS = ("\u2022", "\u25cf", "\u25cb")
+_LEAD_IN_LIST_BULLETS = ("\u2022", "\u25cf", "\u25cb", *JAPANESE_BULLETS)
 
 
 def _split_off_bullet_lists(paragraph: str) -> list[str]:
@@ -146,7 +153,7 @@ def _split_off_bullet_lists(paragraph: str) -> list[str]:
     from their items when the lines were short, and its items were joined into the lead-in line
     when they were long. Each part is now grouped as if a blank line separated it from the next.
 
-    Only lists whose items start with "•", "●" or "○" are split off. A list starts at such a
+    Only lists whose items start with "•", "●", "○" or "・" are split off. A list starts at such a
     line after a line that ends with ":", and after an item only another item or the lead-in of
     the next list may follow. Any other shape keeps the paragraph whole: a paragraph that starts
     with a bullet, a line that starts with "e " (an OCR bullet) or with another bullet glyph, a

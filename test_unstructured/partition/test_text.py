@@ -552,6 +552,48 @@ def test_partition_text_does_not_mistake_signs_for_bullets(
     assert [(type(e).__name__, e.text) for e in partition_text(text=text)] == expected
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "準備する物\n\n・印鑑\n・身分証明書\n\n以上",
+            [Title("準備する物"), ListItem("印鑑"), ListItem("身分証明書"), Title("以上")],
+        ),
+        ("･印鑑\n･身分証明書", [ListItem("印鑑"), ListItem("身分証明書")]),
+        (
+            "持ち物:\n・印鑑\n・身分証明書",
+            [Title("持ち物:"), ListItem("印鑑"), ListItem("身分証明書")],
+        ),
+        # -- under an item with another bullet --
+        (
+            "●必要書類\n・印鑑\n・身分証明書",
+            [ListItem("必要書類"), ListItem("印鑑"), ListItem("身分証明書")],
+        ),
+        # -- inside a line it separates words, and other bullet glyphs are text --
+        (
+            "・トム・ハンクス\n・メグ・ライアン",
+            [ListItem("トム・ハンクス"), ListItem("メグ・ライアン")],
+        ),
+        (
+            "・○○株式会社\n・**重要** な項目\n・トルク 10 N·m",
+            [ListItem("○○株式会社"), ListItem("**重要** な項目"), ListItem("トルク 10 N·m")],
+        ),
+        ("主演はトム・ハンクス", [Title("主演はトム・ハンクス")]),
+        ("・・・", [Text("・・・")]),
+    ],
+)
+def test_partition_text_reads_a_japanese_bullet_at_the_start_of_a_line(
+    text: str, expected: list[Text]
+):
+    assert partition_text(text=text) == expected
+
+
+def test_group_broken_paragraphs_splits_japanese_bullets_only_at_the_start_of_a_line():
+    text = "・会場は○○ビルの\n3階です\n・トルク 10 N·m"
+
+    assert group_broken_paragraphs(text) == "・会場は○○ビルの 3階です \n\n・トルク 10 N·m"
+
+
 def test_partition_text_keeps_signs_on_lines_wrapped_under_a_bullet():
     """Continuation lines starting with a negative number keep their sign.
 

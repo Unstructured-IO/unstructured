@@ -42,6 +42,15 @@ def test_clean_non_ascii_chars(text, expected):
         ("-5", "-5"),
         ("-item", "-item"),
         ("-", ""),  # a lone dash is an empty bullet: the end-of-text branch
+        # -- the Japanese bullet, which has no space after it --
+        ("・印鑑", "印鑑"),
+        ("･印鑑", "印鑑"),
+        ("・ 印鑑", "印鑑"),
+        ("・○○株式会社", "○○株式会社"),
+        ("・トム・ハンクス", "トム・ハンクス"),
+        # -- it is not a bullet between two words or in an ellipsis --
+        ("トム・ハンクス", "トム・ハンクス"),
+        ("・・・", "・・・"),
     ],
 )
 def test_clean_bullets(text, expected):
