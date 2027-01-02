@@ -23,14 +23,14 @@ US_PHONE_NUMBERS_IN_TEXT_RE = re.compile(
 # and avoid catastrophic backtracking
 # ref: https://regex101.com/library/oR3jU1?page=673
 US_CITY_STATE_ZIP_PATTERN = (
-    r"(?i)\b(?:[A-Z][a-z.-]{1,15}[ ]?){1,5},\s?"
+    r"(?i)\b(?:[A-Z][a-z.'’-]{1,15}[ ]?){1,5},\s?"
     r"(?:Alabama|Alaska|Arizona|Arkansas|California|Colorado|Connecticut|Delaware|Florida"
     r"|Georgia|Hawaii|Idaho|Illinois|Indiana|Iowa|Kansas|Kentucky|Louisiana|Maine|Maryland"
     r"|Massachusetts|Michigan|Minnesota|Mississippi|Missouri|Montana|Nebraska|Nevada|"
     r"New[ ]Hampshire|New[ ]Jersey|New[ ]Mexico|New[ ]York|North[ ]Carolina|North[ ]Dakota"
     r"|Ohio|Oklahoma|Oregon|Pennsylvania|Rhode[ ]Island|South[ ]Carolina|South[ ]Dakota"
     r"|Tennessee|Texas|Utah|Vermont|Virginia|Washington|West[ ]Virginia|Wisconsin|Wyoming"
-    r"|AL|AK|AS|AZ|AR|CA|CO|CT|DE|DC|FM|FL|GA|GU|HI|ID|IL|IN|IA|KS|KY|LA|ME|MH|MD|MA|MI|MN"
+    r"|AL|AK|AS|AZ|AR|CA|CO|CT|DE|D\.?C\.?|FM|FL|GA|GU|HI|ID|IL|IN|IA|KS|KY|LA|ME|MH|MD|MA|MI|MN"
     r"|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|MP|OH|OK|OR|PW|PA|PR|RI|SC|SD|TN|TX|UT|VT|VI|VA|"
     r"WA|WV|WI|WY)(, |\s)?(?:\b\d{5}(?:-\d{4})?\b)"
 )
@@ -236,7 +236,11 @@ IMAGE_URL_PATTERN = (
     r"(?:[a-z0-9$_@.&+!*\\(\\),%-])+"
     r"(?::\d+)?"  # optional port
     r"(?:/[a-z0-9$_@.&+!*\\(\\),%~-]*)*"
-    r"\.(?:jpg|jpeg|png|gif|bmp|heic)"
+    # "webp" has to end the path. It does not in "main.webpack.js", "hero.webp.js",
+    # "hero.webp!v2.js" or "static.webp.example.com", while a "." can end the sentence, a ")"
+    # can close "url(...)" and a "," can separate the next URL
+    r"\.(?:jpg|jpeg|png|gif|bmp|heic"
+    r"|webp(?!(?:(?!,https?://)[.:_$&!*(,-])*[a-z0-9%/~@+]))"
     # optional query string, such as the signature of a signed URL. Brackets are kept only in
     # pairs, and it does not end in punctuation, which belongs to the surrounding text
     rf"(?:\?(?:{_IMAGE_QUERY_CHAR}|\({_IMAGE_QUERY_CHAR}*\)|\[{_IMAGE_QUERY_CHAR}*\])*"
