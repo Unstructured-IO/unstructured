@@ -348,3 +348,59 @@ def test_notes_render_equations_and_numbered_paragraphs(kind):
     notes = [e.text for e in elements if e.metadata.header_footer_type == kind]
     assert notes[1:5] == ["Inline:x", "x", "1. Step", "2. Step"]
     assert "Evidencex" in notes[-1]
+
+
+@pytest.mark.parametrize("malformed", [False, True])
+def test_note_table_does_not_spend_body_html_budget(monkeypatch, malformed):
+    monkeypatch.setenv("DOCX_TABLE_MAX_CELLS", "2")
+    document = docx.Document()
+    add_reference(document.add_paragraph("Body"), "footnote", 2)
+    document.add_table(rows=1, cols=1).cell(0, 0).text = "Later body table"
+    part = add_notes(document, "footnote")
+    if malformed:
+        part._blob = part.blob.replace(
+            b"</w:tbl>",
+            b'</w:tbl><w:p><w:hyperlink r:id="missing"><w:r><w:t>Broken link</w:t>'
+            b"</w:r></w:hyperlink></w:p>",
+        )
+    stream = BytesIO()
+    document.save(stream)
+    elements = partition_docx(file=stream, languages=["eng"])
+    notes = [e for e in elements if e.metadata.header_footer_type == "footnote"]
+    if malformed:
+        assert not notes
+    else:
+        assert "Evidence" in notes[-1].metadata.text_as_html
+    body = next(e for e in elements if e.text == "Later body table")
+    assert "Later body table" in body.metadata.text_as_html
+
+
+def test_note_tables_share_one_html_budget_across_notes(monkeypatch):
+    monkeypatch.setenv("DOCX_TABLE_MAX_CELLS", "2")
+    document = docx.Document()
+    for kind in ("footnote", "endnote"):
+        add_reference(document.add_paragraph("Body"), kind, 2)
+        add_notes(document, kind)
+    stream = BytesIO()
+    document.save(stream)
+    elements = partition_docx(file=stream, languages=["eng"])
+    first, second = [e for e in elements if "Evidence" in e.text]
+    assert "Evidence" in first.metadata.text_as_html
+    assert second.metadata.text_as_html is None
+
+
+@pytest.mark.parametrize("kind", ["footnote", "endnote"])
+def test_empty_numbered_note_paragraph_advances_counter(kind):
+    document = docx.Document()
+    add_reference(document.add_paragraph("Body"), kind, 2)
+    part = add_notes(document, kind)
+    number = b'<w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="5"/></w:numPr></w:pPr>'
+    item = b"<w:p>" + number + b"<w:r><w:t>Step</w:t></w:r></w:p>"
+    part._blob = part.blob.replace(
+        b"<w:tbl>", item + b"<w:p>" + number + b"</w:p>" + item + b"<w:tbl>"
+    )
+    stream = BytesIO()
+    document.save(stream)
+    elements = partition_docx(file=stream, languages=["eng"])
+    notes = [e.text for e in elements if e.metadata.header_footer_type == kind]
+    assert notes[1:3] == ["1. Step", "3. Step"]

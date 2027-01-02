@@ -199,6 +199,8 @@ def partition_docx(
         Note paragraphs are Footer elements and note tables retain their structure. Their
         `header_footer_type` is "footnote" or "endnote", and `parent_id` identifies the referring
         element when present. Note parts do not provide reliable physical page numbers.
+        With notes enabled (the default), additional elements can change downstream element
+        IDs and chunk boundaries. Set this to False to retain the previous element stream.
     infer_table_structure
         If True, any Table elements that are extracted will also have a metadata field
         named "text_as_html" where the table's text content is rendered into an html string.
@@ -576,8 +578,10 @@ class _DocxPartitioner:
 
     def __init__(self, opts: DocxPartitionerOptions) -> None:
         self._opts = opts
-        # -- layout-grid cells left for `text_as_html` across all tables of this document --
+        # -- All notes share a separate allowance, so even a malformed note that is later
+        # -- discarded cannot use up a body table's HTML budget. --
         self._table_grid_cells_remaining = env_config.DOCX_TABLE_MAX_CELLS
+        self._note_grid_cells_remaining = env_config.DOCX_TABLE_MAX_CELLS
         # -- paragraph-style name by style-id, see `._style_name()` --
         self._style_names: dict[str | None, str] = {}
         self._emitted_notes: set[tuple[str, str]] = set()
@@ -726,13 +730,14 @@ class _DocxPartitioner:
         for block in note:
             if isinstance(block, CT_P):
                 paragraph = Paragraph(block, part)
+                label = labels.label(paragraph)
                 text = _paragraph_text(paragraph)
                 if not text.strip():
                     continue
                 metadata = self._paragraph_metadata(paragraph)
                 elements: Iterable[Element] = [
                     Footer(
-                        self._prefix_label(labels.label(paragraph), text, metadata),
+                        self._prefix_label(label, text, metadata),
                         metadata=metadata,
                         detection_origin=DETECTION_ORIGIN,
                     )
@@ -840,7 +845,7 @@ class _DocxPartitioner:
         metadata.link_urls = [link["url"] for link in links] or None
 
     def _convert_table_to_html(
-        self, table: DocxTable, labels: Mapping[CT_P, str] | None = None
+        self, table: DocxTable, labels: Mapping[CT_P, str] | None = None, *, in_note: bool = False
     ) -> str | None:
         """HTML string version of `table`, or `None` when its layout-grid is too large.
 
@@ -865,8 +870,9 @@ class _DocxPartitioner:
 
         The HTML needs a matrix with one entry per layout-grid position. Those counts come from
         `w:gridBefore`, `w:gridAfter` and `w:gridSpan` values, which a small document can set to
-        millions, so `None` is returned once this document's tables exceed `DOCX_TABLE_MAX_CELLS`
-        grid positions in total. The table's text is still extracted.
+        millions, so `None` is returned when a table would exceed `DOCX_TABLE_MAX_CELLS` grid
+        positions. The limit applies separately to body tables and to all footnote and endnote
+        tables combined. The table's text is still extracted.
 
         `labels` has the auto-numbering label of each paragraph that shows one, see
         `_advance_table_numbering()`.
@@ -881,14 +887,18 @@ class _DocxPartitioner:
                 f"Omitting text_as_html for a DOCX table with invalid layout-grid values: {e}"
             )
             return None
-        if n_grid_cells > self._table_grid_cells_remaining:
+        remaining = self._note_grid_cells_remaining if in_note else self._table_grid_cells_remaining
+        if n_grid_cells > remaining:
             logging.warning(
                 f"Omitting text_as_html for a DOCX table spanning {n_grid_cells:,} layout-grid"
                 f" cells: the document's tables exceed DOCX_TABLE_MAX_CELLS"
                 f" ({env_config.DOCX_TABLE_MAX_CELLS:,})."
             )
             return None
-        self._table_grid_cells_remaining -= n_grid_cells
+        if in_note:
+            self._note_grid_cells_remaining -= n_grid_cells
+        else:
+            self._table_grid_cells_remaining -= n_grid_cells
 
         # -- a cell spanning several grid positions is repeated once per position; compute its
         # -- text once --
@@ -1429,7 +1439,9 @@ class _DocxPartitioner:
         # -- at present, we always generate exactly one Table element, but we might want
         # -- to skip, for example, an empty table.
         html_table = (
-            self._convert_table_to_html(table, labels) if self._opts.infer_table_structure else None
+            self._convert_table_to_html(table, labels, in_note=note_labels is not None)
+            if self._opts.infer_table_structure
+            else None
         )
         text_table = " ".join(self._iter_table_texts(table, labels))
         emphasized_text_contents, emphasized_text_tags = self._table_emphasis(table)
