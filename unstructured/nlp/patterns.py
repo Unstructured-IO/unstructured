@@ -177,7 +177,15 @@ IP_ADDRESS_PATTERN = (
 )
 IP_ADDRESS_PATTERN_RE = re.compile(f"({'|'.join(IP_ADDRESS_PATTERN)})")
 
-IP_ADDRESS_NAME_PATTERN = r"[a-zA-Z0-9-]*\.[a-zA-Z]*\.[a-zA-Z]*"
+# A host name of three or more parts such as "mx1.eu.example.com". One part before the last needs a
+# letter, so that "1.0.0.dev0" and "10.0.0.1.Next" don't match. A name of two parts only matches
+# with its closing dot, as in "(example.com. [203.0.113.7])".
+IP_ADDRESS_NAME_PATTERN = (
+    r"(?<![a-zA-Z0-9_.-])"
+    r"(?:(?=[0-9._-]*[a-zA-Z][a-zA-Z0-9_-]*\.[a-zA-Z0-9_-])"
+    r"(?:[a-zA-Z0-9_-]+\.){2,}[a-zA-Z][a-zA-Z0-9-]*[a-zA-Z0-9]"
+    r"|[a-zA-Z0-9_-]+\.[a-zA-Z]{2,}\.(?![a-zA-Z0-9_-]))"
+)
 
 # Mapi ID example: 32.88.5467.123
 MAPI_ID_PATTERN = r"[0-9]*\.[0-9]*\.[0-9]*\.[0-9]*;"
