@@ -6,6 +6,7 @@ shared by all chunking strategies and no extra rules like perserve section or pa
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
@@ -397,7 +398,57 @@ def test_it_gives_only_their_own_links_to_the_chunks_of_a_table_chunk():
         assert chunk.metadata.link_urls == [f"/{n}" for n in re.findall(r"view (\d+)", chunk.text)]
 
 
-@pytest.mark.parametrize("starts", [[5, 0], [0, 3], [0], [0, None]])
+@pytest.mark.parametrize(
+    ("field", "value", "expected_links"),
+    [
+        ("link_start_indexes", None, [("view", "/2"), ("view", "/3")]),
+        ("link_start_indexes", [], [("view", "/2"), ("view", "/3")]),
+        ("link_start_indexes", [0], [("view", "/2"), ("view", "/3")]),
+        ("link_start_indexes", [0, None], [("view", "/2"), ("view", "/3")]),
+        ("link_start_indexes", [0, "5"], [("view", "/2"), ("view", "/3")]),
+        ("link_start_indexes", [-1, 5], [("view", "/2"), ("view", "/3")]),
+        ("link_start_indexes", [0, 500], [("view", "/2"), ("view", "/3")]),
+        # -- a URL without a text is kept, a text without a URL isn't a link --
+        ("link_texts", ["view"], [("view", "/2"), ("", "/3")]),
+        ("link_texts", None, [("", "/2"), ("", "/3")]),
+        ("link_urls", ["/2"], [("view", "/2")]),
+    ],
+)
+def test_it_keeps_all_links_when_a_saved_chunk_has_unusable_link_positions(
+    field: str, value: Any, expected_links: list[tuple[str, str]]
+):
+    table = Table(
+        "view one view view view two",
+        metadata=ElementMetadata(
+            link_texts=["view"] * 4,
+            link_urls=["/1", "/2", "/3", "/4"],
+            link_start_indexes=[0, 9, 14, 19],
+        ),
+    )
+    saved_chunks = json.loads(elements_to_json(chunk_elements([table], max_characters=9)))
+    assert [chunk["metadata"]["link_urls"] for chunk in saved_chunks] == [
+        ["/1"],
+        ["/2", "/3"],
+        ["/4"],
+    ]
+    saved_chunks[1]["metadata"][field] = value
+
+    [reconstructed] = reconstruct_table_from_chunks(
+        elements_from_json(text=json.dumps(saved_chunks))
+    )
+
+    metadata = reconstructed.metadata
+    assert metadata.link_start_indexes is None
+    assert metadata.link_texts is not None
+    assert metadata.link_urls is not None
+    assert list(zip(metadata.link_texts, metadata.link_urls, strict=True)) == [
+        ("view", "/1"),
+        *expected_links,
+        ("view", "/4"),
+    ]
+
+
+@pytest.mark.parametrize("starts", [[5, 0], [0, 3], [0], [0, None], [0, "5"]])
 def test_it_keeps_all_links_of_a_split_table_when_their_offsets_are_wrong(starts: list[Any]):
     table = Table(
         "view view",

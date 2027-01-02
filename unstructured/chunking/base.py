@@ -1201,8 +1201,8 @@ def _payload_size(element: Element) -> int:
         len(element.text or "")
         + len(metadata.text_as_html or "")
         + len(metadata.image_base64 or "")
-        + sum(map(len, metadata.link_texts or ()))
-        + sum(map(len, metadata.link_urls or ()))
+        + sum(len(value) for value in metadata.link_texts or () if value)
+        + sum(len(value) for value in metadata.link_urls or () if value)
     )
 
 
@@ -1551,7 +1551,10 @@ class _TableLinks:
         ends: list[int] = []
         prior_offset = start = end = 0
         for offset, text in zip(offsets, texts):
-            if offset is None or offset < prior_offset or not text:
+            # -- a deserialized table can have any value here --
+            if not isinstance(offset, int) or not isinstance(text, str):
+                return None
+            if offset < prior_offset or not text:
                 return None
             start += _count_chars(table.text[prior_offset:offset])
             link_chars = "".join(text.split())
