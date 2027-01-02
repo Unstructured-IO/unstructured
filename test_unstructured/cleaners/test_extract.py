@@ -171,6 +171,51 @@ def test_extract_ip_address_name():
     ]
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "from SN6PR02MB4382.namprd02.prod.outlook.com (2603:10b6:805:a5::11)\n"
+            " by BN8PR02MB5889.namprd02.prod.outlook.com with HTTPS",
+            [
+                "SN6PR02MB4382.namprd02.prod.outlook.com",
+                "BN8PR02MB5889.namprd02.prod.outlook.com",
+            ],
+        ),
+        (
+            "from a8-31.smtp-out.amazonses.com (54.240.8.31)\n"
+            " by inbound-smtp.us-east-1.amazonaws.com with SMTP",
+            ["a8-31.smtp-out.amazonses.com", "inbound-smtp.us-east-1.amazonaws.com"],
+        ),
+        (
+            "from mail.eu.example.com (mail.eu.example.com. [203.0.113.7]) by mx.example.org.",
+            ["mail.eu.example.com", "mail.eu.example.com", "mx.example.org"],
+        ),
+        ("by ABC.DEF.local2 ([68.183.71.12])", ["ABC.DEF.local2"]),
+        ("from mail.163.com by MX_01.corp.example.com", ["mail.163.com", "MX_01.corp.example.com"]),
+        ("from mail.xn--e1afmkfd.xn--p1ai", ["mail.xn--e1afmkfd.xn--p1ai"]),
+        ("s1._domainkey.example.com", ["s1._domainkey.example.com"]),
+        ("来自mail.example.com的邮件", ["mail.example.com"]),
+        ("from example.com (example.com. [203.0.113.7])", ["example.com."]),
+    ],
+)
+def test_extract_ip_address_name_returns_whole_host_names(text, expected):
+    assert extract.extract_ip_address_name(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "from [203.0.113.7] by 10.0.0.1. with mapi id 32.88.5467.123;",
+        "10.0.0.1.Next, version 1.0.0.dev0",
+        "by example.com with SMTP",
+        "Wait... see e.g. page 3, i.e. the last one",
+    ],
+)
+def test_extract_ip_address_name_ignores_text_that_is_not_a_host_name(text):
+    assert extract.extract_ip_address_name(text) == []
+
+
 def test_extract_mapi_id():
     assert extract.extract_mapi_id(EMAIL_META_DATA_INPUT) == ["32.88.5467.123"]
 
