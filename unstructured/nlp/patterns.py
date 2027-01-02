@@ -60,8 +60,6 @@ UNICODE_BULLETS: Final[List[str]] = [
     r"\*",
     "\x95",
     "·",
-    "\u30fb",
-    "\uff65",
 ]
 BULLETS_PATTERN = "|".join(UNICODE_BULLETS)
 
@@ -80,17 +78,18 @@ BULLETS_PATTERN = "|".join(UNICODE_BULLETS)
 # `_is_empty_bullet` still recognise a leading "- item", via the qualified alternation in
 # UNICODE_BULLETS_RE.
 AMBIGUOUS_BULLETS: Final[List[str]] = ["-", "\u2013"]
+UNAMBIGUOUS_BULLETS_PATTERN = "|".join(b for b in UNICODE_BULLETS if b not in AMBIGUOUS_BULLETS)
+AMBIGUOUS_BULLETS_PATTERN = "|".join(AMBIGUOUS_BULLETS)
+# An ambiguous glyph is a bullet only when whitespace (or the end of the text) follows it.
+QUALIFIED_AMBIGUOUS_BULLET = f"(?:{AMBIGUOUS_BULLETS_PATTERN})(?=\\s|$)"
 # NOTE - The Japanese bullet "・" (U+30FB, half-width U+FF65) also separates words inside a
 # line ("トム・ハンクス"), so condition 1 above applies to it. Condition 2 doesn't: Japanese has no
 # space after the bullet ("・印鑑"). A separating "・" is not mistaken for a bullet because
 # Japanese line breaking rules don't allow it at the start of a line.
+#
+# It is not in UNICODE_BULLETS, because the patterns built from that list also match inside a
+# line. The patterns below add it at the start of a line only.
 JAPANESE_BULLETS: Final[List[str]] = ["\u30fb", "\uff65"]
-UNAMBIGUOUS_BULLETS_PATTERN = "|".join(
-    b for b in UNICODE_BULLETS if b not in AMBIGUOUS_BULLETS + JAPANESE_BULLETS
-)
-AMBIGUOUS_BULLETS_PATTERN = "|".join(AMBIGUOUS_BULLETS)
-# An ambiguous glyph is a bullet only when whitespace (or the end of the text) follows it.
-QUALIFIED_AMBIGUOUS_BULLET = f"(?:{AMBIGUOUS_BULLETS_PATTERN})(?=\\s|$)"
 # A run of them ("・・・") is an ellipsis. Another glyph after one is text ("・○○株式会社").
 JAPANESE_BULLET = f"[{''.join(JAPANESE_BULLETS)}](?![{''.join(JAPANESE_BULLETS)}])"
 # Any whitespace except a newline or carriage return. Indentation may be a tab, a NO-BREAK

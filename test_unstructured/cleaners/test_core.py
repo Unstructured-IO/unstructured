@@ -51,6 +51,9 @@ def test_clean_non_ascii_chars(text, expected):
         # -- it is not a bullet between two words or in an ellipsis --
         ("トム・ハンクス", "トム・ハンクス"),
         ("・・・", "・・・"),
+        # -- it is text right after another bullet --
+        ("●・印鑑", "・印鑑"),
+        ("●･印鑑", "･印鑑"),
     ],
 )
 def test_clean_bullets(text, expected):
@@ -666,6 +669,19 @@ def test_group_bullet_paragraph_splits_bullets_behind_a_line_separator(separator
     assert core.group_bullet_paragraph(f"- a here\n{separator}- b here") == [
         "- a here ",
         "- b here",
+    ]
+
+
+@pytest.mark.parametrize("bullet", ["・", "･"])
+def test_group_bullet_paragraph_keeps_japanese_items_whole_under_another_bullet(bullet: str):
+    """A "○" or "·" is text inside a Japanese item, also when another bullet starts the list."""
+    text = f"●必要書類\n{bullet}○○株式会社\n{bullet}トルク 10 N·m\n●その他"
+
+    assert core.group_bullet_paragraph(text) == [
+        "●必要書類 ",
+        f"{bullet}○○株式会社 ",
+        f"{bullet}トルク 10 N·m ",
+        "●その他",
     ]
 
 

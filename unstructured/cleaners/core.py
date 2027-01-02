@@ -127,12 +127,14 @@ def group_bullet_paragraph(paragraph: str) -> list[str]:
     # to determine list element type.
     paragraph = E_BULLET_PATTERN.sub("·", paragraph).strip()
 
-    split_re = (
-        LINE_START_BULLET_SPLIT_RE_0W
-        if paragraph.startswith(tuple(JAPANESE_BULLETS))
-        else BULLET_SPLIT_RE_0W
-    )
-    bullet_paras = split_re.split(paragraph)
+    bullet_paras: list[str] = []
+    for item in LINE_START_BULLET_SPLIT_RE_0W.split(paragraph):
+        # -- other bullet glyphs are text inside a Japanese item, so it stays whole, also after an
+        #    item with another bullet: "・○○株式会社", "・トルク 10 N·m" --
+        if item.startswith(tuple(JAPANESE_BULLETS)):
+            bullet_paras.append(item)
+        else:
+            bullet_paras.extend(BULLET_SPLIT_RE_0W.split(item))
     clean_paragraphs = []
     for bullet in bullet_paras:
         if bullet:

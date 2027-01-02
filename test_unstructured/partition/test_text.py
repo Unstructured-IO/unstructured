@@ -578,6 +578,15 @@ def test_partition_text_does_not_mistake_signs_for_bullets(
             "・○○株式会社\n・**重要** な項目\n・トルク 10 N·m",
             [ListItem("○○株式会社"), ListItem("**重要** な項目"), ListItem("トルク 10 N·m")],
         ),
+        (
+            "提出物\n\n●必要書類\n・○○株式会社\n・トルク 10 N·m",
+            [
+                Title("提出物"),
+                ListItem("必要書類"),
+                ListItem("○○株式会社"),
+                ListItem("トルク 10 N·m"),
+            ],
+        ),
         ("主演はトム・ハンクス", [Title("主演はトム・ハンクス")]),
         ("・・・", [Text("・・・")]),
     ],
