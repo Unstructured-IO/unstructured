@@ -131,6 +131,71 @@ def test_partition_xml_does_not_apply_byte_encoding_to_text():
     assert [element.text for element in elements] == ["Café 中文"]
 
 
+@pytest.mark.parametrize(
+    "declaration",
+    ["ISO-8859-1", "windows-1252", "UTF-16", "UTF-32", "UTF-8"],
+)
+def test_partition_xml_text_ignores_a_conflicting_encoding_declaration(declaration: str):
+    """An already-decoded `text` is Unicode. Its encoding declaration must not be reapplied.
+
+    The text path encodes the string as UTF-8 for the parser. Trusting a declaration of
+    ISO-8859-1 or windows-1252 then reads those UTF-8 bytes as Latin-1 (`café` -> `cafÃ©`).
+    A UTF-16 or UTF-32 declaration does not match the UTF-8 bytes and used to raise
+    XMLSyntaxError.
+    """
+    text = f'<?xml version="1.0" encoding="{declaration}"?><root><item>Café 中文</item></root>'
+
+    elements = partition_xml(text=text, languages=["eng"])
+
+    assert [element.text for element in elements] == ["Café 中文"]
+
+
+def test_partition_xml_text_rewrites_the_declaration_without_an_encoding_override(
+    mocker: MockerFixture,
+):
+    """The text path rewrites the declaration and does not tell the parser an encoding.
+
+    Output tests can pass on newer libxml2 even if an encoding override is restored. Older
+    libxml2 then drops or misreads the document, so the bytes and the parser argument both
+    have to be checked.
+    """
+    seen: dict[str, object] = {}
+    real_iterparse = etree.iterparse
+
+    def capture(file: object, *args: object, **kwargs: object):
+        seen["encoding"] = kwargs.get("encoding")
+        seen["declaration"] = file.read(80)  # pyright: ignore[reportAttributeAccessIssue]
+        file.seek(0)  # pyright: ignore[reportAttributeAccessIssue]
+        return real_iterparse(file, *args, **kwargs)
+
+    mocker.patch("unstructured.partition.xml.etree.iterparse", side_effect=capture)
+    text = '<?xml version="1.0" encoding="ISO-8859-1"?><root><item>Café</item></root>'
+
+    elements = partition_xml(text=text, languages=["eng"])
+
+    assert [element.text for element in elements] == ["Café"]
+    assert seen["encoding"] is None
+    assert b'encoding="UTF-8"' in seen["declaration"]  # pyright: ignore[reportOperatorIssue]
+    assert b"ISO-8859-1" not in seen["declaration"]  # pyright: ignore[reportOperatorIssue]
+
+
+def test_partition_xml_text_keeps_a_declared_document_longer_than_32kb():
+    """Rewriting the declaration has to cover the whole document, not only the first buffer.
+
+    On older libxml2, telling the parser the bytes are UTF-8 while the declaration still
+    says UTF-32 can succeed for about the first 32 KB and then drop the rest.
+    """
+    items = "".join(f"<item>Café 中文 {index}</item>" for index in range(3000))
+    text = f'<?xml version="1.0" encoding="UTF-32"?><root>{items}</root>'
+    assert len(text.encode("utf-8")) > 32 * 1024
+
+    elements = partition_xml(text=text, languages=["eng"])
+
+    assert len(elements) == 3000
+    assert elements[0].text == "Café 中文 0"
+    assert elements[-1].text == "Café 中文 2999"
+
+
 @pytest.mark.parametrize("filename", ["factbook.xml", "factbook-utf-16.xml"])
 def test_partition_xml_from_filename(filename: str):
     file_path = example_doc_path(filename)
