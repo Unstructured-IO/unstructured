@@ -1263,6 +1263,152 @@ def test_partition_html_accommodates_tds_with_child_elements():
 # -- other element-specific behaviors ------------------------------------------------------------
 
 
+@pytest.mark.parametrize(
+    ("heading", "expected"),
+    [
+        ('<img src="/i.svg" alt="Icon">Set up', ["Image: Icon", "Title: Set up"]),
+        # -- a single letter was dropped, and a leading dash made a `ListItem` --
+        ('<img src="/i.svg" alt="Icon">A', ["Image: Icon", "Title: A"]),
+        ('<img src="/i.svg" alt="Icon">- Set up', ["Image: Icon", "Title: - Set up"]),
+        ('<div class="space"></div><a href="/a">Set up</a>', ["Title: Set up"]),
+    ],
+)
+def test_partition_html_keeps_text_after_an_image_or_block_in_a_heading_a_Title(
+    heading: str, expected: list[str]
+):
+    html_text = f"<h1>Guide</h1><h2>{heading}</h2><p>Run the installer.</p>"
+
+    elements = partition_html(text=html_text)
+
+    assert [f"{e.category}: {e.text}" for e in elements] == [
+        "Title: Guide",
+        *expected,
+        "NarrativeText: Run the installer.",
+    ]
+    guide, *_, title, body = elements
+    assert title.metadata.category_depth == 1
+    assert title.metadata.parent_id == guide.id
+    assert body.metadata.parent_id == title.id
+
+
+@pytest.mark.parametrize(
+    ("heading", "expected"),
+    [
+        (
+            'Pricing<img src="/b.svg" alt="badge">New',
+            ["Title: Pricing", "Image: badge", "UncategorizedText: New"],
+        ),
+        (
+            '<img src="/i.svg" alt="Icon">Pricing<img src="/b.svg" alt="badge">New',
+            ["Image: Icon", "Title: Pricing", "Image: badge", "UncategorizedText: New"],
+        ),
+        # -- the title can be in a block of its own, as in the comment form of some websites --
+        (
+            '<div><h3>Pricing</h3></div> <small><a href="#">Cancel reply</a></small>',
+            ["Title: Pricing", "UncategorizedText: Cancel reply"],
+        ),
+    ],
+)
+def test_partition_html_does_not_make_text_after_the_title_in_a_heading_a_Title(
+    heading: str, expected: list[str]
+):
+    html_text = f"<h1>Guide</h1><h2>{heading}</h2><p>Plans and prices.</p>"
+
+    elements = partition_html(text=html_text)
+
+    assert [f"{e.category}: {e.text}" for e in elements] == [
+        "Title: Guide",
+        *expected,
+        "UncategorizedText: Plans and prices.",
+    ]
+    title_idx = [e.text for e in elements].index("Pricing")
+    assert elements[-1].metadata.parent_id == elements[title_idx].id
+    # -- the title and the content of its section stay in one chunk --
+    chunks = chunk_by_title(elements, combine_text_under_n_chars=0)
+    assert len(chunks) == 2
+    assert chunks[1].text.split("\n\n") == [e.text for e in elements[title_idx:]]
+
+
+@pytest.mark.parametrize(
+    ("sign", "expected"),
+    [(":", []), ("<b>:</b>", []), ("...", ["UncategorizedText: ..."])],
+)
+def test_partition_html_does_not_make_a_sign_after_an_image_in_a_heading_a_Title(
+    sign: str, expected: list[str]
+):
+    html_text = f"""
+    <h2>Set up<img src="/i.svg" alt="Icon">{sign}</h2>
+    <p>Run the installer.</p>
+    """
+
+    elements = partition_html(text=html_text)
+
+    title, *_, body = elements
+    assert [f"{e.category}: {e.text}" for e in elements] == [
+        "Title: Set up",
+        "Image: Icon",
+        *expected,
+        "NarrativeText: Run the installer.",
+    ]
+    assert body.metadata.parent_id == title.id
+    assert len(chunk_by_title(elements, combine_text_under_n_chars=0)) == 1
+
+
+@pytest.mark.parametrize(
+    ("sign", "expected"),
+    [(":", []), ("<b>:</b>", []), ("...", ["UncategorizedText: ..."])],
+)
+def test_partition_html_does_not_make_a_sign_a_Title_when_it_is_the_only_text_in_a_heading(
+    sign: str, expected: list[str]
+):
+    html_text = f"""
+    <h1>Guide</h1>
+    <h2><img src="/i.svg" alt="Icon">{sign}</h2>
+    <p>Run the installer.</p>
+    """
+
+    elements = partition_html(text=html_text)
+
+    guide, *_, body = elements
+    assert [f"{e.category}: {e.text}" for e in elements] == [
+        "Title: Guide",
+        "Image: Icon",
+        *expected,
+        "NarrativeText: Run the installer.",
+    ]
+    assert body.metadata.parent_id == guide.id
+    assert len(chunk_by_title(elements, combine_text_under_n_chars=0)) == 1
+
+
+def test_partition_html_keeps_the_first_heading_in_main_a_Title_when_it_starts_with_a_block():
+    """`<main>` is traversed up to its first element to see whether it has any, and then again."""
+    html_text = """
+    <main>
+      <h1><div class="space"></div>Set up</h1>
+      <p>Run the installer.</p>
+      <h1>Update</h1>
+      <p>Run the updater.</p>
+    </main>
+    """
+
+    elements = partition_html(text=html_text)
+
+    assert [f"{e.category}: {e.text}" for e in elements] == [
+        "Title: Set up",
+        "NarrativeText: Run the installer.",
+        "Title: Update",
+        "NarrativeText: Run the updater.",
+    ]
+    set_up, installer, update, updater = elements
+    assert installer.metadata.parent_id == set_up.id
+    assert updater.metadata.parent_id == update.id
+    chunks = chunk_by_title(elements, combine_text_under_n_chars=0)
+    assert [c.text for c in chunks] == [
+        "Set up\n\nRun the installer.",
+        "Update\n\nRun the updater.",
+    ]
+
+
 def test_partition_html_recognizes_h1_to_h6_as_Title_with_category_depth():
     html_text = (
         "<p>This is narrative text, it's long, flows and has meaning</p>\n"
