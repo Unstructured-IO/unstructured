@@ -1330,7 +1330,10 @@ class _Chunker:
             return None
         metadata = elements[0].metadata
         link_texts, link_urls = metadata.link_texts, metadata.link_urls
-        if not link_texts or not link_urls or len(link_texts) != len(link_urls):
+        # -- metadata loaded from JSON is not validated, so it can hold values of any type --
+        if not isinstance(link_texts, list) or not isinstance(link_urls, list):
+            return None
+        if not link_texts or len(link_texts) != len(link_urls):
             return None
         # -- an image without text can contribute links of its own --
         if (
@@ -1609,7 +1612,7 @@ class _LinkLocator:
     A link is located by its `link_start_indexes` value when it has one. Some partitioners, like
     `partition_html()`, do not provide that; such a link is in a chunk when its text is, so a link
     whose text occurs more than once can be kept in more than one chunk. A link that cannot be
-    located is kept in every chunk.
+    located, including one whose text is not a string, is kept in every chunk.
 
     `prefix_len` is the length of the overlap at the start of `text`, which has no links.
     """
@@ -1628,28 +1631,28 @@ class _LinkLocator:
 
         starts = element.metadata.link_start_indexes
         # -- offsets apply to the element text, usable only when whitespace was not normalized --
-        if not starts or len(starts) != len(self._link_texts) or text[prefix_len:] != element.text:
+        if (
+            not isinstance(starts, list)
+            or len(starts) != len(self._link_texts)
+            or text[prefix_len:] != element.text
+        ):
             starts = [None] * len(self._link_texts)
 
         for i, (link_text, start) in enumerate(zip(self._link_texts, starts)):
-            if (
-                link_text
-                and start is not None
-                and start >= 0
-                and element.text.startswith(link_text, start)
-            ):
+            if not isinstance(link_text, str) or not link_text.strip():
+                self._unlocated.append(i)
+                continue
+            if isinstance(start, int) and start >= 0 and element.text.startswith(link_text, start):
                 self._positions.append((prefix_len + start, i))
                 self._max_positioned_len = max(self._max_positioned_len, len(link_text))
                 continue
-            label = link_text or ""
-            if not isinstance(element, CodeSnippet):
-                label = " ".join(label.split())
+            label = link_text if isinstance(element, CodeSnippet) else " ".join(link_text.split())
             self._labels.setdefault(label, []).append(i)
         self._positions.sort()
 
         # -- a label that is not in the text might be anywhere --
         for label in list(self._labels):
-            if not label or not self._is_in_text(label, prefix_len, len(text)):
+            if not self._is_in_text(label, prefix_len, len(text)):
                 self._unlocated.extend(self._labels.pop(label))
 
     def drop_links_outside(self, metadata: ElementMetadata, start: int, end: int) -> None:

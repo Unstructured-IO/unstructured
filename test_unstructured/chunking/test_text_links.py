@@ -285,3 +285,55 @@ def test_every_character_of_a_chunk_is_located(max_characters, overlap):
 
     for chunk in chunks:
         assert "".join(chunk.metadata.link_urls or []) == "".join(chunk.text.split())
+
+
+def test_link_metadata_of_unexpected_types_does_not_stop_chunking():
+    text = "See alpha here, then bravo there, then charlie, and delta at the end"
+    element = NarrativeText(
+        text,
+        metadata=ElementMetadata.from_dict(
+            {
+                "link_texts": ["alpha", "bravo", "charlie", 7, None, "delta"],
+                "link_urls": ["a", "b", "c", "number", "null", "d"],
+                "link_start_indexes": [
+                    str(text.index("alpha")),
+                    float(text.index("bravo")),
+                    text.index("charlie"),
+                    3,
+                    None,
+                    text.index("delta"),
+                ],
+            }
+        ),
+    )
+
+    chunks = chunk_elements([element], max_characters=24)
+
+    assert [c.text for c in chunks] == [
+        "See alpha here, then",
+        "bravo there, then",
+        "charlie, and delta at",
+        "the end",
+    ]
+    # -- a link without a usable start index is located by its text, and one without usable text --
+    # -- is kept in every chunk --
+    assert [c.metadata.link_urls for c in chunks] == [
+        ["a", "number", "null"],
+        ["b", "number", "null"],
+        ["c", "number", "null", "d"],
+        ["number", "null"],
+    ]
+
+
+@pytest.mark.parametrize("starts", [4, "4", {"0": 4}])
+def test_link_start_indexes_that_are_not_a_list_are_ignored(starts):
+    element = NarrativeText(
+        "See alpha here, then nothing else",
+        metadata=ElementMetadata.from_dict(
+            {"link_texts": ["alpha"], "link_urls": ["a"], "link_start_indexes": starts}
+        ),
+    )
+
+    chunks = chunk_elements([element], max_characters=20)
+
+    assert [c.metadata.link_urls for c in chunks] == [["a"], None]
