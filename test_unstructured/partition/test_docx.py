@@ -2780,6 +2780,65 @@ def test_partition_docx_renders_a_nested_label_that_refers_to_a_restarted_korean
 
 
 @pytest.mark.parametrize(
+    ("num_fmt", "start", "expected_labels"),
+    [
+        ("aiueoFullWidth", 1, ["(ア)", "(イ)", "(ウ)", "(エ)"]),
+        ("aiueoFullWidth", 45, ["(ヲ)", "(ン)", "(ア)", "(イ)"]),
+        ("aiueo", 1, ["(ｱ)", "(ｲ)", "(ｳ)", "(ｴ)"]),
+        ("aiueo", 45, ["(ｦ)", "(ﾝ)", "(ｱ)", "(ｲ)"]),
+        ("irohaFullWidth", 1, ["(イ)", "(ロ)", "(ハ)", "(ニ)"]),
+        ("irohaFullWidth", 47, ["(ス)", "(ン)", "(イ)", "(ロ)"]),
+        ("iroha", 1, ["(ｲ)", "(ﾛ)", "(ﾊ)", "(ﾆ)"]),
+        ("iroha", 47, ["(ｽ)", "(ﾝ)", "(ｲ)", "(ﾛ)"]),
+    ],
+)
+def test_partition_docx_renders_japanese_kana_number_formats(
+    tmp_path, num_fmt: str, start: int, expected_labels: list[str]
+):
+    numbering_xml = _single_definition_numbering(_lvl_xml(0, num_fmt, "(%1)", start=start))
+    path = _numbered_docx(
+        tmp_path, [(f"項目 {n}", 1, 0) for n in range(4)], numbering_xml=numbering_xml
+    )
+
+    elements = partition_docx(path)
+
+    assert [e.text for e in elements] == [
+        f"{label} 項目 {n}" for n, label in enumerate(expected_labels)
+    ]
+
+
+def test_partition_docx_labels_every_level_of_the_default_list_of_japanese_word(tmp_path):
+    numbering_xml = _single_definition_numbering(
+        _lvl_xml(0, "decimal", "%1."),
+        _lvl_xml(1, "aiueoFullWidth", "(%2)"),
+        _lvl_xml(2, "decimalEnclosedCircle", "%3"),
+    )
+    path = _numbered_docx(
+        tmp_path,
+        [
+            ("申請の方法", 1, 0),
+            ("窓口で申請する場合", 1, 1),
+            ("本人確認書類", 1, 2),
+            ("印鑑", 1, 2),
+            ("郵送で申請する場合", 1, 1),
+            ("手数料", 1, 0),
+        ],
+        numbering_xml=numbering_xml,
+    )
+
+    elements = partition_docx(path)
+
+    assert [e.text for e in elements] == [
+        "1. 申請の方法",
+        "(ア) 窓口で申請する場合",
+        "① 本人確認書類",
+        "② 印鑑",
+        "(イ) 郵送で申請する場合",
+        "2. 手数料",
+    ]
+
+
+@pytest.mark.parametrize(
     ("num_fmt", "labels_by_number"),
     [
         (
