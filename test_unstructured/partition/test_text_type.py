@@ -489,6 +489,8 @@ def test_letter_checks_use_bounded_memory_on_long_input():
         # -- letters make up 5 of 9 characters, so only the title check can reach spaCy --
         ("Total 12 34", {"UNSTRUCTURED_NARRATIVE_TEXT_NON_ALPHA_THRESHOLD": "0.8"}, True),
         ("Total 12 34,", {"UNSTRUCTURED_NARRATIVE_TEXT_NON_ALPHA_THRESHOLD": "0.8"}, False),
+        ("Total 12 34\u060c", {"UNSTRUCTURED_NARRATIVE_TEXT_NON_ALPHA_THRESHOLD": "0.8"}, False),
+        ("دوستان عزیز من،", {}, True),
         ("TOTAL 12 34.", {"UNSTRUCTURED_NARRATIVE_TEXT_NON_ALPHA_THRESHOLD": "0.8"}, False),
         ("Total 12 34 " * 5, {"UNSTRUCTURED_NARRATIVE_TEXT_NON_ALPHA_THRESHOLD": "0.8"}, False),
         ("Total 12 34", {"UNSTRUCTURED_TITLE_NON_ALPHA_THRESHOLD": "0.8"}, True),
@@ -520,3 +522,101 @@ def test_is_nlp_candidate_leaves_an_invalid_threshold_to_the_checks(name, monkey
     monkeypatch.setenv(name, "not a number")
 
     assert text_type.is_nlp_candidate("This is a sentence.") is True
+
+
+@pytest.mark.parametrize(
+    ("token", "expected"),
+    [
+        ("می‌روم", True),
+        ("کتاب‌ها", True),
+        ("دانش‌آموزان", True),
+        ("کتاب‌هایشان", True),
+        ("می‌خوانند", True),
+        ("کتاب‌های‌شان", True),
+        ("خانهٔ‌مان", True),
+        ("क्\u200cष", True),
+        # -- leading, trailing, isolated, repeated, or non-letter-adjacent ZWNJ is rejected --
+        ("\u200cکتاب", False),
+        ("کتاب\u200c", False),
+        ("\u200c", False),
+        ("\u200c\u200c\u200c", False),
+        ("می\u200c\u200cروم", False),
+        ("می\u200c\u200c\u200cروم", False),
+        ("کتاب\u200c1", False),
+        ("1\u200cکتاب", False),
+        ("a\u200c\u0301b", False),
+        ("ജനിച്ചിട്ടുള്ളവരാണ്\u200c", False),
+    ],
+)
+def test_is_word_accepts_only_single_word_internal_zwnj(token: str, expected: bool):
+    assert text_type._is_word(token) is expected
+
+
+def test_exceeds_cap_ratio_handles_persian_and_ligature_split_zwnj_words():
+    assert text_type.exceeds_cap_ratio("دانش‌آموزان کتاب‌هایشان می‌خوانند") is False
+    assert text_type.exceeds_cap_ratio("می‌روم و کتاب‌ها را می‌خوانم") is False
+    assert text_type.exceeds_cap_ratio("Auf\u200clage Bericht") is True
+    assert text_type.exceeds_cap_ratio("die auf\u200clage steigt heute") is False
+
+
+@pytest.mark.parametrize(
+    ("text", "threshold", "expected"),
+    [
+        # -- repeated ZWNJs cannot inflate the alpha ratio --
+        ("a" + "\u200c" * 10 + "12345", 0.5, True),
+        ("a" + "\u200c" * 10 + "b", 0.5, True),
+        ("a" + "\u200c" * 9 + "b", 0.5, True),
+        ("\u200c" * 20, 0.5, True),
+        # -- leading/trailing ZWNJ adjacent to whitespace yields 4/11 = 0.3636 < 0.4 --
+        ("کتاب\u200c 123456", 0.4, True),
+        ("123456 \u200cکتاب", 0.4, True),
+        # -- single word-internal ZWNJs count with their word --
+        ("می‌روم کتاب‌ها", 0.95, False),
+    ],
+)
+def test_under_non_alpha_ratio_rejects_non_internal_and_repeated_zwnj(
+    text: str, threshold: float, expected: bool
+):
+    assert text_type.under_non_alpha_ratio(text, threshold=threshold) is expected
+
+
+def test_adversarial_zwnj_padding_cannot_pass_narrative_or_title_checks():
+    padded = "a" + "\u200c" * 10 + "12345"
+    assert text_type.is_possible_narrative_text(padded, languages=[]) is False
+    assert text_type.is_possible_title(padded, languages=[]) is False
+
+
+def test_is_possible_title_rejects_persian_comma_salutations():
+    assert text_type.is_possible_title("دوستان عزیز من،", languages=[]) is False
+    assert text_type.is_possible_title("دوستان عزیز من", languages=[]) is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "آیا دانش‌آموزان کتاب‌هایشان را می‌خوانند؟ بله، آن‌ها هر روز مطالعه می‌کنند.",
+        "او پرسید: «آیا کتاب‌هایتان را آورده‌اید؟» ما گفتیم که همه آماده هستیم.",
+        "یہ پہلا جملہ ہے جو کافی لمبا ہے۔ یہ دوسرا جملہ ہے جو واضح ہے۔",
+    ],
+)
+def test_is_possible_narrative_text_for_persian_and_urdu_multi_sentence_paragraphs(text: str):
+    assert text_type.sentence_count(text) == 2
+    assert text_type.is_possible_narrative_text(text) is True
+
+
+def test_letter_checks_use_bounded_memory_on_long_zwnj_input():
+    unit = "دانش‌آموزان کتاب‌هایشان می‌خوانند؟ می‌روم\u200c\u200c 12345، "
+    text = unit * (5_000_000 // len(unit.encode()))
+    word = "می‌روم" * 150_000
+
+    tracemalloc.start()
+    try:
+        ratio_result = text_type.under_non_alpha_ratio(text)
+        word_result = text_type._is_word(word)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert ratio_result is False
+    assert word_result is True
+    assert peak < 100_000
