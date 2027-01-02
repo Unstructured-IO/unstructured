@@ -8,6 +8,7 @@ import heapq
 import itertools
 import math
 import uuid
+from bisect import bisect_right
 from functools import cached_property, lru_cache
 from typing import Any, Callable, DefaultDict, Iterable, Iterator, NamedTuple, Sequence, cast
 
@@ -1194,12 +1195,14 @@ def _iter_pre_chunk_outputs(
 
 
 def _payload_size(element: Element) -> int:
-    """Characters of text, HTML and image data `element` adds to `.metadata.orig_elements`."""
+    """Characters of text, HTML, images and links `element` adds to `.metadata.orig_elements`."""
     metadata = element.metadata
     return (
         len(element.text or "")
         + len(metadata.text_as_html or "")
         + len(metadata.image_base64 or "")
+        + sum(len(value) for value in metadata.link_texts or () if value)
+        + sum(len(value) for value in metadata.link_urls or () if value)
     )
 
 
@@ -1512,6 +1515,90 @@ class _Chunker:
         return list(iter_orig_elements())
 
 
+# -- Where a run of text in a split comes from in the text of its table, as (start, length). The
+# -- start is None for text that isn't in the table, like an overlap-prefix. --
+_TextSource: TypeAlias = "tuple[int | None, int]"
+
+
+def _count_chars(text: str) -> int:
+    """Number of characters in `text` that are not whitespace."""
+    return sum(map(len, text.split()))
+
+
+class _TableLinks:
+    """The links in the text of a table, located so each split can get just its own links.
+
+    Splitting a table changes only the whitespace in its text, so positions here don't count it.
+    """
+
+    def __init__(self, chars: str, starts: list[int], ends: list[int], urls: list[str]) -> None:
+        self.chars = chars
+        self._starts = starts
+        self._ends = ends
+        self._urls = urls
+
+    @classmethod
+    def from_table(cls, table: Table) -> _TableLinks | None:
+        """None when `table` has no links, or not a reliable position for each of them."""
+        texts = table.metadata.link_texts or []
+        urls = table.metadata.link_urls or []
+        offsets = table.metadata.link_start_indexes or []
+        if not offsets or not len(offsets) == len(texts) == len(urls):
+            return None
+
+        chars = "".join(table.text.split())
+        starts: list[int] = []
+        ends: list[int] = []
+        prior_offset = start = end = 0
+        for offset, text in zip(offsets, texts):
+            # -- a deserialized table can have any value here --
+            if not isinstance(offset, int) or not isinstance(text, str):
+                return None
+            if offset < prior_offset or not text:
+                return None
+            start += _count_chars(table.text[prior_offset:offset])
+            link_chars = "".join(text.split())
+            if not link_chars or not chars.startswith(link_chars, start):
+                return None
+            if start + len(link_chars) < end:
+                return None
+            end = start + len(link_chars)
+            starts.append(start)
+            ends.append(end)
+            prior_offset = offset
+        return cls(chars, starts, ends, urls)
+
+    def in_split(
+        self, text: str, sources: Sequence[_TextSource]
+    ) -> list[tuple[int, str, str, bool]] | None:
+        """(start, text, url, is_continued) for each link in `text`, a split formed from `sources`.
+
+        A link that is cut by the split has only the part of its text that is in the split. It is
+        continued when its text starts in a prior split. None when `sources` don't describe `text`.
+        """
+        # -- index in `text` of each character that isn't whitespace --
+        indexes = [i for i, char in enumerate(text) if not char.isspace()]
+        chars = "".join(text.split())
+        links: list[tuple[int, str, str, bool]] = []
+        pos = 0
+        for source_start, length in sources:
+            run_start, pos = pos, pos + length
+            if source_start is None:
+                continue
+            source_end = source_start + length
+            if chars[run_start:pos] != self.chars[source_start:source_end]:
+                return None
+            shift = run_start - source_start
+            for i in range(bisect_right(self._ends, source_start), len(self._starts)):
+                if self._starts[i] >= source_end:
+                    break
+                first = indexes[max(self._starts[i], source_start) + shift]
+                last = indexes[min(self._ends[i], source_end) + shift - 1]
+                is_continued = self._starts[i] < source_start
+                links.append((first, text[first : last + 1], self._urls[i], is_continued))
+        return links if pos == len(chars) else None
+
+
 class _TableChunker:
     """Responsible for forming chunks, especially splits, from a single-table pre-chunk.
 
@@ -1655,8 +1742,21 @@ class _TableChunker:
         if (first_subtable := next(subtables, None)) is None:
             yield from self._iter_text_only_table_chunks()
             return
+        # -- the sources of a split apply only when the HTML has the same text as the table --
+        has_sources = self._links is not None and self._links.chars == "".join(
+            "".join(text.split())
+            for text in itertools.chain(
+                (html_table.caption_text,),
+                (text for row in html_table.iter_rows() for text in row.iter_cell_texts()),
+            )
+        )
+
+        def iter_splits() -> Iterator[tuple[str, str, list[_TextSource] | None]]:
+            for text, html in itertools.chain((first_subtable,), subtables):
+                yield text, html, splitter.text_sources if has_sources else None
+
         yield from self._make_table_chunks(
-            itertools.chain((first_subtable,), subtables),
+            iter_splits(),
             num_carried_over_header_rows=splitter.carried_over_header_row_count,
         )
 
@@ -1667,29 +1767,55 @@ class _TableChunker:
         `False`.
         """
 
-        def _iter_text_splits() -> Iterator[tuple[str, None]]:
-            text_remainder = self._text_with_overlap
+        def _iter_text_splits() -> Iterator[tuple[str, None, list[_TextSource] | None]]:
+            text = text_remainder = self._text_with_overlap
             split = self._opts.split
             prefix_len = len(self._overlap_prefix) + 1 if self._overlap_prefix else 0
+            # -- number of non-whitespace characters before each index of `text` --
+            counts = (
+                list(itertools.accumulate((not c.isspace() for c in text), initial=0))
+                if self._links
+                else []
+            )
+            prefix_chars = _count_chars(self._overlap_prefix)
+            start = 0
+
+            def on_prefix_dropped() -> None:
+                nonlocal start
+                start = prefix_chars
+                if self._on_prefix_dropped is not None:
+                    self._on_prefix_dropped()
+
             while text_remainder:
                 # -- split off the next chunk-worth of characters into a TableChunk --
                 if prefix_len and not self._opts.use_token_counting:
                     chunk_text, text_remainder = split(
-                        text_remainder, prefix_len, on_prefix_dropped=self._on_prefix_dropped
+                        text_remainder, prefix_len, on_prefix_dropped=on_prefix_dropped
                     )
                 else:
                     chunk_text, text_remainder = split(text_remainder)
                 prefix_len = 0
-                yield chunk_text, None
+                if not self._links:
+                    yield chunk_text, None, None
+                    continue
+                length = _count_chars(chunk_text)
+                from_prefix = min(length, max(0, prefix_chars - start))
+                source_start = start + from_prefix - prefix_chars
+                yield chunk_text, None, [(None, from_prefix), (source_start, length - from_prefix)]
+                # -- the remainder can start with an overlap, no longer than the chunk; what comes
+                # -- after that is the unchanged end of `text` --
+                overlap = text_remainder[: len(chunk_text) + 1]
+                unchanged_len = len(text_remainder) - len(overlap)
+                start = counts[len(text) - unchanged_len] - _count_chars(overlap)
 
         yield from self._make_table_chunks(_iter_text_splits())
 
     def _make_table_chunks(
         self,
-        text_html_pairs: Iterator[tuple[str, str | None]],
+        splits: Iterator[tuple[str, str | None, list[_TextSource] | None]],
         num_carried_over_header_rows: int = 0,
     ) -> Iterator[TableChunk]:
-        """Form `TableChunk` objects from (text, html) pairs.
+        """Form `TableChunk` objects from (text, html, text-sources) triples.
 
         Handles `is_continuation` and chunk sequencing metadata (`table_id`, `chunk_index`)
         so the original table can be reconstructed from its chunks. Carries
@@ -1698,20 +1824,19 @@ class _TableChunker:
         table_id = str(uuid.uuid4())
         carried_header_row_count = max(0, num_carried_over_header_rows)
         # -- each chunk split from a very large table would repeat it in `.orig_elements`; look
-        # -- ahead one pair because some split paths still produce a single chunk.
-        text_html_pairs = iter(text_html_pairs)
-        first_pairs = list(itertools.islice(text_html_pairs, 2))
+        # -- ahead one split because some split paths still produce a single chunk.
+        first_splits = list(itertools.islice(splits, 2))
         size = _payload_size(self._table)
         omit_orig_elements = (
-            len(first_pairs) > 1
+            len(first_splits) > 1
             and self._opts.include_orig_elements
             and size > SPLIT_ORIG_ELEMENTS_MAX_CHARS
         )
         if omit_orig_elements:
             _warn_orig_elements_omitted(size)
 
-        for chunk_index, (text, html) in enumerate(itertools.chain(first_pairs, text_html_pairs)):
-            metadata = self._metadata
+        for chunk_index, (text, html, sources) in enumerate(itertools.chain(first_splits, splits)):
+            metadata = self._split_metadata(text, sources)
             if omit_orig_elements:
                 metadata.orig_elements = None
             if html is not None:
@@ -1740,8 +1865,44 @@ class _TableChunker:
         Note this is a fresh copy of the metadata on each call since it will need to be mutated
         differently for each chunk formed from this pre-chunk.
         """
+        return self._form_metadata(self._table.metadata)
+
+    def _split_metadata(self, text: str, sources: list[_TextSource] | None) -> ElementMetadata:
+        """Like `._metadata`, but with only the links in `text` when their positions are known.
+
+        Here `.link_start_indexes` is relative to `text`. It tells the links of one split from a
+        copy of all links of the table, which `reconstruct_table_from_chunks()` depends on.
+        """
+        links = self._links.in_split(text, sources) if self._links and sources else None
+        if links is None:
+            return self._metadata
+
+        metadata = self._form_metadata(self._metadata_without_links)
+        if links:
+            metadata.link_start_indexes = [start for start, _, _, _ in links]
+            metadata.link_texts = [link_text for _, link_text, _, _ in links]
+            metadata.link_urls = [url for _, _, url, _ in links]
+            metadata.continued_link_index = next(
+                (i for i, (_, _, _, is_continued) in enumerate(links) if is_continued), None
+            )
+        return metadata
+
+    @cached_property
+    def _links(self) -> _TableLinks | None:
+        """The links of this table, None when it has none or when their positions aren't known."""
+        return _TableLinks.from_table(self._table)
+
+    @cached_property
+    def _metadata_without_links(self) -> ElementMetadata:
+        """Table metadata without its links, so they aren't all copied for each split."""
+        metadata = copy.copy(self._table.metadata)
+        metadata.link_start_indexes = metadata.link_texts = metadata.link_urls = None
+        return metadata
+
+    def _form_metadata(self, table_metadata: ElementMetadata) -> ElementMetadata:
+        """Fresh copy of `table_metadata` with only the fields appropriate for a chunk."""
         CS = ConsolidationStrategy
-        metadata = copy.deepcopy(self._table.metadata)
+        metadata = copy.deepcopy(table_metadata)
 
         # -- drop metadata fields not appropriate for chunks, in particular
         # -- parent_id's will not reliably point to an existing element
@@ -1801,6 +1962,8 @@ class _OpenSpan(NamedTuple):
     text: str
     reach_idx: int
     """Last row-index (relative to the containing rowspan-bound group) this span still covers."""
+    source_start: int = 0
+    """Where `text` starts in the text of the table, as in `_TextSource`."""
 
 
 class _GapNode:
@@ -2135,6 +2298,11 @@ class _HtmlTableSplitter:
         self._table_element = table_element
         self._opts = opts
         self._header_row_count = max(0, header_row_count)
+        # -- sources of the split generated last; the table text is its caption and then its rows --
+        self.text_sources: list[_TextSource] = []
+        self._next_source_start = _count_chars(table_element.caption_text)
+        # -- (position in its text, source) for each row-spanning text the next split repeats --
+        self._repeated_sources: list[tuple[int, _TextSource]] = []
 
     @classmethod
     def iter_subtables(
@@ -2174,6 +2342,7 @@ class _HtmlTableSplitter:
             for text, html in pairs:
                 if not text.strip():
                     continue
+                self._note_text_sources(text, is_first_chunk)
                 if is_first_chunk and (skipped := min(first_row_idx, len(self._header_rows))):
                     html = self._prepend_header_rows_html(
                         html, self._original_header_rows_html(skipped)
@@ -2239,6 +2408,28 @@ class _HtmlTableSplitter:
             row_idx += len(group)
 
         yield from iter_nonblank_chunks(accum.flush(), accum_row_idx)
+
+    def _note_text_sources(self, text: str, is_first_chunk: bool) -> None:
+        """Set `.text_sources` for a split having `text`, before caption or headers are added."""
+        sources: list[_TextSource] = []
+        if is_first_chunk and self._caption_text:
+            sources.append((0, _count_chars(self._caption_text)))
+        elif not is_first_chunk and self._should_repeat_headers:
+            caption_chars = _count_chars(self._table_element.caption_text)
+            sources.append((caption_chars, _count_chars(self._header_text)))
+
+        # -- apart from repeated text, each split continues where the one before it ended --
+        pos = 0
+        for repeat_pos, source in (*self._repeated_sources, (_count_chars(text), None)):
+            own_length = repeat_pos - pos
+            sources.append((self._next_source_start, own_length))
+            self._next_source_start += own_length
+            pos = repeat_pos
+            if source is not None:
+                sources.append(source)
+                pos += source[1]
+        self._repeated_sources = []
+        self.text_sources = sources
 
     def _iter_rowspan_bound_row_groups(
         self,
@@ -2344,6 +2535,9 @@ class _HtmlTableSplitter:
         carry_measure_version = -1
         carry_measure_value = 0
         carry_probe_budget = 2 * max(maxlen, 256)
+        fragment_repeated_sources: list[tuple[int, _TextSource]] = []
+        # -- all rows before this group are in splits already generated --
+        next_source_start = self._next_source_start
         additive_char_measure = (
             not self._opts.use_token_counting
             and getattr(self._opts.measure, "__func__", None) is ChunkingOptions.measure
@@ -2661,12 +2855,29 @@ class _HtmlTableSplitter:
             candidate = f"{joined} {' '.join(texts)}" if joined else " ".join(texts)
             return self._opts.measure(candidate) <= maxlen
 
+        def repeated_sources(
+            placed: Sequence[tuple[int, int, HtmlCell]],
+        ) -> list[tuple[int, _TextSource]]:
+            """Positions and sources of the live labels in a row that has them and `placed`."""
+            labels = [
+                (span.col, _count_chars(span.text), span.source_start)
+                for span in active.text_spans.values()
+            ]
+            own = [(col, _count_chars(cell.text), None) for col, _gap, cell in placed]
+            sources: list[tuple[int, _TextSource]] = []
+            pos = 0
+            for _col, length, source_start in sorted(labels + own, key=lambda item: item[0]):
+                if source_start is not None:
+                    sources.append((pos, (source_start, length)))
+                pos += length
+            return sources
+
         def flush_fragment() -> Iterator[tuple[str, str, int]]:
             nonlocal fragment_cells, fragment_texts, fragment_text_count, fragment_char_len
             nonlocal fragment_blank_per_row
             nonlocal fragment_text_cover_per_row
             nonlocal fragment_blank_runs, fragment_blank_index, fragment_text_expiry, fragment_width
-            nonlocal fragment_carry_cost
+            nonlocal fragment_carry_cost, fragment_repeated_sources
             if not fragment_cells:
                 return
             for start in list(fragment_blank_runs):
@@ -2694,6 +2905,7 @@ class _HtmlTableSplitter:
             fragment_blank_index = _GapIndex()
             fragment_text_expiry = []
             fragment_width = 0
+            self._repeated_sources, fragment_repeated_sources = fragment_repeated_sources, []
             yield text, html, fragment_first_idx
 
         for idx, row in enumerate(group):
@@ -2715,7 +2927,9 @@ class _HtmlTableSplitter:
                     else min(idx + cell.rowspan - 1, n - 1)
                 )
                 if reach > idx:
-                    new_spans.append((_OpenSpan(col, cell.colspan, cell.text, reach), gap))
+                    span = _OpenSpan(col, cell.colspan, cell.text, reach, next_source_start)
+                    new_spans.append((span, gap))
+                next_source_start += _count_chars(cell.text)
             if fragment_cells and fits(texts):
                 if fragment_text_cover_per_row:
                     append_fragment_text_cover_row(placed, idx, texts)
@@ -2807,6 +3021,7 @@ class _HtmlTableSplitter:
                     carry_fits = self._opts.measure(" ".join(mat_texts)) <= maxlen
             if carry_fits:
                 append_row(mat_cells, mat_texts)
+                fragment_repeated_sources = repeated_sources(placed)
                 # This fragment copied active cover text. Later candidate probes
                 # remeasure it even after the source span expires.
                 fragment_carry_cost = active.text_len + active.text_count

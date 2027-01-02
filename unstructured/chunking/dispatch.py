@@ -11,6 +11,7 @@ import dataclasses as dc
 import functools
 import inspect
 from functools import cached_property
+from itertools import zip_longest
 from typing import Any, Callable, Iterable, Optional, Protocol
 
 from lxml.etree import ParserError, tostring
@@ -21,7 +22,7 @@ from unstructured.chunking.basic import chunk_elements
 from unstructured.chunking.by_page import chunk_by_page
 from unstructured.chunking.title import chunk_by_title
 from unstructured.common.html_table import normalize_html_cell_text
-from unstructured.documents.elements import Element, Table, TableChunk
+from unstructured.documents.elements import Element, ElementMetadata, Table, TableChunk
 from unstructured.utils import get_call_args_applying_defaults
 
 _P = ParamSpec("_P")
@@ -196,11 +197,8 @@ def reconstruct_table_from_chunks(elements: Iterable[Element]) -> list[Table]:
 def _merge_table_chunks(chunks: list[TableChunk]) -> Table:
     """Merge an ordered list of TableChunks from the same table into a single Table."""
     canonical_header_row_count, canonical_header_rows = _first_carried_header_rows(chunks)
-    text = " ".join(
-        chunk_text
-        for chunk in chunks
-        if (chunk_text := _strip_carried_over_header_text(chunk, canonical_header_rows))
-    )
+    chunk_texts = [_strip_carried_over_header_text(c, canonical_header_rows) for c in chunks]
+    text = " ".join(filter(None, chunk_texts))
 
     # -- build metadata from first chunk --
     metadata = copy.deepcopy(chunks[0].metadata)
@@ -208,6 +206,8 @@ def _merge_table_chunks(chunks: list[TableChunk]) -> Table:
     metadata.table_id = None
     metadata.chunk_index = None
     metadata.num_carried_over_header_rows = None
+    metadata.continued_link_index = None
+    _merge_chunk_links(metadata, chunks, chunk_texts)
 
     # -- combine HTML if all chunks have it --
     if all(c.metadata.text_as_html for c in chunks):
@@ -241,6 +241,107 @@ def _merge_table_chunks(chunks: list[TableChunk]) -> Table:
         metadata.text_as_html = None
 
     return Table(text=text, metadata=metadata)
+
+
+def _merge_chunk_links(
+    metadata: ElementMetadata, chunks: list[TableChunk], chunk_texts: list[str]
+) -> None:
+    """Give `metadata` the links of all `chunks`.
+
+    `chunk_texts` has the text each chunk adds to the table, without its carried-over header.
+    """
+    chunk_links = [_located_links(chunk) for chunk in chunks]
+    if any(links is None for links in chunk_links):
+        metadata.link_start_indexes = None
+        metadata.link_texts, metadata.link_urls = _links_without_positions(chunks)
+        return
+
+    starts: list[int] = []
+    texts: list[str] = []
+    urls: list[str] = []
+    chunk_start = 0
+    for chunk, chunk_text, links in zip(chunks, chunk_texts, chunk_links):
+        if not chunk_text:
+            continue
+        header_len = len(chunk.text) - len(chunk_text)
+        for i, (start, text, url) in enumerate(links or []):
+            if start < header_len:
+                continue
+            start += chunk_start - header_len
+            # -- join the parts of a link that was split --
+            if (
+                i == chunk.metadata.continued_link_index
+                and starts
+                and start == chunk_start
+                and starts[-1] + len(texts[-1]) == chunk_start - 1
+            ):
+                texts[-1] += f" {text}"
+                continue
+            starts.append(start)
+            texts.append(text)
+            urls.append(url)
+        chunk_start += len(chunk_text) + 1
+
+    metadata.link_start_indexes = starts or None
+    metadata.link_texts = texts or None
+    metadata.link_urls = urls or None
+
+
+def _located_links(chunk: TableChunk) -> list[tuple[int, str, str]] | None:
+    """(start, text, url) of each link in `chunk`, None when a position can't be relied on.
+
+    Reconstruction can be called on deserialized chunks, so these fields can have any value.
+    """
+    starts = chunk.metadata.link_start_indexes
+    texts = chunk.metadata.link_texts
+    urls = chunk.metadata.link_urls
+    if not urls:
+        return []
+    if not (isinstance(starts, list) and isinstance(texts, list) and isinstance(urls, list)):
+        return None
+    if not len(starts) == len(texts) == len(urls):
+        return None
+    for start, text, url in zip(starts, texts, urls):
+        if type(start) is not int or start < 0:
+            return None
+        if not isinstance(url, str) or not isinstance(text, str) or not text:
+            return None
+        if not chunk.text.startswith(text, start):
+            return None
+    return list(zip(starts, texts, urls))
+
+
+def _links_without_positions(
+    chunks: list[TableChunk],
+) -> tuple[list[str] | None, list[str] | None]:
+    """(link_texts, link_urls) of `chunks` when the position of some link isn't known.
+
+    When the chunker can't locate the links of a table, each chunk has a copy of all of them, so
+    one copy is enough. Otherwise each chunk has its own links and all of them are kept.
+    """
+    first = chunks[0].metadata
+    if all(
+        (c.metadata.link_start_indexes, c.metadata.link_texts, c.metadata.link_urls)
+        == (first.link_start_indexes, first.link_texts, first.link_urls)
+        for c in chunks
+    ):
+        return copy.copy(first.link_texts), copy.copy(first.link_urls)
+
+    link_texts: list[str] = []
+    link_urls: list[str] = []
+    for chunk in chunks:
+        texts = chunk.metadata.link_texts
+        urls = chunk.metadata.link_urls
+        if not isinstance(urls, list):
+            continue
+        if not isinstance(texts, list):
+            texts = []
+        # -- a URL without a text is still a link, but a text without a URL isn't --
+        for text, url in zip_longest(texts[: len(urls)], urls):
+            if isinstance(url, str):
+                link_texts.append(text if isinstance(text, str) else "")
+                link_urls.append(url)
+    return link_texts or None, link_urls or None
 
 
 def _num_carried_over_header_rows(chunk: TableChunk) -> int:

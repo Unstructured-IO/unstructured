@@ -1908,6 +1908,55 @@ class Describe_Chunker:
 class Describe_TableChunker:
     """Unit-test suite for `unstructured.chunking.base._TableChunker` objects."""
 
+    @pytest.mark.parametrize(
+        ("max_characters", "overlap", "expected_value"),
+        [
+            # -- the overlap-prefix "view" looks like a link but isn't one --
+            (16, 0, [("view\nview  plain", ["/1"], [5]), ("view again", ["/2"], [0])]),
+            # -- a link in the overlap is in both chunks, and can be cut --
+            (
+                12,
+                4,
+                [
+                    ("view\nview", ["/1"], [5]),
+                    ("iew plain", ["/1"], [0]),
+                    ("ain view", ["/2"], [4]),
+                    ("iew again", ["/2"], [0]),
+                ],
+            ),
+            # -- there is no room for the overlap-prefix --
+            (
+                5,
+                0,
+                [
+                    ("view", ["/1"], [0]),
+                    ("plain", None, None),
+                    ("view", ["/2"], [0]),
+                    ("again", None, None),
+                ],
+            ),
+        ],
+    )
+    def it_locates_the_links_in_each_split_of_a_text_only_table(
+        self,
+        max_characters: int,
+        overlap: int,
+        expected_value: list[tuple[str, list[str] | None, list[int] | None]],
+    ):
+        table = Table(
+            "view  plain view again",
+            metadata=ElementMetadata(
+                link_texts=["view", "view"], link_urls=["/1", "/2"], link_start_indexes=[0, 12]
+            ),
+        )
+        opts = ChunkingOptions(max_characters=max_characters, overlap=overlap)
+
+        chunks = _TableChunker.iter_chunks(table, "view", opts)
+
+        assert [
+            (c.text, c.metadata.link_urls, c.metadata.link_start_indexes) for c in chunks
+        ] == expected_value
+
     HTML_TABLE_1 = (
         "<table>\n"
         "<tr><td>Header Col 1   </td><td>Header Col 2  </td></tr>\n"
