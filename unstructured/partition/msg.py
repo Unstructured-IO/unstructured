@@ -93,7 +93,8 @@ def _split_addresses(addresses: str) -> list[str]:
     or angle bracket. Otherwise `[` is ordinary text, so an unclosed bracket does not hide the
     next address. A colon opens a group only when a semicolon follows it with no other group
     colon in between. An unquoted colon in a display name, such as `Support: EMEA`, stays part
-    of that name. This is a linear scan.
+    of that name. A semicolon inside angle brackets does not close a group. Parser state stays
+    constant apart from the addresses being collected. This is a linear scan.
     """
     parts: list[str] = []
     start = 0
@@ -102,14 +103,21 @@ def _split_addresses(addresses: str) -> list[str]:
     in_group = False
     comment_depth = 0
     escaped = False
-    group_colons = _group_colon_indexes(addresses)
+    pending_colon: int | None = None
+    held_commas: list[int] = []
 
     def take(end: int) -> None:
         nonlocal start
-        part = addresses[start:end].strip().strip(",")
+        part = _trim_entry(addresses[start:end])
         if part and not _is_comment_only(part):
             parts.append(part)
         start = end + 1
+
+    def flush_held_commas() -> None:
+        nonlocal held_commas
+        for comma in held_commas:
+            take(comma)
+        held_commas = []
 
     i = 0
     length = len(addresses)
@@ -133,21 +141,32 @@ def _split_addresses(addresses: str) -> list[str]:
             in_angles = True
         elif ch == ">" and in_angles:
             in_angles = False
-        elif ch == "[" and not in_angles:
+        elif in_angles:
+            pass
+        elif ch == "[":
             literal = _DOMAIN_LITERAL.match(addresses, i)
             if literal:
                 i = literal.end() - 1
-        elif ch == ":" and not in_angles and not in_group and i in group_colons:
-            # Group display-name is not an address. Members start after the colon.
-            in_group = True
-            start = i + 1
-        elif ch == ";" and in_group:
+        elif ch == ":":
+            if pending_colon is not None and not in_group:
+                # -- the earlier colon was not a group, so commas after it still separate --
+                flush_held_commas()
+            if not in_group:
+                pending_colon = i
+        elif ch == ";" and pending_colon is not None and not in_group:
+            # -- the pending colon opened a group; its display name is not an address --
+            start = pending_colon + 1
+            flush_held_commas()
             take(i)
-            in_group = False
+            pending_colon = None
+        elif ch == "," and pending_colon is not None and not in_group:
+            held_commas.append(i)
         elif ch == ",":
             take(i)
         i += 1
-    tail = addresses[start:].strip().strip(",")
+    if pending_colon is not None and not in_group:
+        flush_held_commas()
+    tail = _trim_entry(addresses[start:])
     if tail and not _is_comment_only(tail):
         parts.append(tail)
     return parts
@@ -156,23 +175,20 @@ def _split_addresses(addresses: str) -> list[str]:
 _DOMAIN_LITERAL = re.compile(r"\[[^][\\,\"()<>]*\]")
 
 
-def _group_colon_indexes(addresses: str) -> set[int]:
-    """Indexes of colons that open a group, each closed by a later semicolon.
+def _trim_entry(part: str) -> str:
+    """Strip an address, and a trailing separator comma only when quotes and comments are closed."""
+    part = part.strip()
+    if part.endswith(",") and _quotes_and_comments_closed(part):
+        return part[:-1].strip()
+    return part
 
-    A colon is a group only when a semicolon follows and no other top-level colon sits between
-    them. `Support: EMEA` has no semicolon, so its colon is part of the name. Colons inside
-    quotes, comments, angle brackets, and domain literals are ignored.
-    """
-    colons: list[int] = []
-    semicolons: list[int] = []
+
+def _quotes_and_comments_closed(part: str) -> bool:
+    """True when every quote and comment in `part` is closed."""
     in_quotes = False
-    in_angles = False
     comment_depth = 0
     escaped = False
-    i = 0
-    length = len(addresses)
-    while i < length:
-        ch = addresses[i]
+    for ch in part:
         if escaped:
             escaped = False
         elif ch == "\\" and (in_quotes or comment_depth):
@@ -183,35 +199,21 @@ def _group_colon_indexes(addresses: str) -> set[int]:
             comment_depth += 1
         elif ch == ")" and comment_depth:
             comment_depth -= 1
-        elif comment_depth:
-            pass
-        elif ch == '"':
+        elif not comment_depth and ch == '"':
             in_quotes = True
-        elif ch == "<":
-            in_angles = True
-        elif ch == ">" and in_angles:
-            in_angles = False
-        elif ch == "[" and not in_angles:
-            literal = _DOMAIN_LITERAL.match(addresses, i)
-            if literal:
-                i = literal.end() - 1
-        elif not in_angles and ch == ":":
-            colons.append(i)
-        elif not in_angles and ch == ";":
-            semicolons.append(i)
-        i += 1
+    return not in_quotes and comment_depth == 0
 
-    groups: set[int] = set()
-    semicolon_at = 0
-    for index, colon in enumerate(colons):
-        while semicolon_at < len(semicolons) and semicolons[semicolon_at] < colon:
-            semicolon_at += 1
-        if semicolon_at == len(semicolons):
-            break
-        next_colon = colons[index + 1] if index + 1 < len(colons) else length
-        if semicolons[semicolon_at] < next_colon:
-            groups.add(colon)
-    return groups
+
+def _sender_entries(sender: str) -> list[str] | None:
+    """Sender metadata, keeping a plain representing name as one value.
+
+    `msg.sender` can be a display name rather than an address list. A name such as
+    `(Automated Service)` or `Support: EMEA; APAC` is not split and is not dropped as a comment.
+    """
+    if "@" not in sender and "<" not in sender:
+        name = sender.strip()
+        return [name] if name else None
+    return _split_addresses(sender) or None
 
 
 def _is_comment_only(part: str) -> bool:
@@ -288,7 +290,7 @@ class MsgPartitionerOptions:
             if role in recipient_addresses and (address := recipient.email_address):
                 recipient_addresses[role].append(address)
 
-        sent_from = (_split_addresses(sender) or None) if (sender := msg.sender) else None
+        sent_from = _sender_entries(sender) if (sender := msg.sender) else None
         sent_to = recipient_addresses[1] or None
         bcc_recipient = (
             (_split_addresses(bcc) or None)

@@ -657,6 +657,16 @@ class DescribeMsgPartitionerOptions:
 
         assert opts.extra_msg_metadata.sent_from == ["Support: EMEA"]
 
+    @pytest.mark.parametrize("sender", ["(Automated Service)", "Support: EMEA; APAC"])
+    def it_keeps_a_plain_sender_name(
+        self, request: FixtureRequest, opts_args: dict[str, Any], sender: str
+    ):
+        property_mock(request, Message, "sender", return_value=sender)
+        opts_args["file_path"] = example_doc_path("fake-email.msg")
+        opts = MsgPartitionerOptions(**opts_args)
+
+        assert opts.extra_msg_metadata.sent_from == [sender]
+
     def it_keeps_a_quote_inside_an_address_comment_from_merging_recipients(
         self, opts_args: dict[str, Any]
     ):
@@ -917,6 +927,12 @@ class DescribeMsgPartitionerOptions:
         ("Support:", ["Support:"]),
         ("ACME: Billing <billing@acme.com>", ["ACME: Billing <billing@acme.com>"]),
         ("a@example.com, (desk, b@example.com", ["a@example.com", "(desk, b@example.com"]),
+        (
+            "Team: Alice <alice@[x;y]>, bob@example.com;",
+            ["Alice <alice@[x;y]>", "bob@example.com"],
+        ),
+        ('"Doe,', ['"Doe,']),
+        ("a@example.com (desk,", ["a@example.com (desk,"]),
     ],
 )
 def test_split_addresses(addresses: str, expected_value: list[str]):
@@ -932,3 +948,15 @@ def test_split_addresses_splits_a_long_list_in_one_pass(address: str):
 def test_split_addresses_stays_linear_on_unclosed_brackets(addresses: str):
     """An unclosed bracket does not rescan the rest of the header at every comma."""
     _split_addresses(addresses)
+
+
+def test_split_addresses_does_not_store_every_delimiter():
+    """A delimiter-dense header is split without keeping every colon and semicolon."""
+    import tracemalloc
+
+    tracemalloc.start()
+    assert _split_addresses(":;" * 20_000) == []
+    _, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    # -- the previous index lists grew with the delimiter count; this stays well below that --
+    assert peak < 1_000_000
