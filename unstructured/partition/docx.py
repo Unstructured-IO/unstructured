@@ -27,6 +27,7 @@ from docx.oxml.text.paragraph import CT_P
 from docx.oxml.xmlchemy import BaseOxmlElement
 from docx.parts.document import DocumentPart
 from docx.parts.hdrftr import FooterPart, HeaderPart
+from docx.parts.story import StoryPart
 from docx.section import Section, _Footer, _Header
 from docx.table import Table as DocxTable
 from docx.table import _Cell, _Row
@@ -169,6 +170,7 @@ def partition_docx(
     file: IO[bytes] | None = None,
     include_page_breaks: bool = True,
     include_image_alt_text: bool = False,
+    include_notes: bool = True,
     infer_table_structure: bool = True,
     starting_page_number: int = 1,
     strategy: str | None = None,
@@ -192,6 +194,13 @@ def partition_docx(
         Only direct picture drawings are supported, not grouped or canvas pictures.
         If True, the default picture partitioner emits authored image titles/descriptions as
         Image elements without OCR. Registered picture partitioners keep control of their output.
+    include_notes
+        Include referenced footnotes and endnotes after their first referring paragraph or table.
+        Note paragraphs are Footer elements and note tables retain their structure. Their
+        `header_footer_type` is "footnote" or "endnote", and `parent_id` identifies the referring
+        element when present. Note parts do not provide reliable physical page numbers.
+        With notes enabled (the default), additional elements can change downstream element
+        IDs and chunk boundaries. Set this to False to retain the previous element stream.
     infer_table_structure
         If True, any Table elements that are extracted will also have a metadata field
         named "text_as_html" where the table's text content is rendered into an html string.
@@ -236,6 +245,7 @@ def partition_docx(
         skip_strikethrough=skip_strikethrough,
         include_page_breaks=include_page_breaks,
         include_image_alt_text=include_image_alt_text,
+        include_notes=include_notes,
         infer_table_structure=infer_table_structure,
         starting_page_number=starting_page_number,
         strategy=strategy,
@@ -265,14 +275,13 @@ def _is_huge_tree_error(exc: etree.XMLSyntaxError) -> bool:
     return any(marker in message for marker in _HUGE_TREE_ERROR_MARKERS)
 
 
+def _use_huge_tree() -> bool:
+    return os.environ.get("UNSTRUCTURED_DOCX_HUGE_TREE", "").lower() in ("1", "true", "yes")
+
+
 def _load_docx_document(docx_file: str | IO[bytes]) -> Document:
     """Load a DOCX document, opting into lxml huge_tree only when explicitly enabled."""
-    huge_tree = os.environ.get("UNSTRUCTURED_DOCX_HUGE_TREE", "").lower() in (
-        "1",
-        "true",
-        "yes",
-    )
-    if huge_tree:
+    if _use_huge_tree():
         with _DOCX_PARSER_LOCK:
             original_parser = docx_oxml_parser.oxml_parser
             parser = etree.XMLParser(
@@ -297,6 +306,19 @@ def _load_docx_document(docx_file: str | IO[bytes]) -> Document:
         raise
 
 
+def _prepare_story(part: StoryPart, skip_strikethrough: bool) -> None:
+    """Apply the same Word transformations to body, header, footer and note parts."""
+    _link_hyperlink_fields(part)
+    _unwrap_nested_content(part.element)
+    _remove_deleted_rows(part.element)
+    _render_legacy_form_fields(part.element)
+    if skip_strikethrough:
+        _remove_struck_text(part.element)
+    _unwrap_ruby_base(part.element)
+    _render_equations(part.element)
+    _render_breaks_between_words(part.element)
+
+
 class DocxPartitionerOptions:
     """Encapsulates partitioning option validation, computation, and application of defaults."""
 
@@ -317,6 +339,7 @@ class DocxPartitionerOptions:
         file_path: str | None,
         include_page_breaks: bool,
         infer_table_structure: bool,
+        include_notes: bool = True,
         converted: bool = False,
         starting_page_number: int = 1,
         strategy: str | None = None,
@@ -331,6 +354,7 @@ class DocxPartitionerOptions:
         self._skip_strikethrough = skip_strikethrough
         self._include_page_breaks = include_page_breaks
         self.include_image_alt_text = include_image_alt_text
+        self.include_notes = include_notes
         self._infer_table_structure = infer_table_structure
         self._strategy = strategy
         self._languages = languages
@@ -362,15 +386,7 @@ class DocxPartitionerOptions:
         document = _load_docx_document(self._docx_file)
         for part in document.part.package.iter_parts():
             if isinstance(part, (DocumentPart, HeaderPart, FooterPart)):
-                _link_hyperlink_fields(part)
-                _unwrap_nested_content(part.element)
-                _remove_deleted_rows(part.element)
-                _render_legacy_form_fields(part.element)
-                if self._skip_strikethrough:
-                    _remove_struck_text(part.element)
-                _unwrap_ruby_base(part.element)
-                _render_equations(part.element)
-                _render_breaks_between_words(part.element)
+                _prepare_story(part, self._skip_strikethrough)
         return document
 
     @cached_property
@@ -562,10 +578,13 @@ class _DocxPartitioner:
 
     def __init__(self, opts: DocxPartitionerOptions) -> None:
         self._opts = opts
-        # -- layout-grid cells left for `text_as_html` across all tables of this document --
+        # -- All notes share a separate allowance, so even a malformed note that is later
+        # -- discarded cannot use up a body table's HTML budget. --
         self._table_grid_cells_remaining = env_config.DOCX_TABLE_MAX_CELLS
+        self._note_grid_cells_remaining = env_config.DOCX_TABLE_MAX_CELLS
         # -- paragraph-style name by style-id, see `._style_name()` --
         self._style_names: dict[str | None, str] = {}
+        self._emitted_notes: set[tuple[str, str]] = set()
         # -- True right after a table whose last row is split across pages, see
         # -- `_table_page_breaks()` --
         self._follows_split_row = False
@@ -603,7 +622,7 @@ class _DocxPartitioner:
             elif isinstance(  # pyright: ignore[reportUnnecessaryIsInstance]
                 block_item, DocxTable
             ):
-                yield from self._iter_table_element(block_item)
+                yield from self._iter_table_with_notes(block_item)
 
             # -- A paragraph-level sectPr marks the final paragraph governed by the current
             # -- section. The final section's sectPr lives directly under w:body, so it is handled
@@ -634,7 +653,110 @@ class _DocxPartitioner:
                 yield from self._iter_paragraph_elements(block_item)
             # -- can only be a Paragraph or Table so far but more types may come later --
             elif isinstance(block_item, DocxTable):  # pyright: ignore[reportUnnecessaryIsInstance]
-                yield from self._iter_table_element(block_item)
+                yield from self._iter_table_with_notes(block_item)
+
+    @cached_property
+    def _notes(self) -> dict[tuple[str, str], tuple[StoryPart, BaseOxmlElement]]:
+        """Normal notes indexed within their part, preserving its own link relationships."""
+        notes: dict[tuple[str, str], tuple[StoryPart, BaseOxmlElement]] = {}
+        kinds = {RT.FOOTNOTES: "footnote", RT.ENDNOTES: "endnote"}
+        for relationship in self._document.part.rels.values():
+            kind = kinds.get(relationship.reltype)
+            if kind is None or relationship.is_external:
+                continue
+            source = relationship.target_part
+            try:
+                parser = etree.XMLParser(
+                    remove_blank_text=True, resolve_entities=False, huge_tree=_use_huge_tree()
+                )
+                parser.set_element_class_lookup(docx_oxml_parser.element_class_lookup)
+                root = etree.fromstring(source.blob, parser)
+                part = StoryPart(source.partname, source.content_type, root, source.package)
+            except etree.XMLSyntaxError:
+                logging.warning("Skipping malformed DOCX %s part: %s", kind, source.partname)
+                continue
+            for rel in source.rels.values():
+                part.load_rel(
+                    rel.reltype,
+                    rel.target_ref if rel.is_external else rel.target_part,
+                    rel.rId,
+                    rel.is_external,
+                )
+            _prepare_story(part, self._opts._skip_strikethrough)
+            for note in part.element:
+                if note.tag != qn(f"w:{kind}") or note.get(qn("w:type")) not in (None, "normal"):
+                    continue
+                note_id = note.get(qn("w:id"))
+                if note_id is not None:
+                    notes[kind, note_id] = part, note
+        return notes
+
+    def _iter_referenced_notes(
+        self, element: BaseOxmlElement, parent_id: str | None
+    ) -> Iterator[Element]:
+        if not self._opts.include_notes or not self._notes:
+            return
+        for reference in element.xpath(
+            ".//*[self::w:footnoteReference or self::w:endnoteReference]"
+            "[not(ancestor::w:del or ancestor::w:moveFrom)]"
+        ):
+            kind = "footnote" if reference.tag == qn("w:footnoteReference") else "endnote"
+            note_id = reference.get(qn("w:id"))
+            if note_id is None:
+                continue
+            key = kind, note_id
+            if key in self._emitted_notes or key not in self._notes:
+                continue
+            self._emitted_notes.add(key)
+            part, note = self._notes[key]
+            try:
+                rendered = list(self._render_note(part, note, kind, parent_id))
+            except (
+                KeyError,
+                ValueError,
+                TypeError,
+                AttributeError,
+                OverflowError,
+                InvalidXmlError,
+            ):
+                logging.warning("Skipping malformed DOCX %s %s", kind, note_id)
+                continue
+            yield from rendered
+
+    def _render_note(
+        self, part: StoryPart, note: BaseOxmlElement, kind: str, parent_id: str | None
+    ) -> Iterator[Element]:
+        labels = self._list_labels.with_new_counters()
+        for block in note:
+            if isinstance(block, CT_P):
+                paragraph = Paragraph(block, part)
+                label = labels.label(paragraph)
+                text = _paragraph_text(paragraph)
+                if not text.strip():
+                    continue
+                metadata = self._paragraph_metadata(paragraph)
+                elements: Iterable[Element] = [
+                    Footer(
+                        self._prefix_label(label, text, metadata),
+                        metadata=metadata,
+                        detection_origin=DETECTION_ORIGIN,
+                    )
+                ]
+            elif isinstance(block, CT_Tbl):
+                elements = self._iter_table_element(DocxTable(block, part), labels)
+            else:
+                continue
+            for note_element in elements:
+                note_element.metadata.header_footer_type = kind
+                note_element.metadata.parent_id = parent_id
+                note_element.metadata.page_number = None
+                yield note_element
+
+    def _iter_table_with_notes(self, table: DocxTable) -> Iterator[Element]:
+        for element in self._iter_table_element(table):
+            yield element
+            if isinstance(element, Table):
+                yield from self._iter_referenced_notes(table._tbl, element.id)
 
     def _classify_paragraph_to_element(
         self, paragraph: Paragraph, label: str = ""
@@ -723,7 +845,7 @@ class _DocxPartitioner:
         metadata.link_urls = [link["url"] for link in links] or None
 
     def _convert_table_to_html(
-        self, table: DocxTable, labels: Mapping[CT_P, str] | None = None
+        self, table: DocxTable, labels: Mapping[CT_P, str] | None = None, *, in_note: bool = False
     ) -> str | None:
         """HTML string version of `table`, or `None` when its layout-grid is too large.
 
@@ -748,8 +870,9 @@ class _DocxPartitioner:
 
         The HTML needs a matrix with one entry per layout-grid position. Those counts come from
         `w:gridBefore`, `w:gridAfter` and `w:gridSpan` values, which a small document can set to
-        millions, so `None` is returned once this document's tables exceed `DOCX_TABLE_MAX_CELLS`
-        grid positions in total. The table's text is still extracted.
+        millions, so `None` is returned when a table would exceed `DOCX_TABLE_MAX_CELLS` grid
+        positions. The limit applies separately to body tables and to all footnote and endnote
+        tables combined. The table's text is still extracted.
 
         `labels` has the auto-numbering label of each paragraph that shows one, see
         `_advance_table_numbering()`.
@@ -764,14 +887,18 @@ class _DocxPartitioner:
                 f"Omitting text_as_html for a DOCX table with invalid layout-grid values: {e}"
             )
             return None
-        if n_grid_cells > self._table_grid_cells_remaining:
+        remaining = self._note_grid_cells_remaining if in_note else self._table_grid_cells_remaining
+        if n_grid_cells > remaining:
             logging.warning(
                 f"Omitting text_as_html for a DOCX table spanning {n_grid_cells:,} layout-grid"
                 f" cells: the document's tables exceed DOCX_TABLE_MAX_CELLS"
                 f" ({env_config.DOCX_TABLE_MAX_CELLS:,})."
             )
             return None
-        self._table_grid_cells_remaining -= n_grid_cells
+        if in_note:
+            self._note_grid_cells_remaining -= n_grid_cells
+        else:
+            self._table_grid_cells_remaining -= n_grid_cells
 
         # -- a cell spanning several grid positions is repeated once per position; compute its
         # -- text once --
@@ -1116,7 +1243,11 @@ class _DocxPartitioner:
         self._follows_split_row = False
         for item in iter_paragraph_items(paragraph):
             if isinstance(item, Paragraph):
-                yield from self._classify_paragraph_to_element(item, label)
+                parent_id = None
+                for element in self._classify_paragraph_to_element(item, label):
+                    parent_id = element.id
+                    yield element
+                yield from self._iter_referenced_notes(item._p, parent_id)
                 yield from self._iter_paragraph_images(item)
                 if _paragraph_text(item).strip():
                     label = ""
@@ -1298,19 +1429,27 @@ class _DocxPartitioner:
         # -- which need our help to get the page-breaks right.
         return
 
-    def _iter_table_element(self, table: DocxTable) -> Iterator[Table | PageBreak]:
-        """Generate a Table element for `table`, and a PageBreak for each page it starts."""
-        labels = self._advance_table_numbering(table, self._list_labels)
+    def _iter_table_element(
+        self, table: DocxTable, note_labels: _ListLabels | None = None
+    ) -> Iterator[Table | PageBreak]:
+        """Render numbered cells using the current story's counters. Only body tables paginate."""
+        labels = self._advance_table_numbering(
+            table, self._list_labels if note_labels is None else note_labels
+        )
         # -- at present, we always generate exactly one Table element, but we might want
         # -- to skip, for example, an empty table.
         html_table = (
-            self._convert_table_to_html(table, labels) if self._opts.infer_table_structure else None
+            self._convert_table_to_html(table, labels, in_note=note_labels is not None)
+            if self._opts.infer_table_structure
+            else None
         )
         text_table = " ".join(self._iter_table_texts(table, labels))
         emphasized_text_contents, emphasized_text_tags = self._table_emphasis(table)
-        starts_new_page, page_break_count, self._follows_split_row = _table_page_breaks(
-            table._tbl, self._follows_split_row
-        )
+        starts_new_page, page_break_count = False, 0
+        if note_labels is None:
+            starts_new_page, page_break_count, self._follows_split_row = _table_page_breaks(
+                table._tbl, self._follows_split_row
+            )
 
         if starts_new_page:
             yield from self._opts.increment_page_number()
@@ -1650,7 +1789,12 @@ _UNLINKABLE_CONTENT_XPATH = etree.XPath(
 )
 
 
-def _link_hyperlink_fields(part: DocumentPart | HeaderPart | FooterPart) -> None:
+def _story_xpath(root: etree._Element, query: str) -> list[Any]:
+    # python-docx does not register a namespace-aware class for note roots.
+    return etree.XPath(query, namespaces=nsmap)(root)
+
+
+def _link_hyperlink_fields(part: StoryPart) -> None:
     """Turn each link stored as a `HYPERLINK` field into a `w:hyperlink`, in place.
 
     Word reads a link from either form, but python-docx only knows `w:hyperlink`, so the URL of a
@@ -1672,10 +1816,10 @@ def _link_hyperlink_fields(part: DocumentPart | HeaderPart | FooterPart) -> None
     def is_split(e: etree._Element) -> bool:
         return next(e.iterancestors(_W + "p"), None) in split_paragraphs
 
-    for field in root.xpath(".//w:fldSimple"):
+    for field in _story_xpath(root, ".//w:fldSimple"):
         if not is_split(field):
             _link_field_result(part, field.get(_W + "instr") or "", list(field))
-    for begin in root.xpath('.//w:r[w:fldChar/@w:fldCharType="begin"]'):
+    for begin in _story_xpath(root, './/w:r[w:fldChar/@w:fldCharType="begin"]'):
         if begin.getparent().tag not in _FIELD_PARENT_TAGS or is_split(begin):
             continue
         if field := _read_complex_field(begin):
@@ -1708,9 +1852,7 @@ def _read_complex_field(begin: etree._Element) -> tuple[str, list[etree._Element
     return None
 
 
-def _link_field_result(
-    part: DocumentPart | HeaderPart | FooterPart, instruction: str, result: list[etree._Element]
-) -> None:
+def _link_field_result(part: StoryPart, instruction: str, result: list[etree._Element]) -> None:
     """Enclose `result` in a `w:hyperlink` when `instruction` is a link to an external address."""
     target = _parse_hyperlink_instruction(instruction)
     if target is None or not result:
@@ -1756,8 +1898,9 @@ def _parse_hyperlink_instruction(instruction: str) -> tuple[str, str] | None:
 
 def _render_legacy_form_fields(root: BaseOxmlElement) -> None:
     """Expose an uncached check box or drop-down list at its position in the surrounding text."""
-    for settings in root.xpath(
-        './/w:r/w:fldChar[@w:fldCharType="begin"]/w:ffData/*[self::w:checkBox or self::w:ddList]'
+    for settings in _story_xpath(
+        root,
+        './/w:r/w:fldChar[@w:fldCharType="begin"]/w:ffData/*[self::w:checkBox or self::w:ddList]',
     ):
         begin = settings.getparent().getparent()
         is_checkbox = settings.tag == _W + "checkBox"
@@ -1865,7 +2008,7 @@ def _remove_deleted_rows(root: BaseOxmlElement) -> None:
     as an empty one. A table whose rows were all deleted is removed with them.
     """
     tables: dict[etree._Element, None] = {}
-    for tr in root.xpath(".//w:tr[w:trPr/w:del]"):
+    for tr in _story_xpath(root, ".//w:tr[w:trPr/w:del]"):
         _start_vertical_merges_in_next_row(tr)
         tbl = tr.getparent()
         tbl.remove(tr)
@@ -1943,7 +2086,7 @@ def _render_breaks_between_words(root: BaseOxmlElement) -> None:
     are apart already where the paragraph is split into elements, which happens only in the document
     body: at a rendered page-break in a run, or after a hyperlink that contains one.
     """
-    breaks = root.xpath('.//w:r/w:br[@w:type="page" or @w:type="column"]')
+    breaks = _story_xpath(root, './/w:r/w:br[@w:type="page" or @w:type="column"]')
     # -- A break in nested shapes is in several paragraphs. Only the outermost one whose text has it
     # -- is read, so that one decides. It comes before the paragraphs in it. --
     decided: set[BaseOxmlElement] = set()
@@ -2210,7 +2353,7 @@ def _remove_struck_text(root: Any) -> None:
     text_tags = {
         qn(tag) for tag in ("w:t", "w:tab", "w:ptab", "w:cr", "w:noBreakHyphen", "w:softHyphen")
     }
-    for run in root.xpath(".//w:r[w:rPr/w:strike or w:rPr/w:dstrike]"):
+    for run in _story_xpath(root, ".//w:r[w:rPr/w:strike or w:rPr/w:dstrike]"):
         marks = run.xpath("./w:rPr/w:strike | ./w:rPr/w:dstrike")
         if not any(mark.get(qn("w:val"), "true") in ("true", "1", "on") for mark in marks):
             continue
@@ -2218,7 +2361,15 @@ def _remove_struck_text(root: Any) -> None:
             line_break = child.tag == qn("w:br") and child.get(qn("w:type"), "textWrapping") == (
                 "textWrapping"
             )
-            if child.tag in text_tags or line_break:
+            if (
+                child.tag in text_tags
+                or line_break
+                or child.tag
+                in (
+                    qn("w:footnoteReference"),
+                    qn("w:endnoteReference"),
+                )
+            ):
                 run.remove(child)
 
 

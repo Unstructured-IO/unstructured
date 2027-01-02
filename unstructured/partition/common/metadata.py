@@ -201,6 +201,9 @@ def set_element_hierarchy(
     hierarchy_ids: set[str] = set()
     worksheet_name: str | None = None
     for element in elements:
+        # Referenced notes belong to a separate story, outside the body stack.
+        if element.metadata.header_footer_type in ("footnote", "endnote"):
+            continue
         element_worksheet_name = (
             element.metadata.page_name
             if element.metadata.filetype in _SPREADSHEET_MIME_TYPES
