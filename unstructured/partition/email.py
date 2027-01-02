@@ -11,12 +11,15 @@ import copy
 import datetime as dt
 import email
 import email.encoders
+import email.errors
+import email.header
 import email.policy
 import email.utils
 import errno
 import io
 import os
 import re
+from email.headerregistry import BaseHeader, HeaderRegistry
 from email.message import EmailMessage, Message, MIMEPart
 from functools import cached_property
 from typing import IO, Any, Final, Iterator, cast
@@ -51,6 +54,24 @@ VALID_CONTENT_SOURCES: Final[tuple[str, ...]] = ("text/html", "text/plain")
 _SPECIALS_RE: Final[re.Pattern[str]] = re.compile(r'[][\\()<>@,:;".]')
 _ESCAPES_RE: Final[re.Pattern[str]] = re.compile(r'[\\"]')
 
+# -- an RFC 2047 encoded-word such as "=?euc-kr?B?s9fAzw==?=": its charset, and all that follows --
+_ENCODED_WORD_RE: Final[re.Pattern[str]] = re.compile(
+    r"=\?([\w.:-]+)((?:\*[\w-]*)?\?[bq]\?[ ->@-~]+\?=)", re.ASCII | re.IGNORECASE
+)
+# -- encoded-words with only white space between them, which Python joins, and the bytes next to
+# -- them that are neither encoded nor ASCII. The email parser reads each as one of these surrogates
+_ENCODED_WORDS_RE: Final[re.Pattern[str]] = re.compile(
+    rf"(?<![\udc80-\udcff])[\udc80-\udcff]*{_ENCODED_WORD_RE.pattern}"
+    rf"(?:\s*{_ENCODED_WORD_RE.pattern}|[\udc80-\udcff])*",
+    re.ASCII | re.IGNORECASE,
+)
+# -- what Python reads in an encoded-word that is not in the charset of its label: a C1 control, or
+# -- this character for a byte that it cannot read
+_MISREAD_RE: Final[re.Pattern[str]] = re.compile(r"[\x80-\x9f\ufffd]")
+# -- With a GB 2312 label, also a letter of a script such as Armenian, Hebrew or Arabic. That is
+# -- almost always a character that GBK adds, such as "請", whose bytes are this letter in UTF-8
+_MISREAD_GBK_RE: Final[re.Pattern[str]] = re.compile(r"[\x80-\x9f\u0480-\u07ff\ufffd]")
+
 # -- how many different non-ASCII bytes a text attachment needs before its encoding is guessed. With
 # -- fewer, a Windows-1252 "°" or "’" is often detected as a multi-byte encoding such as Big5, which
 # -- reads the symbol and the ASCII letter after it as one character. Different bytes are counted
@@ -84,6 +105,150 @@ def _windows_superset(charset: str) -> str | None:
         )
     except LookupError:
         return None
+
+
+def _relabel_encoded_word(word: re.Match[str]) -> str:
+    """The RFC 2047 encoded-word `word`, labelled with the charset it is really written in.
+
+    Mail programs label a header like a text part, so `_part_content()` tells which charsets these
+    are and when each is used. UTF-8 is tried for Korean labels too, because Python already reads
+    "É" in UTF-8 correctly in such a word, also next to Korean text in EUC-KR. A word keeps its
+    label when Python reads all of it, and when the other charsets cannot read all of it either.
+
+    A UTF-8 BOM at the start shows that a word is UTF-8, whatever its label. The BOM is left out.
+    """
+    charset, encoded_text = word.groups()
+    try:
+        payload = email.header.decode_header(word[0])[0][0]
+    except email.errors.HeaderParseError:  # -- not valid Base64 --
+        return word[0]
+
+    # -- Python cannot read some addresses that have an empty word, so a BOM alone is kept --
+    without_bom = payload.removeprefix(codecs.BOM_UTF8)
+    if without_bom != payload and without_bom.strip():
+        try:
+            without_bom.decode("utf-8")
+            return f"=?utf-8?B?{base64.b64encode(without_bom).decode()}?="
+        except UnicodeDecodeError:
+            pass
+
+    superset = _windows_superset(charset)
+    if superset is None:
+        return word[0]
+    # -- Python reads as UTF-8 the bytes that are not valid in the charset of the label --
+    text = payload.decode(charset, "surrogateescape")
+    text = text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+    if not (_MISREAD_GBK_RE if superset == "gbk" else _MISREAD_RE).search(text):
+        return word[0]
+
+    can_be_utf_8 = superset != "cp1252" or _UTF_8_SIGN_RE.search(payload)
+    for candidate in ("utf-8", superset) if can_be_utf_8 else (superset,):
+        try:
+            payload.decode(candidate)
+            return f"=?{candidate}{encoded_text}"
+        except UnicodeDecodeError:
+            pass
+    return word[0]
+
+
+def _has_split_character(words: str, not_decoded: set[str]) -> bool:
+    """Whether Python reads a character that is split between two of the encoded-words `words`.
+
+    Python joins adjacent words, and then reads as UTF-8 the bytes that are not valid in the charset
+    of their word. So it reads "É" when one word ends with its first byte and the next word starts
+    with its second byte. Another label for only one of these words would lose the character.
+
+    Python leaves the words in `not_decoded` as they are, so they are not decoded here either.
+    """
+    parts: list[bytes] = []
+    end = 0
+    for word in _ENCODED_WORD_RE.finditer(words):
+        parts.append(words[end : word.start()].strip().encode("ascii", "surrogateescape"))
+        end = word.end()
+        if word[0] in not_decoded:
+            parts.append(word[0].encode("ascii"))
+            continue
+        try:
+            payload = email.header.decode_header(word[0])[0][0]
+        except email.errors.HeaderParseError:  # -- not valid Base64 --
+            continue
+        try:
+            text = payload.decode(word[1], "surrogateescape")
+        except (LookupError, UnicodeError):
+            text = payload.decode("ascii", "surrogateescape")
+        try:
+            parts.append(text.encode("utf-8", "surrogateescape"))
+        except UnicodeEncodeError:  # -- half of a surrogate pair, so the words are kept as well --
+            return True
+    parts.append(words[end:].encode("ascii", "surrogateescape"))
+
+    read_apart = "".join(part.decode("utf-8", "ignore") for part in parts)
+    return b"".join(parts).decode("utf-8", "ignore") != read_apart
+
+
+def _without_line_breaks(word: re.Match[str]) -> str:
+    """The RFC 2047 encoded-word `word`, with a space for each CR and LF in its text."""
+    try:
+        payload, charset = email.header.decode_header(word[0])[0]
+    except email.errors.HeaderParseError:  # -- not valid Base64 --
+        return word[0]
+    text = base64.b64encode(payload.translate(bytes.maketrans(b"\r\n", b"  "))).decode()
+    return f"=?{charset}?B?{text}?="
+
+
+class _HeaderRegistry(HeaderRegistry):
+    """Parses a header as `email.policy.default` does, after correcting its encoded-words.
+
+    Text that only looks like an encoded-word, such as part of a Message-ID or of a multipart
+    boundary, is not changed. Python does not decode it, so it is still in the parsed header.
+    """
+
+    def __call__(self, name: str, value: str) -> BaseHeader:
+        """The parsed header `name`, whose unparsed text is `value`."""
+        try:
+            header = super().__call__(name, value)
+        except ValueError:  # -- Python rejects an address with an encoded line break in its name --
+            value = _ENCODED_WORD_RE.sub(_without_line_breaks, value)
+            header = super().__call__(name, value)
+
+        # -- Content-Type and Content-Disposition have parameters, and as text they are unparsed --
+        params = getattr(header, "params", None)
+        parsed_text = str(header) if params is None else " ".join(params.values())
+        not_decoded = {word[0] for word in _ENCODED_WORD_RE.finditer(parsed_text)}
+
+        def relabel(words: re.Match[str]) -> str:
+            if _has_split_character(words[0], not_decoded):
+                return words[0]
+            return _ENCODED_WORD_RE.sub(
+                lambda word: word[0] if word[0] in not_decoded else _relabel_encoded_word(word),
+                words[0],
+            )
+
+        corrected_value = _ENCODED_WORDS_RE.sub(relabel, value)
+        if corrected_value == value:
+            return header
+        try:
+            return super().__call__(name, corrected_value)
+        except ValueError:  # -- a corrected label can uncover an encoded line break --
+            corrected_value = _ENCODED_WORD_RE.sub(_without_line_breaks, corrected_value)
+            return super().__call__(name, corrected_value)
+
+
+class _EmailPolicy(email.policy.EmailPolicy):
+    """`email.policy.default`, but serializing a message writes each header as it was received.
+
+    Python folds a long header again, and one that is not ASCII whatever `refold_source` says. That
+    raises when the header has a character that no charset can read, and an attached email that
+    cannot be serialized stops the email it is attached to from being partitioned.
+    """
+
+    def fold_binary(self, name: str, value: str) -> bytes:
+        """The header `name` as bytes, where `value` is its unparsed text."""
+        return f"{name}: {value}{self.linesep}".encode("ascii", "surrogateescape")
+
+
+# -- The parser gives this policy to each part of the email too. --
+_EMAIL_POLICY: Final = _EmailPolicy(header_factory=_HeaderRegistry())
 
 
 def _is_ascii(charset: str) -> bool:
@@ -479,9 +644,7 @@ class EmailPartitioningContext:
             with open(self._file_path, "rb") as f:
                 if f.peek(len(codecs.BOM_UTF8)).startswith(codecs.BOM_UTF8):
                     f.read(len(codecs.BOM_UTF8))
-                return cast(
-                    EmailMessage, email.message_from_binary_file(f, policy=email.policy.default)
-                )
+                return cast(EmailMessage, email.message_from_binary_file(f, policy=_EMAIL_POLICY))
 
         assert self._file is not None
 
@@ -500,7 +663,7 @@ class EmailPartitioningContext:
             file_bytes = self._file.read()
 
         file_bytes = file_bytes.removeprefix(codecs.BOM_UTF8)
-        return cast(EmailMessage, email.message_from_bytes(file_bytes, policy=email.policy.default))
+        return cast(EmailMessage, email.message_from_bytes(file_bytes, policy=_EMAIL_POLICY))
 
     @cached_property
     def partitioning_kwargs(self) -> dict[str, Any]:
