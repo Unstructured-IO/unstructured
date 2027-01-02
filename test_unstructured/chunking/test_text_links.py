@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import pytest
 
+from unstructured.chunking import base
 from unstructured.chunking.basic import chunk_elements
 from unstructured.chunking.title import chunk_by_title
-from unstructured.documents.elements import ElementMetadata, NarrativeText
+from unstructured.documents.elements import CodeSnippet, ElementMetadata, NarrativeText
 from unstructured.partition.html import partition_html
 
 
@@ -154,3 +155,133 @@ def test_links_survive_whitespace_normalization():
         [("refund\nterms", "refund")] if "refund terms" in c.text else [] for c in chunks
     ]
     assert sum(map(bool, _links(chunks))) == 1
+
+
+def test_repeated_link_text_is_searched_for_once_per_chunk(monkeypatch):
+    n = 2000
+    element = NarrativeText(
+        " ".join(["read more here"] * n),
+        metadata=ElementMetadata(link_texts=["here"] * n, link_urls=[f"u{i}" for i in range(n)]),
+    )
+    searches = _count_link_searches(monkeypatch)
+
+    chunks = chunk_elements([element], max_characters=500)
+
+    assert len(chunks) > 50
+    # -- one search to locate the text in the element, then one for each chunk --
+    assert len(searches) == len(chunks) + 1
+
+
+def test_search_for_distinct_link_texts_is_bounded(monkeypatch):
+    words = [f"word{i:04d}" for i in range(2000)]
+    element = NarrativeText(
+        " ".join(words), metadata=ElementMetadata(link_texts=words, link_urls=words)
+    )
+    searches = _count_link_searches(monkeypatch)
+
+    chunks = chunk_elements([element], max_characters=500)
+
+    assert len(searches) == len(words) * (len(chunks) + 1)
+    assert sum(len(links) for links in _links(chunks)) == len(words)
+
+    # -- links are kept, not searched for, once the limit is reached --
+    searches.clear()
+    monkeypatch.setattr(base, "LINK_SEARCH_MAX_CHARS", 100_000)
+
+    chunks = chunk_elements([element], max_characters=500)
+
+    assert 0 < len(searches) <= 100_000 // base.LINK_SEARCH_MIN_CHARS
+    assert all(c.metadata.link_urls == words for c in chunks)
+
+
+def _count_link_searches(monkeypatch) -> list[str]:
+    searches: list[str] = []
+    find = base._LinkLocator._find
+
+    def counting_find(self, label, start, end):
+        searches.append(label)
+        return find(self, label, start, end)
+
+    monkeypatch.setattr(base._LinkLocator, "_find", counting_find)
+    return searches
+
+
+@pytest.mark.parametrize("starts", [[0], None])
+def test_link_is_kept_when_a_dropped_overlap_prefix_matches_the_text(starts):
+    elements = [
+        NarrativeText("zzz aaa"),
+        NarrativeText(
+            "aaa bbb",
+            metadata=ElementMetadata(
+                link_texts=["aaa"], link_urls=["a"], link_start_indexes=starts
+            ),
+        ),
+    ]
+
+    chunks = chunk_elements(elements, max_characters=4, overlap=3, overlap_all=True)
+
+    first = next(i for i, c in enumerate(chunks) if c.metadata.link_urls)
+    assert chunks[first].text == "aaa"
+    assert _links(chunks)[first] == [("aaa", "a")]
+    assert _links(chunks)[-1] == []
+
+
+def test_overlapping_occurrences_of_link_text_are_all_considered():
+    element = NarrativeText(
+        "banana", metadata=ElementMetadata(link_texts=["ana"], link_urls=["ana"])
+    )
+
+    chunks = chunk_elements([element], max_characters=4)
+
+    assert [c.text for c in chunks] == ["bana", "na"]
+    assert _links(chunks) == [[("ana", "ana")]] * 2
+
+
+@pytest.mark.parametrize("has_starts", [True, False])
+@pytest.mark.parametrize(
+    "opts",
+    [
+        {"max_characters": 22, "overlap": 8},
+        {"max_tokens": 8, "overlap": 3, "tokenizer": "cl100k_base"},
+    ],
+)
+def test_links_are_located_in_code_when_overlap_replaces_line_breaks(opts, has_starts):
+    text = "first = one\n    second = two\n\n\n    third = three\n    fourth = four"
+    labels = ["one", "two", "three", "four"]
+    element = CodeSnippet(
+        text,
+        metadata=ElementMetadata(
+            link_texts=labels,
+            link_urls=labels,
+            link_start_indexes=[text.index(x) for x in labels] if has_starts else None,
+        ),
+    )
+
+    chunks = chunk_elements([element], **opts)
+
+    assert len(chunks) > 2
+    # -- an overlap is followed by one space, so it is not always a substring of the source --
+    assert any(c.text not in text for c in chunks)
+    for chunk in chunks:
+        assert (chunk.metadata.link_urls or []) == [x for x in labels if x in chunk.text]
+
+
+@pytest.mark.parametrize("max_characters", range(5, 16))
+@pytest.mark.parametrize("overlap", [0, 2, 4])
+def test_every_character_of_a_chunk_is_located(max_characters, overlap):
+    """Each character is a link, so a chunk must have the links its text spells out."""
+    text = "abc\n    defghijkl\n\n    mn  op\n    q rstuvwxyz\nABCDE"
+    chars = [(i, c) for i, c in enumerate(text) if not c.isspace()]
+    element = CodeSnippet(
+        text,
+        metadata=ElementMetadata(
+            link_texts=[c for _, c in chars],
+            link_urls=[c for _, c in chars],
+            link_start_indexes=[i for i, _ in chars],
+        ),
+    )
+
+    chunks = chunk_elements([element], max_characters=max_characters, overlap=overlap)
+
+    for chunk in chunks:
+        assert "".join(chunk.metadata.link_urls or []) == "".join(chunk.text.split())

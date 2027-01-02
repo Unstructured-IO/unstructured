@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
+import bisect
 import collections
 import copy
 import heapq
 import itertools
 import math
-import re
 import uuid
 from functools import cached_property, lru_cache
 from typing import Any, Callable, DefaultDict, Iterable, Iterator, NamedTuple, Sequence, cast
@@ -64,6 +64,16 @@ Every chunk split from an oversized element carries that whole element in
 `.metadata.orig_elements`, so serialized output grows with the square of the element size. Chunks
 split from a larger element get no `.metadata.orig_elements`.
 """
+
+LINK_SEARCH_MAX_CHARS: int = 1_000_000_000
+"""Characters searched for link text when splitting one element, after which links are kept.
+
+Links without a start index are searched for in each chunk, so the work grows with the number of
+distinct link texts times the length of the element.
+"""
+
+LINK_SEARCH_MIN_CHARS: int = 250
+"""Characters a search counts for at least, since a short search has a fixed cost too."""
 
 SENTENCE_LOOKAHEAD_CHARS: int = 100
 """Characters after the chunking window considered when locating sentences inside it."""
@@ -1264,19 +1274,25 @@ class _Chunker:
         is_code = any(isinstance(e, CodeSnippet) for e in self._elements)
         split = self._opts.split if is_code else self._opts.split_prose
 
+        # -- locates each split in the text, to tell which links it contains --
+        window = _SplitWindow(len(self._text))
+
+        def on_prefix_dropped() -> None:
+            window.drop_prefix(self._prefix_len)
+            if self._on_prefix_dropped is not None:
+                self._on_prefix_dropped()
+
         # -- emit first chunk --
         if self._prefix_len and not self._opts.use_token_counting:
-            s, remainder = split(
-                self._text, self._prefix_len, on_prefix_dropped=self._on_prefix_dropped
-            )
+            s, remainder = split(self._text, self._prefix_len, on_prefix_dropped=on_prefix_dropped)
         else:
             s, remainder = split(self._text)
+        window.advance(s, remainder, split.kept_len)
         # -- Leading code indentation can fill a whole window, with or without overlap.
         # -- Keep first-chunk metadata for the first fragment actually emitted.
-        start = 0
         while not s and remainder:
-            start = len(self._text) - len(remainder)
             s, remainder = split(remainder)
+            window.advance(s, remainder, split.kept_len)
         if not s:
             return
         # -- each chunk split from a very large element would repeat it in `.orig_elements` --
@@ -1288,56 +1304,32 @@ class _Chunker:
         metadata = self._chunk_metadata()
         if not self._opts.multipage_sections and not remainder and not self._prefix_len:
             metadata.coordinates = self._single_page_coordinates(metadata)
-        if remainder:
-            # -- the splitter discards an overlap prefix that leaves no room for source text --
-            if not self._text.startswith(s, start):
-                start = self._prefix_len
-            self._drop_links_outside_split(metadata, s, start)
+        link_locator = self._link_locator if remainder else None
+        if link_locator is not None:
+            link_locator.drop_links_outside(metadata, window.start, window.end)
         yield CompositeElement(text=s, metadata=metadata)
 
         # -- an oversized pre-chunk will have a remainder, split that up into additional chunks.
         # -- Note these get continuation_metadata which includes is_continuation=True.
         while remainder:
-            # -- a remainder is always a suffix of the text, including any overlap --
-            start = len(self._text) - len(remainder)
             s, remainder = split(remainder)
+            window.advance(s, remainder, split.kept_len)
             metadata = self._continuation_metadata()
-            self._drop_links_outside_split(metadata, s, start)
+            if link_locator is not None:
+                link_locator.drop_links_outside(metadata, window.start, window.end)
             yield CompositeElement(text=s, metadata=metadata)
 
-    def _drop_links_outside_split(self, metadata: ElementMetadata, text: str, start: int) -> None:
-        """Remove from `metadata` the links that do not appear in the split `text`.
+    @property
+    def _link_locator(self) -> _LinkLocator | None:
+        """Finds the links in each split of this oversized pre-chunk.
 
-        `start` is the offset of `text` in the pre-chunk text. A link crossing a split boundary is
-        kept on both sides. All links are kept when the position of the split is not certain.
-        """
-        if self._link_spans is None or not self._text.startswith(text, start):
-            return
-        end = start + len(text)
-        links = [
-            (link_text, url)
-            for link_text, url, spans in self._link_spans
-            # -- a link that could not be located might be anywhere, so it is never dropped --
-            if not spans or any(left < end and right > start for left, right in spans)
-        ]
-        metadata.link_texts = [link_text for link_text, _ in links] or None
-        metadata.link_urls = [url for _, url in links] or None
-
-    @cached_property
-    def _link_spans(self) -> list[tuple[str, str, list[tuple[int, int]]]] | None:
-        """(text, url, spans) for each link, where spans are offsets into the pre-chunk text.
-
-        A link has one span when its `link_start_indexes` value is available. Some partitioners,
-        like `partition_html()`, do not provide that; the link then has a span for each place its
-        text occurs, and none when its text is not found.
-
-        `None` when links cannot be attributed to the one text element of an oversized pre-chunk.
+        `None` when links cannot be attributed to its one text element.
         """
         elements = [e for e in self._elements if e.text and e.text.strip()]
         if len(elements) != 1:
             return None
-        element = elements[0]
-        link_texts, link_urls = element.metadata.link_texts, element.metadata.link_urls
+        metadata = elements[0].metadata
+        link_texts, link_urls = metadata.link_texts, metadata.link_urls
         if not link_texts or not link_urls or len(link_texts) != len(link_urls):
             return None
         # -- an image without text can contribute links of its own --
@@ -1346,44 +1338,7 @@ class _Chunker:
             or self._consolidated_metadata.link_urls != link_urls
         ):
             return None
-
-        # -- offsets apply to the element text, usable only when whitespace was not normalized --
-        starts = element.metadata.link_start_indexes
-        if (
-            not starts
-            or len(starts) != len(link_texts)
-            or self._text[self._prefix_len :] != element.text
-        ):
-            starts = [None] * len(link_texts)
-
-        occurrences: dict[str, list[tuple[int, int]]] = {}
-
-        def find_occurrences(link_text: str) -> list[tuple[int, int]]:
-            label = link_text if isinstance(element, CodeSnippet) else " ".join(link_text.split())
-            if label not in occurrences:
-                occurrences[label] = (
-                    [
-                        match.span()
-                        for match in re.finditer(re.escape(label), self._text)
-                        if match.start() >= self._prefix_len
-                    ]
-                    if label
-                    else []
-                )
-            return occurrences[label]
-
-        def spans(link_text: str | None, start: int | None) -> list[tuple[int, int]]:
-            if not link_text:
-                return []
-            if start is not None and start >= 0 and element.text.startswith(link_text, start):
-                left = self._prefix_len + start
-                return [(left, left + len(link_text))]
-            return find_occurrences(link_text)
-
-        return [
-            (link_text, url, spans(link_text, start))
-            for link_text, url, start in zip(link_texts, link_urls, starts)
-        ]
+        return _LinkLocator(elements[0], self._text, self._prefix_len)
 
     def _single_page_coordinates(
         self, chunk_metadata: ElementMetadata
@@ -1602,6 +1557,140 @@ class _Chunker:
                 yield orig_element
 
         return list(iter_orig_elements())
+
+
+class _SplitWindow:
+    """Locates each split of a text in that text, as `.start` and `.end` offsets.
+
+    Each string passed to the splitter is an overlap, a separator and then a suffix of the string
+    split before it. It can't be found in the text by comparing strings, because the separator can
+    differ from the whitespace it replaced, so the source of each part is tracked instead.
+    """
+
+    def __init__(self, text_len: int) -> None:
+        self.start = 0
+        self.end = 0
+        # -- parts of the string to split next, as (offset in that string, offset in the text) --
+        self._len = text_len
+        self._parts: list[tuple[int, int]] = [(0, 0)]
+
+    def drop_prefix(self, prefix_len: int) -> None:
+        """The splitter discarded the first `prefix_len` characters of the string."""
+        self._parts = self._slice(prefix_len, self._len, 0)
+        self._len -= prefix_len
+
+    def advance(self, split: str, remainder: str, kept_len: int) -> None:
+        """Move to `split`, where the last `kept_len` characters of `remainder` were not changed."""
+        source = self._slice(0, len(split), 0)
+        if source:
+            offset, text_offset = source[-1]
+            self.start, self.end = source[0][1], text_offset + len(split) - offset
+        head_len = len(remainder) - kept_len
+        overlap_len = len(remainder[:head_len].rstrip())
+        self._parts = [
+            *self._slice(len(split) - overlap_len, len(split), 0),
+            *self._slice(self._len - kept_len, self._len, head_len),
+        ]
+        self._len = len(remainder)
+
+    def _slice(self, start: int, end: int, new_start: int) -> list[tuple[int, int]]:
+        """Parts of the string between `start` and `end`, moved to begin at `new_start`."""
+        part_ends = [offset for offset, _ in self._parts[1:]] + [self._len]
+        return [
+            (new_start + max(offset, start) - start, text_offset + max(offset, start) - offset)
+            for (offset, text_offset), part_end in zip(self._parts, part_ends)
+            if offset < end and part_end > start
+        ]
+
+
+class _LinkLocator:
+    """Finds which links of an oversized text element are in each chunk split from it.
+
+    A link is located by its `link_start_indexes` value when it has one. Some partitioners, like
+    `partition_html()`, do not provide that; such a link is in a chunk when its text is, so a link
+    whose text occurs more than once can be kept in more than one chunk. A link that cannot be
+    located is kept in every chunk.
+
+    `prefix_len` is the length of the overlap at the start of `text`, which has no links.
+    """
+
+    def __init__(self, element: Element, text: str, prefix_len: int) -> None:
+        self._text = text
+        self._prefix_len = prefix_len
+        self._link_texts = cast("list[str]", element.metadata.link_texts)
+        self._link_urls = cast("list[str]", element.metadata.link_urls)
+        self._searched_len = 0
+        # -- links in every chunk, links by position, and links by label, all as link indexes --
+        self._unlocated: list[int] = []
+        self._positions: list[tuple[int, int]] = []
+        self._max_positioned_len = 0
+        self._labels: dict[str, list[int]] = {}
+
+        starts = element.metadata.link_start_indexes
+        # -- offsets apply to the element text, usable only when whitespace was not normalized --
+        if not starts or len(starts) != len(self._link_texts) or text[prefix_len:] != element.text:
+            starts = [None] * len(self._link_texts)
+
+        for i, (link_text, start) in enumerate(zip(self._link_texts, starts)):
+            if (
+                link_text
+                and start is not None
+                and start >= 0
+                and element.text.startswith(link_text, start)
+            ):
+                self._positions.append((prefix_len + start, i))
+                self._max_positioned_len = max(self._max_positioned_len, len(link_text))
+                continue
+            label = link_text or ""
+            if not isinstance(element, CodeSnippet):
+                label = " ".join(label.split())
+            self._labels.setdefault(label, []).append(i)
+        self._positions.sort()
+
+        # -- a label that is not in the text might be anywhere --
+        for label in list(self._labels):
+            if not label or not self._is_in_text(label, prefix_len, len(text)):
+                self._unlocated.extend(self._labels.pop(label))
+
+    def drop_links_outside(self, metadata: ElementMetadata, start: int, end: int) -> None:
+        """Remove from `metadata` the links with no part in the text from `start` to `end`.
+
+        A link crossing a split boundary is therefore kept on both sides.
+        """
+        idxs = list(self._unlocated)
+
+        first = bisect.bisect_left(self._positions, (start - self._max_positioned_len, 0))
+        for left, i in itertools.islice(self._positions, first, None):
+            if left >= end:
+                break
+            if left + len(self._link_texts[i]) > start:
+                idxs.append(i)
+
+        for label, label_idxs in self._labels.items():
+            # -- widen the window to where the label would have one character inside it --
+            left = max(self._prefix_len, start - len(label) + 1)
+            if self._is_in_text(label, left, end + len(label) - 1):
+                idxs.extend(label_idxs)
+
+        idxs.sort()
+        metadata.link_texts = [self._link_texts[i] for i in idxs] or None
+        metadata.link_urls = [self._link_urls[i] for i in idxs] or None
+
+    def _is_in_text(self, label: str, start: int, end: int) -> bool:
+        """True when `label` occurs in the text from `start` to `end`.
+
+        Also true, without searching, once the searches for this element reach their limit. The
+        remaining links are then kept, as if they could not be located.
+        """
+        if self._searched_len >= LINK_SEARCH_MAX_CHARS:
+            return True
+        found_at = self._find(label, start, end)
+        searched_to = end if found_at == -1 else found_at + len(label)
+        self._searched_len += max(searched_to - start, LINK_SEARCH_MIN_CHARS)
+        return found_at != -1
+
+    def _find(self, label: str, start: int, end: int) -> int:
+        return self._text.find(label, start, end)
 
 
 class _TableChunker:
@@ -3491,6 +3580,14 @@ class _TextSplitter:
         # -- length of the part of the last remainder that is an unchanged suffix of the string it
         # -- was split from; everything before it is an overlap tail and separator --
         self._kept_len = 0
+
+    @property
+    def kept_len(self) -> int:
+        """Length of the unchanged suffix of the last string split that ends its remainder.
+
+        Anything before that in the remainder is an overlap and separator.
+        """
+        return self._kept_len
 
     def __call__(
         self,
