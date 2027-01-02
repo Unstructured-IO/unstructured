@@ -1506,6 +1506,53 @@ def test_partition_email_keeps_the_body_when_an_image_attachment_is_truncated():
     assert [element.text for element in elements] == ["important body"]
 
 
+def test_partition_email_keeps_the_body_when_a_png_is_cut_inside_a_chunk():
+    """A PNG cut inside a chunk before the image data is skipped, and the body remains."""
+    import struct
+    import zlib
+
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (8, 8), "red").save(buffer, format="PNG")
+    png = buffer.getvalue()
+    # -- insert a text chunk after IHDR, then cut inside that chunk --
+    payload = b"Comment\x00" + b"x" * 64
+    chunk = struct.pack(">I", len(payload)) + b"tEXt" + payload
+    chunk += struct.pack(">I", zlib.crc32(b"tEXt" + payload) & 0xFFFFFFFF)
+    cut = png[:33] + chunk[:20]
+    msg = EmailMessage()
+    msg.set_content("important body")
+    msg.add_attachment(cut, maintype="image", subtype="png", filename="cut.png")
+
+    elements = partition_email(file=io.BytesIO(msg.as_bytes()), process_attachments=True)
+
+    assert [element.text for element in elements] == ["important body"]
+
+
+def test_partition_email_keeps_the_body_when_a_later_image_frame_is_damaged():
+    """A later frame that cannot be decoded is skipped under hi_res, and the body remains."""
+    from PIL import Image
+
+    first = Image.new("RGB", (8, 8), "red")
+    second = Image.new("RGB", (8, 8), "blue")
+    buffer = io.BytesIO()
+    first.save(buffer, format="GIF", save_all=True, append_images=[second], duration=100, loop=0)
+    data = buffer.getvalue()
+    damaged = data[: len(data) - 12]
+    msg = EmailMessage()
+    msg.set_content("important body")
+    msg.add_attachment(damaged, maintype="image", subtype="gif", filename="frames.gif")
+
+    elements = partition_email(
+        file=io.BytesIO(msg.as_bytes()),
+        process_attachments=True,
+        strategy="hi_res",
+    )
+
+    assert "important body" in [element.text for element in elements]
+
+
 def test_partition_email_keeps_the_body_when_a_png_attachment_is_damaged():
     """A PNG that cannot be decoded is skipped, and the message body is still returned."""
     from PIL import Image

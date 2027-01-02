@@ -471,7 +471,11 @@ def partition_pdf_or_image(
         check_image_max_pixels_exceeded(
             filename=filename, file=file, all_frames=strategy == PartitionStrategy.HI_RES
         )
-        _raise_if_image_cannot_be_decoded(filename=filename, file=file)
+        _raise_if_image_cannot_be_decoded(
+            filename=filename,
+            file=file,
+            all_frames=strategy == PartitionStrategy.HI_RES,
+        )
 
     if file is not None:
         file.seek(0)
@@ -932,6 +936,7 @@ def check_pdf_hi_res_max_pages_exceeded(
 def _raise_if_image_cannot_be_decoded(
     filename: str = "",
     file: Optional[bytes | IO[bytes]] = None,
+    all_frames: bool = False,
 ) -> None:
     """Raise `UnreadableImageError` when the image cannot be opened or decoded.
 
@@ -945,18 +950,34 @@ def _raise_if_image_cannot_be_decoded(
     try:
         with PILImage.open(file if file is not None else filename) as image:
             image.load()
-    except (UnidentifiedImageError, SyntaxError) as e:
-        raise UnreadableImageError(str(e)) from e
-    except OSError as e:
-        if isinstance(e, UnreadableImageError):
-            raise
-        message = str(e).lower()
-        if any(token in message for token in ("truncated", "broken", "cannot identify")):
-            raise UnreadableImageError(str(e)) from e
-        raise
+            # -- hi_res decodes every frame; other strategies use only the first --
+            if all_frames:
+                for frame in range(1, getattr(image, "n_frames", 1)):
+                    image.seek(frame)
+                    image.load()
+    except (UnidentifiedImageError, SyntaxError, OSError) as e:
+        _raise_unreadable_image(e)
     finally:
         if file is not None:
             file.seek(start)
+
+
+def _raise_unreadable_image(error: BaseException) -> NoReturn:
+    """Raise `UnreadableImageError` for image corruption, and re-raise any other error.
+
+    A truncated file, a broken PNG, and an unidentified image are unreadable. A missing file,
+    a permission error, and a pixel-limit rejection are not.
+    """
+    if isinstance(error, UnreadableImageError):
+        raise error
+    if isinstance(error, (UnidentifiedImageError, SyntaxError)):
+        raise UnreadableImageError(str(error)) from error
+    message = str(error).lower()
+    if isinstance(error, OSError) and any(
+        token in message for token in ("truncated", "broken", "cannot identify")
+    ):
+        raise UnreadableImageError(str(error)) from error
+    raise error
 
 
 def check_image_max_pixels_exceeded(
@@ -1017,6 +1038,9 @@ def check_image_max_pixels_exceeded(
     except UnidentifiedImageError:
         # -- not an image PIL can read; nothing will decode it, so leave the error to the caller --
         return
+    except (SyntaxError, OSError) as e:
+        # -- a truncated or damaged image can fail while it is opened or while frames are scanned --
+        _raise_unreadable_image(e)
     finally:
         if file is not None:
             file.seek(start)
