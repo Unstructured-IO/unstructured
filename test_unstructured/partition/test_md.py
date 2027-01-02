@@ -1392,6 +1392,37 @@ def test_partition_fenced_code():
     assert elements[4].text == expected_xml
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("The price is ~~20~~ 15 euros.", "The price is 20 15 euros."),
+        ("~~Buy milk~~", "Buy milk"),
+        ("~~See the **old** plan~~", "See the old plan"),
+        ("See the **~~old~~ new** plan", "See the old new plan"),
+        ("~~two\nlines~~", "two lines"),
+        ("- ~~Buy milk~~", "Buy milk"),
+        # -- these are not struck through on GitHub either --
+        ("from ~~ 5 to ~~ 6 euros", "from ~~ 5 to ~~ 6 euros"),
+        ("about ~~5 euros", "about ~~5 euros"),
+        ("a ~~~b~~~ c", "a ~~~b~~~ c"),
+        ("Write `~~old~~` for that.", "Write ~~old~~ for that."),
+    ],
+)
+def test_partition_md_reads_strikethrough(text: str, expected: str):
+    (element,) = partition_md(text=text)
+    assert element.text == expected
+
+
+def test_partition_md_reads_strikethrough_in_a_table_cell():
+    (table,) = partition_md(text="| Item | Price |\n|---|---|\n| Desk | ~~20~~ 15 |\n")
+    assert table.text == "Item Price Desk 20 15"
+
+
+def test_partition_md_can_skip_strikethrough():
+    (element,) = partition_md(text="The price is ~~20~~ 15 euros.", skip_strikethrough=True)
+    assert element.text == "The price is 15 euros."
+
+
 def test_partition_md_custom_extensions_parameter():
     """User can override markdown extensions via `extensions` kwarg (fixes #4006)."""
     text = """```bash
@@ -1740,3 +1771,35 @@ def test_partition_md_keeps_words_and_numbers_whole_in_table_cells():
     assert table.text == "Item Price Desk, oak 20,00"
     assert table.metadata.text_as_html is not None
     assert "<td>Desk, oak</td><td>20,00</td>" in table.metadata.text_as_html
+
+
+@pytest.mark.parametrize("skip", [False, True])
+@pytest.mark.parametrize(
+    "text", ["Sizes (~~5) vs (~~6) kg", "Allow ~~5-~~10 minutes.", r"~~old\~~"]
+)
+def test_strikethrough_keeps_literal_markers(text: str, skip: bool):
+    (element,) = partition_md(text=text, languages=[""], skip_strikethrough=skip)
+    assert element.text == text
+
+
+@pytest.mark.parametrize("skip", [False, True])
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Approx ~~5 kg  \n~~ 6 kg", "Approx ~~5 kg ~~ 6 kg"),
+        ("~~  \nold~~ new", "~~ old~~ new"),
+        ("See https://example.com/~~tmp~~/x now", "See https://example.com/~~tmp~~/x now"),
+        ("www.example.org/~~tmp~~/x", "www.example.org/~~tmp~~/x"),
+    ],
+)
+def test_strikethrough_preserves_urls_and_hard_breaks(text: str, expected: str, skip: bool):
+    (element,) = partition_md(text=text, languages=[""], skip_strikethrough=skip)
+    assert element.text == expected
+
+
+@pytest.mark.parametrize("skip", [False, True])
+def test_strikethrough_can_contain_a_hard_break_after_a_url(skip: bool):
+    text = "https://example.com/~~tmp~~/x ~~two  \nlines~~ end"
+    (element,) = partition_md(text=text, languages=[""], skip_strikethrough=skip)
+    expected = "end" if skip else "two lines end"
+    assert element.text == f"https://example.com/~~tmp~~/x {expected}"
