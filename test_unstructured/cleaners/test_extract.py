@@ -389,6 +389,8 @@ def test_extract_image_urls_from_html_ignores_webp_inside_a_longer_name(url):
         "https://x.test/hero.jpeg-loader.js",
         "https://x.test/anim.gif_v2.mp4",
         "https://x.test/icon.bmp!v2.js",
+        "https://x.test/hero.png,v2.js",
+        "https://x.test/hero.png,v2.1.js",
         "https://x.test/photo.heic/download",
         "https://static.png.example.com/app.js",
         "https://static.jpg:8080/app.js",
@@ -431,6 +433,11 @@ def test_extract_image_urls_from_html_reads_webp_before_a_boundary(text, url):
             "https://x.test/a.jpg,https://y.test/b.png",
             ["https://x.test/a.jpg", "https://y.test/b.png"],
         ),
+        ("https://x.test/a.png,Caption", ["https://x.test/a.png"]),
+        ("https://x.test/a.jpg,Caption text", ["https://x.test/a.jpg"]),
+        ("https://x.test/a.webp,800", ["https://x.test/a.webp"]),
+        ("https://x.test/a.png,3.14", ["https://x.test/a.png"]),
+        ("https://x.test/a.png,Caption,example.com", ["https://x.test/a.png"]),
     ],
 )
 def test_extract_image_urls_from_html_reads_other_extensions_before_a_boundary(text, expected):
