@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import re
 import xml.etree.ElementTree as etree
+from bisect import bisect_left, bisect_right
+from collections import Counter, defaultdict
 from html import escape
 from typing import IO, Any, Optional
 
@@ -12,6 +14,7 @@ from markdown.blockprocessors import BlockProcessor, OListProcessor, ReferencePr
 from markdown.extensions import Extension
 from markdown.inlinepatterns import InlineProcessor
 from markdown.preprocessors import Preprocessor
+from markdown.util import HTML_PLACEHOLDER_RE
 
 from unstructured.documents.elements import Element
 from unstructured.file_utils.encoding import read_response_text, read_txt_file
@@ -242,17 +245,23 @@ class _CodeLineFinder(Preprocessor):
     def __init__(self, md: markdown.Markdown, code_lines: set[str]):
         super().__init__(md)
         self.code_lines = code_lines
+        # -- the document, and the numbers of the lines in it that are in a code fence --
+        self.lines: list[str] = []
+        self.fenced: set[int] = set()
 
     def run(self, lines: list[str]) -> list[str]:
         self.code_lines.clear()
+        self.lines = lines
+        self.fenced.clear()
         # -- what the line is in, outermost first: 0 for a blockquote, otherwise the number of
         # -- columns a list item is indented by --
         containers: list[int] = []
         # -- matches the last line of the code or raw HTML that the line is in --
         end_re: re.Pattern[str] | None = None
+        is_fence = False
         is_after_blank = False
 
-        for line in lines:
+        for number, line in enumerate(lines):
             if not line and is_after_blank:
                 # -- only the first of several blank lines can end a blockquote --
                 continue
@@ -268,8 +277,13 @@ class _CodeLineFinder(Preprocessor):
                 end_re = self._find_end(line, start)
                 if end_re is not None:
                     self.code_lines.add(_bare_line(line))
+                    is_fence = self.FENCE_RE.match(line, start) is not None
+                    if is_fence:
+                        self.fenced.add(number)
                 continue
             self.code_lines.add(_bare_line(line))
+            if is_fence:
+                self.fenced.add(number)
             if end_re.match(line, start):
                 end_re = None
 
@@ -413,6 +427,205 @@ class _ListOrTableAfterTextExtension(Extension):
         )
 
 
+class _FencedContainerMarker(Preprocessor):
+    """Marks each HTML container that is in a code fence, just before raw HTML is extracted.
+
+    A fence that `fenced_code` leaves in place is still in the text here, but its first or last line
+    can be gone, because `fenced_code` paired it with a line of another fence. So this goes by the
+    position of a line in the original document. `_MarkdownInHtmlBlocks` removes the marks.
+    """
+
+    # -- part of the start tag, so it does not change where the HTML ends --
+    MARK = " \ufdd0"
+    _START = re.compile(r"<(?:blockquote|center|details|div|section)(?=[\s>]|$)", re.IGNORECASE)
+    _FENCE = re.compile(r"[ ]*(`{3,}|~{3,})")
+
+    def __init__(self, md: markdown.Markdown):
+        super().__init__(md)
+        # -- what is in the stash already, like the HTML that a caller's extension generated --
+        self.stashed = 0
+
+    def run(self, lines: list[str]) -> list[str]:
+        self.stashed = self.md.htmlStash.html_counter
+        finder = self.md.preprocessors["code_line_finder"]
+        # -- without `html_block` there is nothing to extract, and nothing removes the marks --
+        if not finder.fenced or "html_block" not in self.md.preprocessors:
+            return lines
+        source: list[str] = finder.lines
+        numbers: dict[str, list[int]] = defaultdict(list)
+        for number, line in enumerate(source):
+            numbers[line.rstrip(" ")].append(number)
+
+        marked: list[str] = []
+        # -- the line of the document that comes next --
+        position = 0
+        for line in lines:
+            if position < len(source) and line == source[position]:
+                number = position
+            elif not line:
+                # -- a blank line that was added around a placeholder --
+                marked.append(line)
+                continue
+            elif HTML_PLACEHOLDER_RE.fullmatch(line):
+                position = self._end_of_consumed_fence(source, numbers, position)
+                marked.append(line)
+                continue
+            else:
+                # -- an extension changed something, so continue from the next equal line --
+                later = numbers.get(line.rstrip(" "), [])
+                index = bisect_left(later, position)
+                if index == len(later):
+                    # -- the changed line itself, which is code when the lines around it are --
+                    is_code = {position - 1, position} <= finder.fenced
+                    marked.append(self._mark(line) if is_code else line)
+                    continue
+                number = later[index]
+            position = number + 1
+            marked.append(self._mark(line) if number in finder.fenced else line)
+        return marked
+
+    def _mark(self, line: str) -> str:
+        """`line` with a mark in each start tag, as a container can follow other HTML in it."""
+        return self._START.sub(lambda start: start[0] + self.MARK, line)
+
+    def _end_of_consumed_fence(
+        self, source: list[str], numbers: dict[str, list[int]], position: int
+    ) -> int:
+        """The number of the line after the fence at `position` that `fenced_code` replaced."""
+        fence = self._FENCE.match(source[position]) if position < len(source) else None
+        if fence is None:
+            return position
+        # -- unlike in CommonMark, the last line must be exactly as long as the first --
+        ends = numbers.get(fence[0], [])
+        index = bisect_right(ends, position)
+        return ends[index] + 1 if index < len(ends) else position
+
+
+class _MarkdownInHtmlBlocks(Preprocessor):
+    """Reads the Markdown between the tags of a `<div>`, `<details>` or similar container.
+
+    Python-Markdown keeps a raw HTML block as it is up to its end tag, so the "# Title" of a
+    centered README header or a table in a collapsible section would stay literal text. As in
+    CommonMark and on GitHub, the raw HTML ends at the first blank line here, and Markdown follows.
+
+    The preprocessor that extracts raw HTML runs again on what is between the tags, so raw HTML in
+    there is found the same way. This repeats for a container in a container.
+
+    A container with content that could get worse when read as Markdown is left as it is.
+    """
+
+    _START = re.compile(r"<(blockquote|center|details|div|section)(?=[\s>])", re.IGNORECASE)
+    _BLANK_LINE = re.compile(r"\n[ ]*\n")
+    _TAG = re.compile(r"<(/?)([a-z][a-z0-9]*)", re.IGNORECASE)
+    # -- Content that is left as it is, because reading it as Markdown could make it worse: HTML
+    # -- that is indented like code, and a code fence that `fenced_code` did not recognize.
+    _KEEP_RAW = re.compile(
+        r"\A(?:[ ]*\n)*[ ]{4}|^[ ]*\n[ ]{4,}<|^[ >*+\-\d.)]*(?:`{3}|~{3})", re.MULTILINE
+    )
+    # -- each level reads the text in it once more, so deeper containers are left as they are --
+    _MAX_DEPTH = 8
+
+    def __init__(self, md: markdown.Markdown, extracted: set[int]):
+        super().__init__(md)
+        # -- the indexes in the stash of the raw HTML that was found in a container --
+        self.extracted = extracted
+        # -- the index in the stash of the first raw HTML that is from the document --
+        self.first = 0
+
+    def run(self, lines: list[str]) -> list[str]:
+        """Replace the placeholder of each container with its tags and the Markdown in it."""
+        self.extracted.clear()
+        # -- a caller's `extensions` can leave out raw HTML --
+        if "html_block" not in self.md.preprocessors:
+            return lines
+        marker = self.md.preprocessors["fenced_container_marker"]
+        self.first = marker.stashed
+        expanded = self._expand(lines, 1)
+        # -- remove the marks, also from HTML that is not a container of its own --
+        blocks = self.md.htmlStash.rawHtmlBlocks
+        for index in range(self.first, len(blocks)):
+            block = blocks[index]
+            if isinstance(block, str):
+                blocks[index] = block.replace(marker.MARK, "")
+            else:
+                # -- the `md_in_html` extension stashes elements --
+                for element in block.iter():
+                    element.attrib.pop(marker.MARK.strip(), None)
+                    element.text = element.text and element.text.replace(marker.MARK, "")
+                    element.tail = element.tail and element.tail.replace(marker.MARK, "")
+        return [line.replace(marker.MARK, "") for line in expanded]
+
+    def _expand(self, lines: list[str], depth: int) -> list[str]:
+        """`lines` with each container in them opened, down to the maximum depth."""
+        stash = self.md.htmlStash
+        expanded: list[str] = []
+        for line in lines:
+            placeholder = HTML_PLACEHOLDER_RE.fullmatch(line)
+            index = int(placeholder[1]) if placeholder else -1
+            # -- what was stashed before is not from the document, so it is left as it is --
+            is_source = self.first <= index < stash.html_counter
+            block = stash.rawHtmlBlocks[index] if is_source else None
+            parts = self._split(block) if isinstance(block, str) else None
+            if parts is None:
+                expanded.append(line)
+                continue
+            head, content, end_tag = parts
+            stash.rawHtmlBlocks[index] = head
+            first = stash.html_counter
+            content_lines = self.md.preprocessors["html_block"].run(content.split("\n"))
+            self.extracted.update(range(first, stash.html_counter))
+            if depth < self._MAX_DEPTH:
+                content_lines = self._expand(content_lines, depth + 1)
+            expanded += [line, "", *content_lines, "", stash.store(end_tag), ""]
+        return expanded
+
+    def _split(self, block: str) -> tuple[str, str, str] | None:
+        """The raw HTML that starts `block`, the Markdown after it and the end tag.
+
+        `None` when `block` is not a container with Markdown in it.
+        """
+        # -- the container is in a code fence, so it is code --
+        if _FencedContainerMarker.MARK in block:
+            return None
+        start = self._START.match(block)
+        blank_line = self._BLANK_LINE.search(block) if start else None
+        if start is None or blank_line is None:
+            return None
+        end = block.rfind("</")
+        end_tag = block[end:].rstrip()
+        if end < blank_line.end() or end_tag.lower() != f"</{start[1].lower()}>":
+            return None
+        head, content = block[: blank_line.start()], block[blank_line.end() : end]
+        if self._KEEP_RAW.search(content) or self._has_open_block(head[start.end() :]):
+            return None
+        # -- the blank line is in a comment or a tag, and the HTML goes on after it --
+        if head.rfind("<!--") > head.rfind("-->") or head.rfind("<") > head.rfind(">"):
+            return None
+        return head, content, end_tag
+
+    def _has_open_block(self, html: str) -> bool:
+        """True when a block in `html`, like a `<table>`, goes on after it."""
+        balance: Counter[str] = Counter()
+        for slash, name in self._TAG.findall(html):
+            if self.md.is_block_level(name.lower()) and name.lower() != "hr":
+                balance[name.lower()] += -1 if slash else 1
+        return any(balance.values())
+
+
+class _MarkdownInHtmlBlocksExtension(Extension):
+    """Read the Markdown in raw HTML containers, and recover the autolinks in the HTML left."""
+
+    def extendMarkdown(self, md: markdown.Markdown) -> None:
+        extracted: set[int] = set()
+        # -- right before and right after `html_block` (20), so that what is stashed in between is
+        # -- the raw HTML of the document --
+        md.preprocessors.register(_FencedContainerMarker(md), "fenced_container_marker", 20.01)
+        md.preprocessors.register(
+            _MarkdownInHtmlBlocks(md, extracted), "markdown_in_html_blocks", 19.99
+        )
+        md.preprocessors.register(_RawHtmlAutolinks(md, extracted), "raw_html_autolinks", 19)
+
+
 class _RawHtmlAutolinks(Preprocessor):
     """Render autolinks in raw Markdown blocks that bypass inline parsing."""
 
@@ -433,11 +646,16 @@ class _RawHtmlAutolinks(Preprocessor):
         re.IGNORECASE | re.MULTILINE | re.DOTALL,
     )
 
+    def __init__(self, md: markdown.Markdown, extracted: set[int] | None = None):
+        super().__init__(md)
+        # -- raw HTML from a container, where autolinks are recovered whatever the tag is --
+        self.extracted = set() if extracted is None else extracted
+
     def run(self, lines: list[str]) -> list[str]:
         """Update the raw HTML stash after Markdown extracts it."""
         blocks = self.md.htmlStash.rawHtmlBlocks
         for index, block in enumerate(blocks):
-            if isinstance(block, str) and self._BLOCK.match(block):
+            if isinstance(block, str) and (index in self.extracted or self._BLOCK.match(block)):
                 blocks[index] = self._recover(block)
         return lines
 
@@ -504,13 +722,6 @@ class _RawHtmlAutolinks(Preprocessor):
         else:
             return match[0]
         return f'<a href="{escape(href)}">{escape(text, quote=False)}</a>'
-
-
-class _RawHtmlAutolinksExtension(Extension):
-    """Run autolink recovery immediately after Markdown stashes raw HTML."""
-
-    def extendMarkdown(self, md: markdown.Markdown) -> None:
-        md.preprocessors.register(_RawHtmlAutolinks(md), "raw_html_autolinks", 19)
 
 
 class _StrikethroughProcessor(InlineProcessor):
@@ -632,6 +843,9 @@ def partition_md(
 
     Email and URL autolinks in raw ``details``, ``div``, ``section``, and ``blockquote`` blocks
     are extracted as visible text and links.
+
+    As on GitHub, what follows a blank line in a raw ``details``, ``div``, ``section``, ``center``
+    or ``blockquote`` block is read as Markdown.
     """
     # -- an empty document yields no elements, like the other text-based partitioners --
     if text == "" and file is None and filename is None and url is None:
@@ -676,7 +890,7 @@ def partition_md(
             _ParenthesisListExtension(),
             *extensions,
             _ListOrTableAfterTextExtension(),
-            _RawHtmlAutolinksExtension(),
+            _MarkdownInHtmlBlocksExtension(),
             _StrikethroughExtension(),
         ],
     )

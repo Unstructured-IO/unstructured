@@ -14,6 +14,7 @@ from markdown import Markdown
 from markdown.blockprocessors import BlockProcessor, ReferenceProcessor, UListProcessor
 from markdown.extensions import Extension
 from markdown.extensions.fenced_code import FencedCodeExtension
+from markdown.preprocessors import Preprocessor
 from oxmsg.attachment import Attachment
 from pytest_mock import MockFixture
 
@@ -27,7 +28,12 @@ from unstructured.documents.elements import ElementType, Title
 from unstructured.partition.auto import partition
 from unstructured.partition.email import partition_email
 from unstructured.partition.html import partition_html
-from unstructured.partition.md import _RawHtmlAutolinks, partition_md
+from unstructured.partition.md import (
+    _ListOrTableAfterTextExtension,
+    _MarkdownInHtmlBlocksExtension,
+    _RawHtmlAutolinks,
+    partition_md,
+)
 from unstructured.partition.msg import partition_msg
 from unstructured.partition.utils.constants import UNSTRUCTURED_INCLUDE_DEBUG_METADATA
 
@@ -1771,6 +1777,295 @@ def test_partition_md_keeps_words_and_numbers_whole_in_table_cells():
     assert table.text == "Item Price Desk, oak 20,00"
     assert table.metadata.text_as_html is not None
     assert "<td>Desk, oak</td><td>20,00</td>" in table.metadata.text_as_html
+
+
+# -- Markdown inside raw HTML containers ----------------------------------------------------------
+
+
+def _types_and_texts(text: str, **kwargs: Any) -> list[tuple[str, str]]:
+    return [(type(e).__name__, e.text) for e in partition_md(text=text, languages=[""], **kwargs)]
+
+
+@pytest.mark.parametrize("tag", ["details", "div", "DIV"])
+def test_partition_md_reads_markdown_after_a_blank_line_in_an_html_container(tag: str):
+    text = (
+        f'<{tag} align="center">\n\n# My Project\n\nA **fast** [tool](https://x.io/docs)\n\n'
+        f"- one\n- two\n\n</{tag}>\n\n## Install\n"
+    )
+
+    elements = partition_md(text=text, languages=[""])
+
+    assert [(type(e).__name__, e.text) for e in elements] == [
+        ("Title", "My Project"),
+        ("Text", "A fast tool"),
+        ("ListItem", "one"),
+        ("ListItem", "two"),
+        ("Title", "Install"),
+    ]
+    assert elements[1].metadata.link_urls == ["https://x.io/docs"]
+
+
+def test_partition_md_reads_a_table_and_a_code_block_in_a_collapsible_section():
+    text = (
+        "<details>\n<summary>Settings</summary>\n\n| Key | Value |\n|---|---|\n| port | 80 |\n\n"
+        "```yaml\n# not a heading\nport: 80\n```\n\n</details>"
+    )
+
+    title, table, code = partition_md(text=text, languages=[""])
+
+    assert (type(title).__name__, title.text) == ("Title", "Settings")
+    assert table.metadata.text_as_html == (
+        "<table><thead><tr><th>Key</th><th>Value</th></tr></thead>"
+        "<tbody><tr><td>port</td><td>80</td></tr></tbody></table>"
+    )
+    assert (type(code).__name__, code.text) == ("CodeSnippet", "# not a heading\nport: 80")
+
+
+def test_partition_md_reads_markdown_in_nested_html_containers():
+    text = (
+        "<div>\n<h1>Name</h1>\n\n**Fast** tool\n\n<details>\n\n## Usage\n\n</details>\n\n"
+        "Last *words*\n</div> and a tail"
+    )
+
+    assert _types_and_texts(text) == [
+        ("Title", "Name"),
+        ("Text", "Fast tool"),
+        ("Title", "Usage"),
+        ("Text", "Last words"),
+        ("Text", "and a tail"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected_texts"),
+    [
+        # -- no blank line, so all of it is HTML --
+        ("<div>\nsome *literal* text\n</div>", ["some *literal* text"]),
+        # -- the table goes on after the blank line --
+        ("<div><table><tr>\n\n<td>a *b*</td></tr></table></div>", ["a *b*"]),
+        # -- HTML with the indentation of a code block --
+        ("<div>\n\n    <p>some *literal* text</p>\n\n</div>", ["some *literal* text"]),
+        ("<div>\n\nIntro\n\n    <p>a *b*</p>\n\n</div>", ["Intro", "a *b*"]),
+        # -- a fence with an info string that `fenced_code` does not recognize --
+        ("<div>\n\n```js title=a.js\n# hi\n```\n\n</div>", ["```js title=a.js # hi ```"]),
+        # -- no end tag --
+        ("<div>\n\n# Hi *there*", ["# Hi *there*"]),
+        # -- a blank line in a comment or in a tag --
+        ("<div>\n<!-- a\n\nb -->\nKept\n\n</div>\n\nAfter", ["Kept", "After"]),
+        ('<div>\n<a title="a\n\nb">Kept</a>\n\n</div>\n\nAfter', ["Kept", "After"]),
+    ],
+)
+def test_partition_md_leaves_other_raw_html_as_it_is(text: str, expected_texts: list[str]):
+    assert [e.text for e in partition_md(text=text, languages=[""])] == expected_texts
+
+
+@pytest.mark.parametrize(
+    ("html", "expected_text", "expected_urls"),
+    [
+        ("<p>Ask <a@b.com> today</p>", "Ask a@b.com today", ["mailto:a@b.com"]),
+        (
+            "<details>\n\n<p>Ask <a@b.com> today</p>\n\n</details>",
+            "Ask a@b.com today",
+            ["mailto:a@b.com"],
+        ),
+        # -- the Markdown around the HTML keeps its own links --
+        (
+            "[docs](<https://a.com/b>)\n\n<p>Ask <a@b.com></p>",
+            "docs Ask a@b.com",
+            ["https://a.com/b", "mailto:a@b.com"],
+        ),
+    ],
+)
+def test_partition_md_recovers_autolinks_in_html_in_a_container(
+    html: str, expected_text: str, expected_urls: list[str]
+):
+    elements = partition_md(text=f"<div>\n\n{html}\n\n</div>", languages=[""])
+
+    assert " ".join(e.text for e in elements) == expected_text
+    assert [url for e in elements for url in e.metadata.link_urls or []] == expected_urls
+
+
+def test_partition_md_recovers_an_autolink_in_a_table_in_a_container():
+    text = "<div>\n\n<table><tr><td>See <https://a.com/b></td></tr></table>\n\n</div>"
+    html = markdown.markdown(
+        text,
+        extensions=["tables", _ListOrTableAfterTextExtension(), _MarkdownInHtmlBlocksExtension()],
+    )
+
+    # -- a `Table` has no link metadata, so the link is checked in the HTML --
+    assert '<td>See <a href="https://a.com/b">https://a.com/b</a></td>' in html
+    (table,) = partition_md(text=text, languages=[""])
+    assert (type(table).__name__, table.text) == ("Table", "See https://a.com/b")
+
+
+@pytest.mark.parametrize(
+    "html",
+    ["<p>Run <code>x <a@b.com></code></p>", '<p><a href="https://a.com">Ask <a@b.com></a></p>'],
+)
+def test_partition_md_protects_code_and_links_in_html_in_a_container(html: str):
+    text = f"<div>\n\n{html}\n\n</div>"
+
+    assert html in markdown.markdown(
+        text, extensions=[_ListOrTableAfterTextExtension(), _MarkdownInHtmlBlocksExtension()]
+    )
+
+
+@pytest.mark.parametrize(
+    ("code", "first", "last"),
+    [
+        ("``` python title=foo\n{}\n```", "``` python title=foo", "```"),
+        ("  ```html\n{}\n  ```", "```html", "```"),
+        ("~~~ html linenos\n{}\n~~~~", "~~~ html linenos", "~~~~"),
+        ("```html title=a\n{}\n`````", "```html title=a", "`````"),
+        # -- a container after other HTML on the same line --
+        ("```html title=a\n<p></p>{}\n```", "```html title=a", "```"),
+        ("```html title=a\n<hr>{}\n```", "```html title=a", "```"),
+    ],
+)
+def test_partition_md_leaves_a_container_in_a_code_fence_as_it_is(code: str, first: str, last: str):
+    text = code.format("<div>\n\n# Code\n\n</div>") + "\n\n<div>\n\n# Title\n\n</div>"
+
+    assert _types_and_texts(text) == [
+        ("Text", first),
+        ("Text", "# Code"),
+        ("Text", last),
+        ("Title", "Title"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        # -- `fenced_code` pairs the end of the first fence with the end of the second --
+        '```js title="a.js"\na\n```\n\ntext\n\n```bash\nls\n```',
+        "1. ```bash\n   a\n   ```\n\n```bash\nls\n```",
+        # -- these fences end where the indented code, blockquote or list item ends --
+        "Start with:\n\n    ```python\n\nthen go on.",
+        "> ```\n> code\n\nafter",
+        "- ```\n  code\n\nafter",
+        # -- the same container as an example --
+        "```html\n<div>\n\n# Title\n\n</div>\n```",
+    ],
+)
+def test_partition_md_reads_markdown_in_a_container_after_a_code_fence(before: str):
+    elements = _types_and_texts(f"{before}\n\n<div>\n\n# Title\n\n</div>")
+
+    assert elements[-1] == ("Title", "Title")
+
+
+@pytest.mark.parametrize("end", ["```", "```  ", "`````"])
+@pytest.mark.parametrize("extensions", [["fenced_code"], ["fenced_code", "md_in_html"], []])
+def test_partition_md_leaves_a_container_between_mispaired_code_fences_as_it_is(
+    extensions: list[str], end: str
+):
+    # -- `fenced_code` pairs the end of the first fence with the start of the second, and the end
+    # -- of the second with the end of the third --
+    text = (
+        '```js title="a.js"\na\n```\n\n'
+        f"```\n<details>\n\n# Code\n\n</details>\n{end}\n\n"
+        '```js title="b.js"\nb\n```\n\n'
+        "<details>\n\n# Title\n\n</details>"
+    )
+
+    elements = _types_and_texts(text, extensions=extensions)
+
+    assert ("Text", "# Code") in elements
+    assert [text for type_, text in elements if type_ == "Title"] == ["Title"]
+    assert "\ufdd0" not in markdown.markdown(
+        text,
+        extensions=[
+            *extensions,
+            _ListOrTableAfterTextExtension(),
+            _MarkdownInHtmlBlocksExtension(),
+        ],
+    )
+
+
+def test_partition_md_finds_code_fences_in_a_document_that_an_extension_changes():
+    class Variables(Extension):
+        def extendMarkdown(self, md: markdown.Markdown) -> None:
+            md.preprocessors.register(VariableProcessor(md), "variables", 24)
+
+    class VariableProcessor(Preprocessor):
+        def run(self, lines: list[str]) -> list[str]:
+            return ["added", "", *(line.replace("{{x}}", "y") for line in lines if line != "drop")]
+
+    text = (
+        '{{x}}\n\ndrop\n\n```html title="a"\n<div class="{{x}}">\n\n# Code\n\n</div>\n\n'
+        "<div>\n\n# More code\n\n</div>\n```\n\n<div>\n\n# Title\n\n</div>"
+    )
+
+    elements = _types_and_texts(text, extensions=[Variables()])
+
+    assert [text for type_, text in elements if type_ == "Title"] == ["Title"]
+
+
+@pytest.mark.parametrize(
+    ("text", "extensions"),
+    [
+        # -- here the mark stays in the text of a line, and in an element --
+        ("> ```html title=a\n> <div>x\n> ```", []),
+        ("```html title=a\n<div markdown='1'>\n<div>\n\nx\n\n</div>\n</div>\n```", ["md_in_html"]),
+    ],
+)
+def test_markdown_in_html_blocks_leaves_no_marks(text: str, extensions: list[str]):
+    html = markdown.markdown(
+        text,
+        extensions=[
+            *extensions,
+            _ListOrTableAfterTextExtension(),
+            _MarkdownInHtmlBlocksExtension(),
+        ],
+    )
+
+    assert "x" in html
+    assert "\ufdd0" not in html
+
+
+def test_partition_md_leaves_html_from_an_extension_as_it_is():
+    class Diagrams(Extension):
+        def extendMarkdown(self, md: markdown.Markdown) -> None:
+            md.preprocessors.register(DiagramProcessor(md), "diagrams", 28)
+
+    class DiagramProcessor(Preprocessor):
+        def run(self, lines: list[str]) -> list[str]:
+            html = '<div class="x">a\n\n# b\n\n</div>'
+            return [self.md.htmlStash.store(html) if line == "@x" else line for line in lines]
+
+    # -- also in a container that is opened --
+    text = "@x\n\n<div>\n\n# Title\n\n@x\n\n</div>"
+
+    assert _types_and_texts(text, extensions=[Diagrams()]) == [
+        ("Text", "a # b"),
+        ("Title", "Title"),
+        ("Text", "a # b"),
+    ]
+
+
+def test_partition_md_keeps_the_text_of_deeply_nested_html_containers():
+    text = "<div>\n\n" * 50 + "some text\n\n" + "</div>\n\n" * 50
+
+    assert _types_and_texts(text) == [("Text", "some text")]
+
+
+def test_partition_md_accepts_extensions_without_raw_html():
+    class NoRawHtml(Extension):
+        def extendMarkdown(self, md: markdown.Markdown) -> None:
+            md.preprocessors.deregister("html_block")
+
+    assert _types_and_texts("# Title\n\nSome text", extensions=[NoRawHtml()]) == [
+        ("Title", "Title"),
+        ("Text", "Some text"),
+    ]
+    text = "```js title=a\n<div>\n\na\n\n</div>\n```"
+    assert "\ufdd0" not in markdown.markdown(
+        text,
+        extensions=[
+            NoRawHtml(),
+            _ListOrTableAfterTextExtension(),
+            _MarkdownInHtmlBlocksExtension(),
+        ],
+    )
 
 
 @pytest.mark.parametrize("skip", [False, True])
