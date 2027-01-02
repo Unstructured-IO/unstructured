@@ -886,6 +886,51 @@ def test_partition_md_keeps_code_after_a_list_as_it_is(text: str):
     assert [e.category for e in elements[-2:]] == ["ListItem", "CodeSnippet"]
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("- a\n  - b\n    - c\n- d", [("a", 1), ("b", 2), ("c", 3), ("d", 1)]),
+        ("- a\n    - b\n        - c", [("a", 1), ("b", 2), ("c", 3)]),
+        ("1. a\n   - b\n   - c\n2. d", [("a", 1), ("b", 2), ("c", 2), ("d", 1)]),
+        ("- a\n  1. b\n  2. c", [("a", 1), ("b", 2), ("c", 2)]),
+        ("- a\n\n  - b\n\n  - c\n\n- d", [("a", 1), ("b", 2), ("c", 2), ("d", 1)]),
+        ("- a\n  - b\n    goes on\n  - c", [("a", 1), ("b goes on", 2), ("c", 2)]),
+        ("- a\n\n  text\n  - b\n- c", [("a", 1), ("text", None), ("b", 2), ("c", 1)]),
+        ("text\n- a\n  - b", [("text", None), ("a", 1), ("b", 2)]),
+        # -- one space is not enough, and a line that is not in a list item stays as it is --
+        ("- a\n - b\n- c", [("a", 1), ("b", 1), ("c", 1)]),
+        ("- a\n  * * *\n- b", [("a", 1), ("b", 1)]),
+        (
+            "It rained in\n2024. It was wet.\n  - b",
+            [("It rained in 2024. It was wet.", None), ("b", 1)],
+        ),
+    ],
+)
+def test_partition_md_reads_a_list_in_a_list(text: str, expected: list[tuple[str, int | None]]):
+    elements = partition_md(text=text, languages=[""])
+    assert [(e.text, e.metadata.category_depth) for e in elements] == expected
+
+
+def test_partition_md_makes_an_item_the_parent_of_the_list_in_it():
+    fruit, apple, pear, bread = partition_md(text="- fruit\n  - apple\n  - pear\n- bread")
+
+    assert apple.metadata.parent_id == pear.metadata.parent_id == fruit.id
+    assert bread.metadata.parent_id == fruit.metadata.parent_id is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "- a\n\n      x = 1\n        y = 2",
+        "- a\n  - b\n\n        x = 1\n          y = 2",
+        "- a\n    - b\n\n            x = 1\n              y = 2",
+    ],
+)
+def test_partition_md_keeps_indented_code_in_a_list_item(text: str):
+    code = partition_md(text=text, languages=[""])[-1]
+    assert (code.category, code.text) == ("CodeSnippet", "x = 1\n  y = 2")
+
+
 def test_partition_md_recognizes_a_loose_list_right_after_a_line_of_text():
     text = "Fruit:\n- apple\n\n- pear\n\n    It is green.\n\nThis is text after the list."
 
@@ -1803,3 +1848,702 @@ def test_strikethrough_can_contain_a_hard_break_after_a_url(skip: bool):
     (element,) = partition_md(text=text, languages=[""], skip_strikethrough=skip)
     expected = "end" if skip else "two lines end"
     assert element.text == f"https://example.com/~~tmp~~/x {expected}"
+
+
+@pytest.mark.parametrize("indent", ["", "  "])
+def test_nested_indent_keeps_wrapped_years(indent: str):
+    text = f"- a\n\n  We met in\n{indent}2024. It was wet."
+    elements = partition_md(text=text, languages=[""])
+    assert [e.text for e in elements] == ["a", "We met in 2024. It was wet."]
+
+
+@pytest.mark.parametrize("boundary", ["### Added", "***", "> q"])
+def test_nested_indent_ends_at_an_outer_block(boundary: str):
+    text = f"- Fixed a crash.\n{boundary}\n  - A new flag.\n  - A new option."
+    elements = partition_md(text=text, languages=[""])
+    assert [(e.text, e.metadata.category_depth) for e in elements if e.category == "ListItem"] == [
+        ("Fixed a crash.", 1),
+        ("A new flag.", 1),
+        ("A new option.", 1),
+    ]
+
+
+@pytest.mark.parametrize("heading", ["#5154", "#Added", "===", "--"])
+def test_nested_indent_ends_at_a_hash_or_setext_heading(heading: str):
+    text = f"- Fixed the crash reported in\n{heading}\n  - also covers tables\n  - and code"
+    elements = partition_md(text=text, languages=[""])
+    assert [(e.text, e.metadata.category_depth) for e in elements[-2:]] == [
+        ("also covers tables", 1),
+        ("and code", 1),
+    ]
+    assert all(e.category == "ListItem" for e in elements[-2:])
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("1. a\n\n   We met in\n2024. It was wet.", ["a", "We met in 2024. It was wet."]),
+        (
+            "- a\n  1. b\n\n     We met in\n  2024. It was wet.",
+            ["a", "b", "We met in 2024. It was wet."],
+        ),
+    ],
+)
+def test_nested_indent_keeps_wrapped_years_after_ordered_items(text: str, expected: list[str]):
+    elements = partition_md(text=text, languages=[""])
+    assert [e.text for e in elements] == expected
+
+
+def test_nested_indent_does_not_turn_a_paragraph_after_a_heading_into_code():
+    elements = partition_md(text="- a\n## Head\n\n  Some intro text.", languages=[""])
+    assert elements[-1].category != "CodeSnippet"
+    assert elements[-1].text == "Some intro text."
+
+
+def test_nested_indent_distinguishes_a_list_from_the_same_line_in_code():
+    elements = partition_md(text="~~~\n- b\n~~~\n\n- x\n  - y\n  - b\n  - z", languages=[""])
+    assert [(e.text, e.metadata.category_depth) for e in elements if e.category == "ListItem"] == [
+        ("x", 1),
+        ("y", 2),
+        ("b", 2),
+        ("z", 2),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("text", "depths", "expected"),
+    [
+        ("- a\n  1. b\n  2. c", [1, 2, 2], ["a", "b", "c"]),
+        ("1. a\n\n   text\n2. b", [1, 1], ["a", "text", "b"]),
+        ("- a\nlazy\n  - b", [1, 2], ["a lazy", "b"]),
+        ("8. a\n\n   text\n9. b", [1, 1], ["a", "text", "b"]),
+        ("1. a\n\n   text\n1. b", [1, 1], ["a", "text", "b"]),
+        ("- a\n  1. b\n\n     text\n  2. c", [1, 2, 2], ["a", "b", "text", "c"]),
+        ("1. a\n8. b", [1, 1], ["a", "b"]),
+    ],
+)
+def test_nested_indent_preserves_list_continuations(
+    text: str, depths: list[int], expected: list[str]
+):
+    elements = partition_md(text=text, languages=[""])
+    assert [e.metadata.category_depth for e in elements if e.category == "ListItem"] == depths
+    assert [e.text for e in elements] == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "- Fixed the parser\n\n  Thanks to everyone who reported it, see\n"
+            "  #5154 for the discussion.",
+            [
+                "Fixed the parser",
+                "Thanks to everyone who reported it, see #5154 for the discussion.",
+            ],
+        ),
+        ("- a\n\n  #5154 is fixed now.", ["a", "#5154 is fixed now."]),
+        ("- a\n\n  Run `code\n  #5154 now` please.", ["a", "Run code #5154 now please."]),
+    ],
+)
+def test_nested_indent_preserves_literal_hashes(text: str, expected: list[str]):
+    elements = partition_md(text=text, languages=[""])
+    assert [e.text for e in elements] == expected
+    assert elements[0].category == "ListItem"
+    assert elements[1].category == "NarrativeText"
+
+
+def test_nested_indent_preserves_actual_heading():
+    elements = partition_md(text="- a\n\n  ## Head", languages=[""])
+    assert [(e.category, e.text) for e in elements] == [("ListItem", "a"), ("Title", "Head")]
+
+
+@pytest.mark.parametrize("marker", ["-", "1."])
+@pytest.mark.parametrize("rule", ["***", "---", "___"])
+@pytest.mark.parametrize(
+    ("following", "category", "content", "depth"),
+    [
+        ("- b", "ListItem", "b", 2),
+        ("1. b", "ListItem", "b", 2),
+        ("more about a", "UncategorizedText", "more about a", None),
+        ("\nmore about a", "UncategorizedText", "more about a", None),
+    ],
+)
+def test_nested_indent_keeps_content_after_a_rule(
+    marker: str, rule: str, following: str, category: str, content: str, depth: int | None
+):
+    indent = " " * (len(marker) + 1)
+    body = following.replace("\n", "\n" + indent)
+    text = f"{marker} a\n{indent}{rule}\n{indent}{body}"
+    parent, child = partition_md(text=text, languages=[""])
+
+    assert (parent.category, parent.text, parent.metadata.category_depth) == ("ListItem", "a", 1)
+    assert (child.category, child.text, child.metadata.category_depth) == (category, content, depth)
+    assert child.metadata.parent_id == parent.id
+
+
+def test_nested_indent_ends_a_rule_before_an_outer_item():
+    elements = partition_md(text="- a\n  ***\n- b", languages=[""])
+    assert [(e.category, e.text, e.metadata.category_depth) for e in elements] == [
+        ("ListItem", "a", 1),
+        ("ListItem", "b", 1),
+    ]
+
+
+def test_nested_indent_rule_between_items():
+    elements = partition_md(text="- a\n  - b\n  ---\n  - c", languages=[""])
+    assert [(e.category, e.text) for e in elements] == [
+        ("ListItem", "a"),
+        ("ListItem", "b"),
+        ("ListItem", "c"),
+    ]
+    a, b, c = elements
+    assert [e.metadata.category_depth for e in elements] == [1, 2, 2]
+    assert b.metadata.parent_id == c.metadata.parent_id == a.id
+
+
+def test_nested_indent_keeps_setext_heading():
+    elements = partition_md(text="- a\n\n  Heading\n  ---", languages=[""])
+    assert [(e.category, e.text) for e in elements] == [("ListItem", "a"), ("Title", "Heading")]
+
+
+@pytest.mark.parametrize("body", ["- b", "- b\n- c", "- c\n- b"])
+def test_nested_indent_does_not_shift_paragraph_after_unsplit_list(body: str):
+    elements = partition_md(
+        text=f"~~~\n- b\n~~~\n\nNotes:\n{body}\n\n  more about b", languages=[""]
+    )
+    assert [e.text for e in elements][-1] == "more about b"
+    assert elements[-1].category == "UncategorizedText"
+
+
+def test_nested_indent_keeps_genuine_sibling_that_appears_in_fence():
+    elements = partition_md(
+        text="~~~\n- b\n~~~\n\n- a\n  - b\n\n    more about b\n  - c", languages=[""]
+    )
+    assert [(e.text, e.metadata.category_depth) for e in elements if e.category == "ListItem"] == [
+        ("a", 1),
+        ("b", 2),
+        ("c", 2),
+    ]
+    a, b, c = [e for e in elements if e.category == "ListItem"]
+    assert b.metadata.parent_id == c.metadata.parent_id == a.id
+    paragraph = next(e for e in elements if e.text == "more about b")
+    assert paragraph.category == "UncategorizedText"
+    assert paragraph.metadata.parent_id == b.id
+
+
+@pytest.mark.parametrize("quote", ["> Note", "> Note\ncontinued", "> ~~~\n> sample\n> ~~~"])
+@pytest.mark.parametrize("separated", [False, True])
+@pytest.mark.parametrize(
+    ("tail", "category", "content"),
+    [("more about a", "UncategorizedText", "more about a"), ("- b", "ListItem", "b")],
+)
+def test_nested_indent_after_blockquote(
+    quote: str, separated: bool, tail: str, category: str, content: str
+):
+    separator = "\n\n" if separated else "\n"
+    elements = partition_md(text=f"{quote}{separator}- a\n\n  {tail}", languages=[""])
+    item, following = elements[-2:]
+
+    assert (item.category, item.text, item.metadata.category_depth) == ("ListItem", "a", 1)
+    assert item.metadata.parent_id is None
+    assert (following.category, following.text) == (category, content)
+    assert following.metadata.parent_id == (item.id if separated else None)
+    if category == "ListItem":
+        assert following.metadata.category_depth == (2 if separated else 1)
+    else:
+        assert following.metadata.category_depth is None
+
+
+def test_nested_indent_heading_ends_blockquote():
+    elements = partition_md(text="> Note\n# Heading\n- a\n\n  - b", languages=[""])
+    parent, child = elements[-2:]
+    assert child.metadata.category_depth == 2
+    assert child.metadata.parent_id == parent.id
+
+
+def test_nested_indent_scans_each_block_once(mocker: MockFixture):
+    from unstructured.partition import md
+
+    parser = Markdown()
+    finder = md._CodeLineFinder(parser, {"unrelated code"})
+    lines = ["# Heading", "Notes:", "- a"] * 50
+    scan = mocker.spy(md, "_bare_line")
+    md._NestedListIndenter(parser, finder).run(lines)
+
+    assert scan.call_count <= len(lines)
+
+
+@pytest.mark.parametrize("gap", ["\n", "\n\n"])
+@pytest.mark.parametrize("indent", ["", "  "])
+@pytest.mark.parametrize("continuation", ["", "\n        - still code"])
+def test_nested_indent_separates_item_after_code(gap: str, indent: str, continuation: str):
+    text = f"- a\n  - b\n\n        make build{continuation}{gap}{indent}- c"
+    a, b, code, c = partition_md(text=text, languages=[""])
+
+    assert (a.category, a.text, a.metadata.category_depth, a.metadata.parent_id) == (
+        "ListItem",
+        "a",
+        1,
+        None,
+    )
+    assert (b.category, b.text, b.metadata.category_depth, b.metadata.parent_id) == (
+        "ListItem",
+        "b",
+        2,
+        a.id,
+    )
+    expected = "make build\n- still code" if continuation else "make build"
+    assert (code.category, code.text, code.metadata.parent_id) == ("CodeSnippet", expected, b.id)
+    assert (c.category, c.text, c.metadata.category_depth, c.metadata.parent_id) == (
+        "ListItem",
+        "c",
+        2 if indent else 1,
+        a.id if indent else None,
+    )
+
+
+def test_nested_indent_keeps_loose_siblings_at_six_spaces():
+    a, b, c = partition_md(text="- a\n      - b\n\n      - c", languages=[""])
+    assert [(e.category, e.text, e.metadata.category_depth) for e in (a, b, c)] == [
+        ("ListItem", "a", 1),
+        ("ListItem", "b", 2),
+        ("ListItem", "c", 2),
+    ]
+    assert b.metadata.parent_id == c.metadata.parent_id == a.id
+
+
+def test_nested_indent_returns_to_outer_list_after_loose_siblings():
+    a, b, c, d = partition_md(text="- a\n      - b\n\n      - c\n- d", languages=[""])
+    assert b.metadata.parent_id == c.metadata.parent_id == a.id
+    assert (d.category, d.text, d.metadata.category_depth, d.metadata.parent_id) == (
+        "ListItem",
+        "d",
+        1,
+        None,
+    )
+
+
+def test_nested_indent_keeps_six_space_code_after_a_blank():
+    a, code = partition_md(text="- a\n\n      - b\n      - c", languages=[""])
+    assert (code.category, code.text, code.metadata.parent_id) == ("CodeSnippet", "- b\n- c", a.id)
+
+
+@pytest.mark.parametrize(
+    ("line", "category", "expected"),
+    [
+        ("lazy", "UncategorizedText", "para lazy"),
+        ("    hanging continuation", "NarrativeText", "para hanging continuation"),
+    ],
+)
+def test_nested_indent_separates_item_after_wrapped_paragraph(
+    line: str, category: str, expected: str
+):
+    elements = partition_md(text=f"- a\n\n  para\n{line}\n  - b", languages=[""])
+    assert [(e.category, e.text, e.metadata.category_depth) for e in elements] == [
+        ("ListItem", "a", 1),
+        (category, expected, None),
+        ("ListItem", "b", 2),
+    ]
+    parent, paragraph, child = elements
+    assert paragraph.metadata.parent_id == child.metadata.parent_id == parent.id
+
+
+def test_nested_indent_keeps_indented_heading_in_quote():
+    elements = partition_md(text="> Note\n  ## H\n- a\n\n  more about a", languages=[""])
+    assert [(e.category, e.text) for e in elements] == [
+        ("UncategorizedText", "Note ## H"),
+        ("ListItem", "a"),
+        ("UncategorizedText", "more about a"),
+    ]
+    assert elements[-1].metadata.parent_id is None
+
+
+def test_nested_indent_column_zero_heading_starts_new_section():
+    elements = partition_md(text="> Note\n## H\n- a\n\n  more about a", languages=[""])
+    assert [(e.category, e.text) for e in elements] == [
+        ("UncategorizedText", "Note"),
+        ("Title", "H"),
+        ("ListItem", "a"),
+        ("UncategorizedText", "more about a"),
+    ]
+    assert elements[-1].metadata.parent_id == elements[-2].id
+
+
+@pytest.mark.parametrize("gap", ["", "\n"])
+@pytest.mark.parametrize("indent", [2, 4])
+@pytest.mark.parametrize(
+    ("block", "content"), [("```\ncode\n```", "code"), ("<div>inside</div>", "inside")]
+)
+def test_nested_indent_preserves_block_owner(gap: str, indent: int, block: str, content: str):
+    body = "\n".join(" " * indent + line for line in block.splitlines())
+    elements = partition_md(text=f"- a\n  - b\n{gap}{body}\n{gap}  - c", languages=[""])
+    assert [(e.text, e.metadata.category_depth) for e in elements] == [
+        ("a", 1),
+        ("b", 2),
+        (content, None),
+        ("c", 2),
+    ]
+    a, b, paragraph, c = elements
+    assert b.metadata.parent_id == c.metadata.parent_id == a.id
+    assert paragraph.metadata.parent_id == (b if indent == 4 else a).id
+
+
+@pytest.mark.parametrize(
+    ("tail", "category", "content"),
+    [("more about x", "UncategorizedText", "more about x"), ("- more", "ListItem", "more")],
+)
+def test_nested_indent_ignores_markers_in_table(tail: str, category: str, content: str):
+    table, after = partition_md(
+        text=f"| a | b |\n|---|---|\n| 1 | 2 |\n- x\n\n  {tail}", languages=[""]
+    )
+    assert (table.category, table.text) == ("Table", "a b 1 2 - x")
+    assert (after.category, after.text, after.metadata.parent_id) == (category, content, None)
+
+
+def test_nested_indent_recognizes_real_list_after_table():
+    table, parent, child = partition_md(
+        text="| a | b |\n|---|---|\n| 1 | 2 |\n\n- x\n\n  - more", languages=[""]
+    )
+    assert table.category == "Table"
+    assert (parent.text, child.text, child.metadata.category_depth) == ("x", "more", 2)
+    assert child.metadata.parent_id == parent.id
+
+
+@pytest.mark.parametrize("start", ["para", "- b", "1. b"])
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "# Next\nbody",
+        "#5154 notes\nbody",
+        "***\nbody",
+        "___\nbody",
+        "- - -\nbody",
+        "> Quote text",
+        "| a | b |\n|---|---|\n| 1 | 2 |",
+    ],
+)
+def test_shifted_block_ends_before_outer_block(start: str, tail: str):
+    _assert_outer_block(start, tail)
+
+
+@pytest.mark.parametrize("start", ["line one", "- line one"])
+def test_shifted_multiline_block_ends_before_dash_rule(start: str):
+    _assert_outer_block(f"{start}\n  line two", "---\nbody")
+
+
+def _assert_outer_block(start: str, tail: str):
+    from unstructured.partition import md
+
+    # Heading metadata can hide an incorrectly nested heading in the intermediate HTML.
+    def render(separator: str):
+        return markdown.markdown(
+            f"- a\n\n  {start}{separator}{tail}",
+            extensions=["tables", md._ListOrTableAfterTextExtension()],
+        )
+
+    assert render("\n") == render("\n\n")
+
+    def structure(separator: str):
+        elements = partition_md(text=f"- a\n\n  {start}{separator}{tail}", languages=[""])
+        parents = {e.id: e.text for e in elements}
+        return [(e.category, e.text, parents.get(e.metadata.parent_id)) for e in elements]
+
+    assert structure("\n") == structure("\n\n")
+
+
+@pytest.mark.parametrize("start", ["para", "- b"])
+@pytest.mark.parametrize(("underline", "tag"), [("===", "h1"), ("---", "h2")])
+def test_shifted_setext_heading_ends_before_outer_text(start: str, underline: str, tag: str):
+    from unstructured.partition import md
+
+    heading = f"- a\n\n  {start}\n{underline}"
+
+    def render(text: str):
+        return markdown.markdown(text, extensions=[md._ListOrTableAfterTextExtension()])
+
+    assert f"<{tag}>{start}</{tag}>" in render(heading)
+    text = heading + "\nbody"
+    assert render(text) == render(heading) + "\n<p>body</p>"
+    item, title, body = partition_md(text=text, languages=[""])
+    assert (item.text, title.text, body.text) == ("a", start, "body")
+    assert title.metadata.parent_id is None
+    assert body.metadata.parent_id == title.id
+
+
+@pytest.mark.parametrize("start", ["  para", "      code"])
+@pytest.mark.parametrize(("underline", "expected"), [("---", "body"), ("===", "=== body")])
+def test_inserted_separator_does_not_turn_a_nested_item_into_a_heading(
+    start: str, underline: str, expected: str
+):
+    text = f"- a\n\n{start}\n  - b\n{underline}\nbody"
+    parent, previous, child, following = partition_md(text=text, languages=[""])
+    assert previous.metadata.parent_id == parent.id
+    assert (child.category, child.text, child.metadata.category_depth) == ("ListItem", "b", 2)
+    assert child.metadata.parent_id == parent.id
+    assert (following.category, following.text) == ("UncategorizedText", expected)
+    assert following.metadata.parent_id is None
+
+
+@pytest.mark.parametrize("tail", ["lazy", "===", "---"])
+def test_shifted_paragraph_keeps_continuation(tail: str):
+    from unstructured.partition import md
+
+    parser = Markdown()
+    finder = md._CodeLineFinder(parser, set())
+    lines = ["- a", "", "  para", tail]
+    assert md._NestedListIndenter(parser, finder).run(lines) == ["- a", "", "    para", tail]
+
+
+@pytest.mark.parametrize("size", [32, 128])
+def test_shifted_paragraph_table_work_is_linear(mocker: MockFixture, size: int):
+    from unstructured.partition import md
+
+    parser = Markdown(extensions=["tables"])
+    finder = md._CodeLineFinder(parser, set())
+    lines = ["| a |", "|-|"] * size + ["plain text"]
+    check = mocker.spy(parser.parser.blockprocessors["table"], "test")
+    assert md._NestedListIndenter(parser, finder).run(lines) == lines
+    assert sum(call.args[1].count("\n") + 1 for call in check.call_args_list) <= 6 * len(lines)
+
+
+@pytest.mark.parametrize("marker", ["-", "1."])
+@pytest.mark.parametrize("blank_lines", [1, 2, 3])
+@pytest.mark.parametrize("extra_indent", [0, 2])
+@pytest.mark.parametrize("nested", [False, True])
+def test_nested_indent_keeps_fence_shift_across_blanks(
+    marker: str, blank_lines: int, extra_indent: int, nested: bool
+):
+    indent = " " * (len(marker) + 1)
+    tail_indent = indent if nested else ""
+    next_marker = "2." if marker == "1." and not nested else marker
+    gap = "\n" * (blank_lines + 1)
+    text = (
+        f"{marker} a\n\n{indent}```yaml\n{indent}key:{gap}"
+        f"{indent}{' ' * extra_indent}nested: 1\n{indent}```\n"
+        f"{tail_indent}{next_marker} b\n{tail_indent}{indent}{marker} c"
+    )
+    a, opening, closing, b, c = partition_md(text=text, languages=[""])
+    assert [
+        (e.category, e.text, e.metadata.category_depth) for e in (a, opening, closing, b, c)
+    ] == [
+        ("ListItem", "a", 1),
+        ("UncategorizedText", "```yaml key:", None),
+        ("NarrativeText", "nested: 1 ```", None),
+        ("ListItem", "b", 2 if nested else 1),
+        ("ListItem", "c", 3 if nested else 2),
+    ]
+    assert a.metadata.parent_id is None
+    assert opening.metadata.parent_id == closing.metadata.parent_id == a.id
+    assert b.metadata.parent_id == (a.id if nested else None)
+    assert c.metadata.parent_id == b.id
+
+
+@pytest.mark.parametrize(("marker", "sibling"), [("-", "-"), ("1.", "2.")])
+@pytest.mark.parametrize("gap", ["\n", "\n\n"])
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("# install deps\npip install x", [("NarrativeText", "bash # install deps pip install x")]),
+        (
+            "\nlabel\n---",
+            [("UncategorizedText", "```bash"), ("UncategorizedText", "label --- ```")],
+        ),
+        (
+            "\nlabel\n===",
+            [("UncategorizedText", "```bash"), ("UncategorizedText", "label === ```")],
+        ),
+        ("- foo\n> hi", [("UncategorizedText", "bash - foo > hi")]),
+        ("\n\n- x", [("UncategorizedText", "bash - x")]),
+    ],
+)
+def test_nested_indent_keeps_markdown_syntax_inside_moved_fence(
+    marker: str, sibling: str, gap: str, nested: bool, body: str, expected: list[tuple[str, str]]
+):
+    prefix = "- Parent\n" if nested else ""
+    offset = "  " if nested else ""
+    indent = offset + " " * (len(marker) + 1)
+    fence = "\n".join(
+        indent + line if line else "" for line in f"```bash\n{body}\n```".splitlines()
+    )
+    text = f"{prefix}{offset}{marker} Install:{gap}{fence}{gap}{offset}{sibling} Run"
+
+    elements = partition_md(text=text, languages=[""])
+    parent_id = elements[0].id if nested else None
+    owner, *code, following = elements[1:] if nested else elements
+    assert (owner.category, owner.text) == ("ListItem", "Install:")
+    assert (following.category, following.text) == ("ListItem", "Run")
+    assert owner.metadata.parent_id == following.metadata.parent_id == parent_id
+    assert [(e.category, e.text) for e in code] == expected
+    assert all(e.metadata.parent_id == owner.id for e in code)
+
+
+@pytest.mark.parametrize(("marker", "sibling"), [("-", "-"), ("1.", "2.")])
+@pytest.mark.parametrize("gap", ["\n", "\n\n"])
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("tail", ["outer", "inside", "sibling", "heading", "quote"])
+def test_moved_fence_boundary(marker: str, sibling: str, gap: str, nested: bool, tail: str):
+    prefix = "- Parent\n" if nested else ""
+    offset = "  " if nested else ""
+    indent = offset + " " * (len(marker) + 1)
+    suffix = {
+        "outer": "Then run it.",
+        "inside": indent + "Then run it.",
+        "sibling": offset + sibling + " Next",
+        "heading": "# Next",
+        "quote": "> ```\n> quoted\n> ```",
+    }[tail]
+    text = (
+        f"{prefix}{offset}{marker} Install:{gap}"
+        f"{indent}```bash\n{indent}pip install x\n{indent}```\n{suffix}"
+    )
+    elements = partition_md(text=text, languages=[""])
+    owner, code, following = elements[1:] if nested else elements
+    parent_id = elements[0].id if nested else None
+    assert (owner.category, owner.text, owner.metadata.parent_id) == (
+        "ListItem",
+        "Install:",
+        parent_id,
+    )
+    assert (code.category, code.text, code.metadata.parent_id) == (
+        "UncategorizedText",
+        "bash pip install x",
+        owner.id,
+    )
+    assert (following.category, following.text, following.metadata.parent_id) == {
+        "outer": ("NarrativeText", "Then run it.", None),
+        "inside": ("NarrativeText", "Then run it.", owner.id),
+        "sibling": ("ListItem", "Next", parent_id),
+        "heading": ("Title", "Next", None),
+        "quote": ("NarrativeText", "quoted", None),
+    }[tail]
+
+
+def test_moved_fence_boundary_before_quoted_fence():
+    item, code, quote = partition_md(
+        text="- a\n\n  ```\n  x\n  ```\n> ```\n> quoted\n> ```", languages=[""]
+    )
+    assert (code.category, code.text, code.metadata.parent_id) == ("CodeSnippet", "x", item.id)
+    assert (quote.category, quote.text, quote.metadata.parent_id) == (
+        "NarrativeText",
+        "quoted",
+        None,
+    )
+
+
+def test_moved_fence_boundary_returns_to_parent():
+    root, child, first, second, tail = partition_md(
+        text="- root\n  - a\n    ```\n    x\n    ```\n  ```\n  y\n  ```\n- b", languages=[""]
+    )
+    assert child.metadata.parent_id == root.id
+    assert (first.category, first.text, first.metadata.parent_id) == ("CodeSnippet", "x", child.id)
+    assert (second.category, second.text, second.metadata.parent_id) == (
+        "CodeSnippet",
+        "y",
+        root.id,
+    )
+    assert (tail.category, tail.text, tail.metadata.parent_id) == ("ListItem", "b", None)
+
+
+@pytest.mark.parametrize("marker", ["-", "1."])
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("gap", ["\n", "\n\n"])
+@pytest.mark.parametrize("quote", ["> ", "> > "])
+@pytest.mark.parametrize("body", ["x", "# heading", "- literal", "> value"])
+def test_moved_quoted_fence(marker: str, nested: bool, gap: str, quote: str, body: str):
+    prefix = "- root\n  " if nested else ""
+    indent = " " * (2 * nested + len(marker) + 1)
+    start = indent + quote
+    text = f"{prefix}{marker} a{gap}{start}```\n{start}{body}\n{start}```\n{indent}- b"
+    elements = partition_md(text=text, languages=[""])
+    item, code, child = elements[1:] if nested else elements
+    assert item.metadata.parent_id == (elements[0].id if nested else None)
+    assert (code.category, code.text, code.metadata.parent_id) == ("CodeSnippet", body, item.id)
+    assert (child.category, child.text, child.metadata.parent_id) == ("ListItem", "b", item.id)
+
+
+@pytest.mark.parametrize("inside", [True, False])
+@pytest.mark.parametrize("html", [True, False])
+def test_shifted_paragraph_protected_block(inside: bool, html: bool):
+    indent = "  " if inside else ""
+    block = "<pre>quoted code</pre>" if html else "> ```\n> quoted code\n> ```"
+    text = "- a\n\n  para\n" + indent + block.replace("\n", "\n" + indent)
+    item, para, code = partition_md(text=text, languages=[""])
+    assert (para.category, para.text, para.metadata.parent_id) == (
+        "UncategorizedText",
+        "para",
+        item.id,
+    )
+    assert (code.category, code.text, code.metadata.parent_id) == (
+        "CodeSnippet" if html or inside else "NarrativeText",
+        "quoted code",
+        item.id if inside else None,
+    )
+
+
+def test_outer_quoted_fence_after_shifted_paragraph():
+    # A single character can disappear in partition_html; check the intermediate HTML too.
+    _assert_outer_block("para", "> ```\n> q\n> ```")
+
+
+def test_moved_quoted_fence_with_language():
+    item, code, child = partition_md(
+        text="- a\n  > ```py\n  > print(1)\n  > ```\n  - b", languages=[""]
+    )
+    assert (code.category, code.text, code.metadata.parent_id) == (
+        "UncategorizedText",
+        "py print(1)",
+        item.id,
+    )
+    assert child.metadata.parent_id == item.id
+
+
+@pytest.mark.parametrize("marker", ["-", "1."])
+@pytest.mark.parametrize("nested", [False, True])
+def test_table_after_shifted_paragraph(marker: str, nested: bool):
+    prefix = "- root\n  " if nested else ""
+    indent = " " * (2 * nested + len(marker) + 1)
+    rows = ["| key | value |", "|-----|-------|", "| a   | 1     |"]
+    text = f"{prefix}{marker} Option A\n\n{indent}Supported values:\n"
+    elements = partition_md(text=text + "\n".join(indent + row for row in rows), languages=[""])
+    owner, para, table = elements[1:] if nested else elements
+    assert owner.metadata.parent_id == (elements[0].id if nested else None)
+    assert para.text == "Supported values:"
+    assert para.metadata.parent_id == owner.id
+    assert (table.category, table.text, table.metadata.parent_id) == (
+        "Table",
+        "key value a 1",
+        owner.id,
+    )
+    assert table.metadata.text_as_html is not None
+    assert "<td>a</td><td>1</td>" in table.metadata.text_as_html
+
+
+@pytest.mark.parametrize("start", ["  para", "  - b", "  ```\n  x\n  ```"])
+@pytest.mark.parametrize(("underline", "expected"), [("---", "body"), ("===", "=== body")])
+def test_unshifted_sibling_before_underline(start: str, underline: str, expected: str):
+    text = f"- a\n\n{start}\n- c\n{underline}\nbody"
+    root, previous, sibling, tail = partition_md(text=text, languages=[""])
+    assert previous.metadata.parent_id == root.id
+    assert (sibling.category, sibling.text, sibling.metadata.parent_id) == ("ListItem", "c", None)
+    assert (tail.category, tail.text, tail.metadata.parent_id) == (
+        "UncategorizedText",
+        expected,
+        None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("rows", "expected"),
+    [
+        ("| key |\n  |---|\n  | a |", "key a"),
+        ("| key | value |\n  |---|---|\n  | a | 1 |", "key value a 1"),
+    ],
+)
+def test_moved_table_ends_before_outer_text(rows: str, expected: str):
+    owner, para, table, tail = partition_md(
+        text=f"- a\n\n  para\n  {rows}\nThen run it.", languages=[""]
+    )
+    assert para.metadata.parent_id == owner.id
+    assert (table.category, table.text, table.metadata.parent_id) == ("Table", expected, owner.id)
+    assert (tail.text, tail.metadata.parent_id) == ("Then run it.", None)

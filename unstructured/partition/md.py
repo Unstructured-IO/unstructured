@@ -3,13 +3,14 @@ from __future__ import annotations
 import re
 import xml.etree.ElementTree as etree
 from html import escape
-from typing import IO, Any, Optional
+from typing import IO, Any, NamedTuple, Optional
 
 import markdown
 from markdown import util
 from markdown.blockparser import BlockParser
 from markdown.blockprocessors import BlockProcessor, OListProcessor, ReferenceProcessor
 from markdown.extensions import Extension
+from markdown.extensions.tables import TableProcessor
 from markdown.inlinepatterns import InlineProcessor
 from markdown.preprocessors import Preprocessor
 
@@ -19,6 +20,7 @@ from unstructured.file_utils.model import FileType
 from unstructured.partition.common.common import exactly_one
 from unstructured.partition.common.metadata import get_last_modified_date
 from unstructured.partition.html import partition_html
+from unstructured.partition.text_type import is_bulleted_text
 from unstructured.safe_http import safe_get
 from unstructured.telemetry import partition_runtime_telemetry
 
@@ -245,16 +247,32 @@ class _CodeLineFinder(Preprocessor):
 
     def run(self, lines: list[str]) -> list[str]:
         self.code_lines.clear()
+        self.code_lines.update(_bare_line(lines[i]) for i in self.code_indices(lines))
+        return lines
+
+    def code_indices(
+        self,
+        lines: list[str],
+        fence_body: dict[int, int] | None = None,
+        block_starts: dict[int, int] | None = None,
+    ) -> set[int]:
+        indices: set[int] = set()
         # -- what the line is in, outermost first: 0 for a blockquote, otherwise the number of
         # -- columns a list item is indented by --
         containers: list[int] = []
         # -- matches the last line of the code or raw HTML that the line is in --
         end_re: re.Pattern[str] | None = None
+        block_start = -1
+        in_fence = False
         is_after_blank = False
 
-        for line in lines:
+        for i, line in enumerate(lines):
             if not line and is_after_blank:
                 # -- only the first of several blank lines can end a blockquote --
+                # -- keep all blank lines in an open protected block so its indentation is
+                # -- preserved across the entire block --
+                if end_re is not None:
+                    indices.add(i)
                 continue
             is_after_blank = not line
 
@@ -266,14 +284,23 @@ class _CodeLineFinder(Preprocessor):
             if end_re is None:
                 start = self._add_containers(line, start, containers)
                 end_re = self._find_end(line, start)
+                in_fence = end_re is not None and self.FENCE_RE.match(line, start) is not None
                 if end_re is not None:
-                    self.code_lines.add(_bare_line(line))
+                    indices.add(i)
+                    if block_starts is not None:
+                        block_start = i
+                        block_starts[i] = i
                 continue
-            self.code_lines.add(_bare_line(line))
+            indices.add(i)
             if end_re.match(line, start):
+                if in_fence and block_starts is not None:
+                    block_starts[block_start] = i
                 end_re = None
+            elif in_fence and fence_body is not None:
+                # Record where the code starts, after list and quote markers.
+                fence_body[i] = start
 
-        return lines
+        return indices
 
     def _match_containers(self, line: str, containers: list[int]) -> tuple[int, int]:
         """How many of `containers` the line is still in, and where the rest of the line starts."""
@@ -323,6 +350,341 @@ class _CodeLineFinder(Preprocessor):
         else:
             return None
         return None if end_re.match(line, start) else end_re
+
+
+class _OpenItem(NamedTuple):
+    marker: int
+    content: int
+    number: int | None
+
+
+class _NestedListIndenter(Preprocessor):
+    """Indents what is inside a list item by four spaces for each list it is in.
+
+    In CommonMark, and on GitHub, a line belongs to a list item when it is indented as far as the
+    text of that item, which is two spaces for `- ` and three for `1. `. Python-Markdown needs four
+    spaces, so it reads a list that is nested by less as a part of the outer list.
+
+    Only the indentation of lines inside an item changes, and only when it is too small. Lines in
+    `code_lines` stay as they are.
+    """
+
+    ITEM_RE = re.compile(r"(?:[*+-]|(?P<number>\d{1,9})\.)(?P<space>[ ]+)(?=[^ ])")
+    # -- a line like "* * *", which is not a list in a list --
+    BREAK_RE = re.compile(r"([*_-])(?:[ ]*\1){2,}[ ]*$")
+
+    def __init__(self, md: markdown.Markdown, finder: _CodeLineFinder):
+        super().__init__(md)
+        self.finder = finder
+
+    def run(self, lines: list[str]) -> list[str]:
+        # -- Fences and HTML may have been replaced since the first pass. Match
+        # -- by position here, so identical text outside a fence can still nest.
+        fence_body: dict[int, int] = {}
+        block_starts: dict[int, int] = {}
+        code_indices = self.finder.code_indices(lines, fence_body, block_starts)
+        items: list[_OpenItem] = []
+        is_after_blank = True
+        previous_was_item = False
+        previous_was_boundary = False
+        in_quote = False
+        refused_list = False
+        block_end = last_code = -1
+        # -- how far to move the lines of the indented code block that the line is in --
+        code_shift: int | None = None
+        is_moved = False
+        # -- whether it is in a paragraph after the first one of an item, and that one was moved --
+        is_moved_text = False
+        # -- the indentation of the first line since the last blank one, if that line was moved --
+        block_indent = 0
+        indented: list[str] = []
+
+        table_shift = table_end = rows_end = 0
+        last_unbordered = -1
+        row_indent = ""
+        protected_shift = 0
+        literal_end = -1
+        processors = self.md.parser.blockprocessors
+        for i, line in enumerate(lines):
+            if i <= literal_end:
+                continue
+            if i < table_end:
+                indented.append(" " * table_shift + line)
+                continue
+            if i == table_end and table_shift and line.strip():
+                indented.append("")
+                is_after_blank = True
+            text = line.lstrip(" ")
+            column = len(line) - len(text)
+            # Adjacent fences can have different owners. End the moved block before
+            # Python-Markdown consumes the next line as a lazy continuation of it.
+            if protected_shift and (i not in code_indices or i in block_starts):
+                if text and not is_after_blank:
+                    indented.append("")
+                    is_after_blank = True
+                protected_shift = 0
+            # A moved item, like a moved paragraph, can absorb an outer block.
+            after_shift = not is_after_blank and (block_indent > 0 or is_moved_text)
+            item_table = bool(items and is_moved_text and column == items[-1].content)
+            # A table consumes every row up to the blank, even a row starting with "- ".
+            if (
+                "|" in line
+                and (column < 4 or item_table)
+                and i + 1 < len(lines)
+                and i not in code_indices
+                and "table" in processors
+                and lines[i + 1].strip()
+                and (not item_table or lines[i + 1].startswith(" " * column))
+            ):
+                # Only single-column tables require a pipe border on every body row.
+                # Scan the block once and represent any offending suffix by one plain
+                # row, rather than joining the whole suffix for every possible header.
+                # A dedented line ends an item table and cannot invalidate its borders.
+                indent = " " * column if item_table else ""
+                if i >= rows_end or indent != row_indent:
+                    row_indent = indent
+                    last_unbordered = -1
+                    rows_end = i
+                    while (
+                        rows_end < len(lines)
+                        and lines[rows_end].startswith(indent)
+                        and (row := lines[rows_end].strip(" "))
+                    ):
+                        if not row.startswith("|") and not TableProcessor.RE_END_BORDER.search(row):
+                            last_unbordered = rows_end
+                        rows_end += 1
+                sample = line + "\n" + lines[i + 1]
+                if item_table:
+                    sample = text + "\n" + lines[i + 1][column:]
+                if last_unbordered > i + 1:
+                    sample += "\nx"
+                if processors["table"].test(etree.Element("div"), sample):
+                    table_shift = 0
+                    if item_table:
+                        # Keep the table with its paragraph, not in the paragraph.
+                        table_shift = max(0, 4 * len(items) - column)
+                        table_end = rows_end
+                        indented.extend(["", " " * table_shift + line])
+                        is_moved_text = False
+                        continue
+                    if after_shift and column == 0:
+                        indented.append("")
+                    table_end = rows_end
+                    items.clear()
+                    code_shift = None
+                    indented.append(line)
+                    continue
+
+            # The HTML preprocessor leaves the original indentation on a separate line.
+            placeholder = markdown.util.HTML_PLACEHOLDER_RE.fullmatch(line)
+            if placeholder and items and i and lines[i - 1] and not lines[i - 1].strip():
+                indented[-1] = ""
+                column = len(lines[i - 1])
+                line = " " * column + line
+            if text and (i in code_indices or placeholder):
+                if i in block_starts or placeholder:
+                    leaves_item = bool(items) and column < items[-1].content
+                    while items and column < items[-1].content:
+                        items.pop()
+                    protected_shift = max(0, 4 * len(items) - column)
+                    if not is_after_blank and (protected_shift or (after_shift and leaves_item)):
+                        indented.append("")
+                if protected_shift:
+                    # After stripping the list indentation, the block parser would read
+                    # comments and underlines as headings. Keep the moved fence body literal.
+                    # Strip only the quote levels on the opening fence. Additional
+                    # markers on a body line are literal code.
+                    opening = column
+                    while match := self.finder.QUOTE_RE.match(line, opening):
+                        opening = match.end()
+                    if block_starts.get(i, i) > i and re.fullmatch(
+                        r"`{3,}[ ]*|~{3,}[ ]*", line[opening:]
+                    ):
+                        # Bare fences otherwise become inline code, losing single-character
+                        # snippets when the HTML partitioner discards short paragraphs.
+                        literal_end = block_starts[i]
+                        body = "\n".join(
+                            row[fence_body.get(j, 0) :]
+                            if opening > column
+                            else row[min(column, len(row) - len(row.lstrip(" "))) :]
+                            for j, row in enumerate(lines[i + 1 : literal_end], i + 1)
+                        )
+                        html = f"<pre><code>{escape(body, quote=False)}</code></pre>"
+                        line = line[:opening] + self.md.htmlStash.store(html)
+                    elif i in fence_body:
+                        # A new paragraph starting with a bullet would still be classified as
+                        # a list item by partition_html. Keep it with the preceding code.
+                        if is_after_blank and is_bulleted_text(text):
+                            while indented and not indented[-1].strip():
+                                indented.pop()
+                        start = max(column, fence_body[i])
+                        line = line[:start] + self.md.htmlStash.store(
+                            escape(line[start:], quote=False)
+                        )
+                    line = " " * protected_shift + line
+                    column += protected_shift
+                    code_shift = None
+            # -- A quoted fence also starts a quote, even though we leave its lines alone.
+            if self.finder.QUOTE_RE.match(line):
+                in_quote = True
+            elif not text:
+                in_quote = False
+            if not text or i in code_indices or placeholder:
+                if text and column < 4 * len(items):
+                    # -- Python-Markdown reads this line outside of the list, which ends the list --
+                    items.clear()
+                is_after_blank = not text
+                previous_was_item = False
+                previous_was_boundary = bool(text)
+                refused_list = False
+                is_moved_text = bool(text and protected_shift)
+                indented.append(line)
+                continue
+
+            is_rule = self.BREAK_RE.match(text) is not None
+            is_underline = (
+                column == 0 and not is_after_blank and re.fullmatch(r"[=-]+[ ]*", text) is not None
+            )
+            boundary = (
+                (column == 0 and text.startswith("#"))
+                or is_underline
+                or is_rule
+                or re.match(r"#{1,6}(?: |$)|>", text)
+            )
+            # A blank inserted before a nested item separates it for Python-Markdown,
+            # but does not make it the first line of a heading in the source.
+            after_inserted_blank = (
+                is_underline and i >= 2 and lines[i - 2].strip() != "" and not indented[-2].strip()
+            )
+            is_shifted_setext = after_shift and is_underline and i >= 2 and not lines[i - 2].strip()
+            if after_inserted_blank or (
+                after_shift
+                and column == 0
+                and (text.startswith(("#", ">")) or (is_rule and not is_shifted_setext))
+            ):
+                indented.append("")
+                is_after_blank = True
+            if boundary:
+                refused_list = False
+                # -- Python-Markdown only recognizes hash headings at column zero.
+                if is_rule or (column == 0 and not text.startswith(">")):
+                    in_quote = False
+            # -- Without a blank line, Python-Markdown keeps a lazy continuation in the
+            # -- blockquote. It cannot parent the next block outside the quote.
+            item = None if boundary or in_quote else self.ITEM_RE.match(text)
+            number = int(item["number"]) if item and item["number"] is not None else None
+            # -- Only a sibling of an ordered item can continue with e.g. "2.".
+            # -- Otherwise a wrapped year would lose its digits to list numbering.
+            if item and not is_after_blank:
+                starts_list = bool(items) or bool(_LIST_START_RE.match(line))
+                if number is not None and not text.startswith("1. "):
+                    # -- a moved paragraph followed by a nonsequential number can be a wrapped
+                    # -- sentence; do not insert a blank line that would turn it into a list item.
+                    starts_list = any(
+                        entry.marker == column
+                        and entry.number is not None
+                        and (not is_moved_text or number == entry.number + 1)
+                        for entry in items
+                    )
+                if (
+                    not items
+                    and not previous_was_boundary
+                    and starts_list
+                    and self.finder.code_lines
+                ):
+                    # -- The after-text splitter refuses a suffix containing a code line.
+                    # -- Cache the last such line up to the next blank, even across headings.
+                    if i >= block_end:
+                        block_end = i
+                        while block_end < len(lines) and lines[block_end].strip():
+                            if _bare_line(lines[block_end]) in self.finder.code_lines:
+                                last_code = block_end
+                            block_end += 1
+                    # -- Once refused, subsequent markers in the same paragraph stay text.
+                    refused_list = refused_list or i <= last_code
+                    starts_list = not refused_list
+                if not starts_list:
+                    item = None
+            is_sibling = False
+            if item or is_after_blank or boundary:
+                while items and column < items[-1].content:
+                    previous = items.pop()
+                    is_sibling = item is not None and previous.marker == column
+
+            needed = 4 * len(items)
+            if (
+                items
+                and not is_sibling
+                and column >= items[-1].content + 4
+                and (is_after_blank or code_shift is not None)
+            ):
+                if code_shift is None:
+                    code_shift = max(0, needed + 4 - column)
+                indented.append(" " * code_shift + line)
+            else:
+                if (
+                    item
+                    and not is_after_blank
+                    and (code_shift is not None or is_moved_text or needed < block_indent)
+                ):
+                    # -- Separate the item from the preceding code, paragraph or deeper list. --
+                    indented.append("")
+                    is_after_blank = True
+                code_shift = None
+                if (
+                    is_rule
+                    and column < needed
+                    and not is_after_blank
+                    and (previous_was_item or not is_moved)
+                ):
+                    # -- Start a block inside the item so the rule and what follows move together.
+                    # -- Keep a setext underline attached to an already moved paragraph.
+                    indented.append("")
+                    is_after_blank = True
+                # -- a line that goes on with a paragraph is moved only when its paragraph is --
+                is_moved = (
+                    bool(items)
+                    and items[-1].content <= column < needed
+                    and (item is not None or is_after_blank or is_moved)
+                )
+                # -- A lazy or already-indented continuation is still part of the paragraph
+                # -- that moved. Separate its next item even if the last line did not move.
+                if item or boundary:
+                    is_moved_text = False
+                elif is_after_blank:
+                    is_moved_text = is_moved
+                if is_after_blank:
+                    block_indent = needed if is_moved or is_sibling else 0
+                if is_moved:
+                    shift = needed - column
+                    if text.startswith("#") and not re.match(r"#{1,6}(?: |$)", text):
+                        # -- One extra space keeps literal hashes out of the heading processor,
+                        # -- including within a wrapped inline-code span.
+                        shift += 1
+                    line = " " * shift + line
+                indented.append(line)
+                # -- Without a blank, a marker in the next four-column band can start a
+                # -- nested list. Remember its column so a loose sibling is not treated as code.
+                if item and column < needed + 4:
+                    # -- after more than four spaces, the item starts with indented code --
+                    space = len(item["space"])
+                    content = column + item.end() - (space - 1 if space > 4 else 0)
+                    items.append(_OpenItem(column, content, number))
+            is_after_blank = False
+            previous_was_item = item is not None
+            previous_was_boundary = bool(boundary)
+
+            # Keep the underline attached, but separate the following outer text.
+            if (
+                is_shifted_setext
+                and i + 1 < len(lines)
+                and lines[i + 1].strip()
+                and not lines[i + 1].startswith("    ")
+            ):
+                indented.append("")
+                is_after_blank = True
+
+        return indented
 
 
 class _ListOrTableAfterTextProcessor(BlockProcessor):
@@ -401,12 +763,15 @@ class _ListOrTableAfterTextProcessor(BlockProcessor):
 
 
 class _ListOrTableAfterTextExtension(Extension):
-    """Recognizes a list or a table that has no blank line before it."""
+    """Recognizes a list or a table that has no blank line before it, and a list in a list."""
 
     def extendMarkdown(self, md: markdown.Markdown) -> None:
         code_lines: set[str] = set()
         # -- after line endings and tabs are normalized (30), before `fenced_code` (25) --
-        md.preprocessors.register(_CodeLineFinder(md, code_lines), "code_line_finder", 26)
+        finder = _CodeLineFinder(md, code_lines)
+        md.preprocessors.register(finder, "code_line_finder", 26)
+        # -- after `fenced_code` (25) and raw HTML (20) took their lines out of the document --
+        md.preprocessors.register(_NestedListIndenter(md, finder), "nested_list_indenter", 15)
         # -- just before the paragraph processor (10) --
         md.parser.blockprocessors.register(
             _ListOrTableAfterTextProcessor(md.parser, code_lines), "list_or_table_after_text", 12
