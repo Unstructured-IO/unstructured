@@ -13,8 +13,8 @@ from unstructured.nlp.english_words import ENGLISH_WORDS
 from unstructured.nlp.patterns import (
     EMAIL_ADDRESS_PATTERN_RE,
     ENDS_IN_PUNCT_RE,
+    LEADING_BULLET_RE,
     NUMBERED_LIST_RE,
-    UNICODE_BULLETS_RE,
     US_CITY_STATE_ZIP_RE,
     US_PHONE_NUMBERS_RE,
 )
@@ -244,7 +244,7 @@ def is_nlp_candidate(text: str) -> bool:
 
 def is_bulleted_text(text: str) -> bool:
     """Checks to see if the section of text is part of a bulleted list."""
-    return UNICODE_BULLETS_RE.match(text.strip()) is not None
+    return LEADING_BULLET_RE.match(text.strip()) is not None
 
 
 def contains_us_phone_number(text: str) -> bool:

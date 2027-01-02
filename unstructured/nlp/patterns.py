@@ -101,6 +101,14 @@ UNICODE_BULLETS_RE = re.compile(
     f"(?:(?:{UNAMBIGUOUS_BULLETS_PATTERN})|(?:(?:(?<=\\n)|\\A){QUALIFIED_AMBIGUOUS_BULLET}))"
     f"(?!{BULLETS_PATTERN})",
 )
+# A "*" that opens emphasis, as in "*Note:* the store is closed", which is how mail clients write
+# bold in plain text. It touches the text after it, and the closing "*" touches the text before it
+# and has no word character after it. The emphasis can wrap onto the next line, but a blank line
+# ends it. "* item", "*item" and "*p = 2 * 3" don't match.
+EMPHASIS_PATTERN = r"\*(?![\s*])(?:(?!\n\s*\n)[^*])+(?<!\s)\*(?![\w*])"
+EMPHASIS_RE = re.compile(EMPHASIS_PATTERN)
+# The bullet at the start of a text, for use with `.match()`.
+LEADING_BULLET_RE = re.compile(f"(?!{EMPHASIS_PATTERN})(?:{UNICODE_BULLETS_RE.pattern})")
 # zero-width positive lookahead so bullet characters will not be removed when using
 # .split(). Retained for backwards compatibility; prefer BULLET_SPLIT_RE_0W, which does
 # not split hyphenated values.

@@ -16,6 +16,8 @@ from unstructured.nlp.patterns import (
     BULLETS_PATTERN,
     DOUBLE_PARAGRAPH_PATTERN_RE,
     E_BULLET_PATTERN,
+    EMPHASIS_RE,
+    LEADING_BULLET_RE,
     LINE_BREAK_RE,
     PARAGRAPH_PATTERN,
     PARAGRAPH_PATTERN_RE,
@@ -44,12 +46,11 @@ def clean_bullets(text: str) -> str:
     -------
     ●  This is an excellent point! -> This is an excellent point!
     """
-    search = UNICODE_BULLETS_RE.match(text)
+    search = LEADING_BULLET_RE.match(text)
     if search is None:
         return text
 
-    cleaned_text = UNICODE_BULLETS_RE.sub("", text, 1)
-    return cleaned_text.strip()
+    return text[search.end() :].strip()
 
 
 def clean_ordered_bullets(text) -> str:
@@ -131,6 +132,42 @@ def group_bullet_paragraph(paragraph: str) -> list[str]:
         if bullet:
             clean_paragraphs.append(paragraph_pattern_re.sub(" ", bullet))
     return clean_paragraphs
+
+
+def _group_emphasis_paragraph(paragraph: str) -> list[str]:
+    """Join the wrapped lines of a paragraph that starts with emphasis, such as "*Note:* ...".
+
+    A line that starts with emphasis or with a bullet starts a new paragraph, and so does the line
+    after one that is emphasis as a whole, such as the heading "*Action items*".
+    """
+    groups: list[list[str]] = []
+    asterisks = 0
+    for line in paragraph.strip().split("\n"):
+        text = line.strip()
+        if (
+            not groups
+            # -- counting first keeps this linear: a group is joined at most once --
+            or (
+                asterisks == 2
+                and groups[-1][-1].rstrip().endswith("*")
+                and EMPHASIS_RE.fullmatch("\n".join(groups[-1]).strip())
+            )
+            or UNICODE_BULLETS_RE.match(text)
+            or E_BULLET_PATTERN.match(text)
+        ):
+            groups.append([])
+            asterisks = 0
+        groups[-1].append(line)
+        asterisks += line.count("*")
+
+    paragraphs: list[str] = []
+    for group in groups:
+        text = "\n".join(group)
+        if LEADING_BULLET_RE.match(text.strip()) or E_BULLET_PATTERN.match(text.strip()):
+            paragraphs.extend(group_bullet_paragraph(text))
+        else:
+            paragraphs.append(re.sub(PARAGRAPH_PATTERN, " ", text))
+    return paragraphs
 
 
 # -- the glyphs that start the items of a list after its lead-in line; "-", "*" and "·" are not
@@ -215,12 +252,19 @@ def _rejoin_lines_cut_at_a_symbol(pieces: list[str]) -> list[str]:
     delimiter between two texts at the odd ones. A symbol is inside a line when text other than
     bullet glyphs stands before it in the same line or inline item. Every other cut stays: at a line
     break, at another bullet glyph, and at a symbol that starts a line or an item, also in a run of
-    them such as "* * *".
+    them such as "* * *". A "*" that opens emphasis, such as "*Note:* ...", goes back to its text.
     """
     # -- fragments are joined once at the end, so a line with many symbols takes linear time --
     rejoined: list[list[str]] = []
     follows_text = False
-    for delimiter, text in zip(["", *pieces[1::2]], pieces[::2]):
+    for idx, (delimiter, text) in enumerate(zip(["", *pieces[1::2]], pieces[::2])):
+        # -- emphasis ends at the next "*", so the pieces up to the one after that are enough --
+        if (
+            delimiter == "*"
+            and not follows_text
+            and EMPHASIS_RE.match("".join(pieces[2 * idx - 1 : 2 * idx + 3]))
+        ):
+            delimiter, text = "", delimiter + text
         *earlier, last = _LINE_OR_ITEM_START_RE.split(text)
         if not (follows_text and delimiter in _SYMBOL_BULLETS):
             rejoined += [[delimiter], [text]]
@@ -328,6 +372,9 @@ def group_broken_paragraphs(
         # -- the separator before a paragraph includes the indent of its first line --
         first_indent = separator.rpartition("\n")[2]
 
+        if EMPHASIS_RE.match(stripped_par):
+            clean_paragraphs.extend(_group_emphasis_paragraph(paragraph))
+            continue
         if UNICODE_BULLETS_RE.match(stripped_par) or E_BULLET_PATTERN.match(stripped_par):
             clean_paragraphs.extend(group_bullet_paragraph(paragraph))
             continue
