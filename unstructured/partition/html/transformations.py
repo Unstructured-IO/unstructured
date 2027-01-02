@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Sequence, Type
 
-from bs4 import BeautifulSoup, Comment, Tag
+from bs4 import BeautifulSoup, Comment, NavigableString, PageElement, Tag
 
 from unstructured.documents import elements, ontology
 from unstructured.documents.html_sanitization import sanitize_attributes
@@ -490,6 +490,50 @@ def remove_tags_from_html_content(html_content: str, tags: Sequence[str]) -> str
     return str(soup)
 
 
+def _would_join_text(left: PageElement | None, right: PageElement | None) -> bool:
+    """True when `left` and `right` are text with no whitespace where they would meet."""
+    return (
+        isinstance(left, NavigableString)
+        and isinstance(right, NavigableString)
+        and not left[-1:].isspace()
+        and not right[:1].isspace()
+    )
+
+
+def _is_empty_tag(tag: Tag) -> bool:
+    """True when `tag` has no attributes, no child tags and no text other than whitespace."""
+    return not tag.attrs and not tag.find() and not tag.get_text(strip=True)
+
+
+def _unwrap_div(div: Tag, empty_spans: set[int]) -> None:
+    """Unwrap `div`, adding a space where its text would otherwise run into a neighbour's.
+
+    Without the space, `<div>10</div><div>20</div>` becomes "1020". Comments and empty spans are
+    dropped from the output, so the nodes around them end up touching. `empty_spans` has their ids.
+    """
+
+    def skip_dropped(node: PageElement | None, direction: str) -> PageElement | None:
+        while isinstance(node, Comment) or id(node) in empty_spans:
+            node = getattr(node, direction)
+        return node
+
+    before = skip_dropped(div.previous_sibling, "previous_sibling")
+    first = skip_dropped(div.contents[0] if div.contents else None, "next_sibling")
+    last = skip_dropped(div.contents[-1] if div.contents else None, "previous_sibling")
+    after = None
+    # -- only look behind the div when there is text to join, a run of dropped nodes can be long --
+    if isinstance(last, NavigableString) or (first is None and isinstance(before, NavigableString)):
+        after = skip_dropped(div.next_sibling, "next_sibling")
+
+    pad_start = _would_join_text(before, after if first is None else first)
+    pad_end = _would_join_text(last, after)
+    if pad_start:
+        div.insert(0, " ")
+    if pad_end:
+        div.append(" ")
+    div.unwrap()
+
+
 def remove_empty_divs_from_html_content(html_content: str) -> str:
     """Unwrap `<div>` tags without attributes and drop HTML comments while re-serializing.
 
@@ -498,9 +542,10 @@ def remove_empty_divs_from_html_content(html_content: str) -> str:
     """
     soup = BeautifulSoup(html_content, "html.parser")
     divs = soup.find_all("div")
+    empty_spans = {id(span) for span in soup.find_all("span") if _is_empty_tag(span)}
     for div in reversed(divs):
         if not div.attrs:
-            div.unwrap()
+            _unwrap_div(div, empty_spans)
     return soup.decode(
         iterator=(node for node in soup.descendants if not isinstance(node, Comment))
     )
@@ -514,17 +559,16 @@ def remove_empty_tags_from_html_content(html_content: str) -> str:
         if tag.name not in (*HEADING_TAGS, "p", "span", "div"):
             return False
 
-        if tag.find():
-            return False
-
-        if tag.attrs:
-            return False
-
-        return bool(not tag.get_text(strip=True))
+        return _is_empty_tag(tag)
 
     def remove_empty_tags(soup):
-        for tag in soup.find_all():
-            if is_empty(tag):
+        empty_tags = [tag for tag in soup.find_all() if is_empty(tag)]
+        # -- spans go first, so that a block next to one sees the text behind it --
+        for tag in sorted(empty_tags, key=lambda tag: tag.name != "span"):
+            # -- an empty block still separates the text before it from the text after it --
+            if tag.name != "span" and _would_join_text(tag.previous_sibling, tag.next_sibling):
+                tag.replace_with(" ")
+            else:
                 tag.decompose()
 
     remove_empty_tags(soup)

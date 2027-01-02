@@ -272,6 +272,28 @@ def test_an_unclosed_html_comment_does_not_raise_and_keeps_the_text_before_it():
     assert any((e.text or "").startswith("Hi") for e in elements)
 
 
+@pytest.mark.parametrize(
+    ("body", "expected_text"),
+    [
+        (
+            "<table><tr><th><div>Unit</div><div>Price</div></th>"
+            "<td><div>10</div><div>20</div></td></tr></table>",
+            "Unit Price 10 20",
+        ),
+        ("<ul><li><div>Name</div><div>Role</div></li></ul>", "Name Role"),
+        ("<div>First block.</div><div>Second block.</div>", "First block. Second block."),
+        ("<div>First block.</div><p></p><div>Second block.</div>", "First block. Second block."),
+        ("<ul><li><div>Name<span></span></div><div>Role</div></li></ul>", "Name Role"),
+    ],
+)
+def test_v2_parser_keeps_the_text_of_adjacent_divs_apart(body: str, expected_text: str):
+    html = f'<div class="Page">{body}</div>'
+
+    elements = partition_html(text=html, html_parser_version="v2", unique_element_ids=False)
+
+    assert [e.text for e in elements if e.text] == [expected_text]
+
+
 @pytest.mark.parametrize("skip_headers_and_footers", [True, False])
 def test_v2_parser_can_skip_headers_and_footers(skip_headers_and_footers: bool):
     html = (
