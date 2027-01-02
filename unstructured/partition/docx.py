@@ -20,6 +20,7 @@ from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.opc.parts.coreprops import CorePropertiesPart
 from docx.oxml import OxmlElement
 from docx.oxml import parser as docx_oxml_parser
+from docx.oxml.exceptions import XmlchemyError
 from docx.oxml.ns import nsmap, qn
 from docx.oxml.table import CT_Row, CT_Tbl, CT_Tc
 from docx.oxml.text.hyperlink import CT_Hyperlink
@@ -566,6 +567,8 @@ class _DocxPartitioner:
         self._table_grid_cells_remaining = env_config.DOCX_TABLE_MAX_CELLS
         # -- paragraph-style name by style-id, see `._style_name()` --
         self._style_names: dict[str | None, str] = {}
+        # -- whether a run or paragraph style is bold or italic, see `._style_sets()` --
+        self._style_emphasis: dict[tuple[type, str | None, str], bool] = {}
         # -- True right after a table whose last row is split across pages, see
         # -- `_table_page_breaks()` --
         self._follows_split_row = False
@@ -1187,8 +1190,46 @@ class _DocxPartitioner:
                     if r.getparent() is p:
                         raise
                     continue
+                if enabled is None:
+                    enabled = self._is_emphasized_by_character_style(run, paragraph, attribute)
                 if enabled:
                     yield {"text": text, "tag": tag}
+
+    def _is_emphasized_by_character_style(
+        self, run: Run, paragraph: Paragraph, attribute: str
+    ) -> bool:
+        """True when a character style like "Strong" or "Emphasis" makes `run` bold or italic.
+
+        `attribute` is "bold" or "italic". Both are toggles in Word, so such a style has the
+        opposite effect in a paragraph whose own style is already bold or italic. A style that
+        cannot be read adds no emphasis.
+        """
+        try:
+            return (
+                run._r.style is not None
+                and self._style_sets(run, attribute)
+                and not self._style_sets(paragraph, attribute)
+            )
+        except (InvalidXmlError, XmlchemyError):
+            return False
+
+    def _style_sets(self, item: Run | Paragraph, attribute: str) -> bool:
+        """True when the style of `item` makes its text bold or italic, as `attribute` says.
+
+        The nearest style in the chain that has a value for it decides.
+        """
+        style_id = item._r.style if isinstance(item, Run) else item._p.style
+        key = (type(item), style_id, attribute)
+        if key not in self._style_emphasis:
+            value: bool | None = None
+            seen: set[str] = set()
+            style: Any = item.style
+            while style is not None and value is None and style.style_id not in seen:
+                seen.add(style.style_id)
+                value = getattr(style.font, attribute)
+                style = style.base_style
+            self._style_emphasis[key] = bool(value)
+        return self._style_emphasis[key]
 
     def _iter_paragraph_images(self, paragraph: Paragraph) -> Iterator[Image]:
         """Generate `Image` element for each picture shape in `paragraph` when so configured."""
