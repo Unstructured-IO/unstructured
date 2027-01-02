@@ -406,6 +406,182 @@ def test_partition_md_recognizes_a_table_right_after_a_line_of_text(table: str):
     )
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("1) Wash\n2) Cut\n3) Eat", [("Wash", 1), ("Cut", 1), ("Eat", 1)]),
+        ("1) Wash\n\n2) Cut", [("Wash", 1), ("Cut", 1)]),
+        ("1) Wash\n   twice\n2) Cut", [("Wash twice", 1), ("Cut", 1)]),
+        ("   1) Wash\n   2) Cut", [("Wash", 1), ("Cut", 1)]),
+        (
+            "1) Food\n   1) Wash\n   2) Cut\n2) Drink",
+            [("Food", 1), ("Wash", 2), ("Cut", 2), ("Drink", 1)],
+        ),
+        ("1) Wash\n    - the pan\n2) Cut", [("Wash", 1), ("the pan", 2), ("Cut", 1)]),
+        (
+            "- Food\n    1) Wash\n    2) Cut\n- Drink",
+            [("Food", 1), ("Wash", 2), ("Cut", 2), ("Drink", 1)],
+        ),
+        ("1. Food\n    1) Wash\n    2) Cut", [("Food", 1), ("Wash", 2), ("Cut", 2)]),
+    ],
+)
+def test_partition_md_recognizes_a_numbered_list_with_parentheses(
+    text: str, expected: list[tuple[str, int]]
+):
+    elements = partition_md(text=text, languages=[""])
+
+    assert {e.category for e in elements} == {"ListItem"}
+    assert [(e.text, e.metadata.category_depth) for e in elements] == expected
+
+
+@pytest.mark.parametrize("intro", ["", "Hotels:\n"])
+def test_partition_md_keeps_a_wrapped_year_in_a_parenthesis_list(intro: str):
+    text = intro + "1) The hotel (finished in\n   2024) has nine floors.\n2) Next"
+    elements = partition_md(text=text, languages=[""])
+
+    assert [e.text for e in elements if e.category == "ListItem"] == [
+        "The hotel (finished in 2024) has nine floors.",
+        "Next",
+    ]
+
+
+@pytest.mark.parametrize("intro", ["", "Menu:\n"])
+def test_partition_md_keeps_a_wrapped_year_in_a_nested_parenthesis_list(intro: str):
+    text = (
+        intro + "1) Food\n   1) The hotel (finished in\n"
+        "      2024) has nine floors.\n   2) Next\n2) Drink"
+    )
+    elements = partition_md(text=text, languages=[""])
+
+    assert [(e.text, e.metadata.category_depth) for e in elements if e.category == "ListItem"] == [
+        ("Food", 1),
+        ("The hotel (finished in 2024) has nine floors.", 2),
+        ("Next", 2),
+        ("Drink", 1),
+    ]
+
+
+def test_partition_md_recognizes_a_numbered_list_with_parentheses_after_a_line_of_text():
+    intro, *items = partition_md(text="Steps:\n1) Wash\n2) Eat", languages=[""])
+
+    assert intro.text == "Steps:"
+    assert [(e.category, e.text) for e in items] == [("ListItem", "Wash"), ("ListItem", "Eat")]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The hotel (finished in\n2024) has nine floors.",
+        "- The hotel (finished in\n  2024) has nine floors.",
+        "1. The hotel (finished in\n    2024) has nine floors.",
+    ],
+)
+def test_partition_md_keeps_a_wrapped_line_that_starts_with_a_number_and_a_parenthesis(text: str):
+    (element,) = partition_md(text=text, languages=[""])
+
+    assert element.text == "The hotel (finished in 2024) has nine floors."
+
+
+@pytest.mark.parametrize("intro", ["", "Summary:\n"])
+@pytest.mark.parametrize("number", ["1", "2"])
+@pytest.mark.parametrize("indent", ["", " ", "  ", "   ", "    "])
+def test_partition_md_preserves_a_table_after_a_parenthesis_list(
+    intro: str, number: str, indent: str
+):
+    table_text = "\n".join(
+        indent + row for row in ["| Metric | Value |", "| --- | --- |", "| A | 1 |"]
+    )
+    text = intro + f"{number}) Results\n{table_text}"
+    *before, table = partition_md(text=text, languages=[""])
+
+    assert before[-1].text.endswith("Results")
+    assert table.category == "Table"
+    assert table.metadata.text_as_html == (
+        "<table><thead><tr><th>Metric</th><th>Value</th></tr></thead>"
+        "<tbody><tr><td>A</td><td>1</td></tr></tbody></table>"
+    )
+
+
+@pytest.mark.parametrize("intro", ["", "Steps:\n"])
+@pytest.mark.parametrize(
+    ("indent", "depth"), [("", 1), (" ", 1), ("  ", 1), ("   ", 2), ("    ", 2)]
+)
+def test_partition_md_preserves_a_dot_list_after_a_parenthesis_item(
+    intro: str, indent: str, depth: int
+):
+    text = intro + f"1) Setup\n{indent}1. Install\n{indent}2. Run"
+    elements = partition_md(text=text, languages=[""])
+
+    assert [(e.text, e.metadata.category_depth) for e in elements if e.category == "ListItem"] == [
+        ("Setup", 1),
+        ("Install", depth),
+        ("Run", depth),
+    ]
+
+
+@pytest.mark.parametrize("body", ["1. [docs]: https://example.com", "~~~\n1. step\n~~~"])
+def test_parenthesis_list_does_not_split_definitions_or_code(body: str):
+    elements = partition_md(text="1) See\n" + body, extensions=["tables"], languages=[""])
+
+    assert "1. " in " ".join(e.text for e in elements)
+    assert len([e for e in elements if e.category == "ListItem"]) == 1
+
+
+@pytest.mark.parametrize("prefix", ["See\n- ", "See\n1. ", "1) See\n1. "])
+def test_partition_md_keeps_a_wrapped_link_definition_in_an_apparent_list(prefix: str):
+    elements = partition_md(
+        text=prefix + "[the user\n  guide]: https://example.com", languages=[""]
+    )
+
+    assert len(elements) == 1
+    assert "[the user guide]: https://example.com" in elements[0].text
+
+
+@pytest.mark.parametrize("intro", ["", "Summary:\n"])
+@pytest.mark.parametrize("indent", ["   ", "    "])
+def test_partition_md_ends_a_table_before_the_next_parenthesis_item(intro: str, indent: str):
+    table = "\n".join(indent + row for row in ["| A | B |", "| - | - |", "| 1 | 2 |"])
+    elements = partition_md(text=intro + f"1) Results\n{table}\n2) Next\n", languages=[""])
+
+    assert [(e.category, e.text) for e in elements[-3:]] == [
+        ("ListItem", "Results"),
+        ("Table", "A B 1 2"),
+        ("ListItem", "Next"),
+    ]
+
+
+def test_blank_line_separates_a_list_item_with_a_pipe_from_a_table():
+    elements = partition_md(
+        text="1) Schedule\n| Step | Owner |\n| --- | --- |\n1) Wash | Ann\n\n2) Use a | b",
+        languages=[""],
+    )
+
+    assert [(e.category, e.text) for e in elements[-2:]] == [
+        ("Table", "Step Owner 1) Wash Ann"),
+        ("ListItem", "Use a | b"),
+    ]
+
+
+@pytest.mark.parametrize("intro", ["", "Tasks:\n"])
+@pytest.mark.parametrize("indent", ["", " ", "  ", "   ", "    "])
+@pytest.mark.parametrize(
+    "header", [("Step | Owner", "--- | ---"), ("| Step | Owner |", "| --- | --- |")]
+)
+def test_partition_md_keeps_numbered_cells_in_a_table(
+    intro: str, indent: str, header: tuple[str, str]
+):
+    rows = [*header, "1) Wash | Ann", "2) Cut | Bob"]
+    table = "\n".join(indent + row for row in rows)
+    elements = partition_md(text=intro + f"1) Schedule\n{table}\n2) Next", languages=[""])
+
+    assert [(e.category, e.text) for e in elements[-3:]] == [
+        ("ListItem", "Schedule"),
+        ("Table", "Step Owner 1) Wash Ann 2) Cut Bob"),
+        ("ListItem", "Next"),
+    ]
+    assert "<td>1) Wash</td><td>Ann</td>" in elements[-2].metadata.text_as_html
+
+
 def test_partition_md_recognizes_several_lists_and_tables_after_text():
     text = (
         "Fruit:\n- apple\n- pear\n\n"
@@ -1261,6 +1437,37 @@ def test_partition_fenced_code():
     assert elements[4].text == expected_xml
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("The price is ~~20~~ 15 euros.", "The price is 20 15 euros."),
+        ("~~Buy milk~~", "Buy milk"),
+        ("~~See the **old** plan~~", "See the old plan"),
+        ("See the **~~old~~ new** plan", "See the old new plan"),
+        ("~~two\nlines~~", "two lines"),
+        ("- ~~Buy milk~~", "Buy milk"),
+        # -- these are not struck through on GitHub either --
+        ("from ~~ 5 to ~~ 6 euros", "from ~~ 5 to ~~ 6 euros"),
+        ("about ~~5 euros", "about ~~5 euros"),
+        ("a ~~~b~~~ c", "a ~~~b~~~ c"),
+        ("Write `~~old~~` for that.", "Write ~~old~~ for that."),
+    ],
+)
+def test_partition_md_reads_strikethrough(text: str, expected: str):
+    (element,) = partition_md(text=text)
+    assert element.text == expected
+
+
+def test_partition_md_reads_strikethrough_in_a_table_cell():
+    (table,) = partition_md(text="| Item | Price |\n|---|---|\n| Desk | ~~20~~ 15 |\n")
+    assert table.text == "Item Price Desk 20 15"
+
+
+def test_partition_md_can_skip_strikethrough():
+    (element,) = partition_md(text="The price is ~~20~~ 15 euros.", skip_strikethrough=True)
+    assert element.text == "The price is 15 euros."
+
+
 def test_partition_md_custom_extensions_parameter():
     """User can override markdown extensions via `extensions` kwarg (fixes #4006)."""
     text = """```bash
@@ -1609,6 +1816,38 @@ def test_partition_md_keeps_words_and_numbers_whole_in_table_cells():
     assert table.text == "Item Price Desk, oak 20,00"
     assert table.metadata.text_as_html is not None
     assert "<td>Desk, oak</td><td>20,00</td>" in table.metadata.text_as_html
+
+
+@pytest.mark.parametrize("skip", [False, True])
+@pytest.mark.parametrize(
+    "text", ["Sizes (~~5) vs (~~6) kg", "Allow ~~5-~~10 minutes.", r"~~old\~~"]
+)
+def test_strikethrough_keeps_literal_markers(text: str, skip: bool):
+    (element,) = partition_md(text=text, languages=[""], skip_strikethrough=skip)
+    assert element.text == text
+
+
+@pytest.mark.parametrize("skip", [False, True])
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Approx ~~5 kg  \n~~ 6 kg", "Approx ~~5 kg ~~ 6 kg"),
+        ("~~  \nold~~ new", "~~ old~~ new"),
+        ("See https://example.com/~~tmp~~/x now", "See https://example.com/~~tmp~~/x now"),
+        ("www.example.org/~~tmp~~/x", "www.example.org/~~tmp~~/x"),
+    ],
+)
+def test_strikethrough_preserves_urls_and_hard_breaks(text: str, expected: str, skip: bool):
+    (element,) = partition_md(text=text, languages=[""], skip_strikethrough=skip)
+    assert element.text == expected
+
+
+@pytest.mark.parametrize("skip", [False, True])
+def test_strikethrough_can_contain_a_hard_break_after_a_url(skip: bool):
+    text = "https://example.com/~~tmp~~/x ~~two  \nlines~~ end"
+    (element,) = partition_md(text=text, languages=[""], skip_strikethrough=skip)
+    expected = "end" if skip else "two lines end"
+    assert element.text == f"https://example.com/~~tmp~~/x {expected}"
 
 
 @pytest.mark.parametrize("indent", ["", "  "])
@@ -2137,3 +2376,70 @@ def test_nested_indent_keeps_markdown_syntax_inside_moved_fence(
     assert owner.metadata.parent_id == following.metadata.parent_id == parent_id
     assert [(e.category, e.text) for e in code] == expected
     assert all(e.metadata.parent_id == owner.id for e in code)
+
+
+@pytest.mark.parametrize(("marker", "sibling"), [("-", "-"), ("1.", "2.")])
+@pytest.mark.parametrize("gap", ["\n", "\n\n"])
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("tail", ["outer", "inside", "sibling", "heading", "quote"])
+def test_moved_fence_boundary(marker: str, sibling: str, gap: str, nested: bool, tail: str):
+    prefix = "- Parent\n" if nested else ""
+    offset = "  " if nested else ""
+    indent = offset + " " * (len(marker) + 1)
+    suffix = {
+        "outer": "Then run it.",
+        "inside": indent + "Then run it.",
+        "sibling": offset + sibling + " Next",
+        "heading": "# Next",
+        "quote": "> ```\n> quoted\n> ```",
+    }[tail]
+    text = (
+        f"{prefix}{offset}{marker} Install:{gap}"
+        f"{indent}```bash\n{indent}pip install x\n{indent}```\n{suffix}"
+    )
+    elements = partition_md(text=text, languages=[""])
+    owner, code, following = elements[1:] if nested else elements
+    parent_id = elements[0].id if nested else None
+    assert (owner.category, owner.text, owner.metadata.parent_id) == (
+        "ListItem",
+        "Install:",
+        parent_id,
+    )
+    assert (code.category, code.text, code.metadata.parent_id) == (
+        "UncategorizedText",
+        "bash pip install x",
+        owner.id,
+    )
+    assert (following.category, following.text, following.metadata.parent_id) == {
+        "outer": ("NarrativeText", "Then run it.", None),
+        "inside": ("NarrativeText", "Then run it.", owner.id),
+        "sibling": ("ListItem", "Next", parent_id),
+        "heading": ("Title", "Next", None),
+        "quote": ("NarrativeText", "quoted", None),
+    }[tail]
+
+
+def test_moved_fence_boundary_before_quoted_fence():
+    item, code, quote = partition_md(
+        text="- a\n\n  ```\n  x\n  ```\n> ```\n> quoted\n> ```", languages=[""]
+    )
+    assert (code.category, code.text, code.metadata.parent_id) == ("CodeSnippet", "x", item.id)
+    assert (quote.category, quote.text, quote.metadata.parent_id) == (
+        "NarrativeText",
+        "quoted",
+        None,
+    )
+
+
+def test_moved_fence_boundary_returns_to_parent():
+    root, child, first, second, tail = partition_md(
+        text="- root\n  - a\n    ```\n    x\n    ```\n  ```\n  y\n  ```\n- b", languages=[""]
+    )
+    assert child.metadata.parent_id == root.id
+    assert (first.category, first.text, first.metadata.parent_id) == ("CodeSnippet", "x", child.id)
+    assert (second.category, second.text, second.metadata.parent_id) == (
+        "CodeSnippet",
+        "y",
+        root.id,
+    )
+    assert (tail.category, tail.text, tail.metadata.parent_id) == ("ListItem", "b", None)
