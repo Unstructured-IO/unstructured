@@ -2093,3 +2093,18 @@ def webp_attachment_email() -> io.BytesIO:
     with open(example_doc_path("img/DA-1p.webp"), "rb") as f:
         msg.add_attachment(f.read(), maintype="image", subtype="webp", filename="DA-1p.webp")
     return io.BytesIO(msg.as_bytes())
+
+
+def test_partition_email_keeps_a_plain_text_sentence_that_starts_with_emphasis():
+    message = (
+        b"Subject: Rollout\nFrom: a@example.com\nContent-Type: text/plain; charset=utf-8\n\n"
+        b"Hi team,\n\n*Ravi* owns the rollout and *Asha* owns testing.\n\n* book the room\n"
+    )
+
+    elements = partition_email(file=io.BytesIO(message))
+
+    assert [(e.category, e.text) for e in elements] == [
+        ("UncategorizedText", "Hi team,"),
+        ("NarrativeText", "*Ravi* owns the rollout and *Asha* owns testing."),
+        ("ListItem", "book the room"),
+    ]

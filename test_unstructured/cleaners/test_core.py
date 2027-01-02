@@ -990,3 +990,44 @@ def test_clean_extra_whitespace_with_index_run_maps_offsets_across_crlf():
 def test_bytes_string_to_string():
     text = "\xe6\xaf\x8f\xe6\x97\xa5\xe6\x96\xb0\xe9\x97\xbb"
     assert core.bytes_string_to_string(text, "utf-8") == "每日新闻"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # -- a "*" that opens emphasis is part of the text --
+        ("*Note:* the store is closed", "*Note:* the store is closed"),
+        ("*Agenda*", "*Agenda*"),
+        # -- any other leading "*" is a bullet --
+        ("* milk", "milk"),
+        ("*milk", "milk"),
+        ("*p = 2 * 3;", "p = 2 * 3;"),
+        ("*.log and *.txt", ".log and *.txt"),
+        ("*a*b", "a*b"),
+    ],
+)
+def test_clean_bullets_keeps_the_asterisk_that_opens_emphasis(text: str, expected: str):
+    assert core.clean_bullets(text) == expected
+
+
+@pytest.mark.parametrize("sep", ["\n", "\r\n"])
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("*Ravi* owns this and *Asha* owns that.", ["*Ravi* owns this and *Asha* owns that."]),
+        ("*Name:* Ravi\n*City:* Pune", ["*Name:* Ravi", "*City:* Pune"]),
+        # -- a heading stays apart from the text or the list below it --
+        ("*Regards*\nJohn Smith", ["*Regards*", "John Smith"]),
+        ("*Buy*\n* fresh whole milk\n* rye bread", ["*Buy*", "* fresh whole milk", "* rye bread"]),
+        ("*Buy*\n- fresh whole milk\n- rye bread", ["*Buy*", "- fresh whole milk", "- rye bread"]),
+        # -- a long line is wrapped, inside the emphasis or after it --
+        ("*one two\nthree* four five\nsix", ["*one two three* four five six"]),
+        # -- emphasis that starts a later line --
+        ("Hi team,\n*Note:* read this", ["Hi team,", "*Note:* read this"]),
+    ],
+)
+def test_group_broken_paragraphs_keeps_emphasis_at_the_start_of_a_line(
+    text: str, expected: list[str], sep: str
+):
+    grouped = core.group_broken_paragraphs(text.replace("\n", sep))
+    assert [p.strip() for p in grouped.split("\n\n")] == expected
