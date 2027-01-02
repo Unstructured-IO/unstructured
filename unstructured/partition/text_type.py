@@ -29,40 +29,64 @@ NON_LOWERCASE_ALPHA_RE = re.compile(r"[^a-z]")
 # Bengali are combining marks, not letters, so `"हिंदी".isalpha()` is False. Treat them as
 # part of the word they belong to. A mark counts only when it is attached to a letter, so the
 # variation selector (U+FE0F) and keycap (U+20E3) marks in emoji like "⭐️" and "1️⃣" do not.
+# NOTE(mehdifanai): Persian and Indic orthographies also use a single word-internal zero-width
+# non-joiner (U+200C) between morphemes or after a virama (e.g. "می‌روم", "کتاب‌ها"). Count a
+# single U+200C only when it sits directly between a character that counted and a following letter.
 def _iter_letter_flags(text: str) -> Iterator[bool]:
     """Yield, for each non-space character of `text`, whether it counts as a letter.
 
     A letter counts. A combining mark (Unicode category M*) counts only when the previous
-    non-space character counted. Anything else does not count. Only that one flag is kept, so
-    memory use does not grow with the length of `text`.
+    non-space character in the same word counted. A single word-internal zero-width non-joiner
+    (U+200C) counts only between a character that counted and a following letter. Anything else
+    does not count. Only two flags are kept, so memory use does not grow with the length of `text`.
     """
     category = unicodedata.category
     counts = False
+    pending_zwnj = False
     for char in text:
         if char.isspace():
+            if pending_zwnj:
+                yield False
+                pending_zwnj = False
+            counts = False
             continue
         if char.isalpha():
+            if pending_zwnj:
+                yield True
+                pending_zwnj = False
             counts = True
+        elif pending_zwnj:
+            yield False
+            pending_zwnj = False
+            counts = False
+        elif char == "\u200c" and counts:
+            pending_zwnj = True
+            counts = False
+            continue
         elif category(char)[0] != "M":
             counts = False
         yield counts
+    if pending_zwnj:
+        yield False
 
 
 def _is_word(token: str) -> bool:
-    """True if `token` is letters and the combining marks attached to them, starting with a
-    letter."""
+    """True if `token` is letters, attached combining marks, and single word-internal ZWNJs,
+    starting with a letter."""
     flags = _iter_letter_flags(token)
     return next(flags, False) and all(flags)
 
 
 def _is_capitalized(word: str) -> bool:
-    """True if `word` is title-case or all caps, ignoring its combining marks.
+    """True if `word` is title-case or all caps, ignoring combining marks and ZWNJs.
 
-    `str.istitle()` treats a combining mark as uncased, so a decomposed (NFD) "École" would not
-    count as title-case while the composed (NFC) one does.
+    `str.istitle()` treats combining marks and U+200C as uncased, so a decomposed (NFD) "École"
+    or a ligature-split word would not count as title-case while the plain word does.
     """
     if not word.isalpha():
-        word = "".join(char for char in word if unicodedata.category(char)[0] != "M")
+        word = "".join(
+            char for char in word if char != "\u200c" and unicodedata.category(char)[0] != "M"
+        )
     return word.istitle() or word.isupper()
 
 
@@ -184,7 +208,7 @@ def is_possible_title(
         return False
 
     # NOTE(robinson) - Prevent flagging salutations like "To My Dearest Friends," as titles
-    if text.endswith(","):
+    if text.endswith((",", "\u060c")):
         return False
 
     if "eng" in languages and not contains_english_word(text) and language_checks:
@@ -236,7 +260,7 @@ def is_nlp_candidate(text: str) -> bool:
     ):
         return False
     return not (
-        text.endswith(",")
+        text.endswith((",", "\u060c"))
         or len(text.split(" ")) > title_max_word_length
         or (text.isupper() and ENDS_IN_PUNCT_RE.search(text) is not None)
     )

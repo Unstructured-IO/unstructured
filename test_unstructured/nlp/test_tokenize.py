@@ -666,3 +666,70 @@ def test_sent_tokenize_splits_on_danda_followed_by_newline():
         "१ ॥",
         "लक्ष्मण भी गए।",
     ]
+
+
+def test_sent_tokenize_splits_on_arabic_question_mark_and_urdu_full_stop():
+    assert tokenize.sent_tokenize(
+        "آیا دانش‌آموزان کتاب‌هایشان را می‌خوانند؟ بله، هر روز می‌خوانند."
+    ) == [
+        "آیا دانش‌آموزان کتاب‌هایشان را می‌خوانند؟",
+        "بله، هر روز می‌خوانند.",
+    ]
+    assert tokenize.sent_tokenize("هل أنت بخير؟ نعم، أنا بخير.") == [
+        "هل أنت بخير؟",
+        "نعم، أنا بخير.",
+    ]
+    assert tokenize.sent_tokenize("یہ پہلا جملہ ہے۔ یہ دوسرا جملہ ہے۔") == [
+        "یہ پہلا جملہ ہے۔",
+        "یہ دوسرا جملہ ہے۔",
+    ]
+    assert tokenize.sent_tokenize(
+        "د بشر ټول افراد ازاد نړۍ ته راځي۔\nټول د عقل او وجدان خاوندان دي۔"
+    ) == [
+        "د بشر ټول افراد ازاد نړۍ ته راځي۔",
+        "ټول د عقل او وجدان خاوندان دي۔",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "او پرسید: «حالت چطور است؟» من گفتم خوبم.",
+            ["او پرسید: «حالت چطور است؟»", "من گفتم خوبم."],
+        ),
+        (
+            'او پرسید: "آماده‌اید؟" ما پاسخ دادیم.',
+            ['او پرسید: "آماده‌اید؟"', "ما پاسخ دادیم."],
+        ),
+        (
+            "(آیا مطمئن هستید؟) بله، کاملاً.",
+            ["(آیا مطمئن هستید؟)", "بله، کاملاً."],
+        ),
+        (
+            "او پرسید: «واقعاً؟؟» بله.",
+            ["او پرسید: «واقعاً؟؟»", "بله."],
+        ),
+        (
+            '"राम वन को गए।" सीता ने कहा।',
+            ['"राम वन को गए।"', "सीता ने कहा।"],
+        ),
+    ],
+)
+def test_sent_tokenize_keeps_closing_quotes_with_unambiguous_terminators(
+    text: str, expected: list[str]
+):
+    assert tokenize.sent_tokenize(text) == expected
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "؟" * 50_000,
+        "।" + '"' * 50_000 + "x",
+        ("؟»" * 500 + "x") * 50,
+    ],
+    ids=["long-terminator-run", "long-closing-quote-run", "repeated-unterminated-pairs"],
+)
+def test_split_unambiguous_sentences_stays_linear_on_long_unterminated_runs(payload: str):
+    assert list(tokenize._split_unambiguous_sentences(payload)) == [payload]

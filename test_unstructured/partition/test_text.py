@@ -934,3 +934,37 @@ def test_partition_text_classifies_mark_dense_scripts(text, expected_type):
 @pytest.mark.parametrize("text", ["⭐️⭐️⭐️⭐️⭐️", "1️⃣ 2️⃣ 3️⃣"])
 def test_partition_text_keeps_emoji_only_lines_as_text(text):
     assert partition_text(text=text) == [Text(text=text)]
+
+
+@pytest.mark.parametrize(
+    "paragraphs",
+    [
+        [
+            "آیا دانش‌آموزان کتاب‌هایشان را می‌خوانند؟ بله، آن‌ها هر روز مطالعه می‌کنند.",
+            "او پرسید: «آیا فردا به کتابخانه می‌روید؟» من گفتم حتماً می‌روم.",
+        ],
+        [
+            "یہ پہلا جملہ ہے جو کافی لمبا ہے۔ یہ دوسرا جملہ ہے جو واضح ہے۔",
+            (
+                "تمام انسان آزاد اور حقوق و عزت کے اعتبار سے برابر پیدا ہوئے ہیں۔ "
+                "انہیں ضمیر اور عقل ودیعت ہوئی ہے۔"
+            ),
+        ],
+    ],
+    ids=["persian", "urdu"],
+)
+def test_partition_text_classifies_persian_and_urdu_paragraphs_as_narrative_text(paragraphs):
+    elements = partition_text(text="\n\n".join(paragraphs))
+
+    assert elements == [NarrativeText(text=paragraph) for paragraph in paragraphs]
+
+
+def test_partition_text_does_not_classify_persian_comma_salutation_as_title():
+    elements = partition_text(
+        text="دوستان عزیز من،\n\nآیا کتاب‌ها را خوانده‌اید؟ بله، همه را خوانده‌ایم."
+    )
+
+    assert elements == [
+        Text(text="دوستان عزیز من،"),
+        NarrativeText(text="آیا کتاب‌ها را خوانده‌اید؟ بله، همه را خوانده‌ایم."),
+    ]

@@ -42,10 +42,15 @@ _BATCH_DOCS: ContextVar[Mapping[str, spacy.tokens.Doc] | None] = ContextVar(
 )
 _CACHE_LOOKUP_ONLY: ContextVar[bool] = ContextVar("unstructured_cache_lookup_only", default=False)
 
+_CLOSING_QUOTES: Final[str] = r"\"'\u201d\u2019\u00bb)\]\u300d\u300f\uff09"
 # NOTE(shlokbam): The English spaCy model does not reliably treat the danda (।) and double
 # danda (॥), the sentence terminators of Hindi, Bengali and other Indic scripts, as sentence
 # ends, so split on them after spaCy's own sentence segmentation.
-_DANDA_SPLIT_RE: Final[re.Pattern[str]] = re.compile(r"(?<=[।॥])\s+")
+# NOTE(mehdifanai): Also split on Arabic/Persian `؟` (U+061F) and Urdu/Pashto `۔` (U+06D4),
+# keeping any trailing closing quotes or brackets attached to the sentence that just ended.
+_DANDA_SPLIT_RE: Final[re.Pattern[str]] = re.compile(
+    rf"(?<![।॥\u061f\u06d4])([।॥\u061f\u06d4]++[{_CLOSING_QUOTES}]*+)\s+"
+)
 
 _SPACY_MODEL_NAME: Final[str] = "en_core_web_sm"
 _SPACY_MODEL_VERSION: Final[str] = "3.8.0"
@@ -346,7 +351,6 @@ def sent_tokenize(text: str) -> List[str]:
 # -- Full-width, Devanagari, Arabic and Urdu marks only ever end a sentence, so no model is needed
 # -- for these. The English model doesn't recognize them. --
 _UNAMBIGUOUS_CLOSERS: Final[str] = r"\u3002\uff01\uff1f\uff61\u0964\u0965\u061f\u06d4"
-_CLOSING_QUOTES: Final[str] = r"\"'\u201d\u2019\u00bb)\]\u300d\u300f\uff09"
 _UNAMBIGUOUS_SENTENCE_CLOSE: Final[re.Pattern[str]] = re.compile(
     rf"[{_UNAMBIGUOUS_CLOSERS}]+[{_CLOSING_QUOTES}]*"
 )
@@ -455,9 +459,26 @@ def pos_tag(text: str) -> List[Tuple[str, str]]:
     return [(token.text, token.tag_) for token in _process(text)]
 
 
+def _split_unambiguous_sentences(text: str) -> Iterator[str]:
+    """Split `text` after danda, Arabic/Persian `؟`, or Urdu/Pashto `۔` sentence terminators.
+
+    Closing quotes and brackets immediately following a terminator stay attached to the sentence
+    that just ended, and the separating whitespace is consumed.
+    """
+    start = 0
+    for match in _DANDA_SPLIT_RE.finditer(text):
+        yield text[start : match.end(1)]
+        start = match.end()
+    if start < len(text):
+        yield text[start:]
+
+
 @lru_cache(maxsize=CACHE_MAX_SIZE)
 def _tokenize_for_cache(text: str) -> Tuple[str, ...]:
     """A wrapper around the spaCy sentence tokenizer with LRU caching enabled."""
     return tuple(
-        part for sent in _process(text).sents for part in _DANDA_SPLIT_RE.split(sent.text) if part
+        part
+        for sent in _process(text).sents
+        for part in _split_unambiguous_sentences(sent.text)
+        if part
     )
