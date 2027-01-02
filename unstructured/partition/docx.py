@@ -2685,9 +2685,10 @@ class _ListLabels:
             # -- Word also puts an invisible U+200C beside each letter, left out here --
             letters = _ARABIC_LETTERS[num_fmt]
             return letters[(value - 1) % 28] * ((value - 1) // 28 + 1)
-        if num_fmt in _KOREAN_LETTERS and value > 0:
-            # -- after the 14th letter the standard repeats letters, but Word starts over --
-            return _KOREAN_LETTERS[num_fmt][(value - 1) % 14]
+        if num_fmt in _EAST_ASIAN_LETTERS and value > 0:
+            # -- after the last letter the standard repeats letters, but Word starts over --
+            letters = _EAST_ASIAN_LETTERS[num_fmt]
+            return letters[(value - 1) % len(letters)]
         if num_fmt in _EAST_ASIAN_DIGITS:
             return "".join(_EAST_ASIAN_DIGITS[num_fmt][int(digit)] for digit in str(value))
         if num_fmt in _EAST_ASIAN_SEQUENCES:
@@ -2759,10 +2760,22 @@ _ARABIC_LETTERS = {
     "arabicAbjad": "أبجدهوزحطيكلمنسعفصقرشتثخذضظغ",
 }
 
-# -- the 14 basic Korean consonants, with the vowel "a" (ganada) and on their own (chosung) --
-_KOREAN_LETTERS = {
+# -- the 14 basic Korean consonants, with the vowel "a" (ganada) and on their own (chosung), and the
+# -- Japanese katakana in the modern order (aiueo) and in the older order of a poem (iroha) --
+_EAST_ASIAN_LETTERS = {
     "ganada": "가나다라마바사아자차카타파하",
     "chosung": "ㄱㄴㄷㄹㅁㅂㅅㅇㅈㅊㅋㅌㅍㅎ",
+    "aiueo": "ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜｦﾝ",
+    "aiueoFullWidth": (
+        "アイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨ"
+        "ラリルレロワヲン"
+    ),
+    # -- ヰ and ヱ have no half-width form --
+    "iroha": "ｲﾛﾊﾆﾎﾍﾄﾁﾘﾇﾙｦﾜｶﾖﾀﾚｿﾂﾈﾅﾗﾑｳヰﾉｵｸﾔﾏｹﾌｺｴﾃｱｻｷﾕﾒﾐｼヱﾋﾓｾｽﾝ",
+    "irohaFullWidth": (
+        "イロハニホヘトチリヌルヲワカヨタレソツネナラムウヰノオクヤマケフコエテ"
+        "アサキユメミシヱヒモセスン"
+    ),
 }
 
 # -- formats that write a number digit by digit, with their digits 0 to 9 --
