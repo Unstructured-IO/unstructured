@@ -143,6 +143,25 @@ def test_partition_msg_skips_an_undecodable_plain_text_body_when_there_is_an_htm
     assert {e.metadata.filename for e in elements} == {"fake-attachment.txt"}
 
 
+def test_partition_msg_keeps_the_body_when_an_image_attachment_cannot_be_read(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """An unreadable image attachment is skipped, and the MSG body is still returned."""
+    from unstructured.errors import UnreadableImageError
+
+    def fail_image(*args: object, **kwargs: object) -> None:
+        raise UnreadableImageError("image file is truncated")
+
+    monkeypatch.setattr("unstructured.partition.auto.partition", fail_image)
+
+    elements = partition_msg(
+        example_doc_path("fake-email-attachment.msg"), process_attachments=True
+    )
+
+    assert elements
+    assert all(element.metadata.filename != "fake-attachment.txt" for element in elements)
+
+
 @pytest.mark.parametrize(
     "error",
     [

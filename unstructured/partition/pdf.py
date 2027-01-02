@@ -46,7 +46,11 @@ from unstructured.documents.elements import (
     Text,
     Title,
 )
-from unstructured.errors import PageCountExceededError, UnprocessableEntityError
+from unstructured.errors import (
+    PageCountExceededError,
+    UnprocessableEntityError,
+    UnreadableImageError,
+)
 from unstructured.file_utils.model import FileType
 from unstructured.logger import logger, trace_logger
 from unstructured.nlp.patterns import PARAGRAPH_PATTERN
@@ -466,6 +470,11 @@ def partition_pdf_or_image(
         # -- hi_res decodes every frame of the image; the other strategies use only the first --
         check_image_max_pixels_exceeded(
             filename=filename, file=file, all_frames=strategy == PartitionStrategy.HI_RES
+        )
+        _raise_if_image_cannot_be_decoded(
+            filename=filename,
+            file=file,
+            all_frames=strategy == PartitionStrategy.HI_RES,
         )
 
     if file is not None:
@@ -924,6 +933,53 @@ def check_pdf_hi_res_max_pages_exceeded(
             )
 
 
+def _raise_if_image_cannot_be_decoded(
+    filename: str = "",
+    file: Optional[bytes | IO[bytes]] = None,
+    all_frames: bool = False,
+) -> None:
+    """Raise `UnreadableImageError` when the image cannot be opened or decoded.
+
+    A truncated file, an unidentified image, and a damaged PNG (`SyntaxError`) are unreadable.
+    Other errors, including a missing OCR install, are left to the caller. `file` is left open
+    at the position it had.
+    """
+    if isinstance(file, bytes):
+        file = io.BytesIO(file)
+    start = file.tell() if file is not None else 0
+    try:
+        with PILImage.open(file if file is not None else filename) as image:
+            image.load()
+            # -- hi_res decodes every frame; other strategies use only the first --
+            if all_frames:
+                for frame in range(1, getattr(image, "n_frames", 1)):
+                    image.seek(frame)
+                    image.load()
+    except (UnidentifiedImageError, SyntaxError, OSError) as e:
+        _raise_unreadable_image(e)
+    finally:
+        if file is not None:
+            file.seek(start)
+
+
+def _raise_unreadable_image(error: BaseException) -> NoReturn:
+    """Raise `UnreadableImageError` for image corruption, and re-raise any other error.
+
+    A truncated file, a broken PNG, and an unidentified image are unreadable. A missing file,
+    a permission error, and a pixel-limit rejection are not.
+    """
+    if isinstance(error, UnreadableImageError):
+        raise error
+    if isinstance(error, (UnidentifiedImageError, SyntaxError)):
+        raise UnreadableImageError(str(error)) from error
+    message = str(error).lower()
+    if isinstance(error, OSError) and any(
+        token in message for token in ("truncated", "broken", "cannot identify")
+    ):
+        raise UnreadableImageError(str(error)) from error
+    raise error
+
+
 def check_image_max_pixels_exceeded(
     filename: str = "",
     file: Optional[bytes | IO[bytes]] = None,
@@ -982,6 +1038,9 @@ def check_image_max_pixels_exceeded(
     except UnidentifiedImageError:
         # -- not an image PIL can read; nothing will decode it, so leave the error to the caller --
         return
+    except (SyntaxError, OSError) as e:
+        # -- a truncated or damaged image can fail while it is opened or while frames are scanned --
+        _raise_unreadable_image(e)
     finally:
         if file is not None:
             file.seek(start)

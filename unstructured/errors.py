@@ -15,6 +15,14 @@ class UnprocessableEntityError(Exception):
     """Error raised when a file is not valid."""
 
 
+class UnreadableImageError(OSError):
+    """An image file cannot be opened or decoded.
+
+    Subclasses `OSError` so callers that already catch Pillow's image errors still see it.
+    Email and MSG attachment handling skip this error and keep the message body.
+    """
+
+
 class DecompressedSizeExceededError(ValueError):
     """Error raised when decompressed data exceeds the maximum size limit."""
 
