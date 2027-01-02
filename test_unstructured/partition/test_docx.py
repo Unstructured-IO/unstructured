@@ -862,9 +862,16 @@ def test_partition_docx_reads_a_break_in_nested_inline_shapes_as_part_of_the_bod
 
     elements = partition_docx(path)
 
-    assert [e.text for e in elements] == [expected, "", "good dog"]
-    assert [e.metadata.page_number for e in elements if e.text] == [1, 2]
-    assert elements[0].metadata.emphasized_text_contents == ["wag"]
+    if in_table:
+        expected_table = "wag box wiggle" if before == "wag" else "wag box\nwiggle"
+        assert isinstance(elements[0], Table)
+        assert [e.text for e in elements] == [expected_table, "", "good dog"]
+        assert [e.metadata.page_number for e in elements if e.text] == [1, 2]
+        assert elements[0].metadata.emphasized_text_contents == ["wag"]
+    else:
+        assert [e.text for e in elements] == [expected, "", "good dog"]
+        assert [e.metadata.page_number for e in elements if e.text] == [1, 2]
+        assert elements[0].metadata.emphasized_text_contents == ["wag"]
 
 
 def test_partition_docx_reads_the_text_of_an_inline_shape_between_the_text_around_it(tmp_path):
@@ -3425,6 +3432,593 @@ def test_document_text_reads_table_and_text_box_paragraphs_once(opts_args: dict[
     assert DocxPartitionerOptions(**opts_args)._document_text == "body cell anchor box"
 
 
+@pytest.mark.parametrize("placement", ["inline", "anchor"])
+def test_document_text_reads_box_table_cells_and_cell_shapes_once(
+    opts_args: dict[str, Any], placement: str
+):
+    """Language-detection text includes text-box table cells and cell shapes once each."""
+    document = docx.Document()
+    inline_shape = _drawingml_text_box_xml(_box_paragraph_xml(" InlineShape"), "inline")
+    floating_shape = _text_box_xml(_box_paragraph_xml(" FloatShape"), "anchor")
+    vml_shape = _vml_text_box_xml(_box_paragraph_xml(" VmlShape"))
+    nested_tbl = _table_xml(_box_paragraph_xml("NestedCell"))
+    table_xml = (
+        "<w:tbl><w:tr>"
+        f"<w:tc>{_box_paragraph_xml('BoxCellOne', shape_xml=inline_shape)}</w:tc>"
+        f"<w:tc>{_box_paragraph_xml('BoxCellTwo', shape_xml=floating_shape + vml_shape)}"
+        f"{nested_tbl}</w:tc>"
+        "</w:tr></w:tbl>"
+    )
+    box_content = _box_paragraph_xml("BoxPara") + table_xml
+    _add_shape_run(document.add_paragraph("Anchor"), _text_box_xml(box_content, placement))
+    file = io.BytesIO()
+    document.save(file)
+    opts_args["file"] = file
+
+    document_text = DocxPartitionerOptions(**opts_args)._document_text
+
+    assert document_text == (
+        "Anchor BoxPara BoxCellOne InlineShape BoxCellTwo  FloatShape  VmlShape NestedCell"
+    )
+
+
+def test_box_table_in_body_table_cell_is_not_leaked_into_cell_or_document_text(
+    tmp_path: pathlib.Path,
+):
+    document = docx.Document()
+    cell_p = document.add_table(rows=1, cols=1).cell(0, 0).paragraphs[0]
+    cell_p.text = "OuterCell"
+    box_content = _box_paragraph_xml("BoxNote") + _table_xml(_box_paragraph_xml("HiddenBoxCell"))
+    _add_shape_run(cell_p, _drawingml_text_box_xml(box_content))
+    path = str(tmp_path / "box-table-in-body-cell.docx")
+    document.save(path)
+
+    elements = partition_docx(path)
+
+    assert len(elements) == 1
+    assert isinstance(elements[0], Table)
+    assert elements[0].text == "OuterCell BoxNote"
+    assert elements[0].metadata.text_as_html == "<table><tr><td>OuterCell BoxNote</td></tr></table>"
+    assert (
+        DocxPartitionerOptions(
+            file_path=path,
+            file=None,
+            include_page_breaks=True,
+            infer_table_structure=True,
+        )._document_text
+        == "OuterCell BoxNote"
+    )
+
+
+@pytest.mark.parametrize("infer_table_structure", [True, False])
+def test_inline_box_table_text_is_preserved_once_in_body_table_cell(
+    tmp_path: pathlib.Path, infer_table_structure: bool
+):
+    document = docx.Document()
+    cell_p = document.add_table(rows=1, cols=1).cell(0, 0).paragraphs[0]
+    cell_p.text = "OuterCell"
+    box_content = _box_paragraph_xml("BoxNote") + _table_xml(_box_paragraph_xml("InlineBoxCell"))
+    _add_shape_run(cell_p, _drawingml_text_box_xml(box_content, "inline"))
+    path = str(tmp_path / "inline-box-table-in-body-cell.docx")
+    document.save(path)
+
+    elements = partition_docx(path, infer_table_structure=infer_table_structure)
+
+    assert len(elements) == 1
+    assert isinstance(elements[0], Table)
+    assert elements[0].text == "OuterCell BoxNote InlineBoxCell"
+    expected_html = (
+        "<table><tr><td>OuterCell BoxNote InlineBoxCell</td></tr></table>"
+        if infer_table_structure
+        else None
+    )
+    assert elements[0].metadata.text_as_html == expected_html
+    assert (
+        DocxPartitionerOptions(
+            file_path=path,
+            file=None,
+            include_page_breaks=True,
+            infer_table_structure=infer_table_structure,
+        )._document_text
+        == "OuterCellBoxNoteInlineBoxCell"
+    )
+
+
+def test_inline_box_table_text_is_preserved_once_in_header_and_footer(tmp_path: pathlib.Path):
+    document = docx.Document()
+    header_p = document.sections[0].header.paragraphs[0]
+    header_p.text = "Hdr"
+    _add_shape_run(
+        header_p,
+        _drawingml_text_box_xml(_table_xml(_box_paragraph_xml("HdrCell")), "inline"),
+    )
+    footer_p = document.sections[0].footer.paragraphs[0]
+    footer_p.text = "Ftr"
+    _add_shape_run(
+        footer_p,
+        _drawingml_text_box_xml(_table_xml(_box_paragraph_xml("FtrCell")), "inline"),
+    )
+    document.add_paragraph("Body.")
+    path = str(tmp_path / "inline-box-table-header-footer.docx")
+    document.save(path)
+
+    elements = partition_docx(path)
+
+    assert [(type(e), e.text) for e in elements] == [
+        (Header, "Hdr HdrCell"),
+        (Text, "Body."),
+        (Footer, "Ftr FtrCell"),
+    ]
+
+
+@pytest.mark.parametrize("infer_table_structure", [True, False])
+def test_inline_box_table_text_is_preserved_once_in_nested_boxes_and_box_table_cells(
+    tmp_path: pathlib.Path, infer_table_structure: bool
+):
+    document = docx.Document()
+    # -- 1. Body table cell -> floating box -> inline box table --
+    body_cell_p = document.add_table(rows=1, cols=1).cell(0, 0).paragraphs[0]
+    body_cell_p.text = "OuterCell"
+    nested_inline = _drawingml_text_box_xml(_table_xml(_box_paragraph_xml("NestedCell")), "inline")
+    _add_shape_run(
+        body_cell_p,
+        _drawingml_text_box_xml(_box_paragraph_xml("FloatNote", shape_xml=nested_inline)),
+    )
+    # -- 2. Body anchor -> box table -> cell -> inline box table --
+    inner_inline = _drawingml_text_box_xml(_table_xml(_box_paragraph_xml("InnerBoxCell")), "inline")
+    box_table = _table_xml(_box_paragraph_xml("BoxCell", shape_xml=inner_inline))
+    _add_shape_run(document.add_paragraph("Anchor."), _drawingml_text_box_xml(box_table))
+    path = str(tmp_path / "nested-inline-box-tables.docx")
+    document.save(path)
+
+    elements = partition_docx(path, infer_table_structure=infer_table_structure)
+
+    assert [(type(e), e.text) for e in elements] == [
+        (Table, "OuterCell FloatNote NestedCell"),
+        (Text, "Anchor."),
+        (Table, "BoxCell InnerBoxCell"),
+    ]
+    if infer_table_structure:
+        assert (
+            elements[0].metadata.text_as_html
+            == "<table><tr><td>OuterCell FloatNote NestedCell</td></tr></table>"
+        )
+        assert (
+            elements[2].metadata.text_as_html
+            == "<table><tr><td>BoxCell InnerBoxCell</td></tr></table>"
+        )
+    else:
+        assert elements[0].metadata.text_as_html is None
+        assert elements[2].metadata.text_as_html is None
+    assert (
+        DocxPartitionerOptions(
+            file_path=path,
+            file=None,
+            include_page_breaks=True,
+            infer_table_structure=infer_table_structure,
+        )._document_text
+        == "OuterCell FloatNoteNestedCell Anchor. BoxCellInnerBoxCell"
+    )
+
+
+def test_inline_box_table_in_body_table_cell_respects_alternate_and_deleted_branches(
+    tmp_path: pathlib.Path,
+):
+    document = docx.Document()
+    cell_p = document.add_table(rows=1, cols=1).cell(0, 0).paragraphs[0]
+    cell_p.text = "Outer"
+    choice_box = _drawingml_text_box_xml(_table_xml(_box_paragraph_xml("ChoiceCell")), "inline")
+    fallback_box = _vml_text_box_xml(_table_xml(_box_paragraph_xml("FallbackCell")))
+    _add_shape_run(
+        cell_p,
+        '<mc:AlternateContent><mc:Choice Requires="wps">'
+        f"{choice_box}</mc:Choice><mc:Fallback>{fallback_box}</mc:Fallback></mc:AlternateContent>",
+    )
+    deleted_box = _drawingml_text_box_xml(_table_xml(_box_paragraph_xml("DeletedWhole")), "inline")
+    cell_p._p.append(parse_xml(f"<w:del {_SHAPE_NS}><w:r>{deleted_box}</w:r></w:del>"))
+    mixed_cell_p = (
+        "<w:p><w:r><w:t>KeptCell</w:t></w:r><w:del><w:r><w:t>DeletedRun</w:t></w:r></w:del></w:p>"
+    )
+    _add_shape_run(cell_p, _drawingml_text_box_xml(_table_xml(mixed_cell_p), "inline"))
+    path = str(tmp_path / "inline-box-table-alternate-deleted.docx")
+    document.save(path)
+
+    elements = partition_docx(path)
+
+    assert len(elements) == 1
+    assert isinstance(elements[0], Table)
+    assert elements[0].text == "Outer ChoiceCell KeptCell"
+    assert (
+        elements[0].metadata.text_as_html
+        == "<table><tr><td>Outer ChoiceCell KeptCell</td></tr></table>"
+    )
+    assert (
+        DocxPartitionerOptions(
+            file_path=path,
+            file=None,
+            include_page_breaks=True,
+            infer_table_structure=True,
+        )._document_text
+        == "OuterChoiceCellKeptCell"
+    )
+
+
+@pytest.mark.parametrize("infer_table_structure", [True, False])
+def test_inline_shape_inside_floating_box_table_in_body_cell_is_preserved_once(
+    tmp_path: pathlib.Path, infer_table_structure: bool
+):
+    document = docx.Document()
+    cell_p = document.add_table(rows=1, cols=1).cell(0, 0).paragraphs[0]
+    cell_p.text = "OuterCell"
+    inline_shape = _drawingml_text_box_xml(_box_paragraph_xml("CellInline"), "inline")
+    float_box_content = _box_paragraph_xml("BoxNote") + _table_xml(
+        _box_paragraph_xml("HiddenFloatCell", shape_xml=inline_shape)
+    )
+    _add_shape_run(cell_p, _drawingml_text_box_xml(float_box_content))
+    path = str(tmp_path / "inline-in-floating-box-table-body-cell.docx")
+    document.save(path)
+
+    elements = partition_docx(path, infer_table_structure=infer_table_structure)
+
+    assert len(elements) == 1
+    assert isinstance(elements[0], Table)
+    assert elements[0].text == "OuterCell CellInline BoxNote"
+    expected_html = (
+        "<table><tr><td>OuterCell CellInline BoxNote</td></tr></table>"
+        if infer_table_structure
+        else None
+    )
+    assert elements[0].metadata.text_as_html == expected_html
+    assert (
+        DocxPartitionerOptions(
+            file_path=path,
+            file=None,
+            include_page_breaks=True,
+            infer_table_structure=infer_table_structure,
+        )._document_text
+        == "OuterCellCellInline BoxNote"
+    )
+
+
+def test_inline_shape_inside_floating_box_table_in_header_and_footer_is_preserved_once(
+    tmp_path: pathlib.Path,
+):
+    document = docx.Document()
+    header_p = document.sections[0].header.paragraphs[0]
+    header_p.text = "Hdr"
+    hdr_inline = _drawingml_text_box_xml(_box_paragraph_xml("HdrInline"), "inline")
+    _add_shape_run(
+        header_p,
+        _drawingml_text_box_xml(
+            _box_paragraph_xml("HdrNote")
+            + _table_xml(_box_paragraph_xml("HiddenHdrCell", shape_xml=hdr_inline))
+        ),
+    )
+    footer_p = document.sections[0].footer.paragraphs[0]
+    footer_p.text = "Ftr"
+    ftr_inline = _drawingml_text_box_xml(_box_paragraph_xml("FtrInline"), "inline")
+    _add_shape_run(
+        footer_p,
+        _drawingml_text_box_xml(
+            _box_paragraph_xml("FtrNote")
+            + _table_xml(_box_paragraph_xml("HiddenFtrCell", shape_xml=ftr_inline))
+        ),
+    )
+    document.add_paragraph("Body.")
+    path = str(tmp_path / "inline-in-floating-box-table-header-footer.docx")
+    document.save(path)
+
+    elements = partition_docx(path)
+
+    assert [(type(e), e.text) for e in elements] == [
+        (Header, "Hdr HdrInline\nHdrNote"),
+        (Text, "Body."),
+        (Footer, "Ftr FtrInline\nFtrNote"),
+    ]
+
+
+@pytest.mark.parametrize("infer_table_structure", [True, False])
+def test_inline_shape_inside_floating_box_table_in_nested_box_table_cell_is_preserved_once(
+    tmp_path: pathlib.Path, infer_table_structure: bool
+):
+    document = docx.Document()
+    nested_inline = _drawingml_text_box_xml(_box_paragraph_xml("NestedInline"), "inline")
+    inner_float_box = _drawingml_text_box_xml(
+        _box_paragraph_xml("InnerNote")
+        + _table_xml(_box_paragraph_xml("HiddenNestedCell", shape_xml=nested_inline))
+    )
+    outer_box_table = _table_xml(_box_paragraph_xml("BoxCell", shape_xml=inner_float_box))
+    _add_shape_run(document.add_paragraph("Anchor."), _drawingml_text_box_xml(outer_box_table))
+    path = str(tmp_path / "inline-in-floating-box-table-nested-box-cell.docx")
+    document.save(path)
+
+    elements = partition_docx(path, infer_table_structure=infer_table_structure)
+
+    assert [(type(e), e.text) for e in elements] == [
+        (Text, "Anchor."),
+        (Table, "BoxCell NestedInline InnerNote"),
+    ]
+    expected_html = (
+        "<table><tr><td>BoxCell NestedInline InnerNote</td></tr></table>"
+        if infer_table_structure
+        else None
+    )
+    assert elements[1].metadata.text_as_html == expected_html
+    assert (
+        DocxPartitionerOptions(
+            file_path=path,
+            file=None,
+            include_page_breaks=True,
+            infer_table_structure=infer_table_structure,
+        )._document_text
+        == "Anchor. BoxCellNestedInline InnerNote"
+    )
+
+
+def _inline_box_with_nested_alternate(nested_alternate_xml: str, label: str = "Box") -> str:
+    """Paragraph-only inline DrawingML text box whose paragraph embeds `nested_alternate_xml`."""
+    return _drawingml_text_box_xml(
+        _box_paragraph_xml(label, shape_xml=nested_alternate_xml), "inline"
+    )
+
+
+def _nested_alternate_case(case: str) -> tuple[str, str]:
+    if case == "fallback_only":
+        return (
+            '<mc:AlternateContent><mc:Choice Requires="wps"><w:drawing/></mc:Choice>'
+            f"<mc:Fallback>{_vml_text_box_xml(_box_paragraph_xml('Legacy'))}</mc:Fallback>"
+            "</mc:AlternateContent>",
+            "Legacy",
+        )
+    assert case == "choice_and_fallback"
+    return (
+        '<mc:AlternateContent><mc:Choice Requires="wps">'
+        f"{_drawingml_text_box_xml(_box_paragraph_xml('Modern'))}</mc:Choice>"
+        f"<mc:Fallback>{_vml_text_box_xml(_box_paragraph_xml('Modern'))}</mc:Fallback>"
+        "</mc:AlternateContent>",
+        "Modern",
+    )
+
+
+@pytest.mark.parametrize("case", ["fallback_only", "choice_and_fallback"])
+def test_paragraph_only_inline_shape_nested_alternate_in_body_header_footer(
+    tmp_path: pathlib.Path, case: str
+):
+    nested_alternate_xml, expected_nested = _nested_alternate_case(case)
+    document = docx.Document()
+    header_p = document.sections[0].header.paragraphs[0]
+    header_p.text = "Hdr"
+    _add_shape_run(header_p, _inline_box_with_nested_alternate(nested_alternate_xml, "HBox"))
+    body_p = document.add_paragraph("Body ")
+    _add_shape_run(body_p, _inline_box_with_nested_alternate(nested_alternate_xml, "BBox "))
+    footer_p = document.sections[0].footer.paragraphs[0]
+    footer_p.text = "Ftr"
+    _add_shape_run(footer_p, _inline_box_with_nested_alternate(nested_alternate_xml, "FBox"))
+    path = str(tmp_path / "inline-nested-alternate-body-hdr-ftr.docx")
+    document.save(path)
+
+    elements = partition_docx(path)
+
+    assert [(type(e), e.text) for e in elements] == [
+        (Header, f"Hdr HBox {expected_nested}"),
+        (Text, f"Body BBox {expected_nested}"),
+        (Footer, f"Ftr FBox {expected_nested}"),
+    ]
+    assert (
+        DocxPartitionerOptions(
+            file_path=path,
+            file=None,
+            include_page_breaks=True,
+            infer_table_structure=True,
+        )._document_text
+        == f"Body BBox {expected_nested}"
+    )
+
+
+@pytest.mark.parametrize("infer_table_structure", [True, False])
+@pytest.mark.parametrize("case", ["fallback_only", "choice_and_fallback"])
+def test_paragraph_only_inline_shape_nested_alternate_in_table_cell(
+    tmp_path: pathlib.Path,
+    infer_table_structure: bool,
+    case: str,
+):
+    nested_alternate_xml, expected_nested = _nested_alternate_case(case)
+    document = docx.Document()
+    cell_p = document.add_table(rows=1, cols=1).cell(0, 0).paragraphs[0]
+    cell_p.text = "Cell"
+    _add_shape_run(cell_p, _inline_box_with_nested_alternate(nested_alternate_xml, "CBox"))
+    path = str(tmp_path / "inline-nested-alternate-cell.docx")
+    document.save(path)
+
+    elements = partition_docx(path, infer_table_structure=infer_table_structure)
+
+    assert len(elements) == 1
+    assert isinstance(elements[0], Table)
+    assert elements[0].text == f"Cell CBox {expected_nested}"
+    expected_html = (
+        f"<table><tr><td>Cell CBox {expected_nested}</td></tr></table>"
+        if infer_table_structure
+        else None
+    )
+    assert elements[0].metadata.text_as_html == expected_html
+    assert (
+        DocxPartitionerOptions(
+            file_path=path,
+            file=None,
+            include_page_breaks=True,
+            infer_table_structure=infer_table_structure,
+        )._document_text
+        == f"CellCBox{expected_nested}"
+    )
+
+
+@pytest.mark.parametrize("removed_tag", ["del", "moveFrom"])
+def test_paragraph_only_inline_shape_alternate_handles_deleted_choices_and_nested_alternates(
+    tmp_path: pathlib.Path, removed_tag: str
+):
+    document = docx.Document()
+
+    # 1. Deleted Choice falls back to live VML Fallback.
+    deleted_choice = (
+        f'<mc:AlternateContent><mc:Choice Requires="wps"><w:{removed_tag}>'
+        f"{_drawingml_text_box_xml(_box_paragraph_xml('Deleted'))}</w:{removed_tag}></mc:Choice>"
+        f"<mc:Fallback>{_vml_text_box_xml(_box_paragraph_xml('FallbackAfterDel'))}</mc:Fallback>"
+        "</mc:AlternateContent>"
+    )
+    p1 = document.add_paragraph("P1 ")
+    _add_shape_run(p1, _inline_box_with_nested_alternate(deleted_choice, "B1 "))
+
+    # 2. Deleted first Choice selects second live Choice without duplicating Fallback.
+    deleted_first_choice = (
+        f'<mc:AlternateContent><mc:Choice Requires="wpg"><w:{removed_tag}>'
+        f"{_drawingml_text_box_xml(_box_paragraph_xml('Deleted'))}</w:{removed_tag}></mc:Choice>"
+        f'<mc:Choice Requires="wps">{_drawingml_text_box_xml(_box_paragraph_xml("SecondChoice"))}'
+        "</mc:Choice>"
+        f"<mc:Fallback>{_vml_text_box_xml(_box_paragraph_xml('UnusedFallback'))}</mc:Fallback>"
+        "</mc:AlternateContent>"
+    )
+    p2 = document.add_paragraph("P2 ")
+    _add_shape_run(p2, _inline_box_with_nested_alternate(deleted_first_choice, "B2 "))
+
+    # 3. Nested Choice+Fallback inside an outer Fallback selects only the inner Choice.
+    inner_pair = (
+        '<mc:AlternateContent><mc:Choice Requires="wps">'
+        f"{_drawingml_text_box_xml(_box_paragraph_xml('InnerModern'))}</mc:Choice>"
+        f"<mc:Fallback>{_vml_text_box_xml(_box_paragraph_xml('InnerModern'))}</mc:Fallback>"
+        "</mc:AlternateContent>"
+    )
+    nested_in_fallback = (
+        '<mc:AlternateContent><mc:Choice Requires="wps"><w:drawing/></mc:Choice>'
+        "<mc:Fallback>"
+        f"{_vml_text_box_xml(_box_paragraph_xml('OuterFB ', shape_xml=inner_pair))}"
+        "</mc:Fallback></mc:AlternateContent>"
+    )
+    p3 = document.add_paragraph("P3 ")
+    _add_shape_run(p3, _inline_box_with_nested_alternate(nested_in_fallback, "B3 "))
+
+    # 4. Outer Choice whose nested AlternateContent resolves via inner Fallback does not also emit
+    #    the outer Fallback.
+    inner_fallback_only = (
+        '<mc:AlternateContent><mc:Choice Requires="wps"><w:drawing/></mc:Choice>'
+        f"<mc:Fallback>{_vml_text_box_xml(_box_paragraph_xml('InnerLegacy'))}</mc:Fallback>"
+        "</mc:AlternateContent>"
+    )
+    nested_in_choice = (
+        f'<mc:AlternateContent><mc:Choice Requires="wpg">{inner_fallback_only}</mc:Choice>'
+        f"<mc:Fallback>{_vml_text_box_xml(_box_paragraph_xml('OuterLegacy'))}</mc:Fallback>"
+        "</mc:AlternateContent>"
+    )
+    p4 = document.add_paragraph("P4 ")
+    _add_shape_run(p4, _inline_box_with_nested_alternate(nested_in_choice, "B4 "))
+
+    # 5. Outer Choice whose nested AlternateContent only has a deleted Choice falls back to outer
+    #    Fallback.
+    inner_deleted_only = (
+        f'<mc:AlternateContent><mc:Choice Requires="wps"><w:{removed_tag}>'
+        f"{_drawingml_text_box_xml(_box_paragraph_xml('Gone'))}</w:{removed_tag}></mc:Choice>"
+        "</mc:AlternateContent>"
+    )
+    nested_deleted_in_choice = (
+        f'<mc:AlternateContent><mc:Choice Requires="wpg">{inner_deleted_only}</mc:Choice>'
+        f"<mc:Fallback>{_vml_text_box_xml(_box_paragraph_xml('RecoveredOuter'))}</mc:Fallback>"
+        "</mc:AlternateContent>"
+    )
+    p5 = document.add_paragraph("P5 ")
+    _add_shape_run(p5, _inline_box_with_nested_alternate(nested_deleted_in_choice, "B5 "))
+
+    # 6. Deleted visible run in Choice (without a box) falls back to live VML Fallback.
+    deleted_run_choice = (
+        f'<mc:AlternateContent><mc:Choice Requires="wps"><w:{removed_tag}>'
+        "<w:r><w:t>DeletedRun</w:t></w:r>"
+        f"</w:{removed_tag}></mc:Choice>"
+        f"<mc:Fallback>{_vml_text_box_xml(_box_paragraph_xml('FallbackAfterDelRun'))}</mc:Fallback>"
+        "</mc:AlternateContent>"
+    )
+    p6 = document.add_paragraph("P6 ")
+    _add_shape_run(p6, _inline_box_with_nested_alternate(deleted_run_choice, "B6 "))
+
+    path = str(tmp_path / f"inline-deleted-and-nested-alternates-{removed_tag}.docx")
+    document.save(path)
+
+    elements = partition_docx(path)
+
+    expected = [
+        "P1 B1 FallbackAfterDel",
+        "P2 B2 SecondChoice",
+        "P3 B3 OuterFB InnerModern",
+        "P4 B4 InnerLegacy",
+        "P5 B5 RecoveredOuter",
+        "P6 B6 FallbackAfterDelRun",
+    ]
+    assert [e.text for e in elements] == expected
+    assert DocxPartitionerOptions(
+        file_path=path,
+        file=None,
+        include_page_breaks=True,
+        infer_table_structure=True,
+    )._document_text == " ".join(expected)
+
+
+@pytest.mark.parametrize("infer_table_structure", [True, False])
+@pytest.mark.parametrize(
+    ("requires", "expected_nested"),
+    [
+        ("wps", "Modern"),
+        ("unknown", "Legacy"),
+    ],
+)
+def test_paragraph_only_inline_shape_choice_visible_run_vs_fallback_box(
+    tmp_path: pathlib.Path,
+    infer_table_structure: bool,
+    requires: str,
+    expected_nested: str,
+):
+    nested_alternate_xml = (
+        f'<mc:AlternateContent><mc:Choice Requires="{requires}">'
+        "<w:r><w:t>Modern</w:t></w:r></mc:Choice>"
+        f"<mc:Fallback>{_vml_text_box_xml(_box_paragraph_xml('Legacy'))}</mc:Fallback>"
+        "</mc:AlternateContent>"
+    )
+    document = docx.Document()
+    header_p = document.sections[0].header.paragraphs[0]
+    header_p.text = "Hdr"
+    _add_shape_run(header_p, _inline_box_with_nested_alternate(nested_alternate_xml, "HBox "))
+    body_p = document.add_paragraph("Body ")
+    _add_shape_run(body_p, _inline_box_with_nested_alternate(nested_alternate_xml, "BBox "))
+    cell_p = document.add_table(rows=1, cols=1).cell(0, 0).paragraphs[0]
+    cell_p.text = "Cell"
+    _add_shape_run(cell_p, _inline_box_with_nested_alternate(nested_alternate_xml, "CBox "))
+    footer_p = document.sections[0].footer.paragraphs[0]
+    footer_p.text = "Ftr"
+    _add_shape_run(footer_p, _inline_box_with_nested_alternate(nested_alternate_xml, "FBox "))
+    path = str(tmp_path / f"inline-choice-run-vs-fallback-box-{requires}.docx")
+    document.save(path)
+
+    elements = partition_docx(path, infer_table_structure=infer_table_structure)
+
+    assert [(type(e), e.text) for e in elements] == [
+        (Header, f"Hdr HBox {expected_nested}"),
+        (Text, f"Body BBox {expected_nested}"),
+        (Table, f"Cell CBox {expected_nested}"),
+        (Footer, f"Ftr FBox {expected_nested}"),
+    ]
+    expected_html = (
+        f"<table><tr><td>Cell CBox {expected_nested}</td></tr></table>"
+        if infer_table_structure
+        else None
+    )
+    assert elements[2].metadata.text_as_html == expected_html
+    assert (
+        DocxPartitionerOptions(
+            file_path=path,
+            file=None,
+            include_page_breaks=True,
+            infer_table_structure=infer_table_structure,
+        )._document_text
+        == f"Body BBox {expected_nested} CellCBox {expected_nested}"
+    )
+
+
 # ------------------------------------------------------------------------------------------------
 
 
@@ -3610,6 +4204,384 @@ def _add_shape_run(paragraph: Paragraph, shape_xml: str) -> None:
 def _table_xml(content_xml: str) -> str:
     """XML of a `w:tbl` with one cell, which holds the paragraphs in `content_xml`."""
     return f"<w:tbl><w:tr><w:tc>{content_xml}</w:tc></w:tr></w:tbl>"
+
+
+@pytest.mark.parametrize("placement", ["anchor", "inline"])
+def test_partition_docx_emits_box_tables_at_the_anchor_page_in_block_order(tmp_path, placement):
+    document = docx.Document()
+    anchor = document.add_paragraph("Body ")
+    table = document.add_table(rows=2, cols=2)
+    for row, values in zip(table.rows, [("Name", "Role"), ("Alice", "Engineer")]):
+        for cell, value in zip(row.cells, values):
+            cell.text = value
+    table_xml = table._tbl.xml
+    document.element.body.remove(table._tbl)
+    box = _text_box_xml(
+        _box_paragraph_xml("Before table.") + table_xml + _box_paragraph_xml("After table."),
+        placement,
+    )
+    _add_shape_run(anchor, box)
+    anchor.add_run("text.")
+    _add_shape_run(anchor, "<w:lastRenderedPageBreak/><w:t>Next page.</w:t>")
+    _add_shape_run(anchor, _text_box_xml(_table_xml(_box_paragraph_xml("Second table."))))
+    path = str(tmp_path / "box-tables.docx")
+    document.save(path)
+
+    elements = partition_docx(path)
+
+    assert [(e.text, e.metadata.page_number) for e in elements] == [
+        ("Body text.", 1),
+        ("Before table.", 1),
+        ("Name Role Alice Engineer", 1),
+        ("After table.", 1),
+        ("", None),
+        ("Next page.", 2),
+        ("Second table.", 2),
+    ]
+    assert [e.metadata.text_as_html for e in elements if isinstance(e, Table)] == [
+        "<table><tr><td>Name</td><td>Role</td></tr><tr><td>Alice</td><td>Engineer</td></tr></table>",
+        "<table><tr><td>Second table.</td></tr></table>",
+    ]
+
+
+@pytest.mark.parametrize("with_fallback", [False, True])
+def test_partition_docx_keeps_sibling_captions_in_an_inline_table_group(tmp_path, with_fallback):
+    document = docx.Document()
+    group_namespace = "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"
+    boxes = "".join(
+        f"<wps:wsp><wps:txbx><w:txbxContent>{content}</w:txbxContent></wps:txbx></wps:wsp>"
+        for content in (
+            _box_paragraph_xml("First caption."),
+            _table_xml(_box_paragraph_xml("Table cell.")),
+            _box_paragraph_xml("Last caption."),
+        )
+    )
+    shape = (
+        f'<w:drawing><wp:inline><a:graphic><a:graphicData uri="{group_namespace}">'
+        f'<wpg:wgp xmlns:wpg="{group_namespace}">{boxes}</wpg:wgp>'
+        "</a:graphicData></a:graphic></wp:inline></w:drawing>"
+    )
+    if with_fallback:
+        copy = _vml_text_box_xml(_table_xml(_box_paragraph_xml("Fallback cell.")))
+        shape = (
+            f'<mc:AlternateContent xmlns:wpg="{group_namespace}"><mc:Choice Requires="wpg">'
+            f"{shape}</mc:Choice><mc:Fallback>{copy}</mc:Fallback></mc:AlternateContent>"
+        )
+    _add_shape_run(document.add_paragraph("Anchor."), shape)
+    path = str(tmp_path / "inline-group.docx")
+    document.save(path)
+
+    elements = partition_docx(path)
+
+    assert [e.text for e in elements] == [
+        "Anchor.",
+        "First caption.",
+        "Table cell.",
+        "Last caption.",
+    ]
+    assert isinstance(elements[2], Table)
+    assert elements[2].metadata.text_as_html == "<table><tr><td>Table cell.</td></tr></table>"
+
+
+def test_partition_docx_recovers_a_table_anchored_inside_an_inline_box(tmp_path):
+    document = docx.Document()
+    anchor = document.add_paragraph("Start")
+    _add_shape_run(anchor, _drawingml_text_box_xml(_box_paragraph_xml(" inline"), "inline"))
+    inner = _text_box_xml(_table_xml(_box_paragraph_xml("Nested table.")))
+    _add_shape_run(
+        anchor, _text_box_xml(_box_paragraph_xml("Nested anchor.", shape_xml=inner), "inline")
+    )
+    anchor.add_run(" end.")
+    path = str(tmp_path / "nested-inline-table.docx")
+    document.save(path)
+
+    elements = partition_docx(path)
+
+    assert [e.text for e in elements] == ["Start inline end.", "Nested anchor.", "Nested table."]
+    assert isinstance(elements[2], Table)
+    assert elements[2].metadata.text_as_html == "<table><tr><td>Nested table.</td></tr></table>"
+
+
+@pytest.mark.parametrize("placement", ["inline", "anchor"])
+@pytest.mark.parametrize("infer_table_structure", [True, False])
+def test_partition_docx_preserves_all_shapes_in_box_table_cells(
+    tmp_path, placement, infer_table_structure
+):
+    document = docx.Document()
+    first_shape = _drawingml_text_box_xml(_box_paragraph_xml(" First shape."), "inline")
+    second_shape = _drawingml_text_box_xml(_box_paragraph_xml(" Second shape."), "inline")
+    floating_shape = _text_box_xml(_box_paragraph_xml(" Floating shape."), "anchor")
+    vml_shape = _vml_text_box_xml(_box_paragraph_xml(" VML shape."))
+    deleted_shape = (
+        f"<w:del>{_drawingml_text_box_xml(_box_paragraph_xml(' Deleted shape.'), 'inline')}</w:del>"
+    )
+    table_xml = (
+        "<w:tbl><w:tr>"
+        f"<w:tc>{_box_paragraph_xml('Cell one.', shape_xml=first_shape)}</w:tc>"
+        f"<w:tc>{_box_paragraph_xml('Cell two.', shape_xml=second_shape + floating_shape)}</w:tc>"
+        f"<w:tc>{_box_paragraph_xml('Cell three.', shape_xml=vml_shape + deleted_shape)}</w:tc>"
+        "</w:tr></w:tbl>"
+    )
+    caption_shape = _drawingml_text_box_xml(_box_paragraph_xml(" Cap."), "inline")
+    box_content = (
+        _box_paragraph_xml("Before caption.", shape_xml=caption_shape)
+        + table_xml
+        + _box_paragraph_xml("After caption.")
+    )
+    _add_shape_run(document.add_paragraph("Anchor."), _text_box_xml(box_content, placement))
+    path = str(tmp_path / "box-table-cell-shapes.docx")
+    document.save(path)
+
+    elements = partition_docx(path, infer_table_structure=infer_table_structure)
+
+    assert [e.text for e in elements] == [
+        "Anchor.",
+        "Before caption. Cap.",
+        "Cell one. First shape. Cell two. Second shape. Floating shape. Cell three. VML shape.",
+        "After caption.",
+    ]
+    tables = [e for e in elements if isinstance(e, Table)]
+    assert len(tables) == 1
+    expected_html = (
+        "<table><tr>"
+        "<td>Cell one. First shape.</td>"
+        "<td>Cell two. Second shape. Floating shape.</td>"
+        "<td>Cell three. VML shape.</td>"
+        "</tr></table>"
+        if infer_table_structure
+        else None
+    )
+    assert tables[0].metadata.text_as_html == expected_html
+
+
+def test_partition_docx_excludes_deleted_and_moved_away_box_tables(tmp_path):
+    document = docx.Document()
+    anchor = document.add_paragraph("Anchor.")
+    hidden = _table_xml(_box_paragraph_xml("Hidden."))
+    visible = _table_xml(_box_paragraph_xml("Visible."))
+    for revision in ("del", "moveFrom"):
+        shape = _drawingml_text_box_xml(hidden)
+        anchor._p.append(parse_xml(f"<w:{revision} {_SHAPE_NS}><w:r>{shape}</w:r></w:{revision}>"))
+        _add_shape_run(anchor, f"<w:{revision}>{shape}</w:{revision}>")
+        inline = _drawingml_text_box_xml(hidden, "inline")
+        _add_shape_run(anchor, f"<w:{revision}>{inline}</w:{revision}>")
+    _add_shape_run(
+        anchor,
+        _text_box_xml(
+            f"<w:del>{hidden}</w:del><w:ins>{_content_control_xml(visible)}</w:ins>"
+            f"<w:moveFrom>{hidden}</w:moveFrom>"
+        ),
+    )
+    path = str(tmp_path / "tracked-tables.docx")
+    document.save(path)
+
+    elements = partition_docx(path)
+
+    assert [e.text for e in elements] == ["Anchor.", "Visible."]
+    assert isinstance(elements[1], Table)
+    assert elements[1].metadata.text_as_html == "<table><tr><td>Visible.</td></tr></table>"
+
+
+@pytest.mark.parametrize(
+    ("requires", "choice_has_box", "fallback_kind", "selected"),
+    [
+        (' Requires="wps"', True, "box", "Choice"),
+        (' Requires="wpg"', True, "box", "Choice"),
+        (' Requires="wpg wps"', True, "box", "Choice"),
+        (' Requires="wps v"', True, "box", "Fallback"),
+        (' xmlns:wpg="urn:unsupported" Requires="wpg"', True, "box", "Fallback"),
+        (' Requires="wpc"', True, "box", "Choice"),
+        (' Requires="v"', True, "box", "Fallback"),
+        ("", True, "box", "Fallback"),
+        (' Requires=" "', True, "box", "Fallback"),
+        (' Requires="unknown"', True, "missing", "Choice"),
+        (' Requires="unknown"', True, "picture", "Choice"),
+        ("", True, "missing", "Choice"),
+        (' Requires="unknown"', False, "box", "Fallback"),
+    ],
+)
+def test_partition_docx_reads_box_paragraphs_and_tables_from_one_branch(
+    tmp_path, requires, choice_has_box, fallback_kind, selected
+):
+    document = docx.Document()
+
+    def box_content(label):
+        cell = _box_paragraph_xml(f"{label} cell", shape_xml=_INLINE_TEXT_BOX_XML)
+        return _box_paragraph_xml(label) + _table_xml(cell)
+
+    anchor = document.add_paragraph("Anchor.")
+    choice = _drawingml_text_box_xml(box_content("Choice")) if choice_has_box else "<w:drawing/>"
+    fallback = {
+        "box": f"<mc:Fallback>{_vml_text_box_xml(box_content('Fallback'))}</mc:Fallback>",
+        "picture": "<mc:Fallback><w:pict/></mc:Fallback>",
+        "missing": "",
+    }[fallback_kind]
+    _add_shape_run(
+        anchor,
+        # wpg and wpc are declared only on Word's document root.
+        "<mc:AlternateContent>"
+        f"<mc:Choice{requires}>{choice}</mc:Choice>{fallback}</mc:AlternateContent>",
+    )
+    path = str(tmp_path / "alternate-box-table.docx")
+    document.save(path)
+
+    elements = partition_docx(path)
+
+    assert [e.text for e in elements] == ["Anchor.", selected, f"{selected} cell Inner."]
+    assert isinstance(elements[2], Table)
+    assert (
+        elements[2].metadata.text_as_html
+        == f"<table><tr><td>{selected} cell Inner.</td></tr></table>"
+    )
+    assert (
+        DocxPartitionerOptions(
+            file_path=path,
+            file=None,
+            include_page_breaks=True,
+            infer_table_structure=True,
+        )._document_text
+        == f"Anchor. {selected} {selected} cellInner."
+    )
+
+
+@pytest.mark.parametrize(
+    ("choice_xml", "expected_text"),
+    [
+        ('<w:t xml:space="preserve"> Choice content.</w:t>', "Anchor. Choice content."),
+        ("<w:drawing/>", "Anchor."),
+    ],
+)
+def test_partition_docx_respects_supported_choice_without_box(tmp_path, choice_xml, expected_text):
+    document = docx.Document()
+    anchor = document.add_paragraph("Anchor.")
+    fallback_box = _vml_text_box_xml(
+        _box_paragraph_xml("Fallback para.") + _table_xml(_box_paragraph_xml("Fallback cell."))
+    )
+    _add_shape_run(
+        anchor,
+        '<mc:AlternateContent><mc:Choice Requires="wps">'
+        f"{choice_xml}</mc:Choice>"
+        f"<mc:Fallback>{fallback_box}</mc:Fallback></mc:AlternateContent>",
+    )
+    path = str(tmp_path / "supported-choice-no-box.docx")
+    document.save(path)
+
+    elements = partition_docx(path)
+
+    assert [e.text for e in elements] == [expected_text]
+    assert not any(isinstance(e, Table) for e in elements)
+    assert (
+        DocxPartitionerOptions(
+            file_path=path,
+            file=None,
+            include_page_breaks=True,
+            infer_table_structure=True,
+        )._document_text
+        == expected_text
+    )
+
+
+def test_partition_docx_skips_a_box_inside_an_unread_nested_fallback(tmp_path):
+    document = docx.Document()
+    hidden = _vml_text_box_xml(_box_paragraph_xml("Hidden."))
+    table = _table_xml(_box_paragraph_xml("Visible."))
+    _add_shape_run(
+        document.add_paragraph(),
+        '<mc:AlternateContent><mc:Choice Requires="unknown"><mc:AlternateContent>'
+        f'<mc:Choice Requires="wps"><w:drawing/></mc:Choice><mc:Fallback>{hidden}</mc:Fallback>'
+        f"</mc:AlternateContent></mc:Choice><mc:Fallback>{_vml_text_box_xml(table)}</mc:Fallback>"
+        "</mc:AlternateContent>",
+    )
+    path = str(tmp_path / "nested-fallback.docx")
+    document.save(path)
+
+    elements = partition_docx(path, infer_table_structure=False)
+
+    assert [(type(e), e.text, e.metadata.text_as_html) for e in elements] == [
+        (Table, "Visible.", None)
+    ]
+
+
+@pytest.mark.parametrize("placement", ["inline", "anchor"])
+def test_partition_docx_enforces_table_max_cells_for_box_tables(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, placement: str
+):
+    document = docx.Document()
+    body_table = document.add_table(rows=1, cols=2)
+    body_table.cell(0, 0).text = "B1"
+    body_table.cell(0, 1).text = "B2"
+    box_table_xml = (
+        "<w:tbl><w:tr>"
+        f"<w:tc>{_box_paragraph_xml('T1')}</w:tc>"
+        f"<w:tc>{_box_paragraph_xml('T2')}</w:tc>"
+        "</w:tr></w:tbl>"
+    )
+    _add_shape_run(document.add_paragraph("Anchor."), _text_box_xml(box_table_xml, placement))
+    path = str(tmp_path / "box-table-max-cells.docx")
+    document.save(path)
+    # -- body table consumes 2 of 3 allowed cells; the 2-cell box table exceeds the remaining cap --
+    monkeypatch.setenv("DOCX_TABLE_MAX_CELLS", "3")
+
+    elements = partition_docx(path)
+
+    tables = [e for e in elements if isinstance(e, Table)]
+    assert len(tables) == 2
+    assert tables[0].text == "B1 B2"
+    assert tables[0].metadata.text_as_html == "<table><tr><td>B1</td><td>B2</td></tr></table>"
+    assert tables[1].text == "T1 T2"
+    assert tables[1].metadata.text_as_html is None
+
+
+@pytest.mark.parametrize("placement", ["inline", "anchor"])
+@pytest.mark.parametrize("infer_table_structure", [True, False])
+def test_partition_docx_emits_empty_and_shape_only_box_tables(
+    tmp_path: pathlib.Path, placement: str, infer_table_structure: bool
+):
+    document = docx.Document()
+    cell_shape = _drawingml_text_box_xml(_box_paragraph_xml(" ShapeOnly."), "inline")
+    mixed_shape = _vml_text_box_xml(_box_paragraph_xml(" MixedShape."))
+    empty_table = "<w:tbl><w:tr><w:tc><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr></w:tbl>"
+    shape_only_table = (
+        "<w:tbl><w:tr>"
+        "<w:tc><w:p/></w:tc>"
+        f"<w:tc><w:p><w:r>{cell_shape}</w:r></w:p></w:tc>"
+        "</w:tr></w:tbl>"
+    )
+    mixed_table = (
+        "<w:tbl><w:tr>"
+        "<w:tc><w:p/></w:tc>"
+        f"<w:tc><w:p><w:r>{mixed_shape}</w:r></w:p></w:tc>"
+        f"<w:tc>{_box_paragraph_xml('Value')}</w:tc>"
+        "</w:tr></w:tbl>"
+    )
+    _add_shape_run(
+        document.add_paragraph("Anchor."),
+        _text_box_xml(empty_table + shape_only_table + mixed_table, placement),
+    )
+    path = str(tmp_path / "empty-shape-box-tables.docx")
+    document.save(path)
+
+    elements = partition_docx(path, infer_table_structure=infer_table_structure)
+
+    assert [e.text for e in elements] == [
+        "Anchor.",
+        "",
+        "ShapeOnly.",
+        "MixedShape. Value",
+    ]
+    tables = [e for e in elements if isinstance(e, Table)]
+    assert len(tables) == 3
+    assert tables[0].metadata.text_as_html == (
+        "<table><tr><td/><td/></tr></table>" if infer_table_structure else None
+    )
+    assert tables[1].metadata.text_as_html == (
+        "<table><tr><td/><td>ShapeOnly.</td></tr></table>" if infer_table_structure else None
+    )
+    assert tables[2].metadata.text_as_html == (
+        "<table><tr><td/><td>MixedShape.</td><td>Value</td></tr></table>"
+        if infer_table_structure
+        else None
+    )
 
 
 def _content_control_xml(content_xml: str) -> str:
@@ -3928,7 +4900,7 @@ def test_partition_docx_keeps_a_list_restart_in_a_text_box_out_of_the_body(tmp_p
     [
         pytest.param(
             _table_xml(_box_paragraph_xml("in the table", num_id=1)),
-            ["1. alpha", "1. beta", "3. gamma", "2. delta"],
+            ["1. alpha", "1. beta", "2. in the table", "3. gamma", "2. delta"],
             id="in-a-table",
         ),
         # -- the numbered paragraph of a table nested in that table counts in the list of the text
@@ -3938,7 +4910,13 @@ def test_partition_docx_keeps_a_list_restart_in_a_text_box_out_of_the_body(tmp_p
                 _table_xml(_box_paragraph_xml("in the inner table", num_id=1))
                 + _box_paragraph_xml("in the outer table", num_id=1)
             ),
-            ["1. alpha", "1. beta", "4. gamma", "2. delta"],
+            [
+                "1. alpha",
+                "1. beta",
+                "2. in the inner table 3. in the outer table",
+                "4. gamma",
+                "2. delta",
+            ],
             id="in-a-table-in-a-table",
         ),
     ],
@@ -3959,8 +4937,7 @@ def test_partition_docx_counts_the_numbered_paragraphs_of_a_table_in_a_text_box(
 
     elements = partition_docx(path)
 
-    # -- a table in a text box gives no element, but its numbered paragraphs count in the list of
-    # -- the text box, as those of a table in the body count in the list of the body --
+    assert isinstance(elements[2], Table)
     assert [e.text for e in elements] == expected_texts
 
 
@@ -3984,7 +4961,7 @@ def test_partition_docx_keeps_a_list_restart_in_a_table_in_a_text_box_in_that_te
 
     # -- the table holds the first use of numId 3 in the text box, so "beta" goes on from it, and
     # -- the body still restarts the list where the body first uses numId 3 --
-    assert [e.text for e in elements] == ["1. alpha", "6. beta", "5. gamma"]
+    assert [e.text for e in elements] == ["1. alpha", "5. in the table", "6. beta", "5. gamma"]
 
 
 @pytest.mark.parametrize(
@@ -4090,7 +5067,7 @@ def test_partition_docx_reads_one_representation_of_a_floating_text_box(
     [
         pytest.param(
             _table_xml(_box_paragraph_xml("Cell.", shape_xml=_INLINE_TEXT_BOX_XML)),
-            ["Anchor.Inner.", "In the box."],
+            ["Anchor.", "Cell. Inner.", "In the box."],
             id="in-a-table",
         ),
         pytest.param(
@@ -4114,7 +5091,7 @@ def test_partition_docx_reads_one_representation_of_a_floating_text_box(
                     _table_xml(_box_paragraph_xml("Cell.", shape_xml=_INLINE_TEXT_BOX_XML))
                 ),
             ),
-            ["Anchor.", "Outer.Inner.", "In the box."],
+            ["Anchor.", "Outer.", "Cell. Inner.", "In the box."],
             id="in-a-table-in-a-nested-text-box",
         ),
     ],
@@ -4353,6 +5330,142 @@ def test_partition_docx_uses_registered_picture_partitioner():
         "Image with hash a41b819c7b4a9750ec0f9198c59c2057d39c653c, strategy: hi_res",
         "Image with hash ba0dc2a1205af8f6d9e06c8d415df096b0a9c428, strategy: hi_res",
     ]
+
+
+@pytest.mark.parametrize("shape", ["fallback", "nested-fallback", "both-boxes"])
+def test_partition_docx_preserves_picture_context_when_reading_a_box_table(tmp_path, shape):
+    document = docx.Document()
+    anchor = document.add_paragraph("Anchor.", style="Heading 2")
+    run = anchor.add_run()
+    image_path = example_doc_path("img/example.jpg")
+    run.add_picture(image_path)
+    drawing = run._r.xpath("./w:drawing")[0].xml
+    rid = run._r.xpath(".//a:blip/@r:embed")[0]
+    anchor._p.remove(run._r)
+    box = _vml_text_box_xml(
+        _box_paragraph_xml("Caption.") + _table_xml(_box_paragraph_xml("Cell."))
+    )
+    choice = drawing
+    if shape == "both-boxes":
+        choice += _drawingml_text_box_xml(
+            _box_paragraph_xml("Choice caption.") + _table_xml(_box_paragraph_xml("Choice cell."))
+        )
+    inner_requires = "wps" if shape == "both-boxes" else "unknown"
+    alternate = (
+        f'<mc:AlternateContent><mc:Choice Requires="{inner_requires}">{choice}</mc:Choice>'
+        f"<mc:Fallback>{box}</mc:Fallback></mc:AlternateContent>"
+    )
+    if shape == "nested-fallback":
+        alternate = (
+            f'<mc:AlternateContent><mc:Choice Requires="wps">{alternate}</mc:Choice>'
+            f"<mc:Fallback>{_vml_text_box_xml(_table_xml(_box_paragraph_xml('Other cell.')))}"
+            "</mc:Fallback></mc:AlternateContent>"
+        )
+    _add_shape_run(anchor, alternate)
+    _add_shape_run(anchor, "<w:lastRenderedPageBreak/><w:t>Again.</w:t>" + drawing)
+    _add_shape_run(document.add_paragraph("After."), alternate)
+    path = str(tmp_path / "repeated-picture.docx")
+    document.save(path)
+    calls = []
+    image_bytes = pathlib.Path(image_path).read_bytes()
+
+    class Reader:
+        @classmethod
+        def iter_elements(cls, paragraph, opts):
+            assert paragraph.part is opts.document.part
+            calls.append(
+                (
+                    paragraph.text,
+                    paragraph.style.name,
+                    opts.page_number,
+                    paragraph._p.getparent() is opts.document.element.body,
+                    len(paragraph._p.xpath('.//*[local-name()="AlternateContent"]')),
+                )
+            )
+            for embedded in paragraph._p.xpath(".//a:blip/@r:embed"):
+                assert embedded == rid
+                assert paragraph.part.related_parts[embedded].blob == image_bytes
+                yield Image(f"Image on page {opts.page_number}")
+
+    previous = DocxPartitionerOptions._PicturePartitionerCls
+    register_picture_partitioner(Reader)
+    try:
+        elements = partition_docx(path)
+    finally:
+        DocxPartitionerOptions._PicturePartitionerCls = previous
+
+    assert calls == [
+        ("Anchor.", "Heading 2", 1, False, 2 if shape == "nested-fallback" else 1),
+        ("Again.", "Heading 2", 2, False, 0),
+        ("After.", "Normal", 2, True, 2 if shape == "nested-fallback" else 1),
+    ]
+    caption, cell = (
+        ("Choice caption.", "Choice cell.") if shape == "both-boxes" else ("Caption.", "Cell.")
+    )
+    assert [e.text for e in elements] == [
+        "Anchor.",
+        "Image on page 1",
+        caption,
+        cell,
+        "",
+        "Again.",
+        "Image on page 2",
+        "After.",
+        "Image on page 2",
+        caption,
+        cell,
+    ]
+    assert [
+        (e.metadata.page_number, e.metadata.text_as_html) for e in elements if isinstance(e, Table)
+    ] == [(page, f"<table><tr><td>{cell}</td></tr></table>") for page in (1, 2)]
+
+
+@pytest.mark.parametrize("box_before_break", [True, False])
+def test_partition_docx_keeps_table_text_on_a_page_omitted_by_the_picture_reader(
+    tmp_path, box_before_break
+):
+    document = docx.Document()
+    # python-docx 1.2.0 treats AlternateContent alone as an empty side of the break.
+    # Resolving its Choice exposes both a drawing and ordinary run text on that side.
+    anchor = document.add_paragraph()
+    run = anchor.add_run()
+    run.add_picture(example_doc_path("img/example.jpg"))
+    drawing = run._r.xpath("./w:drawing")[0].xml
+    anchor._p.remove(run._r)
+    box = _drawingml_text_box_xml(_table_xml(_box_paragraph_xml("Cell.")))
+    alt = (
+        '<mc:AlternateContent><mc:Choice Requires="wps"><w:t>Label.</w:t>'
+        f"{drawing}{box}</mc:Choice>"
+        f"<mc:Fallback>{_vml_text_box_xml(_box_paragraph_xml('Other.'))}</mc:Fallback>"
+        "</mc:AlternateContent>"
+    )
+    other = "<w:t>Other page.</w:t>"
+    left, right = (alt, other) if box_before_break else (other, alt)
+    _add_shape_run(anchor, left + "<w:lastRenderedPageBreak/>" + right)
+    path = str(tmp_path / "break-in-anchor-run.docx")
+    document.save(path)
+    calls = []
+
+    class Reader:
+        @classmethod
+        def iter_elements(cls, paragraph, opts):
+            calls.append((paragraph.text, opts.page_number))
+            return iter(())
+
+    expected = (
+        [("Label.", 1), ("Cell.", 1), ("", None), ("Other page.", 2)]
+        if box_before_break
+        else [("Other page.", 1), ("", None), ("Label.", 2), ("Cell.", 2)]
+    )
+    assert [(e.text, e.metadata.page_number) for e in partition_docx(path)] == expected
+    previous = DocxPartitionerOptions._PicturePartitionerCls
+    register_picture_partitioner(Reader)
+    try:
+        elements = partition_docx(path)
+    finally:
+        DocxPartitionerOptions._PicturePartitionerCls = previous
+    assert [(e.text, e.metadata.page_number) for e in elements] == expected
+    assert calls == [("Other page.", 2 if box_before_break else 1)]
 
 
 def test_partition_docx_does_not_send_text_box_paragraphs_to_the_picture_partitioner(
