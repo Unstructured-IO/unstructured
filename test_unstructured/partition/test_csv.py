@@ -2054,3 +2054,77 @@ def test_partition_csv_skips_only_the_first_of_two_sep_lines():
     (table,) = partition_csv(file=_OneByteAtATime(b'"sep=;"\r\nsep=,;x\n1;2\n'))
 
     assert table.text == "sep=, x\n\n1 2"
+
+
+@pytest.mark.parametrize("delimiter", [",", ";", "\t", "|"])
+def test_partition_csv_splits_rows_below_a_title_on_the_given_delimiter(delimiter: str):
+    text = f"Sales report\nname{delimiter}qty\npen{delimiter}2\n"
+
+    [table] = partition_csv(file=io.BytesIO(text.encode()), delimiter=delimiter)
+
+    assert table.metadata.text_as_html == (
+        "<table>"
+        "<tr><td>Sales report</td><td/></tr>"
+        "<tr><td>name</td><td>qty</td></tr>"
+        "<tr><td>pen</td><td>2</td></tr>"
+        "</table>"
+    )
+
+
+def test_partition_passes_delimiter_to_partition_csv(tmp_path):
+    path = tmp_path / "report.csv"
+    path.write_text("Sales report\nStift;1,5\n")
+
+    [table] = partition(filename=str(path), delimiter=";")
+
+    assert table.text == "Sales report\n\nStift 1,5"
+
+
+@pytest.mark.parametrize("delimiter", ["", ";;", "\n", "\r", '"', "\u00a7", "\u20ac"])
+def test_partition_csv_rejects_a_delimiter_that_is_not_one_separator(delimiter: str):
+    with pytest.raises(ValueError, match="`delimiter` must be one ASCII character"):
+        partition_csv(file=io.BytesIO(b"a,b\n"), delimiter=delimiter)
+
+
+@pytest.mark.parametrize("sep_line", [b"sep=;\n", b"sep=,\n", b'"sep=,"\r\n'])
+def test_partition_csv_prefers_the_given_delimiter_to_a_sep_line(sep_line: bytes):
+    (table,) = partition_csv(file=io.BytesIO(sep_line + b"Item;Price\nTea;1,50\n"), delimiter=";")
+
+    assert table.text == "Item Price\n\nTea 1,50"
+
+
+def test_partition_csv_keeps_a_title_line_as_the_header_with_a_given_delimiter():
+    contents = b"Sales report\nname;qty\npen;2\n"
+
+    (table,) = partition_csv(file=io.BytesIO(contents), delimiter=";", include_header=True)
+
+    assert table.metadata.text_as_html == (
+        "<table>"
+        "<tr><td>Sales report</td><td>Unnamed: 1</td></tr>"
+        "<tr><td>name</td><td>qty</td></tr>"
+        "<tr><td>pen</td><td>2</td></tr>"
+        "</table>"
+    )
+
+
+@pytest.mark.parametrize("stream_type", ["short reads", "not seekable"])
+def test_partition_csv_uses_the_given_delimiter_on_a_stream(stream_type: str):
+    class _ShortReads(io.BytesIO):
+        def read(self, size: int | None = -1) -> bytes:
+            return super().read(1)
+
+    contents = b"Sales report\nname;qty\npen;2\n"
+    file = _ShortReads(contents) if stream_type == "short reads" else _Pipe(contents)
+
+    (table,) = partition_csv(file=file, delimiter=";")
+
+    assert table.text == "Sales report\n\nname qty\n\npen 2"
+
+
+@pytest.mark.parametrize("encoding", [None, "utf-16"])
+def test_partition_csv_uses_the_given_delimiter_on_encoded_input(encoding: str | None):
+    contents = "Bericht\nName;Stadt\nJos\u00e9;K\u00f6ln\n".encode("utf-16")
+
+    (table,) = partition_csv(file=io.BytesIO(contents), delimiter=";", encoding=encoding)
+
+    assert table.text == "Bericht\n\nName Stadt\n\nJos\u00e9 K\u00f6ln"

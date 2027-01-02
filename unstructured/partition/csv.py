@@ -43,6 +43,7 @@ def partition_csv(
     encoding: str | None = None,
     include_header: bool = False,
     infer_table_structure: bool = True,
+    delimiter: str | None = None,
     **kwargs: Any,
 ) -> list[Element]:
     """Partitions Microsoft Excel Documents in .csv format into its document elements.
@@ -72,8 +73,22 @@ def partition_csv(
         I.e., rows and cells are preserved.
         Whether True or False, the "text" field is always present in any Table element
         and is the text content of the table (no structure).
+    delimiter
+        The ASCII character that separates fields, such as "," or "\\t". If omitted, it is
+        detected from the file. Pass it when detection cannot tell, such as for a table with a
+        title line above it. It takes precedence over a leading "sep=" line, which is still left
+        out of the table.
     """
     exactly_one(filename=filename, file=file)
+    # -- Pandas reads a non-ASCII separator with its Python engine, whose blank-line rules differ
+    # -- from the ones the cell count assumes for a given delimiter --
+    if delimiter is not None and (
+        len(delimiter) != 1 or not delimiter.isascii() or delimiter in '\r\n"'
+    ):
+        raise ValueError(
+            "`delimiter` must be one ASCII character other than a quote or line break,"
+            f" got {delimiter!r}"
+        )
 
     ctx = _CsvPartitioningContext.load(file_path=filename, file=file, include_header=include_header)
 
@@ -85,7 +100,7 @@ def partition_csv(
                 encoding = detect_delimited_text_encoding(file) or "utf-8"
         dataframe = read_delimited_table(
             ctx.open,
-            delimiter=ctx.sniff_delimiter,
+            delimiter=ctx.sniff_delimiter if delimiter is None else delimiter,
             header=ctx.header,
             encoding=encoding,
             skip_sep_line=True,
