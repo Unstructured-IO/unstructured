@@ -223,7 +223,7 @@ def test_partition_docx_clips_a_table_link_that_includes_edge_spaces(tmp_path):
 
 
 def test_partition_docx_measures_table_link_offsets_on_the_table_text(tmp_path):
-    """Link offsets follow paragraph.text, not text that only an inline shape contains."""
+    """Link offsets follow the table text, including text an inline shape contributes."""
     path = tmp_path / "shape-link.docx"
     document = docx.Document()
     url_id = document.part.relate_to(
