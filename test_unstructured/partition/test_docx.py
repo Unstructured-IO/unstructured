@@ -2019,6 +2019,56 @@ def test_partition_docx_counts_an_empty_numbered_paragraph(tmp_path):
     assert [e.text for e in elements] == ["1. a", "3. c"]
 
 
+def _track_change(paragraph: Paragraph, tag: str, *, mark: bool = True, text: bool = True) -> None:
+    """Wrap the runs of `paragraph` in a `tag` revision and put one on its mark, as Word does."""
+    revision = f'<w:{tag} {_W_NS} w:id="1" w:author="Editor"/>'
+    p = paragraph._p
+    if text:
+        if tag == "del":
+            for t in p.xpath("./w:r/w:t"):
+                t.tag = qn("w:delText")
+        wrapper = parse_xml(revision)
+        for r in p.r_lst:
+            wrapper.append(r)
+        p.append(wrapper)
+    if mark:
+        p.get_or_add_pPr().append(parse_xml(f"<w:rPr {_W_NS}>{revision}</w:rPr>"))
+
+
+@pytest.mark.parametrize(
+    ("mark", "text", "expected_texts"),
+    [
+        pytest.param(True, True, ["1. a", "2. c"], id="whole-paragraph"),
+        # -- the paragraph stays, without text --
+        pytest.param(False, True, ["1. a", "3. c"], id="text-only"),
+        pytest.param(True, False, ["1. a", "2. b", "3. c"], id="paragraph-mark-only"),
+    ],
+)
+def test_partition_docx_does_not_count_a_numbered_paragraph_deleted_with_track_changes(
+    tmp_path, mark: bool, text: bool, expected_texts: list[str]
+):
+    path = _numbered_docx(tmp_path, [("a", 1, 0), ("b", 1, 0), ("c", 1, 0)])
+    document = docx.Document(path)
+    _track_change(document.paragraphs[1], "del", mark=mark, text=text)
+    document.save(path)
+
+    elements = partition_docx(path)
+
+    assert [e.text for e in elements] == expected_texts
+
+
+def test_partition_docx_counts_a_moved_numbered_paragraph_only_where_it_was_moved_to(tmp_path):
+    path = _numbered_docx(tmp_path, [("a", 1, 0), ("b", 1, 0), ("c", 1, 0), ("a", 1, 0)])
+    document = docx.Document(path)
+    _track_change(document.paragraphs[0], "moveFrom")
+    _track_change(document.paragraphs[3], "moveTo")
+    document.save(path)
+
+    elements = partition_docx(path)
+
+    assert [e.text for e in elements] == ["1. b", "2. c", "3. a"]
+
+
 def test_partition_docx_does_not_count_an_empty_paragraph_that_holds_a_section_break(tmp_path):
     path = _numbered_docx(tmp_path, [("a", 1, 0), ("", 1, 0), ("c", 1, 0)])
     document = docx.Document(path)
