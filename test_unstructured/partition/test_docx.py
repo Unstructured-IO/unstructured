@@ -162,6 +162,173 @@ def test_partition_docx_processes_table():
     assert elements[0].metadata.filename == "fake_table.docx"
 
 
+def test_partition_docx_keeps_hyperlinks_inside_a_table():
+    """A hyperlink in a table cell is part of the table text, and its URL is kept."""
+    table = partition_docx(example_doc_path("fake_table.docx"))[0]
+
+    assert table.metadata.link_texts == ["A Link example"]
+    assert table.metadata.link_urls == ["http://github.com/"]
+    (link,) = table.metadata.links
+    start = link["start_index"]
+    assert table.text[start : start + len("A Link example")] == "A Link example"
+
+
+def _add_table_hyperlink(paragraph, text: str, url_id: str) -> None:
+    paragraph._p.append(
+        parse_xml(
+            f'<w:hyperlink {_W_NS} xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/'
+            f'relationships" r:id="{url_id}"><w:r><w:t xml:space="preserve">{text}</w:t></w:r>'
+            "</w:hyperlink>"
+        )
+    )
+
+
+def test_partition_docx_keeps_table_text_when_a_cell_hyperlink_has_no_relationship(tmp_path):
+    """A cell link whose relationship is missing keeps the table text and does not fail."""
+    path = tmp_path / "broken-link.docx"
+    document = docx.Document()
+    table = document.add_table(rows=1, cols=2)
+    table.cell(0, 0).text = "before"
+    _add_table_hyperlink(table.cell(0, 1).paragraphs[0], "missing", "rId999")
+    document.save(path)
+
+    (element,) = [e for e in partition_docx(path) if isinstance(e, Table)]
+
+    assert element.text == "before missing"
+    assert element.metadata.links is None
+
+
+def test_partition_docx_clips_a_table_link_that_includes_edge_spaces(tmp_path):
+    """A link whose text includes the space stripped from the cell still keeps the link."""
+    path = tmp_path / "edge-space-link.docx"
+    document = docx.Document()
+    url_id = document.part.relate_to(
+        "https://example.com/docs",
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink",
+        is_external=True,
+    )
+    table = document.add_table(rows=1, cols=2)
+    _add_table_hyperlink(table.cell(0, 0).paragraphs[0], "Docs ", url_id)
+    paragraph = table.cell(0, 1).paragraphs[0]
+    _add_table_hyperlink(paragraph, " Home", url_id)
+    document.save(path)
+
+    (element,) = [e for e in partition_docx(path) if isinstance(e, Table)]
+
+    assert element.text == "Docs Home"
+    assert [link["text"] for link in element.metadata.links] == ["Docs", "Home"]
+    for link in element.metadata.links:
+        start = link["start_index"]
+        assert element.text[start : start + len(link["text"])] == link["text"]
+
+
+def test_partition_docx_measures_table_link_offsets_on_the_table_text(tmp_path):
+    """Link offsets follow the table text, including text an inline shape contributes."""
+    path = tmp_path / "shape-link.docx"
+    document = docx.Document()
+    url_id = document.part.relate_to(
+        "https://example.com/after",
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink",
+        is_external=True,
+    )
+    table = document.add_table(rows=1, cols=2)
+    cell = table.cell(0, 0)
+    cell.text = ""
+    # -- an inline shape's text is part of _paragraph_text(), but not of paragraph.text --
+    cell.paragraphs[0]._p.append(
+        parse_xml(
+            f'<w:r {_W_NS}><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/'
+            'drawingml/2006/wordprocessingDrawing"><wp:extent cx="100" cy="100"/>'
+            '<wp:docPr id="1" name="Shape"/>'
+            '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+            '<a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">'
+            '<wps:wsp xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">'
+            "<wps:txbx><w:txbxContent><w:p><w:r><w:t>BOXTEXT</w:t></w:r></w:p></w:txbxContent>"
+            "</wps:txbx></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"
+        )
+    )
+    _add_table_hyperlink(table.cell(0, 1).paragraphs[0], "after", url_id)
+    document.save(path)
+
+    (element,) = [e for e in partition_docx(path) if isinstance(e, Table)]
+
+    assert "after" in element.text
+    (link,) = element.metadata.links
+    start = link["start_index"]
+    assert element.text[start : start + len(link["text"])] == "after"
+
+
+def test_partition_docx_places_each_table_link_inside_the_joined_text(tmp_path):
+    """Every table link, including one in a merged cell and one in a nested table, fits the text."""
+    path = tmp_path / "many-links.docx"
+    document = docx.Document()
+    url_id = document.part.relate_to(
+        "https://example.com/",
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink",
+        is_external=True,
+    )
+    table = document.add_table(rows=2, cols=2)
+    table.cell(0, 0).merge(table.cell(0, 1))
+    _add_table_hyperlink(table.cell(0, 0).paragraphs[0], "merged", url_id)
+    table.cell(1, 0).text = "plain"
+    nested = table.cell(1, 1).add_table(rows=1, cols=1)
+    _add_table_hyperlink(nested.cell(0, 0).paragraphs[0], "nested", url_id)
+    document.save(path)
+
+    (element,) = [e for e in partition_docx(path) if isinstance(e, Table)]
+
+    assert element.metadata.links
+    for link in element.metadata.links:
+        start = link["start_index"]
+        assert element.text[start : start + len(link["text"])] == link["text"]
+    assert {link["text"] for link in element.metadata.links} == {"merged", "nested"}
+
+
+def test_partition_docx_assigns_table_links_only_to_the_chunks_that_contain_them(tmp_path):
+    """A split table reports each link only on the chunk whose text contains that link."""
+    from unstructured.chunking.title import chunk_by_title
+
+    path = tmp_path / "split-table-links.docx"
+    document = docx.Document()
+    first_id = document.part.relate_to(
+        "https://example.com/first",
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink",
+        is_external=True,
+    )
+    last_id = document.part.relate_to(
+        "https://example.com/last",
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink",
+        is_external=True,
+    )
+    table = document.add_table(rows=3, cols=1)
+    _add_table_hyperlink(table.cell(0, 0).paragraphs[0], "first-link", first_id)
+    table.cell(
+        1, 0
+    ).text = "middle row with no link and enough words to force a split across several chunks"
+    _add_table_hyperlink(table.cell(2, 0).paragraphs[0], "last-link", last_id)
+    document.save(path)
+
+    elements = partition_docx(path, infer_table_structure=False)
+    chunks = chunk_by_title(elements, max_characters=36, combine_text_under_n_chars=0)
+
+    assert len(chunks) > 1
+    assert any(chunk.metadata.link_texts is None for chunk in chunks)
+    for chunk in chunks:
+        texts = chunk.metadata.link_texts or []
+        urls = chunk.metadata.link_urls or []
+        assert len(texts) == len(urls)
+        for text, url in zip(texts, urls):
+            assert text in chunk.text
+            assert url in {"https://example.com/first", "https://example.com/last"}
+        if "first-link" not in chunk.text:
+            assert "first-link" not in texts
+        if "last-link" not in chunk.text:
+            assert "last-link" not in texts
+    reported = [text for chunk in chunks for text in (chunk.metadata.link_texts or [])]
+    assert "first-link" in reported
+    assert "last-link" in reported
+
+
 def test_partition_docx_table_with_merged_cells_reports_spans_instead_of_duplicating_text():
     """A merged cell's text must appear in exactly one `<td>`, marked with colspan/rowspan.
 

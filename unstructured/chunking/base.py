@@ -1712,6 +1712,7 @@ class _TableChunker:
 
         for chunk_index, (text, html) in enumerate(itertools.chain(first_pairs, text_html_pairs)):
             metadata = self._metadata
+            _keep_links_in_chunk(metadata, text)
             if omit_orig_elements:
                 metadata.orig_elements = None
             if html is not None:
@@ -1786,6 +1787,41 @@ class _TableChunker:
         table_text = "" if not self._table.text else self._table.text.strip()
         # -- use row-separator between overlap and table-text --
         return overlap_prefix + "\n" + table_text if overlap_prefix else table_text
+
+
+def _keep_links_in_chunk(metadata: ElementMetadata, chunk_text: str) -> None:
+    """Keep only the table links whose text is present in this chunk.
+
+    A split copies the whole table's link lists onto every chunk. A chunk that does not contain
+    a link should not report that link's text or URL.
+    """
+    texts = metadata.link_texts
+    urls = metadata.link_urls
+    if not texts or not urls:
+        metadata.link_texts = None
+        metadata.link_urls = None
+        metadata.links = None
+        metadata.link_start_indexes = None
+        return
+    kept_texts: list[str] = []
+    kept_urls: list[str] = []
+    kept_links = []
+    kept_starts: list[int] = []
+    links = metadata.links or []
+    starts = metadata.link_start_indexes or []
+    for index, text in enumerate(texts):
+        if not text or text not in chunk_text:
+            continue
+        kept_texts.append(text)
+        kept_urls.append(urls[index] if index < len(urls) else "")
+        if index < len(links):
+            kept_links.append(links[index])
+        if index < len(starts):
+            kept_starts.append(starts[index])
+    metadata.link_texts = kept_texts or None
+    metadata.link_urls = kept_urls or None
+    metadata.links = kept_links or None
+    metadata.link_start_indexes = kept_starts or None
 
 
 # ================================================================================================

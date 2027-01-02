@@ -1308,6 +1308,7 @@ class _DocxPartitioner:
         )
         text_table = " ".join(self._iter_table_texts(table, labels))
         emphasized_text_contents, emphasized_text_tags = self._table_emphasis(table)
+        link_texts, link_urls, links = self._table_link_meta(table, labels)
         starts_new_page, page_break_count, self._follows_split_row = _table_page_breaks(
             table._tbl, self._follows_split_row
         )
@@ -1325,6 +1326,9 @@ class _DocxPartitioner:
                 last_modified=self._opts.last_modified,
                 emphasized_text_contents=emphasized_text_contents or None,
                 emphasized_text_tags=emphasized_text_tags or None,
+                link_texts=link_texts or None,
+                link_urls=link_urls or None,
+                links=links or None,
             ),
         )
 
@@ -1448,6 +1452,73 @@ class _DocxPartitioner:
                     continue
                 # -- do not generate empty strings --
                 yield from (text for text in iter_cell_texts(_Cell(tc, table)) if text)
+
+    def _table_link_meta(
+        self, table: DocxTable, labels: Mapping[CT_P, str] | None = None
+    ) -> tuple[list[str], list[str], list[Link]]:
+        """Hyperlinks in `table`, with offsets into the table element's joined text.
+
+        Table text is the stripped cell texts joined by spaces, in the same order as
+        `._iter_table_texts()`, including inline-shape text and numbering labels. A link that
+        reaches into the stripped edge whitespace is clipped to the kept text. A hyperlink whose
+        relationship is missing keeps its text and is omitted.
+        """
+        labels = labels or {}
+        links: list[Link] = []
+        offset = 0
+        emitted = False
+
+        def add_paragraph_links(paragraph: Paragraph) -> None:
+            nonlocal offset, emitted
+            pieces = [
+                text.strip()
+                for text in _iter_paragraph_texts(paragraph._p, labels.get(paragraph._p, ""))
+                if text.strip()
+            ]
+            if not pieces:
+                return
+            # -- hyperlinks belong to the paragraph's own text, the first piece --
+            para_text = pieces[0]
+            search_from = 0
+            for item in paragraph.iter_inner_content():
+                text = (item.text or "").strip()
+                if not isinstance(item, Hyperlink) or not text:
+                    continue
+                try:
+                    url = item.url
+                except KeyError:
+                    # -- a hyperlink whose relationship is missing keeps its text --
+                    url = None
+                found = para_text.find(text, search_from)
+                if found < 0:
+                    continue
+                search_from = found + len(text)
+                if url:
+                    piece_offset = offset + (1 if emitted else 0)
+                    links.append(Link(text=text, url=url, start_index=piece_offset + found))
+            for piece in pieces:
+                if emitted:
+                    offset += 1
+                emitted = True
+                offset += len(piece)
+
+        def walk(current: DocxTable) -> None:
+            for row in current.rows:
+                for tc in row._tr.tc_lst:
+                    if tc.vMerge == "continue":
+                        continue
+                    for block_item in _Cell(tc, current).iter_inner_content():
+                        if isinstance(block_item, Paragraph):
+                            add_paragraph_links(block_item)
+                        elif isinstance(  # pyright: ignore[reportUnnecessaryIsInstance]
+                            block_item, DocxTable
+                        ):
+                            walk(block_item)
+
+        walk(table)
+        link_texts = [link["text"] or "" for link in links]
+        link_urls = [link["url"] for link in links]
+        return link_texts, link_urls, links
 
     def _paragraph_emphasis(self, paragraph: Paragraph) -> tuple[list[str], list[str]]:
         """[contents, tags] pair describing emphasized text in `paragraph`."""
