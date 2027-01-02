@@ -45,6 +45,7 @@ UNICODE_BULLETS: Final[List[str]] = [
     "\u204c",
     "\u204d",
     "\u2219",
+    "\u25aa",
     "\u25cb",
     "\u25cf",
     "\u25d8",
@@ -77,7 +78,9 @@ BULLETS_PATTERN = "|".join(UNICODE_BULLETS)
 # They stay in UNICODE_BULLETS so `clean_bullets`, `is_bulleted_text` and
 # `_is_empty_bullet` still recognise a leading "- item", via the qualified alternation in
 # UNICODE_BULLETS_RE.
-AMBIGUOUS_BULLETS: Final[List[str]] = ["-", "\u2013"]
+#
+# `▪` (U+25AA) follows the same two rules: it also separates text, as in "Home ▪ About".
+AMBIGUOUS_BULLETS: Final[List[str]] = ["-", "\u2013", "\u25aa"]
 UNAMBIGUOUS_BULLETS_PATTERN = "|".join(b for b in UNICODE_BULLETS if b not in AMBIGUOUS_BULLETS)
 AMBIGUOUS_BULLETS_PATTERN = "|".join(AMBIGUOUS_BULLETS)
 # An ambiguous glyph is a bullet only when whitespace (or the end of the text) follows it.
@@ -97,9 +100,12 @@ NON_NEWLINE_WHITESPACE = r"[^\S\n\r]*"
 # Indentation is deliberately NOT consumed here -- that would make `.match()` strip a
 # leading "  - item" while leaving "  \u25cf item" alone, an asymmetry between glyph
 # classes. BULLET_SPLIT_RE_0W below handles indentation for the splitting path.
+#
+# No bullet glyph may follow the bullet, so "•- 5 °C" is left alone. `▪` may: it is text there.
+_GLYPHS_NOT_AFTER_A_BULLET = "|".join(b for b in UNICODE_BULLETS if b != "\u25aa")
 UNICODE_BULLETS_RE = re.compile(
     f"(?:(?:{UNAMBIGUOUS_BULLETS_PATTERN})|(?:(?:(?<=\\n)|\\A){QUALIFIED_AMBIGUOUS_BULLET}))"
-    f"(?!{BULLETS_PATTERN})",
+    f"(?!{_GLYPHS_NOT_AFTER_A_BULLET})",
 )
 # zero-width positive lookahead so bullet characters will not be removed when using
 # .split(). Retained for backwards compatibility; prefer BULLET_SPLIT_RE_0W, which does

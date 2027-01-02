@@ -537,6 +537,11 @@ def test_partition_text_does_not_split_hyphenated_values(text: str, expected: li
             "Agenda\n\n– first item here\n– second item here\n\nDone",
             ["Agenda", "first item here", "second item here", "Done"],
         ),
+        # -- the small square that LibreOffice and Word use for nested list items --
+        (
+            "Agenda\n\n▪ first item here\n▪ second item here\n\nDone",
+            ["Agenda", "first item here", "second item here", "Done"],
+        ),
         # -- NOTE: declared behavior change. Inline dash bullets on a single line no
         # -- longer split. Keeping hyphenated identifiers intact is worth the trade.
         ("Agenda\n\n- one - two - three\n\nDone", ["Agenda", "one - two - three", "Done"]),
@@ -569,6 +574,160 @@ def test_partition_text_does_not_mistake_signs_for_bullets(
     text: str, expected: list[tuple[str, str]]
 ):
     assert [(type(e).__name__, e.text) for e in partition_text(text=text)] == expected
+
+
+# -- "\u25aa" starts a list item only at the start of a line; inside a line it separates text --
+@pytest.mark.parametrize("ending", ["", "\n\nEnd"])
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Home \u25aa About \u25aa Contact", [Title("Home \u25aa About \u25aa Contact")]),
+        ("\u2022 Home \u25aa About \u25aa Contact", [ListItem("Home \u25aa About \u25aa Contact")]),
+        ("\u25aa Home \u25aa About \u25aa Contact", [ListItem("Home \u25aa About \u25aa Contact")]),
+        (
+            "\u25aa Home \u25aa About\n\u25aa Contact",
+            [ListItem("Home \u25aa About"), ListItem("Contact")],
+        ),
+        ("\u2022 a\n  \u25aa b\n  \u25aa c", [ListItem("a"), ListItem("b"), ListItem("c")]),
+        # -- right after another bullet it is the text of that item --
+        ("\u2022\u25aa item", [ListItem("\u25aa item")]),
+        (
+            "\u2022\u25aa milk\n\u2022\u25aa bread",
+            [ListItem("\u25aa milk"), ListItem("\u25aa bread")],
+        ),
+        (
+            "\u2022\u25aa two bottles of fresh whole milk\n"
+            "\u2022\u25aa one large loaf of rye bread",
+            [
+                ListItem("\u25aa two bottles of fresh whole milk"),
+                ListItem("\u25aa one large loaf of rye bread"),
+            ],
+        ),
+        (
+            "Ingredients\n\u25aa milk\n\u25aa bread",
+            [Title("Ingredients"), ListItem("milk"), ListItem("bread")],
+        ),
+        (
+            "Shopping list:\n\u25aa milk\n\u25aa bread",
+            [Title("Shopping list:"), ListItem("milk"), ListItem("bread")],
+        ),
+        (
+            "Shopping list:\n\u25aa milk \u25aa skimmed\n\u25aa bread",
+            [Title("Shopping list:"), ListItem("milk \u25aa skimmed"), ListItem("bread")],
+        ),
+        (
+            "Shopping list:\n\u25aa two bottles of fresh whole milk\n"
+            "\u25aa one large loaf of rye bread",
+            [
+                Title("Shopping list:"),
+                ListItem("two bottles of fresh whole milk"),
+                ListItem("one large loaf of rye bread"),
+            ],
+        ),
+    ],
+)
+def test_partition_text_reads_a_small_square_as_a_bullet_only_at_a_line_start(
+    text: str, expected: list[Text], ending: str
+):
+    elements = partition_text(text=text + ending)
+    assert elements == expected + ([Title("End")] if ending else [])
+
+
+@pytest.mark.parametrize("ending", ["", "\n\nEnd"])
+@pytest.mark.parametrize(
+    "items", [("Python", "pip"), ("a recent version of Python", "a recent version of pip")]
+)
+@pytest.mark.parametrize(
+    ("before", "expected"),
+    [
+        # -- without whitespace after it, the square is text --
+        ("\u25aaOverview", [Title("\u25aaOverview")]),
+        ("Notes\n\u25aaOverview", [Title("Notes"), Title("\u25aaOverview")]),
+        ("\u25aa Overview", [ListItem("Overview")]),
+        ("Notes\n\u25aa Overview", [Title("Notes"), ListItem("Overview")]),
+    ],
+)
+def test_partition_text_splits_off_a_list_after_a_small_square_line(
+    before: str, expected: list[Text], items: tuple[str, str], ending: str
+):
+    text = f"{before}\nRequirements:\n\u2022 {items[0]}\n\u2022 {items[1]}{ending}"
+
+    assert partition_text(text=text) == [
+        *expected,
+        Title("Requirements:"),
+        *(ListItem(item) for item in items),
+        *([Title("End")] if ending else []),
+    ]
+
+
+@pytest.mark.parametrize("ending", ["", "\n\nEnd"])
+@pytest.mark.parametrize("lead_in", ["", "Notes\n", "Notes:\n"])
+@pytest.mark.parametrize(
+    "items",
+    [
+        ["*important* item"],
+        ["torque 10 N\u00b7m", "3 * 4", "3 \u2219 4"],
+    ],
+)
+def test_partition_text_keeps_symbols_inside_a_small_square_item(
+    items: list[str], lead_in: str, ending: str
+):
+    text = lead_in + "\n".join(f"\u25aa {item}" for item in items) + ending
+
+    assert partition_text(text=text) == [
+        *([Title(lead_in.strip())] if lead_in else []),
+        *(ListItem(item) for item in items),
+        *([Title("End")] if ending else []),
+    ]
+
+
+@pytest.mark.parametrize("ending", ["", "\n\nEnd"])
+@pytest.mark.parametrize("glyph", ["*", "\u00b7", "\u2219"])
+@pytest.mark.parametrize("space", ["", " "])
+@pytest.mark.parametrize(
+    "items",
+    [
+        ("a", "item", "other"),
+        ("a torque of 10 N\u00b7m", "3 * 4 is twelve", "an *important* item"),
+        ("two bottles of fresh whole milk", "one large loaf of rye bread", "a dozen brown eggs"),
+    ],
+)
+def test_partition_text_splits_symbol_bullets_after_a_small_square_item(
+    items: tuple[str, str, str], space: str, glyph: str, ending: str
+):
+    first, second, third = items
+    text = f"\u25aa {first}\n{glyph}{space}{second}\n  {glyph}{space}{third}{ending}"
+
+    assert partition_text(text=text) == [
+        *(ListItem(item) for item in items),
+        *([Title("End")] if ending else []),
+    ]
+
+
+@pytest.mark.parametrize("emphasis", ["*very* important", "**very** important", "*very\nmuch* so"])
+def test_partition_text_keeps_emphasis_that_starts_a_line_in_a_small_square_item(emphasis: str):
+    text = f"\u25aa the next line is\n{emphasis}\n*end\n\nEnd"
+
+    assert partition_text(text=text) == [
+        ListItem("the next line is " + emphasis.replace("\n", " ")),
+        ListItem("end"),
+        Title("End"),
+    ]
+
+
+def test_partition_text_keeps_symbols_inside_long_small_square_items():
+    text = (
+        "\u25aa a torque of 10 N\u00b7m for each bolt\n"
+        "\u25aa the next line is\n*very* important\n"
+        "* end\n\nEnd"
+    )
+
+    assert partition_text(text=text) == [
+        ListItem("a torque of 10 N\u00b7m for each bolt"),
+        ListItem("the next line is *very* important"),
+        ListItem("end"),
+        Title("End"),
+    ]
 
 
 def test_partition_text_keeps_signs_on_lines_wrapped_under_a_bullet():
