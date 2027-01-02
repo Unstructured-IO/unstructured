@@ -76,7 +76,7 @@ def test_partition_preserves_values_and_releases_worksheet_frames_before_reading
             (f"Other {number}", "", "False", "-2.75e-29", "001", "", ""),
             (f"Last {number}", str(number + 2), "", "1.23456789012345", "NA", "", ""),
         ]
-        assert element.text == " ".join(cell for row in rows for cell in row if cell)
+        assert element.text == "\n\n".join(" ".join(cell for cell in row if cell) for row in rows)
         if infer_table_structure:
             html_rows = [
                 "<tr>" + "".join(f"<td>{cell}</td>" if cell else "<td/>" for cell in row) + "</tr>"

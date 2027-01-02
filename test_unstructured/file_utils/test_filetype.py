@@ -470,6 +470,27 @@ def test_it_falls_back_to_extension_strategy_when_prior_strategies_fail(
     assert file_type is expected_value
 
 
+@pytest.mark.parametrize(
+    "length",
+    [
+        pytest.param(b"\x82\x05\xe9", id="definite"),
+        pytest.param(b"\x80", id="indefinite"),
+    ],
+)
+@pytest.mark.parametrize("mime_type", ["application/octet-stream", None])
+def test_a_p7s_file_is_an_email_only_when_it_is_text(
+    mime_type: str | None, length: bytes, ctx_mime_type_: Mock
+):
+    ctx_mime_type_.return_value = mime_type
+    # -- the start of a signature: a SEQUENCE with the object identifier of "signed data" --
+    signature = b"\x30" + length + bytes.fromhex("06092a864886f70d010702a0")
+
+    assert (
+        detect_filetype(file=io.BytesIO(signature), metadata_file_path="smime.p7s") is FileType.UNK
+    )
+    assert detect_filetype(example_doc_path("eml/signed-doc.p7s")) is FileType.EML
+
+
 # ================================================================================================
 # SPECIAL CASES
 # ================================================================================================

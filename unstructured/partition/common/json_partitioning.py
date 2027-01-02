@@ -9,7 +9,7 @@ field is present with the right type AND `metadata` (when present) is a dict. Th
 shapes `elements_from_dicts()` (unstructured/staging/base.py) actually accepts -- the
 `TYPE_TO_TEXT_ELEMENT_MAP` types plus the CheckBox and TableChunk special cases: it parses
 `item["metadata"]` before checking `type`, requires `item["text"]` for text types (TableChunk
-included) and `item["checked"]` for CheckBox, and silently skips unrecognized types.
+included) and `item["checked"]` for CheckBox, and skips unrecognized types with a warning.
 
 `elements_from_arbitrary_value()` is the swap-point for JSON-mode structure (a future
 structure-aware walker would replace it). `pretty_json_text()` is the shared formatter used by
@@ -28,6 +28,7 @@ callers that already import it from this module.
 
 from __future__ import annotations
 
+import codecs
 import io
 import json
 import re
@@ -42,15 +43,16 @@ from unstructured.utils import loads_strict_json as loads_strict_json
 def _decode_bytes(data: bytes, encoding: Optional[str]) -> str:
     """Decode `data`, honoring an explicit `encoding` and delegating detection otherwise.
 
-        An explicit `encoding` is authoritative: it is used as-is so a caller who knows the codec
-    always gets it, and a genuine mismatch surfaces as an error rather than mojibake.
-
-        With no `encoding`, the BOM/NUL-aware shared `detect_file_encoding()` policy is used on the
-    buffered bytes (never on the live caller stream), which already prefers strict UTF-8 before
-        falling back to statistical detection.
+    Decode strictly with the requested codec before removing a UTF-8 BOM so that decoding
+    errors retain their original byte offsets. Without an explicit encoding, use the shared
+    detector on the buffered bytes.
     """
     if encoding is not None:
-        return data.decode(format_encoding_str(encoding))
+        codec = format_encoding_str(encoding)
+        text = data.decode(codec)
+        if text.startswith("\ufeff") and codecs.lookup(codec).name == "utf-8":
+            return text[1:]
+        return text
     _, decoded = detect_file_encoding(file=io.BytesIO(data))
     return decoded
 

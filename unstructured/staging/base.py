@@ -8,7 +8,8 @@ import math
 import re
 import tempfile
 import zlib
-from copy import copy
+from collections import Counter
+from copy import copy, deepcopy
 from datetime import datetime
 from typing import Any, Iterable, Iterator, Optional, Sequence, cast
 
@@ -29,6 +30,7 @@ from unstructured.documents.elements import (
 )
 from unstructured.errors import DecompressedSizeExceededError
 from unstructured.file_utils.ndjson import dumps as ndjson_dumps
+from unstructured.logger import logger
 from unstructured.partition.common.common import exactly_one
 from unstructured.utils import Point, dependency_exists, requires_dependencies
 
@@ -170,7 +172,53 @@ def _emit_formula_markdown(
     return f"$$\n{body}\n$$"
 
 
-def elements_from_base64_gzipped_json(b64_encoded_elements: str) -> list[Element]:
+class _OriginalElementsDecoder:
+    """State shared by one read and the reads nested in it.
+
+    Reuses the last original-elements payload, and counts the element-dicts skipped at any level so
+    that whoever started the read can log them together.
+    """
+
+    def __init__(self) -> None:
+        self._previous: tuple[str, list[Element], Counter[str]] | None = None
+        self.skipped: Counter[str] = Counter()
+
+    def decode(self, payload: str) -> list[Element]:
+        """Decode a payload or return an independent copy of the previous result."""
+        if type(payload) is str and self._previous is not None and payload == self._previous[0]:
+            try:
+                originals = deepcopy(self._previous[1])
+            except (RecursionError, TypeError):
+                # Older metadata can contain ad-hoc fields that shadow Python's copy hooks.
+                pass
+            else:
+                self.skipped.update(self._previous[2])
+                return originals
+
+        # -- count this payload apart, so its count can be added again when it is reused --
+        skipped_before, self.skipped = self.skipped, Counter()
+        originals = elements_from_base64_gzipped_json(payload, _decoder=self)
+        skipped_here, self.skipped = self.skipped, skipped_before
+        self.skipped.update(skipped_here)
+        if type(payload) is str:
+            self._previous = (payload, originals, skipped_here)
+        return originals
+
+    def warn_about_skipped(self) -> None:
+        """Log one warning for all element-dicts skipped during the read, if there are any."""
+        if self.skipped:
+            logger.warning(
+                "Skipped %d element(s) with a missing or unrecognized type: %s",
+                sum(self.skipped.values()),
+                ", ".join(f"{type_} ({n})" for type_, n in self.skipped.most_common(10)),
+            )
+
+
+def elements_from_base64_gzipped_json(
+    b64_encoded_elements: str,
+    *,
+    _decoder: _OriginalElementsDecoder | None = None,
+) -> list[Element]:
     """Restore Base64-encoded gzipped JSON elements to element objects.
 
     This is used to when deserializing `ElementMetadata.orig_elements` from its compressed form in
@@ -199,11 +247,21 @@ def elements_from_base64_gzipped_json(b64_encoded_elements: str) -> list[Element
     element_dicts = json.loads(elements_json_str)
     del elements_json_str
     # -- dicts -> elements --
-    return elements_from_dicts(element_dicts)
+    return elements_from_dicts(element_dicts, _decoder=_decoder)
 
 
-def elements_from_dicts(element_dicts: Iterable[dict[str, Any]]) -> list[Element]:
-    """Convert a list of element-dicts to a list of elements."""
+def elements_from_dicts(
+    element_dicts: Iterable[dict[str, Any]],
+    *,
+    _decoder: _OriginalElementsDecoder | None = None,
+) -> list[Element]:
+    """Convert element dictionaries to elements with independent mutable metadata.
+
+    Within a read, consecutive occurrences of the same encoded originals reuse the decoded result.
+    An element-dict whose `type` is missing or not recognized is skipped. One warning per read
+    counts them all, including those nested in `orig_elements`.
+    """
+    decoder = _OriginalElementsDecoder() if _decoder is None else _decoder
     elements: list[Element] = []
 
     for item in element_dicts:
@@ -211,17 +269,31 @@ def elements_from_dicts(element_dicts: Iterable[dict[str, Any]]) -> list[Element
         metadata = (
             ElementMetadata()
             if item.get("metadata") is None
-            else ElementMetadata.from_dict(item["metadata"])
+            else ElementMetadata.from_dict(item["metadata"], _decoder=decoder)
         )
 
         if item.get("type") in TYPE_TO_TEXT_ELEMENT_MAP:
             ElementCls = TYPE_TO_TEXT_ELEMENT_MAP[item["type"]]
-            elements.append(ElementCls(text=item["text"], element_id=element_id, metadata=metadata))
+            elements.append(
+                ElementCls(
+                    text=item["text"],
+                    element_id=element_id,
+                    metadata=metadata,
+                    embeddings=copy(item.get("embeddings")),
+                )
+            )
         elif item.get("type") == "TableChunk":
             # -- not in TYPE_TO_TEXT_ELEMENT_MAP (the map also feeds the COCO category
             # -- vocabulary); special-cased like CheckBox so serialized chunker output can
             # -- rehydrate and feed `reconstruct_table_from_chunks()` (see PR #4291) --
-            elements.append(TableChunk(text=item["text"], element_id=element_id, metadata=metadata))
+            elements.append(
+                TableChunk(
+                    text=item["text"],
+                    element_id=element_id,
+                    metadata=metadata,
+                    embeddings=copy(item.get("embeddings")),
+                )
+            )
         elif item.get("type") == "CheckBox":
             control_type = item.get("control_type")
             if control_type is None or (
@@ -236,8 +308,26 @@ def elements_from_dicts(element_dicts: Iterable[dict[str, Any]]) -> list[Element
                     control_type=control_type,
                 )
             )
+        else:
+            decoder.skipped[_skipped_type_label(item.get("type"))] += 1
+
+    # -- a nested read leaves the warning to the read that started it --
+    if _decoder is None:
+        decoder.warn_about_skipped()
 
     return elements
+
+
+def _skipped_type_label(type_: Any) -> str:
+    """Short label for the `type` of a skipped element-dict, for use in a log message.
+
+    `type` is input data and can be any size, so only the start of a long one is kept.
+    """
+    if type_ is None:
+        return "missing"
+    if isinstance(type_, str):
+        return repr(type_[:64]) + ("..." if len(type_) > 64 else "")
+    return type(type_).__name__
 
 
 # -- legacy aliases for elements_from_dicts() --
@@ -718,6 +808,8 @@ def _fix_metadata_field_precision(elements: Iterable[Element]) -> list[Element]:
 def _get_metadata_table_fieldnames() -> list[str]:
     metadata_fields = list(ElementMetadata.__annotations__.keys())
     metadata_fields.remove("coordinates")
+    # -- optional column, see `_get_table_fieldnames()` --
+    metadata_fields.remove("section_title")
     metadata_fields.extend(
         [
             "sender",
@@ -809,16 +901,26 @@ def flatten_dict(
 
 
 def _get_table_fieldnames(rows: list[dict[str, Any]]):
-    return list(TABLE_FIELDNAMES)
+    fieldnames = list(TABLE_FIELDNAMES)
+    # -- only present when chunking recorded it, and last so the other columns do not move --
+    if any(row["metadata"].get("section_title") for row in rows):
+        fieldnames.append("section_title")
+    return fieldnames
 
 
 def convert_to_csv(elements: Iterable[Element]) -> str:
-    """Convert `elements` to CSV format."""
+    """Convert `elements` to CSV format.
+
+    The last column is `section_title` when at least one element has a value for it. Otherwise that
+    column is left out, so two exports can have a different number of columns.
+    """
     rows: list[dict[str, Any]] = elements_to_dicts(elements)
     table_fieldnames = _get_table_fieldnames(rows)
     # NOTE(robinson) - flatten metadata and add it to the table
     for row in rows:
         metadata = row.pop("metadata")
+        # -- the CSV has no column for the vectors --
+        row.pop("embeddings", None)
         for key, value in flatten_dict(metadata).items():
             if key in table_fieldnames:
                 row[key] = value
@@ -864,6 +966,7 @@ def get_default_pandas_dtypes() -> dict[str, Any]:
         "sent_to": object,  # Optional[list[str]]
         "subject": pd.StringDtype(),  # Optional[str]  # type: ignore
         "section": pd.StringDtype(),  # Optional[str]  # type: ignore
+        "section_title": pd.StringDtype(),  # Optional[str]  # type: ignore
         "header_footer_type": pd.StringDtype(),  # Optional[str]  # type: ignore
         "emphasized_text_contents": object,  # Optional[list[str]]
         "emphasized_text_tags": object,  # Optional[list[str]]

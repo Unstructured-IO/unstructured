@@ -480,6 +480,8 @@ def test_partition_html_from_url_reads_a_page_in_the_encoding_it_declares(
         ("gb2312", b"\xd6\xd0\xa1\xaa\xb9\xfa", "中—国"),
         ("Shift_JIS", b"10\x81\x6020", "10～20"),
         ("big5", b"\xa4\xa4\xc6\xa1", "中①"),
+        ("iso-8859-9", "“Işık” 5 €…".encode("cp1254"), "“Işık” 5 €…"),
+        ("iso-8859-11", "“สวัสดี” 5 €…".encode("cp874"), "“สวัสดี” 5 €…"),
     ],
 )
 def test_partition_html_from_url_prefers_the_codec_that_browsers_use_for_a_name(
@@ -504,6 +506,25 @@ def test_partition_html_from_url_falls_back_to_the_declared_codec(safe_get_: Moc
 
     assert elements[0].text.startswith("這是中文")
     assert elements[0].text.endswith("網頁")
+
+
+@pytest.mark.parametrize(
+    ("declared", "codec", "text"),
+    [
+        # -- 0x81 is not defined in Windows-1254 or Windows-874 --
+        ("iso-8859-9", "iso8859-9", "Işık\x81"),
+        ("iso-8859-11", "iso8859-11", "สวัสดี\x81"),
+    ],
+)
+def test_partition_html_from_url_falls_back_to_the_declared_ISO_8859_codec(
+    safe_get_: Mock, declared: str, codec: str, text: str
+):
+    page = f'<meta charset="{declared}"><p>{text}</p>'.encode(codec)
+    safe_get_.return_value = http_response(page, "text/html")
+
+    elements = partition_html(url="https://example.com")
+
+    assert [e.text for e in elements] == [text]
 
 
 @pytest.mark.parametrize(
@@ -3293,6 +3314,67 @@ def test_partition_html_skips_empty_math_annotation_and_uses_later_supported_ann
     assert [element.text for element in elements] == [r"Value: x^{2}"]
 
 
+@pytest.mark.parametrize(
+    ("lower_priority", "higher_priority"),
+    [
+        ("application/x-latex", "application/x-tex"),
+        ("tex", "  Application/X-TeX  "),
+        ("tex", "application/x-latex"),
+        ("latex", "application/x-latex"),
+        ("latex", "tex"),
+    ],
+)
+def test_partition_html_prefers_higher_priority_tex_math_annotation_encoding(
+    lower_priority: str,
+    higher_priority: str,
+):
+    html = f"""
+    <html>
+      <body>
+        <p>
+          Value:
+          <math>
+            <semantics>
+              <mi>x</mi>
+              <annotation encoding="{lower_priority}">x_{{lower}}</annotation>
+              <annotation encoding="{higher_priority}">x_{{higher}}</annotation>
+            </semantics>
+          </math>
+        </p>
+      </body>
+    </html>
+    """
+
+    elements = partition_html(text=html)
+
+    assert [element.text for element in elements] == [r"Value: x_{higher}"]
+
+
+def test_partition_html_keeps_first_non_empty_annotation_for_same_tex_encoding():
+    html = r"""
+    <html>
+      <body>
+        <p>
+          Value:
+          <math>
+            <semantics>
+              <mi>x</mi>
+              <annotation encoding="application/x-tex">   </annotation>
+              <annotation encoding="tex">x_{fallback}</annotation>
+              <annotation encoding="application/x-tex">x_{first}</annotation>
+              <annotation encoding="application/x-tex">x_{second}</annotation>
+            </semantics>
+          </math>
+        </p>
+      </body>
+    </html>
+    """
+
+    elements = partition_html(text=html)
+
+    assert [element.text for element in elements] == [r"Value: x_{first}"]
+
+
 @pytest.mark.parametrize("display", ["block", "BLOCK", "Block"])
 def test_partition_html_emits_display_math_as_element_boundary(display: str):
     html = f"""
@@ -3959,3 +4041,63 @@ def test_partition_html_places_a_wrapped_summary_label_like_a_plain_one():
     assert question.metadata.category_depth == 6
     assert question.metadata.parent_id == billing.id
     assert answer.metadata.parent_id == question.id
+
+
+@pytest.mark.parametrize(
+    ("html_text", "expected_texts"),
+    [
+        (
+            "<fieldset><legend>Shipping address</legend>Street and number</fieldset>",
+            ["Shipping address", "Street and number"],
+        ),
+        (
+            "<div>Contact details<fieldset>Name and phone</fieldset>We reply soon</div>",
+            ["Contact details", "Name and phone", "We reply soon"],
+        ),
+        (
+            "<fieldset>First group</fieldset><fieldset>Second group</fieldset>",
+            ["First group", "Second group"],
+        ),
+        (
+            "<div>All products<search>Find a product</search>New this week</div>",
+            ["All products", "Find a product", "New this week"],
+        ),
+    ],
+)
+def test_partition_html_separates_fieldset_legend_and_search_from_the_text_beside_them(
+    html_text: str, expected_texts: list[str]
+):
+    """These are block elements, so a browser puts their text on its own line."""
+    assert [e.text for e in partition_html(text=html_text)] == expected_texts
+
+
+@pytest.mark.parametrize(
+    ("html_text", "expected_texts"),
+    [
+        ("<fieldset><legend>Size</legend>S</fieldset>", ["Size", "S"]),
+        (
+            "<fieldset><legend>1</legend>Applicant details</fieldset>",
+            ["1", "Applicant details"],
+        ),
+        ("<fieldset><legend>性別</legend>男</fieldset>", ["性別", "男"]),
+        ("<fieldset><legend>A</legend>B</fieldset>", ["A", "B"]),
+        ("<div>Find a page<search>Q</search></div>", ["Find a page", "Q"]),
+    ],
+)
+def test_partition_html_keeps_a_single_character_in_a_fieldset_legend_or_search(
+    html_text: str, expected_texts: list[str]
+):
+    assert [e.text for e in partition_html(text=html_text)] == expected_texts
+
+
+@pytest.mark.parametrize("inline_tag", ["a", "b", "span"])
+def test_partition_html_reads_the_page_number_from_above_inline_markup(inline_tag: str):
+    html_text = (
+        f'<div data-page-number="7"><{inline_tag}><search>Find a product</search></{inline_tag}>'
+        "</div>"
+    )
+
+    (element,) = partition_html(text=html_text)
+
+    assert element.text == "Find a product"
+    assert element.metadata.page_number == 7

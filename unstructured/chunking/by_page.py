@@ -32,6 +32,7 @@ def chunk_by_page(
     repeat_table_headers: Optional[bool] = None,
     skip_table_chunking: Optional[bool] = None,
     isolate_table: Optional[bool] = None,
+    split_on_sentences: Optional[bool] = None,
 ) -> list[Element]:
     """Split `elements` along page boundaries.
 
@@ -47,6 +48,10 @@ def chunk_by_page(
     `skip_table_chunking=True`), so unnumbered continuations cannot establish a physical page
     boundary on their own. Documents with missing or incomplete initial page metadata cannot
     establish physical page boundaries before the first numbered element.
+
+    Text from different source documents, like an email message and each of its attachments, is
+    never combined into one chunk or carried into another as overlap. Page numbers restart in each
+    source document, so an unnumbered element never takes its page number from another document.
 
     Small pages are deliberately *not* combined: merging two pages into one chunk would
     break page isolation. There is therefore no `combine_text_under_n_chars` argument here,
@@ -104,6 +109,11 @@ def chunk_by_page(
         their own pre-chunk and never combined with adjacent non-table elements. Specify
         `False` to allow tables to share pre-chunks with adjacent elements (the pre-#4307
         behavior).
+    split_on_sentences
+        Default: `False`. When `True`, an element that exceeds the maximum chunk size is split at
+        the end of a sentence rather than between any two words. A sentence that does not fit in a
+        chunk by itself is still split between words. Does not apply to tables or code. Sentences
+        are located with the same spaCy model used for partitioning.
     """
     # -- raises ValueError on invalid parameters --
     opts = _ByPageChunkingOptions.new(
@@ -118,6 +128,7 @@ def chunk_by_page(
         repeat_table_headers=repeat_table_headers,
         skip_table_chunking=skip_table_chunking,
         isolate_table=isolate_table,
+        split_on_sentences=split_on_sentences,
     )
 
     return _chunk_by_page(elements, opts)
@@ -137,6 +148,7 @@ def iter_chunk_by_page(
     repeat_table_headers: Optional[bool] = None,
     skip_table_chunking: Optional[bool] = None,
     isolate_table: Optional[bool] = None,
+    split_on_sentences: Optional[bool] = None,
 ) -> Iterator[Element]:
     """Lazy `chunk_by_page`: yields each chunk as it is formed instead of returning a list.
 
@@ -172,6 +184,7 @@ def iter_chunk_by_page(
         repeat_table_headers=repeat_table_headers,
         skip_table_chunking=skip_table_chunking,
         isolate_table=isolate_table,
+        split_on_sentences=split_on_sentences,
     )
 
     return _iter_chunk_by_page(elements, opts)
@@ -198,8 +211,13 @@ def _iter_chunk_by_page(
 ) -> Iterator[Element]:
     """Lazy implementation of actual "by-page" chunking, shared with `_chunk_by_page`."""
     active_page_number: Optional[int] = None
+    source_document: Optional[int] = None
 
     for pre_chunk in PreChunker.iter_pre_chunks(elements, opts):
+        # -- an unnumbered element never takes its page number from another source document --
+        if pre_chunk.source_document != source_document:
+            active_page_number = None
+            source_document = pre_chunk.source_document
         chunk_page = pre_chunk.last_page_number
         if chunk_page is not None:
             active_page_number = chunk_page

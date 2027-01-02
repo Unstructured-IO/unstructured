@@ -111,14 +111,15 @@ from unstructured.partition.text_type import (
 
 TEX_ENCODINGS = (
     "application/x-tex",
+    "application/x-latex",
     "tex",
     "latex",
-    "application/x-latex",
 )
 """TeX/LaTeX annotation encodings recognized in MathML `<annotation>` elements.
 
-The order is significant. More specific MIME-style encodings are preferred over
-legacy shorthand values when multiple supported annotations are present.
+The order is significant: more specific MIME-style encodings (`application/x-tex`,
+`application/x-latex`) take priority over legacy shorthand values (`tex`, `latex`)
+when multiple supported annotations are present.
 """
 
 
@@ -337,9 +338,14 @@ class _ElementAccumulator:
         if ElementCls is None:
             ElementCls = derive_element_type_from_text(normalized_text)
             # -- normalized text that contains only a single character is skipped unless it
-            # -- identifies as a list-item or is ruby base text, which had a reading next to it --
+            # -- identifies as a list-item, is ruby base text, which had a reading next to it, or
+            # -- is in a form group or search block, where it can be a whole label or value --
             if ElementCls is None:
-                if not _has_ruby_base_text(text_segments):
+                if self._element.tag not in (
+                    "fieldset",
+                    "legend",
+                    "search",
+                ) and not _has_ruby_base_text(text_segments):
                     return
                 ElementCls = Text
             # -- derived ListItem means text starts with a bullet character that needs removing --
@@ -449,7 +455,7 @@ class Flow(etree.ElementBase):
         # -- iterative, not recursive, because this can be called from deep inside nested
         # -- unrecognized elements (which are Flow) where the call stack is already deep --
         element: etree._Element | None = self
-        while isinstance(element, Flow):
+        while element is not None:
             page_attr = element.get("data-page-number", element.get("data-page_number"))
             if page_attr is not None:
                 try:
@@ -874,15 +880,15 @@ class TableBlock(Flow):
 
             Inline markup like `<b>` or `<sub>` can split a word or number, so it does not stand
             apart. A block item does, as do a line break and an element whose content is removed
-            from paragraphs, like a button. Cells of a nested table, options, and the parts of a
-            fieldset or figure have no element-class of their own, and `<sup>` stands apart so
+            from paragraphs, like a button. Cells of a nested table, options, and the caption of a
+            figure have no element-class of their own, and `<sup>` stands apart so
             10<sup>6</sup> isn't "106". An inline style can do the same as those tags. Hidden text,
             such as a sort key, is not part of a word beside it either.
             """
             return (
                 not cast("Flow | Phrasing", child).is_phrasing
                 or isinstance(child, (LineBreak, RemovedPhrasing))
-                or child.tag in ("fieldset", "figcaption", "legend", "option", "sup", "td", "th")
+                or child.tag in ("figcaption", "option", "sup", "td", "th")
                 or child.get("hidden") is not None
                 or self.STANDS_APART_STYLE_REGEX.search(child.get("style", "")) is not None
             )
@@ -1181,6 +1187,7 @@ class Math(Flow, Phrasing):
         if len(self) == 1 and not (self.text or "").strip() and not (self[0].tail or "").strip():
             semantics = self.find("./semantics")
             if semantics is not None:
+                annotations_by_encoding: dict[str, str] = {}
                 for child in semantics:
                     if child.tag != "annotation":
                         continue
@@ -1191,13 +1198,17 @@ class Math(Flow, Phrasing):
                         continue
 
                     encoding = encoding.strip().lower()
-                    if encoding not in TEX_ENCODINGS:
+                    if encoding not in TEX_ENCODINGS or encoding in annotations_by_encoding:
                         continue
 
                     annotations_latex = child.text
 
                     if annotations_latex is not None and annotations_latex.strip():
-                        return annotations_latex.strip()
+                        annotations_by_encoding[encoding] = annotations_latex.strip()
+
+                for encoding in TEX_ENCODINGS:
+                    if encoding in annotations_by_encoding:
+                        return annotations_by_encoding[encoding]
 
         alt_text = self.get("alttext")
         if alt_text is not None and alt_text.strip():
@@ -1662,10 +1673,13 @@ element_class_lookup.get_namespace(None).update(
         "body": Flow,
         "center": Flow,
         "div": Flow,
+        "fieldset": Flow,
         "footer": Flow,
         "header": Flow,
         "hgroup": Flow,
+        "legend": Flow,
         "main": Flow,
+        "search": Flow,
         "section": Flow,
         # -- block items --
         "h1": Heading,

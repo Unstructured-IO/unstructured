@@ -115,6 +115,136 @@ def test_hierarchical_categories_preserve_each_level_and_alignment(tmp_path, sou
     ]
 
 
+@pytest.mark.parametrize("hierarchical", [False, True])
+def test_another_series_can_cache_the_same_category_reference(hierarchical):
+    """Omitting one copy of a shared cache should leave the extracted table unchanged."""
+    presentation, shape = chart_deck(hierarchical=hierarchical)
+    _, expected = partition_pptx(file=BytesIO(save(presentation)), languages=["eng"])
+    cache_tag = "multiLvlStrCache" if hierarchical else "strCache"
+    cache = shape.chart._chartSpace.xpath(f".//c:ser[1]/c:cat/*/c:{cache_tag}")[0]
+    cache.getparent().remove(cache)
+
+    _, table = partition_pptx(file=BytesIO(save(presentation)), languages=["eng"])
+
+    assert table.text == expected.text
+    assert table_cells(table) == table_cells(expected)
+
+
+@pytest.mark.parametrize("different", ["range", "type"])
+def test_uncached_categories_do_not_borrow_labels_from_other_references(different):
+    """A different range or reference type cannot supply the first series' categories."""
+    presentation, shape = chart_deck()
+    reference = shape.chart._chartSpace.xpath(".//c:ser[1]/c:cat/c:strRef")[0]
+    reference.remove(reference.find(qn("c:strCache")))
+    if different == "range":
+        reference.find(qn("c:f")).text = "Sheet1!$D$2:$D$4"
+    else:
+        reference.tag = qn("c:numRef")
+
+    _, table = partition_pptx(file=BytesIO(save(presentation)), languages=["eng"])
+
+    assert table_cells(table)[1:] == [["", "0", "-1"], ["", "2.5", ""], ["", "", "4"]]
+
+
+@pytest.mark.parametrize("failure", ["duplicate", "size", "empty", "stray", "cells", "chars"])
+def test_unusable_borrowed_categories_preserve_the_value_table(monkeypatch, failure):
+    """A failed recovery must spend neither a second point scan nor extra output budget."""
+    import unstructured.partition.pptx as pptx_partitioner
+
+    presentation, shape = chart_deck(hierarchical=True)
+    space = shape.chart._chartSpace
+    first, second = space.xpath(".//c:cat//c:multiLvlStrCache")
+    first.getparent().remove(first)
+    if failure == "duplicate":
+        second.findall(qn("c:lvl"))[0].findall(qn("c:pt"))[1].set("idx", "0")
+        # The rejected candidate would consume all 16 cells without a separate budget.
+        monkeypatch.setattr(pptx_partitioner, "_MAX_CHART_CELLS", 16)
+    elif failure == "size":
+        second.find(qn("c:ptCount")).set("val", "100001")
+    elif failure == "empty":
+        for level in second.findall(qn("c:lvl")):
+            level.clear()
+    elif failure == "stray":
+        second.findall(qn("c:lvl"))[1].find(qn("c:pt")).set("idx", "3")
+    elif failure == "cells":
+        monkeypatch.setattr(pptx_partitioner, "_MAX_CHART_CELLS", 12)
+    else:
+        second.find(f".//{qn('c:v')}").text = "x" * 200
+        # Leave exactly enough for the title and the unlabelled table.
+        fields = ["Quarterly results", "Category", "Sales <USD>", "Profit", "0", "2.5", "-1", "4"]
+        monkeypatch.setattr(pptx_partitioner, "_MAX_CHART_CHARS", 6 * sum(map(len, fields)))
+
+    point_count = len(space.xpath(".//c:plotArea//c:pt"))
+    monkeypatch.setattr(pptx_partitioner, "_MAX_CHART_POINTS", point_count)
+    _, table = partition_pptx(file=BytesIO(save(presentation)), languages=["eng"])
+
+    assert table_cells(table) == [
+        ["Category", "Sales <USD>", "Profit"],
+        ["", "0", "-1"],
+        ["", "2.5", ""],
+        ["", "", "4"],
+    ]
+
+
+@pytest.mark.parametrize("skip", ["range", "duplicate", "empty", "stray", "no-count"])
+def test_numeric_labels_can_be_recovered_from_a_third_series(skip):
+    """Skip unrelated or malformed copies before using a matching numeric reference."""
+    presentation = Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    data = CategoryChartData()
+    data.categories = [10, 20]
+    for name in ("A", "B", "C"):
+        data.add_series(name, [1, 2])
+    shape = slide.shapes.add_chart(
+        XL_CHART_TYPE.LINE, Inches(1), Inches(1), Inches(5), Inches(4), data
+    )
+    first, second, _ = shape.chart._chartSpace.xpath(".//c:cat/c:numRef")
+    first.remove(first.find(qn("c:numCache")))
+    if skip == "range":
+        second.find(qn("c:f")).text = "Sheet1!$E$2:$E$3"
+        second.find(f".//{qn('c:v')}").text = "99"
+    elif skip == "empty":
+        cache = second.find(qn("c:numCache"))
+        for point in cache.findall(qn("c:pt")):
+            cache.remove(point)
+    elif skip == "stray":
+        second.findall(f".//{qn('c:pt')}")[1].set("idx", "2")
+    elif skip == "no-count":
+        cache = second.find(qn("c:numCache"))
+        cache.remove(cache.find(qn("c:ptCount")))
+        cache.find(f".//{qn('c:v')}").text = "99"
+    else:
+        second.findall(f".//{qn('c:pt')}")[1].set("idx", "0")
+
+    (table,) = partition_pptx(file=BytesIO(save(presentation)), languages=["eng"])
+
+    assert table_cells(table)[1:] == [["10", "1", "1", "1"], ["20", "2", "2", "2"]]
+
+
+@pytest.mark.parametrize("case", ["invalid", "too-wide", "empty"])
+def test_rejected_charts_do_not_materialize_empty_series(monkeypatch, case):
+    import unstructured.partition.pptx as pptx_partitioner
+
+    presentation, shape = chart_deck(hierarchical=True)
+    space = shape.chart._chartSpace
+    for val in space.xpath(".//c:ser/c:val"):
+        val.getparent().remove(val)
+    if case == "invalid":
+        space.xpath(".//c:cat//c:ptCount")[0].set("val", "-1")
+    elif case == "too-wide":
+        monkeypatch.setattr(pptx_partitioner, "_MAX_CHART_CELLS", 15)
+    else:
+        for level in space.xpath(".//c:cat//c:lvl"):
+            level.clear()
+
+    def unexpected_read(cache):
+        pytest.fail("The plot should have been rejected before reading individual points")
+
+    monkeypatch.setattr(pptx_partitioner, "_chart_cache_points", unexpected_read)
+    elements = partition_pptx(file=BytesIO(save(presentation)), languages=["eng"])
+    assert [type(element) for element in elements] == [Title]
+
+
 def test_multiple_plots_keep_independent_category_series_tables():
     presentation, first = chart_deck()
     _, second = chart_deck(XL_CHART_TYPE.LINE, hierarchical=True)
@@ -475,3 +605,19 @@ def test_missing_chart_preserves_following_text():
     ).text = "Following content"
     elements = partition_pptx(file=BytesIO(save(presentation)), languages=["eng"])
     assert [element.text for element in elements] == ["Following content"]
+
+
+def test_chart_table_text_preserves_row_boundaries_and_multiline_labels():
+    presentation = Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    data = CategoryChartData()
+    data.categories = ["Q1\n2026", "Q2\n2026"]
+    data.add_series("Sales\nUSD", [10, 20])
+    slide.shapes.add_chart(
+        XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(1), Inches(1), Inches(5), Inches(4), data
+    )
+
+    (table,) = partition_pptx(file=BytesIO(save(presentation)), languages=["eng"])
+
+    assert isinstance(table, Table)
+    assert table.text == "Category Sales USD\n\nQ1 2026 10\n\nQ2 2026 20"
