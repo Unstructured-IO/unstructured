@@ -2471,9 +2471,14 @@ class _ListLabels:
         """The label for `paragraph`, advancing the list counters; "" when it has none.
 
         An empty paragraph that only holds a section break is not numbered by Word, so it has no
-        label and does not advance the counters.
+        label and does not advance the counters. Neither does a paragraph that was deleted or moved
+        away with track changes on.
         """
-        if self._numbering is None or self._is_section_break_mark(paragraph):
+        if (
+            self._numbering is None
+            or self._is_section_break_mark(paragraph)
+            or self._is_removed_by_revision(paragraph)
+        ):
             return ""
         try:
             return self._render_label(paragraph)
@@ -2491,6 +2496,16 @@ class _ListLabels:
         return bool(paragraph._p.xpath("./w:pPr/w:sectPr")) and not paragraph._p.xpath(
             _CONTENT_XPATH
         )
+
+    @staticmethod
+    def _is_removed_by_revision(paragraph: Paragraph) -> bool:
+        """True for a paragraph that is gone once its tracked deletion or move is accepted.
+
+        Word joins whatever is left of a paragraph whose mark was removed to the next paragraph.
+        Text that is left still gives an element of its own here, so it keeps its number.
+        """
+        removed_marks = paragraph._p.xpath("./w:pPr/w:rPr/*[self::w:del or self::w:moveFrom]")
+        return bool(removed_marks) and not _paragraph_text(paragraph).strip()
 
     def _render_label(self, paragraph: Paragraph) -> str:
         num_id, ilvl, style_id = self._resolve_num_pr(paragraph)
