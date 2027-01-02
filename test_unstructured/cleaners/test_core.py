@@ -685,6 +685,27 @@ def test_group_bullet_paragraph_keeps_japanese_items_whole_under_another_bullet(
     ]
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # -- a name in katakana that was wrapped before its "・" --
+        ("● 主演はトム\n・ハンクスです", ["● 主演はトム ・ハンクスです"]),
+        ("● 主演はﾄﾑ\r\n  ･ﾊﾝｸｽです", ["● 主演はﾄﾑ ･ﾊﾝｸｽです"]),
+        # -- another "・" line makes it a list --
+        ("● メニュー\n・コーヒー\n・ミルク", ["● メニュー ", "・コーヒー ", "・ミルク"]),
+        ("・トム\n・ハンクス", ["・トム ", "・ハンクス"]),
+        # -- katakana on one side only, or a space after the bullet --
+        ("● メニュー\n・紅茶", ["● メニュー ", "・紅茶"]),
+        ("● 対象\n・スタッフ", ["● 対象 ", "・スタッフ"]),
+        ("● メニュー\n・ コーヒー", ["● メニュー ", "・ コーヒー"]),
+    ],
+)
+def test_group_bullet_paragraph_keeps_a_wrapped_katakana_name_in_its_item(
+    text: str, expected: list[str]
+):
+    assert core.group_bullet_paragraph(text) == expected
+
+
 def test_group_bullet_paragraph_splits_indented_dash_bullets():
     text = """- top level item
   - nested my-service item"""

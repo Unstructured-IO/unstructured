@@ -597,6 +597,30 @@ def test_partition_text_reads_a_japanese_bullet_at_the_start_of_a_line(
     assert partition_text(text=text) == expected
 
 
+@pytest.mark.parametrize("bullet", ["・", "･"])
+def test_partition_text_splits_off_japanese_items_with_an_inline_bullet_glyph(bullet: str):
+    text = (
+        f"確認の事\n\n仕様:\n{bullet}トルク 10 N·m を 工程 1 で 確認する\n"
+        f"{bullet}身分証明書を準備する"
+    )
+
+    assert partition_text(text=text) == [
+        Title("確認の事"),
+        Title("仕様:"),
+        ListItem("トルク 10 N·m を 工程 1 で 確認する"),
+        ListItem("身分証明書を準備する"),
+    ]
+
+
+def test_partition_text_keeps_a_lead_in_list_whole_when_another_item_has_an_inline_glyph():
+    text = "確認の事\n\n仕様:\n●トルク 10 N·m を 工程 1 で 確認する\n●身分証明書を準備する"
+
+    assert [e.text for e in partition_text(text=text)] == [
+        "確認の事",
+        "仕様: ●トルク 10 N·m を 工程 1 で 確認する ●身分証明書を準備する",
+    ]
+
+
 def test_group_broken_paragraphs_splits_japanese_bullets_only_at_the_start_of_a_line():
     text = "・会場は○○ビルの\n3階です\n・トルク 10 N·m"
 

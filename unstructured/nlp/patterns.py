@@ -84,8 +84,10 @@ AMBIGUOUS_BULLETS_PATTERN = "|".join(AMBIGUOUS_BULLETS)
 QUALIFIED_AMBIGUOUS_BULLET = f"(?:{AMBIGUOUS_BULLETS_PATTERN})(?=\\s|$)"
 # NOTE - The Japanese bullet "・" (U+30FB, half-width U+FF65) also separates words inside a
 # line ("トム・ハンクス"), so condition 1 above applies to it. Condition 2 doesn't: Japanese has no
-# space after the bullet ("・印鑑"). A separating "・" is not mistaken for a bullet because
-# Japanese line breaking rules don't allow it at the start of a line.
+# space after the bullet ("・印鑑"). A separating "・" is rarely mistaken for a bullet, because
+# Japanese line breaking rules don't allow it at the start of a line. Text wrapped without
+# these rules can have one there. group_bullet_paragraph() keeps it in its item when it can be
+# part of a name (WRAPPED_KATAKANA_RE); anywhere else it is read as a bullet.
 #
 # It is not in UNICODE_BULLETS, because the patterns built from that list also match inside a
 # line. The patterns below add it at the start of a line only.
@@ -129,6 +131,14 @@ BULLET_SPLIT_RE_0W = re.compile(
 LINE_START_BULLET_SPLIT_RE_0W = re.compile(
     f"(?:(?<=\\n)|\\A){NON_NEWLINE_WHITESPACE}"
     f"(?={UNAMBIGUOUS_BULLETS_PATTERN}|{QUALIFIED_AMBIGUOUS_BULLET}|{JAPANESE_BULLET})"
+)
+JAPANESE_BULLET_LINE_RE = re.compile(f"(?:(?<=\\n)|\\A){NON_NEWLINE_WHITESPACE}{JAPANESE_BULLET}")
+# The line break in a name that was wrapped before its "・": "トム" + "・ハンクス". Names are in
+# katakana, full-width or half-width.
+KATAKANA = "\u30a1-\u30fa\u30fc\uff66-\uff9f"
+WRAPPED_KATAKANA_RE = re.compile(
+    f"(?<=[{KATAKANA}]){NON_NEWLINE_WHITESPACE}\\r?\\n{NON_NEWLINE_WHITESPACE}"
+    f"(?=[{''.join(JAPANESE_BULLETS)}][{KATAKANA}])"
 )
 UNAMBIGUOUS_BULLETS_RE = re.compile(UNAMBIGUOUS_BULLETS_PATTERN)
 E_BULLET_PATTERN = re.compile(r"^e(?=\s)", re.MULTILINE)

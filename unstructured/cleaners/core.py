@@ -16,6 +16,7 @@ from unstructured.nlp.patterns import (
     BULLETS_PATTERN,
     DOUBLE_PARAGRAPH_PATTERN_RE,
     E_BULLET_PATTERN,
+    JAPANESE_BULLET_LINE_RE,
     JAPANESE_BULLETS,
     LINE_BREAK_RE,
     LINE_START_BULLET_SPLIT_RE_0W,
@@ -24,6 +25,7 @@ from unstructured.nlp.patterns import (
     UNAMBIGUOUS_BULLETS_PATTERN,
     UNAMBIGUOUS_BULLETS_RE,
     UNICODE_BULLETS_RE,
+    WRAPPED_KATAKANA_RE,
 )
 
 
@@ -127,6 +129,13 @@ def group_bullet_paragraph(paragraph: str) -> list[str]:
     # to determine list element type.
     paragraph = E_BULLET_PATTERN.sub("·", paragraph).strip()
 
+    # -- "● 主演はトム" followed by "・ハンクスです" can be a name wrapped at a fixed width, or an
+    #    item with one item under it, and nothing in the text tells which. So a "・" line with
+    #    katakana on both sides of the line break stays in the item above it, unless the
+    #    paragraph has another "・" line, which makes it a list --
+    if len(JAPANESE_BULLET_LINE_RE.findall(paragraph)) == 1:
+        paragraph = WRAPPED_KATAKANA_RE.sub(" ", paragraph)
+
     bullet_paras: list[str] = []
     for item in LINE_START_BULLET_SPLIT_RE_0W.split(paragraph):
         # -- other bullet glyphs are text inside a Japanese item, so it stays whole, also after an
@@ -159,8 +168,8 @@ def _split_off_bullet_lists(paragraph: str) -> list[str]:
     line after a line that ends with ":", and after an item only another item or the lead-in of
     the next list may follow. Any other shape keeps the paragraph whole: a paragraph that starts
     with a bullet, a line that starts with "e " (an OCR bullet) or with another bullet glyph, a
-    bullet glyph inside a line ("10 N·m", "*really*", "3 · 4", "• milk • eggs"), a bullet
-    line without a lead-in, or a line after an item, which can continue that item.
+    bullet glyph inside a line ("10 N·m", "*really*", "3 · 4", "• milk • eggs") other than a "・"
+    item, a bullet line without a lead-in, or a line after an item, which can continue that item.
     """
     stripped = paragraph.strip()
     if UNICODE_BULLETS_RE.match(stripped) or E_BULLET_PATTERN.search(stripped):
@@ -172,8 +181,9 @@ def _split_off_bullet_lists(paragraph: str) -> list[str]:
         is_item = text.startswith(_LEAD_IN_LIST_BULLETS)
         body = text[1:] if is_item else text
         # -- the bullet splitters downstream also cut at a glyph inside a line, such as the "·"
-        #    in "10 N·m" or the "*" of "*really*", so such a paragraph is grouped as before --
-        if UNAMBIGUOUS_BULLETS_RE.search(body):
+        #    in "10 N·m" or the "*" of "*really*", so such a paragraph is grouped as before; they
+        #    keep a Japanese item whole --
+        if not text.startswith(tuple(JAPANESE_BULLETS)) and UNAMBIGUOUS_BULLETS_RE.search(body):
             return [paragraph]
         # -- a line is an item exactly when the bullet matcher downstream reads one there, which
         #    it does not for another glyph right after the bullet, as in "•- 5 °C" --
