@@ -43,8 +43,8 @@ def interval(element):
 
 @pytest.mark.parametrize("boundary", ["hard", "soft"])
 def test_overlap_interval_follows_text_across_forced_boundary(chunk, originals, boundary):
-    first = segment("first source ends TAIL", 0.0, 10.0, filename="first.wav", languages=["en"])
-    second = segment("second source has data", 60.0, 70.0, filename="second.wav", languages=["fr"])
+    first = segment("first source ends TAIL", 0.0, 10.0, url="first.wav", languages=["en"])
+    second = segment("second source has data", 60.0, 70.0, url="second.wav", languages=["fr"])
     options = (
         {"max_characters": 32}
         if boundary == "hard"
@@ -64,7 +64,7 @@ def test_overlap_interval_follows_text_across_forced_boundary(chunk, originals, 
 
     assert [item.text for item in chunks] == [first.text, "TAIL\n\n" + second.text]
     assert [interval(item) for item in chunks] == [(0.0, 10.0), (0.0, 70.0)]
-    assert chunks[1].metadata.filename == "second.wav"
+    assert chunks[1].metadata.url == "second.wav"
     assert chunks[1].metadata.languages == ["fr"]
     assert chunks[1].metadata.orig_elements == ([second] if originals else None)
     assert interval(second) == (60.0, 70.0)
@@ -159,7 +159,7 @@ def test_metadata_only_flush_carries_only_timestamps_into_oversized_text(chunk, 
             metadata=ElementMetadata(
                 segment_start_seconds=0.0,
                 segment_end_seconds=5.0,
-                filename="frame.png",
+                url="frame.png",
                 languages=["de"],
             ),
         ),
@@ -168,13 +168,13 @@ def test_metadata_only_flush_carries_only_timestamps_into_oversized_text(chunk, 
             metadata=ElementMetadata(
                 segment_start_seconds=3.0,
                 segment_end_seconds=10.0,
-                filename="other-frame.png",
+                url="other-frame.png",
                 languages=["es"],
             ),
         ),
     ]
-    text = segment("long audio segment " * 8, 60.0, 70.0, filename="speech.wav", languages=["en"])
-    tail = segment("later segment", 120.0, 130.0, filename="later.wav", languages=["it"])
+    text = segment("long audio segment " * 8, 60.0, 70.0, url="speech.wav", languages=["en"])
+    tail = segment("later segment", 120.0, 130.0, url="later.wav", languages=["it"])
 
     chunks = chunk(
         [*images, text, tail],
@@ -187,7 +187,7 @@ def test_metadata_only_flush_carries_only_timestamps_into_oversized_text(chunk, 
     assert chunks[-1].text == tail.text
     assert all(interval(item) == (0.0, 70.0) for item in chunks[:-1])
     assert interval(chunks[-1]) == (120.0, 130.0)
-    assert all(item.metadata.filename == "speech.wav" for item in chunks[:-1])
+    assert all(item.metadata.url == "speech.wav" for item in chunks[:-1])
     assert all(item.metadata.languages == ["en"] for item in chunks[:-1])
     assert all(
         item.metadata.orig_elements == ([text] if originals else None) for item in chunks[:-1]
@@ -261,19 +261,19 @@ def test_by_title_recombination_keeps_existing_element_metadata(originals):
     image = Image(
         "",
         metadata=ElementMetadata(
-            segment_start_seconds=0.0, segment_end_seconds=10.0, filename="frame.png"
+            segment_start_seconds=0.0, segment_end_seconds=10.0, url="frame.png"
         ),
     )
     title = Title(
         "First",
         metadata=ElementMetadata(
-            segment_start_seconds=60.0, segment_end_seconds=70.0, filename="text.wav"
+            segment_start_seconds=60.0, segment_end_seconds=70.0, url="text.wav"
         ),
     )
     second = Title(
         "Second",
         metadata=ElementMetadata(
-            segment_start_seconds=120.0, segment_end_seconds=130.0, filename="later.wav"
+            segment_start_seconds=120.0, segment_end_seconds=130.0, url="later.wav"
         ),
     )
 
@@ -287,7 +287,7 @@ def test_by_title_recombination_keeps_existing_element_metadata(originals):
     assert len(chunks) == 1
     assert chunks[0].text == "First\n\nSecond"
     assert interval(chunks[0]) == (0.0, 130.0)
-    assert chunks[0].metadata.filename == "frame.png"
+    assert chunks[0].metadata.url == "frame.png"
     assert chunks[0].metadata.orig_elements == ([image, title, second] if originals else None)
 
 
@@ -313,6 +313,23 @@ def test_metadata_only_bounds_do_not_mutate_a_following_table(
     assert [interval(item) for item in chunks] == [(0.0, 70.0), (120.0, 130.0)]
     assert interval(table) == (60.0, 70.0)
     assert interval(image) == (0.0, 10.0)
+
+
+def test_only_an_omitted_image_lends_its_time_bounds_to_the_table(originals):
+    """A textless image that passes through carries its own timestamps."""
+    image = Image("", metadata=ElementMetadata(segment_start_seconds=0.0, segment_end_seconds=10.0))
+    table = Table(
+        "table cells",
+        metadata=ElementMetadata(segment_start_seconds=60.0, segment_end_seconds=70.0),
+    )
+
+    chunks = chunk_by_title(
+        [image, table], skip_element_types=["Title"], include_orig_elements=originals
+    )
+
+    assert [interval(item) for item in chunks] == (
+        [(0.0, 10.0), (60.0, 70.0)] if originals else [(0.0, 70.0)]
+    )
 
 
 @pytest.mark.parametrize("skip_table_chunking", [False, True])

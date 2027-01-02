@@ -262,7 +262,29 @@ class HtmlTable:
         `<tfoot>` tags. It is made as compact as possible to maximize the semantic content in a
         given space. This is particularly important for chunking.
         """
-        return etree.tostring(self._table, encoding=str)
+        table = self._table
+        keys = self._row_group_keys
+        if any(key is not keys[0] for key in keys) and any(
+            HtmlCell(cell).rowspan is None for cell in table.iterfind("tr/td[@rowspan]")
+        ):
+            # -- Flattening row groups would extend a zero rowspan into the next group.
+            # -- Keep the original rows intact for the splitter. --
+            table = copy.deepcopy(table)
+            rows = table.findall("tr")
+            group_end = len(keys)
+            for i in range(len(keys) - 2, -1, -1):
+                if keys[i] is not keys[i + 1]:
+                    group_end = i + 1
+                if group_end == len(keys):
+                    continue
+                for cell in rows[i].iterfind("td[@rowspan]"):
+                    if HtmlCell(cell).rowspan is not None:
+                        continue
+                    if group_end == i + 1:
+                        del cell.attrib["rowspan"]
+                    else:
+                        cell.set("rowspan", str(group_end - i))
+        return etree.tostring(table, encoding=str)
 
     @cached_property
     def caption_html(self) -> str:
@@ -290,10 +312,23 @@ class HtmlTable:
 
     @cached_property
     def text(self) -> str:
-        """The clean, concatenated, text for this table."""
-        table_text = " ".join(self._table.itertext())
-        # -- blank cells will introduce extra whitespace, so normalize after accumulating --
-        return " ".join(table_text.split())
+        """The clean text for this table, with rows separated by blank lines."""
+        parts: list[str] = []
+
+        def _collect(element: HtmlElement) -> None:
+            if element.text and (text := " ".join(element.text.split())):
+                parts.append(text)
+            for child in element:
+                if isinstance(child.tag, str):
+                    if child.tag in ("thead", "tbody", "tfoot"):
+                        _collect(child)
+                    elif child_text := " ".join(" ".join(child.itertext()).split()):
+                        parts.append(child_text)
+                if child.tail and (tail := " ".join(child.tail.split())):
+                    parts.append(tail)
+
+        _collect(self._table)
+        return "\n\n".join(parts)
 
 
 class HtmlRow:
