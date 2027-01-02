@@ -2496,3 +2496,54 @@ def test_moved_quoted_fence_with_language():
         item.id,
     )
     assert child.metadata.parent_id == item.id
+
+
+@pytest.mark.parametrize("marker", ["-", "1."])
+@pytest.mark.parametrize("nested", [False, True])
+def test_table_after_shifted_paragraph(marker: str, nested: bool):
+    prefix = "- root\n  " if nested else ""
+    indent = " " * (2 * nested + len(marker) + 1)
+    rows = ["| key | value |", "|-----|-------|", "| a   | 1     |"]
+    text = f"{prefix}{marker} Option A\n\n{indent}Supported values:\n"
+    elements = partition_md(text=text + "\n".join(indent + row for row in rows), languages=[""])
+    owner, para, table = elements[1:] if nested else elements
+    assert owner.metadata.parent_id == (elements[0].id if nested else None)
+    assert para.text == "Supported values:"
+    assert para.metadata.parent_id == owner.id
+    assert (table.category, table.text, table.metadata.parent_id) == (
+        "Table",
+        "key value a 1",
+        owner.id,
+    )
+    assert table.metadata.text_as_html is not None
+    assert "<td>a</td><td>1</td>" in table.metadata.text_as_html
+
+
+@pytest.mark.parametrize("start", ["  para", "  - b", "  ```\n  x\n  ```"])
+@pytest.mark.parametrize(("underline", "expected"), [("---", "body"), ("===", "=== body")])
+def test_unshifted_sibling_before_underline(start: str, underline: str, expected: str):
+    text = f"- a\n\n{start}\n- c\n{underline}\nbody"
+    root, previous, sibling, tail = partition_md(text=text, languages=[""])
+    assert previous.metadata.parent_id == root.id
+    assert (sibling.category, sibling.text, sibling.metadata.parent_id) == ("ListItem", "c", None)
+    assert (tail.category, tail.text, tail.metadata.parent_id) == (
+        "UncategorizedText",
+        expected,
+        None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("rows", "expected"),
+    [
+        ("| key |\n  |---|\n  | a |", "key a"),
+        ("| key | value |\n  |---|---|\n  | a | 1 |", "key value a 1"),
+    ],
+)
+def test_moved_table_ends_before_outer_text(rows: str, expected: str):
+    owner, para, table, tail = partition_md(
+        text=f"- a\n\n  para\n  {rows}\nThen run it.", languages=[""]
+    )
+    assert para.metadata.parent_id == owner.id
+    assert (table.category, table.text, table.metadata.parent_id) == ("Table", expected, owner.id)
+    assert (tail.text, tail.metadata.parent_id) == ("Then run it.", None)

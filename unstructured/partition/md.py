@@ -399,8 +399,9 @@ class _NestedListIndenter(Preprocessor):
         block_indent = 0
         indented: list[str] = []
 
-        table_end = rows_end = 0
+        table_shift = table_end = rows_end = 0
         last_unbordered = -1
+        row_indent = ""
         protected_shift = 0
         literal_end = -1
         processors = self.md.parser.blockprocessors
@@ -408,8 +409,11 @@ class _NestedListIndenter(Preprocessor):
             if i <= literal_end:
                 continue
             if i < table_end:
-                indented.append(line)
+                indented.append(" " * table_shift + line)
                 continue
+            if i == table_end and table_shift and line.strip():
+                indented.append("")
+                is_after_blank = True
             text = line.lstrip(" ")
             column = len(line) - len(text)
             # Adjacent fences can have different owners. End the moved block before
@@ -421,28 +425,48 @@ class _NestedListIndenter(Preprocessor):
                 protected_shift = 0
             # A moved item, like a moved paragraph, can absorb an outer block.
             after_shift = not is_after_blank and (block_indent > 0 or is_moved_text)
+            item_table = bool(items and is_moved_text and column == items[-1].content)
             # A table consumes every row up to the blank, even a row starting with "- ".
             if (
                 "|" in line
-                and column < 4
+                and (column < 4 or item_table)
                 and i + 1 < len(lines)
                 and i not in code_indices
                 and "table" in processors
                 and lines[i + 1].strip()
+                and (not item_table or lines[i + 1].startswith(" " * column))
             ):
                 # Only single-column tables require a pipe border on every body row.
                 # Scan the block once and represent any offending suffix by one plain
                 # row, rather than joining the whole suffix for every possible header.
-                if i >= rows_end:
+                # A dedented line ends an item table and cannot invalidate its borders.
+                indent = " " * column if item_table else ""
+                if i >= rows_end or indent != row_indent:
+                    row_indent = indent
+                    last_unbordered = -1
                     rows_end = i
-                    while rows_end < len(lines) and (row := lines[rows_end].strip(" ")):
+                    while (
+                        rows_end < len(lines)
+                        and lines[rows_end].startswith(indent)
+                        and (row := lines[rows_end].strip(" "))
+                    ):
                         if not row.startswith("|") and not TableProcessor.RE_END_BORDER.search(row):
                             last_unbordered = rows_end
                         rows_end += 1
                 sample = line + "\n" + lines[i + 1]
+                if item_table:
+                    sample = text + "\n" + lines[i + 1][column:]
                 if last_unbordered > i + 1:
                     sample += "\nx"
                 if processors["table"].test(etree.Element("div"), sample):
+                    table_shift = 0
+                    if item_table:
+                        # Keep the table with its paragraph, not in the paragraph.
+                        table_shift = max(0, 4 * len(items) - column)
+                        table_end = rows_end
+                        indented.extend(["", " " * table_shift + line])
+                        is_moved_text = False
+                        continue
                     if after_shift and column == 0:
                         indented.append("")
                     table_end = rows_end
@@ -533,14 +557,10 @@ class _NestedListIndenter(Preprocessor):
                 is_underline and i >= 2 and lines[i - 2].strip() != "" and not indented[-2].strip()
             )
             is_shifted_setext = after_shift and is_underline and i >= 2 and not lines[i - 2].strip()
-            if (
+            if after_inserted_blank or (
                 after_shift
                 and column == 0
-                and (
-                    text.startswith(("#", ">"))
-                    or (is_rule and not is_shifted_setext)
-                    or after_inserted_blank
-                )
+                and (text.startswith(("#", ">")) or (is_rule and not is_shifted_setext))
             ):
                 indented.append("")
                 is_after_blank = True
