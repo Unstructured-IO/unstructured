@@ -3186,6 +3186,91 @@ def test_partition_docx_grabs_emphasized_texts(
     assert elements[2].metadata.emphasized_text_tags is None
 
 
+@pytest.mark.parametrize(
+    ("style", "tag"), [("Strong", "b"), ("Emphasis", "i"), ("Book Title", "b")]
+)
+@pytest.mark.parametrize("in_table", [False, True])
+def test_partition_docx_reports_emphasis_from_a_character_style(
+    tmp_path: pathlib.Path, style: str, tag: str, in_table: bool
+):
+    """Styles from the Styles gallery of Word set bold and italic without a `w:b` or `w:i`."""
+    document = docx.Document()
+    paragraph = (
+        document.add_table(rows=1, cols=1).cell(0, 0).paragraphs[0]
+        if in_table
+        else document.add_paragraph()
+    )
+    paragraph.add_run("Refunds are ")
+    paragraph.add_run("not available", style=style)
+    paragraph.add_run(" after 30 days.")
+    file_path = str(tmp_path / "styled.docx")
+    document.save(file_path)
+
+    (element,) = partition_docx(file_path)
+
+    assert element.text == "Refunds are not available after 30 days."
+    assert element.metadata.emphasized_text_contents == ["not available"]
+    assert element.metadata.emphasized_text_tags == [tag]
+
+
+def test_partition_docx_resolves_character_style_emphasis_as_word_does(tmp_path: pathlib.Path):
+    document = docx.Document()
+    styles = document.styles
+    derived = styles.add_style("Warning", WD_STYLE_TYPE.CHARACTER)
+    derived.base_style = styles["Strong"]
+    undone = styles.add_style("Plain Warning", WD_STYLE_TYPE.CHARACTER)
+    undone.base_style = derived
+    undone.font.bold = False
+    styles.add_style("Bold Paragraph", WD_STYLE_TYPE.PARAGRAPH).font.bold = True
+    paragraph = document.add_paragraph()
+    paragraph.add_run("inherited ", style="Warning")
+    paragraph.add_run("undone by a style ", style="Plain Warning")
+    paragraph.add_run("undone directly ", style="Strong").bold = False
+    paragraph.add_run("both", style="Strong").italic = True
+    # -- a paragraph style and a character style that are both bold cancel each other out --
+    paragraph = document.add_paragraph("Bold ", style="Bold Paragraph")
+    paragraph.add_run("toggled off ", style="Strong")
+    paragraph.add_run("direct", style="Strong").bold = True
+    file_path = str(tmp_path / "styled.docx")
+    document.save(file_path)
+
+    first, second = partition_docx(file_path)
+
+    assert first.metadata.emphasized_text_contents == ["inherited", "both", "both"]
+    assert first.metadata.emphasized_text_tags == ["b", "b", "i"]
+    assert second.metadata.emphasized_text_contents == ["direct"]
+    assert second.metadata.emphasized_text_tags == ["b"]
+
+
+@pytest.mark.parametrize(
+    "break_style",
+    [
+        # -- a style based on itself --
+        lambda run, style: setattr(style, "base_style", style),
+        # -- a value that is not a boolean --
+        lambda run, style: style.element.get_or_add_rPr().append(
+            parse_xml(f'<w:b {nsdecls("w")} w:val="bad"/>')
+        ),
+        # -- a style reference without a style-id --
+        lambda run, style: run._r.rPr.rStyle.attrib.clear(),
+    ],
+)
+def test_partition_docx_ignores_a_character_style_that_cannot_be_read(
+    tmp_path: pathlib.Path, break_style: Callable[[Any, Any], None]
+):
+    document = docx.Document()
+    style = document.styles.add_style("Broken", WD_STYLE_TYPE.CHARACTER)
+    paragraph = document.add_paragraph("The text is ")
+    break_style(paragraph.add_run("still here", style="Broken"), style)
+    file_path = str(tmp_path / "broken.docx")
+    document.save(file_path)
+
+    (element,) = partition_docx(file_path)
+
+    assert element.text == "The text is still here"
+    assert element.metadata.emphasized_text_contents is None
+
+
 def test_partition_docx_with_json(mock_document_file_path: str):
     elements = partition_docx(mock_document_file_path)
     assert_round_trips_through_JSON(elements)
