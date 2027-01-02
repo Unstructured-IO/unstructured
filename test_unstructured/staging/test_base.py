@@ -1,16 +1,23 @@
+import base64
 import csv
+import io
 import json
+import logging
 import os
 import pathlib
 import platform
 import tempfile
 import zlib
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier, local
+from typing import Any
 from unittest.mock import mock_open, patch
 
 import pandas as pd
 import pytest
 
 from test_unstructured.unit_utils import assign_hash_ids, input_path
+from unstructured.chunking.title import chunk_by_title
 from unstructured.documents.elements import (
     Address,
     CheckBox,
@@ -35,6 +42,8 @@ from unstructured.documents.elements import (
 )
 from unstructured.errors import DecompressedSizeExceededError
 from unstructured.partition.email import partition_email
+from unstructured.partition.json import partition_json
+from unstructured.partition.ndjson import partition_ndjson
 from unstructured.partition.text import partition_text
 from unstructured.staging import base
 
@@ -118,6 +127,111 @@ def test_elements_from_dicts():
     ]
 
 
+def test_elements_from_dicts_warns_once_about_skipped_types(caplog: pytest.LogCaptureFixture):
+    element_dicts = [
+        {"text": "Blurb1", "type": "NarrativeText"},
+        {"text": "secret text", "type": "FromTheFuture"},
+        {"text": "secret text", "type": "FromTheFuture"},
+        {"text": "secret text"},
+    ]
+
+    with caplog.at_level(logging.WARNING, logger="unstructured"):
+        elements = base.elements_from_dicts(element_dicts)
+
+    assert elements == [NarrativeText(text="Blurb1")]
+    assert [r.getMessage() for r in caplog.records] == [
+        "Skipped 3 element(s) with a missing or unrecognized type: 'FromTheFuture' (2), missing (1)"
+    ]
+
+
+def test_elements_from_dicts_bounds_the_skipped_type_it_logs(caplog: pytest.LogCaptureFixture):
+    element_dicts = [
+        {"text": "a", "type": "x" * 1_000_000},
+        {"text": "b", "type": "x" * 1_000_000},
+        {"text": "c", "type": "y" * 64},
+        {"text": "d", "type": 10**1000},
+    ]
+
+    with caplog.at_level(logging.WARNING, logger="unstructured"):
+        elements = base.elements_from_dicts(element_dicts)
+
+    assert elements == []
+    assert [r.getMessage() for r in caplog.records] == [
+        "Skipped 4 element(s) with a missing or unrecognized type: "
+        f"'{'x' * 64}'... (2), '{'y' * 64}' (1), int (1)"
+    ]
+
+
+def _dict_with_orig_elements(*types: str) -> dict:
+    """An element-dict whose `orig_elements` holds one element of each of `types`."""
+    orig_elements = json.dumps([{"text": "secret text", "type": type_} for type_ in types])
+    payload = base64.b64encode(zlib.compress(orig_elements.encode())).decode()
+    return {"text": "chunk", "type": "CompositeElement", "metadata": {"orig_elements": payload}}
+
+
+@pytest.mark.parametrize("entry", ["dicts", "partition-json", "partition-ndjson"])
+def test_nested_skipped_types_are_logged_in_one_warning_per_read(
+    entry: str, caplog: pytest.LogCaptureFixture
+):
+    # -- alternating payloads, so that no two reads in a row can reuse the decoded result --
+    element_dicts = [
+        _dict_with_orig_elements("FromTheFuture"),
+        _dict_with_orig_elements("AlsoNew", "Title"),
+    ] * 50
+
+    with caplog.at_level(logging.WARNING, logger="unstructured"):
+        if entry == "dicts":
+            elements = base.elements_from_dicts(element_dicts)
+        elif entry == "partition-json":
+            elements = partition_json(text=json.dumps(element_dicts))
+        else:
+            elements = partition_ndjson(text="\n".join(json.dumps(d) for d in element_dicts))
+
+    assert len(elements) == 100
+    # -- partitioners can log a usage notice of their own --
+    messages = [r.getMessage() for r in caplog.records]
+    assert [m for m in messages if m.startswith("Skipped")] == [
+        "Skipped 100 element(s) with a missing or unrecognized type: "
+        "'FromTheFuture' (50), 'AlsoNew' (50)"
+    ]
+
+
+def test_skipped_types_are_counted_again_when_a_payload_is_reused(caplog: pytest.LogCaptureFixture):
+    element_dicts = [_dict_with_orig_elements("FromTheFuture", "Title")] * 5
+    element_dicts.append({"text": "secret text", "type": "FromTheFuture"})
+
+    with caplog.at_level(logging.WARNING, logger="unstructured"):
+        base.elements_from_dicts(element_dicts)
+
+    assert [r.getMessage() for r in caplog.records] == [
+        "Skipped 6 element(s) with a missing or unrecognized type: 'FromTheFuture' (6)"
+    ]
+
+
+def test_metadata_from_dict_warns_once_about_skipped_types(caplog: pytest.LogCaptureFixture):
+    metadata_dict = _dict_with_orig_elements("FromTheFuture", "AlsoNew", "Title")["metadata"]
+
+    with caplog.at_level(logging.WARNING, logger="unstructured"):
+        metadata = ElementMetadata.from_dict(metadata_dict)
+
+    assert metadata.orig_elements == [Title("secret text")]
+    assert [r.getMessage() for r in caplog.records] == [
+        "Skipped 2 element(s) with a missing or unrecognized type: "
+        "'FromTheFuture' (1), 'AlsoNew' (1)"
+    ]
+
+
+def test_elements_from_dicts_does_not_warn_when_nothing_is_skipped(
+    caplog: pytest.LogCaptureFixture,
+):
+    with caplog.at_level(logging.WARNING, logger="unstructured"):
+        base.elements_from_dicts(
+            [{"text": "Blurb1", "type": "Title"}, {"type": "CheckBox", "checked": True}]
+        )
+
+    assert caplog.records == []
+
+
 def test_elements_from_dicts_form():
     element_dicts = [
         {"text": "Applicant Name: Jane Doe", "type": "Form"},
@@ -126,6 +240,145 @@ def test_elements_from_dicts_form():
     elements = base.elements_from_dicts(element_dicts)
 
     assert elements == [Form(text="Applicant Name: Jane Doe")]
+
+
+@pytest.mark.parametrize("entry", ["json-text", "json-file", "partition-json", "partition-ndjson"])
+def test_repeated_table_original_is_decoded_once(entry, tmp_path, mocker):
+    table = Table(
+        "a long cell " * 20,
+        metadata=ElementMetadata(
+            text_as_html="<table><tr><td>" + "a long cell " * 20 + "</td></tr></table>",
+            languages=["eng"],
+        ),
+    )
+    chunks = chunk_by_title([table], max_characters=100)
+    text = base.elements_to_json(chunks)
+    assert len(chunks) > 1
+    decompress = mocker.spy(zlib, "decompressobj")
+
+    if entry == "json-text":
+        restored = base.elements_from_json(text=text)
+    elif entry == "json-file":
+        path = tmp_path / "chunks.json"
+        path.write_text(text, encoding="utf-8")
+        restored = base.elements_from_json(filename=str(path))
+    elif entry == "partition-json":
+        restored = partition_json(text=text)
+    else:
+        restored = partition_ndjson(text="\n".join(map(json.dumps, json.loads(text))))
+
+    assert decompress.call_count == 1
+    assert [chunk.text for chunk in restored] == [chunk.text for chunk in chunks]
+    first, second = (chunk.metadata.orig_elements for chunk in restored[:2])
+    assert first is not None
+    assert second is not None
+    assert first[0].to_dict() == second[0].to_dict()
+    assert first[0].metadata.languages is not None
+    first[0].metadata.languages.append("fra")
+    first.append(Text("extra"))
+    assert second[0].metadata.languages == ["eng"]
+    assert len(second) == 1
+
+
+def test_form_key_and_value_reuse_the_same_original(mocker):
+    original = base.elements_to_base64_gzipped_json([Text("original")])
+    custom = {"type": "Title", "text": "field", "metadata": {"orig_elements": original}}
+    pair_dict = {"key": {"custom_element": custom}, "value": {"custom_element": custom}}
+    form = {"key_value_pairs": [pair_dict]}
+    decompress = mocker.spy(zlib, "decompressobj")
+
+    metadata = ElementMetadata.from_dict(form)
+
+    assert decompress.call_count == 1
+    assert metadata.key_value_pairs is not None
+    pair = metadata.key_value_pairs[0]
+    assert pair["value"] is not None
+    key = pair["key"]["custom_element"]
+    value = pair["value"]["custom_element"]
+    assert key is not None
+    assert value is not None
+    assert key.metadata.orig_elements is not value.metadata.orig_elements
+
+
+def test_concurrent_reads_each_decode_their_own_original(monkeypatch):
+    text = base.elements_to_json(
+        [Text("chunk", metadata=ElementMetadata(orig_elements=[Text("original")]))] * 2
+    )
+    both_reading = Barrier(2)
+    calls = local()
+    decompress = zlib.decompressobj
+
+    def count_decompressions():
+        calls.count += 1
+        if calls.count == 1:
+            both_reading.wait(timeout=5)
+        return decompress()
+
+    def read():
+        calls.count = 0
+        return base.elements_from_json(text=text), calls.count
+
+    monkeypatch.setattr(zlib, "decompressobj", count_decompressions)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = list(pool.map(lambda _: read(), range(2)))
+
+    assert first[1] == second[1] == 1
+    assert first[0][0].metadata.orig_elements is not second[0][0].metadata.orig_elements
+
+
+def test_repeated_original_does_not_bypass_a_later_read_size_limit(monkeypatch):
+    text = base.elements_to_json(
+        [Text("chunk", metadata=ElementMetadata(orig_elements=[Text("original")]))] * 2
+    )
+    assert len(base.elements_from_json(text=text)) == 2
+
+    with monkeypatch.context() as m:
+        m.setattr(base, "MAX_DECOMPRESSED_SIZE", 32)
+        with pytest.raises(DecompressedSizeExceededError):
+            base.elements_from_json(text=text)
+
+    assert len(base.elements_from_json(text=text)) == 2
+
+
+def test_interrupted_dict_read_retries_with_fresh_originals(mocker):
+    def item(original):
+        return Text("chunk", metadata=ElementMetadata(orig_elements=[Text(original)])).to_dict()
+
+    first, second = item("Sales"), item("sales")
+
+    def interruption():
+        yield first
+        raise RuntimeError("interrupted read")
+
+    decompress = mocker.spy(zlib, "decompressobj")
+    with pytest.raises(RuntimeError, match="interrupted read"):
+        base.elements_from_dicts(interruption())
+    assert decompress.call_count == 1
+
+    for records, expected in (
+        ([first, first, second], ["Sales", "Sales", "sales"]),
+        ([second, first, first], ["sales", "Sales", "Sales"]),
+    ):
+        decompress.reset_mock()
+        restored = base.elements_from_dicts(iter(records))
+        assert decompress.call_count == 2
+        assert [chunk.metadata.orig_elements[0].text for chunk in restored] == expected
+
+
+@pytest.mark.parametrize("field", ["__deepcopy__", "__getstate__"])
+def test_repeated_legacy_originals_keep_ad_hoc_metadata_and_lazy_ids(field):
+    original = {"type": "Table", "text": "t", "metadata": {field: ["legacy"]}}
+    payload = base64.b64encode(zlib.compress(json.dumps([original]).encode())).decode()
+    item = {"type": "TableChunk", "text": "t", "metadata": {"orig_elements": payload}}
+
+    restored = base.elements_from_json(text=json.dumps([item, item]))
+
+    first, second = (chunk.metadata.orig_elements for chunk in restored)
+    assert first is not None
+    assert second is not None
+    assert getattr(first[0].metadata, field) == ["legacy"]
+    assert getattr(second[0].metadata, field) == ["legacy"]
+    assert first[0].id != second[0].id
 
 
 def test_convert_to_csv(tmp_path: str):
@@ -138,6 +391,23 @@ def test_convert_to_csv(tmp_path: str):
     with open(output_csv_path) as csv_file:
         csv_rows = csv.DictReader(csv_file)
         assert all(set(row.keys()) == set(base.TABLE_FIELDNAMES) for row in csv_rows)
+
+
+def test_convert_to_csv_adds_a_section_title_column_only_when_a_chunk_has_one():
+    elements = [Text("Before."), Title("Refunds"), Text("Five days.")]
+
+    def csv_rows(**opts: Any) -> list[list[str]]:
+        chunks = chunk_by_title(elements, combine_text_under_n_chars=0, **opts)
+        return list(csv.reader(io.StringIO(base.convert_to_csv(chunks))))
+
+    header, *_ = csv_rows()
+    assert header == base.TABLE_FIELDNAMES
+    assert "section_title" not in header
+
+    # -- the column is the last one, so the others stay where they were --
+    header_with_titles, *rows = csv_rows(include_section_title=True)
+    assert header_with_titles == header + ["section_title"]
+    assert [row[-1] for row in rows] == ["", "Refunds"]
 
 
 def test_convert_to_dataframe():
@@ -285,6 +555,60 @@ def test_serialized_deserialize_elements_to_json(tmpdir: str):
     assert elements_str is not None
     new_elements_text = base.elements_from_json(text=elements_str)
     assert elements == new_elements_text
+
+
+def test_elements_from_dicts_keeps_element_embeddings():
+    elements = [
+        Title(text="Intro", element_id="1", embeddings=[0.1, 0.2, 0.3]),
+        NarrativeText(text="Hello there.", element_id="2", embeddings=[0.4, 0.5, 0.6]),
+        TableChunk(text="Region Total", element_id="3", embeddings=[0.7, 0.8, 0.9]),
+        CheckBox(checked=True, element_id="4"),
+    ]
+    element_dicts = base.elements_to_dicts(elements)
+
+    rehydrated = base.elements_from_dicts(element_dicts)
+
+    assert [getattr(e, "embeddings", None) for e in rehydrated] == [
+        [0.1, 0.2, 0.3],
+        [0.4, 0.5, 0.6],
+        [0.7, 0.8, 0.9],
+        None,
+    ]
+    assert base.elements_to_dicts(rehydrated) == element_dicts
+    # -- each element gets its own copy of the vector --
+    assert rehydrated[0].embeddings is not element_dicts[0]["embeddings"]
+
+
+def test_convert_to_csv_leaves_out_the_embeddings_of_rehydrated_elements():
+    elements = [Title(text="Intro", element_id="1"), Text(text="Hello.", element_id="2")]
+    expected_csv = base.convert_to_csv(elements)
+    elements[0].embeddings = [0.1, 0.2, 0.3]
+
+    rehydrated = base.elements_from_json(text=base.elements_to_json(elements))
+
+    assert rehydrated[0].embeddings == [0.1, 0.2, 0.3]
+    assert base.convert_to_csv(rehydrated) == expected_csv
+
+
+def test_elements_from_json_keeps_element_embeddings():
+    elements = [
+        Title(text="Intro", embeddings=[0.1, 0.2, 0.3]),
+        NarrativeText(text="Hello there.", embeddings=[0.4, 0.5, 0.6]),
+    ]
+
+    assert base.elements_from_json(text=base.elements_to_json(elements)) == elements
+
+
+def test_orig_elements_keep_their_embeddings_when_chunk_metadata_is_rehydrated():
+    orig_elements = [
+        Title(text="Intro", embeddings=[0.1, 0.2, 0.3]),
+        NarrativeText(text="Hello there.", embeddings=[0.4, 0.5, 0.6]),
+    ]
+    metadata = ElementMetadata(orig_elements=orig_elements)
+
+    rehydrated = ElementMetadata.from_dict(metadata.to_dict())
+
+    assert rehydrated.orig_elements == orig_elements
 
 
 def test_read_and_write_json_with_encoding():

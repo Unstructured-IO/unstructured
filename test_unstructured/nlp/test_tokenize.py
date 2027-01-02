@@ -570,3 +570,99 @@ def test_the_install_lock_serializes_separate_process_groups(tmp_path: Path):
     assert [worker.returncode for worker in workers] == [0, 0], output
     installs = list(logs.iterdir())
     assert len(installs) == 1, "exactly one worker may install, got " + repr(output)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("", []),
+        ("No closing punctuation here", []),
+        ("Dr. Smith left. He was late.", ["Dr. Smith left.", "He was late."]),
+        (
+            "It cost $3.50 in the U.S. last year. OK?",
+            ["It cost $3.50 in the U.S. last year.", "OK?"],
+        ),
+        ("Unfinished at the end. And then", ["Unfinished at the end."]),
+        # -- the model keeps the whitespace after a sentence in that sentence --
+        ("First one here.\nSecond one here.", ["First one here.", "Second one here."]),
+        ("First one here.  Second one here.", ["First one here.", "Second one here."]),
+        ("First one here.\n\nSecond one here.", ["First one here.", "Second one here."]),
+        ("第一句。「第二句！」第三句", ["第一句。", "「第二句！」"]),
+        ("هل أنت بخير؟ نعم.", ["هل أنت بخير؟", "نعم."]),
+        ("یہ پہلا جملہ ہے۔ یہ دوسرا ہے۔", ["یہ پہلا جملہ ہے۔", "یہ دوسرا ہے۔"]),
+        # -- a list number or section label belongs with the text after it --
+        (
+            "The buyer pays on delivery. 2. The supplier shall insure the goods.",
+            ["The buyer pays on delivery.", "2. The supplier shall insure the goods."],
+        ),
+        ("The terms are: 1. The buyer pays.", ["The terms are: 1. The buyer pays."]),
+        # -- each item keeps its letter when items are on separate lines --
+        (
+            "a. The buyer pays.\nb. The seller ships.",
+            ["a. The buyer pays.", "b. The seller ships."],
+        ),
+        (
+            "Section 5. The lease ends in May. IV. The tenant leaves.",
+            ["Section 5. The lease ends in May.", "IV. The tenant leaves."],
+        ),
+        # -- a label is not split from its text whatever comes before it --
+        (
+            "Bring a valid ID 2. Proof of address 3. A recent photo.",
+            ["Bring a valid ID 2. Proof of address 3. A recent photo."],
+        ),
+        (
+            "Bring a valid ID, 2. Proof of address; and 3. A recent photo.",
+            ["Bring a valid ID, 2. Proof of address; and 3. A recent photo."],
+        ),
+        (
+            "The rent is due monthly. SECTION 5. The lease ends in May.",
+            ["The rent is due monthly.", "SECTION 5. The lease ends in May."],
+        ),
+        (
+            "The rent is due monthly. Clause 12. The supplier shall insure the goods.",
+            ["The rent is due monthly.", "Clause 12. The supplier shall insure the goods."],
+        ),
+        # -- so a short number at the end of a sentence is not a split point, but a longer one is --
+        ("The answer is 5. We agree.", ["The answer is 5. We agree."]),
+        ("It ended in 2026. We agree.", ["It ended in 2026.", "We agree."]),
+        (
+            "The payment is for Invoice No. 4471. Please settle it soon.",
+            ["The payment is for Invoice No. 4471.", "Please settle it soon."],
+        ),
+        ("Er kommt am 3. Mai. Wir warten.", ["Er kommt am 3. Mai.", "Wir warten."]),
+        (
+            "This is set out in Art. 5 of the Convention. It applies here.",
+            ["This is set out in Art. 5 of the Convention.", "It applies here."],
+        ),
+        # -- a word made of Roman numeral letters is not a numeral --
+        ("He was ill. We left.", ["He was ill.", "We left."]),
+        ("It weighs approx. 5 kg in total. OK.", ["It weighs approx. 5 kg in total.", "OK."]),
+        # -- a lone surrogate, which spaCy rejects, doesn't raise or shift the offsets --
+        ("One \ud800 is here. Two is here.", ["One \ud800 is here.", "Two is here."]),
+    ],
+)
+def test_sentence_ends(text: str, expected: list[str]):
+    ends = tokenize.sentence_ends(text)
+    starts = [0, *ends]
+    assert [text[start:end].strip() for start, end in zip(starts, ends)] == expected
+
+
+def test_sent_tokenize_splits_on_danda_and_double_danda():
+    assert tokenize.sent_tokenize("हिंदी सबसे अधिक बोली जाने वाली भाषा है। गंगा पवित्र नदी है।") == [
+        "हिंदी सबसे अधिक बोली जाने वाली भाषा है।",
+        "गंगा पवित्र नदी है।",
+    ]
+    assert tokenize.sent_tokenize("राम वन को गए॥ सीता साथ गईं॥") == [
+        "राम वन को गए॥",
+        "सीता साथ गईं॥",
+    ]
+
+
+def test_sent_tokenize_splits_on_danda_followed_by_newline():
+    # -- the newline is consumed, and a verse number becomes its own short segment --
+    assert tokenize.sent_tokenize("राम वन को गए।\nसीता साथ गईं॥ १ ॥\nलक्ष्मण भी गए।") == [
+        "राम वन को गए।",
+        "सीता साथ गईं॥",
+        "१ ॥",
+        "लक्ष्मण भी गए।",
+    ]

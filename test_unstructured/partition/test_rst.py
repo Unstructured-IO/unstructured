@@ -138,3 +138,27 @@ def test_rst_wont_include_external_files():
     assert find_text_in_elements("instructions", elements)
     # But we don't find something from the file included within the file we partitioned directly
     assert not find_text_in_elements("wombat", elements)
+
+
+def test_partition_rst_leaves_out_the_link_back_from_a_footnote(tmp_path: Path):
+    file_path = tmp_path / "footnote.rst"
+    file_path.write_text(
+        "Tea is popular [#]_.\n\n.. [#] It is the second most consumed drink.\n", encoding="utf-8"
+    )
+
+    footnote = partition_rst(str(file_path))[-1]
+
+    assert footnote.text == "It is the second most consumed drink."
+    assert footnote.metadata.link_urls is None
+
+
+def test_partition_rst_keeps_the_text_of_an_authored_link_with_the_class_of_a_footnote_link(
+    tmp_path: Path,
+):
+    file_path = tmp_path / "raw.rst"
+    file_path.write_text(
+        '.. raw:: html\n\n   <p><a href="#top" class="footnote-back">Back to the top</a></p>\n',
+        encoding="utf-8",
+    )
+
+    assert [e.text for e in partition_rst(str(file_path))] == ["Back to the top"]

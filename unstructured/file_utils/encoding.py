@@ -65,12 +65,15 @@ HTML_DECLARED_CODECS = {
 
 # The larger codec that browsers use for these names. It is tried first, because the two read some
 # of the same bytes differently. The declared one is the fallback, for a page that the larger one
-# can't read: "big5hkscs" lacks six characters that "big5" has.
+# can't read: "big5hkscs" lacks six characters that "big5" has, and "cp1254" and "cp874" leave some
+# bytes undefined. Those two have curly quotes, "€" and "…" where ISO-8859 has control characters.
 HTML_CODEC_SUPERSETS = {
     "shift_jis": "cp932",
     "euc_kr": "cp949",
     "gb2312": "gbk",
     "big5": "big5hkscs",
+    "iso8859-9": "cp1254",
+    "iso8859-11": "cp874",
 }
 
 
@@ -273,7 +276,7 @@ class _MetaEncodingParser(HTMLParser):
                 self.declared_encoding = match[1]
 
 
-def _find_html_declared_encoding(content: bytes) -> Optional[str]:
+def find_html_declared_encoding(content: bytes) -> Optional[str]:
     """The encoding an HTML page names in a `<meta>` tag, or else in its XML declaration.
 
     The `<meta>` tag must end within the first 2048 bytes. Comments don't count towards those, but
@@ -287,9 +290,11 @@ def _find_html_declared_encoding(content: bytes) -> Optional[str]:
     # -- older Python releases raise `AssertionError` for broken markup such as "<![x[" --
     with contextlib.suppress(AssertionError):
         parser.feed(head.decode("iso-8859-1"))
-    if parser.declared_encoding:
-        return parser.declared_encoding
+    return parser.declared_encoding or find_xml_declared_encoding(content)
 
+
+def find_xml_declared_encoding(content: bytes) -> Optional[str]:
+    """The encoding named in an XML declaration in the first 1024 bytes, if any."""
     xml_declaration = re.match(
         rb"<\?xml[^>]*?encoding\s*=\s*[\"']([^\"'>\s]+)[\"'][^>]*>", content[:1024]
     )
@@ -302,7 +307,7 @@ def _decode_as_html_declares(content: bytes) -> Optional[str]:
     None when there is no declaration, when it names an encoding that is not in
     `HTML_DECLARED_CODECS`, or when `content` is not valid in that encoding or its superset.
     """
-    declared_encoding = _find_html_declared_encoding(content)
+    declared_encoding = find_html_declared_encoding(content)
     if not declared_encoding:
         return None
     try:
@@ -357,3 +362,51 @@ def read_response_text(
             return text
 
     return response.text
+
+
+def find_declared_encoding(response: "requests.Response") -> Optional[str]:
+    """The encoding to read the body of `response` in, by the charset its Content-Type declares.
+
+    None when the body is best read like a file: the header declares no charset, the body starts
+    with a Unicode BOM or is valid UTF-8, or it is not valid in the declared charset. So this only
+    replaces a statistical guess.
+
+    None also for a charset that is not in `HTML_DECLARED_CODECS`, such as UTF-16 or ISO-8859-1, and
+    for Windows-1252. Almost any bytes are valid in those, and servers send the last two for text in
+    any encoding, so the header tells less than the text does.
+
+    None also when the text would contain C1 control characters. Real text has none, but the curly
+    quotes and some letters of a Windows code page become those when a server labels it ISO-8859.
+
+    The larger codec that browsers use for a name is preferred, such as cp932 for Shift_JIS.
+    """
+    content = response.content
+    content_type = response.headers.get("Content-Type", "")
+    # -- `response.encoding` is ISO-8859-1 for a `text/*` type that declares no charset --
+    if not response.encoding or not re.search(r";\s*charset\s*=", content_type, re.IGNORECASE):
+        return None
+    if content.startswith(
+        (codecs.BOM_UTF8, codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE, codecs.BOM_UTF32_BE)
+    ):
+        return None
+    try:
+        content.decode("utf-8")
+        return None
+    except UnicodeDecodeError:
+        pass
+
+    try:
+        codec = codecs.lookup(format_encoding_str(response.encoding)).name
+    except (LookupError, ValueError):  # -- ValueError is for a name with a NUL character --
+        return None
+    if codec not in HTML_DECLARED_CODECS or codec == "cp1252":
+        return None
+
+    # -- browsers read ISO-8859-9 as Windows-1254, which has curly quotes where it has controls --
+    supersets = {**HTML_CODEC_SUPERSETS, "iso8859-9": "cp1254"}
+    for candidate in (supersets.get(codec), codec):
+        if candidate:
+            with contextlib.suppress(UnicodeDecodeError):
+                if not re.search(r"[\x80-\x9f]", content.decode(candidate)):
+                    return candidate
+    return None
