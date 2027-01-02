@@ -337,6 +337,9 @@ class ElementMetadata:
     table_id: Optional[str]
     chunk_index: Optional[int]
     num_carried_over_header_rows: Optional[int]
+    # -- used in table chunks only, when the split was inside a link: the index in `.link_texts`
+    # -- of the link that started in the prior chunk --
+    continued_link_index: Optional[int]
     url: Optional[str]
 
     # -- speech-to-text segment timestamps (seconds) when element is from partition_audio --
@@ -398,6 +401,7 @@ class ElementMetadata:
         table_id: Optional[str] = None,
         chunk_index: Optional[int] = None,
         num_carried_over_header_rows: Optional[int] = None,
+        continued_link_index: Optional[int] = None,
         text_as_html: Optional[str] = None,
         url: Optional[str] = None,
         segment_end_seconds: Optional[float] = None,
@@ -455,6 +459,7 @@ class ElementMetadata:
         self.table_id = table_id
         self.chunk_index = chunk_index
         self.num_carried_over_header_rows = num_carried_over_header_rows
+        self.continued_link_index = continued_link_index
         self.url = url
         self.segment_end_seconds = segment_end_seconds
         self.segment_start_seconds = segment_start_seconds
@@ -727,6 +732,7 @@ class ConsolidationStrategy(enum.Enum):
             "table_id": cls.DROP,  # -- added by chunking, not before --
             "chunk_index": cls.DROP,  # -- added by chunking, not before --
             "num_carried_over_header_rows": cls.DROP,  # -- added by chunking, not before --
+            "continued_link_index": cls.DROP,  # -- added by chunking, not before --
             "url": cls.FIRST,
             "segment_start_seconds": cls.MIN,
             "segment_end_seconds": cls.MAX,

@@ -27,6 +27,7 @@ from unstructured.documents.elements import (
 )
 from unstructured.partition.docx import partition_docx
 from unstructured.partition.html import partition_html
+from unstructured.staging.base import elements_from_json, elements_to_json
 
 
 def test_it_chunks_a_document_when_basic_chunking_strategy_is_specified_on_partition_function():
@@ -355,6 +356,34 @@ def test_it_keeps_a_link_on_both_sides_of_a_split_and_reconstructs_it_once():
     assert _chunk_links(reconstructed) == list(
         zip(table.metadata.link_texts, table.metadata.link_urls)
     )
+
+
+@pytest.mark.parametrize(
+    "cells",
+    [
+        # -- separate links with the same URL, in chunks that end and start with a link --
+        ["Alpha", "Beta", "Gamma"],
+        ["Alpha", "Alpha", "Alpha"],
+        # -- one link that is split, also into parts with the same text --
+        ["lorem ipsum dolor sit"],
+        ["lorem lorem lorem"],
+        # -- both, where the last part of a split link is next to another link --
+        ["lorem ipsum dolor sit", "Alpha", "Beta"],
+        ["Alpha", "lorem ipsum dolor sit", "Beta"],
+    ],
+)
+def test_it_reconstructs_split_links_and_separate_links_with_the_same_url(cells: list[str]):
+    rows = "".join(f'<tr><td><a href="/item">{cell}</a></td></tr>' for cell in cells)
+    (table,) = partition_html(text=f"<table>{rows}</table>")
+
+    chunks = chunk_elements([table], max_characters=6)
+    from_json = elements_from_json(text=elements_to_json(chunks))
+
+    assert len(chunks) > 1
+    for table_chunks in (chunks, from_json):
+        [reconstructed] = reconstruct_table_from_chunks(table_chunks)
+        assert _chunk_links(reconstructed) == [(cell, "/item") for cell in cells]
+        assert reconstructed.metadata.continued_link_index is None
 
 
 def test_it_gives_only_their_own_links_to_the_chunks_of_a_table_chunk():

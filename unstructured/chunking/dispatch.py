@@ -205,6 +205,7 @@ def _merge_table_chunks(chunks: list[TableChunk]) -> Table:
     metadata.table_id = None
     metadata.chunk_index = None
     metadata.num_carried_over_header_rows = None
+    metadata.continued_link_index = None
     _merge_chunk_links(metadata, chunks, chunk_texts)
 
     # -- combine HTML if all chunks have it --
@@ -264,21 +265,20 @@ def _merge_chunk_links(
         if not chunk_text:
             continue
         header_len = len(chunk.text) - len(chunk_text)
-        for start, text, url in zip(
+        links = zip(
             chunk.metadata.link_start_indexes or [],
             chunk.metadata.link_texts or [],
             chunk.metadata.link_urls or [],
-        ):
+        )
+        for i, (start, text, url) in enumerate(links):
             if start < header_len:
                 continue
             start += chunk_start - header_len
-            # -- a link that reaches the end of a chunk and goes on in the next one was split; the
-            # -- same text again is a row-spanning cell that the next chunk repeats --
+            # -- join the parts of a link that was split --
             if (
-                starts
+                i == chunk.metadata.continued_link_index
+                and starts
                 and start == chunk_start
-                and urls[-1] == url
-                and texts[-1] != text
                 and starts[-1] + len(texts[-1]) == chunk_start - 1
             ):
                 texts[-1] += f" {text}"

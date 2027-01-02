@@ -1567,16 +1567,16 @@ class _TableLinks:
 
     def in_split(
         self, text: str, sources: Sequence[_TextSource]
-    ) -> list[tuple[int, str, str]] | None:
-        """(start, text, url) for each link in `text`, the text of a split formed from `sources`.
+    ) -> list[tuple[int, str, str, bool]] | None:
+        """(start, text, url, is_continued) for each link in `text`, a split formed from `sources`.
 
-        A link that is cut by the split has only the part of its text that is in the split. None
-        when `sources` don't describe `text`.
+        A link that is cut by the split has only the part of its text that is in the split. It is
+        continued when its text starts in a prior split. None when `sources` don't describe `text`.
         """
         # -- index in `text` of each character that isn't whitespace --
         indexes = [i for i, char in enumerate(text) if not char.isspace()]
         chars = "".join(text.split())
-        links: list[tuple[int, str, str]] = []
+        links: list[tuple[int, str, str, bool]] = []
         pos = 0
         for source_start, length in sources:
             run_start, pos = pos, pos + length
@@ -1591,7 +1591,8 @@ class _TableLinks:
                     break
                 first = indexes[max(self._starts[i], source_start) + shift]
                 last = indexes[min(self._ends[i], source_end) + shift - 1]
-                links.append((first, text[first : last + 1], self._urls[i]))
+                is_continued = self._starts[i] < source_start
+                links.append((first, text[first : last + 1], self._urls[i], is_continued))
         return links if pos == len(chars) else None
 
 
@@ -1875,9 +1876,12 @@ class _TableChunker:
 
         metadata = self._form_metadata(self._metadata_without_links)
         if links:
-            metadata.link_start_indexes = [start for start, _, _ in links]
-            metadata.link_texts = [link_text for _, link_text, _ in links]
-            metadata.link_urls = [url for _, _, url in links]
+            metadata.link_start_indexes = [start for start, _, _, _ in links]
+            metadata.link_texts = [link_text for _, link_text, _, _ in links]
+            metadata.link_urls = [url for _, _, url, _ in links]
+            metadata.continued_link_index = next(
+                (i for i, (_, _, _, is_continued) in enumerate(links) if is_continued), None
+            )
         return metadata
 
     @cached_property
