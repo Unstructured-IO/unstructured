@@ -122,6 +122,11 @@ def test_clean_ligatures(text, expected):
         ("• Next item".encode().decode("latin-1"), "• Next item"),
         ("Costs† and fees‡".encode().decode("latin-1"), "Costs† and fees‡"),
         ("‹quoted›".encode().decode("latin-1"), "‹quoted›"),
+        ("a 5‰ rise".encode().decode("latin-1"), "a 5‰ rise"),
+        ("6′2″ tall".encode().decode("latin-1"), "6′2″ tall"),
+        ("well\u2011known e\u2010mail".encode().decode("latin-1"), "well\u2011known e\u2010mail"),
+        ("555\u20120100 \u2015 yes".encode().decode("latin-1"), "555\u20120100 \u2015 yes"),
+        ("10\u202f000 km".encode().decode("latin-1"), "10\u202f000 km"),
         # The right single quotation mark is also the apostrophe and becomes a straight one
         ("‘Our dog’s bowl.".encode().decode("latin-1"), "‘Our dog's bowl."),
     ],

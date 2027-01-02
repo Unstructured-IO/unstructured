@@ -432,6 +432,10 @@ def auto_paragraph_grouper(
         return blank_line_grouper(text)
 
 
+# The UTF-8 bytes of a character from U+2000 to U+203F (E2 80 xx), decoded as Latin-1
+_LATIN_1_PUNCTUATION_RE = re.compile("â\x80[\x80-\xbf]")
+
+
 # TODO(robinson) - There's likely a cleaner was to accomplish this and get all of the
 # unicode characters instead of just the quotes. Doing this for now since quotes are
 # an issue that are popping up in the SEC filings tests
@@ -444,6 +448,9 @@ def replace_unicode_quotes(text: str) -> str:
     """
     # NOTE(robinson) - We should probably make this something more sane like a regex
     # instead of a whole big series of replaces
+    # -- these two dashes come first; the next rows would turn their third byte into a quote --
+    text = text.replace("â\x80\x91", "\u2011")
+    text = text.replace("â\x80\x92", "\u2012")
     text = text.replace("\x91", "‘")
     text = text.replace("\x92", "’")
     text = text.replace("\x93", "“")
@@ -461,24 +468,12 @@ def replace_unicode_quotes(text: str) -> str:
     text = text.replace("â\x80ś", "“")
     text = text.replace("â\x80¨", "—")
     text = text.replace("â\x80ł", "″")
-    # -- quotation marks decoded as Latin-1; the rows below would leave their third byte behind --
-    text = text.replace("â\x80\x98", "‘")
-    text = text.replace("â\x80\x9a", "‚")
-    text = text.replace("â\x80\x9b", "‛")
-    text = text.replace("â\x80\x9c", "“")
-    text = text.replace("â\x80\x9d", "”")
-    text = text.replace("â\x80\x9e", "„")
-    text = text.replace("â\x80\x9f", "‟")
-    # -- likewise for footnote marks, bullets and single angle quotation marks --
-    text = text.replace("â\x80\xa0", "†")
-    text = text.replace("â\x80\xa1", "‡")
-    text = text.replace("â\x80\xa2", "•")
-    text = text.replace("â\x80\xb9", "‹")
-    text = text.replace("â\x80\xba", "›")
     text = text.replace("â\x80Ž", "")
     text = text.replace("â\x80‚", "")
     text = text.replace("â\x80‰", "")
     text = text.replace("â\x80‹", "")
+    # -- other punctuation decoded as Latin-1; the row below would leave its third byte behind --
+    text = _LATIN_1_PUNCTUATION_RE.sub(lambda m: m.group().encode("latin-1").decode(), text)
     text = text.replace("â\x80", "")
     text = text.replace("â\x80s'", "")
     return text
