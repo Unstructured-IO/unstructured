@@ -2443,3 +2443,56 @@ def test_moved_fence_boundary_returns_to_parent():
         root.id,
     )
     assert (tail.category, tail.text, tail.metadata.parent_id) == ("ListItem", "b", None)
+
+
+@pytest.mark.parametrize("marker", ["-", "1."])
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("gap", ["\n", "\n\n"])
+@pytest.mark.parametrize("quote", ["> ", "> > "])
+@pytest.mark.parametrize("body", ["x", "# heading", "- literal", "> value"])
+def test_moved_quoted_fence(marker: str, nested: bool, gap: str, quote: str, body: str):
+    prefix = "- root\n  " if nested else ""
+    indent = " " * (2 * nested + len(marker) + 1)
+    start = indent + quote
+    text = f"{prefix}{marker} a{gap}{start}```\n{start}{body}\n{start}```\n{indent}- b"
+    elements = partition_md(text=text, languages=[""])
+    item, code, child = elements[1:] if nested else elements
+    assert item.metadata.parent_id == (elements[0].id if nested else None)
+    assert (code.category, code.text, code.metadata.parent_id) == ("CodeSnippet", body, item.id)
+    assert (child.category, child.text, child.metadata.parent_id) == ("ListItem", "b", item.id)
+
+
+@pytest.mark.parametrize("inside", [True, False])
+@pytest.mark.parametrize("html", [True, False])
+def test_shifted_paragraph_protected_block(inside: bool, html: bool):
+    indent = "  " if inside else ""
+    block = "<pre>quoted code</pre>" if html else "> ```\n> quoted code\n> ```"
+    text = "- a\n\n  para\n" + indent + block.replace("\n", "\n" + indent)
+    item, para, code = partition_md(text=text, languages=[""])
+    assert (para.category, para.text, para.metadata.parent_id) == (
+        "UncategorizedText",
+        "para",
+        item.id,
+    )
+    assert (code.category, code.text, code.metadata.parent_id) == (
+        "CodeSnippet" if html or inside else "NarrativeText",
+        "quoted code",
+        item.id if inside else None,
+    )
+
+
+def test_outer_quoted_fence_after_shifted_paragraph():
+    # A single character can disappear in partition_html; check the intermediate HTML too.
+    _assert_outer_block("para", "> ```\n> q\n> ```")
+
+
+def test_moved_quoted_fence_with_language():
+    item, code, child = partition_md(
+        text="- a\n  > ```py\n  > print(1)\n  > ```\n  - b", languages=[""]
+    )
+    assert (code.category, code.text, code.metadata.parent_id) == (
+        "UncategorizedText",
+        "py print(1)",
+        item.id,
+    )
+    assert child.metadata.parent_id == item.id

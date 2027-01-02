@@ -253,7 +253,7 @@ class _CodeLineFinder(Preprocessor):
     def code_indices(
         self,
         lines: list[str],
-        fence_body: set[int] | None = None,
+        fence_body: dict[int, int] | None = None,
         block_starts: dict[int, int] | None = None,
     ) -> set[int]:
         indices: set[int] = set()
@@ -297,7 +297,8 @@ class _CodeLineFinder(Preprocessor):
                     block_starts[block_start] = i
                 end_re = None
             elif in_fence and fence_body is not None:
-                fence_body.add(i)
+                # Record where the code starts, after list and quote markers.
+                fence_body[i] = start
 
         return indices
 
@@ -379,7 +380,7 @@ class _NestedListIndenter(Preprocessor):
     def run(self, lines: list[str]) -> list[str]:
         # -- Fences and HTML may have been replaced since the first pass. Match
         # -- by position here, so identical text outside a fence can still nest.
-        fence_body: set[int] = set()
+        fence_body: dict[int, int] = {}
         block_starts: dict[int, int] = {}
         code_indices = self.finder.code_indices(lines, fence_body, block_starts)
         items: list[_OpenItem] = []
@@ -458,31 +459,44 @@ class _NestedListIndenter(Preprocessor):
                 line = " " * column + line
             if text and (i in code_indices or placeholder):
                 if i in block_starts or placeholder:
+                    leaves_item = bool(items) and column < items[-1].content
                     while items and column < items[-1].content:
                         items.pop()
                     protected_shift = max(0, 4 * len(items) - column)
-                    if protected_shift and not is_after_blank:
+                    if not is_after_blank and (protected_shift or (after_shift and leaves_item)):
                         indented.append("")
                 if protected_shift:
                     # After stripping the list indentation, the block parser would read
                     # comments and underlines as headings. Keep the moved fence body literal.
-                    if block_starts.get(i, i) > i and re.fullmatch(r"`{3,}[ ]*|~{3,}[ ]*", text):
+                    # Strip only the quote levels on the opening fence. Additional
+                    # markers on a body line are literal code.
+                    opening = column
+                    while match := self.finder.QUOTE_RE.match(line, opening):
+                        opening = match.end()
+                    if block_starts.get(i, i) > i and re.fullmatch(
+                        r"`{3,}[ ]*|~{3,}[ ]*", line[opening:]
+                    ):
                         # Bare fences otherwise become inline code, losing single-character
                         # snippets when the HTML partitioner discards short paragraphs.
                         literal_end = block_starts[i]
                         body = "\n".join(
-                            row[min(column, len(row) - len(row.lstrip(" "))) :]
-                            for row in lines[i + 1 : literal_end]
+                            row[fence_body.get(j, 0) :]
+                            if opening > column
+                            else row[min(column, len(row) - len(row.lstrip(" "))) :]
+                            for j, row in enumerate(lines[i + 1 : literal_end], i + 1)
                         )
                         html = f"<pre><code>{escape(body, quote=False)}</code></pre>"
-                        line = " " * column + self.md.htmlStash.store(html)
+                        line = line[:opening] + self.md.htmlStash.store(html)
                     elif i in fence_body:
                         # A new paragraph starting with a bullet would still be classified as
                         # a list item by partition_html. Keep it with the preceding code.
                         if is_after_blank and is_bulleted_text(text):
                             while indented and not indented[-1].strip():
                                 indented.pop()
-                        line = " " * column + self.md.htmlStash.store(escape(text, quote=False))
+                        start = max(column, fence_body[i])
+                        line = line[:start] + self.md.htmlStash.store(
+                            escape(line[start:], quote=False)
+                        )
                     line = " " * protected_shift + line
                     column += protected_shift
                     code_shift = None
