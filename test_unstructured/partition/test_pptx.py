@@ -3320,6 +3320,29 @@ def test_partition_pptx_clips_a_notes_link_that_reaches_a_trimmed_edge(tmp_path:
     assert notes.text[link["start_index"] : link["start_index"] + len(link["text"])] == "guide"
 
 
+def test_partition_pptx_clips_a_notes_link_that_starts_with_a_trimmed_space(
+    tmp_path: pathlib.Path,
+):
+    """A notes link whose leading space is stripped keeps the visible link text."""
+    filename = str(tmp_path / "notes-leading-link.pptx")
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    paragraph = slide.notes_slide.notes_text_frame.paragraphs[0]
+    linked = paragraph.add_run()
+    linked.text = " Docs"
+    linked.hyperlink.address = "https://notes.example"
+    paragraph.add_run().text = " for details"
+    presentation.save(filename)
+
+    notes = partition_pptx(filename, include_slide_notes=True)[0]
+
+    assert notes.text == "Docs for details"
+    (link,) = notes.metadata.links
+    assert link["text"] == "Docs"
+    assert link["start_index"] == 0
+    assert notes.text[link["start_index"] : link["start_index"] + len(link["text"])] == "Docs"
+
+
 def test_partition_pptx_offsets_a_notes_link_in_a_later_paragraph(tmp_path: pathlib.Path):
     """A link in a later notes paragraph is offset past the earlier paragraphs."""
     filename = str(tmp_path / "notes-second-link.pptx")

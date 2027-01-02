@@ -851,7 +851,8 @@ class _PptxPartitioner:
         metadata = self._opts.text_metadata()
         raw = _break_lines(notes_text_frame.text)
         lead = len(raw) - len(raw.lstrip())
-        kept = len(raw.strip())
+        kept_text = raw.strip()
+        kept = len(kept_text)
         links: list[Link] = []
         contents: list[str] = []
         tags: list[str] = []
@@ -866,7 +867,6 @@ class _PptxPartitioner:
                 paragraph_metadata = ElementMetadata()
             contents.extend(paragraph_metadata.emphasized_text_contents or [])
             tags.extend(paragraph_metadata.emphasized_text_tags or [])
-            kept_text = raw.strip()
             for link in paragraph_metadata.links or []:
                 start = link["start_index"] + offset - lead
                 end = min(start + len(link["text"] or ""), kept)
