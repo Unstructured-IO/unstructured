@@ -11,6 +11,60 @@ from unstructured.embed.voyageai import (
 )
 
 
+@pytest.mark.parametrize(
+    ("token_counts", "expected_inputs"),
+    [
+        ([1, 1, 1, 1], [[["0", "1"], ["2"], ["3"]]]),
+        ([32_000, 1, 1, 1], [[["0"]], [["1"], ["2"], ["3"]]]),
+    ],
+)
+def test_contextual_requests_keep_source_documents_separate(mocker, token_counts, expected_inputs):
+    client = Mock()
+    client.tokenize.return_value = [[1] * count for count in token_counts]
+    client.contextualized_embed.side_effect = lambda **kwargs: SimpleNamespace(
+        results=[
+            SimpleNamespace(embeddings=[[float(text)] for text in group])
+            for group in kwargs["inputs"]
+        ]
+    )
+    mocker.patch.object(VoyageAIEmbeddingConfig, "get_client", return_value=client)
+    encoder = VoyageAIEmbeddingEncoder(
+        config=VoyageAIEmbeddingConfig(api_key="unused", model_name="voyage-context-3")
+    )
+    elements = [Text(str(i)) for i in range(4)]
+    for element, directory in zip(elements, ["a", "a", "b", "a"]):
+        element.metadata.filename = "report.txt"
+        element.metadata.file_directory = directory
+
+    result = encoder.embed_documents(elements)
+
+    assert [call.kwargs["inputs"] for call in client.contextualized_embed.call_args_list] == (
+        expected_inputs
+    )
+    assert [element.embeddings for element in result] == [[0.0], [1.0], [2.0], [3.0]]
+
+
+@pytest.mark.parametrize("vectors", [[[[1.0], [2.0]]], [[], [[1.0], [2.0]]]])
+def test_contextual_response_must_match_each_source_document(mocker, vectors):
+    client = Mock()
+    client.tokenize.return_value = [[1], [2]]
+    client.contextualized_embed.return_value = SimpleNamespace(
+        results=[SimpleNamespace(embeddings=group) for group in vectors]
+    )
+    mocker.patch.object(VoyageAIEmbeddingConfig, "get_client", return_value=client)
+    encoder = VoyageAIEmbeddingEncoder(
+        config=VoyageAIEmbeddingConfig(api_key="unused", model_name="voyage-context-3")
+    )
+    elements = [Text("one"), Text("two")]
+    elements[0].metadata.filename = "first.txt"
+    elements[1].metadata.filename = "second.txt"
+
+    with pytest.raises(ValueError, match="input groups"):
+        encoder.embed_documents(elements)
+
+    assert all(element.embeddings is None for element in elements)
+
+
 @pytest.mark.parametrize("batch_size", [1, 2, 4])
 def test_document_requests_honor_configured_batch_size(mocker, batch_size):
     client = Mock()

@@ -1,9 +1,10 @@
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Iterable, List, Optional
+from typing import TYPE_CHECKING, Iterable, Iterator, List, Optional
 
 import numpy as np
 from pydantic import Field, SecretStr
 
+from unstructured.chunking.base import is_in_next_source_document
 from unstructured.documents.elements import Element
 from unstructured.embed.interfaces import BaseEmbeddingEncoder, EmbeddingConfig
 from unstructured.utils import requires_dependencies
@@ -145,7 +146,12 @@ class VoyageAIEmbeddingEncoder(BaseEmbeddingEncoder):
             yield current_batch
 
     def _embed_batch(
-        self, batch: List[str], client: "Client", input_type: str = "document"
+        self,
+        batch: List[str],
+        client: "Client",
+        input_type: str = "document",
+        *,
+        document_starts: Optional[Iterator[bool]] = None,
     ) -> List[List[float]]:
         """
         Embed a batch of texts using the appropriate method for the model.
@@ -154,18 +160,31 @@ class VoyageAIEmbeddingEncoder(BaseEmbeddingEncoder):
             batch: List of texts to embed.
             client: VoyageAI client instance to use for embedding.
             input_type: Type of input ("document" or "query").
+            document_starts: One boundary flag per text, consumed across contextual batches.
 
         Returns:
             List of embedding vectors.
         """
         if self._is_context_model():
+            # Voyage shares context within each inner list, even for unrelated files.
+            inputs: List[List[str]] = []
+            for text in batch:
+                starts_document = document_starts is not None and next(document_starts)
+                if not inputs or starts_document:
+                    inputs.append([])
+                inputs[-1].append(text)
+
             result = client.contextualized_embed(
-                inputs=[batch],
+                inputs=inputs,
                 model=self.config.model_name,
                 input_type=input_type,
                 output_dimension=self.config.output_dimension,
             )
-            return [list(emb) for emb in result.results[0].embeddings]
+            if len(result.results) != len(inputs) or any(
+                len(group.embeddings) != len(texts) for group, texts in zip(result.results, inputs)
+            ):
+                raise ValueError("VoyageAI returned embeddings that do not match the input groups")
+            return [list(emb) for group in result.results for emb in group.embeddings]
         else:
             result = client.embed(
                 texts=batch,
@@ -207,8 +226,14 @@ class VoyageAIEmbeddingEncoder(BaseEmbeddingEncoder):
                     "Please install with `pip install tqdm`."
                 ) from e
 
+        # Keep the chunker's source identity across request boundaries.
+        document_starts = (
+            map(is_in_next_source_document(), elements) if self._is_context_model() else None
+        )
         for batch in batches:
-            batch_embeddings = self._embed_batch(batch, client, input_type="document")
+            batch_embeddings = self._embed_batch(
+                batch, client, input_type="document", document_starts=document_starts
+            )
             all_embeddings.extend(batch_embeddings)
 
         return self._add_embeddings_to_elements(elements, all_embeddings)
