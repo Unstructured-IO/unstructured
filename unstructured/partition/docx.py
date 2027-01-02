@@ -10,7 +10,7 @@ import re
 import threading
 import zipfile
 from functools import cached_property
-from typing import IO, Any, Callable, Iterable, Iterator, Protocol, Type
+from typing import IO, Any, Callable, Iterable, Iterator, Mapping, Protocol, Type
 
 import docx
 from docx.document import Document
@@ -839,7 +839,9 @@ class _DocxPartitioner:
         metadata.link_texts = [link["text"] or "" for link in links] or None
         metadata.link_urls = [link["url"] for link in links] or None
 
-    def _convert_table_to_html(self, table: DocxTable) -> str | None:
+    def _convert_table_to_html(
+        self, table: DocxTable, labels: Mapping[CT_P, str] | None = None
+    ) -> str | None:
         """HTML string version of `table`, or `None` when its layout-grid is too large.
 
         Example:
@@ -865,7 +867,11 @@ class _DocxPartitioner:
         `w:gridBefore`, `w:gridAfter` and `w:gridSpan` values, which a small document can set to
         millions, so `None` is returned once this document's tables exceed `DOCX_TABLE_MAX_CELLS`
         grid positions in total. The table's text is still extracted.
+
+        `labels` has the auto-numbering label of each paragraph that shows one, see
+        `_advance_table_numbering()`.
         """
+        labels = labels or {}
         try:
             n_grid_cells = sum(_row_grid_width(row) for row in table.rows)
         except Exception as e:
@@ -903,7 +909,7 @@ class _DocxPartitioner:
                 if isinstance(paragraph := block_item, Paragraph):
                     # -- all docx content is ultimately in a paragraph; a nested table contributes
                     # -- structure only
-                    yield from _iter_paragraph_texts(paragraph._p)
+                    yield from _iter_paragraph_texts(paragraph._p, labels.get(paragraph._p, ""))
                 elif isinstance(table := block_item, DocxTable):
                     # -- only the text matters, so visit each `tc` once rather than each grid
                     # -- position; a vMerge="continue" `tc` repeats the cell above it --
@@ -1414,19 +1420,21 @@ class _DocxPartitioner:
         return
 
     def _iter_table_element(
-        self, table: DocxTable, labels: _ListLabels | None = None
+        self, table: DocxTable, note_labels: _ListLabels | None = None
     ) -> Iterator[Table | PageBreak]:
-        """Emit the table and any body page breaks."""
-        self._advance_table_numbering(table, self._list_labels if labels is None else labels)
+        """Render numbered cells using the current story's counters. Only body tables paginate."""
+        labels = self._advance_table_numbering(
+            table, self._list_labels if note_labels is None else note_labels
+        )
         # -- at present, we always generate exactly one Table element, but we might want
         # -- to skip, for example, an empty table.
         html_table = (
-            self._convert_table_to_html(table) if self._opts.infer_table_structure else None
+            self._convert_table_to_html(table, labels) if self._opts.infer_table_structure else None
         )
-        text_table = " ".join(self._iter_table_texts(table))
+        text_table = " ".join(self._iter_table_texts(table, labels))
         emphasized_text_contents, emphasized_text_tags = self._table_emphasis(table)
         starts_new_page, page_break_count = False, 0
-        if labels is None:
+        if note_labels is None:
             starts_new_page, page_break_count, self._follows_split_row = _table_page_breaks(
                 table._tbl, self._follows_split_row
             )
@@ -1451,21 +1459,52 @@ class _DocxPartitioner:
         for _ in range(page_break_count):
             yield from self._opts.increment_page_number()
 
-    def _advance_table_numbering(self, table: DocxTable, list_labels: _ListLabels) -> None:
+    def _advance_table_numbering(
+        self, table: DocxTable, list_labels: _ListLabels
+    ) -> dict[CT_P, str]:
         """Advance `list_labels` for each numbered paragraph in `table`, in document order.
 
-        Table text is not labeled, but Word counts its numbered paragraphs like any other.
-        `list_labels` holds the counters of the body, or of the text box the table is in.
+        Word counts the numbered paragraphs of a table like any other. `list_labels` holds the
+        counters of the body, or of the text box the table is in.
+
+        Returns the label of each paragraph that shows one, including those of nested tables. An
+        empty numbered paragraph gives no label when its cell has other text, like one in the body,
+        which gives no element. In a cell without text, such as one that only numbers its row, the
+        label is all there is to see.
         """
-        for row in table.rows:
-            for tc in row._tr.tc_lst:
-                if tc.vMerge == "continue":
-                    continue
-                for block_item in _Cell(tc, table).iter_inner_content():
-                    if isinstance(block_item, Paragraph):
-                        list_labels.label(block_item)
-                    else:
-                        self._advance_table_numbering(block_item, list_labels)
+        labels: dict[CT_P, str] = {}
+
+        def number_cells(table: DocxTable) -> bool:
+            """Add the labels of `table` to `labels`. True when one of its cells has text.
+
+            Text is what `_iter_table_texts()` generates. A nested table reports whether it has any,
+            so no paragraph is read again for each cell around it.
+            """
+            table_has_text = False
+            for row in table.rows:
+                for tc in row._tr.tc_lst:
+                    if tc.vMerge == "continue":
+                        continue
+                    cell_has_text = False
+                    labels_of_empty: dict[CT_P, str] = {}
+                    for block_item in _Cell(tc, table).iter_inner_content():
+                        if not isinstance(block_item, Paragraph):
+                            cell_has_text = number_cells(block_item) or cell_has_text
+                            continue
+                        p, label = block_item._p, list_labels.label(block_item)
+                        if cell_has_text and not label:
+                            continue
+                        text, *text_box_texts = (t.strip() for t in _iter_paragraph_texts(p))
+                        cell_has_text = cell_has_text or bool(text) or any(text_box_texts)
+                        if label:
+                            (labels if text else labels_of_empty)[p] = label
+                    if not cell_has_text:
+                        labels.update(labels_of_empty)
+                    table_has_text = table_has_text or cell_has_text
+            return table_has_text
+
+        number_cells(table)
+        return labels
 
     def _iter_table_emphasis(self, table: DocxTable) -> Iterator[dict[str, str]]:
         """Generate e.g. {"text": "word", "tag": "b"} for each emphasis in `table`.
@@ -1499,12 +1538,18 @@ class _DocxPartitioner:
                             continue
                         yield from emphases
 
-    def _iter_table_texts(self, table: DocxTable) -> Iterator[str]:
+    def _iter_table_texts(
+        self, table: DocxTable, labels: Mapping[CT_P, str] | None = None
+    ) -> Iterator[str]:
         """Generate text of each cell in `table` stripped of leading and trailing whitespace.
 
         Nested tables are recursed into and their text contributes to the output in depth-first
         pre-order. Empty strings due to empty or whitespace-only cells are dropped.
+
+        `labels` has the auto-numbering label of each paragraph that shows one, see
+        `_advance_table_numbering()`.
         """
+        labels = labels or {}
 
         def iter_cell_texts(cell: _Cell) -> Iterator[str]:
             """Generate each text item in `cell` stripped of leading and trailing whitespace.
@@ -1513,12 +1558,14 @@ class _DocxPartitioner:
             """
             for block_item in cell.iter_inner_content():
                 if isinstance(block_item, Paragraph):
-                    yield from (text.strip() for text in _iter_paragraph_texts(block_item._p))
+                    label = labels.get(block_item._p, "")
+                    texts = _iter_paragraph_texts(block_item._p, label)
+                    yield from (text.strip() for text in texts)
                 # -- can only be a Paragraph or Table so far but more types may come later --
                 elif isinstance(  # pyright: ignore[reportUnnecessaryIsInstance]
                     block_item, DocxTable
                 ):
-                    yield from self._iter_table_texts(block_item)
+                    yield from self._iter_table_texts(block_item, labels)
 
         for row in table.rows:
             tr = row._tr
@@ -2346,11 +2393,12 @@ def _iter_run_contents(
     return (e for e in p.iter(*tags) if e.getparent() in runs)
 
 
-def _iter_paragraph_texts(p: CT_P) -> Iterator[str]:
+def _iter_paragraph_texts(p: CT_P, label: str = "") -> Iterator[str]:
     """Generate the text of `p`, then that of each paragraph in the text boxes anchored in it.
 
     It is the text of `_paragraph_text()`, with a space added where the text of an inline shape
-    would otherwise join the word before or after it.
+    would otherwise join the word before or after it. `label`, the auto-numbering label of `p` when
+    it shows one, goes in front of the text of `p` only.
     """
     for paragraph in _iter_with_text_box_paragraphs(p):
         items = _PARAGRAPH_TEXT_XPATH(paragraph, depth=_text_box_depth(paragraph))
@@ -2361,7 +2409,8 @@ def _iter_paragraph_texts(p: CT_P) -> Iterator[str]:
             part_text = "".join(str(e) for e in part)
             joins_words = text and not (text[-1].isspace() or part_text[0].isspace())
             text += f" {part_text}" if joins_words else part_text
-        yield text
+        yield f"{label} {text.strip()}" if label else text
+        label = ""
 
 
 def _iter_with_text_box_paragraphs(p: CT_P) -> Iterator[CT_P]:
@@ -2775,6 +2824,16 @@ class _ListLabels:
             # -- Word also puts an invisible U+200C beside each letter, left out here --
             letters = _ARABIC_LETTERS[num_fmt]
             return letters[(value - 1) % 28] * ((value - 1) // 28 + 1)
+        if num_fmt in _KOREAN_LETTERS and value > 0:
+            # -- after the 14th letter the standard repeats letters, but Word starts over --
+            return _KOREAN_LETTERS[num_fmt][(value - 1) % 14]
+        if num_fmt in _EAST_ASIAN_DIGITS:
+            return "".join(_EAST_ASIAN_DIGITS[num_fmt][int(digit)] for digit in str(value))
+        if num_fmt in _EAST_ASIAN_SEQUENCES:
+            sequence = _EAST_ASIAN_SEQUENCES[num_fmt]
+            return sequence[value - 1] if 1 <= value <= len(sequence) else str(value)
+        if num_fmt in _EAST_ASIAN_COUNTING:
+            return _east_asian_counting_number(value, num_fmt)
         if num_fmt in ("lowerRoman", "upperRoman") and 0 < value < 4000:
             roman = ""
             for numeral, size in _ROMAN_NUMERALS:
@@ -2793,6 +2852,39 @@ class _ListLabels:
         raise _UnrenderableLabel
 
 
+def _east_asian_counting_number(value: int, num_fmt: str) -> str:
+    """`value` written with units, like 二十一 for 21, as Word does for `num_fmt`."""
+    if num_fmt == "chineseCounting" and (value == 0 or value >= 100):
+        return "".join("○一二三四五六七八九"[int(digit)] for digit in str(value))
+    if num_fmt == "koreanLegal" and 0 < value < 100:
+        return _KOREAN_NATIVE_TENS[value // 10] + _KOREAN_NATIVE_ONES[value % 10]
+
+    digits, units, zero = _EAST_ASIAN_COUNTING[num_fmt]
+    if value == 0 and zero:
+        return zero
+    # -- no source shows how Word writes a Korean number from 10,000 on, or zero --
+    if value == 0 or value >= 10 ** len(units):
+        raise _UnrenderableLabel
+
+    is_chinese = num_fmt.startswith("chinese")
+    text, skipped_zero = "", False
+    for power in reversed(range(len(units))):
+        digit = value // 10**power % 10
+        if digit == 0:
+            skipped_zero = text != ""
+            continue
+        # -- Chinese writes one zero for each gap inside a number, like 一百〇一 for 101 --
+        if skipped_zero and is_chinese:
+            text += zero
+        skipped_zero = False
+        # -- Japanese and Korean leave out the 1 of 10, 100 and 1,000, but not in 一万一千 --
+        is_one_implied = digit == 1 and power in (1, 2, 3) and not (power == 3 and text)
+        text += ("" if is_one_implied and not is_chinese else digits[digit - 1]) + units[power]
+
+    # -- 10 to 19 are 十 to 十九, except in legal numbers --
+    return text[1:] if num_fmt != "chineseLegalSimplified" and text.startswith("一十") else text
+
+
 class _UnrenderableLabel(Exception):
     """A list label whose number format or value cannot be rendered the way Word does."""
 
@@ -2805,6 +2897,40 @@ _ARABIC_LETTERS = {
     "arabicAlpha": "أبتثجحخدذرزسشصضطظعغفقكلمنهوي",
     "arabicAbjad": "أبجدهوزحطيكلمنسعفصقرشتثخذضظغ",
 }
+
+# -- the 14 basic Korean consonants, with the vowel "a" (ganada) and on their own (chosung) --
+_KOREAN_LETTERS = {
+    "ganada": "가나다라마바사아자차카타파하",
+    "chosung": "ㄱㄴㄷㄹㅁㅂㅅㅇㅈㅊㅋㅌㅍㅎ",
+}
+
+# -- formats that write a number digit by digit, with their digits 0 to 9 --
+_EAST_ASIAN_DIGITS = {
+    "decimalFullWidth": "０１２３４５６７８９",
+    "ideographDigital": "〇一二三四五六七八九",
+    "koreanDigital": "영일이삼사오육칠팔구",
+    "koreanDigital2": "零一二三四五六七八九",
+}
+
+# -- formats that go on with the number 11 or 13 after their last character. The eleventh zodiac
+# -- sign is 戍 (U+620D) as Word shows it, not the standard 戌 (U+620C). --
+_EAST_ASIAN_SEQUENCES = {
+    "ideographTraditional": "甲乙丙丁戊己庚辛壬癸",
+    "ideographZodiac": "子丑寅卯辰巳午未申酉戍亥",
+}
+
+# -- formats that write a number with units: the digits 1 to 9, the units of 1, 10, 100 and so on,
+# -- and zero --
+_EAST_ASIAN_COUNTING = {
+    "chineseCounting": ("一二三四五六七八九", ("", "十"), "○"),
+    "chineseCountingThousand": ("一二三四五六七八九", ("", "十", "百", "千", "万"), "〇"),
+    "chineseLegalSimplified": ("壹贰叁肆伍陆柒捌玖", ("", "拾", "佰", "仟", "萬"), "零"),
+    "japaneseCounting": ("一二三四五六七八九", ("", "十", "百", "千", "万"), "〇"),
+    "koreanCounting": ("일이삼사오육칠팔구", ("", "십", "백", "천"), ""),
+    "koreanLegal": ("일이삼사오육칠팔구", ("", "십", "백", "천"), ""),
+}
+_KOREAN_NATIVE_TENS = ("", "열", "스물", "서른", "마흔", "쉰", "예순", "일흔", "여든", "아흔")
+_KOREAN_NATIVE_ONES = ("", "하나", "둘", "셋", "넷", "다섯", "여섯", "일곱", "여덟", "아홉")
 
 _ROMAN_NUMERALS = (
     ("M", 1000),

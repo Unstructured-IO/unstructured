@@ -182,8 +182,14 @@ def test_first_chunk_without_orig_elements_keeps_the_html_of_the_element():
         assert _body_text(chunk) == chunk.text
 
 
-def test_chunk_that_was_not_split_keeps_html_with_more_text_than_the_chunk():
-    """The v2 HTML parser drops `<command>` from the text of the list, but not from its HTML."""
+def _use_legacy_list_text(elements: list[Element]) -> None:
+    """Older saved lists could lose literal markup in text while retaining it in the HTML."""
+    (item,) = [e for e in elements if "<command>" in e.text]
+    item.text = item.text.replace("<command>", "").rstrip()
+
+
+@pytest.mark.parametrize("legacy_text", [False, True])
+def test_chunk_that_was_not_split_keeps_html_with_more_text_than_the_chunk(legacy_text: bool):
     elements = partition_html(
         text=(
             '<div class="Page"><ul class="UnorderedList">'
@@ -192,9 +198,11 @@ def test_chunk_that_was_not_split_keeps_html_with_more_text_than_the_chunk():
         ),
         html_parser_version="v2",
     )
+    if legacy_text:
+        _use_legacy_list_text(elements)
     chunks = [c for c in chunk_elements(elements) if "Usage" in c.text]
     (chunk,) = chunks
-    assert "<command>" not in chunk.text
+    assert chunk.text.count("<command>") == (0 if legacy_text else 1)
 
     html = elements_to_html([chunk], no_group_by_page=True)
     items = BeautifulSoup(html, "html.parser").find_all("li")
@@ -288,8 +296,8 @@ def test_the_title_and_datetime_of_a_split_list_from_the_v2_parser_are_exported_
     assert [tag["datetime"] for tag in exported.select("[datetime]")] == ["2026-01-31"]
 
 
-def test_text_that_only_the_html_has_is_exported_for_a_split_element():
-    """The v2 HTML parser drops `<command>` from the text of the list, but not from its HTML."""
+@pytest.mark.parametrize("legacy_text", [False, True])
+def test_text_that_only_the_html_has_is_exported_for_a_split_element(legacy_text: bool):
     items = "".join(f'<li class="ListItem">Step {i} of the list here</li>' for i in range(40))
     elements = partition_html(
         text=(
@@ -298,9 +306,11 @@ def test_text_that_only_the_html_has_is_exported_for_a_split_element():
         ),
         html_parser_version="v2",
     )
+    if legacy_text:
+        _use_legacy_list_text(elements)
     chunks = chunk_elements(elements)
     assert len(chunks) > 1
-    assert not any("<command>" in c.text for c in chunks)
+    assert sum(c.text.count("<command>") for c in chunks) == (0 if legacy_text else 1)
 
     exported = BeautifulSoup(elements_to_html(chunks, no_group_by_page=True), "html.parser")
     assert exported.get_text().count("<command>") == 1

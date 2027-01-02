@@ -64,6 +64,18 @@ Every chunk split from an oversized element carries that whole element in
 split from a larger element get no `.metadata.orig_elements`.
 """
 
+SENTENCE_LOOKAHEAD_CHARS: int = 100
+"""Characters after the chunking window considered when locating sentences inside it."""
+
+SENTENCE_BLOCK_CHARS: int = 2_000
+"""Sentence ends in an element's text are found in blocks of this many characters, once each."""
+
+SENTENCE_BLOCK_CONTEXT_CHARS: int = 200
+"""Characters before a block given to the sentence model so a block does not start blind."""
+
+SENTENCE_LOOKBACK_MAX_CHARS: int = 16_000
+"""A sentence longer than this is split between words, like one that overflows the window."""
+
 BoundaryPredicate: TypeAlias = Callable[[Element], bool]
 """Detects when element represents crossing a semantic boundary like section or page."""
 
@@ -195,6 +207,11 @@ class ChunkingOptions:
         `False` to allow tables to share pre-chunks with adjacent elements (the pre-#4307
         behavior), which is sometimes useful when downstream consumers expect mixed-content
         composite chunks.
+    split_on_sentences
+        Default: `False`. When `True`, an oversized text element is split at the end of the last
+        sentence that fits in the chunking window rather than at the last word that fits. Falls back
+        to `text_splitting_separators` when no sentence ends inside the window, so `max_characters`
+        and `max_tokens` are still hard limits. Does not apply to tables or code.
     text_splitting_separators
         A sequence of strings like `("\n", " ")` to be used as target separators during
         text-splitting. Text-splitting only applies to splitting an oversized element into two or
@@ -365,6 +382,25 @@ class ChunkingOptions:
         options specified by the caller as part of this chunking-options instance.
         """
         return _TextSplitter(self)
+
+    @cached_property
+    def split_on_sentences(self) -> bool:
+        """When True, prefer the end of a sentence when splitting the text of an oversized element.
+
+        Default value is `False`.
+        """
+        arg_value = self._kwargs.get("split_on_sentences")
+        return False if arg_value is None else bool(arg_value)
+
+    @cached_property
+    def split_prose(self) -> _TextSplitter:
+        """Like `.split`, but respects sentence boundaries when `.split_on_sentences` is True.
+
+        Kept separate from `.split` because table text and code have no sentences to respect.
+        """
+        return (
+            _TextSplitter(self, split_on_sentences=True) if self.split_on_sentences else self.split
+        )
 
     @cached_property
     def text_separator(self) -> str:
@@ -1224,7 +1260,8 @@ class _Chunker:
             return
 
         # -- `split()` is the text-splitting function used to split an oversized element --
-        split = self._opts.split
+        is_code = any(isinstance(e, CodeSnippet) for e in self._elements)
+        split = self._opts.split if is_code else self._opts.split_prose
 
         # -- emit first chunk --
         if self._prefix_len and not self._opts.use_token_counting:
@@ -3342,13 +3379,67 @@ class _TextSplitter:
 
     This allows it to be configured with length-options etc. on construction and used throughout a
     chunking operation on a given element-stream.
+
+    When `split_on_sentences` is True, the end of a sentence is preferred over any separator.
     """
 
-    def __init__(self, opts: ChunkingOptions):
+    def __init__(self, opts: ChunkingOptions, split_on_sentences: bool = False):
         self._opts = opts
+        self._split_on_sentences = split_on_sentences
         self._max_token_chars: int | None = None
+        # -- Sentence ends are found once per element text, in blocks, and reused for every chunk
+        # -- split from it. `_text` is that text, `_blocks` maps a block index to the sentence ends
+        # -- found in it. The string being split is `_text` from `_offset` on, except that its
+        # -- first `_unmapped` characters (an overlap tail) are not part of `_text`.
+        self._text = ""
+        self._blocks: dict[int, list[int]] = {}
+        self._offset = 0
+        self._unmapped = 0
+        self._last_remainder: str | None = None
+        # -- length of the part of the last remainder that is an unchanged suffix of the string it
+        # -- was split from; everything before it is an overlap tail and separator --
+        self._kept_len = 0
 
     def __call__(
+        self,
+        s: str,
+        prefix_len: int = 0,
+        *,
+        on_prefix_dropped: Callable[[], None] | None = None,
+    ) -> tuple[str, str]:
+        """Return pair of strings split from `s` on the best match of configured patterns.
+
+        See `._split()`. When splitting on sentences, this also tracks where `s` lies in the text it
+        was split from, so sentence ends found for one chunk are reused for the next.
+        """
+        if not self._split_on_sentences:
+            return self._split(s, prefix_len, on_prefix_dropped=on_prefix_dropped)
+
+        # -- the caller passes back the remainder it was given when it continues the same text --
+        if s is not self._last_remainder:
+            self._text, self._blocks, self._offset, self._unmapped = s, {}, 0, 0
+        text, blocks, offset, unmapped = self._text, self._blocks, self._offset, self._unmapped
+
+        self._kept_len = -1
+        fragment, remainder = self._split(s, prefix_len, on_prefix_dropped=on_prefix_dropped)
+        self._text, self._blocks, self._last_remainder = text, blocks, None
+        if not remainder or not 0 <= self._kept_len <= min(len(s), len(remainder)):
+            return fragment, remainder
+
+        # -- the split recorded which suffix of `s` ends the remainder, so no search is needed --
+        source = len(s) - self._kept_len
+        start = len(remainder) - self._kept_len
+        if source < unmapped:
+            # -- part of the remainder comes from the unmapped tail of `s` --
+            self._offset = offset
+            self._unmapped = start + unmapped - source
+        else:
+            self._offset = offset + source - unmapped
+            self._unmapped = start
+        self._last_remainder = remainder
+        return fragment, remainder
+
+    def _split(
         self,
         s: str,
         prefix_len: int = 0,
@@ -3376,12 +3467,20 @@ class _TextSplitter:
         # -- for token counting, use the measurement abstraction for size check --
         if self._opts.use_token_counting:
             if self._fits_token_budget(s):
+                self._kept_len = 0
                 return s, ""
             return self._split_by_tokens(s)
 
         # -- character-based splitting (original logic) --
         if len(s) <= maxlen:
+            self._kept_len = 0
             return s, ""
+
+        if self._split_on_sentences:
+            # -- the split must extend beyond any carried prefix or overlap to make progress --
+            min_end = max(prefix_len, self._opts.overlap)
+            for end in self._iter_sentence_ends(min_end, maxlen):
+                return self._split_after_sentence(s, end, self._char_overlap_tail)
 
         for p, sep_len in self._patterns:
             # -- length of separator must be added to include that separator when it happens to be
@@ -3406,8 +3505,13 @@ class _TextSplitter:
         if prefix_len and len(s[:maxlen].rstrip()) <= prefix_len:
             if on_prefix_dropped is not None:
                 on_prefix_dropped()
-            return self(s[prefix_len:])
-        return s[:maxlen].rstrip(), s[maxlen - self._opts.overlap :].lstrip()
+            if self._split_on_sentences:
+                # -- the prefix is dropped from the front of the string being split --
+                mapped = max(0, prefix_len - self._unmapped)
+                self._offset += mapped
+                self._unmapped = max(0, self._unmapped - prefix_len)
+            return self._split(s[prefix_len:])
+        return s[:maxlen].rstrip(), self._kept(s[maxlen - self._opts.overlap :].lstrip())
 
     def _fits_token_budget(self, s: str) -> bool:
         """True when `s` fits within the configured token budget.
@@ -3482,6 +3586,21 @@ class _TextSplitter:
         window_end = self._token_window_end(s, maxlen, measure)
         search_end = min(len(s), window_end + 16)
 
+        if self._split_on_sentences:
+            for end in self._iter_sentence_ends(0, search_end):
+                fragment_tokens = measure(s[:end])
+                if fragment_tokens > maxlen:
+                    continue
+                # -- a sentence wholly covered by overlap cannot make progress, nor can any --
+                # -- earlier one --
+                if fragment_tokens <= overlap:
+                    break
+                fragment, remainder = self._split_after_sentence(
+                    s, end, lambda text: self._get_token_overlap_tail(text, overlap)
+                )
+                if len(remainder) < len(s):
+                    return fragment, remainder
+
         # -- try each separator in order of preference --
         for pattern, sep_len in self._patterns:
             # -- candidates inside one whitespace run all trim to the same fragment and --
@@ -3501,7 +3620,7 @@ class _TextSplitter:
                     and fragment_tokens <= maxlen
                     and (overlap == 0 or fragment_tokens > overlap)
                 ):
-                    raw_remainder = s[match_end:].lstrip()
+                    raw_remainder = self._kept(s[match_end:].lstrip())
                     # -- add overlap if configured --
                     if overlap > 0:
                         # -- token-based overlap: find tail with ~overlap tokens --
@@ -3569,9 +3688,9 @@ class _TextSplitter:
         # -- A whitespace-only fragment is content here (long code indentation), not a -- #
         # -- separator, so the rest of that whitespace must stay in the remainder. -- #
         if is_whitespace_split and fragment.strip():
-            raw_remainder = s[split_pos:].lstrip()
+            raw_remainder = self._kept(s[split_pos:].lstrip())
         else:
-            raw_remainder = s[split_pos:]
+            raw_remainder = self._kept(s[split_pos:])
 
         if overlap > 0 and fragment:
             tail = self._get_token_overlap_tail(fragment, overlap)
@@ -3585,9 +3704,90 @@ class _TextSplitter:
         remainder = raw_remainder
         if len(remainder) >= len(s):
             # -- fallback to hard back-stop: consume at least one character --
-            remainder = s[max(1, split_pos) :]
+            remainder = self._kept(s[max(1, split_pos) :])
 
         return fragment, remainder
+
+    def _split_after_sentence(
+        self, s: str, end: int, get_tail: Callable[[str], str]
+    ) -> tuple[str, str]:
+        """Return (split, remainder) pair for `s` where `end` is the end of a sentence.
+
+        No text is removed other than whitespace following the sentence.
+        """
+        fragment, rest = s[:end], s[end:]
+        kept = self._kept(rest.lstrip())
+        tail = get_tail(fragment) if self._opts.overlap else ""
+        if not tail:
+            return fragment, kept
+        # -- sentences in e.g. Chinese are not separated by whitespace, so don't introduce any --
+        separator = " " if rest[:1].isspace() else ""
+        return fragment, tail + separator + kept
+
+    def _kept(self, suffix: str) -> str:
+        """Record that `suffix`, an unchanged suffix of the string being split, ends the remainder.
+
+        Every remainder is an optional overlap tail and separator followed by such a suffix. This
+        tells `__call__()` where the remainder lies in the element text without searching for it.
+        """
+        self._kept_len = len(suffix)
+        return suffix
+
+    def _char_overlap_tail(self, fragment: str) -> str:
+        """Last characters of `fragment` to repeat, leaving room for a one-character separator."""
+        tail_len = self._opts.overlap - 1
+        return fragment[-tail_len:].lstrip() if tail_len > 0 else ""
+
+    def _iter_sentence_ends(self, min_end: int, max_end: int) -> Iterator[int]:
+        """Generate each position in the string being split where a sentence ends, last one first.
+
+        Only positions where `min_end < position <= max_end` are generated, and none farther than
+        `SENTENCE_LOOKBACK_MAX_CHARS` before `max_end`.
+
+        Sentence detection is much slower than a regex, so sentence ends are found once for each
+        block of the element's text and reused for every chunk split from it. The sentence model
+        therefore examines each part of the text about once, however small the chunks are.
+        """
+        offset, unmapped = self._offset, self._unmapped
+        # -- an end inside an overlap tail, or right after it, cannot make progress --
+        low = max(min_end, unmapped) - unmapped + offset
+        high = max_end - unmapped + offset
+        if high <= low:
+            return
+        stop = max(low, high - SENTENCE_LOOKBACK_MAX_CHARS)
+        block = (high - 1) // SENTENCE_BLOCK_CHARS
+        while block >= 0 and (block + 1) * SENTENCE_BLOCK_CHARS > stop:
+            for end in reversed(self._sentence_ends_in_block(block)):
+                if stop < end <= high:
+                    yield end - offset + unmapped
+            block -= 1
+
+    def _sentence_ends_in_block(self, block: int) -> list[int]:
+        """Sentence ends in `._text` that are after the start of `block` and not after its end."""
+        ends = self._blocks.get(block)
+        if ends is not None:
+            return ends
+
+        # -- deferred because this loads spaCy, which chunking doesn't otherwise require --
+        from unstructured.nlp.tokenize import sentence_ends
+
+        text = self._text
+        block_start = block * SENTENCE_BLOCK_CHARS
+        block_end = block_start + SENTENCE_BLOCK_CHARS
+        start = max(0, block_start - SENTENCE_BLOCK_CONTEXT_CHARS)
+        if start > 0:
+            # -- start at a word rather than in the middle of one, when words have spaces --
+            next_space = text.find(" ", start, block_start)
+            start = start if next_space == -1 else next_space + 1
+        # -- text after the block is needed to tell "U.S. Steel" from the end of a sentence --
+        window = text[start : block_end + SENTENCE_LOOKAHEAD_CHARS]
+        ends = [
+            start + offset
+            for offset in sentence_ends(window)
+            if block_start < start + offset <= block_end
+        ]
+        self._blocks[block] = ends
+        return ends
 
     def _token_window_end(self, s: str, maxlen: int, measure: Callable[[str], int]) -> int:
         """Last prefix length probed as fitting within `maxlen` tokens, at least 1.
@@ -3728,7 +3928,7 @@ class _TextSplitter:
         # -- right to left
         fragment = s[:match_start].rstrip()
         # -- remainder can have leading space when match is on "\n" followed by spaces --
-        raw_remainder = s[match_end:].lstrip()
+        raw_remainder = self._kept(s[match_end:].lstrip())
 
         if overlap <= len(separator):
             return fragment, raw_remainder

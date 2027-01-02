@@ -266,6 +266,10 @@ def test_numbered_note_table_does_not_advance_body_list():
         return [e.text for e in elements if not e.metadata.header_footer_type]
 
     assert body(True) == body(False)
+    elements = partition_docx(file=BytesIO(payload), languages=["eng"])
+    table = next(e for e in elements if "Evidence" in e.text)
+    assert table.text == "1. Evidence 2. Confirmed"
+    assert "<td>1. Evidence</td><td>2. Confirmed</td>" in table.metadata.text_as_html
 
 
 @pytest.mark.parametrize("kind", ["footnote", "endnote"])
