@@ -260,30 +260,53 @@ class HtmlTable:
 
         The HTML contains no human-readability whitespace, attributes, or `<thead>`, `<tbody>`, or
         `<tfoot>` tags. It is made as compact as possible to maximize the semantic content in a
-        given space. This is particularly important for chunking.
+        given space. Zero rowspans are resolved to their original row-group boundary, since the
+        group wrappers are absent from this representation.
         """
-        table = self._table
-        keys = self._row_group_keys
-        if any(key is not keys[0] for key in keys) and any(
-            HtmlCell(cell).rowspan is None for cell in table.iterfind("tr/td[@rowspan]")
+        return self._serialize(bound_final_group=False)
+
+    @cached_property
+    def chunk_html(self) -> str:
+        """Bound zero spans even in the last group before joining or repeating chunks."""
+        return self._serialize(bound_final_group=True)
+
+    def _serialize(self, *, bound_final_group: bool) -> str:
+        if not any(
+            HtmlCell(cell).rowspan is None for cell in self._table.xpath("./tr/*[@rowspan]")
         ):
-            # -- Flattening row groups would extend a zero rowspan into the next group.
-            # -- Keep the original rows intact for the splitter. --
-            table = copy.deepcopy(table)
-            rows = table.findall("tr")
-            group_end = len(keys)
-            for i in range(len(keys) - 2, -1, -1):
-                if keys[i] is not keys[i + 1]:
-                    group_end = i + 1
-                if group_end == len(keys):
-                    continue
-                for cell in rows[i].iterfind("td[@rowspan]"):
-                    if HtmlCell(cell).rowspan is not None:
-                        continue
-                    if group_end == i + 1:
-                        del cell.attrib["rowspan"]
-                    else:
-                        cell.set("rowspan", str(group_end - i))
+            return etree.tostring(self._table, encoding=str)
+
+        rows = list(self.iter_rows())
+        zero_spans: list[tuple[int, int, int]] = []
+        group_key = object()
+        remaining_rows = 0
+        in_final_group = True
+        for row_idx in range(len(rows) - 1, -1, -1):
+            row = rows[row_idx]
+            if row.row_group_key is not group_key:
+                in_final_group = row_idx == len(rows) - 1
+                group_key = row.row_group_key
+                remaining_rows = 0
+            remaining_rows += 1
+            # In a standalone table, a zero span in the final group already ends correctly.
+            if not bound_final_group and in_final_group:
+                continue
+            for cell_idx, cell in enumerate(row.iter_cells()):
+                if cell.rowspan is None:
+                    zero_spans.append((row_idx, cell_idx, remaining_rows))
+
+        # -- Keep the working rows and their zero-span semantics for the table splitter. Only
+        # -- the flattened serialization needs finite spans, including when the whole table fits.
+        if not zero_spans:
+            return etree.tostring(self._table, encoding=str)
+        table = copy.deepcopy(self._table)
+        table_rows = [list(row) for row in table.xpath("./tr")]
+        for row_idx, cell_idx, rowspan in zero_spans:
+            cell = table_rows[row_idx][cell_idx]
+            if rowspan == 1:
+                cell.attrib.pop("rowspan", None)
+            else:
+                cell.set("rowspan", str(rowspan))
         return etree.tostring(table, encoding=str)
 
     @cached_property
@@ -400,29 +423,35 @@ class HtmlRow:
         """Largest `rowspan` declared by any cell in this row, `1` when none span multiple rows.
 
         `None` when any cell in this row declares `rowspan="0"` (HTML's "span every remaining
-        row"), since it reaches farther than any positive count could name.
+        row"), whose finite reach depends on the original row-group boundary.
         """
         spans = [cell.rowspan for cell in self.iter_cells()]
         if any(span is None for span in spans):
             return None
         return max((span for span in spans if span is not None), default=1)
 
-    def _clipped_tr(self, max_rowspan: int) -> HtmlElement:
+    def _clipped_tr(self, max_rowspan: int, *, max_zero_rowspan: int | None = None) -> HtmlElement:
         """A deep-copied `<tr>` with any over-reaching cell `rowspan` clipped to `max_rowspan`.
 
         `max_rowspan` is the number of rows, including this one, actually present starting here in
         the emitted fragment. Only an over-reaching cell's `rowspan` attribute is rewritten (or
-        removed, when the correction is `1`); everything else is preserved unchanged.
+        removed, when the correction is `1`); everything else is preserved unchanged. When
+        supplied, `max_zero_rowspan` additionally bounds zero spans to their original row-group.
         """
         tr = copy.deepcopy(self._tr)
         for td in tr:
             rowspan = HtmlCell(td).rowspan
-            if rowspan is not None and rowspan <= max_rowspan:
+            bound = (
+                min(max_rowspan, max_zero_rowspan)
+                if rowspan is None and max_zero_rowspan is not None
+                else max_rowspan
+            )
+            if rowspan is not None and rowspan <= bound:
                 continue  # -- already fits; leave this cell untouched --
-            if max_rowspan <= 1:
+            if bound <= 1:
                 td.attrib.pop("rowspan", None)
             else:
-                td.attrib["rowspan"] = str(max_rowspan)
+                td.attrib["rowspan"] = str(bound)
         return tr
 
     def html_clipped_to_rows(self, max_rowspan: int) -> str:
@@ -432,12 +461,15 @@ class HtmlRow:
         """
         return etree.tostring(self._clipped_tr(max_rowspan), encoding=str)
 
-    def row_clipped_to_rows(self, max_rowspan: int) -> "HtmlRow":
+    def row_clipped_to_rows(
+        self, max_rowspan: int, *, max_zero_rowspan: int | None = None
+    ) -> "HtmlRow":
         """This row, with any over-reaching cell `rowspan` clipped to `max_rowspan`, as a fresh
         `HtmlRow` -- for callers that need a row object rather than a serialized string.
+        `max_zero_rowspan`, when supplied, separately bounds zero spans to their own row-group.
         """
         return HtmlRow(
-            self._clipped_tr(max_rowspan),
+            self._clipped_tr(max_rowspan, max_zero_rowspan=max_zero_rowspan),
             is_header=self._is_header,
             source_html=self._source_html,
             row_group_key=self._row_group_key,

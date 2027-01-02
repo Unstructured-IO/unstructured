@@ -153,6 +153,7 @@ class HtmlPartitionerOptions:
         image_alt_mode: Optional[Literal["to_text"]] = "to_text",
         extract_image_block_types: Optional[list[str]] = None,
         extract_image_block_to_payload: bool = False,
+        prefer_main: bool = True,
     ):
         self._file_path = file_path
         self._file = file
@@ -168,6 +169,7 @@ class HtmlPartitionerOptions:
         self._image_alt_mode = image_alt_mode
         self._extract_image_block_types = extract_image_block_types
         self._extract_image_block_to_payload = extract_image_block_to_payload
+        self._prefer_main = prefer_main
 
     @cached_property
     def detection_origin(self) -> str | None:
@@ -218,6 +220,11 @@ class HtmlPartitionerOptions:
     def skip_strikethrough(self) -> bool:
         """Whether to omit content explicitly marked as struck through."""
         return self._skip_strikethrough
+
+    @cached_property
+    def prefer_main(self) -> bool:
+        """Select `<main>` for web pages; embedded document parts need their whole body."""
+        return self._prefer_main
 
     @cached_property
     def html_parser_version(self) -> Literal["v1", "v2"]:
@@ -330,6 +337,11 @@ class _HtmlPartitioner:
                 message += " For trusted inputs only, you can set UNSTRUCTURED_HTML_HUGE_TREE=1."
             logger.warning(message)
 
+        if not self._opts.add_img_alt_text:
+            # Both standalone images and table cells read the source attribute in v1.
+            for image in root.iter("img"):
+                image.attrib.pop("alt", None)
+
         Math._normalize_katex(root)
         close_implied_ruby_ends(root)
 
@@ -347,8 +359,10 @@ class _HtmlPartitioner:
             etree.strip_elements(root, ["header", "footer"], with_tail=False)
 
         # -- jump to the core content if the document indicates where it is --
-        if (main := root.find(".//main")) is not None and _flow_has_extractable_content(
-            cast(Flow, main)
+        if (
+            self._opts.prefer_main
+            and (main := root.find(".//main")) is not None
+            and _flow_has_extractable_content(cast(Flow, main))
         ):
             return cast(Flow, main)
         if (body := root.find(".//body")) is not None:
