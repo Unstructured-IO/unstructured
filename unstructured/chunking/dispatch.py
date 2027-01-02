@@ -21,7 +21,7 @@ from unstructured.chunking.basic import chunk_elements
 from unstructured.chunking.by_page import chunk_by_page
 from unstructured.chunking.title import chunk_by_title
 from unstructured.common.html_table import normalize_html_cell_text
-from unstructured.documents.elements import Element, Table, TableChunk
+from unstructured.documents.elements import Element, ElementMetadata, Table, TableChunk
 from unstructured.utils import get_call_args_applying_defaults
 
 _P = ParamSpec("_P")
@@ -196,11 +196,8 @@ def reconstruct_table_from_chunks(elements: Iterable[Element]) -> list[Table]:
 def _merge_table_chunks(chunks: list[TableChunk]) -> Table:
     """Merge an ordered list of TableChunks from the same table into a single Table."""
     canonical_header_row_count, canonical_header_rows = _first_carried_header_rows(chunks)
-    text = " ".join(
-        chunk_text
-        for chunk in chunks
-        if (chunk_text := _strip_carried_over_header_text(chunk, canonical_header_rows))
-    )
+    chunk_texts = [_strip_carried_over_header_text(c, canonical_header_rows) for c in chunks]
+    text = " ".join(filter(None, chunk_texts))
 
     # -- build metadata from first chunk --
     metadata = copy.deepcopy(chunks[0].metadata)
@@ -208,6 +205,7 @@ def _merge_table_chunks(chunks: list[TableChunk]) -> Table:
     metadata.table_id = None
     metadata.chunk_index = None
     metadata.num_carried_over_header_rows = None
+    _merge_chunk_links(metadata, chunks, chunk_texts)
 
     # -- combine HTML if all chunks have it --
     if all(c.metadata.text_as_html for c in chunks):
@@ -241,6 +239,58 @@ def _merge_table_chunks(chunks: list[TableChunk]) -> Table:
         metadata.text_as_html = None
 
     return Table(text=text, metadata=metadata)
+
+
+def _merge_chunk_links(
+    metadata: ElementMetadata, chunks: list[TableChunk], chunk_texts: list[str]
+) -> None:
+    """Give `metadata` the links of all `chunks`.
+
+    `chunk_texts` has the text each chunk adds to the table, without its carried-over header.
+    """
+    for chunk in chunks:
+        # -- links without positions are a copy of all links of the table --
+        if chunk.metadata.link_urls and not chunk.metadata.link_start_indexes:
+            metadata.link_start_indexes = None
+            metadata.link_texts = copy.copy(chunk.metadata.link_texts)
+            metadata.link_urls = copy.copy(chunk.metadata.link_urls)
+            return
+
+    starts: list[int] = []
+    texts: list[str] = []
+    urls: list[str] = []
+    chunk_start = 0
+    for chunk, chunk_text in zip(chunks, chunk_texts):
+        if not chunk_text:
+            continue
+        header_len = len(chunk.text) - len(chunk_text)
+        for start, text, url in zip(
+            chunk.metadata.link_start_indexes or [],
+            chunk.metadata.link_texts or [],
+            chunk.metadata.link_urls or [],
+        ):
+            if start < header_len:
+                continue
+            start += chunk_start - header_len
+            # -- a link that reaches the end of a chunk and goes on in the next one was split; the
+            # -- same text again is a row-spanning cell that the next chunk repeats --
+            if (
+                starts
+                and start == chunk_start
+                and urls[-1] == url
+                and texts[-1] != text
+                and starts[-1] + len(texts[-1]) == chunk_start - 1
+            ):
+                texts[-1] += f" {text}"
+                continue
+            starts.append(start)
+            texts.append(text)
+            urls.append(url)
+        chunk_start += len(chunk_text) + 1
+
+    metadata.link_start_indexes = starts or None
+    metadata.link_texts = texts or None
+    metadata.link_urls = urls or None
 
 
 def _num_carried_over_header_rows(chunk: TableChunk) -> int:
