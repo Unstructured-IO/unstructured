@@ -82,6 +82,18 @@ UNAMBIGUOUS_BULLETS_PATTERN = "|".join(b for b in UNICODE_BULLETS if b not in AM
 AMBIGUOUS_BULLETS_PATTERN = "|".join(AMBIGUOUS_BULLETS)
 # An ambiguous glyph is a bullet only when whitespace (or the end of the text) follows it.
 QUALIFIED_AMBIGUOUS_BULLET = f"(?:{AMBIGUOUS_BULLETS_PATTERN})(?=\\s|$)"
+# NOTE - The Japanese bullet "・" (U+30FB, half-width U+FF65) also separates words inside a
+# line ("トム・ハンクス"), so condition 1 above applies to it. Condition 2 doesn't: Japanese has no
+# space after the bullet ("・印鑑"). A separating "・" is rarely mistaken for a bullet, because
+# Japanese line breaking rules don't allow it at the start of a line. Text wrapped without
+# these rules can have one there. group_bullet_paragraph() keeps it in its item when it can be
+# part of a name (WRAPPED_KATAKANA_RE); anywhere else it is read as a bullet.
+#
+# It is not in UNICODE_BULLETS, because the patterns built from that list also match inside a
+# line. The patterns below add it at the start of a line only.
+JAPANESE_BULLETS: Final[List[str]] = ["\u30fb", "\uff65"]
+# A run of them ("・・・") is an ellipsis. Another glyph after one is text ("・○○株式会社").
+JAPANESE_BULLET = f"[{''.join(JAPANESE_BULLETS)}](?![{''.join(JAPANESE_BULLETS)}])"
 # Any whitespace except a newline or carriage return. Indentation may be a tab, a NO-BREAK
 # SPACE or an EM SPACE in extracted text, so the class has to be wider than " \t".
 #
@@ -99,17 +111,34 @@ NON_NEWLINE_WHITESPACE = r"[^\S\n\r]*"
 # classes. BULLET_SPLIT_RE_0W below handles indentation for the splitting path.
 UNICODE_BULLETS_RE = re.compile(
     f"(?:(?:{UNAMBIGUOUS_BULLETS_PATTERN})|(?:(?:(?<=\\n)|\\A){QUALIFIED_AMBIGUOUS_BULLET}))"
-    f"(?!{BULLETS_PATTERN})",
+    f"(?!{BULLETS_PATTERN})"
+    f"|(?:(?<=\\n)|\\A){JAPANESE_BULLET}",
 )
 # zero-width positive lookahead so bullet characters will not be removed when using
 # .split(). Retained for backwards compatibility; prefer BULLET_SPLIT_RE_0W, which does
 # not split hyphenated values.
 UNICODE_BULLETS_RE_0W = re.compile(f"(?={BULLETS_PATTERN})(?<!{BULLETS_PATTERN})")
 # Same zero-width split, but an ambiguous bullet counts only at the start of a line and
-# only when whitespace follows it, so a hyphen or a minus sign is left alone.
+# only when whitespace follows it, so a hyphen or a minus sign is left alone. A Japanese
+# bullet also counts only at the start of a line.
 BULLET_SPLIT_RE_0W = re.compile(
     f"(?:(?={UNAMBIGUOUS_BULLETS_PATTERN})(?<!{UNAMBIGUOUS_BULLETS_PATTERN}))"
-    f"|(?:(?:(?<=\\n)|\\A){NON_NEWLINE_WHITESPACE}(?={QUALIFIED_AMBIGUOUS_BULLET}))",
+    f"|(?:(?:(?<=\\n)|\\A){NON_NEWLINE_WHITESPACE}"
+    f"(?={QUALIFIED_AMBIGUOUS_BULLET}|{JAPANESE_BULLET}))",
+)
+# Splits only at the start of a line, whatever the glyph, so that "○", "*" and "·" inside a
+# line stay: "・○○株式会社", "・トルク 10 N·m".
+LINE_START_BULLET_SPLIT_RE_0W = re.compile(
+    f"(?:(?<=\\n)|\\A){NON_NEWLINE_WHITESPACE}"
+    f"(?={UNAMBIGUOUS_BULLETS_PATTERN}|{QUALIFIED_AMBIGUOUS_BULLET}|{JAPANESE_BULLET})"
+)
+JAPANESE_BULLET_LINE_RE = re.compile(f"(?:(?<=\\n)|\\A){NON_NEWLINE_WHITESPACE}{JAPANESE_BULLET}")
+# The line break in a name that was wrapped before its "・": "トム" + "・ハンクス". Names are in
+# katakana, full-width or half-width.
+KATAKANA = "\u30a1-\u30fa\u30fc\uff66-\uff9f"
+WRAPPED_KATAKANA_RE = re.compile(
+    f"(?<=[{KATAKANA}]){NON_NEWLINE_WHITESPACE}\\r?\\n{NON_NEWLINE_WHITESPACE}"
+    f"(?=[{''.join(JAPANESE_BULLETS)}][{KATAKANA}])"
 )
 UNAMBIGUOUS_BULLETS_RE = re.compile(UNAMBIGUOUS_BULLETS_PATTERN)
 E_BULLET_PATTERN = re.compile(r"^e(?=\s)", re.MULTILINE)

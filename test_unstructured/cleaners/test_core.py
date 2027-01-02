@@ -42,6 +42,18 @@ def test_clean_non_ascii_chars(text, expected):
         ("-5", "-5"),
         ("-item", "-item"),
         ("-", ""),  # a lone dash is an empty bullet: the end-of-text branch
+        # -- the Japanese bullet, which has no space after it --
+        ("・印鑑", "印鑑"),
+        ("･印鑑", "印鑑"),
+        ("・ 印鑑", "印鑑"),
+        ("・○○株式会社", "○○株式会社"),
+        ("・トム・ハンクス", "トム・ハンクス"),
+        # -- it is not a bullet between two words or in an ellipsis --
+        ("トム・ハンクス", "トム・ハンクス"),
+        ("・・・", "・・・"),
+        # -- it is text right after another bullet --
+        ("●・印鑑", "・印鑑"),
+        ("●･印鑑", "･印鑑"),
     ],
 )
 def test_clean_bullets(text, expected):
@@ -794,6 +806,40 @@ def test_group_bullet_paragraph_splits_bullets_behind_a_line_separator(separator
         "- a here ",
         "- b here",
     ]
+
+
+@pytest.mark.parametrize("bullet", ["・", "･"])
+def test_group_bullet_paragraph_keeps_japanese_items_whole_under_another_bullet(bullet: str):
+    """A "○" or "·" is text inside a Japanese item, also when another bullet starts the list."""
+    text = f"●必要書類\n{bullet}○○株式会社\n{bullet}トルク 10 N·m\n●その他"
+
+    assert core.group_bullet_paragraph(text) == [
+        "●必要書類 ",
+        f"{bullet}○○株式会社 ",
+        f"{bullet}トルク 10 N·m ",
+        "●その他",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # -- a name in katakana that was wrapped before its "・" --
+        ("● 主演はトム\n・ハンクスです", ["● 主演はトム ・ハンクスです"]),
+        ("● 主演はﾄﾑ\r\n  ･ﾊﾝｸｽです", ["● 主演はﾄﾑ ･ﾊﾝｸｽです"]),
+        # -- another "・" line makes it a list --
+        ("● メニュー\n・コーヒー\n・ミルク", ["● メニュー ", "・コーヒー ", "・ミルク"]),
+        ("・トム\n・ハンクス", ["・トム ", "・ハンクス"]),
+        # -- katakana on one side only, or a space after the bullet --
+        ("● メニュー\n・紅茶", ["● メニュー ", "・紅茶"]),
+        ("● 対象\n・スタッフ", ["● 対象 ", "・スタッフ"]),
+        ("● メニュー\n・ コーヒー", ["● メニュー ", "・ コーヒー"]),
+    ],
+)
+def test_group_bullet_paragraph_keeps_a_wrapped_katakana_name_in_its_item(
+    text: str, expected: list[str]
+):
+    assert core.group_bullet_paragraph(text) == expected
 
 
 def test_group_bullet_paragraph_splits_indented_dash_bullets():

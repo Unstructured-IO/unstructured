@@ -1296,6 +1296,27 @@ def test_partition_docx_does_not_prefix_bulleted_list_items(tmp_path):
     assert [(type(e), e.text) for e in elements] == [(ListItem, "first"), (ListItem, "second")]
 
 
+@pytest.mark.parametrize("bullet", ["・", "･"])
+def test_partition_docx_makes_a_list_item_of_a_paragraph_with_a_japanese_bullet(
+    tmp_path: pathlib.Path, bullet: str
+):
+    path = str(tmp_path / "japanese-bullet.docx")
+    document = docx.Document()
+    for text in (f"{bullet}○○株式会社", f"●{bullet}印鑑", f"トム{bullet}ハンクス", bullet * 3):
+        document.add_paragraph(text)
+    document.save(path)
+
+    elements = partition_docx(path)
+
+    assert [(type(e) is ListItem, e.text) for e in elements] == [
+        (True, "○○株式会社"),
+        (True, f"{bullet}印鑑"),
+        # -- it is not a bullet between two words or in an ellipsis --
+        (False, f"トム{bullet}ハンクス"),
+        (False, bullet * 3),
+    ]
+
+
 def test_partition_docx_leaves_typed_in_numbers_unchanged(tmp_path):
     path = _numbered_docx(tmp_path, [("1. alpha", None, 0), ("2. beta", None, 0)])
 
