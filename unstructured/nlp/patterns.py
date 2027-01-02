@@ -237,12 +237,16 @@ IMAGE_URL_PATTERN = (
     r"(?::\d+)?"  # optional port
     r"(?:/[a-z0-9$_@.&+!*\\(\\),%~-]*)*"
     # The image extension has to end the path. It does not in "main.webpack.js",
-    # "hero.png.js", "hero.webp!v2.js", "hero.png,v2.js" or "static.png.example.com",
-    # while a "." can end the sentence, a ")" can close "url(...)" and a "," can separate
-    # the next URL or comma-delimited text (unless followed by a filename/path continuation)
+    # "hero.png.js", "hero.webp!v2.js", "hero.png,v2.js", "static.png.example.com" or
+    # "static.jpg:8080/app.js", while a "." can end the sentence, a ")" can close "url(...)",
+    # a ":" followed by non-digits can start a suffix like ":large", and a "," can separate
+    # the next URL or comma-delimited text (e.g. ",Caption", ",N/A", ",12/25/2024") unless
+    # followed by a filename extension like ",v2.js". A "/" after the extension (e.g.
+    # "/revision/latest") and adjacent comma+dotted tokens (e.g. ",example.com") are
+    # intentionally rejected to avoid partial matches inside longer paths or filenames.
     r"\.(?:jpg|jpeg|png|gif|bmp|heic|webp)"
-    r"(?![.:_$&!*(-]*[a-z0-9%/~@+])"
-    r"(?![.:_$&!*(-]*,(?!https?://)(?:[a-z0-9$_@&+!*()%~_-]|\.[0-9])*(?:\.[a-z]|/[a-z0-9]))"
+    r"(?![._$&!*(-]*(?:[a-z0-9%/~@+]|:\d))"
+    r"(?![._$&!*(-]*,(?!https?://)(?:[a-z0-9$_@&+!*()%~_-]|\.[0-9])*\.[a-z])"
     # optional query string, such as the signature of a signed URL. Brackets are kept only in
     # pairs, and it does not end in punctuation, which belongs to the surrounding text
     rf"(?:\?(?:{_IMAGE_QUERY_CHAR}|\({_IMAGE_QUERY_CHAR}*\)|\[{_IMAGE_QUERY_CHAR}*\])*"

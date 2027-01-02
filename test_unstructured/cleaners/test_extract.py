@@ -392,6 +392,10 @@ def test_extract_image_urls_from_html_ignores_webp_inside_a_longer_name(url):
         "https://x.test/hero.png,v2.js",
         "https://x.test/hero.png,v2.1.js",
         "https://x.test/photo.heic/download",
+        # Trade-off: path suffixes and adjacent comma+dotted tokens are indistinguishable
+        # from longer paths/filenames and are intentionally rejected.
+        "https://x.test/a.png/revision/latest",
+        "https://x.test/a.png,example.com",
         "https://static.png.example.com/app.js",
         "https://static.jpg:8080/app.js",
     ],
@@ -435,9 +439,12 @@ def test_extract_image_urls_from_html_reads_webp_before_a_boundary(text, url):
         ),
         ("https://x.test/a.png,Caption", ["https://x.test/a.png"]),
         ("https://x.test/a.jpg,Caption text", ["https://x.test/a.jpg"]),
+        ("https://x.test/a.png,N/A", ["https://x.test/a.png"]),
+        ("https://x.test/a.png,12/25/2024", ["https://x.test/a.png"]),
         ("https://x.test/a.webp,800", ["https://x.test/a.webp"]),
         ("https://x.test/a.png,3.14", ["https://x.test/a.png"]),
         ("https://x.test/a.png,Caption,example.com", ["https://x.test/a.png"]),
+        ("https://pbs.twimg.com/media/X.jpg:large", ["https://pbs.twimg.com/media/X.jpg"]),
     ],
 )
 def test_extract_image_urls_from_html_reads_other_extensions_before_a_boundary(text, expected):
