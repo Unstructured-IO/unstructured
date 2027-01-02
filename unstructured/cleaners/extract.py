@@ -4,8 +4,8 @@ import re
 from typing import List, Optional
 
 from unstructured.nlp.patterns import (
-    EMAIL_ADDRESS_PATTERN,
-    EMAIL_DATETIMETZ_PATTERN,
+    EMAIL_ADDRESS_EXTRACTION_PATTERN_RE,
+    EMAIL_DATETIMETZ_PATTERN_RE,
     IMAGE_URL_PATTERN,
     IP_ADDRESS_NAME_PATTERN,
     IP_ADDRESS_PATTERN_RE,
@@ -71,7 +71,10 @@ def extract_text_after(text: str, pattern: str, index: int = 0, strip: bool = Tr
 
 
 def extract_email_address(text: str) -> List[str]:
-    return re.findall(EMAIL_ADDRESS_PATTERN, text.lower())
+    return [
+        quoted or plain
+        for quoted, plain in EMAIL_ADDRESS_EXTRACTION_PATTERN_RE.findall(text.lower())
+    ]
 
 
 def extract_ip_address(text: str) -> List[str]:
@@ -90,11 +93,15 @@ def extract_mapi_id(text: str) -> List[str]:
 
 
 def extract_datetimetz(text: str) -> Optional[datetime.datetime]:
-    date_extractions = re.findall(EMAIL_DATETIMETZ_PATTERN, text)
-    if len(date_extractions) > 0:
-        return datetime.datetime.strptime(date_extractions[0], "%a, %d %b %Y %H:%M:%S %z")
-    else:
-        return None
+    for match in EMAIL_DATETIMETZ_PATTERN_RE.finditer(text):
+        candidate = match.group()
+        try:
+            return datetime.datetime.strptime(candidate, "%a, %d %b %Y %H:%M:%S %z")
+        except ValueError:
+            # Only padded matches were previously skipped by the pattern.
+            if not re.match(r"[A-Za-z]{3},[ \t]{2,}", candidate):
+                raise
+    return None
 
 
 def extract_us_phone_number(text: str):

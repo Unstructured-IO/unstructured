@@ -18,6 +18,7 @@ from unstructured.partition.common.metadata import (
 )
 
 RECURSION_LIMIT = 50
+STRIKETHROUGH_TAGS = ("s", "strike", "del")
 
 
 def ontology_to_unstructured_elements(
@@ -382,7 +383,7 @@ def unstructured_elements_to_ontology(
             recursive=False
         )
         for html_as_tag in html_as_tags:
-            ontology_element = parse_html_to_ontology_element(html_as_tag)
+            ontology_element = parse_html_to_ontology_element(html_as_tag, serialized=True)
 
             is_layout_container = ontology_element.elementType == ontology.ElementTypeEnum.layout
             if is_layout_container:
@@ -407,7 +408,7 @@ def unstructured_elements_to_ontology(
 
 
 def parse_html_to_ontology(
-    html_code: str, *, skip_headers_and_footers: bool = False
+    html_code: str, *, skip_headers_and_footers: bool = False, skip_strikethrough: bool = False
 ) -> ontology.OntologyElement:
     """
     Parses the given HTML code and converts it into an Element object.
@@ -418,26 +419,31 @@ def parse_html_to_ontology(
             HTML comments (`<!-- ... -->`) are not page content and are removed first.
         skip_headers_and_footers (bool): Whether to remove `<header>` and `<footer>` tags, with
             their contents, before parsing. Defaults to False.
+        skip_strikethrough (bool): Whether to remove `<s>`, `<strike>` and `<del>` tags and their
+            contents before parsing. Defaults to False.
     Returns:
-        OntologyElement: The parsed Element object. This is an empty Document when
-            `skip_headers_and_footers` removed the only page root.
+        OntologyElement: The parsed Element object, or an empty Document when a skipped tag
+            contained the only page root.
 
     Raises:
         ValueError: If the HTML has no <body class="Document"> or <div class="Page"> element.
     """
     original_html_code = html_code
+    skipped_tags = []
     if skip_headers_and_footers:
-        html_code = remove_headers_and_footers_from_html_content(html_code)
+        skipped_tags.extend(["header", "footer"])
+    if skip_strikethrough:
+        skipped_tags.extend(STRIKETHROUGH_TAGS)
+    if skipped_tags:
+        html_code = remove_tags_from_html_content(html_code, skipped_tags)
     html_code = remove_empty_divs_from_html_content(html_code)
     html_code = remove_empty_tags_from_html_content(html_code)
     soup = BeautifulSoup(html_code, "html.parser")
     document = _find_page_root(soup)
 
     if not document:
-        # -- the page was inside a skipped <header> or <footer>, so nothing is left to parse --
-        if skip_headers_and_footers and _find_page_root(
-            BeautifulSoup(original_html_code, "html.parser")
-        ):
+        # -- the page was inside a skipped tag, so nothing is left to parse --
+        if skipped_tags and _find_page_root(BeautifulSoup(original_html_code, "html.parser")):
             return ontology.Document(
                 additional_attributes={"id": ontology.OntologyElement.generate_unique_id()}
             )
@@ -461,11 +467,26 @@ def remove_headers_and_footers_from_html_content(html_content: str) -> str:
     `<header class="Letterhead">` or `<p class="Header">`, and a wrapper can be collapsed into a
     single text element that no longer shows which tags it held.
     """
+    return remove_tags_from_html_content(html_content, ["header", "footer"])
+
+
+def remove_tags_from_html_content(html_content: str, tags: Sequence[str]) -> str:
+    """Remove selected subtrees before their text and HTML are folded into other elements."""
     soup = BeautifulSoup(html_content, "html.parser")
-    for tag in soup.find_all(["header", "footer"]):
+    matches = soup.find_all(tags)
+    if not matches:
+        return html_content
+
+    for tag in matches:
         # -- a nested one is already gone with the tag that contained it --
-        if not tag.decomposed:
-            tag.decompose()
+        if tag.decomposed:
+            continue
+        parent = tag.parent if tag.name in STRIKETHROUGH_TAGS else None
+        tag.decompose()
+        # -- A struck link can also be written as <a><s>...</s></a>. Keep links that
+        # -- still have text or a child such as an image. --
+        if parent and parent.name == "a" and not parent.find() and not parent.get_text(strip=True):
+            parent.decompose()
     return str(soup)
 
 
@@ -511,7 +532,9 @@ def remove_empty_tags_from_html_content(html_content: str) -> str:
     return str(soup)
 
 
-def parse_html_to_ontology_element(soup: Tag, recursion_depth: int = 1) -> ontology.OntologyElement:
+def parse_html_to_ontology_element(
+    soup: Tag, recursion_depth: int = 1, *, serialized: bool = False
+) -> ontology.OntologyElement:
     """
     Converts a BeautifulSoup Tag object into an OntologyElement object. This function is recursive.
     First tries to recognize a class from Unstructured Ontology, then if class is matched tries
@@ -536,34 +559,55 @@ def parse_html_to_ontology_element(soup: Tag, recursion_depth: int = 1) -> ontol
             additional_attributes=escaped_attrs,
         )
 
+    has_tag_children = any(isinstance(content, Tag) for content in soup.contents)
     has_children = (
         (ontology_class != ontology.UncategorizedText)
-        and any(isinstance(content, Tag) for content in soup.contents)
+        and has_tag_children
         or ontology_class().elementType == ontology.ElementTypeEnum.layout
     )
     should_unwrap_html = has_children and recursion_depth <= RECURSION_LIMIT
 
     if should_unwrap_html:
         text = ""
-        children = [
-            (
-                parse_html_to_ontology_element(child, recursion_depth=recursion_depth + 1)
-                if isinstance(child, Tag)
-                else ontology.Paragraph(text=str(child).strip())
-            )
-            for child in soup.children
-            if str(child).strip()
-        ]
+        children = []
+        for child in soup.children:
+            if not str(child).strip():
+                continue
+            if isinstance(child, Tag):
+                child_element = parse_html_to_ontology_element(
+                    child, recursion_depth=recursion_depth + 1, serialized=serialized
+                )
+            else:
+                child_element = ontology.Paragraph(text=str(child).strip())
+                child_element._text_is_html = False
+            children.append(child_element)
     else:
-        text = "\n".join([str(content).strip() for content in soup.contents]).strip()
+        text = "\n".join(str(content).strip() for content in soup.contents).strip()
         children = []
 
+    stored_plain = escaped_attrs.pop("data-unstructured-plain-text", None)
     output_element = ontology_class(
         text=text,
         children=children,
         html_tag_name=ontology_html_tag,
         additional_attributes=escaped_attrs,
     )
+    output_element._text_is_html = serialized and stored_plain is None
+    # BeautifulSoup keeps raw markup in script and style nodes, unlike ordinary text.
+    if soup.name in ("script", "style"):
+        output_element._text_is_html = True
+    if serialized and isinstance(stored_plain, str):
+        output_element._plain_text = (text, stored_plain)
+    elif has_tag_children and not should_unwrap_html:
+        # Keep the original markup for export and derive the visible text separately.
+        from html import escape
+
+        markup = "\n".join(
+            str(content).strip() if isinstance(content, Tag) else escape(str(content).strip())
+            for content in soup.contents
+        )
+        plain = BeautifulSoup(markup, "html.parser").get_text().strip()
+        output_element._plain_text = (text, plain)
     # TODO (Pluto): <input class="FormFieldValue"/> requires being wrapped in <label> tags
     return output_element
 

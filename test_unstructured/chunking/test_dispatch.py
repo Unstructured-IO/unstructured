@@ -9,8 +9,97 @@ from typing import Any, Iterable, Optional
 import pytest
 
 from unstructured.chunking import add_chunking_strategy, register_chunking_strategy
-from unstructured.chunking.dispatch import _ChunkerSpec, chunk
-from unstructured.documents.elements import CompositeElement, Element, ElementMetadata, Text
+from unstructured.chunking.basic import chunk_elements
+from unstructured.chunking.dispatch import _ChunkerSpec, chunk, reconstruct_table_from_chunks
+from unstructured.documents.elements import (
+    CompositeElement,
+    Element,
+    ElementMetadata,
+    Table,
+    TableChunk,
+    Text,
+)
+
+
+class Describe_reconstruct_table_from_chunks:
+    @pytest.mark.parametrize("missing_html", [None, ""])
+    def it_reconstructs_chunked_table_text_when_a_continuation_loses_its_html(
+        self, missing_html: Optional[str]
+    ):
+        values = ["a" * 50, "b" * 50, "c" * 50]
+        rows = "".join(f"<tr><td>{value}</td></tr>" for value in values)
+        html = f"<table><thead><tr><th>ID</th></tr></thead><tbody>{rows}</tbody></table>"
+        source = Table("ID " + " ".join(values), metadata=ElementMetadata(text_as_html=html))
+        chunks = chunk_elements([source], max_characters=60, repeat_table_headers=True)
+        assert [part.text for part in chunks] == [f"ID {value}" for value in values]
+        chunks[1].metadata.text_as_html = missing_html
+
+        (table,) = reconstruct_table_from_chunks(chunks)
+
+        assert table.text == source.text
+        assert table.metadata.text_as_html is None
+        assert chunks[1].metadata.text_as_html == missing_html
+
+    @pytest.mark.parametrize(
+        ("middle_text", "carried_rows", "expected_middle"),
+        [
+            ("Header A Body 2", 1, "Body 2"),
+            ("Header AB Body 2", 1, "Header AB Body 2"),
+            ("Header A Body 2", 0, "Header A Body 2"),
+            ("Header A Body 2", 2, "Header A Body 2"),
+        ],
+    )
+    def it_strips_only_a_confirmed_header_from_an_unparseable_continuation(
+        self, middle_text: str, carried_rows: int, expected_middle: str
+    ):
+        def make_chunk(index: int, text: str, html: str, count: int) -> TableChunk:
+            return TableChunk(
+                text,
+                metadata=ElementMetadata(
+                    table_id="table-1",
+                    chunk_index=index,
+                    num_carried_over_header_rows=count,
+                    text_as_html=html,
+                ),
+            )
+
+        html = "<table><tr><th>Header A</th></tr><tr><td>Body {}</td></tr></table>"
+        chunks = [
+            make_chunk(0, "Header A Body 1", html.format(1), 0),
+            make_chunk(1, middle_text, "invalid html", carried_rows),
+            make_chunk(2, "Header A Body 3", html.format(3), 1),
+        ]
+
+        (table,) = reconstruct_table_from_chunks(chunks)
+
+        assert table.text == f"Header A Body 1 {expected_middle} Body 3"
+        assert table.metadata.text_as_html is None
+        assert chunks[1].text == middle_text
+
+        # Without a parseable continuation to confirm the header, preserve the original text.
+        (unconfirmed,) = reconstruct_table_from_chunks(chunks[:2])
+        assert unconfirmed.text == f"Header A Body 1 {middle_text}"
+
+    @pytest.mark.parametrize("invalid_index", [0, 1])
+    def it_keeps_the_full_text_when_a_chunk_has_invalid_html(self, invalid_index: int):
+        chunks = [
+            TableChunk(
+                text,
+                metadata=ElementMetadata(
+                    table_id="table-1",
+                    chunk_index=index,
+                    text_as_html=f"<table><tr><td>{text}</td></tr></table>",
+                ),
+            )
+            for index, text in enumerate(["first", "second"])
+        ]
+        chunks[invalid_index].metadata.text_as_html = "not valid html"
+
+        (table,) = reconstruct_table_from_chunks(chunks)
+
+        assert table.text == "first second"
+        assert table.metadata.text_as_html is None
+        assert chunks[invalid_index].metadata.text_as_html == "not valid html"
 
 
 class Describe_add_chunking_strategy:

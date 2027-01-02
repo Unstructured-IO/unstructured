@@ -7,10 +7,12 @@ unlike the `.ppt` format which was binary and proprietary.
 from __future__ import annotations
 
 import math
-from collections import defaultdict
+import re
+from collections import Counter, defaultdict
 from copy import copy, deepcopy
-from functools import cached_property, partial
-from typing import IO, Any, Callable, Iterator, NamedTuple, Protocol, Sequence, cast
+from functools import cached_property
+from heapq import heappop, heappush
+from typing import IO, Any, Container, Iterator, NamedTuple, Protocol, Sequence, cast
 
 import pptx
 from lxml import etree
@@ -39,6 +41,7 @@ from unstructured.documents.elements import (
     Element,
     ElementMetadata,
     EmailAddress,
+    Image,
     Link,
     ListItem,
     NarrativeText,
@@ -120,6 +123,24 @@ def _chart_cache(source: Any) -> Any:
     return caches[0] if caches else None
 
 
+def _matching_category_caches(first: Any, series: Sequence[Any]) -> Iterator[Any]:
+    """Yield later caches for the same reference type and range, in series order."""
+    formula = first.find(f"*/{qn('c:f')}")
+    if formula is None:
+        return
+    ref_tag = formula.getparent().tag
+    ref_text = formula.text
+    if not ref_text or not ref_text.strip():
+        return
+    for item in series[1:]:
+        cache = _chart_cache(item.find(qn("c:cat")))
+        if cache is None:
+            continue
+        ref = cache.getparent()
+        if ref.tag == ref_tag and ref.findtext(qn("c:f")) == ref_text:
+            yield cache
+
+
 def _chart_cache_extent(cache: Any, limit: int) -> int:
     """Validate declared sizes and sparse indices before allocating chart rows."""
     if cache is None:
@@ -174,7 +195,8 @@ def _chart_plot_rows(plot: Any, budget: _ChartBudget) -> list[list[str]]:
     series = plot.findall(qn("c:ser"))
     if not series:
         return []
-    categories = _chart_cache(series[0].find(qn("c:cat")))
+    first = series[0].find(qn("c:cat"))
+    categories = _chart_cache(first)
     category_count = _chart_cache_extent(categories, cell_limit)
     levels = categories.findall(qn("c:lvl")) if categories is not None else []
     levels = levels or [categories]
@@ -182,17 +204,61 @@ def _chart_plot_rows(plot: Any, budget: _ChartBudget) -> list[list[str]]:
     row_count = max(
         category_count, *(_chart_cache_extent(cache, cell_limit) for cache in value_caches)
     )
+    can_borrow = first is not None and categories is None
+    if not row_count and not can_borrow:
+        return []
+    # Reject an oversized table before allocating a value map and a name per series.
+    if (max(row_count, 1) + 1) * (len(levels) + len(series)) > cell_limit:
+        raise _ChartLimit
+    values = [_chart_cache_points(cache) for cache in value_caches]
+    names = [_chart_cached_text(item.find(qn("c:tx"))) for item in series]
+    for name in names:
+        budget.charge(name)
+    for points in values:
+        for value in points.values():
+            budget.charge(value)
+
+    if can_borrow:
+        # Only the optional labels are speculative. Scan and charge the series just once.
+        for candidate in _matching_category_caches(first, series):
+            trial = copy(budget)
+            try:
+                extent = _chart_cache_extent(candidate, cell_limit)
+                count = candidate.find(qn("c:ptCount"))
+                if not extent or count is None or extent > int(count.get("val")):
+                    continue
+                rows = _chart_rows_with_categories(
+                    candidate.findall(qn("c:lvl")) or [candidate],
+                    names,
+                    values,
+                    max(row_count, extent),
+                    trial,
+                )
+            except (TypeError, ValueError, _ChartLimit):
+                continue
+            budget.cells, budget.chars = trial.cells, trial.chars
+            return rows
+    return _chart_rows_with_categories(levels, names, values, row_count, budget)
+
+
+def _chart_rows_with_categories(
+    levels: list[Any],
+    names: list[str],
+    values: list[dict[int, str]],
+    row_count: int,
+    budget: _ChartBudget,
+) -> list[list[str]]:
+    """Validate and charge the category columns before expanding the table."""
     if not row_count:
         return []
     depth = len(levels)
-    if (row_count + 1) * (depth + len(series)) > cell_limit:
+    cells = (row_count + 1) * (depth + len(names))
+    if cells > budget.cells:
         raise _ChartLimit
-    budget.cells -= (row_count + 1) * (depth + len(series))
+    budget.cells -= cells
 
     labels = [_chart_cache_points(level) for level in reversed(levels)]
-    values = [_chart_cache_points(cache) for cache in value_caches]
     headers = ["Category"] if depth == 1 else [f"Category {i + 1}" for i in range(depth)]
-    headers.extend(_chart_cached_text(item.find(qn("c:tx"))) for item in series)
     for header in headers:
         budget.charge(header)
     for points in labels[:-1]:
@@ -200,10 +266,9 @@ def _chart_plot_rows(plot: Any, budget: _ChartBudget) -> list[list[str]]:
         for start in sorted(points, reverse=True):
             budget.charge(points[start], end - start)
             end = start
-    for points in [labels[-1], *values]:
-        for value in points.values():
-            budget.charge(value)
-    rows = [headers]
+    for value in labels[-1].values():
+        budget.charge(value)
+    rows = [headers + names]
     parents = [""] * (depth - 1)
     for index in range(row_count):
         for level, points in enumerate(labels[:-1]):
@@ -224,12 +289,19 @@ class _SmartArtBudget:
         self.chars = _MAX_SMART_ART_CHARS
         self.warned = False
 
+    @property
+    def is_spent(self) -> bool:
+        """True when not even a paragraph with one character fits."""
+        return self.paragraphs < 1 or self.chars < 1
+
+    def warn(self) -> None:
+        if not self.warned:
+            logger.warning("Skipping PPTX SmartArt text exceeding presentation budget")
+            self.warned = True
+
     def charge(self, text: str) -> bool:
         """True when a paragraph with `text` still fits, in which case it is counted."""
         if self.paragraphs < 1 or len(text) > self.chars:
-            if not self.warned:
-                logger.warning("Skipping PPTX SmartArt text exceeding presentation budget")
-                self.warned = True
             return False
         self.paragraphs -= 1
         self.chars -= len(text)
@@ -401,9 +473,7 @@ def _apply_group_transform(x: float, y: float, transform: _GroupTransform) -> tu
     return center_x + dx, center_y + dy
 
 
-def _unwrap_alternate_content(
-    shape_tree: Any, read_smart_art: Callable[[Any], Sequence[Any]]
-) -> None:
+def _unwrap_alternate_content(shape_tree: Any, smart_art: Container[Any]) -> None:
     """Replace each `mc:AlternateContent` in `shape_tree` with the shapes it stands for.
 
     PowerPoint wraps a shape this way when it uses a newer feature, for example a text box or title
@@ -412,7 +482,8 @@ def _unwrap_alternate_content(
     applications, usually a picture of the shape. Only that picture is used, and only when the
     choice has no text or chart, like an ink drawing or a 3D model.
 
-    The text of SmartArt is in another part, so `read_smart_art` gets it for a `dgm:relIds` element.
+    The text of SmartArt is in another part, so it is read first. `smart_art` holds the
+    `p:graphicFrame` elements that turned out to have text.
 
     Ink (`p:contentPart`) is removed because python-pptx lists it as a shape but cannot read its
     position.
@@ -421,14 +492,13 @@ def _unwrap_alternate_content(
         if child.tag == qn("p:contentPart"):
             shape_tree.remove(child)
         elif child.tag == qn("p:grpSp"):
-            _unwrap_alternate_content(child, read_smart_art)
+            _unwrap_alternate_content(child, smart_art)
         elif child.tag == qn("ve:AlternateContent"):
             choice = next(
-                (c for c in child.findall(qn("ve:Choice")) if _has_content(c, read_smart_art)),
-                None,
+                (c for c in child.findall(qn("ve:Choice")) if _has_content(c, smart_art)), None
             )
             if choice is not None:
-                _unwrap_alternate_content(choice, read_smart_art)
+                _unwrap_alternate_content(choice, smart_art)
                 shapes = list(choice)
             else:
                 shapes = child.findall(f"{qn('ve:Fallback')}/{qn('p:pic')}")
@@ -437,12 +507,16 @@ def _unwrap_alternate_content(
             shape_tree.remove(child)
 
 
-def _has_content(shape_tree: Any, read_smart_art: Callable[[Any], Sequence[Any]]) -> bool:
+def _has_content(shape_tree: Any, smart_art: Container[Any]) -> bool:
     """True when a shape in `shape_tree` has text, a chart or SmartArt with text."""
-    return (
-        shape_tree.find(f".//{qn('c:chart')}") is not None
-        or any((t.text or "").strip() for t in shape_tree.iter(qn("a:t")))
-        or any(read_smart_art(rel_ids) for rel_ids in shape_tree.iter(f"{_DGM}relIds"))
+    return _has_text_or_chart(shape_tree) or any(
+        frame in smart_art for frame in shape_tree.iter(qn("p:graphicFrame"))
+    )
+
+
+def _has_text_or_chart(shape_tree: Any) -> bool:
+    return shape_tree.find(f".//{qn('c:chart')}") is not None or any(
+        (t.text or "").strip() for t in shape_tree.iter(qn("a:t"))
     )
 
 
@@ -484,6 +558,7 @@ def partition_pptx(
     *,
     file: IO[bytes] | None = None,
     include_page_breaks: bool = True,
+    include_image_alt_text: bool = False,
     include_slide_notes: bool | None = None,
     include_hidden_slides: bool = True,
     include_chart_data: bool = True,
@@ -499,6 +574,9 @@ def partition_pptx(
     with character offsets into the emitted element text. Internal slide actions remain text.
 
     Each paragraph of a SmartArt graphic becomes a `ListItem`, in the order of its text pane.
+    SmartArt output is limited per presentation to 100,000 paragraphs and 12 million text
+    characters. Text past the limit and malformed graphics are skipped with a warning while other
+    slide content is retained.
 
     Parameters
     ----------
@@ -508,6 +586,9 @@ def partition_pptx(
         A file-like object using "rb" mode --> open(filename, "rb").
     include_page_breaks
         If True, includes a PageBreak element between slides
+    include_image_alt_text
+        If True, the default picture partitioner emits authored image titles/descriptions as
+        Image elements without OCR. Registered picture partitioners keep control of their output.
     include_slide_notes
         If True, includes the slide notes as element
     include_hidden_slides
@@ -538,6 +619,7 @@ def partition_pptx(
         file=file,
         file_path=filename,
         include_page_breaks=include_page_breaks,
+        include_image_alt_text=include_image_alt_text,
         include_slide_notes=include_slide_notes,
         include_hidden_slides=include_hidden_slides,
         include_chart_data=include_chart_data,
@@ -559,6 +641,10 @@ class _PptxPartitioner:
         self._chart_parts: dict[object, list[_ChartOutput]] = {}
         self._smart_art_budget = _SmartArtBudget()
         self._smart_art_parts: dict[Part, list[tuple[str, ElementMetadata]]] = {}
+        self._off_slide_smart_art_parts: dict[Part, bool] = {}
+        # -- for each `p:graphicFrame` on the current slide that has SmartArt with text, the
+        # -- paragraphs to output, which is none when it is off the slide --
+        self._smart_art: dict[Any, list[tuple[str, ElementMetadata]]] = {}
 
     @classmethod
     def iter_presentation_elements(cls, opts: PptxPartitionerOptions) -> Iterator[Element]:
@@ -593,9 +679,8 @@ class _PptxPartitioner:
             previous_page = self._opts.page_number
             yield from self._iter_maybe_slide_notes(slide)
 
-            _unwrap_alternate_content(
-                slide.shapes._spTree, partial(self._smart_art_paragraphs, slide.part)
-            )
+            self._read_smart_art(slide)
+            _unwrap_alternate_content(slide.shapes._spTree, self._smart_art)
             title_shape, shapes = self._order_shapes(slide)
 
             for shape in shapes:
@@ -754,6 +839,8 @@ class _PptxPartitioner:
 
     def _iter_picture_elements(self, picture: Picture) -> Iterator[Element]:
         """Generate elements derived from the image in `picture`."""
+        if self._opts.include_image_alt_text and self._shape_is_off_slide(picture):
+            return
         # -- delegate this job to the pluggable Picture partitioner --
         PicturePartitionerCls = self._opts.picture_partitioner
         yield from PicturePartitionerCls.iter_elements(picture, self._opts)
@@ -788,47 +875,126 @@ class _PptxPartitioner:
             else:
                 yield Text(text=text, metadata=metadata, detection_origin=DETECTION_ORIGIN)
 
-    def _iter_smart_art_elements(self, graphfrm: GraphicFrame) -> Iterator[ListItem]:
-        """Generate a ListItem for each paragraph when `graphfrm` holds a SmartArt graphic.
+    def _read_smart_art(self, slide: Slide) -> None:
+        """Read the SmartArt on `slide` in the order of the output, as far as the budget allows.
 
-        The slide only refers to the graphic; its text is in a separate diagram-data part.
+        An `mc:Choice` that has only SmartArt is not used when none of that gives text. So nothing
+        in the next choice is read until everything in the one before it is known to give none.
+        The choices are versions of the same shape. If the next one happens to be higher up on the
+        slide, it is still read only then.
         """
-        rel_ids = graphfrm._element.find(f".//{_DGM}relIds")
-        if rel_ids is None or self._shape_is_off_slide(graphfrm):
-            return
-        for text, metadata in self._smart_art_paragraphs(graphfrm.part, rel_ids):
-            if not self._smart_art_budget.charge(text):
+        self._smart_art = {}
+        shape_tree = slide.shapes._spTree
+        indexes = {frame: i for i, frame in enumerate(shape_tree.iter(qn("p:graphicFrame")))}
+        # -- (top, left, index, frame) of the graphics to read --
+        queue: list[tuple[int, int, int, Any]] = []
+        unread: Counter[Any] = Counter()
+        # -- the choices to try after a choice that has given no text so far --
+        next_choices: dict[Any, Iterator[Any]] = {}
+
+        def add_graphics(shapes: Any) -> None:
+            for shape in list(shapes):
+                if shape.tag == qn("p:grpSp"):
+                    add_graphics(shape)
+                elif shape.tag == qn("ve:AlternateContent"):
+                    add_first_choice(iter(shape.findall(qn("ve:Choice"))))
+                elif shape in indexes and shape.find(f".//{_DGM}relIds") is not None:
+                    try:
+                        position = shape.y or 0, shape.x or 0
+                    except (KeyError, OverflowError, ValueError, PythonPptxError):
+                        logger.warning("Skipping malformed PPTX SmartArt")
+                        # -- removed because the shapes are also ordered by their position --
+                        shapes.remove(shape)
+                        continue
+                    heappush(queue, (*position, indexes[shape], shape))
+                    unread.update(shape.iterancestors(qn("ve:Choice")))
+
+        def add_first_choice(choices: Iterator[Any]) -> None:
+            for choice in choices:
+                add_graphics(choice)
+                if _has_text_or_chart(choice):
+                    return
+                if unread[choice]:
+                    next_choices[choice] = choices
+                    return
+
+        add_graphics(shape_tree)
+        while queue:
+            frame = heappop(queue)[-1]
+            choices = list(frame.iterancestors(qn("ve:Choice")))
+            is_undecided = any(choice in next_choices for choice in choices)
+            self._read_smart_art_frame(GraphicFrame(frame, slide.shapes), is_undecided)
+            for choice in choices:
+                unread[choice] -= 1
+                if frame in self._smart_art:
+                    next_choices.pop(choice, None)
+                elif not unread[choice] and choice in next_choices:
+                    add_first_choice(next_choices.pop(choice))
+
+    def _read_smart_art_frame(self, graphfrm: GraphicFrame, is_undecided: bool) -> None:
+        """Add the SmartArt in `graphfrm` to `self._smart_art` when it has text that fits.
+
+        SmartArt that is off the slide is not in the output, so its text is not counted or kept, and
+        what is left of the budget makes no difference. Whether it has any text only matters while
+        it `is_undecided` if the `mc:Choice` it is in is used.
+        """
+        frame = graphfrm._element
+        budget = self._smart_art_budget
+        parts, off_slide_parts = self._smart_art_parts, self._off_slide_smart_art_parts
+        try:
+            off_slide = self._shape_is_off_slide(graphfrm)
+            if off_slide and not is_undecided:
                 return
+            if not off_slide and budget.is_spent:
+                budget.warn()
+                return
+            data_part = graphfrm.part.related_part(frame.find(f".//{_DGM}relIds").get(qn("r:dm")))
+            # -- a part is not read again for the same purpose, also when reading it fails --
+            if off_slide and data_part not in off_slide_parts:
+                off_slide_parts[data_part] = False
+                off_slide_parts[data_part] = any(
+                    paragraph.text.strip() for paragraph, _ in _iter_smart_art_paragraphs(data_part)
+                )
+            elif not off_slide and data_part not in parts:
+                parts[data_part] = []
+                parts[data_part] = list(self._iter_smart_art_text(data_part))
+        except (KeyError, OverflowError, ValueError, etree.LxmlError, PythonPptxError):
+            logger.warning("Skipping malformed PPTX SmartArt")
+            return
+
+        if off_slide:
+            if off_slide_parts[data_part]:
+                self._smart_art[frame] = []
+            return
+        for text, metadata in parts[data_part]:
+            if not budget.charge(text):
+                budget.warn()
+                return
+            self._smart_art.setdefault(frame, []).append((text, metadata))
+
+    def _iter_smart_art_text(self, data_part: Part) -> Iterator[tuple[str, ElementMetadata]]:
+        """Generate the text and metadata of each paragraph of SmartArt that has text.
+
+        Stops at the first paragraph that no longer fits in what is left of the budget, which never
+        grows, so that paragraph will not fit later either.
+        """
+        remaining = copy(self._smart_art_budget)
+        for paragraph, level in _iter_smart_art_paragraphs(data_part):
+            text = _break_lines(paragraph.text)
+            if not text.strip():
+                continue
+            if not remaining.charge(text):
+                self._smart_art_budget.warn()
+                return
+            yield text, self._paragraph_metadata(paragraph, category_depth=level)
+
+    def _iter_smart_art_elements(self, graphfrm: GraphicFrame) -> Iterator[ListItem]:
+        """Generate a ListItem for each paragraph when `graphfrm` holds a SmartArt graphic."""
+        for text, metadata in self._smart_art.get(graphfrm._element, []):
             # -- a graphic is read once, but the same one can be on several slides --
             metadata = deepcopy(metadata)
             metadata.page_number = self._opts.page_number
             yield ListItem(text=text, metadata=metadata, detection_origin=DETECTION_ORIGIN)
-
-    def _smart_art_paragraphs(
-        self, slide_part: Part, rel_ids: Any
-    ) -> list[tuple[str, ElementMetadata]]:
-        """The text and metadata of each paragraph in the SmartArt that `rel_ids` refers to.
-
-        Empty when the graphic has no text or cannot be read.
-        """
-        try:
-            data_part = slide_part.related_part(rel_ids.get(qn("r:dm")))
-        except (KeyError, ValueError):
-            logger.warning("Skipping malformed PPTX SmartArt")
-            return []
-
-        if data_part not in self._smart_art_parts:
-            try:
-                paragraphs = [
-                    (text, self._paragraph_metadata(paragraph, category_depth=level))
-                    for paragraph, level in _iter_smart_art_paragraphs(data_part)
-                    if (text := _break_lines(paragraph.text)).strip()
-                ]
-            except (KeyError, ValueError, etree.LxmlError, PythonPptxError):
-                logger.warning("Skipping malformed PPTX SmartArt")
-                paragraphs = []
-            self._smart_art_parts[data_part] = paragraphs
-        return self._smart_art_parts[data_part]
 
     def _iter_table_element(self, graphfrm: GraphicFrame) -> Iterator[Table]:
         """Generate zero-or-one Table element for the table in `shape`.
@@ -1081,13 +1247,16 @@ class _PptxPartitioner:
             return shape_left, shape_top, shape_width, shape_height
 
         transforms: list[_GroupTransform] = []
-        element = shape._element
-        while (parent := element.getparent()) is not None and parent.tag == qn("p:grpSp"):
+        for parent in shape._element.iterancestors():
+            # -- SmartArt is read before its wrapper is replaced, so skip that --
+            if parent.tag in (qn("ve:Choice"), qn("ve:AlternateContent")):
+                continue
+            if parent.tag != qn("p:grpSp"):
+                break
             transform = _group_transform(parent)
             if transform is None:
                 return shape_left, shape_top, shape_width, shape_height
             transforms.append(transform)
-            element = parent
 
         if not transforms:
             return shape_left, shape_top, shape_width, shape_height
@@ -1222,10 +1391,12 @@ class PptxPartitionerOptions:
         infer_table_structure: bool,
         strategy: str,
         starting_page_number: int = 1,
+        include_image_alt_text: bool = False,
     ):
         self._file = file
         self._file_path = file_path
         self._include_page_breaks = include_page_breaks
+        self.include_image_alt_text = include_image_alt_text
         self._include_slide_notes = include_slide_notes
         self._include_hidden_slides = include_hidden_slides
         self._include_chart_data = include_chart_data
@@ -1390,10 +1561,20 @@ class PptxPartitionerOptions:
 
 
 class _NullPicturePartitioner:
-    """Does not parse the provided Picture element and generates zero elements."""
+    """Skip pictures by default, or emit their authored alt text when explicitly requested."""
 
     @classmethod
     def iter_elements(cls, picture: Picture, opts: PptxPartitionerOptions) -> Iterator[Element]:
-        """No-op picture partitioner."""
-        return
-        yield
+        """Generate an alt-text Image element without opening image data or performing OCR."""
+        if not opts.include_image_alt_text:
+            return
+        for properties in picture._element.xpath("./p:nvPicPr/p:cNvPr"):
+            parts = [properties.get(attr, "").strip() for attr in ("title", "descr")]
+            # python-pptx defaults the description to the image basename.
+            if re.fullmatch(
+                r"[^/\\\s]+\.(?:png|jpe?g|jfif|gif|bmp|tiff?|emf|wmf|svg|webp)", parts[1], re.I
+            ):
+                parts[1] = ""
+            text = "\n".join(dict.fromkeys(part for part in parts if part))
+            if text:
+                yield Image(text, metadata=opts.text_metadata(), detection_origin=DETECTION_ORIGIN)

@@ -408,6 +408,10 @@ _SELF_CLOSING_OK: frozenset[str] = frozenset(
 )
 
 
+# -- lxml's HTML parser accepts characters its XML text setters reject. --
+_XML_INVALID_TEXT_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+
+
 def sanitize_html_tree(root: HtmlElement) -> None:
     """Apply the tag, attribute and URL-scheme allowlists to an `lxml` tree, in place.
 
@@ -481,10 +485,12 @@ def sanitize_html_tree(root: HtmlElement) -> None:
             walk.append((iter(child), child, True))
 
     for element in out_root.iter():
-        element.text = "".join(texts[element]) if element in texts else None
-        element.tail = "".join(tails[element]) if element in tails else None
+        if element in texts:
+            element.text = _XML_INVALID_TEXT_RE.sub(" ", "".join(texts[element]))
+        if element in tails:
+            element.tail = _XML_INVALID_TEXT_RE.sub(" ", "".join(tails[element]))
 
-    tail = root.tail
+    tail = _XML_INVALID_TEXT_RE.sub(" ", root.tail) if root.tail is not None else None
     root.clear()
     root.tail = tail
     root.attrib.update(out_root.attrib)

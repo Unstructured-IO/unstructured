@@ -16,7 +16,7 @@ from typing import IO, TYPE_CHECKING, Any, Generator, Iterator, NoReturn, Option
 
 import numpy as np
 import wrapt
-from pdfminer.layout import LTContainer, LTImage, LTItem, LTPage, LTTextBox
+from pdfminer.layout import LTContainer, LTImage, LTItem, LTPage, LTTextBox, LTTextLineVertical
 from pdfminer.pdfpage import PDFPage
 from pdfminer.utils import open_filename
 from pi_heif import register_heif_opener
@@ -59,7 +59,11 @@ from unstructured.partition.common.common import (
     ocr_data_to_elements,
     rewind_if_spooled,
 )
-from unstructured.partition.common.lang import check_language_args, prepare_languages_for_tesseract
+from unstructured.partition.common.lang import (
+    check_language_args,
+    prepare_languages_for_tesseract,
+    tesseract_to_paddle_language,
+)
 from unstructured.partition.common.metadata import apply_metadata, get_last_modified_date
 from unstructured.partition.pdf_image.pdfminer_processing import (
     check_annotations_within_element,
@@ -77,9 +81,11 @@ from unstructured.partition.pdf_image.pdfminer_utils import (
     overlaps_page,
     rect_to_bbox,
 )
+from unstructured.partition.pdf_image.table_text import table_text_in_row_order
 from unstructured.partition.strategies import (
     determine_pdf_or_image_strategy,
     pdf_strategy_can_resolve_to_fast,
+    require_ocr_agent,
     validate_strategy,
 )
 from unstructured.partition.text import (
@@ -90,13 +96,14 @@ from unstructured.partition.text import (
 from unstructured.partition.text_type import is_nlp_candidate
 from unstructured.partition.utils.config import env_config
 from unstructured.partition.utils.constants import (
-    OCR_AGENT_TESSERACT,
+    OCR_AGENT_PADDLE,
     SORT_MODE_BASIC,
     SORT_MODE_DONT,
     SORT_MODE_XY_CUT,
     OCRMode,
     PartitionStrategy,
 )
+from unstructured.partition.utils.ocr_models.ocr_interface import OCRAgent
 from unstructured.partition.utils.progress import (
     STAGE_OCR,
     STAGE_TEXT,
@@ -213,8 +220,9 @@ def partition_pdf(
         a layout detection model to identify document elements. When using the
         "ocr_only" strategy, partition_pdf simply extracts the text from the
         document using OCR and processes it. If the "fast" strategy is used, the text
-        is extracted directly from the PDF. The default strategy `auto` will determine
-        when a page can be extracted using `fast` mode, otherwise it will fall back to `hi_res`.
+        is extracted directly from the PDF. Fast groups near-vertical text runs separately
+        from horizontal text, taking both page rotation and font writing mode into account.
+        The default strategy `auto` uses `fast` when possible and falls back to `hi_res`.
     infer_table_structure
         Only applicable if `strategy=hi_res`.
         If True, any Table elements that are extracted will also have a metadata field
@@ -335,8 +343,8 @@ def partition_pdf_or_image(
     pdfminer_char_margin: Optional[float] = None,
     pdfminer_line_overlap: Optional[float] = None,
     pdfminer_word_margin: Optional[float] = 0.185,
-    ocr_agent: str = OCR_AGENT_TESSERACT,
-    table_ocr_agent: str = OCR_AGENT_TESSERACT,
+    ocr_agent: Optional[str] = None,
+    table_ocr_agent: Optional[str] = None,
     progress_callback: Optional[ProgressCallback] = None,
     show_progress: bool = False,
     **kwargs: Any,
@@ -351,6 +359,8 @@ def partition_pdf_or_image(
     register_heif_opener()
 
     validate_strategy(strategy, is_image)
+    if ocr_agent is None and strategy != PartitionStrategy.FAST:
+        ocr_agent = OCRAgent.get_configured_ocr_agent_module()
 
     last_modified = get_last_modified_date(filename) if filename else None
     pdfminer_config = PDFMinerConfig(
@@ -386,7 +396,7 @@ def partition_pdf_or_image(
                     "Skipping PDFMiner text extraction."
                 )
 
-            elif pdf_strategy_can_resolve_to_fast(strategy):
+            elif pdf_strategy_can_resolve_to_fast(strategy, ocr_agent=ocr_agent):
                 extracted_elements = extractable_elements(
                     filename=filename,
                     file=rewind_if_spooled(file),
@@ -425,6 +435,7 @@ def partition_pdf_or_image(
         infer_table_structure=infer_table_structure,
         extract_images_in_pdf=extract_images_in_pdf,
         extract_image_block_types=extract_image_block_types,
+        ocr_agent=ocr_agent,
     )
     set_partition_strategy_used(strategy)
 
@@ -515,6 +526,7 @@ def partition_pdf_or_image(
                 file=file,
                 include_page_breaks=include_page_breaks,
                 languages=languages,
+                ocr_agent=ocr_agent,
                 ocr_languages=ocr_languages,
                 is_image=is_image,
                 metadata_last_modified=metadata_last_modified or last_modified,
@@ -659,7 +671,9 @@ def _process_pdfminer_pages(
         STAGE_TEXT, progress_total_pages, progress_callback, show_progress
     ) as reporter:
         for page_number, (page, page_layout) in enumerate(
-            open_pdfminer_pages_generator(fp, password=password, pdfminer_config=pdfminer_config),
+            open_pdfminer_pages_generator(
+                fp, password=password, pdfminer_config=pdfminer_config, auto_detect_vertical=True
+            ),
             start=starting_page_number,
         ):
             elements.append(
@@ -1458,8 +1472,8 @@ def _partition_pdf_or_image_local(
     pdf_hi_res_max_pages: Optional[int] = None,
     password: Optional[str] = None,
     pdfminer_config: Optional[PDFMinerConfig] = None,
-    ocr_agent: str = OCR_AGENT_TESSERACT,
-    table_ocr_agent: str = OCR_AGENT_TESSERACT,
+    ocr_agent: Optional[str] = None,
+    table_ocr_agent: Optional[str] = None,
     progress_callback: Optional[ProgressCallback] = None,
     show_progress: bool = False,
     **kwargs: Any,
@@ -1493,6 +1507,10 @@ def _partition_pdf_or_image_local(
         process_data_with_pdfminer,
         process_file_with_pdfminer,
     )
+
+    ocr_agent = require_ocr_agent(ocr_agent, "page")
+    if infer_table_structure:
+        table_ocr_agent = require_ocr_agent(table_ocr_agent, "table")
 
     hi_res_model_name = hi_res_model_name or model_name or default_hi_res_model()
     if pdf_image_dpi is None:
@@ -1919,17 +1937,21 @@ def _partition_pdf_or_image_with_ocr_from_image(
     include_page_breaks: bool = False,
     metadata_last_modified: Optional[str] = None,
     sort_mode: str = SORT_MODE_XY_CUT,
+    ocr_agent: Optional[str] = None,
     **kwargs: Any,
 ) -> list[Element]:
     """Extract elements in recognizer order, regardless of the requested sort mode."""
 
-    from unstructured.partition.utils.ocr_models.ocr_interface import OCRAgent
-
     set_partition_document_type(image.format)
-    ocr_agent = OCRAgent.get_agent(language=ocr_languages)
+    if ocr_agent is None:
+        ocr_agent = OCRAgent.get_configured_ocr_agent_module()
+    language = ocr_languages or "eng"
+    if ocr_agent == OCR_AGENT_PADDLE:
+        language = tesseract_to_paddle_language(language)
+    agent = OCRAgent.get_instance(ocr_agent_module=ocr_agent, language=language)
 
     mark_partition_ocr_used()
-    ocr_data = ocr_agent.get_layout_elements_from_image(image=image)
+    ocr_data = agent.get_layout_elements_from_image(image=image)
 
     metadata = ElementMetadata(
         last_modified=metadata_last_modified,
@@ -1972,6 +1994,9 @@ def _process_uncategorized_text_elements(elements: list[Element]):
 def _extract_text(item: LTItem) -> str:
     """Recursively extracts text from PDFMiner objects to account
     for scenarios where the text is in a sub-container."""
+    if isinstance(item, LTTextLineVertical):
+        return get_text_with_deduplication(item, env_config.PDF_CHAR_DUPLICATE_THRESHOLD)
+
     if hasattr(item, "get_text"):
         return item.get_text()
 
@@ -2005,26 +2030,24 @@ def _combine_list_elements(
     elements: list[Element], coordinate_system: PixelSpace | PointSpace
 ) -> list[Element]:
     """Combine elements that should be considered a single ListItem element."""
-    tmp_element = None
+    tmp_element, tmp_index = None, -1
     updated_elements: list[Element] = []
     for element in elements:
         if isinstance(element, ListItem):
             tmp_element = element
-            tmp_text = element.text
             tmp_coords = element.metadata.coordinates
+            tmp_index = len(updated_elements)
         elif tmp_element and check_coords_within_boundary(
             coordinates=element.metadata.coordinates,
             boundary=tmp_coords,
         ):
-            tmp_element.text = f"{tmp_text} {element.text}"
-            # replace "element" with the corrected element
-            element = _combine_coordinates_into_element1(
+            tmp_element.text = f"{tmp_element.text} {element.text}"
+            updated_elements[tmp_index] = _combine_coordinates_into_element1(
                 element1=tmp_element,
                 element2=element,
                 coordinate_system=coordinate_system,
             )
-            # remove previously added ListItem element with incomplete text
-            updated_elements.pop()
+            continue
         updated_elements.append(element)
     return updated_elements
 
@@ -2203,6 +2226,17 @@ def document_to_element_list(
                 if last_modification_date:
                     element.metadata.last_modified = last_modification_date
                 element.metadata.text_as_html = getattr(layout_element, "text_as_html", None)
+                # -- a link locates its text by an offset into the element text, which reordering
+                # -- would invalidate, so the text of a table with links is left alone
+                if (
+                    isinstance(element, Table)
+                    and element.text
+                    and element.metadata.text_as_html
+                    and not element.metadata.links
+                ):
+                    element.text = table_text_in_row_order(
+                        element.text, element.metadata.text_as_html
+                    )
                 element.metadata.table_as_cells = getattr(layout_element, "table_as_cells", None)
                 element.metadata.table_extraction_method = getattr(
                     layout_element, "table_extraction_method", None

@@ -35,10 +35,14 @@ def chunk_elements(
     repeat_table_headers: Optional[bool] = None,
     skip_table_chunking: Optional[bool] = None,
     isolate_table: Optional[bool] = None,
+    split_on_sentences: Optional[bool] = None,
 ) -> list[Element]:
     """Combine sequential `elements` into chunks, respecting specified text-length limits.
 
     Produces a sequence of `CompositeElement`, `Table`, and `TableChunk` elements (chunks).
+
+    Text from different source documents, like an email message and each of its attachments, is
+    never combined into one chunk or carried into another as overlap.
 
     Parameters
     ----------
@@ -92,6 +96,11 @@ def chunk_elements(
         their own pre-chunk and never combined with adjacent non-table elements. Specify
         `False` to allow tables to share pre-chunks with adjacent elements (the pre-#4307
         behavior).
+    split_on_sentences
+        Default: `False`. When `True`, an element that exceeds the maximum chunk size is split at
+        the end of a sentence rather than between any two words. A sentence that does not fit in a
+        chunk by itself is still split between words. Does not apply to tables or code. Sentences
+        are located with the same spaCy model used for partitioning.
     """
     # -- raises ValueError on invalid parameters --
     opts = _BasicChunkingOptions.new(
@@ -106,6 +115,7 @@ def chunk_elements(
         repeat_table_headers=repeat_table_headers,
         skip_table_chunking=skip_table_chunking,
         isolate_table=isolate_table,
+        split_on_sentences=split_on_sentences,
     )
 
     return _chunk_elements(elements, opts)
@@ -125,6 +135,7 @@ def iter_chunk_elements(
     repeat_table_headers: Optional[bool] = None,
     skip_table_chunking: Optional[bool] = None,
     isolate_table: Optional[bool] = None,
+    split_on_sentences: Optional[bool] = None,
 ) -> Iterator[Element]:
     """Lazy `chunk_elements`: yields each chunk as it is formed instead of returning a list.
 
@@ -160,6 +171,7 @@ def iter_chunk_elements(
         repeat_table_headers=repeat_table_headers,
         skip_table_chunking=skip_table_chunking,
         isolate_table=isolate_table,
+        split_on_sentences=split_on_sentences,
     )
 
     return _iter_chunk_elements(elements, opts)
