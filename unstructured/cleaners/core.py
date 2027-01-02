@@ -109,20 +109,14 @@ def clean_ligatures(text) -> str:
     return cleaned_text
 
 
-def group_bullet_paragraph(paragraph: str) -> list:
-    """Groups paragraphs with bullets that have line breaks for visual/formatting purposes.
-    For example:
+def group_bullet_paragraph(paragraph: str) -> list[str]:
+    """Join wrapped lines within each bullet and return a list of bullet items.
 
-    '''○ The big red fox
-    is walking down the lane.
+    For `Text.apply()` or a loader that expects a single string, use
+    `group_broken_paragraphs` instead. It also handles bulleted text.
 
-    ○ At the end of the lane
-    the fox met a friendly bear.'''
-
-    Gets converted to
-
-    '''○ The big red fox is walking down the lane.
-    ○ At the end of the land the fox met a bear.'''
+    >>> group_bullet_paragraph("• Red\\nfox\\n• Friendly\\nbear")
+    ['• Red fox ', '• Friendly bear']
     """
     paragraph_pattern_re = re.compile(PARAGRAPH_PATTERN)
 
@@ -241,6 +235,54 @@ def _rejoin_lines_cut_at_a_symbol(pieces: list[str]) -> list[str]:
     return ["".join(fragments) for fragments in rejoined]
 
 
+# -- a line that starts with a list number, such as "1. " or "12) "; no more than nine digits, as in
+#    CommonMark --
+_LIST_NUMBER_RE = re.compile(r"([^\S\n]*)(\d{1,9})([.)])[^\S\n]+(?=\S)")
+
+
+def _split_numbered_list(first_indent: str, paragraph: str) -> list[str]:
+    """Split a paragraph that is a numbered list into its items, each with its wrapped lines.
+
+    "1. Buy fresh milk at the market" and "2. Bake bread" on the next line are two items. A sentence
+    can also wrap right before a number, so the paragraph is kept whole unless all of its numbers
+    read as one list: the first line starts with 1, every other line that starts with a list number
+    has the next one, with the same mark ("." or ")") and aligned on the left or on the right with
+    the first, and no item has a lowercase first letter when that of the first one is uppercase.
+    Quotes, brackets, digits and other signs before the first letter don't count.
+
+    A line without a list number belongs to the item before it. Prose right after the list, with no
+    blank line between them, looks the same as a wrapped line, so it stays part of the last item.
+
+    `first_indent` is the indent of the first line when `paragraph` comes without it.
+    """
+    lines = [line for line in (first_indent + paragraph).split("\n") if line.strip()]
+    items: list[list[str]] = []
+    first_mark, first_start, first_end, first_is_upper = "", 0, 0, False
+    for line in lines:
+        match = _LIST_NUMBER_RE.match(line)
+        if match is None:
+            if not items:
+                return [paragraph]
+            items[-1].append(line)
+            continue
+        indent, number, mark = match.groups()
+        start = len(indent)
+        end = start + len(number)
+        first_letter = next((c for c in line[match.end() :] if c.isalpha()), "")
+        if not items:
+            first_mark, first_start, first_end = mark, start, end
+            first_is_upper = first_letter.isupper()
+        if (
+            int(number) != len(items) + 1
+            or mark != first_mark
+            or (start != first_start and end != first_end)
+            or (first_is_upper and first_letter.islower())
+        ):
+            return [paragraph]
+        items.append([line])
+    return ["\n".join(item).strip() for item in items] if len(items) > 1 else [paragraph]
+
+
 def group_broken_paragraphs(
     text: str,
     line_split: re.Pattern[str] = PARAGRAPH_PATTERN_RE,
@@ -277,10 +319,14 @@ def group_broken_paragraphs(
         )
     ]
     clean_paragraphs = []
+    separator = ""
     for paragraph in paragraphs:
         stripped_par = paragraph.strip()
         if not stripped_par:
+            separator = paragraph
             continue
+        # -- the separator before a paragraph includes the indent of its first line --
+        first_indent = separator.rpartition("\n")[2]
 
         if UNICODE_BULLETS_RE.match(stripped_par) or E_BULLET_PATTERN.match(stripped_par):
             clean_paragraphs.extend(group_bullet_paragraph(paragraph))
@@ -297,7 +343,10 @@ def group_broken_paragraphs(
                 para_split = _rejoin_lines_cut_at_a_symbol(para_split)
             clean_paragraphs.extend(line for line in para_split if line.strip())
         else:
-            clean_paragraphs.append(paragraph_pattern_re.sub(" ", paragraph))
+            items = [paragraph]
+            if line_split is PARAGRAPH_PATTERN_RE:
+                items = _split_numbered_list(first_indent, paragraph)
+            clean_paragraphs.extend(paragraph_pattern_re.sub(" ", item) for item in items)
 
     return "\n\n".join(clean_paragraphs)
 
@@ -420,6 +469,12 @@ def replace_unicode_quotes(text: str) -> str:
     text = text.replace("â\x80\x9d", "”")
     text = text.replace("â\x80\x9e", "„")
     text = text.replace("â\x80\x9f", "‟")
+    # -- likewise for footnote marks, bullets and single angle quotation marks --
+    text = text.replace("â\x80\xa0", "†")
+    text = text.replace("â\x80\xa1", "‡")
+    text = text.replace("â\x80\xa2", "•")
+    text = text.replace("â\x80\xb9", "‹")
+    text = text.replace("â\x80\xba", "›")
     text = text.replace("â\x80Ž", "")
     text = text.replace("â\x80‚", "")
     text = text.replace("â\x80‰", "")
