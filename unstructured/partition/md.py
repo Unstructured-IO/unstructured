@@ -18,6 +18,7 @@ from unstructured.file_utils.model import FileType
 from unstructured.partition.common.common import exactly_one
 from unstructured.partition.common.metadata import get_last_modified_date
 from unstructured.partition.html import partition_html
+from unstructured.partition.text_type import is_bulleted_text
 from unstructured.safe_http import safe_get
 from unstructured.telemetry import partition_runtime_telemetry
 
@@ -141,13 +142,14 @@ class _CodeLineFinder(Preprocessor):
         self.code_lines.update(_bare_line(lines[i]) for i in self.code_indices(lines))
         return lines
 
-    def code_indices(self, lines: list[str]) -> set[int]:
+    def code_indices(self, lines: list[str], fence_body: set[int] | None = None) -> set[int]:
         indices: set[int] = set()
         # -- what the line is in, outermost first: 0 for a blockquote, otherwise the number of
         # -- columns a list item is indented by --
         containers: list[int] = []
         # -- matches the last line of the code or raw HTML that the line is in --
         end_re: re.Pattern[str] | None = None
+        in_fence = False
         is_after_blank = False
 
         for i, line in enumerate(lines):
@@ -168,12 +170,15 @@ class _CodeLineFinder(Preprocessor):
             if end_re is None:
                 start = self._add_containers(line, start, containers)
                 end_re = self._find_end(line, start)
+                in_fence = end_re is not None and self.FENCE_RE.match(line, start) is not None
                 if end_re is not None:
                     indices.add(i)
                 continue
             indices.add(i)
             if end_re.match(line, start):
                 end_re = None
+            elif in_fence and fence_body is not None:
+                fence_body.add(i)
 
         return indices
 
@@ -255,7 +260,8 @@ class _NestedListIndenter(Preprocessor):
     def run(self, lines: list[str]) -> list[str]:
         # -- Fences and HTML may have been replaced since the first pass. Match
         # -- by position here, so identical text outside a fence can still nest.
-        code_indices = self.finder.code_indices(lines)
+        fence_body: set[int] = set()
+        code_indices = self.finder.code_indices(lines, fence_body)
         items: list[_OpenItem] = []
         is_after_blank = True
         previous_was_item = False
@@ -328,6 +334,15 @@ class _NestedListIndenter(Preprocessor):
                     if protected_shift and not is_after_blank:
                         indented.append("")
                 if protected_shift:
+                    # After stripping the list indentation, the block parser would read
+                    # comments and underlines as headings. Keep the moved fence body literal.
+                    if i in fence_body:
+                        # A new paragraph starting with a bullet would still be classified as
+                        # a list item by partition_html. Keep it with the preceding code.
+                        if is_after_blank and is_bulleted_text(text):
+                            while indented and not indented[-1].strip():
+                                indented.pop()
+                        line = " " * column + self.md.htmlStash.store(escape(text, quote=False))
                     line = " " * protected_shift + line
                     column += protected_shift
                     code_shift = None

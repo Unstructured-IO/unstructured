@@ -2097,3 +2097,43 @@ def test_nested_indent_keeps_fence_shift_across_blanks(
     assert opening.metadata.parent_id == closing.metadata.parent_id == a.id
     assert b.metadata.parent_id == (a.id if nested else None)
     assert c.metadata.parent_id == b.id
+
+
+@pytest.mark.parametrize(("marker", "sibling"), [("-", "-"), ("1.", "2.")])
+@pytest.mark.parametrize("gap", ["\n", "\n\n"])
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("# install deps\npip install x", [("NarrativeText", "bash # install deps pip install x")]),
+        (
+            "\nlabel\n---",
+            [("UncategorizedText", "```bash"), ("UncategorizedText", "label --- ```")],
+        ),
+        (
+            "\nlabel\n===",
+            [("UncategorizedText", "```bash"), ("UncategorizedText", "label === ```")],
+        ),
+        ("- foo\n> hi", [("UncategorizedText", "bash - foo > hi")]),
+        ("\n\n- x", [("UncategorizedText", "bash - x")]),
+    ],
+)
+def test_nested_indent_keeps_markdown_syntax_inside_moved_fence(
+    marker: str, sibling: str, gap: str, nested: bool, body: str, expected: list[tuple[str, str]]
+):
+    prefix = "- Parent\n" if nested else ""
+    offset = "  " if nested else ""
+    indent = offset + " " * (len(marker) + 1)
+    fence = "\n".join(
+        indent + line if line else "" for line in f"```bash\n{body}\n```".splitlines()
+    )
+    text = f"{prefix}{offset}{marker} Install:{gap}{fence}{gap}{offset}{sibling} Run"
+
+    elements = partition_md(text=text, languages=[""])
+    parent_id = elements[0].id if nested else None
+    owner, *code, following = elements[1:] if nested else elements
+    assert (owner.category, owner.text) == ("ListItem", "Install:")
+    assert (following.category, following.text) == ("ListItem", "Run")
+    assert owner.metadata.parent_id == following.metadata.parent_id == parent_id
+    assert [(e.category, e.text) for e in code] == expected
+    assert all(e.metadata.parent_id == owner.id for e in code)
