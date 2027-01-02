@@ -749,6 +749,49 @@ def test_partition_html_does_not_put_a_space_before_punctuation_around_a_sourcel
 
 
 @pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        ("<p>Hello<img><span>world</span></p>", "Hello world"),
+        ("<p>Hello<span><img></span>world</p>", "Hello world"),
+        ('<p>Hello<img><img alt="there">now</p>', "Hello there now"),
+    ],
+)
+def test_partition_html_separates_words_across_inline_wrappers(html: str, expected: str):
+    """A source-less image separates words even when the next word is inside a wrapper."""
+    (element,) = partition_html(text=html, languages=[""])
+
+    assert element.text == expected
+
+
+def test_partition_html_keeps_link_and_emphasis_across_a_sourceless_image():
+    """Words separated across an image keep the link and emphasis that wrap them."""
+    linked = partition_html(
+        text='<p>See <a href="https://example.com/docs">the<img alt="docs"></a> now.</p>',
+        languages=[""],
+    )
+    emphasized = partition_html(text="<p><b>Hello<img>world</b></p>", languages=[""])
+
+    (link_element,) = linked
+    assert link_element.text == "See the docs now."
+    assert link_element.metadata.link_texts == ["the docs"]
+    assert link_element.metadata.link_urls == ["https://example.com/docs"]
+    (bold,) = emphasized
+    assert bold.text == "Hello world"
+    assert bold.metadata.emphasized_text_contents == ["Hello", "world"]
+    assert bold.metadata.emphasized_text_tags == ["b", "b"]
+
+
+def test_partition_html_resolves_image_boundaries_without_rescanning_wrappers():
+    """Nested wrappers around source-less images are read from the emitted text once."""
+    inner = "word"
+    html = "<p>" + "".join(f"<span>{inner}<img></span>" for _ in range(40)) + "end</p>"
+
+    (element,) = partition_html(text=html, languages=[""])
+
+    assert element.text == " ".join([inner] * 40 + ["end"])
+
+
+@pytest.mark.parametrize(
     ("html", "expected_count"),
     [
         (

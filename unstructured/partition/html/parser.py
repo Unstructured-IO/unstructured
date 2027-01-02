@@ -152,6 +152,21 @@ def _consolidate_annotations(annotations: Iterable[Annotation]) -> Annotation:
     return MappingProxyType(dict(combined_annotations))
 
 
+def _add_text_segment(
+    segments: list[TextSegment], text_segment: TextSegment, owner: object
+) -> None:
+    """Append `text_segment`, inserting a space when a source-less image joined two words."""
+    if isinstance(text_segment, _WordBoundary):
+        owner._pending_boundary = True  # pyright: ignore[reportAttributeAccessIssue]
+        return
+    if getattr(owner, "_pending_boundary", False):
+        owner._pending_boundary = False  # pyright: ignore[reportAttributeAccessIssue]
+        previous = segments[-1].text if segments else ""
+        if _words_run_together(previous, text_segment.text):
+            segments.append(TextSegment(" ", {}))
+    segments.append(text_segment)
+
+
 def _words_run_together(left: str, right: str) -> bool:
     """True when `left` and `right` would join into one word without a space between them."""
     if not left or not right:
@@ -263,6 +278,14 @@ class RubyBaseTextSegment(TextSegment):
     """A text-segment from inside a `<ruby>`, which had a reading next to it."""
 
 
+class _WordBoundary(TextSegment):
+    """Marks where a source-less image sat, so the phrase can separate words that would join.
+
+    The boundary is resolved against the text actually emitted on each side, including text
+    inside a following wrapper. It does not scan those wrappers itself.
+    """
+
+
 def _has_ruby_base_text(text_segments: Iterable[TextSegment]) -> bool:
     """True when any of `text_segments` is ruby base text other than whitespace."""
     return any(isinstance(ts, RubyBaseTextSegment) and ts.text.strip() for ts in text_segments)
@@ -305,16 +328,18 @@ class _PhraseAccumulator:
 
     def __init__(self):
         self._text_segments: list[TextSegment] = []
+        self._pending_boundary = False
 
     def add(self, text_segment: TextSegment) -> None:
         """Add `text_segment` to this collection."""
-        self._text_segments.append(text_segment)
+        _add_text_segment(self._text_segments, text_segment, self)
 
     def flush(self) -> Iterator[Phrase]:
         """Generate each of the stored `TextSegment` objects and clears the accumulator."""
         # -- harvest accumulated text-segments and empty the accumulator --
         text_segments = self._text_segments[:]
         self._text_segments.clear()
+        self._pending_boundary = False
 
         if not text_segments:
             return
@@ -338,10 +363,11 @@ class _ElementAccumulator:
     def __init__(self, element: Flow):
         self._element = element
         self._text_segments: list[TextSegment] = []
+        self._pending_boundary = False
 
     def add(self, text_segment: TextSegment) -> None:
         """Add `text_segment` to this Element-under-construction."""
-        self._text_segments.append(text_segment)
+        _add_text_segment(self._text_segments, text_segment, self)
 
     def flush(self, ElementCls: type[Element] | None) -> Iterator[Element]:
         """Generate zero-or-one document-`Element` object and clear the accumulator."""
@@ -351,6 +377,7 @@ class _ElementAccumulator:
         # -- harvest accumulated text-segments and empty the accumulator --
         text_segments = self._text_segments[:]
         self._text_segments.clear()
+        self._pending_boundary = False
 
         if not text_segments or not normalized_text:
             return
@@ -882,46 +909,14 @@ class ImageBlock(Flow):
         rule as other phrasing text: both the alt and the tail are annotated with the emphasis
         that encloses this image. The boundary spaces are not emphasized.
         """
-        separate_words = not self._inside_preformatted_text()
-        alt = self.get("alt") or ""
-        before = self._text_before()
-        after = self._text_after()
-        if alt:
-            if separate_words and _words_run_together(before, alt):
-                yield TextSegment(" ", _emphasis_annotation(" ", enclosing_emphasis))
+        if not self._inside_preformatted_text():
+            yield _WordBoundary("", {})
+        if alt := self.get("alt"):
             yield TextSegment(alt, _emphasis_annotation(alt, enclosing_emphasis))
-            if separate_words and _words_run_together(alt, after):
-                yield TextSegment(" ", _emphasis_annotation(" ", enclosing_emphasis))
-        elif separate_words and _words_run_together(before, after):
-            yield TextSegment(" ", _emphasis_annotation(" ", enclosing_emphasis))
+            if not self._inside_preformatted_text():
+                yield _WordBoundary("", {})
         if tail := self.tail:
             yield TextSegment(tail, _emphasis_annotation(tail, enclosing_emphasis))
-
-    def _text_before(self) -> str:
-        """Text immediately before this image, including text in a preceding sibling."""
-        previous = self.getprevious()
-        if previous is not None:
-            if previous.tail:
-                return previous.tail
-            texts = list(previous.itertext())
-            return texts[-1] if texts else ""
-        parent = self.getparent()
-        return (parent.text or "") if parent is not None else ""
-
-    def _text_after(self) -> str:
-        """Text immediately after this image, including text outside an enclosing wrapper."""
-        if self.tail:
-            return self.tail
-        node = self.getparent()
-        while node is not None:
-            if node.tail:
-                return node.tail
-            following = node.getnext()
-            if following is not None:
-                texts = list(following.itertext())
-                return texts[0] if texts else ""
-            node = node.getparent()
-        return ""
 
     def _inside_preformatted_text(self) -> bool:
         """True when this image is inside a `<pre>` element."""
