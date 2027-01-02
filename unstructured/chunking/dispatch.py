@@ -18,6 +18,7 @@ from lxml.html import fragment_fromstring
 from typing_extensions import ParamSpec
 
 from unstructured.chunking.basic import chunk_elements
+from unstructured.chunking.by_page import chunk_by_page
 from unstructured.chunking.title import chunk_by_title
 from unstructured.common.html_table import normalize_html_cell_text
 from unstructured.documents.elements import Element, Table, TableChunk
@@ -57,13 +58,16 @@ def add_chunking_strategy(func: Callable[_P, list[Element]]) -> Callable[_P, lis
         func.__doc__ += (
             "\nchunking_strategy"
             + "\n\tStrategy used for chunking text into larger or smaller elements."
-            + "\n\tDefaults to `None` with optional arg of 'basic' or 'by_title'."
+            + "\n\tDefaults to `None` with optional arg of 'basic', 'by_title' or 'by_page'."
             + "\n\tAdditional Parameters:"
             + "\n\t\tmultipage_sections"
             + "\n\t\t\tIf True, sections can span multiple pages. Defaults to True."
             + "\n\t\tcombine_text_under_n_chars"
             + "\n\t\t\tCombines elements (for example a series of titles) until a section"
             + "\n\t\t\treaches a length of n characters. Only applies to 'by_title' strategy."
+            + "\n\t\tinclude_section_title"
+            + "\n\t\t\tDefault: False. Record the heading each chunk falls under in"
+            + "\n\t\t\t`metadata.section_title`. Only applies to the 'by_title' strategy."
             + "\n\t\tnew_after_n_chars"
             + "\n\t\t\tCuts off chunks once they reach a length of n characters; a soft max."
             + "\n\t\tmax_characters"
@@ -72,6 +76,9 @@ def add_chunking_strategy(func: Callable[_P, list[Element]]) -> Callable[_P, lis
             + "\n\t\trepeat_table_headers"
             + "\n\t\t\tDefault: True. Repeat detected table headers on continuation"
             + "\n\t\t\ttable chunks. Set to False to opt out."
+            + "\n\t\tskip_element_types"
+            + "\n\t\t\tKeep listed types (e.g. ['Table', 'Figure']) separate and in order."
+            + "\n\t\t\tOnly applies to the 'by_title' strategy."
             + "\n\t\tskip_table_chunking"
             + "\n\t\t\tDefault: False. When True, Table elements are passed through"
             + "\n\t\t\tunchanged without being split into TableChunk elements."
@@ -79,6 +86,9 @@ def add_chunking_strategy(func: Callable[_P, list[Element]]) -> Callable[_P, lis
             + "\n\t\t\tDefault: True. When True, Table/TableChunk elements are always"
             + "\n\t\t\tstaged in their own pre-chunk. Set to False to allow tables to"
             + "\n\t\t\tshare pre-chunks with adjacent non-table elements."
+            + "\n\t\tsplit_on_sentences"
+            + "\n\t\t\tDefault: False. When True, text too long for one chunk is split"
+            + "\n\t\t\tat the end of a sentence when possible."
         )
 
     @functools.wraps(func)
@@ -141,6 +151,7 @@ class _ChunkerSpec:
 _chunker_registry: dict[str, _ChunkerSpec] = {
     "basic": _ChunkerSpec(chunk_elements),
     "by_title": _ChunkerSpec(chunk_by_title),
+    "by_page": _ChunkerSpec(chunk_by_page),
 }
 
 
@@ -150,7 +161,8 @@ def reconstruct_table_from_chunks(elements: Iterable[Element]) -> list[Table]:
     Filters `TableChunk` elements, groups them by `table_id`, orders by `chunk_index`, and
     merges each group into a single `Table` with combined text and HTML. Non-`TableChunk`
     elements are ignored. Returns reconstructed tables in reading order (order of first chunk
-    appearance).
+    appearance). When a continuation's HTML is unavailable, its repeated header is retained
+    unless another continuation confirms the first chunk's header and the text prefix matches.
     """
     # -- filter to only TableChunk instances, preserving input order --
     table_chunks = [e for e in elements if isinstance(e, TableChunk)]
@@ -183,9 +195,11 @@ def reconstruct_table_from_chunks(elements: Iterable[Element]) -> list[Table]:
 
 def _merge_table_chunks(chunks: list[TableChunk]) -> Table:
     """Merge an ordered list of TableChunks from the same table into a single Table."""
-    # -- combine text --
+    canonical_header_row_count, canonical_header_rows = _first_carried_header_rows(chunks)
     text = " ".join(
-        chunk_text for chunk in chunks if (chunk_text := _strip_carried_over_header_text(chunk))
+        chunk_text
+        for chunk in chunks
+        if (chunk_text := _strip_carried_over_header_text(chunk, canonical_header_rows))
     )
 
     # -- build metadata from first chunk --
@@ -198,7 +212,6 @@ def _merge_table_chunks(chunks: list[TableChunk]) -> Table:
     # -- combine HTML if all chunks have it --
     if all(c.metadata.text_as_html for c in chunks):
         combined = fragment_fromstring("<table></table>")
-        canonical_header_row_count, canonical_header_rows = _first_carried_header_rows(chunks)
         if canonical_header_rows:
             thead = fragment_fromstring("<thead></thead>")
             for row in canonical_header_rows:
@@ -206,7 +219,16 @@ def _merge_table_chunks(chunks: list[TableChunk]) -> Table:
             combined.append(thead)
 
         for c in chunks:
-            parsed = fragment_fromstring(c.metadata.text_as_html)
+            try:
+                parsed = fragment_fromstring(c.metadata.text_as_html)
+            except (ParserError, ValueError):
+                # Invalid HTML, like missing HTML, must not leave a partial table.
+                metadata.text_as_html = None
+                return Table(text=text, metadata=metadata)
+            if c is chunks[0]:
+                # -- a split table's caption precedes any reconstructed header --
+                for caption in parsed.xpath("./caption")[:1]:
+                    combined.insert(0, caption)
             carried_over_header_rows = _num_carried_over_header_rows(c)
             rows = parsed.xpath("./tr | ./thead/tr | ./tbody/tr | ./tfoot/tr")
             skip_count = carried_over_header_rows
@@ -300,22 +322,18 @@ def _row_text_signature(row: Any) -> tuple[str, ...]:
     return tuple(normalize_html_cell_text(cell) for cell in row.xpath("./td | ./th"))
 
 
-def _strip_carried_over_header_text(chunk: TableChunk) -> str:
+def _strip_carried_over_header_text(chunk: TableChunk, confirmed_rows: list[Any]) -> str:
     """Strip synthetic carried-over header text from continuation chunk text."""
     carried_row_count = _num_carried_over_header_rows(chunk)
-    if carried_row_count == 0:
+    if carried_row_count <= 0:
         return chunk.text
 
-    text_as_html = chunk.metadata.text_as_html
-    if not text_as_html:
-        return chunk.text
-
-    try:
-        parsed = fragment_fromstring(text_as_html)
-    except (ParserError, ValueError):
-        return chunk.text
-
-    rows = parsed.xpath("./tr | ./thead/tr | ./tbody/tr | ./tfoot/tr")
+    rows = _top_level_table_rows(chunk.metadata.text_as_html)
+    using_fallback = rows is None
+    if rows is None:
+        if carried_row_count != len(confirmed_rows):
+            return chunk.text
+        rows = confirmed_rows
     if carried_row_count > len(rows):
         return chunk.text
 
@@ -333,6 +351,6 @@ def _strip_carried_over_header_text(chunk: TableChunk) -> str:
         return ""
     if chunk_text.startswith(f"{carried_header_text} "):
         return chunk_text[len(carried_header_text) + 1 :]
-    if chunk_text.startswith(carried_header_text):
+    if not using_fallback and chunk_text.startswith(carried_header_text):
         return chunk_text[len(carried_header_text) :].lstrip()
     return chunk.text

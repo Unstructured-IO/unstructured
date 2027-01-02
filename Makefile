@@ -91,7 +91,8 @@ test-extra-pdf-image:
 test-extra-pptx:
 	CI=$(CI) uv run --no-sync pytest -n auto \
 		test_unstructured/partition/test_ppt.py \
-		test_unstructured/partition/test_pptx.py
+		test_unstructured/partition/test_pptx.py \
+		test_unstructured/partition/test_pptx_chart_data.py
 
 .PHONY: test-extra-pypandoc
 test-extra-pypandoc:
@@ -155,6 +156,11 @@ docker-start-dev:
 	-v ${CURRENT_DIR}:/mnt/local_unstructured \
 	-ti ${DOCKER_IMAGE}
 
+# Dockerfile supplies a source-built contrib-headless wheel without FFmpeg for all cv2 users.
+# Exclude every PyPI variant so test setup cannot overwrite it; --inexact also retains
+# the image's project and preloaded model packages while adding test dependencies.
+DOCKER_TEST_OPENCV_PACKAGES := opencv-python opencv-python-headless opencv-contrib-python opencv-contrib-python-headless
+
 .PHONY: docker-test
 docker-test:
 	docker run --rm \
@@ -163,7 +169,8 @@ docker-test:
 	$(if $(wildcard uns_test_env_file),--env-file uns_test_env_file,) \
 	--env DO_NOT_TRACK=1 \
 	$(DOCKER_IMAGE) \
-	bash -c "uv sync --locked --all-extras --group test --no-install-project && \
+	bash -c "uv sync --locked --all-extras --group test --no-install-project --inexact \
+	$(addprefix --no-install-package ,$(DOCKER_TEST_OPENCV_PACKAGES)) && \
 	CI=$(CI) \
 	UNSTRUCTURED_INCLUDE_DEBUG_METADATA=$(UNSTRUCTURED_INCLUDE_DEBUG_METADATA) \
 	uv run --no-sync pytest -n auto $(if $(TEST_FILE),$(TEST_FILE),test_unstructured)"

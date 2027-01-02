@@ -22,7 +22,7 @@ from enum import Enum
 from typing import Any, List, Optional
 
 from bs4 import BeautifulSoup
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
 from unstructured.documents.html_sanitization import is_safe_tag, sanitize_attributes
 
@@ -45,6 +45,10 @@ class ElementTypeEnum(str, Enum):
 
 
 class OntologyElement(BaseModel):
+    # Parsed nodes contain decoded text. Direct constructors can still supply markup.
+    _text_is_html: bool = PrivateAttr(default=True)
+    _plain_text: tuple[str, str] | None = PrivateAttr(default=None)
+
     text: Optional[str] = Field("", description="Text content of the element")
     css_class_name: Optional[str] = Field(
         default_factory=lambda: "", description="CSS class associated with the element"
@@ -81,6 +85,11 @@ class OntologyElement(BaseModel):
         additional_attrs = copy(self.additional_attributes)
         additional_attrs.pop("class", None)
         additional_attrs.pop("id", None)
+        if self.text and "<" in self.text and not self._text_is_html:
+            plain = self._plain_text
+            value = plain[1] if plain and plain[0] == self.text else self.text
+            if BeautifulSoup(self.text, "html.parser").get_text().strip() != value.strip():
+                additional_attrs["data-unstructured-plain-text"] = value
 
         tag_name = self.html_tag_name if is_safe_tag(self.html_tag_name) else "span"
         attr_str = self._construct_attribute_string(additional_attrs, tag_name)
@@ -119,7 +128,9 @@ class OntologyElement(BaseModel):
         # -- HTML-escaped for safety -- reparsing that escaped output would surface
         # -- the markup as literal text instead of stripping it. --
         raw_text = self.text or ""
-        if "<" in raw_text:
+        if self._plain_text and self._plain_text[0] == raw_text:
+            text = self._plain_text[1]
+        elif self._text_is_html and "<" in raw_text:
             text = BeautifulSoup(raw_text, "html.parser").get_text().strip()
         else:
             text = raw_text.strip()
@@ -129,12 +140,20 @@ class OntologyElement(BaseModel):
 
         return text.strip()
 
-    def _construct_attribute_string(self, attributes: dict[str, str], tag_name: str) -> str:
+    def _construct_attribute_string(self, attributes: dict[str, Any], tag_name: str) -> str:
         # -- Drop event-handler (on*) and unsafe-scheme attributes, then HTML-escape
         # -- each value (quote=True) so an attacker cannot break out of the quoted
         # -- value with `">`. Escaping happens here, at emit time, so callers must
         # -- pass raw (un-escaped) values -- see html_sanitization.sanitize_attributes. --
-        safe_attributes = sanitize_attributes(attributes, tag_name=tag_name)
+        # -- Join BeautifulSoup multi-valued attributes (e.g. `rel`, `headers`) with spaces
+        # -- instead of letting `str()` emit Python list repr syntax. --
+        normalized = {
+            key: (
+                " ".join(str(item) for item in value) if isinstance(value, (list, tuple)) else value
+            )
+            for key, value in attributes.items()
+        }
+        safe_attributes = sanitize_attributes(normalized, tag_name=tag_name)
         return " ".join(
             f'{key}="{html.escape(str(value), quote=True)}"' if value else f"{key}"
             for key, value in safe_attributes.items()

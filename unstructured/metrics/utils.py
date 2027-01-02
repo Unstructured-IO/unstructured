@@ -146,22 +146,15 @@ def _uniquity_file(file_list, target_filename) -> str:
     """
     original_filename, extension = target_filename.rsplit(".", 1)
     pattern = rf"^{re.escape(original_filename)}(?: \((\d+)\))?\.{re.escape(extension)}$"
-    duplicated_files = sorted([f for f in file_list if re.match(pattern, f)], key=_sorting_key)
-
-    numbers = []
-    for file in duplicated_files:
-        match = re.search(r"\((\d+)\)", file)
-        if match:
-            numbers.append(int(match.group(1)))
-
-    numbers.sort()
+    numbers = {
+        int(match.group(1))
+        for file in file_list
+        if (match := re.match(pattern, file)) and match.group(1) is not None
+    }
 
     counter = 1
-    for number in numbers:
-        if number == counter:
-            counter += 1
-        else:
-            break
+    while counter in numbers:
+        counter += 1
 
     return original_filename + " (" + str(counter) + ")." + extension
 
@@ -188,7 +181,7 @@ def _mean(scores: List[Optional[float]], rounding: Optional[int] = 3) -> Union[f
     if len(scores) == 0:
         return None
     mean = statistics.mean(scores)
-    if not rounding:
+    if rounding is None:
         return mean
     return round(mean, rounding)
 
@@ -206,7 +199,7 @@ def _stdev(scores: List[Optional[float]], rounding: Optional[int] = 3) -> Union[
     # Proceed only if there are more than one value
     if len(scores) <= 1:
         return None
-    if not rounding:
+    if rounding is None:
         return statistics.stdev(scores)
     return round(statistics.stdev(scores), rounding)
 
@@ -222,7 +215,7 @@ def _pstdev(scores: List[Optional[float]], rounding: Optional[int] = 3) -> Union
     scores = [score for score in scores if score is not None]
     if len(scores) <= 1:
         return None
-    if not rounding:
+    if rounding is None:
         return statistics.pstdev(scores)
     return round(statistics.pstdev(scores), rounding)
 

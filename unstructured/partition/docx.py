@@ -7,15 +7,22 @@ import itertools
 import logging
 import os
 import re
+import threading
 import zipfile
 from functools import cached_property
-from typing import IO, Any, Callable, Iterable, Iterator, Protocol, Type
+from typing import IO, Any, Callable, Iterable, Iterator, Mapping, Protocol, Type
 
 import docx
 from docx.document import Document
 from docx.enum.section import WD_SECTION_START
+from docx.exceptions import InvalidXmlError
+from docx.opc.constants import RELATIONSHIP_TYPE as RT
+from docx.opc.parts.coreprops import CorePropertiesPart
+from docx.oxml import OxmlElement
+from docx.oxml import parser as docx_oxml_parser
 from docx.oxml.ns import nsmap, qn
-from docx.oxml.table import CT_Tbl
+from docx.oxml.table import CT_Row, CT_Tbl, CT_Tc
+from docx.oxml.text.hyperlink import CT_Hyperlink
 from docx.oxml.text.paragraph import CT_P
 from docx.oxml.xmlchemy import BaseOxmlElement
 from docx.parts.document import DocumentPart
@@ -161,11 +168,13 @@ def partition_docx(
     *,
     file: IO[bytes] | None = None,
     include_page_breaks: bool = True,
+    include_image_alt_text: bool = False,
     infer_table_structure: bool = True,
     starting_page_number: int = 1,
     strategy: str | None = None,
     languages: list[str] | None = None,
     language_fallback: Callable[[str], list[str] | None] | None = None,
+    skip_strikethrough: bool = False,
     **kwargs: Any,
 ) -> list[Element]:
     """Partitions Microsoft Word Documents in .docx format into its document elements.
@@ -179,6 +188,10 @@ def partition_docx(
     include_page_breaks
         When True, add a `PageBreak` element to the element-stream when a page-break is detected in
         the document. Note that not all DOCX files include page-break information.
+    include_image_alt_text
+        Only direct picture drawings are supported, not grouped or canvas pictures.
+        If True, the default picture partitioner emits authored image titles/descriptions as
+        Image elements without OCR. Registered picture partitioners keep control of their output.
     infer_table_structure
         If True, any Table elements that are extracted will also have a metadata field
         named "text_as_html" where the table's text content is rendered into an html string.
@@ -189,7 +202,8 @@ def partition_docx(
         The filename to use for the metadata. Relevant because partition_doc converts the document
         to .docx before partition. We want the original source filename in the metadata.
     metadata_last_modified
-        The last modified date for the document.
+        Override the last modified date for the document. Otherwise, use its embedded core-property
+        modification date, falling back to the source file's modification date when available.
     starting_page_number
         Assign this number to the first page of this document and increment the page number from
         there.
@@ -200,11 +214,28 @@ def partition_docx(
         Optional callable for short ASCII text (fewer than 5 words) when language is auto-detected.
         Receives the text; returns a list of ISO 639-3 codes or None. Applies to both element
         classification and `metadata.languages`.
+    skip_strikethrough
+        Omit text with explicit single/double strikethrough run formatting. Defaults to False.
+        Style-inherited strikethrough is not resolved. Drawings and page breaks are preserved.
+
+    Notes
+    -----
+    For trusted documents only, set the process-wide environment variable
+    `UNSTRUCTURED_DOCX_HUGE_TREE=1` to relax lxml's parser resource limits when loading oversized
+    XML nodes in document XML parts (package metadata such as `[Content_Types].xml` and `.rels`
+    uses `python-docx`'s separate `docx.opc.oxml` parser and is not affected). Because
+    `partition_doc` and `partition_odt` convert inputs to `.docx` before partitioning, this
+    setting covers them as well. While an opted-in load is running, other code in the same
+    process that uses `python-docx` also receives the relaxed parser (with
+    `resolve_entities=False` preserved).
     """
     opts = DocxPartitionerOptions.load(
         file=file,
         file_path=filename,
+        converted=kwargs.get("metadata_file_type") in (FileType.DOC, FileType.ODT),
+        skip_strikethrough=skip_strikethrough,
         include_page_breaks=include_page_breaks,
+        include_image_alt_text=include_image_alt_text,
         infer_table_structure=infer_table_structure,
         starting_page_number=starting_page_number,
         strategy=strategy,
@@ -215,6 +246,55 @@ def partition_docx(
     elements = _DocxPartitioner.iter_document_elements(opts)
 
     return list(elements)
+
+
+_DOCX_PARSER_LOCK = threading.Lock()
+_HUGE_TREE_ERROR_MARKERS = (
+    "XML_PARSE_HUGE",
+    "huge text node",
+    "AttValue length too long",
+)
+
+
+def _is_huge_tree_error(exc: etree.XMLSyntaxError) -> bool:
+    """Return True when `exc` reports an lxml/libxml2 parser resource limit."""
+    resource_limit_code = getattr(etree.ErrorTypes, "ERR_RESOURCE_LIMIT", None)
+    if resource_limit_code is not None and exc.code == resource_limit_code:
+        return True
+    message = str(exc)
+    return any(marker in message for marker in _HUGE_TREE_ERROR_MARKERS)
+
+
+def _load_docx_document(docx_file: str | IO[bytes]) -> Document:
+    """Load a DOCX document, opting into lxml huge_tree only when explicitly enabled."""
+    huge_tree = os.environ.get("UNSTRUCTURED_DOCX_HUGE_TREE", "").lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+    if huge_tree:
+        with _DOCX_PARSER_LOCK:
+            original_parser = docx_oxml_parser.oxml_parser
+            parser = etree.XMLParser(
+                remove_blank_text=True,
+                resolve_entities=False,
+                huge_tree=True,
+            )
+            parser.set_element_class_lookup(docx_oxml_parser.element_class_lookup)
+            docx_oxml_parser.oxml_parser = parser
+            try:
+                return docx.Document(docx_file)
+            finally:
+                docx_oxml_parser.oxml_parser = original_parser
+    try:
+        return docx.Document(docx_file)
+    except etree.XMLSyntaxError as exc:
+        if _is_huge_tree_error(exc):
+            exc.add_note(
+                "DOCX XML exceeded lxml's parser resource limit. "
+                "For trusted inputs only, you can set UNSTRUCTURED_DOCX_HUGE_TREE=1."
+            )
+        raise
 
 
 class DocxPartitionerOptions:
@@ -237,14 +317,20 @@ class DocxPartitionerOptions:
         file_path: str | None,
         include_page_breaks: bool,
         infer_table_structure: bool,
+        converted: bool = False,
         starting_page_number: int = 1,
         strategy: str | None = None,
         languages: list[str] | None = None,
         language_fallback: Callable[[str], list[str] | None] | None = None,
+        include_image_alt_text: bool = False,
+        skip_strikethrough: bool = False,
     ):
+        self._converted = converted
         self._file = file
         self._file_path = file_path
+        self._skip_strikethrough = skip_strikethrough
         self._include_page_breaks = include_page_breaks
+        self.include_image_alt_text = include_image_alt_text
         self._infer_table_structure = infer_table_structure
         self._strategy = strategy
         self._languages = languages
@@ -267,12 +353,24 @@ class DocxPartitionerOptions:
         """The python-docx `Document` object loaded from file or filename.
 
         Content python-docx would skip because a wrapper element encloses it is lifted into place
-        first; see `_unwrap_nested_content()`.
+        first; see `_unwrap_nested_content()`. A link stored as a field becomes a regular hyperlink;
+        see `_link_hyperlink_fields()`. A table row deleted with track changes on is removed; see
+        `_remove_deleted_rows()`. An equation is replaced with its text; see
+        `_render_equations()`. A page or column break between words becomes a line break; see
+        `_render_breaks_between_words()`.
         """
-        document = docx.Document(self._docx_file)
+        document = _load_docx_document(self._docx_file)
         for part in document.part.package.iter_parts():
             if isinstance(part, (DocumentPart, HeaderPart, FooterPart)):
+                _link_hyperlink_fields(part)
                 _unwrap_nested_content(part.element)
+                _remove_deleted_rows(part.element)
+                _render_legacy_form_fields(part.element)
+                if self._skip_strikethrough:
+                    _remove_struck_text(part.element)
+                _unwrap_ruby_base(part.element)
+                _render_equations(part.element)
+                _render_breaks_between_words(part.element)
         return document
 
     @cached_property
@@ -303,10 +401,13 @@ class DocxPartitionerOptions:
 
         User-specified `languages` when provided, otherwise detected from the document text.
         Falls back to ["eng"] when no languages are available.
+
+        `[""]` only leaves `metadata.languages` empty. The language is still detected here because
+        paragraphs in other languages would be classified by the rules for English otherwise.
         """
         detected_languages = detect_languages(
             text=self._document_text,
-            languages=self._languages,
+            languages=None if self._languages == [""] else self._languages,
             language_fallback=self._language_fallback,
         )
         return detected_languages if detected_languages is not None else ["eng"]
@@ -314,6 +415,28 @@ class DocxPartitionerOptions:
     @cached_property
     def last_modified(self) -> str | None:
         """The best last-modified date available, None if no sources are available."""
+        # -- Access the existing part directly: Document.core_properties creates one with the
+        # -- current time when it is absent, which is not the source document's modification date.
+        if not self._converted:
+            package = self.document.part.package
+            for relationship in (
+                RT.CORE_PROPERTIES,
+                "http://schemas.openxmlformats.org/officedocument/2006/relationships/"
+                "metadata/core-properties",
+            ):
+                try:
+                    part = package.part_related_by(relationship)
+                    if not isinstance(part, CorePropertiesPart):
+                        continue
+                    modified = part.core_properties.modified
+                except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+                    continue
+                if modified is not None:
+                    # Ignore the python-docx template date and sandboxed pandoc's epoch.
+                    timestamp = modified.isoformat(timespec="seconds")
+                    if timestamp not in ("2013-12-23T23:15:00+00:00", "1970-01-01T00:00:00+00:00"):
+                        return timestamp
+
         if not self._file_path:
             return None
 
@@ -374,7 +497,11 @@ class DocxPartitionerOptions:
     def _document_text(self) -> str:
         """The text of each body, table and text-box paragraph, used for language detection."""
         paragraphs = self.document.element.body.xpath(".//w:p[not(ancestor::w:txbxContent)]")
-        texts = (text for p in paragraphs for text in _iter_paragraph_texts(p))
+        texts = (
+            _paragraph_text(Paragraph(text_p, None))  # pyright: ignore[reportArgumentType]
+            for p in paragraphs
+            for text_p in _iter_with_text_box_paragraphs(p)
+        )
         return " ".join(text for text in texts if text.strip())
 
     @cached_property
@@ -392,8 +519,8 @@ class DocxPartitionerOptions:
             # document body
             "./w:body/w:p/w:r/w:lastRenderedPageBreak"
             " | ./w:body/w:p/w:hyperlink/w:r/w:lastRenderedPageBreak"
-            " | ./w:body/w:tbl/w:tr/w:tc/w:p/w:r/w:lastRenderedPageBreak"
-            " | ./w:body/w:tbl/w:tr/w:tc/w:p/w:hyperlink/w:r/w:lastRenderedPageBreak"
+            " | ./w:body/w:tbl//w:tc/w:p/w:r/w:lastRenderedPageBreak"
+            " | ./w:body/w:tbl//w:tc/w:p/w:hyperlink/w:r/w:lastRenderedPageBreak"
         )
 
         return bool(self.document.element.xpath(xpath))
@@ -439,6 +566,9 @@ class _DocxPartitioner:
         self._table_grid_cells_remaining = env_config.DOCX_TABLE_MAX_CELLS
         # -- paragraph-style name by style-id, see `._style_name()` --
         self._style_names: dict[str | None, str] = {}
+        # -- True right after a table whose last row is split across pages, see
+        # -- `_table_page_breaks()` --
+        self._follows_split_row = False
 
     @classmethod
     def iter_document_elements(cls, opts: DocxPartitionerOptions) -> Iterator[Element]:
@@ -532,6 +662,9 @@ class _DocxPartitioner:
         if self._is_list_item(paragraph):
             clean_text = clean_bullets(text).strip()
             if clean_text:
+                # -- measured from the end because the text can repeat the removed bullet --
+                start = len(text.rstrip()) - len(clean_text)
+                self._clip_links(metadata, start, len(clean_text))
                 yield ListItem(
                     text=self._prefix_label(label, clean_text, metadata),
                     metadata=metadata,
@@ -570,7 +703,28 @@ class _DocxPartitioner:
             ]
         return f"{label} {text}"
 
-    def _convert_table_to_html(self, table: DocxTable) -> str | None:
+    @staticmethod
+    def _clip_links(metadata: ElementMetadata, start: int, length: int) -> None:
+        """Make the links in `metadata` match text reduced to `length` characters from `start`.
+
+        A link that reaches outside the kept text loses those characters, and is removed when none
+        of its text is left.
+        """
+        if not metadata.links:
+            return
+        links: list[Link] = []
+        for link in metadata.links:
+            link_text, link_start = link["text"] or "", link["start_index"] - start
+            kept_text = link_text[max(0, -link_start) : max(0, length - link_start)]
+            if kept_text:
+                links.append(Link(text=kept_text, url=link["url"], start_index=max(0, link_start)))
+        metadata.links = links or None
+        metadata.link_texts = [link["text"] or "" for link in links] or None
+        metadata.link_urls = [link["url"] for link in links] or None
+
+    def _convert_table_to_html(
+        self, table: DocxTable, labels: Mapping[CT_P, str] | None = None
+    ) -> str | None:
         """HTML string version of `table`, or `None` when its layout-grid is too large.
 
         Example:
@@ -596,7 +750,11 @@ class _DocxPartitioner:
         `w:gridBefore`, `w:gridAfter` and `w:gridSpan` values, which a small document can set to
         millions, so `None` is returned once this document's tables exceed `DOCX_TABLE_MAX_CELLS`
         grid positions in total. The table's text is still extracted.
+
+        `labels` has the auto-numbering label of each paragraph that shows one, see
+        `_advance_table_numbering()`.
         """
+        labels = labels or {}
         try:
             n_grid_cells = sum(_row_grid_width(row) for row in table.rows)
         except Exception as e:
@@ -634,7 +792,7 @@ class _DocxPartitioner:
                 if isinstance(paragraph := block_item, Paragraph):
                     # -- all docx content is ultimately in a paragraph; a nested table contributes
                     # -- structure only
-                    yield paragraph.text
+                    yield from _iter_paragraph_texts(paragraph._p, labels.get(paragraph._p, ""))
                 elif isinstance(table := block_item, DocxTable):
                     # -- only the text matters, so visit each `tc` once rather than each grid
                     # -- position; a vMerge="continue" `tc` repeats the cell above it --
@@ -756,7 +914,8 @@ class _DocxPartitioner:
     def _header_footer_text(self, hdrftr: _Header | _Footer) -> str:
         """The text enclosed in `hdrftr` as a single string.
 
-        Each paragraph is included along with the text of each table cell. Empty text is omitted.
+        Each paragraph is included along with the text of each table cell and of each text box. The
+        text of a text box follows that of the paragraph it is anchored in. Empty text is omitted.
         Each paragraph text-item is separated by a newline ("\n") although note that a paragraph
         that contains a line-break will also include a newline representing that line-break, so
         newlines do not necessarily distinguish separate paragraphs.
@@ -785,7 +944,7 @@ class _DocxPartitioner:
                 return
             for block_item in block_items:
                 if isinstance(block_item, Paragraph):
-                    yield block_item.text.strip()
+                    yield from (text.strip() for text in _iter_paragraph_texts(block_item._p))
                 # -- can only be a Paragraph or Table so far but more types may come later --
                 elif isinstance(  # pyright: ignore[reportUnnecessaryIsInstance]
                     block_item, DocxTable
@@ -915,9 +1074,18 @@ class _DocxPartitioner:
                 return
 
             page_break = paragraph.rendered_page_breaks[0]
+            # -- python-docx looks only at the runs directly in the paragraph to tell whether there
+            # -- is content before or after the page-break, so it misses a hyperlink there --
+            lrpb = paragraph._p.lastRenderedPageBreaks[0]
 
             # -- preceding-fragment is None when first paragraph content is a page-break --
             preceding_paragraph_fragment = page_break.preceding_paragraph_fragment
+            if not preceding_paragraph_fragment and lrpb.xpath(
+                "./parent::w:r/preceding-sibling::w:hyperlink"
+            ):
+                preceding_paragraph_fragment = Paragraph(
+                    lrpb.preceding_fragment_p, paragraph._parent
+                )
             if preceding_paragraph_fragment:
                 yield preceding_paragraph_fragment
 
@@ -927,6 +1095,12 @@ class _DocxPartitioner:
             # -- probably quite rare (Word moves these to the start of the next paragraph) but
             # -- easier to check for it than prove it can't happen.
             following_paragraph_fragment = page_break.following_paragraph_fragment
+            if not following_paragraph_fragment and lrpb.xpath(
+                "./parent::w:r/following-sibling::w:hyperlink"
+            ):
+                following_paragraph_fragment = Paragraph(
+                    lrpb.following_fragment_p, paragraph._parent
+                )
             # -- the paragraph fragment following a page-break can itself contain another
             # -- page-break; this would also be quite rare, but it can happen so we just recurse
             # -- into the second fragment the same way we handled the original paragraph
@@ -937,6 +1111,9 @@ class _DocxPartitioner:
         # -- the text boxes anchored before the first rendered page-break, then those anchored
         # -- between it and the next one, and so on --
         text_boxes_by_page = iter(_text_boxes_by_page(paragraph._p))
+        # -- a page-break at the start of the text after a split table row is not a new page --
+        ignore_page_break = self._follows_split_row and _starts_with_page_break(paragraph._p)
+        self._follows_split_row = False
         for item in iter_paragraph_items(paragraph):
             if isinstance(item, Paragraph):
                 yield from self._classify_paragraph_to_element(item, label)
@@ -945,7 +1122,9 @@ class _DocxPartitioner:
                     label = ""
             else:
                 yield from self._iter_text_box_elements(paragraph, next(text_boxes_by_page, ()))
-                yield from self._opts.increment_page_number()
+                if not ignore_page_break:
+                    yield from self._opts.increment_page_number()
+                ignore_page_break = False
 
         yield from self._iter_text_box_elements(
             paragraph, itertools.chain.from_iterable(text_boxes_by_page)
@@ -987,15 +1166,29 @@ class _DocxPartitioner:
                 )
 
     def _iter_paragraph_emphasis(self, paragraph: Paragraph) -> Iterator[dict[str, str]]:
-        """Generate e.g. {"text": "MUST", "tag": "b"} for each emphasis in `paragraph`."""
-        for run in paragraph.runs:
-            text = run.text.strip() if run.text else ""
+        """Generate e.g. {"text": "MUST", "tag": "b"} for emphasis, including hyperlink runs.
+
+        The text of an inline shape goes between the text before and after it in the run that holds
+        it, see `_paragraph_text()`, so such a run is reported in parts.
+        """
+        p = paragraph._p
+        items = _PARAGRAPH_TEXT_XPATH(p, depth=_text_box_depth(p))
+        contents = _iter_run_contents(p, items, *_RUN_TEXT_TAGS)
+        for r, run_contents in itertools.groupby(contents, key=lambda e: e.getparent()):
+            text = "".join(str(e) for e in run_contents).strip()
             if not text:
                 continue
-            if run.bold:
-                yield {"text": text, "tag": "b"}
-            if run.italic:
-                yield {"text": text, "tag": "i"}
+            run = Run(r, paragraph)
+            for attribute, tag in (("bold", "b"), ("italic", "i")):
+                try:
+                    enabled = getattr(run, attribute)
+                except InvalidXmlError:
+                    # -- only a run directly in the paragraph --
+                    if r.getparent() is p:
+                        raise
+                    continue
+                if enabled:
+                    yield {"text": text, "tag": tag}
 
     def _iter_paragraph_images(self, paragraph: Paragraph) -> Iterator[Image]:
         """Generate `Image` element for each picture shape in `paragraph` when so configured."""
@@ -1105,16 +1298,22 @@ class _DocxPartitioner:
         # -- which need our help to get the page-breaks right.
         return
 
-    def _iter_table_element(self, table: DocxTable) -> Iterator[Table]:
-        """Generate zero-or-one Table element for a DOCX `w:tbl` XML element."""
-        self._advance_table_numbering(table, self._list_labels)
+    def _iter_table_element(self, table: DocxTable) -> Iterator[Table | PageBreak]:
+        """Generate a Table element for `table`, and a PageBreak for each page it starts."""
+        labels = self._advance_table_numbering(table, self._list_labels)
         # -- at present, we always generate exactly one Table element, but we might want
         # -- to skip, for example, an empty table.
         html_table = (
-            self._convert_table_to_html(table) if self._opts.infer_table_structure else None
+            self._convert_table_to_html(table, labels) if self._opts.infer_table_structure else None
         )
-        text_table = " ".join(self._iter_table_texts(table))
+        text_table = " ".join(self._iter_table_texts(table, labels))
         emphasized_text_contents, emphasized_text_tags = self._table_emphasis(table)
+        starts_new_page, page_break_count, self._follows_split_row = _table_page_breaks(
+            table._tbl, self._follows_split_row
+        )
+
+        if starts_new_page:
+            yield from self._opts.increment_page_number()
 
         yield Table(
             text_table,
@@ -1129,50 +1328,101 @@ class _DocxPartitioner:
             ),
         )
 
-    def _advance_table_numbering(self, table: DocxTable, list_labels: _ListLabels) -> None:
+        # -- a table has the number of the page it starts on, what follows it is on the last one --
+        for _ in range(page_break_count):
+            yield from self._opts.increment_page_number()
+
+    def _advance_table_numbering(
+        self, table: DocxTable, list_labels: _ListLabels
+    ) -> dict[CT_P, str]:
         """Advance `list_labels` for each numbered paragraph in `table`, in document order.
 
-        Table text is not labeled, but Word counts its numbered paragraphs like any other.
-        `list_labels` holds the counters of the body, or of the text box the table is in.
+        Word counts the numbered paragraphs of a table like any other. `list_labels` holds the
+        counters of the body, or of the text box the table is in.
+
+        Returns the label of each paragraph that shows one, including those of nested tables. An
+        empty numbered paragraph gives no label when its cell has other text, like one in the body,
+        which gives no element. In a cell without text, such as one that only numbers its row, the
+        label is all there is to see.
         """
-        for row in table.rows:
-            for tc in row._tr.tc_lst:
-                if tc.vMerge == "continue":
-                    continue
-                for block_item in _Cell(tc, table).iter_inner_content():
-                    if isinstance(block_item, Paragraph):
-                        list_labels.label(block_item)
-                    else:
-                        self._advance_table_numbering(block_item, list_labels)
+        labels: dict[CT_P, str] = {}
+
+        def number_cells(table: DocxTable) -> bool:
+            """Add the labels of `table` to `labels`. True when one of its cells has text.
+
+            Text is what `_iter_table_texts()` generates. A nested table reports whether it has any,
+            so no paragraph is read again for each cell around it.
+            """
+            table_has_text = False
+            for row in table.rows:
+                for tc in row._tr.tc_lst:
+                    if tc.vMerge == "continue":
+                        continue
+                    cell_has_text = False
+                    labels_of_empty: dict[CT_P, str] = {}
+                    for block_item in _Cell(tc, table).iter_inner_content():
+                        if not isinstance(block_item, Paragraph):
+                            cell_has_text = number_cells(block_item) or cell_has_text
+                            continue
+                        p, label = block_item._p, list_labels.label(block_item)
+                        if cell_has_text and not label:
+                            continue
+                        text, *text_box_texts = (t.strip() for t in _iter_paragraph_texts(p))
+                        cell_has_text = cell_has_text or bool(text) or any(text_box_texts)
+                        if label:
+                            (labels if text else labels_of_empty)[p] = label
+                    if not cell_has_text:
+                        labels.update(labels_of_empty)
+                    table_has_text = table_has_text or cell_has_text
+            return table_has_text
+
+        number_cells(table)
+        return labels
 
     def _iter_table_emphasis(self, table: DocxTable) -> Iterator[dict[str, str]]:
         """Generate e.g. {"text": "word", "tag": "b"} for each emphasis in `table`.
 
         Each cell is visited once, like `._iter_table_texts()`, rather than once per layout-grid
-        position it spans. A paragraph whose formatting cannot be read (e.g. a `w:b` value that is
-        not a boolean) contributes no emphasis, and the rest of the table is unaffected.
+        position it spans. Nested tables and text boxes are visited in document order, just like
+        their text.
+        A paragraph whose formatting cannot be read (e.g. a `w:b` value that is not a boolean)
+        contributes no emphasis, and the rest of the table is unaffected.
         """
         for row in table.rows:
             for tc in row._tr.tc_lst:
                 # -- vMerge="continue" indicates a spanned cell in a vertical merge --
                 if tc.vMerge == "continue":
                     continue
-                for paragraph in _Cell(tc, table).paragraphs:
-                    # -- collect the paragraph's emphasis before yielding any, so a failure part
-                    # -- way through drops the whole paragraph and leaves no partial entries --
-                    try:
-                        emphases = list(self._iter_paragraph_emphasis(paragraph))
-                    except Exception as e:
-                        logging.warning(f"Skipping emphasis of a DOCX table paragraph due to: {e}")
+                for block_item in _Cell(tc, table).iter_inner_content():
+                    if isinstance(block_item, DocxTable):
+                        yield from self._iter_table_emphasis(block_item)
                         continue
-                    yield from emphases
+                    for p in _iter_with_text_box_paragraphs(block_item._p):
+                        # -- collect the paragraph's emphasis before yielding any, so a failure part
+                        # -- way through drops the whole paragraph and leaves no partial entries --
+                        try:
+                            emphases = list(
+                                self._iter_paragraph_emphasis(Paragraph(p, block_item._parent))
+                            )
+                        except Exception as e:
+                            logging.warning(
+                                f"Skipping emphasis of a DOCX table paragraph due to: {e}"
+                            )
+                            continue
+                        yield from emphases
 
-    def _iter_table_texts(self, table: DocxTable) -> Iterator[str]:
+    def _iter_table_texts(
+        self, table: DocxTable, labels: Mapping[CT_P, str] | None = None
+    ) -> Iterator[str]:
         """Generate text of each cell in `table` stripped of leading and trailing whitespace.
 
         Nested tables are recursed into and their text contributes to the output in depth-first
         pre-order. Empty strings due to empty or whitespace-only cells are dropped.
+
+        `labels` has the auto-numbering label of each paragraph that shows one, see
+        `_advance_table_numbering()`.
         """
+        labels = labels or {}
 
         def iter_cell_texts(cell: _Cell) -> Iterator[str]:
             """Generate each text item in `cell` stripped of leading and trailing whitespace.
@@ -1181,12 +1431,14 @@ class _DocxPartitioner:
             """
             for block_item in cell.iter_inner_content():
                 if isinstance(block_item, Paragraph):
-                    yield block_item.text.strip()
+                    label = labels.get(block_item._p, "")
+                    texts = _iter_paragraph_texts(block_item._p, label)
+                    yield from (text.strip() for text in texts)
                 # -- can only be a Paragraph or Table so far but more types may come later --
                 elif isinstance(  # pyright: ignore[reportUnnecessaryIsInstance]
                     block_item, DocxTable
                 ):
-                    yield from self._iter_table_texts(block_item)
+                    yield from self._iter_table_texts(block_item, labels)
 
         for row in table.rows:
             tr = row._tr
@@ -1213,15 +1465,15 @@ class _DocxPartitioner:
             Word uses hyperlinks for internal "jumps" within the document, as well as for web and
             other external locations. Only generate the external ones.
             """
+            p = paragraph._p
             offset = 0
-            for item in paragraph.iter_inner_content():
-                if isinstance(item, Run):
-                    offset += len(item.text)
-                elif isinstance(item, Hyperlink):  # pyright: ignore[reportUnnecessaryIsInstance]
-                    text = item.text
-                    url = item.url
-                    start_index = offset
-                    offset += len(text)
+            # -- the items that make up `_paragraph_text()`, so the offsets fit that text --
+            for e in _PARAGRAPH_TEXT_XPATH(p, depth=_text_box_depth(p)):
+                text = e.text
+                start_index = offset
+                offset += len(text)
+                if isinstance(e, CT_Hyperlink):
+                    url = Hyperlink(e, paragraph).url
                     # -- docx hyperlinks include "internal" links, like a table-of-contents
                     # -- (TOC) entry has a jump to the named heading in the document (e.g.
                     # -- '#_Toc147925734'. Such links have a fragment but not an address
@@ -1387,6 +1639,189 @@ _UNWRAPPED_TAGS = frozenset(
     _W + tag for tag in ("ins", "moveTo", "customXml", "smartTag", "fldSimple", "dir", "bdo")
 )
 
+# -- what can hold the runs of a field that python-docx or `_unwrap_nested_content()` gets to --
+_FIELD_PARENT_TAGS = _UNWRAPPED_TAGS | {_W + "p", _W + "sdtContent"}
+
+# -- each match is (quoted, bare); a quoted argument can hold an escaped quote or backslash --
+_FIELD_TOKEN_RE = re.compile(r'"((?:[^"\\]|\\.)*)"?|([^\s"]+)')
+
+_UNLINKABLE_CONTENT_XPATH = etree.XPath(
+    "boolean(.//w:hyperlink | .//w:txbxContent | .//w:drawing | .//w:pict)", namespaces=nsmap
+)
+
+
+def _link_hyperlink_fields(part: DocumentPart | HeaderPart | FooterPart) -> None:
+    """Turn each link stored as a `HYPERLINK` field into a `w:hyperlink`, in place.
+
+    Word reads a link from either form, but python-docx only knows `w:hyperlink`, so the URL of a
+    field was lost. A field is a `w:fldSimple` element or, as Word writes it, a series of runs: a
+    "begin" mark, the instruction, a "separate" mark, the text of the link and an "end" mark.
+
+    A field stays as it is when it is a jump within the document, when it does not end in the same
+    paragraph, when it is inside or around another link, or when it holds a text box or a picture.
+    A picture partitioner looks for pictures in `paragraph.runs`, which leaves out the runs of a
+    link. A field written as runs also stays as it is when it holds another field. So does a field
+    in a paragraph with a rendered page-break, because python-docx looks only at the runs directly
+    in the paragraph to tell whether there is text before or after the break.
+    """
+    root = part.element
+    split_paragraphs = {
+        next(e.iterancestors(_W + "p"), None) for e in root.iter(_W + "lastRenderedPageBreak")
+    }
+
+    def is_split(e: etree._Element) -> bool:
+        return next(e.iterancestors(_W + "p"), None) in split_paragraphs
+
+    for field in root.xpath(".//w:fldSimple"):
+        if not is_split(field):
+            _link_field_result(part, field.get(_W + "instr") or "", list(field))
+    for begin in root.xpath('.//w:r[w:fldChar/@w:fldCharType="begin"]'):
+        if begin.getparent().tag not in _FIELD_PARENT_TAGS or is_split(begin):
+            continue
+        if field := _read_complex_field(begin):
+            _link_field_result(part, *field)
+
+
+def _read_complex_field(begin: etree._Element) -> tuple[str, list[etree._Element]] | None:
+    """The instruction and the result of the field that starts in the run `begin`.
+
+    `None` when its marks are not in sibling runs of their own or another field starts inside it.
+    """
+    instruction: list[str] = []
+    result: list[etree._Element] | None = None
+    for e in itertools.chain([begin], begin.itersiblings()):
+        if e.tag in (_W + "del", _W + "moveFrom"):
+            continue
+        marks = [mark.get(_W + "fldCharType") for mark in e.iter(_W + "fldChar")]
+        if marks:
+            if len(marks) > 1 or e.tag != _W + "r" or (marks[0] == "begin" and e is not begin):
+                return None
+            if marks[0] == "separate":
+                result = []
+                continue
+            if marks[0] == "end":
+                return "".join(instruction), result or []
+        if result is None:
+            instruction.extend(text.text or "" for text in e.iter(_W + "instrText"))
+        else:
+            result.append(e)
+    return None
+
+
+def _link_field_result(
+    part: DocumentPart | HeaderPart | FooterPart, instruction: str, result: list[etree._Element]
+) -> None:
+    """Enclose `result` in a `w:hyperlink` when `instruction` is a link to an external address."""
+    target = _parse_hyperlink_instruction(instruction)
+    if target is None or not result:
+        return
+    if any(e.tag == _W + "hyperlink" or _UNLINKABLE_CONTENT_XPATH(e) for e in result):
+        return
+    if next(result[0].iterancestors(_W + "hyperlink"), None) is not None:
+        return
+    address, fragment = target
+    # -- `part.relate_to()` looks at every relationship of the part to find a free id, which is slow
+    # -- when it holds thousands of links --
+    r_id = f"field:{address}"
+    if r_id not in part.rels:
+        part.rels.add_relationship(RT.HYPERLINK, address, r_id, is_external=True)
+    hyperlink = OxmlElement("w:hyperlink")
+    hyperlink.set(qn("r:id"), r_id)
+    if fragment:
+        hyperlink.set(qn("w:anchor"), fragment)
+    result[0].addprevious(hyperlink)
+    hyperlink.extend(result)
+
+
+def _parse_hyperlink_instruction(instruction: str) -> tuple[str, str] | None:
+    r"""The (address, fragment) in e.g. ` HYPERLINK "https://a.com/b" \l "part-2" \o "A tip" `.
+
+    `None` for any other field and for a link with no address, which is a jump in the document.
+    """
+    tokens = iter(_FIELD_TOKEN_RE.findall(instruction))
+    if next(tokens, ("", ""))[1].upper() != "HYPERLINK":
+        return None
+    address = fragment = ""
+    for quoted, bare in tokens:
+        if bare.startswith("\\"):
+            # -- of the switches, only these are followed by a value. The last three format the
+            # -- result of any field: Word's Insert Field dialog adds `\* MERGEFORMAT`. --
+            if (switch := bare[1:].lower()) in ("l", "o", "t", "*", "#", "@"):
+                value = "".join(next(tokens, ("", "")))
+                fragment = value if switch == "l" else fragment
+        elif not address:
+            address = re.sub(r'\\([\\"])', r"\1", quoted) or bare
+    return (address, fragment) if address else None
+
+
+def _render_legacy_form_fields(root: BaseOxmlElement) -> None:
+    """Expose an uncached check box or drop-down list at its position in the surrounding text."""
+    for settings in root.xpath(
+        './/w:r/w:fldChar[@w:fldCharType="begin"]/w:ffData/*[self::w:checkBox or self::w:ddList]'
+    ):
+        begin = settings.getparent().getparent()
+        is_checkbox = settings.tag == _W + "checkBox"
+        if not _is_uncached_form_field(begin, "FORMCHECKBOX" if is_checkbox else "FORMDROPDOWN"):
+            continue
+        marker = etree.Element(_W + "t")
+        marker.text = _checkbox_mark(settings) if is_checkbox else _selected_item(settings)
+        begin.addnext(marker)
+
+
+def _checkbox_mark(checkbox: etree._Element) -> str:
+    """The state of a legacy check box as a character."""
+    # Word uses the default only when the user has not set a current state.
+    state = checkbox.find(_W + "checked")
+    if state is None:
+        state = checkbox.find(_W + "default")
+    checked = state is not None and state.get(_W + "val") not in _OFF_VALUES
+    return "☒" if checked else "☐"
+
+
+def _selected_item(dropdown: etree._Element) -> str:
+    """The item a legacy drop-down list shows.
+
+    That is the one the user selected, else the default one and without either the first one. As in
+    ISO/IEC 29500-1, an index that is not in the list is ignored.
+    """
+    items = [item.get(_W + "val") or "" for item in dropdown.findall(_W + "listEntry")]
+    for tag in ("result", "default"):
+        selection = dropdown.find(_W + tag)
+        index = "" if selection is None else selection.get(_W + "val") or ""
+        # -- `int()` raises on thousands of digits --
+        if index.isdecimal() and len(index) < 10 and int(index) < len(items):
+            return items[int(index)]
+    return items[0] if items else ""
+
+
+def _is_uncached_form_field(begin: etree._Element, field_type: str) -> bool:
+    """Check the instruction and existing result up to the end of this complex field."""
+
+    def following_tokens() -> Iterator[etree._Element]:
+        yield from begin.itersiblings()
+        for sibling in begin.getparent().itersiblings():
+            tokens = etree.iterwalk(sibling, events=("start",))
+            for _, token in tokens:
+                if token.tag in (_W + "del", _W + "moveFrom"):
+                    tokens.skip_subtree()
+                else:
+                    yield token
+
+    instructions = []
+    for token in following_tokens():
+        if token.tag == _W + "instrText":
+            instructions.append(token.text or "")
+        elif token.tag == _W + "t" and (token.text or "").strip():
+            return False
+        elif token.tag == _W + "fldChar":
+            kind = token.get(_W + "fldCharType")
+            if kind == "begin":
+                return False
+            if kind == "end":
+                instruction = "".join(instructions).split()
+                return bool(instruction) and instruction[0].upper() == field_type
+    return False
+
 
 def _unwrap_nested_content(root: BaseOxmlElement) -> None:
     """Replace each wrapper element under `root` with its content, in place.
@@ -1422,6 +1857,331 @@ def _unwrap_nested_content(root: BaseOxmlElement) -> None:
         parent[index : index + 1] = children
 
 
+def _remove_deleted_rows(root: BaseOxmlElement) -> None:
+    """Remove each table row that was deleted with track changes on, in place.
+
+    Word keeps such a row until the change is accepted and marks it with a `w:del` in its row
+    properties. python-docx skips the deleted text in its cells but not the row, which would be read
+    as an empty one. A table whose rows were all deleted is removed with them.
+    """
+    tables: dict[etree._Element, None] = {}
+    for tr in root.xpath(".//w:tr[w:trPr/w:del]"):
+        _start_vertical_merges_in_next_row(tr)
+        tbl = tr.getparent()
+        tbl.remove(tr)
+        tables[tbl] = None
+    for tbl in tables:
+        if tbl.tag == _W + "tbl" and tbl.find(_W + "tr") is None:
+            tbl.getparent().remove(tbl)
+
+
+def _start_vertical_merges_in_next_row(tr: CT_Row) -> None:
+    """Make each vertical merge that starts in `tr` start in the row below, in place.
+
+    Without its first row the rest of the merge would be read as part of the cell above it.
+    """
+
+    def cells_with_offset(tr: CT_Row) -> Iterator[tuple[int, CT_Tc]]:
+        offset = tr.grid_before
+        for tc in tr.tc_lst:
+            yield offset, tc
+            offset += max(tc.grid_span, 1)
+
+    next_tr = next(tr.itersiblings(_W + "tr"), None)
+    if next_tr is None:
+        return
+    try:
+        starts = {offset for offset, tc in cells_with_offset(tr) if tc.vMerge == "restart"}
+        for offset, tc in cells_with_offset(next_tr) if starts else ():
+            if offset in starts and tc.vMerge == "continue":
+                tc.vMerge = "restart"
+    except Exception as e:
+        # -- e.g. a `w:gridSpan` value that is not a number --
+        logging.warning(f"Leaving the vertical merges of a deleted DOCX table row as is: {e}")
+
+
+def _unwrap_ruby_base(root: BaseOxmlElement) -> None:
+    """Keep the visible base of East Asian ruby text where python-docx can read it.
+
+    A run's ``w:ruby`` contains pronunciation in ``w:rt`` and the corresponding document
+    text in ``w:rubyBase``. python-docx ignores both. Lift the base runs' content into the
+    enclosing run, retaining inline text, tabs and breaks without duplicating pronunciation.
+    The enclosing run's formatting applies; separate base-run formatting is not resolved.
+    """
+    for ruby in reversed(list(root.iter(_W + "ruby"))):
+        parent = ruby.getparent()
+        base = ruby.find(_W + "rubyBase")
+        if parent is None or base is None:
+            continue
+        children = [
+            child for run in base.findall(_W + "r") for child in run if child.tag != _W + "rPr"
+        ]
+        index = parent.index(ruby)
+        parent[index : index + 1] = children
+
+
+def _render_equations(root: BaseOxmlElement) -> None:
+    """Replace each equation in a paragraph with a run that holds it as LaTeX.
+
+    Word stores an equation as `m:oMath` beside the runs of its paragraph, and a display equation
+    as one or more `m:oMath` in an `m:oMathPara`. python-docx skips both.
+    """
+    for math in list(root.iter(qn("m:oMathPara"), qn("m:oMath"))):
+        parent = math.getparent()
+        if parent is None or parent.tag not in (qn("w:p"), qn("w:hyperlink")):
+            continue
+        equations = [math] if math.tag == qn("m:oMath") else math.findall(qn("m:oMath"))
+        run = OxmlElement("w:r")
+        run.text = "\n".join(_latex(equation) for equation in equations)
+        parent.replace(math, run)
+
+
+def _render_breaks_between_words(root: BaseOxmlElement) -> None:
+    """Turn a page or column break into a line break where it would otherwise join two words.
+
+    python-docx reads a line break as a newline but a page or column break as nothing. The words
+    are apart already where the paragraph is split into elements, which happens only in the document
+    body: at a rendered page-break in a run, or after a hyperlink that contains one.
+    """
+    breaks = root.xpath('.//w:r/w:br[@w:type="page" or @w:type="column"]')
+    # -- A break in nested shapes is in several paragraphs. Only the outermost one whose text has it
+    # -- is read, so that one decides. It comes before the paragraphs in it. --
+    decided: set[BaseOxmlElement] = set()
+    for p in dict.fromkeys(p for br in breaks for p in br.xpath("ancestor::w:p")):
+        is_in_body = p.getparent().tag == qn("w:body")
+        # -- the items that make up the text of `p`, in order, see `_paragraph_text()` --
+        items = _PARAGRAPH_TEXT_XPATH(p, depth=_text_box_depth(p))
+        # -- the last break since the last character, when that character is part of a word --
+        after_word, break_ = False, None
+        page_break_in_link = None
+        for e in _iter_run_contents(p, items, *_RUN_TEXT_TAGS, qn("w:lastRenderedPageBreak")):
+            if page_break_in_link is not None and page_break_in_link not in e.iterancestors():
+                after_word, break_, page_break_in_link = False, None, None
+            if e.tag == qn("w:lastRenderedPageBreak"):
+                parent = e.getparent().getparent()
+                if is_in_body and parent is p:
+                    after_word, break_ = False, None
+                elif is_in_body and parent.tag == qn("w:hyperlink") and parent.getparent() is p:
+                    page_break_in_link = parent
+            elif text := str(e):
+                if break_ is not None and not text[0].isspace():
+                    del break_.attrib[qn("w:type")]
+                after_word, break_ = not text[-1].isspace(), None
+            elif e.tag == qn("w:br") and e not in decided:
+                decided.add(e)
+                if after_word:
+                    break_ = e
+
+
+_LATEX_ESCAPES = str.maketrans(
+    {
+        "\\": "\\backslash ",
+        "^": "\\text{\\textasciicircum}",
+        "~": "\\sim ",
+        **{char: f"\\{char}" for char in "{}%#&_$"},
+    }
+)
+
+_LATEX_FUNCTIONS = frozenset(
+    [
+        "arccos",
+        "arcsin",
+        "arctan",
+        "arg",
+        "cos",
+        "cosh",
+        "cot",
+        "coth",
+        "csc",
+        "deg",
+        "det",
+        "dim",
+        "exp",
+        "gcd",
+        "hom",
+        "inf",
+        "ker",
+        "lg",
+        "lim",
+        "liminf",
+        "limsup",
+        "ln",
+        "log",
+        "max",
+        "min",
+        "Pr",
+        "sec",
+        "sin",
+        "sinh",
+        "sup",
+        "tan",
+        "tanh",
+    ]
+)
+
+_LATEX_ACCENTS = {
+    "\u0300": "grave",
+    "\u0301": "acute",
+    "\u0302": "hat",
+    "\u0303": "tilde",
+    "\u0304": "bar",
+    "\u0305": "overline",
+    "\u0306": "breve",
+    "\u0307": "dot",
+    "\u0308": "ddot",
+    "\u030a": "mathring",
+    "\u030c": "check",
+    "\u20d6": "overleftarrow",
+    "\u20d7": "vec",
+    "\u20db": "dddot",
+    "\u20e1": "overleftrightarrow",
+    "\u20ee": "underleftarrow",
+    "\u20ef": "underrightarrow",
+    # -- LibreOffice and pandoc write these in place of the combining mark --
+    "`": "grave",
+    "´": "acute",
+    "^": "hat",
+    "~": "tilde",
+    "‾": "bar",
+    "˘": "breve",
+    "˙": "dot",
+    "¨": "ddot",
+    "ˇ": "check",
+}
+
+_LATEX_GROUP_CHARS = {
+    ("⏟", "bot"): "underbrace",
+    ("⏞", "top"): "overbrace",
+    ("→", "bot"): "underrightarrow",
+    ("→", "top"): "overrightarrow",
+    ("←", "bot"): "underleftarrow",
+    ("←", "top"): "overleftarrow",
+    ("↔", "bot"): "underleftrightarrow",
+    ("↔", "top"): "overleftrightarrow",
+}
+
+
+def _latex(e: etree._Element) -> str:
+    """The LaTeX of Office Math element `e`, with each symbol kept as the character Word stores.
+
+    An element that has no LaTeX form here, such as a box, gives the content of its children.
+    """
+    tag = e.tag.rpartition("}")[2] if isinstance(e.tag, str) else ""
+
+    def args(name: str) -> list[str]:
+        return [_latex(child) for child in e.findall(qn(f"m:{name}"))]
+
+    def arg(name: str) -> str:
+        return "".join(args(name))
+
+    def prop(name: str, default: str) -> str:
+        """The value of property `name` of `e`. Word leaves out one that has its default value."""
+        value = e.find(f"{qn(f'm:{tag}Pr')}/{qn(f'm:{name}')}")
+        return default if value is None else value.get(qn("m:val"), "")
+
+    def with_scripts(base: str, sub: str = "", sup: str = "") -> str:
+        # -- LaTeX rejects a second script on the same base --
+        base = f"{{{base}}}" if "_" in base or "^" in base else base or "{}"
+        return base + (f"_{{{sub}}}" if sub else "") + (f"^{{{sup}}}" if sup else "")
+
+    def is_brace(base: str) -> bool:
+        """True when `base`, the LaTeX of `m:e`, is a brace without a label, and nothing else."""
+        content = [c for c in e.iterfind(f"{qn('m:e')}/*") if not c.tag.endswith("Pr")]
+        if len(content) != 1 or not base.startswith(("\\underbrace{", "\\overbrace{")):
+            return False
+        limit = content[0].find(qn("m:lim"))
+        return content[0].tag == qn("m:groupChr") or (
+            limit is not None and "".join(limit.itertext()).strip() in ("⏟", "⏞")
+        )
+
+    # -- a tracked deletion of the structure itself, where the runs in it are deleted too --
+    if e.find(f"{qn(f'm:{tag}Pr')}/{qn('m:ctrlPr')}/{qn('w:del')}") is not None:
+        return ""
+
+    match tag:
+        case "t":
+            text = e.text or ""
+            ancestors = [a.tag for a in e.iterancestors() if a.tag != qn("w:ins")]
+            if text.strip() in _LATEX_FUNCTIONS and qn("m:fName") in ancestors:
+                return f"\\{text.strip()}"
+            text = text.translate(_LATEX_ESCAPES)
+            # -- `&` in a row of an equation array is an alignment point, as it is in LaTeX --
+            is_row_text = ancestors[:3] == [qn("m:r"), qn("m:e"), qn("m:eqArr")]
+            return text.replace("\\&", "&") if is_row_text else text
+        case "br":
+            return "\n"
+        case "del" | "moveFrom":  # -- tracked deletions, unread here as in the paragraph --
+            return ""
+        case "f" if prop("type", "bar") == "noBar":
+            return f"{{{arg('num')} \\atop {arg('den')}}}"
+        case "f":
+            return f"\\frac{{{arg('num')}}}{{{arg('den')}}}"
+        case "rad":
+            hide_degree = e.find(f"{qn('m:radPr')}/{qn('m:degHide')}")
+            degree_hidden = (
+                hide_degree is not None and hide_degree.get(qn("m:val")) not in _OFF_VALUES
+            )
+            degree = "" if degree_hidden else arg("deg")
+            degree = f"{{{degree}}}" if "]" in degree else degree
+            return "\\sqrt" + (f"[{degree}]" if degree else "") + f"{{{arg('e')}}}"
+        case "sSub" | "sSup" | "sSubSup":
+            return with_scripts(arg("e"), arg("sub"), arg("sup"))
+        case "sPre":
+            return with_scripts("", arg("sub"), arg("sup")) + arg("e")
+        case "limLow" | "limUpp":
+            base, limit = arg("e"), arg("lim")
+            script, brace, stack = ("_", "⏟", "under") if tag == "limLow" else ("^", "⏞", "over")
+            if not limit:
+                return base
+            if limit == brace:
+                return f"\\{stack}brace{{{base}}}"
+            # -- the limit of an operator and the label of a brace are scripts on the command --
+            if base[:1] == "\\" and base[1:] in _LATEX_FUNCTIONS or is_brace(base):
+                return f"{base}{script}{{{limit}}}"
+            return f"\\{stack}set{{{limit}}}{{{base}}}"
+        case "nary":
+            # -- a hidden limit can still hold content --
+            sub, sup = (
+                arg(name) if prop(f"{name}Hide", "0") in _OFF_VALUES else ""
+                for name in ("sub", "sup")
+            )
+            return with_scripts(prop("chr", "∫"), sub, sup) + f" {arg('e')}"
+        case "func":
+            return f"{arg('fName')} {arg('e')}"
+        case "d":
+            begin, separator, end = (
+                prop(name, default).translate(_LATEX_ESCAPES)
+                for name, default in (("begChr", "("), ("sepChr", "|"), ("endChr", ")"))
+            )
+            return begin + separator.join(args("e")) + end
+        case "acc":
+            char = prop("chr", "\u0302")
+            if not char:
+                return arg("e")
+            command = _LATEX_ACCENTS.get(char, f"overset{{{char.translate(_LATEX_ESCAPES)}}}")
+            return f"\\{command}{{{arg('e')}}}"
+        case "groupChr":
+            char, position = prop("chr", "⏟"), prop("pos", "bot")
+            if not char:
+                return arg("e")
+            stack = "overset" if position == "top" else "underset"
+            stack += f"{{{char.translate(_LATEX_ESCAPES)}}}"
+            command = _LATEX_GROUP_CHARS.get((char, position), stack)
+            return f"\\{command}{{{arg('e')}}}"
+        case "phant" if prop("show", "1") in ("0", "off", "false"):
+            return ""
+        case "bar":
+            line = "overline" if prop("pos", "bot") == "top" else "underline"
+            return f"\\{line}{{{arg('e')}}}"
+        case "m" | "eqArr":
+            environment, rows = ("matrix", args("mr")) if tag == "m" else ("aligned", args("e"))
+            return f"\\begin{{{environment}}}" + " \\\\ ".join(rows) + f"\\end{{{environment}}}"
+        case "mr":
+            return " & ".join(args("e"))
+        case _:
+            return "".join(_latex(child) for child in e)
+
+
 def _content_control_children(sdt: BaseOxmlElement) -> list[BaseOxmlElement] | None:
     """The elements to put in place of content control `sdt`, or None to leave it as it is.
 
@@ -1445,6 +2205,23 @@ def _content_control_children(sdt: BaseOxmlElement) -> list[BaseOxmlElement] | N
 # ================================================================================================
 
 
+def _remove_struck_text(root: Any) -> None:
+    """Remove explicitly struck run text while retaining structural and drawing content."""
+    text_tags = {
+        qn(tag) for tag in ("w:t", "w:tab", "w:ptab", "w:cr", "w:noBreakHyphen", "w:softHyphen")
+    }
+    for run in root.xpath(".//w:r[w:rPr/w:strike or w:rPr/w:dstrike]"):
+        marks = run.xpath("./w:rPr/w:strike | ./w:rPr/w:dstrike")
+        if not any(mark.get(qn("w:val"), "true") in ("true", "1", "on") for mark in marks):
+            continue
+        for child in list(run):
+            line_break = child.tag == qn("w:br") and child.get(qn("w:type"), "textWrapping") == (
+                "textWrapping"
+            )
+            if child.tag in text_tags or line_break:
+                run.remove(child)
+
+
 def _paragraph_text(paragraph: Paragraph) -> str:
     """The text of `paragraph` that becomes element text: its runs, hyperlinks and inline runs.
 
@@ -1455,15 +2232,54 @@ def _paragraph_text(paragraph: Paragraph) -> str:
     not read.
     """
     p = paragraph._p
-    return "".join(e.text for e in _PARAGRAPH_TEXT_XPATH(p, depth=_text_box_depth(p)))
+    items = _PARAGRAPH_TEXT_XPATH(p, depth=_text_box_depth(p))
+    return "".join(str(e) for e in _iter_run_contents(p, items, *_RUN_TEXT_TAGS))
 
 
-def _iter_paragraph_texts(p: CT_P) -> Iterator[str]:
-    """Generate the text of `p`, then that of each paragraph in the text boxes anchored in it."""
-    yield _paragraph_text(Paragraph(p, None))  # pyright: ignore[reportArgumentType]
+# -- the children of a run that python-docx reads as text, a page or column break as "" --
+_RUN_TEXT_TAGS = tuple(
+    qn(tag) for tag in ("w:t", "w:tab", "w:ptab", "w:br", "w:cr", "w:noBreakHyphen")
+)
+
+
+def _iter_run_contents(
+    p: CT_P, items: Iterable[BaseOxmlElement], *tags: str
+) -> Iterator[BaseOxmlElement]:
+    """Generate each child with one of `tags` of the runs and hyperlinks `items`, in reading order.
+
+    A run can have text or a break before and after an inline shape in it, so the text of the shape
+    goes between them.
+    """
+    runs = {r for item in items for r in item.xpath("self::w:r | w:r")}
+    return (e for e in p.iter(*tags) if e.getparent() in runs)
+
+
+def _iter_paragraph_texts(p: CT_P, label: str = "") -> Iterator[str]:
+    """Generate the text of `p`, then that of each paragraph in the text boxes anchored in it.
+
+    It is the text of `_paragraph_text()`, with a space added where the text of an inline shape
+    would otherwise join the word before or after it. `label`, the auto-numbering label of `p` when
+    it shows one, goes in front of the text of `p` only.
+    """
+    for paragraph in _iter_with_text_box_paragraphs(p):
+        items = _PARAGRAPH_TEXT_XPATH(paragraph, depth=_text_box_depth(paragraph))
+        contents = (e for e in _iter_run_contents(paragraph, items, *_RUN_TEXT_TAGS) if str(e))
+        text = ""
+        # -- the paragraphs of an inline shape are its own --
+        for _, part in itertools.groupby(contents, key=lambda e: next(e.iterancestors(qn("w:p")))):
+            part_text = "".join(str(e) for e in part)
+            joins_words = text and not (text[-1].isspace() or part_text[0].isspace())
+            text += f" {part_text}" if joins_words else part_text
+        yield f"{label} {text.strip()}" if label else text
+        label = ""
+
+
+def _iter_with_text_box_paragraphs(p: CT_P) -> Iterator[CT_P]:
+    """Generate `p`, then each paragraph in the text boxes anchored in it, in document order."""
+    yield p
     for text_box in _text_boxes(p):
         for text_box_p in text_box.iterchildren(qn("w:p")):
-            yield from _iter_paragraph_texts(text_box_p)
+            yield from _iter_with_text_box_paragraphs(text_box_p)
 
 
 def _text_boxes(p: CT_P) -> list[etree._Element]:
@@ -1604,13 +2420,19 @@ class _ListLabels:
             self._numbering = None
         self._nums: dict[str, Any] = {}
         self._abstracts: dict[str, Any] = {}
+        self._abstract_ids_by_style: dict[str, str] = {}
+        self._abstract_ids_of_styles: dict[str, str | None] = {}
         if self._numbering is not None:
             for num in self._numbering.findall(qn("w:num")):
                 self._nums.setdefault(num.get(qn("w:numId")), num)
             for abstract in self._numbering.findall(qn("w:abstractNum")):
-                self._abstracts.setdefault(abstract.get(qn("w:abstractNumId")), abstract)
+                abstract_id = abstract.get(qn("w:abstractNumId"))
+                self._abstracts.setdefault(abstract_id, abstract)
+                if style_id := self._val(abstract, "w:styleLink"):
+                    self._abstract_ids_by_style.setdefault(style_id, abstract_id)
         self._levels: dict[tuple[str, int], Any | None] = {}
         self._styles: dict[str | None, Any] = {}
+        self._document = document
         self._counters: dict[str, list[int | None]] = {}
         self._restarted: set[tuple[str, int]] = set()
         self._style_num_prs: dict[str | None, tuple[str | None, int | None, str | None]] = {}
@@ -1677,7 +2499,7 @@ class _ListLabels:
         num = self._nums.get(num_id)
         if num is None:
             return ""
-        abstract_id = self._val(num, "w:abstractNumId")
+        abstract_id = self._resolve_abstract_id(num)
         abstract = self._abstracts.get(abstract_id)
         if abstract is None:
             return ""
@@ -1713,6 +2535,11 @@ class _ListLabels:
         if self._val(lvl, "w:numFmt") in ("bullet", "none"):
             return ""
 
+        # -- "legal" numbering shows every number in this label as decimal: "Section 1.01" below
+        # -- "Article I". Word keeps the leading zero of a level that has one. --
+        legal = lvl.find(qn("w:isLgl"))
+        is_legal = legal is not None and legal.get(qn("w:val")) not in _OFF_VALUES
+
         def render_placeholder(match: re.Match[str]) -> str:
             level = int(match.group(1)) - 1
             if level > ilvl:
@@ -1721,15 +2548,45 @@ class _ListLabels:
             if referenced is None:
                 return ""
             count = counters[level]
+            num_fmt = self._val(referenced, "w:numFmt") or "decimal"
+            if is_legal and num_fmt not in ("decimalZero", "bullet", "none"):
+                num_fmt = "decimal"
             return self._format_number(
-                self._level_start(num, referenced, level) if count is None else count,
-                self._val(referenced, "w:numFmt") or "decimal",
+                self._level_start(num, referenced, level) if count is None else count, num_fmt
             )
 
         try:
             return re.sub(r"%(\d)", render_placeholder, self._val(lvl, "w:lvlText") or "").strip()
         except _UnrenderableLabel:
             return ""
+
+    def _resolve_abstract_id(self, num: Any) -> str | None:
+        """The id of the abstract definition that holds the levels of `num`.
+
+        Word gives a list that uses a list style an abstract definition with no levels, only a
+        `w:numStyleLink` naming the style. The levels are in the abstract definition the style
+        points to, and the list shares its counters. When the style does not lead to one, it is the
+        definition that names the same style in its `w:styleLink`.
+        """
+        abstract_id = self._val(num, "w:abstractNumId")
+        abstract = self._abstracts.get(abstract_id)
+        style_id = None if abstract is None else self._val(abstract, "w:numStyleLink")
+        if style_id is None:
+            return abstract_id
+        if style_id not in self._abstract_ids_of_styles:
+            self._abstract_ids_of_styles[style_id] = self._abstract_id_of_style(style_id)
+        return self._abstract_ids_of_styles[style_id] or abstract_id
+
+    def _abstract_id_of_style(self, style_id: str) -> str | None:
+        """The id of the abstract definition with the levels of list style `style_id`, if any."""
+        style = self._document.styles.element.get_by_id(style_id)
+        num_prs = [] if style is None else style.xpath("./w:pPr/w:numPr")
+        num = self._nums.get(self._num_pr_values(num_prs)[0])
+        abstract_id = None if num is None else self._val(num, "w:abstractNumId")
+        abstract = self._abstracts.get(abstract_id)
+        if abstract is not None and self._val(abstract, "w:numStyleLink") is None:
+            return abstract_id
+        return self._abstract_ids_by_style.get(style_id)
 
     def _resolve_num_pr(self, paragraph: Paragraph) -> tuple[str | None, int | None, str | None]:
         """The `(numId, ilvl, style_id)` in effect for `paragraph`, `None` for any not specified.
@@ -1824,6 +2681,20 @@ class _ListLabels:
         if num_fmt in ("lowerLetter", "upperLetter") and value > 0:
             letters = chr(ord("a") + (value - 1) % 26) * ((value - 1) // 26 + 1)
             return letters if num_fmt == "lowerLetter" else letters.upper()
+        if num_fmt in _ARABIC_LETTERS and value > 0:
+            # -- Word also puts an invisible U+200C beside each letter, left out here --
+            letters = _ARABIC_LETTERS[num_fmt]
+            return letters[(value - 1) % 28] * ((value - 1) // 28 + 1)
+        if num_fmt in _KOREAN_LETTERS and value > 0:
+            # -- after the 14th letter the standard repeats letters, but Word starts over --
+            return _KOREAN_LETTERS[num_fmt][(value - 1) % 14]
+        if num_fmt in _EAST_ASIAN_DIGITS:
+            return "".join(_EAST_ASIAN_DIGITS[num_fmt][int(digit)] for digit in str(value))
+        if num_fmt in _EAST_ASIAN_SEQUENCES:
+            sequence = _EAST_ASIAN_SEQUENCES[num_fmt]
+            return sequence[value - 1] if 1 <= value <= len(sequence) else str(value)
+        if num_fmt in _EAST_ASIAN_COUNTING:
+            return _east_asian_counting_number(value, num_fmt)
         if num_fmt in ("lowerRoman", "upperRoman") and 0 < value < 4000:
             roman = ""
             for numeral, size in _ROMAN_NUMERALS:
@@ -1842,12 +2713,85 @@ class _ListLabels:
         raise _UnrenderableLabel
 
 
+def _east_asian_counting_number(value: int, num_fmt: str) -> str:
+    """`value` written with units, like 二十一 for 21, as Word does for `num_fmt`."""
+    if num_fmt == "chineseCounting" and (value == 0 or value >= 100):
+        return "".join("○一二三四五六七八九"[int(digit)] for digit in str(value))
+    if num_fmt == "koreanLegal" and 0 < value < 100:
+        return _KOREAN_NATIVE_TENS[value // 10] + _KOREAN_NATIVE_ONES[value % 10]
+
+    digits, units, zero = _EAST_ASIAN_COUNTING[num_fmt]
+    if value == 0 and zero:
+        return zero
+    # -- no source shows how Word writes a Korean number from 10,000 on, or zero --
+    if value == 0 or value >= 10 ** len(units):
+        raise _UnrenderableLabel
+
+    is_chinese = num_fmt.startswith("chinese")
+    text, skipped_zero = "", False
+    for power in reversed(range(len(units))):
+        digit = value // 10**power % 10
+        if digit == 0:
+            skipped_zero = text != ""
+            continue
+        # -- Chinese writes one zero for each gap inside a number, like 一百〇一 for 101 --
+        if skipped_zero and is_chinese:
+            text += zero
+        skipped_zero = False
+        # -- Japanese and Korean leave out the 1 of 10, 100 and 1,000, but not in 一万一千 --
+        is_one_implied = digit == 1 and power in (1, 2, 3) and not (power == 3 and text)
+        text += ("" if is_one_implied and not is_chinese else digits[digit - 1]) + units[power]
+
+    # -- 10 to 19 are 十 to 十九, except in legal numbers --
+    return text[1:] if num_fmt != "chineseLegalSimplified" and text.startswith("一十") else text
+
+
 class _UnrenderableLabel(Exception):
     """A list label whose number format or value cannot be rendered the way Word does."""
 
 
 _MAX_LIST_LEVEL = 8
 _MAX_LIST_NUMBER = 32767
+
+# -- the letters of Arabic lists, in alphabetical order and in the older abjad order --
+_ARABIC_LETTERS = {
+    "arabicAlpha": "أبتثجحخدذرزسشصضطظعغفقكلمنهوي",
+    "arabicAbjad": "أبجدهوزحطيكلمنسعفصقرشتثخذضظغ",
+}
+
+# -- the 14 basic Korean consonants, with the vowel "a" (ganada) and on their own (chosung) --
+_KOREAN_LETTERS = {
+    "ganada": "가나다라마바사아자차카타파하",
+    "chosung": "ㄱㄴㄷㄹㅁㅂㅅㅇㅈㅊㅋㅌㅍㅎ",
+}
+
+# -- formats that write a number digit by digit, with their digits 0 to 9 --
+_EAST_ASIAN_DIGITS = {
+    "decimalFullWidth": "０１２３４５６７８９",
+    "ideographDigital": "〇一二三四五六七八九",
+    "koreanDigital": "영일이삼사오육칠팔구",
+    "koreanDigital2": "零一二三四五六七八九",
+}
+
+# -- formats that go on with the number 11 or 13 after their last character. The eleventh zodiac
+# -- sign is 戍 (U+620D) as Word shows it, not the standard 戌 (U+620C). --
+_EAST_ASIAN_SEQUENCES = {
+    "ideographTraditional": "甲乙丙丁戊己庚辛壬癸",
+    "ideographZodiac": "子丑寅卯辰巳午未申酉戍亥",
+}
+
+# -- formats that write a number with units: the digits 1 to 9, the units of 1, 10, 100 and so on,
+# -- and zero --
+_EAST_ASIAN_COUNTING = {
+    "chineseCounting": ("一二三四五六七八九", ("", "十"), "○"),
+    "chineseCountingThousand": ("一二三四五六七八九", ("", "十", "百", "千", "万"), "〇"),
+    "chineseLegalSimplified": ("壹贰叁肆伍陆柒捌玖", ("", "拾", "佰", "仟", "萬"), "零"),
+    "japaneseCounting": ("一二三四五六七八九", ("", "十", "百", "千", "万"), "〇"),
+    "koreanCounting": ("일이삼사오육칠팔구", ("", "십", "백", "천"), ""),
+    "koreanLegal": ("일이삼사오육칠팔구", ("", "십", "백", "천"), ""),
+}
+_KOREAN_NATIVE_TENS = ("", "열", "스물", "서른", "마흔", "쉰", "예순", "일흔", "여든", "아흔")
+_KOREAN_NATIVE_ONES = ("", "하나", "둘", "셋", "넷", "다섯", "여섯", "일곱", "여덟", "아홉")
 
 _ROMAN_NUMERALS = (
     ("M", 1000),
@@ -1867,10 +2811,107 @@ _ROMAN_NUMERALS = (
 
 
 class _NullPicturePartitioner:
-    """Does not parse the provided paragraph for pictures and generates zero `Image` elements."""
+    """Skip pictures by default, or emit their authored alt text when explicitly requested."""
 
     @classmethod
     def iter_elements(cls, paragraph: Paragraph, opts: DocxPartitionerOptions) -> Iterator[Image]:
-        """No-op picture partitioner."""
-        return
-        yield
+        """Generate alt-text Image elements without opening image data or performing OCR."""
+        if not opts.include_image_alt_text:
+            return
+        for properties in paragraph._p.xpath(
+            ".//w:drawing/*[self::wp:inline or self::wp:anchor]"
+            "[a:graphic/a:graphicData/pic:pic]/wp:docPr"
+        ):
+            if any(a.tag in (qn("w:del"), qn("w:moveFrom")) for a in properties.iterancestors()):
+                continue
+            if next(properties.iterancestors(_MC + "Fallback"), None) is not None:
+                continue
+            parts = [properties.get(attr, "").strip() for attr in ("title", "descr")]
+            text = "\n".join(dict.fromkeys(part for part in parts if part))
+            if text:
+                yield Image(
+                    text,
+                    detection_origin=DETECTION_ORIGIN,
+                    metadata=ElementMetadata(
+                        filename=opts.metadata_file_path,
+                        last_modified=opts.last_modified,
+                        page_number=opts.metadata_page_number,
+                    ),
+                )
+
+
+def _table_page_breaks(tbl: CT_Tbl, follows_split_row: bool = False) -> tuple[bool, int, bool]:
+    """(starts_new_page, page_break_count, ends_with_split_row) for `tbl`.
+
+    `page_break_count` is the number of pages that start after the first content of the table.
+
+    Word writes a `w:lastRenderedPageBreak` where text is on another page than the text before it,
+    which in a table is not always a new page. The cells of a row are side by side, so when a row is
+    split across pages, each cell can have a break for the same new page, and the next cell starts
+    with a break because its text is back on the page the row started on. The text right after a
+    split row starts with a break too, even on the page the row ended on.
+
+    So only the first cell of a row says whether the row starts a new page, unless it follows a
+    split row, and the cell with the most breaks inside it says how many pages the row goes on for.
+    """
+    starts_new_page, page_break_count = False, 0
+    for row_idx, tr in enumerate(tbl.tr_lst):
+        cells = [_cell_page_breaks(tc) for tc in tr.tc_lst]
+        if cells and cells[0][0] and not follows_split_row:
+            if row_idx == 0:
+                starts_new_page = True
+            else:
+                page_break_count += 1
+        row_page_break_count = max((count for _, count in cells), default=0)
+        page_break_count += row_page_break_count
+        follows_split_row = row_page_break_count > 0
+    return starts_new_page, page_break_count, follows_split_row
+
+
+def _cell_page_breaks(tc: CT_Tc) -> tuple[bool, int]:
+    """(starts_with_page_break, count of rendered page-breaks after the first content) for `tc`."""
+    starts_with_page_break, page_break_count = False, 0
+    has_content = follows_split_row = False
+    for block in tc.iterchildren(qn("w:p"), qn("w:tbl")):
+        if isinstance(block, CT_Tbl):
+            starts_new_page, count, follows_split_row = _table_page_breaks(block, follows_split_row)
+            if starts_new_page and has_content:
+                page_break_count += 1
+            elif starts_new_page:
+                starts_with_page_break = True
+            page_break_count += count
+            has_content = True
+            continue
+        for item in _run_content(block):
+            if item.tag != qn("w:lastRenderedPageBreak"):
+                has_content = True
+            elif not has_content:
+                starts_with_page_break = True
+            elif not follows_split_row:
+                page_break_count += 1
+            follows_split_row = False
+        follows_split_row = False
+    return starts_with_page_break, page_break_count
+
+
+def _starts_with_page_break(p: CT_P) -> bool:
+    """True when a rendered page-break comes before all other content in `p`.
+
+    The position of the break in the fragments python-docx splits a paragraph into does not tell,
+    because an empty run, or the whole of a hyperlink that starts with the break, is a fragment
+    before it.
+    """
+    first_item = next(iter(_run_content(p)), None)
+    return first_item is not None and first_item.tag == qn("w:lastRenderedPageBreak")
+
+
+def _run_content(p: CT_P) -> list[BaseOxmlElement]:
+    """The content of each run in `p`, including those in a hyperlink, in document order.
+
+    Leaves out what renders nothing: run properties, empty text, and the characters and instruction
+    of a field.
+    """
+    return p.xpath(
+        "(./w:r | ./w:hyperlink/w:r)/*[not(self::w:rPr) and not(self::w:t[not(node())])"
+        " and not(self::w:fldChar) and not(self::w:instrText)]"
+    )
