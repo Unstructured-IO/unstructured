@@ -79,14 +79,50 @@ def _split_addresses(addresses: str) -> list[str]:
     quoted name or a comment, so `\\"` does not end the name and `\\)` does not end the comment.
     A quote inside a comment is plain text and a parenthesis inside a quoted name is plain text.
     Comments can nest. An unterminated quote or comment runs to the end of the value and leaves
-    the addresses before it unchanged. This is one forward pass over the value.
+    the addresses before it unchanged.
+
+    A group (`Team: a@example.com, b@example.com;`) contributes its members and not the group
+    name. The colon that opens the group and the semicolon that closes it are not part of those
+    members. A colon inside quotes, a comment, angle brackets, or a square-bracketed domain
+    literal (`alice@[IPv6:2001:db8::1]`) is not a group. An empty group such as
+    `undisclosed-recipients:;` contributes nothing, and so does a blank entry from a doubled or
+    trailing comma. A comment with no mailbox, such as the `(team)` after a group's semicolon or
+    the only contents of `undisclosed-recipients: (hidden);`, is not an address. A comment that
+    follows a mailbox, such as `alice@example.com (desk)`, stays with that mailbox. A square
+    bracket opens a domain literal only when the literal closes before a comma, quote, comment,
+    or angle bracket. Otherwise `[` is ordinary text, so an unclosed bracket does not hide the
+    next address. A colon opens a group only when a semicolon follows it with no other group
+    colon in between. An unquoted colon in a display name, such as `Support: EMEA`, stays part
+    of that name. A semicolon inside angle brackets does not close a group. Parser state stays
+    constant apart from the addresses being collected. This is a linear scan.
     """
     parts: list[str] = []
     start = 0
     in_quotes = False
+    in_angles = False
+    in_group = False
     comment_depth = 0
     escaped = False
-    for i, ch in enumerate(addresses):
+    pending_colon: int | None = None
+    held_commas: list[int] = []
+
+    def take(end: int) -> None:
+        nonlocal start
+        part = _trim_entry(addresses[start:end])
+        if part and not _is_comment_only(part):
+            parts.append(part)
+        start = end + 1
+
+    def flush_held_commas() -> None:
+        nonlocal held_commas
+        for comma in held_commas:
+            take(comma)
+        held_commas = []
+
+    i = 0
+    length = len(addresses)
+    while i < length:
+        ch = addresses[i]
         if escaped:
             escaped = False
         elif ch == "\\" and (in_quotes or comment_depth):
@@ -98,14 +134,117 @@ def _split_addresses(addresses: str) -> list[str]:
         elif ch == ")" and comment_depth:
             comment_depth -= 1
         elif comment_depth:
-            continue
+            pass
         elif ch == '"':
             in_quotes = True
+        elif ch == "<":
+            in_angles = True
+        elif ch == ">" and in_angles:
+            in_angles = False
+        elif in_angles:
+            pass
+        elif ch == "[":
+            literal = _DOMAIN_LITERAL.match(addresses, i)
+            if literal:
+                i = literal.end() - 1
+        elif ch == ":":
+            if pending_colon is not None and not in_group:
+                # -- the earlier colon was not a group, so commas after it still separate --
+                flush_held_commas()
+            if not in_group:
+                pending_colon = i
+        elif ch == ";" and pending_colon is not None and not in_group:
+            # -- the pending colon opened a group; its display name is not an address --
+            start = pending_colon + 1
+            flush_held_commas()
+            take(i)
+            pending_colon = None
+        elif ch == "," and pending_colon is not None and not in_group:
+            held_commas.append(i)
         elif ch == ",":
-            parts.append(addresses[start:i].strip())
-            start = i + 1
-    parts.append(addresses[start:].strip())
+            take(i)
+        i += 1
+    if pending_colon is not None and not in_group:
+        flush_held_commas()
+    tail = _trim_entry(addresses[start:])
+    if tail and not _is_comment_only(tail):
+        parts.append(tail)
     return parts
+
+
+_DOMAIN_LITERAL = re.compile(r"\[[^][\\,\"()<>]*\]")
+
+
+def _trim_entry(part: str) -> str:
+    """Strip an address, and a trailing separator comma only when quotes and comments are closed."""
+    part = part.strip()
+    if part.endswith(",") and _quotes_and_comments_closed(part):
+        return part[:-1].strip()
+    return part
+
+
+def _quotes_and_comments_closed(part: str) -> bool:
+    """True when every quote and comment in `part` is closed."""
+    in_quotes = False
+    comment_depth = 0
+    escaped = False
+    for ch in part:
+        if escaped:
+            escaped = False
+        elif ch == "\\" and (in_quotes or comment_depth):
+            escaped = True
+        elif in_quotes:
+            in_quotes = ch != '"'
+        elif ch == "(":
+            comment_depth += 1
+        elif ch == ")" and comment_depth:
+            comment_depth -= 1
+        elif not comment_depth and ch == '"':
+            in_quotes = True
+    return not in_quotes and comment_depth == 0
+
+
+def _sender_entries(sender: str) -> list[str] | None:
+    """Sender metadata, keeping a plain representing name as one value.
+
+    `msg.sender` can be a display name rather than an address list. A name such as
+    `(Automated Service)` or `Support: EMEA; APAC` is not split and is not dropped as a comment.
+    """
+    if "@" not in sender and "<" not in sender:
+        name = sender.strip()
+        return [name] if name else None
+    return _split_addresses(sender) or None
+
+
+def _is_comment_only(part: str) -> bool:
+    """True when `part` has no mailbox text outside a parenthesized comment.
+
+    `"(team)"` is only a comment. `alice@example.com (desk)` is a mailbox with a comment attached,
+    so it is kept whole by the caller. A quoted display name is mailbox text.
+    """
+    comment_depth = 0
+    escaped = False
+    for ch in part:
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\" and comment_depth:
+            escaped = True
+            continue
+        if comment_depth:
+            if ch == "(":
+                comment_depth += 1
+            elif ch == ")":
+                comment_depth -= 1
+            continue
+        if ch == "(":
+            comment_depth += 1
+            continue
+        if ch.isspace() or ch == ",":
+            continue
+        return False
+    # -- an unclosed comment is kept as text rather than dropped as comment-only --
+    return comment_depth == 0
 
 
 class MsgPartitionerOptions:
@@ -151,13 +290,17 @@ class MsgPartitionerOptions:
             if role in recipient_addresses and (address := recipient.email_address):
                 recipient_addresses[role].append(address)
 
-        sent_from = _split_addresses(sender) if (sender := msg.sender) else None
+        sent_from = _sender_entries(sender) if (sender := msg.sender) else None
         sent_to = recipient_addresses[1] or None
         bcc_recipient = (
-            _split_addresses(bcc) if (bcc := headers.get("bcc")) else recipient_addresses[3] or None
+            (_split_addresses(bcc) or None)
+            if (bcc := headers.get("bcc"))
+            else recipient_addresses[3] or None
         )
         cc_recipient = (
-            _split_addresses(cc) if (cc := headers.get("cc")) else recipient_addresses[2] or None
+            (_split_addresses(cc) or None)
+            if (cc := headers.get("cc"))
+            else recipient_addresses[2] or None
         )
         if email_message_id := headers.get("message-id"):
             email_message_id = re.sub(r"^<|>$", "", email_message_id)  # Strip angle brackets
