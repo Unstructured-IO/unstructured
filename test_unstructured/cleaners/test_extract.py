@@ -371,6 +371,9 @@ def test_extract_image_urls_from_html(text, expected):
         "https://x.test/hero.webp&v2.js",
         "https://x.test/hero.webp*v2.js",
         "https://x.test/hero.webp,v2.js",
+        "https://x.test/hero.webp:v2.js",
+        "https://x.test/hero.webp:v2.1.js",
+        "https://x.test/hero.webp:v2/app.js",
         "https://x.test/hero.webp(2).js",
         "https://x.test/hero.webp!-v2.js",
         "https://static.webp.example.com/app.js",
@@ -391,6 +394,8 @@ def test_extract_image_urls_from_html_ignores_webp_inside_a_longer_name(url):
         "https://x.test/icon.bmp!v2.js",
         "https://x.test/hero.png,v2.js",
         "https://x.test/hero.png,v2.1.js",
+        "https://x.test/hero.png:v2.js",
+        "https://x.test/hero.jpg:v2/app.js",
         "https://x.test/photo.heic/download",
         # Trade-off: path suffixes and adjacent comma+dotted tokens are indistinguishable
         # from longer paths/filenames and are intentionally rejected.
@@ -445,6 +450,8 @@ def test_extract_image_urls_from_html_reads_webp_before_a_boundary(text, url):
         ("https://x.test/a.png,3.14", ["https://x.test/a.png"]),
         ("https://x.test/a.png,Caption,example.com", ["https://x.test/a.png"]),
         ("https://pbs.twimg.com/media/X.jpg:large", ["https://pbs.twimg.com/media/X.jpg"]),
+        ("https://pbs.twimg.com/media/X.webp:large", ["https://pbs.twimg.com/media/X.webp"]),
+        ("See https://pbs.twimg.com/media/X.jpg:large.", ["https://pbs.twimg.com/media/X.jpg"]),
     ],
 )
 def test_extract_image_urls_from_html_reads_other_extensions_before_a_boundary(text, expected):
