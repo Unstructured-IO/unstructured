@@ -263,6 +263,14 @@ class HtmlTable:
         given space. Zero rowspans are resolved to their original row-group boundary, since the
         group wrappers are absent from this representation.
         """
+        return self._serialize(bound_final_group=False)
+
+    @cached_property
+    def chunk_html(self) -> str:
+        """Bound zero spans even in the last group before joining or repeating chunks."""
+        return self._serialize(bound_final_group=True)
+
+    def _serialize(self, *, bound_final_group: bool) -> str:
         if not any(
             HtmlCell(cell).rowspan is None for cell in self._table.xpath("./tr/*[@rowspan]")
         ):
@@ -272,18 +280,25 @@ class HtmlTable:
         zero_spans: list[tuple[int, int, int]] = []
         group_key = object()
         remaining_rows = 0
+        in_final_group = True
         for row_idx in range(len(rows) - 1, -1, -1):
             row = rows[row_idx]
             if row.row_group_key is not group_key:
+                in_final_group = row_idx == len(rows) - 1
                 group_key = row.row_group_key
                 remaining_rows = 0
             remaining_rows += 1
+            # In a standalone table, a zero span in the final group already ends correctly.
+            if not bound_final_group and in_final_group:
+                continue
             for cell_idx, cell in enumerate(row.iter_cells()):
                 if cell.rowspan is None:
                     zero_spans.append((row_idx, cell_idx, remaining_rows))
 
         # -- Keep the working rows and their zero-span semantics for the table splitter. Only
         # -- the flattened serialization needs finite spans, including when the whole table fits.
+        if not zero_spans:
+            return etree.tostring(self._table, encoding=str)
         table = copy.deepcopy(self._table)
         table_rows = [list(row) for row in table.xpath("./tr")]
         for row_idx, cell_idx, rowspan in zero_spans:

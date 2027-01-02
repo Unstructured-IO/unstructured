@@ -184,7 +184,7 @@ class DescribeHtmlTable:
             "</tfoot></table>"
         )
 
-        assert html_table.html == (
+        assert html_table.chunk_html == (
             '<table><tr><td>Prefix</td></tr><tr><td rowspan="2">Group</td></tr>'
             "<tr><td>Tail</td></tr><tr><td>Footer</td></tr></table>"
         )
@@ -216,7 +216,7 @@ class DescribeHtmlTable:
         group_key = object()
         html_table = HtmlTable(table, row_group_keys=(group_key, group_key))
 
-        result = fragment_fromstring(html_table.html)
+        result = fragment_fromstring(html_table.chunk_html)
 
         assert result.xpath("./tr[1]/td/@rowspan") == ["2"] * width
         assert table.xpath("./tr[1]/td/@rowspan") == ["0"] * width
@@ -319,6 +319,25 @@ class DescribeHtmlTable:
         assert table.xpath("./tr[1]/td[1]/@style") == []
         assert table.xpath("./tr[1]/td[2]/@id") == []
         assert table.xpath("./tr[2]/td[1]/@data-k") == []
+
+    def it_keeps_a_zero_rowspan_within_its_row_group_when_compacting_the_table(self):
+        table = HtmlTable.from_html_text(
+            "<table><caption>Results</caption>"
+            '<thead><tr><th rowspan="0">Batch</th><th>Line</th><th>Sample</th></tr></thead>'
+            '<tbody><tr><td rowspan="0">A</td><td rowspan="2">East</td><td>1</td></tr>'
+            "<tr><td>2</td></tr></tbody>"
+            '<tbody><tr><td rowspan="0">B</td><td>West</td><td>3</td></tr></tbody></table>'
+        )
+
+        assert table.html == (
+            "<table><caption>Results</caption>"
+            "<tr><td>Batch</td><td>Line</td><td>Sample</td></tr>"
+            '<tr><td rowspan="2">A</td><td rowspan="2">East</td><td>1</td></tr>'
+            "<tr><td>2</td></tr>"
+            '<tr><td rowspan="0">B</td><td>West</td><td>3</td></tr></table>'
+        )
+        # -- The splitter still needs the original spans and row groups. --
+        assert [row.max_rowspan for row in table.iter_rows()] == [None, None, 1, None]
 
     @pytest.mark.parametrize(
         "html_text",
