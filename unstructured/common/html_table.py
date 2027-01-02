@@ -262,7 +262,29 @@ class HtmlTable:
         `<tfoot>` tags. It is made as compact as possible to maximize the semantic content in a
         given space. This is particularly important for chunking.
         """
-        return etree.tostring(self._table, encoding=str)
+        table = self._table
+        keys = self._row_group_keys
+        if any(key is not keys[0] for key in keys) and any(
+            HtmlCell(cell).rowspan is None for cell in table.iterfind("tr/td[@rowspan]")
+        ):
+            # -- Flattening row groups would extend a zero rowspan into the next group.
+            # -- Keep the original rows intact for the splitter. --
+            table = copy.deepcopy(table)
+            rows = table.findall("tr")
+            group_end = len(keys)
+            for i in range(len(keys) - 2, -1, -1):
+                if keys[i] is not keys[i + 1]:
+                    group_end = i + 1
+                if group_end == len(keys):
+                    continue
+                for cell in rows[i].iterfind("td[@rowspan]"):
+                    if HtmlCell(cell).rowspan is not None:
+                        continue
+                    if group_end == i + 1:
+                        del cell.attrib["rowspan"]
+                    else:
+                        cell.set("rowspan", str(group_end - i))
+        return etree.tostring(table, encoding=str)
 
     @cached_property
     def caption_html(self) -> str:

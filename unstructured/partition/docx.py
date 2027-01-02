@@ -10,7 +10,7 @@ import re
 import threading
 import zipfile
 from functools import cached_property
-from typing import IO, Any, Callable, Iterable, Iterator, Protocol, Type
+from typing import IO, Any, Callable, Iterable, Iterator, Mapping, Protocol, Type
 
 import docx
 from docx.document import Document
@@ -722,7 +722,9 @@ class _DocxPartitioner:
         metadata.link_texts = [link["text"] or "" for link in links] or None
         metadata.link_urls = [link["url"] for link in links] or None
 
-    def _convert_table_to_html(self, table: DocxTable) -> str | None:
+    def _convert_table_to_html(
+        self, table: DocxTable, labels: Mapping[CT_P, str] | None = None
+    ) -> str | None:
         """HTML string version of `table`, or `None` when its layout-grid is too large.
 
         Example:
@@ -748,7 +750,11 @@ class _DocxPartitioner:
         `w:gridBefore`, `w:gridAfter` and `w:gridSpan` values, which a small document can set to
         millions, so `None` is returned once this document's tables exceed `DOCX_TABLE_MAX_CELLS`
         grid positions in total. The table's text is still extracted.
+
+        `labels` has the auto-numbering label of each paragraph that shows one, see
+        `_advance_table_numbering()`.
         """
+        labels = labels or {}
         try:
             n_grid_cells = sum(_row_grid_width(row) for row in table.rows)
         except Exception as e:
@@ -786,7 +792,7 @@ class _DocxPartitioner:
                 if isinstance(paragraph := block_item, Paragraph):
                     # -- all docx content is ultimately in a paragraph; a nested table contributes
                     # -- structure only
-                    yield from _iter_paragraph_texts(paragraph._p)
+                    yield from _iter_paragraph_texts(paragraph._p, labels.get(paragraph._p, ""))
                 elif isinstance(table := block_item, DocxTable):
                     # -- only the text matters, so visit each `tc` once rather than each grid
                     # -- position; a vMerge="continue" `tc` repeats the cell above it --
@@ -1294,13 +1300,13 @@ class _DocxPartitioner:
 
     def _iter_table_element(self, table: DocxTable) -> Iterator[Table | PageBreak]:
         """Generate a Table element for `table`, and a PageBreak for each page it starts."""
-        self._advance_table_numbering(table, self._list_labels)
+        labels = self._advance_table_numbering(table, self._list_labels)
         # -- at present, we always generate exactly one Table element, but we might want
         # -- to skip, for example, an empty table.
         html_table = (
-            self._convert_table_to_html(table) if self._opts.infer_table_structure else None
+            self._convert_table_to_html(table, labels) if self._opts.infer_table_structure else None
         )
-        text_table = " ".join(self._iter_table_texts(table))
+        text_table = " ".join(self._iter_table_texts(table, labels))
         emphasized_text_contents, emphasized_text_tags = self._table_emphasis(table)
         starts_new_page, page_break_count, self._follows_split_row = _table_page_breaks(
             table._tbl, self._follows_split_row
@@ -1326,21 +1332,52 @@ class _DocxPartitioner:
         for _ in range(page_break_count):
             yield from self._opts.increment_page_number()
 
-    def _advance_table_numbering(self, table: DocxTable, list_labels: _ListLabels) -> None:
+    def _advance_table_numbering(
+        self, table: DocxTable, list_labels: _ListLabels
+    ) -> dict[CT_P, str]:
         """Advance `list_labels` for each numbered paragraph in `table`, in document order.
 
-        Table text is not labeled, but Word counts its numbered paragraphs like any other.
-        `list_labels` holds the counters of the body, or of the text box the table is in.
+        Word counts the numbered paragraphs of a table like any other. `list_labels` holds the
+        counters of the body, or of the text box the table is in.
+
+        Returns the label of each paragraph that shows one, including those of nested tables. An
+        empty numbered paragraph gives no label when its cell has other text, like one in the body,
+        which gives no element. In a cell without text, such as one that only numbers its row, the
+        label is all there is to see.
         """
-        for row in table.rows:
-            for tc in row._tr.tc_lst:
-                if tc.vMerge == "continue":
-                    continue
-                for block_item in _Cell(tc, table).iter_inner_content():
-                    if isinstance(block_item, Paragraph):
-                        list_labels.label(block_item)
-                    else:
-                        self._advance_table_numbering(block_item, list_labels)
+        labels: dict[CT_P, str] = {}
+
+        def number_cells(table: DocxTable) -> bool:
+            """Add the labels of `table` to `labels`. True when one of its cells has text.
+
+            Text is what `_iter_table_texts()` generates. A nested table reports whether it has any,
+            so no paragraph is read again for each cell around it.
+            """
+            table_has_text = False
+            for row in table.rows:
+                for tc in row._tr.tc_lst:
+                    if tc.vMerge == "continue":
+                        continue
+                    cell_has_text = False
+                    labels_of_empty: dict[CT_P, str] = {}
+                    for block_item in _Cell(tc, table).iter_inner_content():
+                        if not isinstance(block_item, Paragraph):
+                            cell_has_text = number_cells(block_item) or cell_has_text
+                            continue
+                        p, label = block_item._p, list_labels.label(block_item)
+                        if cell_has_text and not label:
+                            continue
+                        text, *text_box_texts = (t.strip() for t in _iter_paragraph_texts(p))
+                        cell_has_text = cell_has_text or bool(text) or any(text_box_texts)
+                        if label:
+                            (labels if text else labels_of_empty)[p] = label
+                    if not cell_has_text:
+                        labels.update(labels_of_empty)
+                    table_has_text = table_has_text or cell_has_text
+            return table_has_text
+
+        number_cells(table)
+        return labels
 
     def _iter_table_emphasis(self, table: DocxTable) -> Iterator[dict[str, str]]:
         """Generate e.g. {"text": "word", "tag": "b"} for each emphasis in `table`.
@@ -1374,12 +1411,18 @@ class _DocxPartitioner:
                             continue
                         yield from emphases
 
-    def _iter_table_texts(self, table: DocxTable) -> Iterator[str]:
+    def _iter_table_texts(
+        self, table: DocxTable, labels: Mapping[CT_P, str] | None = None
+    ) -> Iterator[str]:
         """Generate text of each cell in `table` stripped of leading and trailing whitespace.
 
         Nested tables are recursed into and their text contributes to the output in depth-first
         pre-order. Empty strings due to empty or whitespace-only cells are dropped.
+
+        `labels` has the auto-numbering label of each paragraph that shows one, see
+        `_advance_table_numbering()`.
         """
+        labels = labels or {}
 
         def iter_cell_texts(cell: _Cell) -> Iterator[str]:
             """Generate each text item in `cell` stripped of leading and trailing whitespace.
@@ -1388,12 +1431,14 @@ class _DocxPartitioner:
             """
             for block_item in cell.iter_inner_content():
                 if isinstance(block_item, Paragraph):
-                    yield from (text.strip() for text in _iter_paragraph_texts(block_item._p))
+                    label = labels.get(block_item._p, "")
+                    texts = _iter_paragraph_texts(block_item._p, label)
+                    yield from (text.strip() for text in texts)
                 # -- can only be a Paragraph or Table so far but more types may come later --
                 elif isinstance(  # pyright: ignore[reportUnnecessaryIsInstance]
                     block_item, DocxTable
                 ):
-                    yield from self._iter_table_texts(block_item)
+                    yield from self._iter_table_texts(block_item, labels)
 
         for row in table.rows:
             tr = row._tr
@@ -2209,11 +2254,12 @@ def _iter_run_contents(
     return (e for e in p.iter(*tags) if e.getparent() in runs)
 
 
-def _iter_paragraph_texts(p: CT_P) -> Iterator[str]:
+def _iter_paragraph_texts(p: CT_P, label: str = "") -> Iterator[str]:
     """Generate the text of `p`, then that of each paragraph in the text boxes anchored in it.
 
     It is the text of `_paragraph_text()`, with a space added where the text of an inline shape
-    would otherwise join the word before or after it.
+    would otherwise join the word before or after it. `label`, the auto-numbering label of `p` when
+    it shows one, goes in front of the text of `p` only.
     """
     for paragraph in _iter_with_text_box_paragraphs(p):
         items = _PARAGRAPH_TEXT_XPATH(paragraph, depth=_text_box_depth(paragraph))
@@ -2224,7 +2270,8 @@ def _iter_paragraph_texts(p: CT_P) -> Iterator[str]:
             part_text = "".join(str(e) for e in part)
             joins_words = text and not (text[-1].isspace() or part_text[0].isspace())
             text += f" {part_text}" if joins_words else part_text
-        yield text
+        yield f"{label} {text.strip()}" if label else text
+        label = ""
 
 
 def _iter_with_text_box_paragraphs(p: CT_P) -> Iterator[CT_P]:
