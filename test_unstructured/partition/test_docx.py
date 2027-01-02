@@ -284,6 +284,51 @@ def test_partition_docx_places_each_table_link_inside_the_joined_text(tmp_path):
     assert {link["text"] for link in element.metadata.links} == {"merged", "nested"}
 
 
+def test_partition_docx_assigns_table_links_only_to_the_chunks_that_contain_them(tmp_path):
+    """A split table reports each link only on the chunk whose text contains that link."""
+    from unstructured.chunking.title import chunk_by_title
+
+    path = tmp_path / "split-table-links.docx"
+    document = docx.Document()
+    first_id = document.part.relate_to(
+        "https://example.com/first",
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink",
+        is_external=True,
+    )
+    last_id = document.part.relate_to(
+        "https://example.com/last",
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink",
+        is_external=True,
+    )
+    table = document.add_table(rows=3, cols=1)
+    _add_table_hyperlink(table.cell(0, 0).paragraphs[0], "first-link", first_id)
+    table.cell(
+        1, 0
+    ).text = "middle row with no link and enough words to force a split across several chunks"
+    _add_table_hyperlink(table.cell(2, 0).paragraphs[0], "last-link", last_id)
+    document.save(path)
+
+    elements = partition_docx(path, infer_table_structure=False)
+    chunks = chunk_by_title(elements, max_characters=36, combine_text_under_n_chars=0)
+
+    assert len(chunks) > 1
+    assert any(chunk.metadata.link_texts is None for chunk in chunks)
+    for chunk in chunks:
+        texts = chunk.metadata.link_texts or []
+        urls = chunk.metadata.link_urls or []
+        assert len(texts) == len(urls)
+        for text, url in zip(texts, urls):
+            assert text in chunk.text
+            assert url in {"https://example.com/first", "https://example.com/last"}
+        if "first-link" not in chunk.text:
+            assert "first-link" not in texts
+        if "last-link" not in chunk.text:
+            assert "last-link" not in texts
+    reported = [text for chunk in chunks for text in (chunk.metadata.link_texts or [])]
+    assert "first-link" in reported
+    assert "last-link" in reported
+
+
 def test_partition_docx_table_with_merged_cells_reports_spans_instead_of_duplicating_text():
     """A merged cell's text must appear in exactly one `<td>`, marked with colspan/rowspan.
 
