@@ -3926,6 +3926,17 @@ def test_paragraph_only_inline_shape_alternate_handles_deleted_choices_and_neste
     p5 = document.add_paragraph("P5 ")
     _add_shape_run(p5, _inline_box_with_nested_alternate(nested_deleted_in_choice, "B5 "))
 
+    # 6. Deleted visible run in Choice (without a box) falls back to live VML Fallback.
+    deleted_run_choice = (
+        f'<mc:AlternateContent><mc:Choice Requires="wps"><w:{removed_tag}>'
+        "<w:r><w:t>DeletedRun</w:t></w:r>"
+        f"</w:{removed_tag}></mc:Choice>"
+        f"<mc:Fallback>{_vml_text_box_xml(_box_paragraph_xml('FallbackAfterDelRun'))}</mc:Fallback>"
+        "</mc:AlternateContent>"
+    )
+    p6 = document.add_paragraph("P6 ")
+    _add_shape_run(p6, _inline_box_with_nested_alternate(deleted_run_choice, "B6 "))
+
     path = str(tmp_path / f"inline-deleted-and-nested-alternates-{removed_tag}.docx")
     document.save(path)
 
@@ -3937,6 +3948,7 @@ def test_paragraph_only_inline_shape_alternate_handles_deleted_choices_and_neste
         "P3 B3 OuterFB InnerModern",
         "P4 B4 InnerLegacy",
         "P5 B5 RecoveredOuter",
+        "P6 B6 FallbackAfterDelRun",
     ]
     assert [e.text for e in elements] == expected
     assert DocxPartitionerOptions(
@@ -3945,6 +3957,66 @@ def test_paragraph_only_inline_shape_alternate_handles_deleted_choices_and_neste
         include_page_breaks=True,
         infer_table_structure=True,
     )._document_text == " ".join(expected)
+
+
+@pytest.mark.parametrize("infer_table_structure", [True, False])
+@pytest.mark.parametrize(
+    ("requires", "expected_nested"),
+    [
+        ("wps", "Modern"),
+        ("unknown", "Legacy"),
+    ],
+)
+def test_paragraph_only_inline_shape_choice_visible_run_vs_fallback_box(
+    tmp_path: pathlib.Path,
+    infer_table_structure: bool,
+    requires: str,
+    expected_nested: str,
+):
+    nested_alternate_xml = (
+        f'<mc:AlternateContent><mc:Choice Requires="{requires}">'
+        "<w:r><w:t>Modern</w:t></w:r></mc:Choice>"
+        f"<mc:Fallback>{_vml_text_box_xml(_box_paragraph_xml('Legacy'))}</mc:Fallback>"
+        "</mc:AlternateContent>"
+    )
+    document = docx.Document()
+    header_p = document.sections[0].header.paragraphs[0]
+    header_p.text = "Hdr"
+    _add_shape_run(header_p, _inline_box_with_nested_alternate(nested_alternate_xml, "HBox "))
+    body_p = document.add_paragraph("Body ")
+    _add_shape_run(body_p, _inline_box_with_nested_alternate(nested_alternate_xml, "BBox "))
+    cell_p = document.add_table(rows=1, cols=1).cell(0, 0).paragraphs[0]
+    cell_p.text = "Cell"
+    _add_shape_run(cell_p, _inline_box_with_nested_alternate(nested_alternate_xml, "CBox "))
+    footer_p = document.sections[0].footer.paragraphs[0]
+    footer_p.text = "Ftr"
+    _add_shape_run(footer_p, _inline_box_with_nested_alternate(nested_alternate_xml, "FBox "))
+    path = str(tmp_path / f"inline-choice-run-vs-fallback-box-{requires}.docx")
+    document.save(path)
+
+    elements = partition_docx(path, infer_table_structure=infer_table_structure)
+
+    assert [(type(e), e.text) for e in elements] == [
+        (Header, f"Hdr HBox {expected_nested}"),
+        (Text, f"Body BBox {expected_nested}"),
+        (Table, f"Cell CBox {expected_nested}"),
+        (Footer, f"Ftr FBox {expected_nested}"),
+    ]
+    expected_html = (
+        f"<table><tr><td>Cell CBox {expected_nested}</td></tr></table>"
+        if infer_table_structure
+        else None
+    )
+    assert elements[2].metadata.text_as_html == expected_html
+    assert (
+        DocxPartitionerOptions(
+            file_path=path,
+            file=None,
+            include_page_breaks=True,
+            infer_table_structure=infer_table_structure,
+        )._document_text
+        == f"Body BBox {expected_nested} CellCBox {expected_nested}"
+    )
 
 
 # ------------------------------------------------------------------------------------------------

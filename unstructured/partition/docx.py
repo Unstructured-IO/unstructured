@@ -2486,15 +2486,24 @@ def _in_selected_box_branch(context: Any) -> bool:
     return True
 
 
+def _is_supported_choice(choice: etree._Element) -> bool:
+    """True when `choice` declares one or more `Requires` prefixes and all are supported."""
+    requires = choice.get("Requires", "").split()
+    return bool(requires) and all(
+        choice.nsmap.get(name) in _TABLE_CHOICE_NAMESPACES for name in requires
+    )
+
+
 def _select_inline_alternate_branch(
     alternate: etree._Element,
     cache: dict[Any, Any],
 ) -> etree._Element | None:
     """Select one active branch of an `mc:AlternateContent` inside an inline shape.
 
-    Prefers the first `mc:Choice` that supplies a usable (non-deleted) text box. When no
-    `mc:Choice` supplies one, selects `mc:Fallback` if it supplies a usable box, then falls back
-    to the first `mc:Choice` with visible run text before `mc:Fallback`.
+    Prefers the first supported `mc:Choice` that supplies usable (non-deleted) content—either a
+    `w:txbxContent` or a visible run. When no supported `mc:Choice` supplies usable content,
+    retains `mc:Fallback` if it supplies usable content, falling back to the first readable
+    `mc:Choice` only when `mc:Fallback` has none.
     """
     key = ("inline", alternate)
     if key in cache:
@@ -2503,7 +2512,7 @@ def _select_inline_alternate_branch(
     choices = list(alternate.iterchildren(_MC + "Choice"))
     fallback = alternate.find(_MC + "Fallback")
 
-    def branch_has_usable_box(branch: etree._Element) -> bool:
+    def branch_has_usable_content(branch: etree._Element) -> bool:
         stack = list(branch)
         while stack:
             elem = stack.pop()
@@ -2512,22 +2521,9 @@ def _select_inline_alternate_branch(
                 continue
             if tag == _W + "txbxContent":
                 return True
-            if tag == _MC + "AlternateContent":
-                nested = _select_inline_alternate_branch(elem, cache)
-                if nested is not None:
-                    stack.append(nested)
-                continue
-            stack.extend(elem)
-        return False
-
-    def branch_has_visible_run(branch: etree._Element) -> bool:
-        stack = list(branch)
-        while stack:
-            elem = stack.pop()
-            tag = elem.tag
-            if tag in _DELETED_TAGS:
-                continue
-            if tag == _W + "r" and any(child.tag in _RUN_TEXT_TAGS for child in elem):
+            if tag == _W + "r" and any(
+                child.tag in _RUN_TEXT_TAGS and str(child) for child in elem
+            ):
                 return True
             if tag == _MC + "AlternateContent":
                 nested = _select_inline_alternate_branch(elem, cache)
@@ -2537,11 +2533,14 @@ def _select_inline_alternate_branch(
             stack.extend(elem)
         return False
 
-    selected = next((c for c in choices if branch_has_usable_box(c)), None)
-    if selected is None and fallback is not None and branch_has_usable_box(fallback):
+    selected = next(
+        (c for c in choices if _is_supported_choice(c) and branch_has_usable_content(c)),
+        None,
+    )
+    if selected is None and fallback is not None and branch_has_usable_content(fallback):
         selected = fallback
     if selected is None:
-        selected = next((c for c in choices if branch_has_visible_run(c)), None)
+        selected = next((c for c in choices if branch_has_usable_content(c)), None)
     if selected is None:
         selected = fallback
 
