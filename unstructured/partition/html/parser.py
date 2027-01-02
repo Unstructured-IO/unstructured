@@ -581,7 +581,7 @@ class Heading(Flow):
 
     _ElementCls = Title
 
-    # -- True once this heading has generated an element other than an image --
+    # -- True once the running traversal has generated an element other than an image --
     has_text = False
 
     def iter_elements(self) -> Iterator[Element]:
@@ -590,9 +590,13 @@ class Heading(Flow):
         Text after that, like a badge or a "Cancel reply" link, is not a title, because it would
         become the parent of the content that follows the heading.
         """
+        # -- a heading can be traversed more than once, as the first one in a `<main>` is, so each
+        # -- traversal has its own value and puts it back when it continues after a `yield` --
+        has_text = self.has_text = False
         for element in super().iter_elements():
-            self.has_text = self.has_text or not isinstance(element, Image)
+            has_text = has_text or not isinstance(element, Image)
             yield element
+            self.has_text = has_text
 
 
 class Summary(Heading):

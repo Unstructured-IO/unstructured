@@ -1354,6 +1354,61 @@ def test_partition_html_does_not_make_a_sign_after_an_image_in_a_heading_a_Title
     assert len(chunk_by_title(elements, combine_text_under_n_chars=0)) == 1
 
 
+@pytest.mark.parametrize(
+    ("sign", "expected"),
+    [(":", []), ("<b>:</b>", []), ("...", ["UncategorizedText: ..."])],
+)
+def test_partition_html_does_not_make_a_sign_a_Title_when_it_is_the_only_text_in_a_heading(
+    sign: str, expected: list[str]
+):
+    html_text = f"""
+    <h1>Guide</h1>
+    <h2><img src="/i.svg" alt="Icon">{sign}</h2>
+    <p>Run the installer.</p>
+    """
+
+    elements = partition_html(text=html_text)
+
+    guide, *_, body = elements
+    assert [f"{e.category}: {e.text}" for e in elements] == [
+        "Title: Guide",
+        "Image: Icon",
+        *expected,
+        "NarrativeText: Run the installer.",
+    ]
+    assert body.metadata.parent_id == guide.id
+    assert len(chunk_by_title(elements, combine_text_under_n_chars=0)) == 1
+
+
+def test_partition_html_keeps_the_first_heading_in_main_a_Title_when_it_starts_with_a_block():
+    """`<main>` is traversed up to its first element to see whether it has any, and then again."""
+    html_text = """
+    <main>
+      <h1><div class="space"></div>Set up</h1>
+      <p>Run the installer.</p>
+      <h1>Update</h1>
+      <p>Run the updater.</p>
+    </main>
+    """
+
+    elements = partition_html(text=html_text)
+
+    assert [f"{e.category}: {e.text}" for e in elements] == [
+        "Title: Set up",
+        "NarrativeText: Run the installer.",
+        "Title: Update",
+        "NarrativeText: Run the updater.",
+    ]
+    set_up, installer, update, updater = elements
+    assert installer.metadata.parent_id == set_up.id
+    assert updater.metadata.parent_id == update.id
+    chunks = chunk_by_title(elements, combine_text_under_n_chars=0)
+    assert [c.text for c in chunks] == [
+        "Set up\n\nRun the installer.",
+        "Update\n\nRun the updater.",
+    ]
+
+
 def test_partition_html_recognizes_h1_to_h6_as_Title_with_category_depth():
     html_text = (
         "<p>This is narrative text, it's long, flows and has meaning</p>\n"

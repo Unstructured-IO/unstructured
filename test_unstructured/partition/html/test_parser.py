@@ -1158,6 +1158,47 @@ class DescribeFlow:
         assert text_segments == expected_value
 
 
+class DescribeHeading:
+    """Isolated unit-test suite for `unstructured.partition.html.parser.Heading`."""
+
+    @pytest.fixture(
+        params=[
+            (
+                '<h2><div></div>Set up<img src="/b.svg" alt="badge">New</h2>',
+                [Title("Set up"), Image("badge"), Text("New")],
+            ),
+            (
+                '<h2><img src="/i.svg" alt="Icon">Set up<img src="/b.svg" alt="badge">New</h2>',
+                [Image("Icon"), Title("Set up"), Image("badge"), Text("New")],
+            ),
+        ],
+        ids=["empty-block-first", "image-first"],
+    )
+    def heading_and_elements(self, request: pytest.FixtureRequest) -> tuple[Flow, list[Element]]:
+        html_text, expected_elements = request.param
+        return etree.fromstring(html_text, html_parser).xpath(".//h2")[0], expected_elements
+
+    def it_generates_the_same_elements_on_repeated_traversal(
+        self, heading_and_elements: tuple[Flow, list[Element]]
+    ):
+        h2, expected_elements = heading_and_elements
+
+        assert list(h2.iter_elements()) == expected_elements
+        assert list(h2.iter_elements()) == expected_elements
+
+    def and_it_does_so_while_another_traversal_is_abandoned_or_paused(
+        self, heading_and_elements: tuple[Flow, list[Element]]
+    ):
+        h2, expected_elements = heading_and_elements
+
+        for n in range(1, len(expected_elements) + 1):
+            other_traversal = h2.iter_elements()
+            assert [next(other_traversal) for _ in range(n)] == expected_elements[:n]
+
+            assert list(h2.iter_elements()) == expected_elements
+            assert list(other_traversal) == expected_elements[n:]
+
+
 class DescribePre:
     """Isolated unit-test suite for `unstructured.partition.html.parser.Pre`.
 
