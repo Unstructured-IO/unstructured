@@ -101,6 +101,37 @@ class Describe_reconstruct_table_from_chunks:
         assert table.metadata.text_as_html is None
         assert chunks[invalid_index].metadata.text_as_html == "not valid html"
 
+    def it_reconstructs_a_table_with_a_standalone_caption_chunk_and_repeated_headers(self):
+        caption = "X" * 58
+        values = ["a" * 45, "b" * 45, "c" * 45]
+        rows = "".join(f"<tr><td>{value}</td></tr>" for value in values)
+        html = (
+            f"<table><caption>{caption}</caption>"
+            f"<thead><tr><th>ID</th></tr></thead><tbody>{rows}</tbody></table>"
+        )
+        source_text = f"{caption} ID " + " ".join(values)
+        chunks = chunk_elements(
+            [Table(source_text, metadata=ElementMetadata(text_as_html=html))],
+            max_characters=60,
+            repeat_table_headers=True,
+        )
+        assert chunks[0].text == caption
+        assert [c.metadata.num_carried_over_header_rows for c in chunks] == [0, 0, 1, 1]
+
+        (reconstructed,) = reconstruct_table_from_chunks(chunks)
+
+        assert reconstructed.text == source_text
+        assert reconstructed.metadata.text_as_html is not None
+        assert reconstructed.metadata.text_as_html.startswith(
+            f"<table><caption>{caption}</caption><thead><tr><th>ID</th></tr></thead>"
+        )
+
+        # -- losing HTML on a middle continuation still strips the confirmed repeated header --
+        chunks[2].metadata.text_as_html = "invalid html"
+        (fallback,) = reconstruct_table_from_chunks(chunks)
+        assert fallback.text == source_text
+        assert fallback.metadata.text_as_html is None
+
 
 class Describe_add_chunking_strategy:
     """Unit-test suite for `unstructured.chunking.add_chunking_strategy()` decorator."""

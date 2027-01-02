@@ -195,7 +195,10 @@ def reconstruct_table_from_chunks(elements: Iterable[Element]) -> list[Table]:
 
 def _merge_table_chunks(chunks: list[TableChunk]) -> Table:
     """Merge an ordered list of TableChunks from the same table into a single Table."""
-    canonical_header_row_count, canonical_header_rows = _first_carried_header_rows(chunks)
+    first_row_chunk, first_chunk_rows = _first_row_bearing_chunk(chunks)
+    canonical_header_row_count, canonical_header_rows = _first_carried_header_rows(
+        chunks, first_chunk_rows
+    )
     text = " ".join(
         chunk_text
         for chunk in chunks
@@ -218,6 +221,8 @@ def _merge_table_chunks(chunks: list[TableChunk]) -> Table:
                 thead.append(row)
             combined.append(thead)
 
+        caption_elements: list[Any] = []
+        collecting_captions = True
         for c in chunks:
             try:
                 parsed = fragment_fromstring(c.metadata.text_as_html)
@@ -225,17 +230,31 @@ def _merge_table_chunks(chunks: list[TableChunk]) -> Table:
                 # Invalid HTML, like missing HTML, must not leave a partial table.
                 metadata.text_as_html = None
                 return Table(text=text, metadata=metadata)
-            if c is chunks[0]:
-                # -- a split table's caption precedes any reconstructed header --
-                for caption in parsed.xpath("./caption")[:1]:
-                    combined.insert(0, caption)
+            if collecting_captions:
+                caption_elements.extend(parsed.xpath("./caption")[:1])
+                if c is first_row_chunk:
+                    collecting_captions = False
             carried_over_header_rows = _num_carried_over_header_rows(c)
             rows = parsed.xpath("./tr | ./thead/tr | ./tbody/tr | ./tfoot/tr")
             skip_count = carried_over_header_rows
-            if c is chunks[0] and canonical_header_row_count:
+            if c is first_row_chunk and canonical_header_row_count:
                 skip_count = canonical_header_row_count
             for row in rows[skip_count:]:
                 combined.append(row)
+
+        # -- a split table's caption precedes any reconstructed header --
+        if len(caption_elements) == 1:
+            combined.insert(0, caption_elements[0])
+        elif caption_elements:
+            merged_caption_text = " ".join(
+                cap_text
+                for caption in caption_elements
+                if (cap_text := normalize_html_cell_text(caption))
+            )
+            if merged_caption_text:
+                merged_caption = fragment_fromstring("<caption></caption>")
+                merged_caption.text = merged_caption_text
+                combined.insert(0, merged_caption)
         metadata.text_as_html = tostring(combined, encoding=str)
     else:
         metadata.text_as_html = None
@@ -253,10 +272,38 @@ def _num_carried_over_header_rows(chunk: TableChunk) -> int:
     return value or 0
 
 
-def _first_carried_header_rows(chunks: list[TableChunk]) -> tuple[int, list[Any]]:
+def _parse_table_fragment(text_as_html: str | None) -> Any | None:
+    """Parse a table HTML fragment, returning `None` when missing or invalid."""
+    if not text_as_html:
+        return None
+
+    try:
+        return fragment_fromstring(text_as_html)
+    except (ParserError, ValueError):
+        return None
+
+
+def _first_row_bearing_chunk(
+    chunks: list[TableChunk],
+) -> tuple[TableChunk | None, list[Any] | None]:
+    """First chunk carrying table rows, skipping any leading caption-only chunks."""
+    for chunk in chunks:
+        parsed = _parse_table_fragment(chunk.metadata.text_as_html)
+        if parsed is None:
+            return None, None
+        rows = parsed.xpath("./tr | ./thead/tr | ./tbody/tr | ./tfoot/tr")
+        if rows:
+            return chunk, rows
+        if _num_carried_over_header_rows(chunk) > 0 or not parsed.xpath("./caption"):
+            return chunk, rows
+    return None, None
+
+
+def _first_carried_header_rows(
+    chunks: list[TableChunk], first_chunk_rows: list[Any] | None
+) -> tuple[int, list[Any]]:
     """Header rows from first continuation chunk carrying repeated headers, if any."""
-    first_chunk_rows = _top_level_table_rows(chunks[0].metadata.text_as_html)
-    if first_chunk_rows is None:
+    if not first_chunk_rows:
         return 0, []
 
     for chunk in chunks:
@@ -294,12 +341,8 @@ def _first_carried_header_rows(chunks: list[TableChunk]) -> tuple[int, list[Any]
 
 def _top_level_table_rows(text_as_html: str | None) -> list[Any] | None:
     """Top-level rows from a table fragment, preserving section ordering."""
-    if not text_as_html:
-        return None
-
-    try:
-        parsed = fragment_fromstring(text_as_html)
-    except (ParserError, ValueError):
+    parsed = _parse_table_fragment(text_as_html)
+    if parsed is None:
         return None
 
     return parsed.xpath("./tr | ./thead/tr | ./tbody/tr | ./tfoot/tr")

@@ -5,6 +5,7 @@ from __future__ import annotations
 import collections
 import copy
 import heapq
+import html as html_stdlib
 import itertools
 import math
 import uuid
@@ -1658,6 +1659,7 @@ class _TableChunker:
         yield from self._make_table_chunks(
             itertools.chain((first_subtable,), subtables),
             num_carried_over_header_rows=splitter.carried_over_header_row_count,
+            first_carried_header_chunk_index=splitter.first_carried_header_chunk_index,
         )
 
     def _iter_text_only_table_chunks(self) -> Iterator[TableChunk]:
@@ -1688,12 +1690,15 @@ class _TableChunker:
         self,
         text_html_pairs: Iterator[tuple[str, str | None]],
         num_carried_over_header_rows: int = 0,
+        first_carried_header_chunk_index: int = 1,
     ) -> Iterator[TableChunk]:
         """Form `TableChunk` objects from (text, html) pairs.
 
         Handles `is_continuation` and chunk sequencing metadata (`table_id`, `chunk_index`)
         so the original table can be reconstructed from its chunks. Carries
-        `num_carried_over_header_rows` so synthetic repeated header rows can be removed.
+        `num_carried_over_header_rows` starting at `first_carried_header_chunk_index` so
+        synthetic repeated header rows can be removed while leaving any leading standalone
+        caption chunk(s) and the first row-bearing chunk intact.
         """
         table_id = str(uuid.uuid4())
         carried_header_row_count = max(0, num_carried_over_header_rows)
@@ -1721,7 +1726,7 @@ class _TableChunker:
             # -- second and later chunks get `.metadata.is_continuation = True` --
             metadata.is_continuation = (chunk_index > 0) or None
             metadata.num_carried_over_header_rows = (
-                carried_header_row_count if chunk_index > 0 else 0
+                carried_header_row_count if chunk_index >= first_carried_header_chunk_index else 0
             )
 
             chunk = TableChunk(text=text, metadata=metadata)
@@ -2155,6 +2160,8 @@ class _HtmlTableSplitter:
         Falls back to splitting into whole cells when a single row (or rowspan-bound group) is by
         itself too big to fit in the chunking window.
         """
+        yield from self._standalone_caption_chunks
+
         is_first_chunk = True
         accum = _RowAccumulator(maxlen=self._maxlen(is_first_chunk), measure=self._opts.measure)
         # -- index of the first row of `group` and of the first row accumulated in `accum` --
@@ -3235,49 +3242,114 @@ class _HtmlTableSplitter:
         return self._opts.hard_max - self._opts.measure(self._table_element.caption_text) - 1
 
     @cached_property
-    def _caption_text(self) -> str:
-        """Caption text carried by the first chunk, or the empty string when not carried.
+    def first_carried_header_chunk_index(self) -> int:
+        """Index of the first chunk that receives synthetic repeated header rows."""
+        return 1 + len(self._standalone_caption_chunks)
 
-        The caption is carried only when it fits beside the first rows: the first chunk must still
-        hold the leading rowspan-bound row group as whole rows, plus every header row repeated on
-        later chunks, within the hard limit. Otherwise the caption is omitted from every chunk,
-        for example when the first row is oversized, the caption itself is long, or the header
-        block is a `rowspan="0"` group clipped to its row-group. Carrying it would either exceed
-        the hard limit, starve an oversized first row into tiny fragments, or split the header
-        block that continuation chunks repeat (which reconstruction relies on).
+    @cached_property
+    def _caption_text(self) -> str:
+        """Caption text prepended to the first row chunk, or `""` when emitted standalone or absent.
+
+        The caption shares the first row chunk only when it fits beside the first non-blank
+        rowspan-bound row group and every repeated header row within the hard limit. Otherwise the
+        caption is emitted ahead of the row chunks via `_standalone_caption_chunks` so the caption
+        is preserved without exceeding the chunk limit, starving an oversized first row into tiny
+        fragments, or splitting a repeated header block.
         """
         caption_text = self._table_element.caption_text
-        if not caption_text:
-            return ""
-        if not self._caption_fits_with_first_rows:
-            logger.debug(
-                "Omitting the table caption from the chunks of a split table because it does not"
-                " fit beside the first rows within the chunk size limit."
-            )
+        if not caption_text or not self._caption_fits_with_first_rows:
             return ""
         return caption_text
 
     @cached_property
+    def _standalone_caption_chunks(self) -> tuple[TextAndHtml, ...]:
+        """Caption-only `(text, html)` subtable(s) emitted when caption cannot share row chunk 0."""
+        caption_text = self._table_element.caption_text
+        if not caption_text or self._caption_fits_with_first_rows:
+            return ()
+        if self._opts.measure(caption_text) <= self._opts.hard_max:
+            return ((caption_text, f"<table>{self._table_element.caption_html}</table>"),)
+        return tuple(
+            (
+                fragment,
+                f"<table><caption>{html_stdlib.escape(fragment, quote=False)}</caption></table>",
+            )
+            for fragment in self._iter_caption_text_splits(caption_text)
+        )
+
+    def _iter_caption_text_splits(self, caption_text: str) -> Iterator[str]:
+        """Split an oversized caption without overlap into fragments fitting within `hard_max`."""
+        maxlen = self._opts.hard_max
+        measure = self._opts.measure
+        remaining = caption_text
+        while remaining:
+            if measure(remaining) <= maxlen:
+                yield remaining
+                return
+
+            words = remaining.split(" ")
+            if measure(words[0]) <= maxlen:
+                # -- exponential + binary search for the longest whole-word prefix in `maxlen` --
+                lo, hi = 1, 2
+                while hi < len(words) and measure(" ".join(words[:hi])) <= maxlen:
+                    lo, hi = hi, hi * 2
+                hi = min(hi, len(words))
+                best = lo
+                while lo <= hi:
+                    mid = (lo + hi) // 2
+                    if measure(" ".join(words[:mid])) <= maxlen:
+                        best, lo = mid, mid + 1
+                    else:
+                        hi = mid - 1
+                yield " ".join(words[:best])
+                remaining = " ".join(words[best:])
+                continue
+
+            # -- first word alone exceeds `maxlen`: binary-search a character prefix, advancing at
+            # -- least one character so a single unit exceeding `maxlen` can never loop forever --
+            word = words[0]
+            lo, hi, best = 1, len(word), 0
+            while lo <= hi:
+                mid = (lo + hi) // 2
+                if measure(word[:mid]) <= maxlen:
+                    best, lo = mid, mid + 1
+                else:
+                    hi = mid - 1
+            cut = max(best, 1)
+            yield word[:cut]
+            remaining = remaining[cut:].lstrip()
+
+    @cached_property
     def _caption_fits_with_first_rows(self) -> bool:
-        """True when the caption leaves room for the leading row group and the header block."""
+        """True when the caption fits beside the first non-blank row group and header block."""
         maxlen = self._first_chunk_maxlen_with_caption
         if maxlen < 1:
             return False
 
         accum = _RowAccumulator(maxlen=maxlen, measure=self._opts.measure)
+        has_text = False
         row_count = 0
         for group, group_bounds, group_is_clipped in self._iter_rowspan_bound_row_groups():
-            if not accum.will_fit(group) or (
+            crosses_unsafely = (
                 accum.last_row_group_key is not None
                 and group[0].row_group_key is not accum.last_row_group_key
                 and accum.crosses_a_row_group_unsafely_if_extended
-            ):
-                return False
+            )
+            if crosses_unsafely or not accum.will_fit(group):
+                if has_text:
+                    return False
+                # -- `_iter_subtables()` skips blank flushes without consuming the first chunk,
+                # -- so reset the accumulator and check this group against the fresh window --
+                accum = _RowAccumulator(maxlen=maxlen, measure=self._opts.measure)
+                if not accum.will_fit(group):
+                    return False
             accum.add_rows(group, group_bounds, is_clipped=group_is_clipped)
+            if any(row.text_len for row in group):
+                has_text = True
             row_count += len(group)
-            if row_count >= self.carried_over_header_row_count:
-                break
-        return True
+            if has_text and row_count >= self.carried_over_header_row_count:
+                return True
+        return False
 
     def _prepend_caption(self, text: str, html: str) -> TextAndHtml:
         """Prepend the table caption, if carried, to the first chunk."""
