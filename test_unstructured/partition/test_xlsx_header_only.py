@@ -245,3 +245,35 @@ def test_heading_table_when_the_values_of_a_column_are_only_emitted_as_text() ->
     elements = partition_xlsx(file=io.BytesIO(_workbook_bytes(rows)), include_header=True)
 
     assert [element.text for element in elements] == ["ID Seat", "103", "12A"]
+
+
+@pytest.mark.parametrize(
+    ("rows", "expected"),
+    [
+        (
+            [["Sales report"], [], [None, "Region", "Euro"], [None, "North", 10]],
+            ["Sales report", "Unnamed: 1 Unnamed: 2\n\nRegion Euro\n\nNorth 10"],
+        ),
+        ([["Sales report"], [None, "North"], [None, "South"]], ["Sales report", "North", "South"]),
+        ([[None, None, "Team"], ["Ann"], ["Bob"]], ["Team", "Ann", "Bob"]),
+        ([["Name", None, "Comment"], ["Ann"], ["Bob"]], ["Name", "Comment", "Ann", "Bob"]),
+    ],
+    ids=["title-left-of-table", "title-left-of-list", "title-right-of-list", "separate-headings"],
+)
+def test_first_row_is_kept_when_no_table_shows_it(rows: list, expected: list[str]) -> None:
+    """The first row is only in the column labels, so it is lost if no element renders them."""
+    elements = partition_xlsx(
+        file=io.BytesIO(_workbook_bytes(rows)), include_header=True, starting_page_number=7
+    )
+
+    assert [element.text for element in elements] == expected
+    assert {element.metadata.page_name for element in elements} == {"Template"}
+    assert {element.metadata.page_number for element in elements} == {7}
+
+
+def test_first_row_is_not_repeated_when_a_later_table_shows_it() -> None:
+    rows = [["Item", "Qty"], [None, None, "A note"], [], ["Tea", 3], ["Coffee", 2]]
+
+    elements = partition_xlsx(file=io.BytesIO(_workbook_bytes(rows)), include_header=True)
+
+    assert [element.text for element in elements] == ["A note", "Item Qty\n\nTea 3\n\nCoffee 2"]

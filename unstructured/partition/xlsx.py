@@ -166,12 +166,6 @@ def _partition_sheet(
             if first == len(sheet.columns):
                 return
             sheet = sheet.iloc[:, first:]
-        elif first == len(sheet.columns) - 1 and sheet.iloc[:, :first].isna().all(axis=None):
-            # Single-column components emit text rows with no table to render the heading.
-            yield Text(
-                text=str(sheet.columns[first]),
-                metadata=_get_metadata(sheet_name, page_number, opts),
-            )
     if not opts.find_subtable or header_only:
         text, html = _render_table(sheet, opts)
         if not text or (header_only and not text.strip()):
@@ -182,6 +176,14 @@ def _partition_sheet(
         return
 
     components = _ConnectedComponents.from_worksheet_df(sheet)
+    # -- The first row is only in the column labels, so emit it as text when no table shows it, like
+    # -- a title to the left of the table or the heading of a single-column list. --
+    if header_columns and not components.show_any_heading(header_columns):
+        for column in sorted(header_columns):
+            yield Text(
+                text=str(sheet.columns[column]),
+                metadata=_get_metadata(sheet_name, page_number, opts),
+            )
     for component in components:
         subtable = component.subtable_with_headers(header_columns)
         subtable_parser = _SubtableParser(subtable)
@@ -609,6 +611,11 @@ class _ConnectedComponent:
         """The right-most column index of the connected component."""
         return self._extents[2]
 
+    @cached_property
+    def has_core_table(self) -> bool:
+        """True when a row has more than one populated cell, so `_SubtableParser` finds a table."""
+        return len({x for x, _ in self._cell_coordinate_set}) < len(self._cell_coordinate_set)
+
     def merge(self, other: _ConnectedComponent) -> _ConnectedComponent:
         """Produce new instance with union of cells in `self` and `other`.
 
@@ -695,9 +702,15 @@ class _ConnectedComponents:
         return {
             column
             for component in self
-            if _SubtableParser(component.subtable).core_table is not None
+            if component.has_core_table
             for column in component.columns_with_headers(header_columns)
         }
+
+    def show_any_heading(self, header_columns: set[int]) -> bool:
+        """True when a table shows one of the headings, including a table of only headings."""
+        return not header_columns.isdisjoint(self.table_columns(header_columns)) or any(
+            component.added_heading_columns(header_columns) for component in self
+        )
 
     @cached_property
     def _connected_components(self) -> list[_ConnectedComponent]:
