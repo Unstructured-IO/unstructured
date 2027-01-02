@@ -6,9 +6,11 @@ from html import escape
 from typing import IO, Any, Optional
 
 import markdown
+from markdown import util
 from markdown.blockparser import BlockParser
-from markdown.blockprocessors import BlockProcessor
+from markdown.blockprocessors import BlockProcessor, OListProcessor, ReferenceProcessor
 from markdown.extensions import Extension
+from markdown.inlinepatterns import InlineProcessor
 from markdown.preprocessors import Preprocessor
 
 from unstructured.documents.elements import Element
@@ -32,13 +34,180 @@ DETECTION_ORIGIN: str = "md"
 _DEFAULT_MARKDOWN_EXTENSIONS: list[str] = ["tables", "fenced_code"]
 
 
+class _LinkReferenceProcessor(ReferenceProcessor):
+    """Reads link definitions like `[id]: url`, but not footnotes like `[^1]: url`.
+
+    Python-Markdown reads a footnote whose text is a single word or URL as a link definition, which
+    removes that text from the document and turns each `[^1]` marker into a link.
+
+    A footnote that is only an http(s) URL, or one followed by a title like `"Report"` or `(2024)`,
+    has the URL wrapped in "<>", so that it is read as a link and the "_" or "*" in it are not read
+    as emphasis.
+
+    Such a footnote still ends its block, as a link definition does, so what follows it on the next
+    line does not join the table, list or paragraph above. Several of them in a row stay together.
+    """
+
+    RE = re.compile(
+        ReferenceProcessor.RE.pattern.replace(r"\[", r"\[(?!\^)", 1), ReferenceProcessor.RE.flags
+    )
+    URL_FOOTNOTE_RE = re.compile(
+        r"^([ ]{0,3}\[\^[^\[\]]+\]:[ ]*(?:\n[ ]*)?)(https?://[^\s<>]+)"
+        # -- like Python-Markdown, this lets a title contain the characters that enclose it --
+        r"(?=(?:[ ]+(?:\".*\"|'.*'|\(.*\)))?[ ]*$)",
+        re.IGNORECASE | re.MULTILINE,
+    )
+
+    def run(self, parent: etree.Element, blocks: list[str]) -> bool:
+        # -- without a footnote, cost the same as a stock ReferenceProcessor --
+        if "[^" not in blocks[0]:
+            return super().run(parent, blocks)
+        blocks[0] = block = self.URL_FOOTNOTE_RE.sub(r"\1<\2>", blocks[0])
+        for match in ReferenceProcessor.RE.finditer(block):
+            if not match[1].startswith("^"):
+                continue
+            start = match.end()
+            while block.startswith("\n", start):
+                start += 1
+            # -- only another one-word or URL footnote stays in this block --
+            after = ReferenceProcessor.RE.match(block, start)
+            if after is not None and after[1].startswith("^"):
+                continue
+            if block[start:].strip():
+                blocks[0:1] = [block[: match.end()].rstrip("\n"), block[start:]]
+            break
+        return super().run(parent, blocks)
+
+
+class _KeepFootnotesExtension(Extension):
+    """Leaves footnotes in the text as written, whatever their length.
+
+    The `footnotes` extension of Python-Markdown is not used by default because it renders a marker
+    as a bare superscript number, so the text of "grew 12%[^1]" would become "grew 12%1". It still
+    applies when a caller asks for it because its block processor runs before this one.
+
+    This comes before the caller's extensions, so one that registers or removes the "reference"
+    processor still has the last word.
+    """
+
+    def extendMarkdown(self, md: markdown.Markdown) -> None:
+        md.parser.blockprocessors.register(_LinkReferenceProcessor(md.parser), "reference", 15)
+
+
+class _ParenthesisListProcessor(OListProcessor):
+    """Reads a numbered list with ")" after each number, like `1) Wash`.
+
+    CommonMark and GitHub accept this as well as `1.`, but Python-Markdown only knows `1.`.
+    """
+
+    def __init__(self, parser: BlockParser):
+        super().__init__(parser)
+        self.RE = re.compile(self.RE.pattern.replace(r"\d+\.", r"\d+\)"))
+        self.CHILD_RE = re.compile(self.CHILD_RE.pattern.replace(r"\d+\.", r"\d+\)"))
+
+    def run(self, parent: etree.Element, blocks: list[str]) -> None:
+        # -- A dot list can be nested only at or beyond the item's content column.
+        # -- Tables need their own block even when aligned with the item's text.
+        lines = blocks[0].split("\n")
+        processors = self.parser.blockprocessors
+        splitter = processors["list_or_table_after_text"]
+        content_indent = 0
+        for i, line in enumerate(lines):
+            if marker := self.RE.match(line):
+                if not content_indent or len(line) - len(line.lstrip(" ")) < content_indent:
+                    content_indent = marker.start(1)
+                continue
+            indent = len(line) - len(line.lstrip(" "))
+            is_dot_list = (
+                "olist" in processors and indent < content_indent and line.startswith("1. ", indent)
+            )
+            is_table = (
+                "table" in processors
+                and "|" in line
+                and processors["table"].test(parent, "\n".join(lines[i : i + 2]))
+            )
+            if not (is_dot_list or is_table):
+                continue
+            rest = lines[i:]
+            if not splitter.can_split(rest):
+                break
+            # -- Stop the table before a sibling item, while its indentation is still intact.
+            if is_table:
+                # -- Even a table with outer pipes on its header can omit them on body rows.
+                for j, row in enumerate(rest[2:], start=2):
+                    if "|" in row:
+                        continue
+                    if self.RE.match(row) and len(row) - len(row.lstrip(" ")) < content_indent:
+                        blocks.insert(1, "\n".join(rest[j:]))
+                        rest = rest[:j]
+                        break
+            # -- Four spaces would turn the new block into indented code.
+            if indent >= self.tab_length:
+                rest = [row.removeprefix(" " * indent) for row in rest]
+            blocks[:1] = ["\n".join(lines[:i]), "\n".join(rest)]
+            break
+        super().run(parent, blocks)
+
+    def get_items(self, block: str) -> list[str]:
+        # -- Python-Markdown accepts up to three spaces before a sibling marker. In
+        # -- "1) text", three spaces already line up with the text. Use the parser's
+        # -- nested indentation there so only "1)" can start a list within the item.
+        lines = block.split("\n")
+        content_indent = 0
+        nested_indent = 0
+        for i, line in enumerate(lines):
+            # -- Shift the whole nested item, not just its marker. The nested processor
+            # -- removes one tab before measuring the indentation of wrapped lines.
+            if nested_indent and line.startswith(" " * nested_indent):
+                lines[i] = " " * (self.tab_length - nested_indent) + line
+                continue
+            nested_indent = 0
+            if 0 < content_indent < self.tab_length and line.startswith(
+                " " * content_indent + "1. "
+            ):
+                nested_indent = content_indent
+                lines[i] = " " * (self.tab_length - nested_indent) + line
+                continue
+            marker = self.CHILD_RE.match(line)
+            if not marker:
+                continue
+            if content_indent and marker.start(1) >= content_indent and marker.group(2):
+                if marker.group(2) == "1)":
+                    nested_indent = marker.start(1)
+                lines[i] = " " * self.tab_length + line[marker.start(1) :]
+            else:
+                content_indent = marker.start(3)
+        return super().get_items("\n".join(lines))
+
+
+class _ParenthesisListExtension(Extension):
+    """Recognizes a numbered list that has ")" after each number, also one inside another list.
+
+    This comes before the caller's extensions, so one that replaces the list processors still has
+    the last word.
+    """
+
+    def extendMarkdown(self, md: markdown.Markdown) -> None:
+        processors = md.parser.blockprocessors
+        # -- between the ones for `1.` (40) and for bullets (30) --
+        processors.register(_ParenthesisListProcessor(md.parser), "parenthesis_olist", 35)
+        for name in ("olist", "ulist", "parenthesis_olist"):
+            # -- Where a list in an item starts. It must start at 1, so that a wrapped line of the
+            # -- item, like "2024) and later", stays part of its text.
+            indent_re = processors[name].INDENT_RE
+            processors[name].INDENT_RE = re.compile(
+                indent_re.pattern.replace(r"(\d+\.)", r"(\d+\.|1\))")
+            )
+
+
 # -- As in CommonMark, an item must have text and a numbered list must start at 1. A wrapped line
 # -- that starts with a number, like "2024. It was", is then still part of its paragraph.
-_LIST_START_RE = re.compile(r"[ ]{0,3}(?:[*+-]|1\.)[ ][*+ -]*[^*+ \n-]")
+_LIST_START_RE = re.compile(r"[ ]{0,3}(?:[*+-]|1[.)])[ ][*+ -]*[^*+ \n-]")
 # -- what a list of plain text consists of --
 _LIST_TAGS = {"ul", "ol", "li"}
-# -- an item like "- [docs]: https://example.com", which defines a link and leaves no text --
-_DEFINITION_RE = re.compile(r"^[ >*+\-\d.]*\[[^\[\]]*\]:", re.MULTILINE)
+# -- an item like "- [docs]: https://example.com", which defines a link and leaves no text. A
+# -- footnote like "[^1]: Unaudited" stays in the text, so it is not one --
+_DEFINITION_RE = re.compile(r"^[ >*+\-\d.)]*\[(?!\^)[^\[\]]*\]:", re.MULTILINE)
 
 
 def _bare_line(line: str) -> str:
@@ -174,6 +343,11 @@ class _ListOrTableAfterTextProcessor(BlockProcessor):
         super().__init__(parser)
         self.code_lines = code_lines
 
+    def can_split(self, lines: list[str]) -> bool:
+        return self.code_lines.isdisjoint(map(_bare_line, lines)) and not _DEFINITION_RE.search(
+            "\n".join(lines)
+        )
+
     def test(self, parent: etree.Element, block: str) -> bool:
         # -- text in a list item or a definition is left to Python-Markdown --
         return "\n" in block and parent.tag not in ("ul", "ol", "li", "dd")
@@ -189,14 +363,15 @@ class _ListOrTableAfterTextProcessor(BlockProcessor):
             # -- this leaves the block to the next processor, which makes it a paragraph --
             return False
 
-        if not self.code_lines.isdisjoint(map(_bare_line, lines[start:])):
+        if not self.can_split(lines[start:]):
             return False
 
         rest = "\n".join(lines[start:])
-        if _DEFINITION_RE.search(rest) or not processor.test(parent, rest):
+        if not processor.test(parent, rest):
             return False
         found = etree.Element("div")
-        processor.run(found, [rest])
+        remaining = [rest]
+        processor.run(found, remaining)
         # -- a list processor from a caller's `extensions` can refuse the list after all --
         if len(found) != 1:
             return False
@@ -209,12 +384,14 @@ class _ListOrTableAfterTextProcessor(BlockProcessor):
         # -- An indented block is code after a paragraph, but after a list it is part of an item.
         # -- With an empty paragraph here, the rest is read as it would be without the split.
         etree.SubElement(parent, "p").text = ""
-        del blocks[0]
+        blocks[:1] = remaining if isinstance(processor, _ParenthesisListProcessor) else []
         return True
 
     def _list_or_table_processor(self, parent: etree.Element, block: str) -> BlockProcessor | None:
         """The processor for the list or table that `block` starts with, if it does."""
-        names = ("ulist", "olist") if _LIST_START_RE.match(block) else ("table",)
+        names = (
+            ("ulist", "olist", "parenthesis_olist") if _LIST_START_RE.match(block) else ("table",)
+        )
         processors = self.parser.blockprocessors
         for name in names:
             # -- a caller's `extensions` can leave out tables or replace the list processors --
@@ -336,6 +513,54 @@ class _RawHtmlAutolinksExtension(Extension):
         md.preprocessors.register(_RawHtmlAutolinks(md), "raw_html_autolinks", 19)
 
 
+class _StrikethroughProcessor(InlineProcessor):
+    """Keep literal tildes in bare URLs and beside hard line breaks."""
+
+    URL_PREFIX = re.compile(r"\b(?:https?://|www\.)[^\s\x02]*\Z", re.IGNORECASE)
+
+    def handleMatch(
+        self, m: re.Match[str], data: str
+    ) -> tuple[etree.Element | None, int | None, int | None]:
+        if self.URL_PREFIX.search(data, 0, m.start()):
+            return None, None, None
+
+        # -- Earlier processors replace hard breaks with placeholders. Only
+        # -- breaks touching a delimiter count as surrounding whitespace.
+        body = m.group(2)
+        for placeholder in util.INLINE_PLACEHOLDER_RE.finditer(body):
+            if placeholder.start() == 0 or placeholder.end() == len(body):
+                node = self.md.treeprocessors["inline"].stashed_nodes.get(placeholder.group(1))
+                if isinstance(node, etree.Element) and node.tag == "br":
+                    return None, None, None
+
+        element = etree.Element("s")
+        element.text = body
+        return element, m.start(), m.end()
+
+
+class _StrikethroughExtension(Extension):
+    """Reads `~~old~~` as struck-through text, as GitHub does.
+
+    The tag is `<s>`, because `partition_html()` leaves out the text of a `<del>`. The text stays
+    unless the caller asks for `skip_strikethrough`.
+    """
+
+    # -- A delimiter between punctuation and a word can open but not close;
+    # -- between a word and punctuation it can close but not open. Consume
+    # -- escaped characters together so an escaped tilde cannot close a span.
+    RE = (
+        r"(?<![~\\])(?:(?<![^\W_])|(?=~~[^\W_]))"
+        r"(~~)(?![\s~])"
+        r"((?:\\.|[^~\\]|~(?!~))+)"
+        r"(?<!\s)~~(?!~)"
+        r"(?:(?<=[^\W_]~~)|(?![^\W_]))"
+    )
+
+    def extendMarkdown(self, md: markdown.Markdown) -> None:
+        # -- before emphasis (60), so that either can be inside the other --
+        md.inlinePatterns.register(_StrikethroughProcessor(self.RE, md), "strikethrough", 62)
+
+
 def _validate_markdown_extensions(extensions: Any) -> list[Any]:
     """Return ``extensions`` if it is a list of strings and/or ``Extension`` instances.
 
@@ -446,7 +671,14 @@ def partition_md(
 
     html = markdown.markdown(
         text,
-        extensions=[*extensions, _ListOrTableAfterTextExtension(), _RawHtmlAutolinksExtension()],
+        extensions=[
+            _KeepFootnotesExtension(),
+            _ParenthesisListExtension(),
+            *extensions,
+            _ListOrTableAfterTextExtension(),
+            _RawHtmlAutolinksExtension(),
+            _StrikethroughExtension(),
+        ],
     )
 
     html_kwargs: dict[str, Any] = {

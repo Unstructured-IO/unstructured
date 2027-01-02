@@ -11,6 +11,7 @@ import pathlib
 import re
 import tempfile
 import threading
+from collections import Counter
 from typing import Any, Callable, Iterator
 
 import docx
@@ -1544,7 +1545,7 @@ def test_partition_docx_shows_every_number_of_a_legal_level_as_decimal(
 
 def test_partition_docx_labels_a_legal_level_below_one_in_a_format_it_cannot_render(tmp_path):
     numbering_xml = _single_definition_numbering(
-        _lvl_xml(0, "chineseCountingThousand", "第%1章"),
+        _lvl_xml(0, "thaiLetters", "第%1章"),
         _lvl_xml(1, "decimal", "%1.%2").replace("<w:lvlText", "<w:isLgl/><w:lvlText"),
     )
     path = _numbered_docx(
@@ -2283,6 +2284,299 @@ def test_partition_docx_counts_a_numbered_paragraph_inside_a_table(tmp_path):
     assert [e.text for e in elements if isinstance(e, ListItem)] == ["1. a", "3. c"]
 
 
+def _cell_xml(*paragraphs: str | tuple[str, int, int], properties: str = "") -> str:
+    """XML of a `w:tc`: an item is the text of a paragraph, its `(text, num_id, ilvl)`, or XML."""
+
+    def content_xml(item: str | tuple[str, int, int]) -> str:
+        if isinstance(item, str):
+            return item if item.startswith("<") else f"<w:p>{_r(item)}</w:p>"
+        text, num_id, ilvl = item
+        num_pr = f'<w:numPr><w:ilvl w:val="{ilvl}"/><w:numId w:val="{num_id}"/></w:numPr>'
+        return f"<w:p><w:pPr>{num_pr}</w:pPr>{_r(text) if text else ''}</w:p>"
+
+    return f"<w:tc><w:tcPr>{properties}</w:tcPr>{''.join(map(content_xml, paragraphs))}</w:tc>"
+
+
+def _rows_xml(*rows: list[str]) -> str:
+    """XML of a `w:tbl` with the `w:tc` elements in each of `rows`."""
+    return f"<w:tbl {_W_NS}>{''.join(f'<w:tr>{chr(10).join(row)}</w:tr>' for row in rows)}</w:tbl>"
+
+
+def _numbered_docx_with_table(tmp_path: pathlib.Path, table_xml: str) -> str:
+    """Path of a DOCX with a list item "before", the table, and a list item "after" it."""
+    path = _numbered_docx(tmp_path, [("before", 1, 0), ("after", 1, 0)])
+    document = docx.Document(path)
+    document.paragraphs[0]._p.addnext(parse_xml(table_xml))
+    document.save(path)
+    return path
+
+
+@pytest.mark.parametrize(
+    ("table_xml", "expected_text", "expected_html", "expected_after"),
+    [
+        pytest.param(
+            _rows_xml(
+                [_cell_xml("No."), _cell_xml("Step")],
+                [_cell_xml(("", 1, 0)), _cell_xml("Open the valve")],
+                [_cell_xml(("", 1, 0)), _cell_xml("Check the pump")],
+            ),
+            "No. Step 2. Open the valve 3. Check the pump",
+            "<tr><td>No.</td><td>Step</td></tr>"
+            "<tr><td>2.</td><td>Open the valve</td></tr>"
+            "<tr><td>3.</td><td>Check the pump</td></tr>",
+            "4. after",
+            id="column-of-row-numbers",
+        ),
+        pytest.param(
+            _rows_xml(
+                [_cell_xml(("Term", 1, 0)), _cell_xml("Annex A")],
+                [_cell_xml(("Two years", 1, 1), ("From May", 1, 1)), _cell_xml(("Rent", 1, 0))],
+                [_cell_xml(("Monthly", 1, 1)), _cell_xml("")],
+            ),
+            "2. Term Annex A a) Two years b) From May 3. Rent a) Monthly",
+            "<tr><td>2. Term</td><td>Annex A</td></tr>"
+            "<tr><td>a) Two years b) From May</td><td>3. Rent</td></tr>"
+            "<tr><td>a) Monthly</td><td/></tr>",
+            "4. after",
+            id="nested-levels-that-restart",
+        ),
+        pytest.param(
+            _rows_xml([_cell_xml(("Restarted", 3, 0)), _cell_xml(("Next", 3, 0))]),
+            "5. Restarted 6. Next",
+            "<tr><td>5. Restarted</td><td>6. Next</td></tr>",
+            "7. after",
+            id="start-override",
+        ),
+        pytest.param(
+            _rows_xml(
+                [
+                    _cell_xml(("Wide", 1, 0), properties='<w:gridSpan w:val="2"/>'),
+                    _cell_xml(("Tall", 1, 0), properties='<w:vMerge w:val="restart"/>'),
+                ],
+                [
+                    _cell_xml("a"),
+                    _cell_xml(("b", 1, 0)),
+                    # -- Word doesn't show what is in a cell that continues the one above it --
+                    _cell_xml(("", 1, 0), properties="<w:vMerge/>"),
+                ],
+            ),
+            "2. Wide 3. Tall a 4. b",
+            '<tr><td colspan="2">2. Wide</td><td rowspan="2">3. Tall</td></tr>'
+            "<tr><td>a</td><td>4. b</td></tr>",
+            "5. after",
+            id="merged-cells",
+        ),
+        pytest.param(
+            _rows_xml(
+                [
+                    _cell_xml(
+                        ("Outer", 1, 0),
+                        _rows_xml([_cell_xml(("Inner", 1, 1)), _cell_xml(("", 1, 1))]),
+                        ("Last", 1, 0),
+                    )
+                ]
+            ),
+            "2. Outer a) Inner b) 3. Last",
+            "<tr><td>2. Outer a) Inner b) 3. Last</td></tr>",
+            "4. after",
+            id="nested-table",
+        ),
+        pytest.param(
+            _rows_xml([_cell_xml(("Milk", 2, 0), ("Bread", 2, 0)), _cell_xml("Shop")]),
+            "Milk Bread Shop",
+            "<tr><td>Milk Bread</td><td>Shop</td></tr>",
+            "2. after",
+            id="bullets-stay-unlabeled",
+        ),
+        pytest.param(
+            _rows_xml(
+                [
+                    _cell_xml('<w:p><w:pPr><w:pStyle w:val="NumberedStyle"/></w:pPr></w:p>'),
+                    _cell_xml(
+                        '<w:p><w:pPr><w:pStyle w:val="NumberedStyle"/></w:pPr>'
+                        "<w:r><w:tab/><w:t> Indented </w:t></w:r></w:p>"
+                    ),
+                ]
+            ),
+            "2. 3. Indented",
+            "<tr><td>2.</td><td>3. Indented</td></tr>",
+            "4. after",
+            id="numbered-by-style",
+        ),
+        # -- like an empty numbered paragraph in the body, which gives no element --
+        pytest.param(
+            _rows_xml([_cell_xml(("One", 1, 0), ("", 1, 0), ("Three", 1, 0), ("", 1, 0))]),
+            "2. One 4. Three",
+            "<tr><td>2. One 4. Three</td></tr>",
+            "6. after",
+            id="empty-paragraph-beside-text",
+        ),
+    ],
+)
+def test_partition_docx_shows_the_automatic_numbers_in_a_table(
+    table_xml: str,
+    expected_text: str,
+    expected_html: str,
+    expected_after: str,
+    tmp_path: pathlib.Path,
+):
+    path = _numbered_docx_with_table(tmp_path, table_xml)
+
+    before, table, after = partition_docx(path)
+
+    assert before.text == "1. before"
+    assert isinstance(table, Table)
+    assert table.text == expected_text
+    assert table.metadata.text_as_html == f"<table>{expected_html}</table>"
+    assert after.text == expected_after
+
+
+def test_partition_docx_puts_the_number_before_the_text_of_the_paragraph_in_a_table_cell(tmp_path):
+    """Not before the text of a text box anchored in it, nor on a second paragraph of the cell."""
+    numbered = (
+        '<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>'
+        f"{_r('Pump')}<w:r>{_text_box_xml(_box_paragraph_xml('In the box'))}</w:r></w:p>"
+    )
+    table_xml = _rows_xml([_cell_xml(numbered, "Plain")]).replace("<w:tbl ", f"<w:tbl {_SHAPE_NS} ")
+    path = _numbered_docx_with_table(tmp_path, table_xml.replace(f" {_W_NS}", "", 1))
+
+    table = partition_docx(path)[1]
+
+    assert table.text == "2. Pump In the box Plain"
+    assert table.metadata.text_as_html == (
+        "<table><tr><td>2. Pump In the box Plain</td></tr></table>"
+    )
+
+
+@pytest.mark.parametrize(
+    ("content_xml", "expected"),
+    [
+        pytest.param(
+            lambda: _box_paragraph_xml(
+                "", None, _text_box_xml(_table_xml(_box_paragraph_xml("Hidden")))
+            ),
+            "2.",
+            id="table-in-a-text-box",
+        ),
+        pytest.param(
+            lambda: _box_paragraph_xml(
+                "",
+                None,
+                '<mc:AlternateContent><mc:Choice Requires="wps"/><mc:Fallback>'
+                f"{_vml_text_box_xml(_box_paragraph_xml('Hidden'))}</mc:Fallback></mc:AlternateContent>",
+            ),
+            "2.",
+            id="text-box-only-in-the-fallback",
+        ),
+        pytest.param(
+            lambda: (
+                f"<w:tbl><w:tr>{_cell_xml('')}</w:tr>"
+                f"<w:tr>{_cell_xml('Hidden', properties='<w:vMerge/>')}</w:tr></w:tbl>"
+            ),
+            "2.",
+            id="continued-cell-of-a-nested-table",
+        ),
+        # -- text that is part of the output still hides the number --
+        pytest.param(
+            lambda: _box_paragraph_xml("", None, _text_box_xml(_box_paragraph_xml("Shown"))),
+            "Shown",
+            id="paragraph-in-a-text-box",
+        ),
+        pytest.param(
+            lambda: _content_control_xml(_box_paragraph_xml("Shown")),
+            "Shown",
+            id="content-control",
+        ),
+        pytest.param(
+            lambda: f"<w:tbl><w:tr>{_cell_xml('Shown')}{_cell_xml('')}</w:tr></w:tbl>",
+            "Shown",
+            id="nested-table",
+        ),
+        pytest.param(
+            lambda: _box_paragraph_xml("Shown") + _table_xml(_box_paragraph_xml("")),
+            "Shown",
+            id="paragraph-before-an-empty-nested-table",
+        ),
+    ],
+)
+def test_partition_docx_hides_the_number_of_an_empty_paragraph_only_beside_text_it_shows(
+    content_xml: Callable[[], str], expected: str, tmp_path: pathlib.Path
+):
+    cell_xml = _cell_xml(("", 1, 0), content_xml())
+    table_xml = f"<w:tbl {_SHAPE_NS}><w:tr>{cell_xml}</w:tr></w:tbl>"
+    path = _numbered_docx_with_table(tmp_path, table_xml)
+
+    _, table, after = partition_docx(path)
+
+    assert table.text == expected
+    assert table.metadata.text_as_html == f"<table><tr><td>{expected}</td></tr></table>"
+    assert after.text == "3. after"
+
+
+def test_partition_docx_reads_each_paragraph_of_nested_table_cells_a_fixed_number_of_times(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+):
+    """However deep the cells are nested, also when none of them has text."""
+    from unstructured.partition import docx as docx_module
+
+    read_text = docx_module._PARAGRAPH_TEXT_XPATH
+    n_reads: Counter[Any] = Counter()
+
+    def counting_read_text(p: Any, **kwargs: Any) -> Any:
+        n_reads[p] += 1
+        return read_text(p, **kwargs)
+
+    monkeypatch.setattr(docx_module, "_PARAGRAPH_TEXT_XPATH", counting_read_text)
+
+    def most_reads_of_a_paragraph(depth: int, n_inner: int) -> int:
+        cell_xml = _cell_xml(*[("", 1, 0)] * n_inner)
+        for _ in range(depth - 1):
+            cell_xml = _cell_xml(("", 1, 0), f"<w:tbl><w:tr>{cell_xml}</w:tr></w:tbl>")
+        path = _numbered_docx_with_table(tmp_path, _rows_xml([cell_xml]))
+        n_reads.clear()
+
+        _, table, after = partition_docx(path)
+
+        n_numbers = depth - 1 + n_inner
+        assert table.text == " ".join(f"{n}." for n in range(2, n_numbers + 2))
+        assert after.text == f"{n_numbers + 2}. after"
+        return max(n_reads.values())
+
+    assert most_reads_of_a_paragraph(12, 20) == most_reads_of_a_paragraph(2, 3)
+
+
+def test_partition_docx_does_not_number_the_text_of_a_header(tmp_path):
+    path = _numbered_docx(tmp_path, [("body", 1, 0)])
+    document = docx.Document(path)
+    header = document.sections[0].header
+    header.paragraphs[0].text = "line"
+    _add_direct_num_pr(header.paragraphs[0])
+    header.paragraphs[0]._p.addnext(parse_xml(_rows_xml([_cell_xml(("cell", 1, 0))])))
+    document.save(path)
+
+    elements = partition_docx(path)
+
+    assert [e.text for e in elements] == ["line\ncell", "1. body"]
+
+
+def test_partition_docx_keeps_the_automatic_numbers_with_their_rows_when_chunking(tmp_path):
+    steps = ["Open the valve", "Check the pump", "Close the valve"]
+    rows = [[_cell_xml(("", 1, 0)), _cell_xml(step)] for step in steps]
+    path = _numbered_docx_with_table(tmp_path, _rows_xml(*rows))
+    table = partition_docx(path)[1]
+
+    chunks = chunk_by_title([table], max_characters=50)
+
+    assert [(c.text, c.metadata.text_as_html) for c in chunks] == [
+        (
+            "2. Open the valve 3. Check the pump",
+            "<table><tr><td>2.</td><td>Open the valve</td></tr>"
+            "<tr><td>3.</td><td>Check the pump</td></tr></table>",
+        ),
+        ("4. Close the valve", "<table><tr><td>4.</td><td>Close the valve</td></tr></table>"),
+    ]
+
+
 def test_partition_docx_shifts_link_offsets_past_the_generated_label(tmp_path):
     path = _numbered_docx(tmp_path, [("", 1, 0)])
     document = docx.Document(path)
@@ -2453,8 +2747,146 @@ def test_partition_docx_renders_arabic_letter_number_formats(
     ]
 
 
+@pytest.mark.parametrize(
+    ("num_fmt", "start", "expected_labels"),
+    [
+        ("ganada", 1, ["가.", "나.", "다.", "라."]),
+        ("ganada", 13, ["파.", "하.", "가.", "나."]),
+        ("chosung", 1, ["ㄱ.", "ㄴ.", "ㄷ.", "ㄹ."]),
+        ("chosung", 13, ["ㅍ.", "ㅎ.", "ㄱ.", "ㄴ."]),
+    ],
+)
+def test_partition_docx_renders_korean_letter_number_formats(
+    tmp_path, num_fmt: str, start: int, expected_labels: list[str]
+):
+    numbering_xml = _single_definition_numbering(_lvl_xml(0, num_fmt, "%1.", start=start))
+    path = _numbered_docx(
+        tmp_path, [(f"항목 {n}", 1, 0) for n in range(4)], numbering_xml=numbering_xml
+    )
+
+    elements = partition_docx(path)
+
+    assert [e.text for e in elements] == [
+        f"{label} 항목 {n}" for n, label in enumerate(expected_labels)
+    ]
+
+
+def test_partition_docx_renders_a_nested_label_that_refers_to_a_restarted_korean_letter(tmp_path):
+    numbering_xml = _single_definition_numbering(
+        _lvl_xml(0, "ganada", "%1.", start=14), _lvl_xml(1, "chosung", "%1-%2.", start=14)
+    )
+    path = _numbered_docx(
+        tmp_path,
+        [("상위", 1, 0), ("상위", 1, 0), ("하위", 1, 1), ("하위", 1, 1)],
+        numbering_xml=numbering_xml,
+    )
+
+    elements = partition_docx(path)
+
+    assert [e.text for e in elements] == ["하. 상위", "가. 상위", "가-ㅎ. 하위", "가-ㄱ. 하위"]
+
+
+@pytest.mark.parametrize(
+    ("num_fmt", "labels_by_number"),
+    [
+        (
+            "chineseCounting",
+            {0: "○", 1: "一", 10: "十", 11: "十一", 20: "二十", 21: "二十一", 99: "九十九",
+             100: "一○○", 101: "一○一", 1000: "一○○○"},
+        ),
+        (
+            "chineseCountingThousand",
+            {0: "〇", 1: "一", 10: "十", 19: "十九", 21: "二十一", 100: "一百", 101: "一百〇一",
+             110: "一百一十", 1001: "一千〇一", 1010: "一千〇一十", 10000: "一万",
+             10005: "一万〇五", 10101: "一万〇一百〇一"},
+        ),
+        (
+            "chineseLegalSimplified",
+            {0: "零", 1: "壹", 10: "壹拾", 11: "壹拾壹", 21: "贰拾壹", 101: "壹佰零壹",
+             1000: "壹仟", 10005: "壹萬零伍"},
+        ),
+        (
+            "japaneseCounting",
+            {0: "〇", 1: "一", 10: "十", 21: "二十一", 100: "百", 101: "百一", 110: "百十",
+             999: "九百九十九", 1100: "千百", 10000: "一万", 11100: "一万一千百"},
+        ),
+        ("ideographDigital", {0: "〇", 1: "一", 10: "一〇", 21: "二一", 101: "一〇一"}),
+        ("ideographTraditional", {0: "0", 1: "甲", 10: "癸", 11: "11"}),
+        ("ideographZodiac", {1: "子", 11: "\u620d", 12: "亥", 13: "13"}),
+        ("decimalFullWidth", {0: "\uff10", 1: "\uff11", 10: "\uff11\uff10"}),
+        ("koreanDigital", {1: "일", 9: "구", 10: "일영", 20: "이영"}),
+        ("koreanDigital2", {1: "一", 9: "九", 10: "一零", 20: "二零"}),
+        (
+            "koreanCounting",
+            {1: "일", 10: "십", 11: "십일", 21: "이십일", 100: "백", 111: "백십일", 1000: "천",
+             9999: "구천구백구십구"},
+        ),
+        (
+            "koreanLegal",
+            {1: "하나", 10: "열", 12: "열둘", 20: "스물", 21: "스물하나", 99: "아흔아홉",
+             100: "백", 101: "백일"},
+        ),
+    ],
+)  # fmt: skip
+def test_partition_docx_renders_east_asian_number_formats(
+    tmp_path, num_fmt: str, labels_by_number: dict[int, str]
+):
+    # -- each number is the start of a list of its own --
+    numbers = list(enumerate(labels_by_number))
+    numbering_xml = (
+        f"<w:numbering {_W_NS}>"
+        + "".join(
+            f'<w:abstractNum w:abstractNumId="{i}">'
+            + _lvl_xml(0, num_fmt, "%1.", start=number)
+            + "</w:abstractNum>"
+            for i, number in numbers
+        )
+        + "".join(
+            f'<w:num w:numId="{i + 1}"><w:abstractNumId w:val="{i}"/></w:num>' for i, _ in numbers
+        )
+        + "</w:numbering>"
+    )
+    path = _numbered_docx(
+        tmp_path,
+        [("item", i + 1, 0) for i, _ in numbers],
+        numbering_xml=numbering_xml,
+    )
+
+    elements = partition_docx(path)
+
+    assert [e.text for e in elements] == [f"{label}. item" for label in labels_by_number.values()]
+
+
+def test_partition_docx_renders_east_asian_numbers_inside_a_label(tmp_path):
+    numbering_xml = _single_definition_numbering(
+        _lvl_xml(0, "koreanCounting", "제%1조", start=10),
+        _lvl_xml(1, "chineseCounting", "\uff08%2\uff09"),
+    )
+    path = _numbered_docx(
+        tmp_path,
+        [("목적", 1, 0), ("정의", 1, 0), ("갑", 1, 1), ("을", 1, 1)],
+        numbering_xml=numbering_xml,
+    )
+
+    elements = partition_docx(path)
+
+    assert [e.text for e in elements] == [
+        "제십조 목적", "제십일조 정의", "\uff08一\uff09 갑", "\uff08二\uff09 을"
+    ]  # fmt: skip
+
+
+@pytest.mark.parametrize(("num_fmt", "number"), [("koreanCounting", 10000), ("koreanLegal", 0)])
+def test_partition_docx_leaves_out_a_korean_number_it_has_no_rule_for(
+    tmp_path, num_fmt: str, number: int
+):
+    numbering_xml = _single_definition_numbering(_lvl_xml(0, num_fmt, "%1.", start=number))
+    path = _numbered_docx(tmp_path, [("one", 1, 0)], numbering_xml=numbering_xml)
+
+    assert [e.text for e in partition_docx(path)] == ["one"]
+
+
 def test_partition_docx_falls_back_to_plain_text_for_a_number_format_it_cannot_render(tmp_path):
-    numbering_xml = _single_definition_numbering(_lvl_xml(0, "japaneseCounting", "%1"))
+    numbering_xml = _single_definition_numbering(_lvl_xml(0, "thaiLetters", "%1"))
     path = _numbered_docx(tmp_path, [("one", 1, 0), ("two", 1, 0)], numbering_xml=numbering_xml)
 
     elements = partition_docx(path)
@@ -4396,7 +4828,7 @@ def test_partition_docx_keeps_a_list_restart_in_a_text_box_out_of_the_body(tmp_p
     [
         pytest.param(
             _table_xml(_box_paragraph_xml("in the table", num_id=1)),
-            ["1. alpha", "1. beta", "in the table", "3. gamma", "2. delta"],
+            ["1. alpha", "1. beta", "2. in the table", "3. gamma", "2. delta"],
             id="in-a-table",
         ),
         # -- the numbered paragraph of a table nested in that table counts in the list of the text
@@ -4409,7 +4841,7 @@ def test_partition_docx_keeps_a_list_restart_in_a_text_box_out_of_the_body(tmp_p
             [
                 "1. alpha",
                 "1. beta",
-                "in the inner table in the outer table",
+                "2. in the inner table 3. in the outer table",
                 "4. gamma",
                 "2. delta",
             ],
@@ -4457,7 +4889,7 @@ def test_partition_docx_keeps_a_list_restart_in_a_table_in_a_text_box_in_that_te
 
     # -- the table holds the first use of numId 3 in the text box, so "beta" goes on from it, and
     # -- the body still restarts the list where the body first uses numId 3 --
-    assert [e.text for e in elements] == ["1. alpha", "in the table", "6. beta", "5. gamma"]
+    assert [e.text for e in elements] == ["1. alpha", "5. in the table", "6. beta", "5. gamma"]
 
 
 @pytest.mark.parametrize(
