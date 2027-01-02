@@ -4,6 +4,7 @@ import hashlib
 import importlib
 import logging
 import os
+import re
 import shutil
 import sys
 import sysconfig
@@ -40,6 +41,11 @@ _BATCH_DOCS: ContextVar[Mapping[str, spacy.tokens.Doc] | None] = ContextVar(
     default=None,
 )
 _CACHE_LOOKUP_ONLY: ContextVar[bool] = ContextVar("unstructured_cache_lookup_only", default=False)
+
+# NOTE(shlokbam): The English spaCy model does not reliably treat the danda (।) and double
+# danda (॥), the sentence terminators of Hindi, Bengali and other Indic scripts, as sentence
+# ends, so split on them after spaCy's own sentence segmentation.
+_DANDA_SPLIT_RE: Final[re.Pattern[str]] = re.compile(r"(?<=[।॥])\s+")
 
 _SPACY_MODEL_NAME: Final[str] = "en_core_web_sm"
 _SPACY_MODEL_VERSION: Final[str] = "3.8.0"
@@ -337,6 +343,75 @@ def sent_tokenize(text: str) -> List[str]:
     return list(_tokenize_for_cache(text))
 
 
+# -- Full-width, Devanagari, Arabic and Urdu marks only ever end a sentence, so no model is needed
+# -- for these. The English model doesn't recognize them. --
+_UNAMBIGUOUS_CLOSERS: Final[str] = r"\u3002\uff01\uff1f\uff61\u0964\u0965\u061f\u06d4"
+_CLOSING_QUOTES: Final[str] = r"\"'\u201d\u2019\u00bb)\]\u300d\u300f\uff09"
+_UNAMBIGUOUS_SENTENCE_CLOSE: Final[re.Pattern[str]] = re.compile(
+    rf"[{_UNAMBIGUOUS_CLOSERS}]+[{_CLOSING_QUOTES}]*"
+)
+# -- The closing punctuation of a sentence, including any quote or bracket that follows it. --
+_SENTENCE_CLOSE: Final[re.Pattern[str]] = re.compile(
+    rf"[.!?\u2026{_UNAMBIGUOUS_CLOSERS}][{_CLOSING_QUOTES}]*\Z"
+)
+# -- A list number or label: "2.", "a)", "IV.", "3.1.", "(b)". The model takes its period for the
+# -- end of a sentence, but whatever comes before it ("a valid ID 2. Proof of address",
+# -- "SECTION 5.", "Clause 12.") it usually belongs with the text after it, so no sentence is taken
+# -- to end right after one. A sentence that really ends with a short number ("The answer is 5.")
+# -- is then not a split point and the chunker uses an earlier one. Four-digit numbers such as
+# -- years still end a sentence. Roman numerals have to be well formed, so "ill." is not one. --
+_ROMAN_NUMERAL: Final[str] = (
+    r"(?=[IVXLC])C{0,3}(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3})"
+    r"|(?=[ivxlc])c{0,3}(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})"
+)
+_ENUMERATOR: Final[re.Pattern[str]] = re.compile(
+    rf"(?<!\S)\(?(?:\d{{1,3}}(?:\.\d+)*|[A-Za-z]|{_ROMAN_NUMERAL})[.)]\Z"
+)
+# -- Abbreviations that the model can take for the end of a sentence. "approx." never ends one; the
+# -- others don't when a number follows them ("Art. 5 of the Convention", "Invoice No. 4471"). --
+_APPROX: Final[re.Pattern[str]] = re.compile(r"(?<!\S)approx\.\Z")
+_ABBREVIATION_BEFORE_NUMBER: Final[re.Pattern[str]] = re.compile(
+    r"(?<!\S)(?:Arts?|Nos?|Nr|Sec|Secs|Vol|Vols|Ch|Fig|Figs|Eq|Ref|Para|pp?|vol|ch|fig|eq|para)\.\Z"
+)
+_NUMBER_NEXT: Final[re.Pattern[str]] = re.compile(r"\s*\d")
+_SURROGATE: Final[re.Pattern[str]] = re.compile(r"[\ud800-\udfff]")
+
+
+def sentence_ends(text: str) -> List[int]:
+    """Offset in `text` of the end of each sentence, in ascending order.
+
+    `text[:offset]` includes the closing punctuation of the sentence but not the whitespace after
+    it. A sentence is only reported when it has closing punctuation, because where the model breaks
+    unpunctuated text is a guess. No sentence is reported to end right after a list number or
+    label such as "2.", "b)" or "IV.", so a sentence ending in a short number is not reported
+    either. A German ordinal ("am 3. Mai") is not taken for the end of a sentence for the same
+    reason.
+    """
+    ends = {match.end() for match in _UNAMBIGUOUS_SENTENCE_CLOSE.finditer(text)}
+    if any(ch in text for ch in ".!?\u2026"):
+        # -- spaCy raises on a lone surrogate, the replacement has the same length --
+        for sent in _process(_SURROGATE.sub("\ufffd", text)).sents:
+            # -- the model keeps the whitespace after a sentence ("\n", "  ") in that sentence --
+            end = sent.end_char
+            while end > sent.start_char and text[end - 1].isspace():
+                end -= 1
+            if end < len(text) and not text[end].isspace():
+                continue
+            window_start = max(0, end - 40)
+            # -- never move an end to another position, only leave one out --
+            if _ENUMERATOR.search(text, window_start, end) or _APPROX.search(
+                text, window_start, end
+            ):
+                continue
+            if _ABBREVIATION_BEFORE_NUMBER.search(text, window_start, end) and _NUMBER_NEXT.match(
+                text, end
+            ):
+                continue
+            if _SENTENCE_CLOSE.search(text, max(0, end - 8), end):
+                ends.add(end)
+    return sorted(ends)
+
+
 _T = TypeVar("_T")
 
 
@@ -383,4 +458,6 @@ def pos_tag(text: str) -> List[Tuple[str, str]]:
 @lru_cache(maxsize=CACHE_MAX_SIZE)
 def _tokenize_for_cache(text: str) -> Tuple[str, ...]:
     """A wrapper around the spaCy sentence tokenizer with LRU caching enabled."""
-    return tuple(sent.text for sent in _process(text).sents)
+    return tuple(
+        part for sent in _process(text).sents for part in _DANDA_SPLIT_RE.split(sent.text) if part
+    )

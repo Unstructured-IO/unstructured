@@ -23,14 +23,14 @@ US_PHONE_NUMBERS_IN_TEXT_RE = re.compile(
 # and avoid catastrophic backtracking
 # ref: https://regex101.com/library/oR3jU1?page=673
 US_CITY_STATE_ZIP_PATTERN = (
-    r"(?i)\b(?:[A-Z][a-z.-]{1,15}[ ]?){1,5},\s?"
+    r"(?i)\b(?:[A-Z][a-z.'’-]{1,15}[ ]?){1,5},\s?"
     r"(?:Alabama|Alaska|Arizona|Arkansas|California|Colorado|Connecticut|Delaware|Florida"
     r"|Georgia|Hawaii|Idaho|Illinois|Indiana|Iowa|Kansas|Kentucky|Louisiana|Maine|Maryland"
     r"|Massachusetts|Michigan|Minnesota|Mississippi|Missouri|Montana|Nebraska|Nevada|"
     r"New[ ]Hampshire|New[ ]Jersey|New[ ]Mexico|New[ ]York|North[ ]Carolina|North[ ]Dakota"
     r"|Ohio|Oklahoma|Oregon|Pennsylvania|Rhode[ ]Island|South[ ]Carolina|South[ ]Dakota"
     r"|Tennessee|Texas|Utah|Vermont|Virginia|Washington|West[ ]Virginia|Wisconsin|Wyoming"
-    r"|AL|AK|AS|AZ|AR|CA|CO|CT|DE|DC|FM|FL|GA|GU|HI|ID|IL|IN|IA|KS|KY|LA|ME|MH|MD|MA|MI|MN"
+    r"|AL|AK|AS|AZ|AR|CA|CO|CT|DE|D\.?C\.?|FM|FL|GA|GU|HI|ID|IL|IN|IA|KS|KY|LA|ME|MH|MD|MA|MI|MN"
     r"|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|MP|OH|OK|OR|PW|PA|PR|RI|SC|SD|TN|TX|UT|VT|VI|VA|"
     r"WA|WV|WI|WY)(, |\s)?(?:\b\d{5}(?:-\d{4})?\b)"
 )
@@ -184,12 +184,26 @@ MAPI_ID_PATTERN = r"[0-9]*\.[0-9]*\.[0-9]*\.[0-9]*;"
 
 # Date, time, timezone example: Fri, 26 Mar 2021 11:04:09 +1200
 EMAIL_DATETIMETZ_PATTERN = (
-    r"[A-Za-z]{3},\s\d{1,2}\s[A-Za-z]{3}\s\d{4}\s\d{2}:\d{2}:\d{2}\s[+-]\d{4}"
+    r"[A-Za-z]{3},(?:[ \t]+|\s)\d{1,2}\s[A-Za-z]{3}\s\d{4}\s\d{2}:\d{2}:\d{2}\s[+-]\d{4}"
 )
 EMAIL_DATETIMETZ_PATTERN_RE = re.compile(EMAIL_DATETIMETZ_PATTERN)
 
-EMAIL_ADDRESS_PATTERN = r"[a-z0-9\.\-+_]+@[a-z0-9\.\-+_]+\.[a-z]+"
+# NOTE - an apostrophe is part of the local part only after a letter or digit ("o'brien"), so the
+# quotes around 'someone@example.com' are still left out.
+EMAIL_ADDRESS_PATTERN = (
+    r"[a-z0-9\.\-+_]++(?:(?<=[a-z0-9])'[a-z0-9\.\-+_]++)*+@[a-z0-9\.\-+_]+\.[a-z]+"
+)
 EMAIL_ADDRESS_PATTERN_RE = re.compile(EMAIL_ADDRESS_PATTERN)
+
+# NOTE - in a string literal such as b'jane@example.com', E'jane@example.com' or the option value
+# -f'jane@example.com' the first quote opens the literal, so what precedes it is not part of the
+# address. Group 1 is the address in such a literal (its closing quote has to follow directly, or
+# after escapes such as \r\n), group 2 any other address.
+EMAIL_ADDRESS_EXTRACTION_PATTERN_RE = re.compile(
+    r"(?<![a-z0-9\.\-+_'])(?:-[a-z]|[befnrtu]|br|rb|fr|rf|rt|tr)'"
+    rf"((?>{EMAIL_ADDRESS_PATTERN}))(?=(?:\\[a-z])*'(?!\w))"
+    rf"|({EMAIL_ADDRESS_PATTERN})"
+)
 
 ENDS_IN_PUNCT_PATTERN = r"[^\w\s]\Z"
 ENDS_IN_PUNCT_RE = re.compile(ENDS_IN_PUNCT_PATTERN)
@@ -222,7 +236,11 @@ IMAGE_URL_PATTERN = (
     r"(?:[a-z0-9$_@.&+!*\\(\\),%-])+"
     r"(?::\d+)?"  # optional port
     r"(?:/[a-z0-9$_@.&+!*\\(\\),%~-]*)*"
-    r"\.(?:jpg|jpeg|png|gif|bmp|heic)"
+    # "webp" has to end the path. It does not in "main.webpack.js", "hero.webp.js",
+    # "hero.webp!v2.js" or "static.webp.example.com", while a "." can end the sentence, a ")"
+    # can close "url(...)" and a "," can separate the next URL
+    r"\.(?:jpg|jpeg|png|gif|bmp|heic"
+    r"|webp(?!(?:(?!,https?://)[.:_$&!*(,-])*[a-z0-9%/~@+]))"
     # optional query string, such as the signature of a signed URL. Brackets are kept only in
     # pairs, and it does not end in punctuation, which belongs to the surrounding text
     rf"(?:\?(?:{_IMAGE_QUERY_CHAR}|\({_IMAGE_QUERY_CHAR}*\)|\[{_IMAGE_QUERY_CHAR}*\])*"
