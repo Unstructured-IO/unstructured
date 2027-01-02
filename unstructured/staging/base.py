@@ -902,6 +902,9 @@ def flatten_dict(
 
 def _get_table_fieldnames(rows: list[dict[str, Any]]):
     fieldnames = list(TABLE_FIELDNAMES)
+    # -- CheckBox.to_dict() adds a top-level `checked` field that is not metadata --
+    if any("checked" in row for row in rows):
+        fieldnames.append("checked")
     # -- only present when chunking recorded it, and last so the other columns do not move --
     if any(row["metadata"].get("section_title") for row in rows):
         fieldnames.append("section_title")
@@ -911,8 +914,9 @@ def _get_table_fieldnames(rows: list[dict[str, Any]]):
 def convert_to_csv(elements: Iterable[Element]) -> str:
     """Convert `elements` to CSV format.
 
-    The last column is `section_title` when at least one element has a value for it. Otherwise that
-    column is left out, so two exports can have a different number of columns.
+    A `checked` column is added when a checkbox is present. The last column is `section_title`
+    when at least one element has a value for it. Otherwise those columns are left out, so two
+    exports can have a different number of columns.
     """
     rows: list[dict[str, Any]] = elements_to_dicts(elements)
     table_fieldnames = _get_table_fieldnames(rows)
